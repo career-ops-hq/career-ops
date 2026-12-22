@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { loadResolver } from "./template-resolver.mjs";
 import { TemplateRefusal, refusalFrom } from "./template-refusal.mjs";
 import { assertInsideUserDir } from "./template-ownership.mjs";
 
@@ -17,11 +17,6 @@ const BASE_NAME = "standard";
 /** @param {unknown} name */
 export function isValidTemplateName(name) {
   return typeof name === "string" && name.length <= MAX_NAME && name !== BASE_NAME && NAME_RE.test(name);
-}
-
-/** @param {string} codeRoot */
-async function loadResolver(codeRoot) {
-  return import(/* webpackIgnore: true */ pathToFileURL(path.join(codeRoot, "cv-templates.mjs")).href);
 }
 
 /** @param {string} name */

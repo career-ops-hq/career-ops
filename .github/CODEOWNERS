@@ -3,7 +3,7 @@
 #
 # Scope principle: gate what CI can't catch (a bad change here passes the
 # tests silently) + the catastrophic updater + governance docs. Code that
-# test-all.mjs / Renovate / dependency-review already guard (scan.mjs,
+# test-all.mjs / Dependabot / dependency-review already guard (scan.mjs,
 # generate-pdf.mjs, test-all.mjs, package.json) is intentionally NOT gated,
 # so routine contributor PRs aren't bottlenecked on a single owner.
 #
@@ -39,6 +39,7 @@
 /modes/_community-asks.md   @santifer
 /modes/_files.md            @santifer
 /modes/_headless.md         @santifer
+/modes/_offer-verification.md @santifer
 /modes/_markets.md          @santifer
 /modes/_onboarding.md       @santifer
 /modes/_tracker-tsv.md      @santifer
@@ -64,6 +65,9 @@
 # The registry is one file per plugin under plugins-registry/ (#1401).
 /plugins-registry/             @santifer
 /validate-plugin-registry.mjs  @santifer
+/templates-registry/           @santifer
+/validate-template-registry.mjs @santifer
+/lib/templates-registry.mjs   @santifer
 /plugin-install.mjs            @santifer
 /plugin-audit.mjs              @santifer
 /plugins/_engine.mjs           @santifer
@@ -71,6 +75,8 @@
 /plugins/_net.mjs              @santifer
 /plugins/_registry.mjs         @santifer
 /.github/workflows/            @santifer
+# The scripts those workflows run, several with write tokens.
+/.github/scripts/              @santifer
 /docs/PLUGIN_REVIEW.md         @santifer
 
 # Employer registry: community data kept in the repository (the updater does

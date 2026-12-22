@@ -47,3 +47,7 @@ reasons:
   - id: company_culture
     label: Company culture
     when: Culture, values, or working-model signals conflict with the candidate's stated preferences.
+
+  - id: posting_closed
+    label: Posting closed
+    when: The posting is closed, filled, removed, or no longer accepting applications. Not a fit judgment; use with the Discarded status.

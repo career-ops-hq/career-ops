@@ -9,6 +9,7 @@ Quando il candidato incolla o fornisce un annuncio di lavoro (testo o URL), forn
 Questo file è lo strato del mercato italiano: vocabolario, verifiche di mercato e il modello del report. La procedura è quella canonica di `modes/oferta.md`. Leggere quel file prima del Blocco A e applicare queste sezioni così come sono scritte lì:
 
 - **Unattended runs**, **Liveness gate** (per gli URL LinkedIn prima AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** e **Agency confirmation gate** -- tutti prima del Blocco A. Un gate che si ferma, si ferma anche qui.
+- **GitHub evidence freshness**: dopo i gate e prima del Blocco A, esegui una volta `node evidence-freshness.mjs`. Un worker batch non lo esegue: legge il risultato del runner (`batch/batch-prompt.md` -> Step 1.7). Con `"stale": true`, traduci la `notice` in inglese dello script in `language.output` e mettila come prima riga della risposta, seguita dall'equivalente di "Eseguo `expand` e poi rivaluto?" in `language.output`, e prosegui la valutazione senza attendere (in un unattended run non chiedere). Con qualsiasi altro risultato non dire nulla. Da qui non eseguire mai `expand` né `github-evidence.mjs`, e non cambiare mai uno score, un blocco o una decisione per questo controllo. Registra l'esito nel campo `evidence_freshness` della Machine Summary; solo se stale, aggiungi la riga `**GitHub evidence:**` all'intestazione del report.
 - **Bounded Research Budget**: al massimo 5 ricerche WebSearch per i Blocchi D e G insieme, niente `deep`, niente subagent.
 - Le regole di dettaglio del Blocco 0 e dei Blocchi A-G (indicate per ogni blocco qui sotto), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** e **Post-evaluation**.
 
@@ -139,7 +140,7 @@ Segnali (dettagli in `modes/oferta.md` -> Block G):
 - **Tabella dei segnali:** ogni segnale con esito e peso (Positive / Neutral / Concerning)
 - **Contesto:** riserve (ruolo di nicchia, pubblica amministrazione, selezione continua, ecc.)
 
-**Prior-contact FYI (non incide sul punteggio):** eseguire `node company-history.mjs --company "<azienda>"` e seguire `responsiveness.label` come descritto in `modes/oferta.md`. Non cambia né il punteggio né l'Assessment.
+**Prior-contact FYI (non incide sul punteggio):** non scrivere mai il nome dell'azienda in una riga di comando, nemmeno tra virgolette (può contenere `$`, backtick, virgolette o `;`): scriverlo come `{"company": "…"}` in un file JSON con lo strumento per i file, eseguire `node company-history.mjs --input {json-file}` e seguire `responsiveness.label` come descritto in `modes/oferta.md`. Non cambia né il punteggio né l'Assessment.
 
 **Casi particolari:** pubblica amministrazione e università (60-90 giorni sono normali), selezioni continue, ruoli di nicchia e dirigenziali, startup con perimetro vago. Senza data e senza altri segnali di allarme: `Proceed with Caution` con una nota sui dati limitati -- mai `Suspicious` senza evidenze.
 
@@ -184,7 +185,7 @@ Salvare la valutazione completa in `reports/{###}-{company-slug}-{YYYY-MM-DD}.md
 - `{YYYY-MM-DD}` = data odierna
 - Tramite agenzia senza datore di lavoro noto (#1596): slug `confidential-{agency-slug}`. Il file non viene mai rinominato quando il datore di lavoro diventa noto.
 
-I nomi dei campi dell'intestazione (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) e `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` e `## Job Description (archived verbatim)` restano in inglese: script e vista web li leggono per nome.
+I nomi dei campi dell'intestazione (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) e `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` e `## Job Description (archived verbatim)` restano in inglese: script e vista web li leggono per nome.
 
 **Formato del report:**
 
@@ -200,6 +201,7 @@ I nomi dei campi dell'intestazione (`Date`, `URL`, `Archetype`, `Score`, `Legiti
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {percorso del file o in attesa}
+**GitHub evidence:** {la `notice` del controllo, tradotta in `language.output`; questa riga solo se stale}
 
 {la frase candidarsi o no, copiata parola per parola}
 

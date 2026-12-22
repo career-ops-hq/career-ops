@@ -1,15 +1,17 @@
 import { pathToFileURL } from "node:url";
-import { buildConversationContext } from "@/lib/assistant-history.mjs";
+import { buildConversationContext, MAX_CHAT_BYTES } from "@/lib/assistant-history.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
 import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from "@/lib/clis";
 import { careerOpsRoot, readMemory, doctorState, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
+import { readFollowupsEnabled } from "@/lib/followups-server";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
+import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 
 // Deny list DERIVED, never hand-written: every one of the six advisor argvs
 // that spelled its own omitted MultiEdit, which --permission-mode acceptEdits
@@ -41,8 +43,12 @@ export const maxDuration = 120;
 
 type Msg = { role: "user" | "assistant"; content: string };
 
+// A request carries the whole saved conversation (up to MAX_CHAT_BYTES) plus
+// the new message and the page context: more than the 1 MiB default.
+const MAX_BODY_BYTES = 4 * MAX_CHAT_BYTES;
+
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ message?: string; cliId?: string; history?: Msg[]; pageContext?: string }>(req);
+  const body = await readJsonObject<{ message?: string; cliId?: string; history?: Msg[]; pageContext?: string }>(req, { maxBytes: MAX_BODY_BYTES });
   if (!body) return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
   const { message, cliId: requestedCliId, pageContext } = body;
   if (!message || !requestedCliId) {
@@ -75,7 +81,7 @@ export async function POST(req: Request) {
   // (doctorState), so it never re-asks for a file that already exists (disc#7) —
   // the home was correctly nudging for the missing PROFILE while the assistant,
   // given no state, restarted its onboarding script and asked for the CV again.
-  const { hasCv, onboardingNeeded, missing } = doctorState();
+  const { hasCv, onboardingNeeded, missing, sampleProfile } = doctorState();
   // Personalization sections still on the shipped template: the fourth
   // prerequisite is "present" the moment doctor auto-copies the template, so
   // doctorState alone would call a generic file "done". Section state is what
@@ -87,9 +93,9 @@ export async function POST(req: Request) {
       ? `\n- Personalization still on the template (ask about these, then setPersonalization): ${generic.join(", ")}`
       : "\n- Personalization: filled";
   const setupLine = onboardingNeeded || generic === null || generic.length
-    ? `\n\nSETUP STATE (authoritative — the SAME signal the home screen uses; trust it over guessing, and do NOT re-ask for anything already on file):\n- CV on file (cv.md): ${hasCv ? "YES — do NOT ask for it again; read it to be concrete" : "NO — this is the first thing to collect"}\n- Still missing: ${missing.length ? missing.join(", ") : "nothing"}${personalizationLine}\nWhen onboarding, START at the first item actually missing. If the CV is already on file, SKIP step 1 entirely and go straight to the next missing prerequisite (usually the profile — target roles, comp, location), then the personalization sections still on the template.`
+    ? `\n\nSETUP STATE (authoritative — the SAME signal the home screen uses; trust it over guessing, and do NOT re-ask for anything already on file):\n- CV on file (cv.md): ${hasCv ? "YES — do NOT ask for it again; read it to be concrete" : "NO — this is the first thing to collect"}\n- Still missing: ${missing.length ? missing.join(", ") : "nothing"}${sampleProfile ? "\n- config/profile.yml still carries the example's sample email (copied from config/profile.example.yml): it is not the user's profile yet. Tell them why setup is still needed and ask for their own name, email and location. Put email in setProfile only together with their own name and location; if they decline either, leave email out so setup stays open" : ""}${personalizationLine}\nWhen onboarding, START at the first item actually missing. If the CV is already on file, SKIP step 1 entirely and go straight to the next missing prerequisite (usually the profile — target roles, comp, location), then the personalization sections still on the template.`
     : `\n\nSETUP STATE: this user is fully set up (CV + profile + scanner + personalization all on file). Do NOT run onboarding or ask for a CV — just help them with what they actually asked.`;
-  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()))}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
+  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()), readFollowupsEnabled())}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
 
   // Claude Code streams token-level deltas via stream-json + partial messages.
   // Other CLIs: pass their stdout through raw.
@@ -210,7 +216,10 @@ export async function POST(req: Request) {
 `);
       if (substitution) safeEnqueue(`⚠️ ${substitution}\n\n`);
 
-      child.stdout.on("data", (d: Buffer) => {
+      const kimiStderr = cliId === "kimi" ? createKimiStderrFilter() : null;
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (d: string) => {
         if (closed) return;
         if (!isClaude) {
           emit(d.toString());
@@ -234,8 +243,13 @@ export async function POST(req: Request) {
           }
         }
       });
-      child.stderr.on("data", (d: Buffer) => {
+      child.stderr.on("data", (d: string) => {
         const s = d.toString();
+        if (kimiStderr) {
+          const errors = kimiStderr.push(s);
+          if (errors) safeEnqueue(`\n[${spec.name}] ${errors}\n`);
+          return;
+        }
         if (/error|not found|denied|fatal/i.test(s)) {
           safeEnqueue(`\n[${spec.name}] ${s.trim()}\n`);
         }
@@ -245,6 +259,8 @@ export async function POST(req: Request) {
         safeClose();
       });
       child.on("close", () => {
+        const kimiTail = kimiStderr?.flush();
+        if (kimiTail) safeEnqueue(`\n[${spec.name}] ${kimiTail}\n`);
         if (!emitted) {
           safeEnqueue("_(no output — is the CLI authenticated?)_");
         }

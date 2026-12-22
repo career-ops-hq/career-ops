@@ -1,0 +1,24 @@
+# tests-on-main — runs Tests on a commit that reached main without the merge queue.
+#
+# Tests runs on pull requests and in the merge queue, and the queue lands the
+# exact commit it tested, so a queued merge needs no second run. Some commits
+# skip the queue: the ledger's bookkeeping (SIGNATURES.md, HIRED.md, the
+# badges), merges of a security advisory's private fork, and a maintainer's
+# direct edit. Before this workflow, no test ran on any of them.
+#
+# The queue's own pushes come from github-merge-queue[bot] and are skipped
+# here. Every other push to main runs test.yml in full: every job a pull
+# request runs, plus the macOS and Windows shards the queue runs. A docs-only
+# commit runs the Ubuntu suite alone, as it would in a pull request.
+name: Tests on main
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    if: github.repository == 'career-ops-hq/career-ops' && github.actor != 'github-merge-queue[bot]'
+    uses: ./.github/workflows/test.yml

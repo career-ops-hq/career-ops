@@ -24,8 +24,10 @@
  *   const companies = await fetchYCCompanies();
  */
 
+import { isIP } from 'node:net';
 import { DEFAULT_USER_AGENT } from '../user-agent.mjs';
 import { decodeEntities } from '../providers/_html-entities.mjs';
+import { isBlockedAddress, blockedAddressError } from '../providers/_ip-guard.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -60,20 +62,33 @@ const YC_API_BASE = 'https://api.ycombinator.com/v0.1/companies';
  */
 const A16Z_PORTFOLIO_URL = 'https://a16z.com/portfolio/';
 
-// ── HTTP helper (local — avoids importing providers/_http.mjs to keep seeds/ self-contained) ──
+// ── HTTP helper ──────────────────────────────────────────────────────
 
 /**
- * Minimal fetch wrapper with timeout + user-agent header.
+ * Fetch a seed page with timeout, the shared literal-IP guard, and no redirect
+ * following. The targets are hardcoded today, but a seed source is the kind of
+ * value a config would parameterise later, and the guard must not be missing
+ * when it is. A hostname still resolves through the platform's own resolver;
+ * moving to the provider transport for the lookup-time guard would mean giving
+ * up the fetch seam the seed tests use.
  *
  * @param {string} url
  * @param {{ timeoutMs?: number }} [opts]
  * @returns {Promise<Response>}
  */
-async function fetchWithTimeout(url, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function fetchSeedPage(url, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  // The same two guards every provider fetch gets: a literal IP never reaches a
+  // DNS lookup, so it is checked here, and a redirect is refused rather than
+  // followed to an address the guard never saw (#4079).
+  const targetHost = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  if (isIP(targetHost) && isBlockedAddress(targetHost)) {
+    throw blockedAddressError(targetHost, targetHost);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
+      redirect: 'error',
       headers: { 'user-agent': DEFAULT_USER_AGENT },
       signal: controller.signal,
     });
@@ -425,7 +440,7 @@ export async function fetchYCCompanies({ timeoutMs = DEFAULT_TIMEOUT_MS, maxPage
     const url = `${YC_API_BASE}?page=${page}`;
     let payload;
     try {
-      const res = await fetchWithTimeout(url, { timeoutMs });
+      const res = await fetchSeedPage(url, { timeoutMs });
       payload = await res.json();
     } catch (err) {
       if (page === 1) throw new Error(`vc-portfolios: YC API fetch failed — ${err.message}`);
@@ -506,7 +521,7 @@ export function parseYCNextPage(nextPage) {
 export async function fetchA16zCompanies({ timeoutMs = DEFAULT_TIMEOUT_MS, includeAcquired = false } = {}) {
   let html;
   try {
-    const res = await fetchWithTimeout(A16Z_PORTFOLIO_URL, { timeoutMs });
+    const res = await fetchSeedPage(A16Z_PORTFOLIO_URL, { timeoutMs });
     html = await res.text();
   } catch (err) {
     throw new Error(`vc-portfolios: a16z portfolio fetch failed — ${err.message}`);

@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - An AI coding CLI — [Claude Code](https://claude.ai/code), Codex, Qwen Code, OpenCode, Pi, Oh My Pi, GitHub Copilot CLI, Antigravity CLI, Grok Build CLI, or Hermes Agent (see [Supported CLIs](SUPPORTED_CLIS.md))
-- [Node.js](https://nodejs.org) 22.13+ and `git` (`npx` ships with Node — the installer refuses to run without them). 22.13 is the first release where `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag
+- [Node.js](https://nodejs.org) 22.19+ (23.4+ on the 23.x line) and `git` (`npx` ships with Node — the installer refuses to run without them). 22.19 is the first release that undici, the scanner's HTTP client, supports; on 23.x, `node:sqlite`, used by the tracker index (see [tracker](SCRIPTS.md#tracker)), needs no flag only from 23.4
 - (Optional) Go 1.26+ (for the dashboard TUI)
 
 ## Quick Start
@@ -131,6 +131,8 @@ export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="/Applications/Google Chrome.app/Cont
 ```
 
 The same setting applies to every command that launches a browser (scan, liveness checks, `doctor` and the PDF step), and it can go in your shell or in the `.env` of your data root. To let career-ops find an installed browser instead of naming one, set `CAREER_OPS_BROWSER_AUTODETECT=true`: it uses the first browser it finds at its standard install location, in this order: Brave, Chrome, Edge, Chromium on macOS; Brave, Chrome, Chromium, Edge on Linux; Brave, Chrome, Edge on Windows (it does not look for Chromium there, so name it with `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`). Auto-detect is off by default, so a machine where the bundled Chromium works keeps using it, and `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` wins when both are set.
+
+On a machine with several displays, set `CAREER_OPS_BROWSER_WINDOW_POSITION` to an `x,y` point on a display you are not using (in your shell or the data-root `.env`), so the windows that apply and liveness checks open land there instead of on your main screen. Coordinates are in points from the top-left corner of the main display, so a display to its left has a negative `x`: `CAREER_OPS_BROWSER_WINDOW_POSITION=-3840,-143`, for example. macOS moves a window placed where no display exists back onto the main display.
 
 Pages career-ops does not control (job boards, ATS pages, application forms) open in your installed Google Chrome when no browser is configured, because Google patches it faster than Playwright ships Chromium builds, and always with Chromium's sandbox on where it can start. On Linux the sandbox needs either the setuid `chrome-sandbox` helper that Google's Chrome package installs, or unprivileged user namespaces, and it never runs as root; where neither is available, career-ops launches without it and `doctor` warns. If a launch fails with "No usable sandbox", set `CAREER_OPS_BROWSER_SANDBOX=off` in your shell or the data-root `.env` to launch without it, as Playwright does by default; `doctor` warns while it is set.
 

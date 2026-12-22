@@ -52,7 +52,7 @@ const LEDGER_RE = /^<!-- hire n=(\d+) level=(handle|role|count)(?: handle=([^\s]
 /** Parse every ledger comment of HIRED.md, in file order. */
 export function parseLedger(text) {
   const out = [];
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/)) {
     const m = line.match(LEDGER_RE);
     if (!m) continue;
     out.push({
@@ -78,6 +78,10 @@ export function ledgerLine(e) {
 }
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const UNESC_MAP = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
+// Single-pass inverse of esc() so rebuildWall() reads back the raw story
+// without double-escaping on subsequent passes or double-decoding entities.
+const unesc = (s) => String(s).replace(/&(?:amp|lt|gt|quot);/g, (m) => UNESC_MAP[m]);
 
 /**
  * A GitHub login, reduced to the charset an account name can actually hold.
@@ -169,15 +173,17 @@ export function rebuildWall(text) {
   if (start === -1 || end === -1 || end < start) throw new Error('HIRED.md is missing its <!-- ENTRIES --> markers');
   const section = text.slice(start, end);
   const entries = [];
-  const lines = section.split('\n');
+  const lines = section.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(LEDGER_RE);
     if (!m) continue;
     const e = parseLedger(lines[i])[0];
     // The story is the first quoted line following the ledger comment.
+    // renderCard() stores it HTML-escaped, so unescape once on read to keep
+    // rebuildWall() idempotent and prevent double-escaping in Markdown and SVG.
     for (let j = i + 1; j < lines.length && !lines[j].match(LEDGER_RE); j++) {
       const q = lines[j].match(/^> (.+)$/);
-      if (q) { e.story = q[1]; break; }
+      if (q) { e.story = unesc(q[1]); break; }
     }
     entries.push(e);
   }
@@ -273,6 +279,25 @@ async function main() {
   if (args.includes('--help') || args.includes('-h')) { console.log(USAGE); return; }
   const bad = validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (bad) { process.exitCode = 1; return; }
+  // `--root ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--root=` and a swallowed flag. Read as
+  // absent, it fell back to this checkout, so `--rebuild` or `--add` rewrote
+  // the checkout's HIRED.md and wall assets instead of the root asked for.
+  if (flagValue(args, '--root') === '') {
+    console.error('Error: --root requires a value');
+    process.exitCode = 1;
+    return;
+  }
+  // The ledger stores weeks as digits (LEDGER_RE: `weeks=(\d+)`). Number()
+  // let `--weeks 2.5` or `-3` through, the ledger line then failed to parse,
+  // and the next rebuild dropped the hire it had just reported as appended;
+  // `--weeks abc` or `""` left the weeks out without a word.
+  const weeksArg = flagValue(args, '--weeks');
+  if (weeksArg !== undefined && !/^[1-9]\d*$/.test(weeksArg)) {
+    console.error(`Error: --weeks must be a positive whole number of weeks, got ${JSON.stringify(weeksArg)}`);
+    process.exitCode = 1;
+    return;
+  }
   // Writing is opt-in: a bare run (or one with only modifiers such as
   // --fetch-avatars) would otherwise fall through to the rebuild below and
   // rewrite three tracked files, bumping updatedAt to today (#4896).
@@ -303,7 +328,7 @@ async function main() {
       role: clean(flagValue(args, '--role'), 80),
       sector: clean(flagValue(args, '--sector'), 40),
       geo: clean(flagValue(args, '--geo'), 40),
-      weeks: Number(flagValue(args, '--weeks')) || null,
+      weeks: weeksArg === undefined ? null : Number(weeksArg),
       story: clean(flagValue(args, '--story'), 200),
       link: /^https:\/\/github\.com\/[\w./-]+$/.test(link) || /^https:\/\/santifer\.io\/[\w./-]*$/.test(link) ? link : '',
       withdrawn: false,
@@ -311,7 +336,7 @@ async function main() {
     if (!e.link) { console.error('--link must be a github.com or santifer.io https URL.'); process.exitCode = 1; return; }
     if (level === 'handle' && !e.handle) { console.error('--level handle needs --handle.'); process.exitCode = 1; return; }
     const at = text.indexOf('<!-- ENTRIES -->') + '<!-- ENTRIES -->'.length;
-    text = `${text.slice(0, at)}\n\n${ledgerLine(e)}\n> ${e.story}\n${text.slice(at)}`;
+    text = `${text.slice(0, at)}\n\n${ledgerLine(e)}\n> ${esc(e.story)}\n${text.slice(at)}`;
     console.log(`hire #${e.n} appended (${level}${e.handle ? ` @${e.handle}` : ''}).`);
   }
 

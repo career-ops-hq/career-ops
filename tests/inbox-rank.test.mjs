@@ -51,6 +51,14 @@ test("a dot or a space between thousands is read as grouping in pay and floor", 
   assert.equal(below.reason.endsWith("pay above your floor"), false);
 });
 
+test("a comma decimal in a pay floor stays one amount", () => {
+  const floor = fitTargetsFromProfile({
+    target_roles: { primary: ["Data Engineer"] },
+    compensation: { minimum: "60,5k €", currency: "EUR" },
+  });
+  assert.equal(floor.payFloor, 60500);
+});
+
 test("a decimal point in an amount with no grouping stays a decimal point", () => {
   const euroFloor = (minimum) => fitTargetsFromProfile({
     target_roles: { primary: ["Data Engineer"] },

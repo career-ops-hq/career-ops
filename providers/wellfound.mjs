@@ -40,6 +40,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //
 //   company: ROOT_QUERY['startup({"slug":"…"})'] → Startup
 //              .jobListingsConnection({…}) { totalPageCount, edges[].node → JobListing }
+//              (read the one connection with totalPageCount; a preview
+//              connection beside it holds only the first jobs)
 //   board:   ROOT_QUERY.talent['seoLandingPageJobSearchResults({…})']
 //              { totalJobCount, pageCount, startups[] → StartupResult
 //                .highlightedJobListings[] → JobListingSearchResult }
@@ -292,10 +294,13 @@ export function parseCompanyPage(html, slug, fallbackName) {
   const data = extractApolloState(html, label);
   const startup = deref(data, data.ROOT_QUERY?.[`startup(${JSON.stringify({ slug })})`]);
   if (!startup) throw new Error(`wellfound: ${label} has no startup record for "${slug}" (page structure changed?)`);
+  // The startup also carries a short preview connection ({"first":10}, with
+  // totalCount and no totalPageCount). Only the paginated list has every job.
   const connKeys = Object.keys(startup).filter((k) => k.startsWith('jobListingsConnection('));
-  const conn = connKeys.length === 1 ? startup[connKeys[0]] : null;
-  if (!conn || !Array.isArray(conn.edges)) {
-    throw new Error(`wellfound: ${label} has no jobListingsConnection.edges[] (found ${connKeys.length} connections; page structure changed?)`);
+  const paged = connKeys.filter((k) => Array.isArray(startup[k]?.edges) && Number.isInteger(startup[k]?.totalPageCount));
+  const conn = paged.length === 1 ? startup[paged[0]] : null;
+  if (!conn) {
+    throw new Error(`wellfound: ${label} has no single paginated jobListingsConnection (found ${paged.length} paginated of ${connKeys.length} connections; page structure changed?)`);
   }
   const name = typeof startup.name === 'string' && startup.name.trim() ? startup.name.trim() : fallbackName;
   const company = { name, slug };

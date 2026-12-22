@@ -63,7 +63,7 @@ function fakeArchiveCodeRoot() {
     'tracker-parse.mjs', 'lib/local-today.mjs', 'role-matcher.mjs',
     'session-activity.mjs', 'lib/is-main-module.mjs', 'check-jd-archive.mjs',
     'jd-capture.mjs', 'lib/cli-flags.mjs', 'lib/jd-archive-section.mjs', 'templates/states.yml',
-    'tracker-aliases.json', 'lib/dir-lock.mjs', 'lib/lock-path.mjs', 'lib/run-bounded.mjs', 'lib/status-hooks.mjs',
+    'tracker-aliases.json', 'lib/dir-lock.mjs', 'lib/rename-retry.mjs', 'lib/lock-path.mjs', 'lib/run-bounded.mjs', 'lib/status-hooks.mjs',
     'lib/yaml-document.mjs', 'funnel-velocity.mjs', 'stats.mjs', 'followup-cadence.mjs', 'funnel-stages.mjs',
     'lib/scan-history-columns.mjs', 'lib/tsv-formula-escape.mjs',
   ]) copyFileSync(join(ROOT, file), join(codeRoot, file));
@@ -216,7 +216,19 @@ function readIfExists(path) {
   try { return readFileSync(path, 'utf-8'); } catch { return null; }
 }
 function isAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); } catch { return false; }
+  // A detached runner whose parent has exited is reparented to PID 1. On a host
+  // whose PID 1 does not reap orphans (a container without an init, unlike
+  // GitHub's runners), the runner stays a zombie after it exits and
+  // kill(pid, 0) still succeeds, so the wait below would never end even though
+  // the runner is gone. A zombie is not running anything.
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+    return state !== 'Z';
+  } catch {
+    return true; // no procfs: the signal check is all this host offers
+  }
 }
 
 test('--detach-jd-archive returns before a hung archive finishes', async () => {

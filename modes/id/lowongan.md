@@ -9,6 +9,7 @@ Ketika kandidat menempelkan lowongan (teks atau URL), SELALU sampaikan semua blo
 File ini adalah lapisan pasar Indonesia: kosakata, pemeriksaan pasar, dan template report. Prosedurnya adalah prosedur kanonis di `modes/oferta.md`. Baca file itu sebelum Blok A dan terapkan bagian-bagian berikut persis seperti tertulis di sana:
 
 - **Unattended runs**, **Liveness gate** (untuk URL LinkedIn, terlebih dulu AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate**, dan **Agency confirmation gate** -- semuanya sebelum Blok A. Gate yang berhenti, berhenti juga di sini.
+- **GitHub evidence freshness**: setelah gate dan sebelum Blok A, jalankan `node evidence-freshness.mjs` sekali. Jika `"stale": true`, terjemahkan `notice` berbahasa Inggris dari skrip ke `language.output` dan jadikan baris pertama jawaban, diikuti padanan "Jalankan `expand`, lalu evaluasi ulang?" dalam `language.output`, lalu lanjutkan evaluasi tanpa menunggu (jangan bertanya dalam unattended run). Worker batch tidak menjalankannya, tetapi membaca hasil dari runner (`batch/batch-prompt.md` -> Step 1.7). Untuk hasil lain apa pun, jangan katakan apa-apa. Jangan pernah menjalankan `expand` atau `github-evidence.mjs` dari sini, dan jangan pernah mengubah skor, blok, atau keputusan karena pemeriksaan ini. Catat hasilnya di field Machine Summary `evidence_freshness`; hanya jika stale, tambahkan baris `**GitHub evidence:**` ke header report.
 - **Bounded Research Budget**: paling banyak 5 kueri WebSearch untuk Blok D dan G bersama-sama, tanpa `deep`, tanpa subagent.
 - Aturan rinci Langkah 0 dan Blok A-G (disebutkan di setiap blok di bawah), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft**, dan **Post-evaluation**.
 
@@ -139,7 +140,7 @@ Sinyal (rincian di `modes/oferta.md` -> Block G):
 - **Tabel sinyal:** setiap sinyal dengan temuan dan bobot (Positive / Neutral / Concerning)
 - **Konteks:** catatan (role niche, instansi pemerintah, rekrutmen berkelanjutan, dll.)
 
-**Prior-contact FYI (tidak memengaruhi score):** jalankan `node company-history.mjs --company "<perusahaan>"` dan ikuti `responsiveness.label` seperti dijelaskan di `modes/oferta.md`. Tidak mengubah score maupun Assessment.
+**Prior-contact FYI (tidak memengaruhi score):** jangan pernah mengetik nama perusahaan di baris perintah, bahkan di dalam tanda kutip (nama itu bisa berisi `$`, backtick, tanda kutip, atau `;`): tulis `{"company": "…"}` ke file JSON dengan alat file Anda, jalankan `node company-history.mjs --input {json-file}`, lalu ikuti `responsiveness.label` seperti dijelaskan di `modes/oferta.md`. Tidak mengubah score maupun Assessment.
 
 **Kasus khusus:** instansi pemerintah, BUMN, dan universitas (60-90 hari itu normal), rekrutmen berkelanjutan, role niche dan eksekutif, startup dengan cakupan yang belum jelas. Tanpa tanggal dan tanpa sinyal peringatan lain: `Proceed with Caution` dengan catatan data terbatas -- jangan pernah `Suspicious` tanpa bukti.
 
@@ -184,7 +185,7 @@ Simpan evaluasi lengkap ke `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 - `{YYYY-MM-DD}` = tanggal hari ini
 - Lewat agensi tanpa pemberi kerja yang diketahui (#1596): slug `confidential-{agency-slug}`. File tidak pernah diganti namanya ketika pemberi kerja kemudian diketahui.
 
-Nama field di header (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) serta `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage`, dan `## Job Description (archived verbatim)` tetap dalam bahasa Inggris: skrip dan tampilan web membacanya berdasarkan nama.
+Nama field di header (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) serta `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage`, dan `## Job Description (archived verbatim)` tetap dalam bahasa Inggris: skrip dan tampilan web membacanya berdasarkan nama.
 
 **Format report:**
 
@@ -200,6 +201,7 @@ Nama field di header (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) 
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {path atau menunggu}
+**GitHub evidence:** {`notice` dari pemeriksaan, diterjemahkan ke `language.output`; baris ini hanya jika stale}
 
 {kalimat lamar atau tidak, disalin apa adanya}
 

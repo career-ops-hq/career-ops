@@ -10,6 +10,7 @@ import { makeKnownOfferFilter } from "@/lib/explore-ai";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
+import { createKimiStderrFilter } from "@/lib/run-cli-support.mjs";
 import { codexFencingSupported } from "@/lib/cli-fencing-probe.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -50,7 +51,7 @@ Follow modes/discover.md exactly. You are running headless for the web:
 export async function POST(req: Request) {
   const body = await readJsonObject<{ query?: string; cliId?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
-  const query = (body.query || "").trim();
+  const query = typeof body.query === "string" ? body.query.trim() : "";
   const requestedCliId = body.cliId;
   if (!query || !requestedCliId) return Response.json({ error: "query and cliId required" }, { status: 400 });
 
@@ -321,7 +322,10 @@ export async function POST(req: Request) {
 `);
       if (substitution) safeEnqueue(`⚠️ ${substitution}\n\n`);
 
-      child.stdout.on("data", (d: Buffer) => {
+      const kimiStderr = cliId === "kimi" ? createKimiStderrFilter() : null;
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (d: string) => {
         if (closed) return;
 
         // Codex's authoritative response is read from codexResultFile after
@@ -349,7 +353,7 @@ export async function POST(req: Request) {
           }
         }
       });
-      child.stderr.on("data", (d: Buffer) => {
+      child.stderr.on("data", (d: string) => {
         const s = d.toString();
 
         if (isCodex) {
@@ -360,6 +364,11 @@ export async function POST(req: Request) {
           return;
         }
 
+        if (kimiStderr) {
+          const errors = kimiStderr.push(s);
+          if (errors) safeEnqueue(`\n[${spec.name}] ${errors}\n`);
+          return;
+        }
         if (/error|not found|denied|fatal/i.test(s)) {
           safeEnqueue(`\n[${spec.name}] ${s.trim()}\n`);
         }
@@ -374,6 +383,8 @@ export async function POST(req: Request) {
 
       child.on("close", (code) => {
         clearTerminationTimers();
+        const kimiTail = kimiStderr?.flush();
+        if (kimiTail) safeEnqueue(`\n[${spec.name}] ${kimiTail}\n`);
         // The worker is gone, so its spilled prompt is no longer needed.
         spill?.cleanup?.();
 

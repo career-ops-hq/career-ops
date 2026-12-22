@@ -29,6 +29,13 @@ test('the web app carries a byte-identical copy of the name builder', { skip: NO
     readFileSync(join(ROOT, 'lib/upload-name.mjs'), 'utf8'));
 });
 
+test('a parenthetical inside the role is dropped without cutting the words after it', () => {
+  assert.equal(shortRole('Lead (Data) Engineer'), 'Lead Engineer');
+  assert.equal(shortRole('Software Engineer (Backend) II, Payments'), 'Software Engineer II');
+  assert.equal(shortRole('Analyst (Remote)'), 'Analyst');
+  assert.equal(shortRole('Analyst (Remote'), 'Analyst');
+});
+
 test('a middot or bullet ends the role like any other qualifier', () => {
   assert.equal(shortRole('Analytics Engineer · Data Quality & Observability'), 'Analytics Engineer');
   assert.equal(shortRole('Data Analyst • Remote'), 'Data Analyst');

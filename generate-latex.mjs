@@ -20,10 +20,12 @@
  * install-latex-engine.mjs), or tectonic / pdflatex on PATH.
  */
 
+import { randomUUID } from 'crypto';
 import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
 import { resolve, basename, dirname, join } from 'path';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync } from 'fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync } from 'fs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -33,7 +35,9 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 
 const INSTALL_HINT = 'node install-latex-engine.mjs';
 
-const MIN_SECTIONS = 4;
+// Education, Projects and Skills. Work Experience is optional since #2504: build-cv-latex.mjs
+// drops the section, header included, when a payload has no experience.
+const MIN_SECTIONS = 3;
 
 const REQUIRED_COMMANDS = [
   '\\\\resumeSubheading',
@@ -79,14 +83,15 @@ let resolvedEngineBin = null;
  */
 export function resolveLatexEngine() {
   const local = localTectonicPath();
+  const localStat = lstatSync(local, { throwIfNoEntry: false });
   const candidates = [
-    ...(existsSync(local) ? [{ name: 'tectonic', bin: local }] : []),
+    ...(localStat && localStat.isFile() && !localStat.isSymbolicLink() ? [{ name: 'tectonic', bin: local }] : []),
     { name: 'tectonic', bin: 'tectonic' },
     { name: 'pdflatex', bin: 'pdflatex' },
   ];
   for (const candidate of candidates) {
     try {
-      execFileSync(candidate.bin, ['--version'], { stdio: 'pipe' });
+      execFileSync(candidate.bin, ['--version'], { stdio: 'pipe', timeout: 15_000 });
       resolvedEngineBin = candidate.bin;
       return candidate.name;
     } catch { /* not found */ }
@@ -123,7 +128,7 @@ export function validateLatexContent(content, compileOnly, engine = null) {
 
   const sectionCount = (content.match(/\\section\{/g) || []).length;
   if (sectionCount < MIN_SECTIONS) {
-    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Work Experience, Projects, Skills — or localized equivalents), found ${sectionCount}`);
+    issues.push(`Expected at least ${MIN_SECTIONS} \\section{} blocks (Education, Projects, Skills, and Work Experience when there is any — or localized equivalents), found ${sectionCount}`);
   }
 
   if (CJK_RE.test(content)) {
@@ -202,16 +207,23 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   const defaultPdf = join(texDir, `${texBase}.pdf`);
   const targetPdf = outputPath ? resolve(outputPath) : defaultPdf;
 
-  const targetDir = dirname(targetPdf);
-  if (!existsSync(targetDir)) {
-    mkdirSync(targetDir, { recursive: true });
-  }
-
   if (!engine) {
     report.compiled = false;
     report.compileError = `No LaTeX engine found. Run \`${INSTALL_HINT}\` (downloads tectonic once, ~10-22 MB) or install tectonic/pdflatex yourself.`;
     report.installHint = INSTALL_HINT;
     return report;
+  }
+
+  const targetStat = lstatSync(targetPdf, { throwIfNoEntry: false });
+  if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+    report.compiled = false;
+    report.postCompileError = `Failed to finalize PDF: refusing to overwrite ${targetStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'} at ${targetPdf}`;
+    return report;
+  }
+
+  const targetDir = dirname(targetPdf);
+  if (!existsSync(targetDir)) {
+    mkdirSync(targetDir, { recursive: true });
   }
 
   report.engine = engine;
@@ -221,10 +233,11 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
     const patched = content
       .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
       .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
-    compilePath = join(texDir, `${texBase}._tectonic.tex`);
-    await writeFile(compilePath, patched, 'utf-8');
+    compilePath = join(texDir, `${texBase}._tectonic.${process.pid}.${randomUUID()}.tex`);
+    await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
   }
 
+  const compileBase = basename(compilePath, '.tex');
   try {
     if (engine === 'tectonic') {
       execFileSync(resolvedEngineBin || 'tectonic', ['--outdir', texDir, compilePath], {
@@ -246,28 +259,58 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
 
     report.compiled = true;
   } catch (err) {
-    const logPath = join(texDir, `${texBase}.log`);
+    const candidateLogs = [join(texDir, `${compileBase}.log`), join(texDir, `${texBase}.log`)];
     let latexError = err.message;
-    try {
-      const log = await readFile(logPath, 'utf-8');
-      const errorLines = log.split('\n').filter(l => l.startsWith('!'));
-      if (errorLines.length > 0) {
-        latexError = errorLines.join('\n');
-      }
-    } catch { /* no log */ }
+    for (const logPath of candidateLogs) {
+      try {
+        const log = await readFile(logPath, 'utf-8');
+        const errorLines = log.split('\n').filter(l => l.startsWith('!'));
+        if (errorLines.length > 0) {
+          latexError = errorLines.join('\n');
+          break;
+        }
+      } catch { /* no log */ }
+    }
 
     report.compiled = false;
     report.compileError = latexError;
+  } finally {
+    // The patched copy and its intermediate logs belong only to this compile;
+    // leave neither behind on failure.
+    if (engine === 'tectonic') {
+      await rm(compilePath, { force: true }).catch(() => {});
+      if (!report.compiled) {
+        for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
+          await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
+        }
+      }
+    }
   }
 
   if (report.compiled) {
-    const compileBase = basename(compilePath, '.tex');
     const compiledPdf = join(texDir, `${compileBase}.pdf`);
+    let stagedPdf = null;
+    let finalized = false;
 
     try {
-      await copyFile(compiledPdf, targetPdf);
+      const compiledStat = lstatSync(compiledPdf, { throwIfNoEntry: false });
+      if (!compiledStat || compiledStat.isSymbolicLink() || !compiledStat.isFile()) {
+        throw new Error(`compiled PDF at ${compiledPdf} is missing or not a regular file`);
+      }
+      const preRenameStat = lstatSync(targetPdf, { throwIfNoEntry: false });
+      if (preRenameStat && (preRenameStat.isSymbolicLink() || !preRenameStat.isFile())) {
+        throw new Error(`refusing to overwrite ${preRenameStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'} at ${targetPdf}`);
+      }
+      if (preRenameStat) {
+        accessSync(targetPdf, fsConstants.W_OK);
+      }
+      stagedPdf = join(targetDir, `.${basename(targetPdf)}.part.${process.pid}.${randomUUID()}`);
+      await copyFile(compiledPdf, stagedPdf);
+      renameSyncWithRetry(stagedPdf, targetPdf);
+      stagedPdf = null;
+      finalized = true;
       if (resolve(compiledPdf) !== resolve(targetPdf)) {
-        await rm(compiledPdf).catch(() => {});
+        await rm(compiledPdf, { force: true }).catch(() => {});
       }
 
       const pdfStat = await stat(targetPdf);
@@ -276,15 +319,21 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         sizeKB: parseFloat((pdfStat.size / 1024).toFixed(1)),
       };
     } catch (err) {
+      // The engine ran, but there is no PDF at the target, so the run failed.
+      report.compiled = false;
       report.postCompileError = `Failed to finalize PDF: ${err.message}`;
+    } finally {
+      if (stagedPdf) {
+        await rm(stagedPdf, { force: true }).catch(() => {});
+      }
+      if (!finalized && engine === 'tectonic' && resolve(compiledPdf) !== resolve(targetPdf)) {
+        await rm(compiledPdf, { force: true }).catch(() => {});
+      }
     }
 
     const auxExts = ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz'];
     for (const ext of auxExts) {
-      await rm(join(texDir, `${compileBase}${ext}`)).catch(() => {});
-    }
-    if (engine === 'tectonic') {
-      await rm(compilePath).catch(() => {});
+      await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
     }
   }
 
@@ -399,6 +448,16 @@ async function main() {
   validateFlags(rawArgs, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   const { positionals, sources, compileOnly, skipFactCheck } = parseLatexArgs(rawArgs);
+  if (sources.some(s => !s || !s.trim())) {
+    console.error('Error: --source requires a non-empty file path.');
+    console.error(USAGE);
+    process.exit(1);
+  }
+  if (positionals.length > 2) {
+    console.error(`Error: unexpected argument(s): ${positionals.slice(2).join(', ')}`);
+    console.error(USAGE);
+    process.exit(1);
+  }
   const inputPath = positionals[0];
   const outputPath = positionals[1];
 
@@ -408,6 +467,11 @@ async function main() {
   }
 
   const absPath = resolve(inputPath);
+  const inputLstat = lstatSync(absPath, { throwIfNoEntry: false });
+  if (inputLstat && inputLstat.isDirectory()) {
+    console.error(`Error: input path is a directory: ${absPath}`);
+    process.exit(1);
+  }
   let content;
   try {
     content = await readFile(absPath, 'utf-8');
@@ -451,7 +515,8 @@ async function main() {
     ...(factCheck.result ? { configMissing: factCheck.result.configMissing } : {}),
   };
   console.log(JSON.stringify(report, null, 2));
-  process.exit(report.compiled ? 0 : (report.valid ? 1 : 1));
+  if (report.postCompileError) console.error(report.postCompileError);
+  process.exit(report.compiled ? 0 : 1);
 }
 
 if (isMainModule(import.meta.url)) {

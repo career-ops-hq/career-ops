@@ -34,3 +34,13 @@ if (/uncertain/.test(batch.stdout || '') && /browser unavailable/.test(batch.std
 else fail(`the URL was not reported uncertain with npm install: ${JSON.stringify(out.slice(0, 400))}`);
 if (!/ERR_MODULE_NOT_FOUND|node:internal/.test(batch.stderr || '')) pass('no module-resolution stack trace');
 else fail(`check-liveness crashed at import: ${JSON.stringify((batch.stderr || '').slice(0, 300))}`);
+
+const rejected = run(['--no-record', '--no-fallback', 'not-a-url', 'file:///posting', 'http://localhost/posting']);
+const rejectedOut = `${rejected.stdout || ''}${rejected.stderr || ''}`;
+if (rejected.status === 1 && /invalid URL/.test(rejectedOut) && /unsupported protocol file:/.test(rejectedOut) && /blocked host localhost/.test(rejectedOut)) {
+  pass('rejected URLs retain their native reasons without playwright');
+} else {
+  fail(`rejected URLs lost their reasons: ${JSON.stringify(rejectedOut.slice(0, 800))}`);
+}
+if (!/browser unavailable|npm install/.test(rejectedOut)) pass('rejected URLs do not need a browser');
+else fail('rejected URLs attempted to load playwright');

@@ -7,6 +7,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { BROWSER_LIKE_USER_AGENT } from '../../user-agent.mjs';
 
 console.log('\nProvider — rippling');
 
@@ -24,6 +25,23 @@ try {
     pass('rippling.detect() resolves ats.rippling.com/<slug>/jobs → v2 board API URL');
   } else {
     fail(`rippling.detect() returned ${JSON.stringify(hit)}`);
+  }
+
+  // A locale and/or /embed/ before the slug: the same board (the shape employers embed).
+  for (const url of ['https://ats.rippling.com/en-GB/acme-corp/jobs', 'https://ats.rippling.com/embed/acme-corp/jobs',
+    'https://ats.rippling.com/en-GB/embed/acme-corp/jobs']) {
+    const located = rippling.detect({ name: 'Acme', careers_url: url });
+    if (located && located.url === 'https://ats.rippling.com/api/v2/board/acme-corp/jobs?page=0&pageSize=1000') {
+      pass(`rippling.detect() reads past the locale/embed in ${url}`);
+    } else {
+      fail(`rippling.detect(${url}) returned ${JSON.stringify(located)}`);
+    }
+  }
+  // Paths on the host that are not boards.
+  for (const url of ['https://ats.rippling.com/cdn-cgi/challenge-platform/scripts/jsd/main.js',
+    'https://ats.rippling.com/api/v2/board/acme/jobs', 'https://ats.rippling.com/en-GB/embed']) {
+    if (rippling.detect({ name: 'X', careers_url: url }) === null) pass(`rippling.detect() claims no board in ${url}`);
+    else fail(`rippling.detect(${url}) should return null`);
   }
 
   // detect() also works when careers_url is just /<slug> (no /jobs suffix).
@@ -176,6 +194,17 @@ try {
     pass('rippling.fetch() passes redirect:"error" to fetchJson (SSRF guard)');
   } else {
     fail(`rippling.fetch() should pass redirect:"error", got: ${JSON.stringify(capturedOpts)}`);
+  }
+
+  const sentHeaders = new Headers(capturedOpts?.headers);
+  if (sentHeaders.get('user-agent') === BROWSER_LIKE_USER_AGENT
+      && sentHeaders.get('accept') === 'application/json'
+      && sentHeaders.get('accept-language') === 'en-US,en;q=0.9'
+      && sentHeaders.get('referer') === 'https://ats.rippling.com/acme-corp/jobs'
+      && !sentHeaders.has('origin')) {
+    pass('rippling.fetch() sends the browser-like headers with the board page as referer and no origin');
+  } else {
+    fail(`rippling.fetch() headers = ${JSON.stringify([...sentHeaders])}`);
   }
 
   if (fetched.length === 4 && fetched[0]?.company === 'Acme') {

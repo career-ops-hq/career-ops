@@ -27,7 +27,7 @@
  *
  * Usage:
  *   node fix-slugs.mjs               # dry run (default, safe) — prints the diff, writes nothing
- *   node fix-slugs.mjs --dry-run     # same as above, explicit
+ *   node fix-slugs.mjs --dry-run     # preview, even with --fix or --apply
  *   node fix-slugs.mjs --fix         # write the resolved slugs back to portals.yml
  *   node fix-slugs.mjs --apply       # alias for --fix
  *   node fix-slugs.mjs --file <path> # use a specific portals file
@@ -56,7 +56,7 @@ const VALUE_FLAGS = ['--file'];
 
 const USAGE = `Usage:
   node fix-slugs.mjs               # dry run (default, safe) — prints the diff, writes nothing
-  node fix-slugs.mjs --dry-run     # same as above, explicit
+  node fix-slugs.mjs --dry-run     # preview, even with --fix or --apply
   node fix-slugs.mjs --fix         # write the resolved slugs back to portals.yml
   node fix-slugs.mjs --apply       # alias for --fix
   node fix-slugs.mjs --file <path> # use a specific portals file
@@ -311,7 +311,11 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
  * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>}}
  */
 export function computeFixes(rawText, results, { dateStr = localToday() } = {}) {
-  const { lines, blocks } = splitCompanyBlocks(rawText);
+  // A CRLF file keeps its "\r" on every line after split('\n'), so the field
+  // regexes (`.*$`) never match and a fix left the old careers_url/api lines in
+  // place beside the new ones. Edit on LF and restore the original line ending.
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const { lines, blocks } = splitCompanyBlocks(eol === '\n' ? rawText : rawText.replace(/\r\n/g, '\n'));
   const blocksByName = new Map(blocks.map((b) => [b.name, b]));
 
   // Pair each resolvable result with its block first, WITHOUT applying any
@@ -355,7 +359,7 @@ export function computeFixes(rawText, results, { dateStr = localToday() } = {}) 
   // should read like the verify-portals run, not our bottom-to-top processing order).
   const fixes = results.map((r) => fixesByName.get(r.name)).filter(Boolean);
 
-  return { text: lines.join('\n'), fixes };
+  return { text: lines.join(eol), fixes };
 }
 
 function printDiff(fixes, { dryRun }) {
@@ -384,8 +388,8 @@ async function main() {
 
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
 
-  const fix = args.includes('--fix') || args.includes('--apply');
-  const dryRun = !fix; // default is always safe — writing requires an explicit flag
+  const requestedWrite = args.includes('--fix') || args.includes('--apply');
+  const dryRun = args.includes('--dry-run') || !requestedWrite;
 
   const fileVal = flagValue(args, '--file');
   const filePath = resolve(fileVal || DEFAULT_PORTALS_PATH);

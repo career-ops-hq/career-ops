@@ -10,7 +10,7 @@
 //
 // Run:  node --test tests/employers-inbox.test.mjs
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,23 +31,42 @@ const run = (cwd, args = [], env = {}) => spawnSync(process.execPath, [VALIDATOR
 const DATE = '2026-11-10';
 const TODAY = employerRegistryToday();
 
-/** A scratch checkout with a copy of the real registry and the given inbox files. */
-function withInbox(files, body) {
-  const dir = mkdtempSync(join(tmpdir(), 'co-employers-inbox-'));
-  try {
-    copyEmployerRegistry(dir);
-    mkdirSync(join(dir, INBOX_DIR), { recursive: true });
-    for (const [name, content] of Object.entries(files)) {
-      const text = typeof content === 'string' ? content : `${content.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n')}\n`;
-      writeFileSync(join(dir, INBOX_DIR, name), text);
-    }
-    return body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+// One copy of the real registry for the whole file: copying all of it per test
+// was most of this suite's time on Windows. The validator only reads it (this
+// file never passes --write-changelog), so each test gets a fresh inbox/ and
+// nothing else.
+let registryCopy = null;
+after(() => { if (registryCopy) rmSync(registryCopy, { recursive: true, force: true, maxRetries: 10 }); });
+
+/** The shared registry copy, with no inbox/. */
+function registryWithoutInbox() {
+  if (!registryCopy) {
+    registryCopy = mkdtempSync(join(tmpdir(), 'co-employers-inbox-'));
+    copyEmployerRegistry(registryCopy);
   }
+  rmSync(join(registryCopy, INBOX_DIR), { recursive: true, force: true });
+  return registryCopy;
+}
+
+/** The shared registry copy with the given inbox files. */
+function withInbox(files, body) {
+  const dir = registryWithoutInbox();
+  mkdirSync(join(dir, INBOX_DIR), { recursive: true });
+  for (const [name, content] of Object.entries(files)) {
+    const text = typeof content === 'string' ? content : `${content.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n')}\n`;
+    writeFileSync(join(dir, INBOX_DIR, name), text);
+  }
+  return body(dir);
 }
 const validate = (dir) => validateRegistry({ root: dir, today: TODAY });
-const at = (findings) => findings.map((f) => `${f.file.replace(`${INBOX_DIR}/`, '')}:${f.line}: ${f.message}`);
+// The cross-ATS slug-collision aggregate the validator now emits on the
+// committed registry (seeds/employers-validate.mjs) is a known, stable
+// warning, not a finding this suite is about; everything else must still
+// match exactly.
+const SLUG_COLLISION = /board slug\(s\) appear on more than one ATS under different employer names/;
+const at = (findings) => findings
+  .filter((f) => !SLUG_COLLISION.test(f.message))
+  .map((f) => `${f.file.replace(`${INBOX_DIR}/`, '')}:${f.line}: ${f.message}`);
 
 const NEW = [
   { ats: 'greenhouse', board: 'acmerobotics', name: 'Acme Robotics', website: 'acmerobotics.example' },
@@ -191,21 +210,19 @@ test('a valid inbox passes, with no warning, and the CLI reports it', () => with
 test('a pull request that only adds an inbox file passes --base against the registry it targets', () => withInbox({ [`${DATE}-octocat.ndjson`]: UNLISTED }, (dir) => {
   const r = run(dir, ['--base', ROOT]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '');
+  // The only stderr the committed registry may bring along is the known
+  // cross-ATS slug-collision aggregate; an inbox-only PR adds nothing else.
+  const rest = r.stderr.split('\n').filter(Boolean).filter((l) => !SLUG_COLLISION.test(l));
+  assert.deepEqual(rest, []);
 }));
 
 test('the registry without inbox/ is valid: the directory is optional', () => {
   // A copy with no inbox/ at all. The real tree has one while contributions wait, and
   // its files carry the dates they were made on, which TODAY (read from boards/ and
   // contributions/ only) knows nothing of.
-  const dir = mkdtempSync(join(tmpdir(), 'co-employers-inbox-'));
-  try {
-    copyEmployerRegistry(dir);
-    assert.equal(existsSync(join(dir, INBOX_DIR)), false);
-    assert.deepEqual(validate(dir).errors, []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = registryWithoutInbox();
+  assert.equal(existsSync(join(dir, INBOX_DIR)), false);
+  assert.deepEqual(validate(dir).errors, []);
 });
 
 test('bad lines are errors on their own line, and the rest of the file is still read', () => withInbox({
@@ -372,7 +389,7 @@ test('in GitHub Actions, inbox errors are annotations and the summary counts the
   assert.equal(r.status, 1);
   assert.ok(r.stdout.includes(`::error file=employers/inbox/${DATE}-octocat.ndjson,line=2::unknown key "foo"`), r.stdout);
   assert.ok(r.stdout.includes(`::warning file=employers/inbox/${DATE}-octocat.ndjson,line=3::1 board is already in the registry`), r.stdout);
-  assert.match(readFileSync(summary, 'utf8'), /\*\*Failed\*\*: 1 error, 1 warning\./);
+  assert.match(readFileSync(summary, 'utf8'), /\*\*Failed\*\*: 1 error, 2 warnings\./);
 }));
 
 test('the step summary of a valid registry with an inbox says how many boards wait in it', () => {

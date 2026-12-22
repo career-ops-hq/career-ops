@@ -3,7 +3,8 @@
  * ollama-eval.mjs — Ollama-powered Job Offer Evaluator for career-ops
  *
  * Local, free, private alternative to the Claude-based pipeline.
- * Reads evaluation logic from modes/oferta.md + modes/_shared.md,
+ * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
+ * market layers language.modes_dir selects, via lib/eval-mode-files.mjs),
  * reads the user's resume from cv.md, and evaluates a Job Description
  * passed as a CLI argument or file.
  *
@@ -26,16 +27,20 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
-import { outputLanguageInstruction, parseOutputLanguage } from './profile-language.mjs';
+import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
+import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -65,8 +70,6 @@ const DATA_ROOT = getCareerOpsRoot();
 // Paths
 // ---------------------------------------------------------------------------
 const PATHS = {
-  shared:  join(ROOT, 'modes', '_shared.md'),
-  oferta:  join(ROOT, 'modes', 'oferta.md'),
   cv:      join(DATA_ROOT, 'cv.md'),
   profile: join(DATA_ROOT, 'modes', '_profile.md'),
   custom:  join(DATA_ROOT, 'modes', '_custom.md'),
@@ -148,9 +151,44 @@ if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_
 }
 let saveReport = true;
 
+// Value flags are read through lib/cli-flags.mjs, which sees both
+// `--flag value` and `--flag=value`. The loop that read them before matched each
+// flag only as its own token, so `--model=qwen3:8b` was skipped and the run used
+// the default model, `--url=...` the default server and `--posting-url=...` no
+// URL at all, each without a word. A flag with an empty or missing value was
+// skipped the same way; it now stops the run before the server is contacted.
+const VALUE_FLAGS = ['--file', '--model', '--url', '--posting-url'];
+// Every occurrence is checked before any is used, so in `--model=a --model` the
+// second flag's missing value stops the run rather than going unnoticed.
+args.forEach((arg, i) => {
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) return;
+  const value = arg === flag ? args[i + 1] : flagValue([arg], flag);
+  if (value === undefined || !value.trim() || value.startsWith('--')) {
+    console.error(`❌  ${flag} requires a value`);
+    process.exit(1);
+  }
+});
+if (args.includes('--no-save')) saveReport = false;
+
+// One pass in argument order, as the loop this replaces made: each occurrence
+// is read for its own value, so a later `--model` overrides an earlier one and
+// `--file a.txt --file b.txt` reads b.txt. The JD is the --file contents and the
+// words that are not a flag's value; the word after a value flag in the space
+// form is that flag's value, not JD text.
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--file' && args[i + 1]) {
-    const filePath = args[++i];
+  const arg = args[i];
+  const flag = VALUE_FLAGS.find((name) => hasFlag([arg], name));
+  if (!flag) {
+    if (!arg.startsWith('--')) jdText += (jdText ? '\n' : '') + arg;
+    continue;
+  }
+  const value = arg === flag ? args[++i] : flagValue([arg], flag);
+  if (flag === '--model') modelName = value;
+  else if (flag === '--url') baseUrl = value.replace(/\/$/, '');
+  else if (flag === '--posting-url') postingUrl = value;
+  else {
+    const filePath = value;
     if (!existsSync(filePath)) {
       console.error(`❌  File not found: ${filePath}`);
       process.exit(1);
@@ -162,16 +200,6 @@ for (let i = 0; i < args.length; i++) {
       console.error(`    ${err.message}`);
       process.exit(1);
     }
-  } else if (args[i] === '--model' && args[i + 1]) {
-    modelName = args[++i];
-  } else if (args[i] === '--url' && args[i + 1]) {
-    baseUrl = args[++i].replace(/\/$/, '');
-  } else if (args[i] === '--posting-url' && args[i + 1]) {
-    postingUrl = args[++i];
-  } else if (args[i] === '--no-save') {
-    saveReport = false;
-  } else if (!args[i].startsWith('--')) {
-    jdText += (jdText ? '\n' : '') + args[i];
   }
 }
 
@@ -179,6 +207,11 @@ if (!jdText) {
   console.error('❌  No Job Description provided. Run with --help for usage.');
   process.exit(1);
 }
+
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
 
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
@@ -280,13 +313,19 @@ try {
 // ---------------------------------------------------------------------------
 console.log('\n📂  Loading context files...');
 
-const sharedContext = readFile(PATHS.shared, 'modes/_shared.md');
-const ofertaLogic   = readFile(PATHS.oferta, 'modes/oferta.md');
 const cvContent     = readFile(PATHS.cv,     'cv.md');
 const profileContent = readFile(PATHS.profile, 'modes/_profile.md');
 // _custom.md is optional: an absent file is a valid end state, so no warning.
 const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
 const profileYml    = readFile(PATHS.profileYml, 'config/profile.yml');
+// language.modes_dir picks the market layers read on top of the English canon.
+const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
+for (const warning of modeFiles.warnings) console.warn(`⚠️   ${warning}`);
+const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
+  modeFiles,
+  (rel) => readFile(join(ROOT, rel), rel),
+);
+console.log(`🧭  Mode files: ${describeEvalModeFiles(modeFiles)}`);
 const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
 
 // ---------------------------------------------------------------------------
@@ -314,6 +353,16 @@ if (budgetReport.compressed) {
   console.log(`⚠️  Token budget: ${budgetReport.totalTokens} tokens exceeds ${budgetReport.budget} limit by ${budgetReport.totalTokens - budgetReport.budget}`);
 } else {
   console.log(`📊  Token budget: ${budgetReport.totalTokens} tokens (within ${budgetReport.budget} limit)`);
+}
+
+// An over-budget prompt is a request Ollama truncates: the report comes back
+// short or missing blocks, and it reads as a bad model rather than a bad
+// setting. Stop before the chat request and name the setting that would fit.
+// numCtx is also options.num_ctx below, so the window printed is the one sent.
+if (budgetReport.overBudget) {
+  console.error(`❌  The prompt is ${budgetReport.afterTokens} tokens after compression, ${budgetReport.afterTokens - budgetReport.budget} over the ${budgetReport.budget}-token budget.`);
+  console.error(`    OLLAMA_NUM_CTX is ${numCtx}; set it to at least ${budgetReport.neededMaxTokens}, or shorten the CV, the JD, or the mode files.`);
+  process.exit(1);
 }
 
 const systemPrompt = `You are career-ops, an AI-powered job search assistant.
@@ -360,7 +409,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` },
+      { role: 'user',   content: `${posting.blockG}${untrustedInput(jdText)}` },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client
@@ -450,6 +499,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');

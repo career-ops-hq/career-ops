@@ -5,6 +5,8 @@ import {
   parseAllowedHosts,
   parseAllowedOrigins,
 } from "@/lib/origin-guard.mjs";
+import { careerOpsRoot } from "@/lib/career-ops";
+import { dataRootGate, refusalPage } from "@/lib/data-root-gate.mjs";
 
 // Single choke point over everything the dashboard serves. Every request is
 // gated on the same-origin + loopback guard before it can reach a route handler
@@ -30,6 +32,20 @@ export function proxy(req: NextRequest) {
   });
   if (!decision.ok) {
     return NextResponse.json({ error: decision.reason }, { status: decision.status });
+  }
+  // After the origin guard, never before it: the refusal names a folder on the
+  // user's disk, which a caller the guard refuses has no business reading.
+  const refused = dataRootGate(req.nextUrl.pathname, careerOpsRoot);
+  if (refused?.api) {
+    // The status and body /api/run already sent for this case.
+    return NextResponse.json({ error: refused.message }, { status: 400 });
+  }
+  if (refused) {
+    // The page itself, not a rewrite to one: see refusalPage() for why.
+    return new NextResponse(refusalPage(refused.message), {
+      status: 400,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
   }
   return NextResponse.next();
 }

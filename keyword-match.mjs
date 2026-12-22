@@ -32,9 +32,11 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveUserPath } from './path-resolver.mjs';
 
 export { resolveUserPath };
-import { extractSkills } from './skill-extract.mjs';
+import { CANONICAL, canonicalize, extractSkills } from './skill-extract.mjs';
 import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { headingText, normalizePandocLine, toPlainText } from './lib/cv-markdown.mjs';
+import { NEXT_REPORT_SECTION_RE } from './lib/jd-archive-section.mjs';
+import { decodeEntities } from './providers/_html-entities.mjs';
 
 // A normal path stays readable. A space or other shell syntax is quoted so the
 // example stays one argument.
@@ -69,7 +71,26 @@ export const SYNONYMS = [
  * @returns {string} Normalized text.
  */
 export function normalizeText(s) {
-  return String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+  return String(s).toLowerCase().normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The boundary-delimited pattern for one normalized term. A space between two
+ * words of the term also matches a hyphen in the text: the keyword "full
+ * stack" finds "Full-Stack", which an exact match missed, telling the
+ * candidate to add a keyword the CV already carries. The rule runs one way
+ * only. A hyphenated spelling in the text is always the compound, but a spaced
+ * one can be ordinary prose: "fine tuning the funnel" must not count as the
+ * skill "Fine-tuning" (see AMBIGUOUS_LOWER_CANONICAL). So a hyphen in the term
+ * stays a hyphen, and a missing separator ("fullstack") is still another word.
+ *
+ * @param {string} t - A term already passed through normalizeText().
+ * @returns {RegExp} A global pattern.
+ */
+function termPattern(t) {
+  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu, '[ -]');
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
 }
 
 /**
@@ -86,9 +107,7 @@ export function countOccurrences(term, text) {
   const t = normalizeText(term);
   if (!t) return 0;
   const hay = normalizeText(text);
-  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g');
-  const matches = hay.match(re);
+  const matches = hay.match(termPattern(t));
   return matches ? matches.length : 0;
 }
 
@@ -113,10 +132,35 @@ export function variantForms(term) {
   return [...forms];
 }
 
+// Build unambiguous reverse-alias equivalence groups from skill-extract's
+// CANONICAL table so AT-least equivalent surface spellings (e.g. ".NET"<->"dotnet",
+// "C#"<->"C Sharp", "scikit-learn"<->"sklearn", "Hugging Face"<->"HuggingFace")
+// match consistently without duplicating synonym tables or pulling everyday verbs.
+// 'fine-tuning': its "fine tuning" spelling is ordinary funnel/ops prose, and
+// skill-extract only recognizes the skill in context (FINE_TUNING_PATTERN), so
+// it never expands unconditionally.
+const AMBIGUOUS_LOWER_CANONICAL = new Set(['go', 'excel', 'fine-tuning']);
+// Skills whose bare display name is an everyday word ("programmatic access to
+// the API"): their media aliases stay equivalent to each other, but the bare
+// name itself is not added as a search term.
+const BARE_NAME_EXCLUDED = new Set(['programmatic']);
+const CANONICAL_GROUPS = new Map();
+for (const [alias, canon] of Object.entries(CANONICAL)) {
+  const canonKey = normalizeText(canon);
+  if (AMBIGUOUS_LOWER_CANONICAL.has(canonKey)) continue;
+  let group = CANONICAL_GROUPS.get(canonKey);
+  if (!group) {
+    group = new Set(BARE_NAME_EXCLUDED.has(canonKey) ? [] : [canonKey]);
+    CANONICAL_GROUPS.set(canonKey, group);
+  }
+  group.add(normalizeText(alias));
+}
+
 /**
  * All surface forms to search for a keyword: its own plural variants plus the
- * variants of every member of any synonym group one of those forms belongs to,
- * so `LLMs` reaches the group that `LLM` is in.
+ * variants of every member of any synonym group or canonical skill alias group
+ * one of those forms belongs to, so `LLMs` reaches `LLM` and `scikit-learn`
+ * reaches `sklearn`.
  *
  * @param {string} keyword - JD keyword.
  * @returns {string[]} Distinct surface forms.
@@ -132,6 +176,18 @@ export function expandTerms(keyword) {
       for (const v of variantForms(member)) terms.add(v);
     }
   }
+  const canonKey = normalizeText(canonicalize(k));
+  if (canonKey === 'go') {
+    terms.add('golang');
+  } else {
+    const aliasGroup = CANONICAL_GROUPS.get(canonKey);
+    if (aliasGroup) {
+      for (const member of aliasGroup) {
+        if (member === k) continue;
+        for (const v of variantForms(member)) terms.add(v);
+      }
+    }
+  }
   return [...terms];
 }
 
@@ -143,8 +199,21 @@ export function expandTerms(keyword) {
  * @returns {number} Occurrence count.
  */
 export function keywordCount(keyword, text) {
+  const hay = normalizeText(text);
+  // Collect every match span across all surface forms, then count the spans
+  // that do not overlap: "React.js" and its variant forms hit the same text.
+  const spans = [];
+  for (const term of expandTerms(keyword)) {
+    const t = normalizeText(term);
+    if (!t) continue;
+    for (const m of hay.matchAll(termPattern(t))) spans.push([m.index, m.index + m[0].length]);
+  }
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   let total = 0;
-  for (const term of expandTerms(keyword)) total += countOccurrences(term, text);
+  let end = -1;
+  for (const [from, to] of spans) {
+    if (from >= end) { total++; end = to; }
+  }
   return total;
 }
 
@@ -270,7 +339,16 @@ export function cvTermsNotInJd(keywords, cvText, { html = false } = {}) {
     if (headingMarker) {
       const level = headingMarker[1].length;
       const heading = headingText(line, level);
-      if (/^(?:skills?|technical skills|core competencies|competencies)$/i.test(heading || '')) {
+      // A trailing colon (`## Skills:`, `## Core Competencies：`) is punctuation,
+      // not part of the name — the same reading isExperienceHeading() gives an
+      // Experience heading (#9545). Without it the section was never read and
+      // the review list came back empty, which reads as "nothing missing".
+      // With the colon outside the emphasis (`## *Skills*:`) toPlainText left
+      // the asterisks around the name, so a wrapper the colon removal exposes
+      // is stripped too.
+      const title = String(heading ?? '').normalize('NFC').trim().replace(/\s*[:\uFF1A]$/, '')
+        .replace(/^(\*{1,3}|_{1,3})(\S(?:.*?\S)?)\1$/, '$2').trim();
+      if (/^(?:skills?|technical skills|core competencies|competencies)$/i.test(title)) {
         skillsLevel = skillsLevel === null ? level : Math.min(skillsLevel, level);
       }
       else if (skillsLevel !== null && level <= skillsLevel) skillsLevel = null;
@@ -554,18 +632,27 @@ export function extractKeywords(reportText) {
 
 /**
  * The report's archived job description: the text under
- * `## Job Description (archived verbatim)` up to the next level-2 heading, or
+ * `## Job Description (archived verbatim)` up to the next report section, or
  * the `jds/` file that section points to (modes/oferta.md, JD archival).
+ *
+ * The section ends at a known report heading (NEXT_REPORT_SECTION_RE, the
+ * boundary check-jd-archive.mjs uses), not at any `## ` line: a posting pasted
+ * verbatim keeps its own `## Requirements` or `## Responsibilities` headings,
+ * and cutting there dropped every skill listed under them.
  *
  * @param {string} reportText - Full report markdown.
  * @param {string} root - Directory that holds `jds/`.
  * @returns {string} The JD text, or '' when the report has no archive.
  */
 export function archivedJdText(reportText, root) {
-  const m = /^## Job Description\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(String(reportText || ''));
+  const text = String(reportText || '');
+  const m = /^## Job Description\b[^\n]*\n/m.exec(text);
   if (!m) return '';
-  const section = m[1].trim();
-  if (!/^See jds\/\S+ for the full archive\b/.test(section)) return m[1];
+  const rest = text.slice(m.index + m[0].length);
+  const end = rest.search(NEXT_REPORT_SECTION_RE);
+  const body = end === -1 ? rest : rest.slice(0, end);
+  const section = body.trim();
+  if (!/^See jds\/\S+ for the full archive\b/.test(section)) return body;
   const pointer = /^See (jds\/[A-Za-z0-9][\w.-]*) for the full archive\b/.exec(section);
   if (!pointer) return '';
   const jdPath = join(root, pointer[1]);
@@ -576,30 +663,22 @@ export function archivedJdText(reportText, root) {
  * Strip HTML to plain text (zero-dependency) so a tailored CV emitted as HTML
  * (e.g. /tmp/cv-{candidate}-{company}.html from pdf mode) can be scanned as the
  * final, sent document. Removes script/style blocks, drops tags, and decodes
- * the handful of entities that appear in CV templates.
+ * character references in the remaining text.
  *
  * @param {string} html - HTML source.
  * @returns {string} Visible text.
  */
 export function htmlToText(html) {
-  return String(html || '')
+  const text = String(html || '')
     // Strip comments first so a comment can't shelter a tag from the strips below.
     .replace(/<!--[\s\S]*?-->/g, ' ')
     // Match the full opening tag (incl. attributes) before the lazy body, and
-    // tolerate whitespace in the closing tag — a stricter filter CodeQL accepts.
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
-    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag))
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    // Decode &amp; LAST so a nested entity like &amp;lt; resolves to the literal
-    // "&lt;" rather than being re-decoded into a "<" tag character.
-    .replace(/&amp;/gi, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
+    // accept whitespace or attributes in the closing tag, as browsers do (</script\t\n bar>).
+    // The {0,256} cap keeps a long run of unclosed end tags linear.
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]{0,256}>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]{0,256}>/gi, ' ')
+    .replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag));
+  return decodeEntities(text).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -690,11 +769,19 @@ export function keywordsFromJdText(jdText) {
 
 /**
  * @param {string} url
- * @param {null | { text: string, title?: string, ats?: string }} fetchResult
+ * @param {null | { text: string, title?: string, ats?: string, closed?: boolean, evidence?: string }} fetchResult
  * @param {{ code: string, error?: string } | null} [failure]
  * @returns {JdBody}
  */
 export function gateUrlJdResult(url, fetchResult, failure = null) {
+  if (fetchResult?.closed) {
+    return {
+      ok: false,
+      code: 'unavailable',
+      url,
+      message: `Posting looks unavailable (the ATS says it is closed: ${fetchResult.evidence}).`,
+    };
+  }
   if (!fetchResult) {
     return {
       ok: false,
@@ -741,7 +828,7 @@ export async function resolveUrlJdBody(url, { textCap = TEXT_CAP, timeoutMs = TI
   // Dynamic import: browser-extract pulls Playwright via liveness-browser.
   const { fetchJdViaKnownApi, jdFailure } = await import('./browser-extract.mjs');
   const result = await fetchJdViaKnownApi(url, textCap, timeoutMs);
-  const failure = result ? jdFailure(result, textCap) : null;
+  const failure = result && !result.closed ? jdFailure(result, textCap) : null;
   return gateUrlJdResult(url, result, failure);
 }
 

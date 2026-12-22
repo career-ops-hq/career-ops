@@ -55,6 +55,9 @@
  * every tenant this session — if a tenant's detail fetches all 404, set
  * `jobBoardId` explicitly in portals.yml for that entry.
  *
+ * An entry may carry its own `title_filter:` block, which replaces the global
+ * one for that board as it does for a tracked_companies entry in scan.mjs.
+ *
  * Usage:
  *   node scan-dayforce.mjs
  *   node scan-dayforce.mjs --dry-run
@@ -79,6 +82,7 @@ import {
   buildLocationFilter,
   buildContentFilterOrExit,
   buildTitleGate,
+  entryTitleFilterConfig,
   buildCountryEligibilityFilter,
   buildVisaFilter,
   loadCandidateCountry,
@@ -93,9 +97,10 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { htmlToText } from './providers/_html-to-text.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { BOT_CHALLENGE_PATTERNS } from './liveness-core.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
+import { exitIfEveryTargetFailed } from './lib/scan-exit.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -210,7 +215,7 @@ export function validateJobPostingId(v) {
  * abort the whole scan — the caller logs and skips it.
  *
  * @param {any} entry
- * @returns {{ name: string, tenant: string, board: string, culture: string, jobBoardId: string } | null}
+ * @returns {{ name: string, tenant: string, board: string, culture: string, jobBoardId: string, title_filter?: object } | null}
  */
 export function normalizeBoardEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
@@ -228,7 +233,9 @@ export function normalizeBoardEntry(entry) {
   if (!validateCulture(culture)) return null;
   if (!validateJobBoardId(jobBoardId)) return null;
 
-  return { name, tenant, board, culture, jobBoardId };
+  // #7244. An entry's own title_filter replaces the global one for that board.
+  const hasOwnTitleFilter = entry.title_filter && typeof entry.title_filter === 'object' && !Array.isArray(entry.title_filter);
+  return { name, tenant, board, culture, jobBoardId, ...(hasOwnTitleFilter ? { title_filter: entry.title_filter } : {}) };
 }
 
 /**
@@ -350,14 +357,30 @@ export function buildJobDescriptionText(content) {
  * @param {string[]} [argv]
  */
 export function parseArgs(argv = process.argv.slice(2)) {
-  const tenantIdx = argv.indexOf('--tenant');
-  if (tenantIdx !== -1 && (argv[tenantIdx + 1] === undefined || argv[tenantIdx + 1].startsWith('--'))) {
-    throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
+  // Every --tenant is read, left to right, in both `--tenant gnghcm` and
+  // `--tenant=gnghcm` forms. flagValue() returns only the first one, so a later
+  // bare `--tenant`, `--tenant=` or `--tenant --debug` was never looked at and
+  // `--tenant a --tenant` scanned tenant a with no word that the second was bad.
+  // The operand of a spaced --tenant is consumed even when it starts with a dash,
+  // so it is reported as a bad value rather than read as the next flag.
+  const tenants = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg !== '--tenant' && !String(arg).startsWith('--tenant=')) continue;
+    const value = arg === '--tenant' ? argv[++i] : arg.slice('--tenant='.length);
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      throw new Error('--tenant requires a value, e.g. --tenant gnghcm');
+    }
+    tenants.push(value);
   }
+  if (new Set(tenants).size > 1) {
+    throw new Error(`--tenant given more than once with different values (${tenants.join(', ')}); pass one`);
+  }
+  const tenant = tenants[0];
   return {
     dryRun: argv.includes('--dry-run'),
     debug: argv.includes('--debug'),
-    singleTenant: tenantIdx !== -1 ? argv[tenantIdx + 1] : null,
+    singleTenant: tenant ?? null,
   };
 }
 
@@ -401,8 +424,27 @@ export function loadConfig(portalsPath = PORTALS_PATH, singleTenant = null) {
     matchedTitleKeywords: (title) => matchedTitleKeywords(title, config.title_filter),
   };
 
+  // #7244. A board carrying its own title_filter gets its own title decision,
+  // built the way scan.mjs builds it for a tracked company.
+  const boardFilters = new WeakMap();
+  const filtersForBoard = (board) => {
+    if (!board?.title_filter) return filters;
+    const cached = boardFilters.get(board.title_filter);
+    if (cached) return cached;
+    const raw = entryTitleFilterConfig(board.title_filter, config.title_filter);
+    const entryTitleFilter = buildTitleFilter(raw);
+    const compiled = {
+      ...filters,
+      titleFilter: entryTitleFilter,
+      titleGate: buildTitleGate(raw, contentFilter, entryTitleFilter),
+      matchedTitleKeywords: (title) => matchedTitleKeywords(title, raw),
+    };
+    boardFilters.set(board.title_filter, compiled);
+    return compiled;
+  };
+
   // The recheck window scan.mjs applies to the same seen set.
-  return { boards, invalidCount, filters, historyPolicy: scanHistoryPolicy(config) };
+  return { boards, invalidCount, filters, filtersForBoard, historyPolicy: scanHistoryPolicy(config) };
 }
 
 // ── Fetch helpers (all run through page.request — same context, same cookies) ──
@@ -563,7 +605,7 @@ export async function scanBoard(page, boardCfg, filters = {}, { debug = false } 
       if (!filters.contentFilter(listDescription, [], { titleMissed: true })) { titleSkipped.push(skipped); continue; }
     } else if (!filters.contentFilter(listDescription, filters.matchedTitleKeywords(title))) { contentSkipped.push(skipped); continue; }
     if (!filters.countryEligibilityFilter(listDescription)) { countryEligibilitySkipped.push(skipped); continue; }
-    if (!filters.visaFilter(listDescription)) { visaSkipped.push(skipped); continue; }
+    if (!filters.visaFilter(listDescription, listLocation)) { visaSkipped.push(skipped); continue; }
 
     shortlisted.push({ jobPostingId, title, listLocation, listDescription, url });
   }
@@ -653,12 +695,51 @@ export async function scanBoardWithRetry(boardCfg, filters, {
   return { result: null, error: lastError };
 }
 
+/**
+ * Fold one board's result into the run's lists. Only an admitted offer enters
+ * `seen`: a board's own filters may reject a posting that another board's
+ * filters accept, so a skip never blocks a later board's offer for that URL.
+ * A posting skipped by one board and admitted by another, in either order, is
+ * not also recorded as skipped.
+ * @param {any} result
+ * @param {string} company
+ * @param {{ seen: Set<string>, titleSkipped: any[], locationSkipped: any[], contentSkipped: any[], countryEligibilitySkipped: any[], visaSkipped: any[], dupeSkipped: any[], newOffers: any[] }} acc
+ */
+export function foldBoardResult(result, company, acc) {
+  const pairs = [
+    [result.titleSkipped, acc.titleSkipped],
+    [result.locationSkipped, acc.locationSkipped],
+    [result.contentSkipped, acc.contentSkipped],
+    [result.countryEligibilitySkipped, acc.countryEligibilitySkipped],
+    [result.visaSkipped, acc.visaSkipped],
+  ];
+  // A posting an earlier board admitted in this run is not also recorded as
+  // skipped when a later board's own filters reject it.
+  // A duplicate offer passed a board's filters too, so it counts as admitted.
+  const admitted = new Set([...acc.newOffers, ...acc.dupeSkipped].map((offer) => seenJobKey(offer.url)));
+  for (const [skips, into] of pairs) {
+    for (const skip of skips) {
+      if (admitted.has(seenJobKey(skip.url))) continue;
+      into.push({ ...skip, source: 'dayforce', company });
+    }
+  }
+  for (const offer of result.found) {
+    const key = seenJobKey(offer.url);
+    const duplicate = acc.seen.has(key);
+    if (duplicate) acc.dupeSkipped.push(offer);
+    else { acc.seen.add(key); acc.newOffers.push(offer); }
+    for (const into of [acc.titleSkipped, acc.locationSkipped, acc.contentSkipped, acc.countryEligibilitySkipped, acc.visaSkipped]) {
+      for (let i = into.length - 1; i >= 0; i--) if (seenJobKey(into[i].url) === key) into.splice(i, 1);
+    }
+  }
+}
+
 // ── Main ─────────────────────────────────────────────────────────────
 
 async function main() {
   const { dryRun, debug, singleTenant } = parseArgs();
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
-  const { boards, invalidCount, filters, historyPolicy } = loadConfig(PORTALS_PATH, singleTenant);
+  const { boards, invalidCount, filtersForBoard, historyPolicy } = loadConfig(PORTALS_PATH, singleTenant);
 
   if (invalidCount > 0) {
     console.log(`  Skipping ${invalidCount} malformed dayforce_boards entr${invalidCount === 1 ? 'y' : 'ies'} (bad tenant/board/culture/jobBoardId)`);
@@ -673,6 +754,7 @@ async function main() {
   const date = localToday();
 
   let totalFound = 0;
+  let boardsRead = 0;
   const newOffers = [];
   const titleSkipped = [];
   const locationSkipped = [];
@@ -685,7 +767,7 @@ async function main() {
   for (const boardCfg of boards) {
     process.stdout.write(`  Scanning ${boardCfg.tenant}/${boardCfg.board}... `);
 
-    const { result, error } = await scanBoardWithRetry(boardCfg, filters, { debug });
+    const { result, error } = await scanBoardWithRetry(boardCfg, filtersForBoard(boardCfg), { debug });
 
     if (!result) {
       errors.push({ tenant: boardCfg.tenant, error: error?.message ?? String(error) });
@@ -693,21 +775,12 @@ async function main() {
       continue;
     }
 
+    boardsRead++;
+
     totalFound += result.totalFound;
     process.stdout.write(`${result.totalFound} found, ${result.found.length} passed filters\n`);
 
-    for (const skip of result.titleSkipped) { seen.add(seenJobKey(skip.url)); titleSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.locationSkipped) { seen.add(seenJobKey(skip.url)); locationSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.contentSkipped) { seen.add(seenJobKey(skip.url)); contentSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.countryEligibilitySkipped) { seen.add(seenJobKey(skip.url)); countryEligibilitySkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-    for (const skip of result.visaSkipped) { seen.add(seenJobKey(skip.url)); visaSkipped.push({ ...skip, source: 'dayforce', company: boardCfg.name }); }
-
-    for (const offer of result.found) {
-      const key = seenJobKey(offer.url);
-      if (seen.has(key)) { dupeSkipped.push(offer); continue; }
-      seen.add(key);
-      newOffers.push(offer);
-    }
+    foldBoardResult(result, boardCfg.name, { seen, titleSkipped, locationSkipped, contentSkipped, countryEligibilitySkipped, visaSkipped, dupeSkipped, newOffers });
   }
 
   if (!dryRun) {
@@ -752,6 +825,9 @@ async function main() {
   }
 
   console.log('\n→ Run /career-ops pipeline to evaluate new offers.');
+
+  // A run that read no board at all is an outage: exit 2 like scan.mjs (#5720).
+  exitIfEveryTargetFailed({ attempted: boards.length, read: boardsRead, unit: 'Dayforce board', thing: 'board' });
 }
 
 // Guarded like every sibling scanner (scan-hn.mjs, scan-interamt.mjs,
@@ -771,22 +847,23 @@ browser via Playwright.
   --dry-run       scan and report, write nothing to the pipeline or history
   --debug         keep the browser visible and log each navigation
   --help, -h      show this message
+
+Exit status: 0 when the scan ran, 1 on a configuration or fatal error, 2 when every board failed.
 `;
 
 if (isMainModule(import.meta.url)) {
-  // No `valueFlags` for --tenant, deliberately. Declaring it would accept
-  // `--tenant=gnghcm`, and parseArgs() reads the value by `indexOf('--tenant')`
-  // plus the next argv slot — so the `=` form is silently ignored and the run
-  // scans every board instead of the one asked for. A tenant name never starts
-  // with `-`, which is the only case valueFlags exists to protect, so the space
-  // form needs nothing here.
-  //
-  // It also keeps parseArgs()'s own message for a missing value ("--tenant
-  // requires a value, e.g. --tenant gnghcm"), which says more than
-  // requireOperand's generic line — the trade lib/cli-flags.mjs documents.
-  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE);
+  // --tenant takes a value, so it is a valueFlag: validateFlags rejects any
+  // `--flag=value` form of a flag that is not declared one, which would stop
+  // `--tenant=gnghcm` here before parseArgs() could read it. parseArgs() reads
+  // both forms through flagValue(). requireOperand reports a value-less
+  // `--tenant` here with the shared "--tenant requires a value" line (exit 1);
+  // parseArgs() still rejects an empty or dash-led value and a repeated flag
+  // with different values, with its own message.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: ['--tenant'], requireOperand: true });
   main().catch(err => {
     console.error('Fatal:', err.message);
-    process.exit(1);
+    // process.exitCode, not process.exit(): on Windows Node 24 aborts when
+    // process.exit() runs right after a request (nodejs/node#56645, #3788).
+    process.exitCode = 1;
   });
 }

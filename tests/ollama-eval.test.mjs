@@ -14,6 +14,7 @@
 // Each case drives the real CLI against a mock Ollama that captures the request and replies
 // with newline-delimited JSON, the shape the native /api/chat streaming endpoint produces.
 import { createServer } from 'http';
+import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
 import { execFile } from 'child_process';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
@@ -55,7 +56,7 @@ async function run({ env = {}, trailingNewline = true, cleanCwd = false }) {
     });
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnSafePort(server);
   const port = server.address().port;
 
   // dotenv reads .env from the child's cwd and does not override values already in the
@@ -110,14 +111,16 @@ if (streamed.body?.options?.num_ctx === 65536) pass('OLLAMA_NUM_CTX=65536 reache
 else fail(`expected num_ctx 65536, got ${JSON.stringify(streamed.body?.options)}`);
 
 const dflt = await run({ env: {}, cleanCwd: true });
-if (dflt.body?.options?.num_ctx === 32768) pass('unset OLLAMA_NUM_CTX keeps the 32768 default');
-else fail(`expected the 32768 default, got ${JSON.stringify(dflt.body?.options)}`);
+// The full canon no longer fits the 32768 default, so an unset window is
+// observable as the stop message, not as a request (see #8698).
+if (/OLLAMA_NUM_CTX is 32768; set it to at least \d+/.test(dflt.stdout + dflt.stderr)) pass('unset OLLAMA_NUM_CTX keeps the 32768 default, and the over-budget prompt stops');
+else fail(`expected the 32768 default in the stop message, got ${JSON.stringify(dflt.body?.options)}\n${(dflt.stdout + dflt.stderr).slice(-400)}`);
 
 // --- regression: a final line with no trailing newline --------------------------------
 // The first cut of the streaming parser only flushed on '\n', so a body ending mid-line was
 // dropped and the run failed with "Ollama returned an empty response". Ollama terminates
 // every chunk with a newline, which is exactly why live runs never surfaced it.
-const noNewline = await run({ env: { OLLAMA_NUM_CTX: '32768' }, trailingNewline: false });
+const noNewline = await run({ env: { OLLAMA_NUM_CTX: '65536' }, trailingNewline: false });
 const tailAll = noNewline.stdout + noNewline.stderr;
 if (/VERDICT:\s*4\/5/.test(tailAll)) pass('flushes a final chunk that has no trailing newline');
 else fail(`unterminated final line dropped. tail: ${tailAll.trim().split('\n').slice(-2).join(' | ')}`);

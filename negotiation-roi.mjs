@@ -68,7 +68,7 @@ import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { parseStories } from './lib/story-bank.mjs';
 import { parseStoryBlocks } from './story-provenance-check.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -87,19 +87,35 @@ const CV_PATH = join(DATA_ROOT, 'cv.md');
 // would talk about a recurring work task, not calendar days).
 const FREQUENCY_MAP = {
   daily: 260, weekly: 52, biweekly: 26, 'bi-weekly': 26,
-  monthly: 12, quarterly: 4, annually: 1, yearly: 1,
+  semimonthly: 24, monthly: 12, quarterly: 4, semiannually: 2, annually: 1, yearly: 1,
 };
 
 // Ordered so the first match wins; longer/more-specific phrases first so
 // "every other week" isn't swallowed by a looser "week" pattern.
+// A cadence word with a count in front ("semi-monthly", "twice weekly",
+// "bi-monthly", "half-yearly") is not the bare cadence: read as one, it
+// annualizes at the wrong rate. The two unambiguous ones have their own rows.
+// The rest match nothing here ("bi-monthly" is every two months or twice a
+// month), so the frequency comes from --frequency/--occurrences or not at all.
+// The count check guards every row and every form of a cadence ("twice every
+// week", "three times every two weeks", "a couple of times daily"). It names the count words rather than any word before
+// "times", so "we review response times weekly" still reads weekly.
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)(?:\s+of)?\s+times)[\s-]*)`;
+const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
-  { re: /\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/i, key: 'biweekly' },
-  { re: /\bdaily\b|\bevery\s+day\b|\beach\s+day\b/i, key: 'daily' },
-  { re: /\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/i, key: 'weekly' },
-  { re: /\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/i, key: 'monthly' },
-  { re: /\bquarterly\b|\bevery\s+quarter\b/i, key: 'quarterly' },
-  { re: /\bannually\b|\byearly\b|\bevery\s+year\b|\bonce\s+a\s+year\b/i, key: 'annually' },
+  { re: counted(/\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/), key: 'biweekly' },
+  { re: counted(/\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/), key: 'semimonthly' },
+  { re: counted(/\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/), key: 'semiannually' },
+  { re: counted(/\bdaily\b|\bevery\s+day\b|\beach\s+day\b/), key: 'daily' },
+  { re: counted(/\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/), key: 'weekly' },
+  { re: counted(/\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/), key: 'monthly' },
+  { re: counted(/\bquarterly\b|\bevery\s+quarter\b/), key: 'quarterly' },
+  { re: counted(/\b(?:annually|yearly)\b|\bevery\s+year\b|\bonce\s+a\s+year\b/), key: 'annually' },
 ];
+
+// Hyphen look-alikes (U+2010-U+2015, minus sign, small/fullwidth hyphen-minus)
+// read as "-", so "semi\u2013monthly" with an en dash is semi-monthly.
+const DASH_LIKE_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 
 const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 
@@ -108,7 +124,7 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // Second unit is OPTIONAL and inherits the first ("8 hours to 2" — the
 // example this issue was filed with). `[^.\n\d]{0,40}?` keeps the connector
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
-const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)?\b/gi;
+const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -164,6 +180,10 @@ export function extractQuantifiedClaims(storyText, storyTitle) {
 // ── Verification gate (the v1 safety boundary) ───────────────────────
 
 const HOUR_UNIT_FAMILY = ['hour', 'hours', 'hr', 'hrs', 'h'];
+const MINUTE_UNIT_FAMILY = ['minute', 'minutes', 'min', 'mins'];
+
+const isMinutes = (unit) => /^min/i.test(unit ?? '');
+const inHours = ({ value, unit }) => (isMinutes(unit) ? value / 60 : value);
 
 function numberVariants(value, unitFamily) {
   const num = String(value);
@@ -180,17 +200,17 @@ function escapeRegExp(s) {
 }
 
 // Boundary-aware match: a numeric variant like "8 hours" must NOT match
-// inside "18 hours", and "60%" must NOT match inside "160%". Plain substring
-// matching (`includes`) is unbounded and lets a candidate's story-bank claim
-// "verify" against an unrelated, larger number in cv.md — the exact
-// fabrication-into-negotiation gap this gate exists to close. A negative
-// lookbehind/lookahead for an adjacent digit (or decimal point) rules that
-// out while still matching the variant anywhere else in the text.
+// inside "18 hours", "1,200 hours", or "8 high-availability", and "60%" must
+// NOT match inside "160%" or "0.60%", while still matching sentence-ending
+// forms such as "60%." and "2h.". Plain substring matching (`includes`) is
+// unbounded and lets a candidate's story-bank claim "verify" against an
+// unrelated figure or word in cv.md — the exact fabrication-into-negotiation
+// gap this gate exists to close.
 function anyVariantInText(variants, text) {
   const hay = text.toLowerCase();
   return variants.some((v) => {
     const escaped = escapeRegExp(v.toLowerCase());
-    const re = new RegExp(`(?<![\\d.])${escaped}(?![\\d.])`, 'i');
+    const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_.])(?<!\\d,)${escaped}(?![\\p{L}\\p{M}\\p{N}_])`, 'iu');
     return re.test(hay);
   });
 }
@@ -215,7 +235,7 @@ export function verifyClaim(claim, cvText) {
   const text = String(cvText || '');
   if (claim.type === 'time-reduction') {
     const beforeVariants = numberVariants(claim.before.value, HOUR_UNIT_FAMILY);
-    const afterVariants = numberVariants(claim.after.value, HOUR_UNIT_FAMILY);
+    const afterVariants = numberVariants(claim.after.value, isMinutes(claim.after.unit) ? MINUTE_UNIT_FAMILY : HOUR_UNIT_FAMILY);
     const verified = cvSentences(text).some((sentence) =>
       anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence));
     return { verified, checkedVariants: [...beforeVariants, ...afterVariants] };
@@ -234,8 +254,9 @@ export function verifyClaim(claim, cvText) {
  * @returns {{ occurrencesPerYear: number, source: string } | null}
  */
 export function resolveFrequency(storyText, opts) {
+  const text = storyText.replace(DASH_LIKE_RE, '-');
   for (const { re, key } of FREQUENCY_TEXT_PATTERNS) {
-    if (re.test(storyText)) {
+    if (re.test(text)) {
       return { occurrencesPerYear: FREQUENCY_MAP[key], source: `story text ("${key}")` };
     }
   }
@@ -269,9 +290,9 @@ export function resolveWage(storyText, opts) {
 export function computeCalculation(claim, storyText, opts) {
   if (claim.type !== 'time-reduction') return { calculation: null, reason: 'percent-only claim: no time baseline to convert into hours saved (out of scope for v1)' };
 
-  const hoursSaved = claim.before.value - claim.after.value;
+  const hoursSaved = inHours(claim.before) - inHours(claim.after);
   if (!(hoursSaved > 0)) {
-    return { calculation: null, reason: `not a time reduction (before ${claim.before.value}h is not greater than after ${claim.after.value}h)` };
+    return { calculation: null, reason: `not a time reduction (before ${inHours(claim.before)}h is not greater than after ${inHours(claim.after)}h)` };
   }
 
   const wageResolved = resolveWage(storyText, opts);
@@ -281,7 +302,7 @@ export function computeCalculation(claim, storyText, opts) {
 
   const freqResolved = resolveFrequency(storyText, opts);
   if (!freqResolved) {
-    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|monthly|quarterly|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
+    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
   }
 
   const annualValue = hoursSaved * wageResolved.hourlyWage * freqResolved.occurrencesPerYear;
@@ -696,6 +717,11 @@ function main() {
     console.error('Error: --occurrences requires a value.');
     process.exit(1);
   }
+  const frequencyRaw = flagValue(args, '--frequency');
+  if (hasFlag(args, '--frequency') && !frequencyRaw) {
+    console.error('Error: --frequency requires a value.');
+    process.exit(1);
+  }
 
   if (!existsSync(STORY_BANK_PATH)) {
     console.error(`Error: ${STORY_BANK_PATH} not found.`);
@@ -713,7 +739,7 @@ function main() {
   }
   const wage = wageParsed.value;
 
-  const frequency = flagValue(args, '--frequency') ?? null;
+  const frequency = frequencyRaw ?? null;
   if (frequency && !Object.hasOwn(FREQUENCY_MAP, frequency)) {
     console.error(`Error: --frequency must be one of ${Object.keys(FREQUENCY_MAP).join(', ')}, got "${frequency}"`);
     process.exit(1);
@@ -739,23 +765,25 @@ function main() {
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
+const KNOWN_FLAGS = ['--summary', '--wage', '--frequency', '--occurrences', '--self-test', '--help', '-h'];
+const VALUE_FLAGS = ['--wage', '--frequency', '--occurrences'];
+
 const USAGE = `Usage:
   node negotiation-roi.mjs [--summary] [--wage <n>] [--frequency <unit>] [--occurrences <n>] [--self-test]
 
   --summary             human-readable output instead of JSON
   --wage <n>            wage used for the annualized estimate
-  --frequency <unit>    daily|weekly|biweekly|monthly|quarterly|annually|yearly
+  --frequency <unit>    daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually|yearly
   --occurrences <n>     occurrences per year, instead of --frequency
   --self-test           run the built-in checks
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work, and before --help: `--help --bogus` must still error
+  // rather than exit 0. validateFlags rejects unknown flags first and then
+  // handles --help itself.
+  // requireOperand stays off: main() keeps its own per-flag missing-value
+  // messages (#2950), recorded in OWN_GUARD in tests/validate-flags-value-operand.test.mjs.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   main();
 }

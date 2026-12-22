@@ -30,9 +30,9 @@ language:
   modes_dir: modes/nb
 ```
 
-Søker du parallelt i flere markeder, kan `modes_dir` være en liste (f.eks. `[modes/nb, modes/da]`); den første er primærmarkedet. Se "Multiple simultaneous target markets" i AGENTS.md.
+Søker du parallelt i flere markeder, kan `modes_dir` være en liste (f.eks. `[modes/nb, modes/da]`); den første er primærmarkedet. Se "Multiple simultaneous target markets" i `modes/_markets.md`.
 
-Minn Claude på det i første sesjon ("Se i `profile.yml`, jeg har konfigurert `language.modes_dir`"). Claude bruker da de norske modene automatisk.
+career-ops-ruteren leser `language.modes_dir` fra `config/profile.yml` i hver sesjon og laster modene fra `modes/nb/` selv. Du trenger ikke minne agenten på det.
 
 ## Hvilke modes er oversatt?
 
@@ -45,7 +45,7 @@ Denne første iterasjonen dekker de fire modene med størst effekt. Hver fil er 
 | `soknad.md` | `modes/apply.md` (EN) | Live-assistent for utfylling av søknadsskjemaer |
 | `pipeline.md` | `modes/pipeline.md` (EN) | URL-innboks / Second Brain for innsamlede annonser |
 
-Filnavnene er norske: `stilling` (stillingen som evalueres) og `soknad` (søknaden, uten ø så filnavnet holder seg til ASCII). `pipeline.md` beholder navnet, som i de andre markedene. Brukeren sier fortsatt "evaluer denne stillingen" eller "hjelp meg med søknaden"; AGENTS.md → Language Modes kobler modene til filene.
+Filnavnene er norske: `stilling` (stillingen som evalueres) og `soknad` (søknaden, uten ø så filnavnet holder seg til ASCII). `pipeline.md` beholder navnet, som i de andre markedene. Brukeren sier fortsatt "evaluer denne stillingen" eller "hjelp meg med søknaden"; `modes/_markets.md` → "Market sets" kobler modene til filene.
 
 **Hvorfor fullstendige oversettelser?** Med `language.modes_dir: modes/nb` lastes `modes/nb/_shared.md` i stedet for `modes/_shared.md`, og `soknad.md` i stedet for `modes/apply.md`. Et tynt markedslag ville derfor miste regler som bare står i de engelske filene: poengsystemet, North Star 1 for umatchede roller, delegering til subagenter, unattended runs, preflighten i søknadsflyten og liveness-sjekken i pipelinen. Endres en engelsk fil, viser `node i18n-drift.mjs --lang nb` hvilke seksjoner som må følge etter.
 

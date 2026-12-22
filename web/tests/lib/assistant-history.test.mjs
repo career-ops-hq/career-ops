@@ -52,3 +52,8 @@ test('a profile or scan-target confirmation still saving is saved as unconfirmed
   assert.deepEqual(clean[0].parts, [{ type: 'note', text: 'Set your scan targets to: Engineer? (unconfirmed: the write had not finished)' }]);
   assert.doesNotMatch(clean[0].parts[0].text, /\(done\)/);
 });
+
+test('a confirmed batch that launched no workers remains not started in history', () => {
+  const clean = cleanMessages([{ role: 'assistant', parts: [{ type: 'confirm', cid: 'c4', summary: 'Evaluate 2 Fixture Co postings?', state: 'not-started' }] }]);
+  assert.deepEqual(clean[0].parts, [{ type: 'note', text: 'Evaluate 2 Fixture Co postings? (not started)' }]);
+});

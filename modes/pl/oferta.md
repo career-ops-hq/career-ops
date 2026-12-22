@@ -9,6 +9,7 @@ Gdy kandydat wkleja ofertę (tekst lub URL), ZAWSZE dostarcz wszystkie bloki: oc
 Ten plik to warstwa polskiego rynku: słownictwo, weryfikacje rynkowe i szablon reportu. Przebieg jest kanoniczny, z `modes/oferta.md`. Przeczytaj ten plik przed blokiem A i zastosuj poniższe sekcje tak, jak są tam zapisane:
 
 - **Unattended runs**, **Liveness gate** (przy URL-ach LinkedIn najpierw AGENTS.md -> **LinkedIn JD loading guard**), **Local public facts reuse**, **Blacklist gate**, **Dealbreaker gate** i **Agency confirmation gate** -- wszystkie przed blokiem A. Bramka, która zatrzymuje, zatrzymuje także tutaj.
+- **GitHub evidence freshness**: po bramkach, przed blokiem A, uruchom raz `node evidence-freshness.mjs`. Worker batch go nie uruchamia, tylko czyta wynik runnera (`batch/batch-prompt.md` -> Step 1.7). Przy `"stale": true` przetłumacz angielski `notice` skryptu na `language.output` i zrób z niego pierwszą linię odpowiedzi, a po nim dodaj odpowiednik pytania "Uruchomić `expand` i ocenić ponownie?" w `language.output`; kontynuuj ocenę bez czekania (w unattended run nie pytaj). Przy każdym innym wyniku nic nie mów. Nigdy nie uruchamiaj stąd `expand` ani `github-evidence.mjs` i nigdy nie zmieniaj z powodu tego sprawdzenia oceny, bloku ani decyzji. Wynik zapisz w polu Machine Summary `evidence_freshness`; tylko przy stale dodaj do nagłówka raportu linię `**GitHub evidence:**`.
 - **Bounded Research Budget**: maksymalnie 5 zapytań WebSearch łącznie dla bloków D i G, bez `deep`, bez subagentów.
 - Szczegółowe reguły kroku 0 i bloków A-G (wskazane przy każdym bloku poniżej), **Verdict (lead)**, **Risk Summary**, **Cover Letter Draft** i **Post-evaluation**.
 
@@ -139,7 +140,7 @@ Sygnały (szczegóły w `modes/oferta.md` -> Block G):
 - **Tabela sygnałów:** każdy sygnał z ustaleniem i wagą (Positive / Neutral / Concerning)
 - **Kontekst:** zastrzeżenia (rola niszowa, sektor publiczny, rekrutacja ciągła itd.)
 
-**Prior-contact FYI (nie wpływa na score):** uruchom `node company-history.mjs --company "<firma>"` i postępuj według `responsiveness.label`, jak opisano w `modes/oferta.md`. Nie zmienia ani score, ani Assessment.
+**Prior-contact FYI (nie wpływa na score):** nigdy nie wpisuj nazwy firmy w wiersz poleceń, nawet w cudzysłowie (może zawierać `$`, backticki, cudzysłowy lub `;`): zapisz `{"company": "…"}` narzędziem do plików w pliku JSON, uruchom `node company-history.mjs --input {json-file}` i postępuj według `responsiveness.label`, jak opisano w `modes/oferta.md`. Nie zmienia ani score, ani Assessment.
 
 **Przypadki szczególne:** sektor publiczny i uczelnie (60-90 dni to norma), rekrutacja ciągła, role niszowe i kierownicze, startupy z niejasnym zakresem. Bez daty i bez innych sygnałów ostrzegawczych: `Proceed with Caution` z notą o ograniczonych danych -- nigdy `Suspicious` bez dowodów.
 
@@ -184,7 +185,7 @@ Zapisz pełną ocenę w `reports/{###}-{company-slug}-{YYYY-MM-DD}.md`.
 - `{YYYY-MM-DD}` = dzisiejsza data
 - Przez agencję bez znanego pracodawcy (#1596): slug `confidential-{agency-slug}`. Pliku nigdy nie przemianowuj, gdy pracodawca stanie się znany.
 
-Nazwy pól w nagłówku (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`) oraz `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` i `## Job Description (archived verbatim)` zostają po angielsku: skrypty i widok webowy odczytują je po nazwie.
+Nazwy pól w nagłówku (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF`, `GitHub evidence`) oraz `## Machine Summary`, `## Risk Summary`, `## Score Evidence`, `## Keyword Coverage` i `## Job Description (archived verbatim)` zostają po angielsku: skrypty i widok webowy odczytują je po nazwie.
 
 **Format reportu:**
 
@@ -200,6 +201,7 @@ Nazwy pól w nagłówku (`Date`, `URL`, `Archetype`, `Score`, `Legitimacy`, `PDF
 **Legitimacy:** {High Confidence | Proceed with Caution | Suspicious}
 **Work Auth:** {✅ Sponsors | ➖ Not needed | ⚠️ Unstated | ⛔ No sponsorship}
 **PDF:** {ścieżka lub w toku}
+**GitHub evidence:** {`notice` ze sprawdzenia, przetłumaczony na `language.output`; ta linia tylko przy stale}
 
 {zdanie o aplikacji, skopiowane słowo w słowo}
 

@@ -24,6 +24,13 @@ const ANSWERS = {
   // A filter's answer, for both address families or IPv4 only.
   'analytics.example': ['0.0.0.0', '::'],
   'pixel.example': ['0.0.0.0'],
+  // NordVPN's Threat Protection answers from 192.0.0.0/24, the IETF protocol
+  // assignments block, which no host is ever given.
+  'nordvpn-blocked.example': ['192.0.0.88'],
+  // The same answer next to its DNS64 form, on an IPv6-only network.
+  'nordvpn-dns64.example': ['192.0.0.88', '64:ff9b::c000:58'],
+  // Next door to that block, but ordinary LAN space: still a guard hit.
+  'lan.example': ['192.168.0.88'],
   // A hosts-file blocklist: getaddrinfo reads the file, DNS does not.
   'hosts-file.example': ['93.184.216.34', '0.0.0.0'],
   'internal.example': ['10.0.0.1'],
@@ -65,7 +72,7 @@ function postingPage(requestUrl, navigation) {
 
 const restore = setHostResolver(async (hostname) => ANSWERS[hostname] ?? []);
 try {
-  for (const host of ['analytics.example', 'pixel.example', 'hosts-file.example']) {
+  for (const host of ['analytics.example', 'pixel.example', 'nordvpn-blocked.example', 'nordvpn-dns64.example', 'hosts-file.example']) {
     const label = `a tracker answered ${ANSWERS[host].join(' and ')}`;
     const page = postingPage(`https://${host}/collect.js`, false);
     const verdict = await checkUrlLiveness(page, POSTING_URL);
@@ -78,7 +85,7 @@ try {
 
   // Any other private address is still an egress-guard hit about the page,
   // even next to a filter's answer.
-  for (const [host, ip] of [['internal.example', '10.0.0.1'], ['loopback-too.example', '0.0.0.0']]) {
+  for (const [host, ip] of [['internal.example', '10.0.0.1'], ['lan.example', '192.168.0.88'], ['loopback-too.example', '0.0.0.0']]) {
     const label = `a subresource answered ${ANSWERS[host].join(' and ')}`;
     const page = postingPage(`https://${host}/widget.js`, false);
     const verdict = await checkUrlLiveness(page, POSTING_URL);

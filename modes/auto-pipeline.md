@@ -18,7 +18,7 @@ node capture-jd.mjs --find '<url>'
 
 **Quote untrusted values for the shell.** The URL comes from outside: wrap each one in single quotes, replacing every embedded `'` with `'\''`, and never place them inside double quotes, where `$(...)`, backticks and `$VAR` still expand. It prints the capture path, or nothing when there is no capture (exit 0 either way). It resolves `jds/` against the data root, so it works with `CAREER_OPS_DATA_DIR`.
 
-If it returns a `.md`/`.txt`/`.html` capture with real JD text, read it with the Read tool and use it as Step 0's JD — no browser, no WebFetch, no WebSearch. Only fall through to the priority order below when there is no capture, or the capture has no usable text. Two consequences: this is a **source** shortcut, not a liveness one, so Step 0.5 must not present the capture as fresh evidence (record `**Verification:** unconfirmed (captured JD)` and keep the ordinary LinkedIn/aggregator employer-confirmation rules). A usable captured JD therefore proceeds past Step 0.5 with that marker; it is **not** the "JD unavailable" stop condition, which applies only when no real JD text exists; and it does not consume the LinkedIn one-attempt budget, because no LinkedIn request happened.
+If it returns a `.md`/`.txt`/`.html` capture, pass it to the **integrity gate** below as `--in` and read only the cleaned output; when that holds real JD text, it is Step 0's JD — no browser, no WebFetch, no WebSearch. Only fall through to the priority order below when there is no capture, or the capture has no usable text. Two consequences: this is a **source** shortcut, not a liveness one, so Step 0.5 must not present the capture as fresh evidence (record `**Verification:** unconfirmed (captured JD)` and keep the ordinary LinkedIn/aggregator employer-confirmation rules). A usable captured JD therefore proceeds past Step 0.5 with that marker; it is **not** the "JD unavailable" stop condition, which applies only when no real JD text exists; and it does not consume the LinkedIn one-attempt budget, because no LinkedIn request happened.
 
 **LinkedIn URLs:** first apply AGENTS.md → **LinkedIn JD loading guard (#4121)**. Reuse any earlier extraction from `pipeline`; the one-attempt budget spans mode handoffs and overrides the generic CLI/browser/WebFetch fallback chain below. A stuck skeleton is JD unavailable, not a closed job. Without a real JD, stop here and request pasted text or a permitted employer/ATS source; do not continue to Step 1–Step 5.
 
@@ -34,6 +34,14 @@ If it returns a `.md`/`.txt`/`.html` capture with real JD text, read it with the
 
 **If the input is JD text** (not a URL): use directly, without needing to fetch.
 
+**Integrity gate (always, #46).** Every JD Step 0 produced (capture, Playwright snapshot, extractor or API output, WebFetch/WebSearch result, pasted text) passes through the posting guard before Step 1 reads it. Create a fresh private temporary directory (unique name, owner-only permissions, one per run, so parallel evaluations of the same company and role stay apart) and save the JD there as `jd.txt`; a capture is passed by its own path. Then run:
+
+```bash
+node posting-guard.mjs --in <dir>/jd.txt --out <dir>/jd.clean.txt --verdict
+```
+
+Evaluate and archive `jd.clean.txt` from here on, and hand the `**Integrity:**` line it printed to Block G (`modes/oferta.md`). `--verdict` keeps the findings, which quote the hidden text the guard removed, out of the session. A flagged verdict never stops the run. A non-zero exit means the guard did not run: stop before Step 1 and say so; never evaluate the raw text.
+
 **Session title:** apply the router's **Session Title** rule (`SKILL.md`, #5303) in an interactive session when the host allows it. The session is `Career-ops eval (fetching)` while this step reads the JD. Once a real JD gives the role and employer, rename it to `{Role}, {Company} (evaluating)`, then to `{Role}, {Company} (CV)` at Step 3, and end on plain `{Role}, {Company}` after Step 5. A gate that stops the run (Steps 0.5 to 0.7, or Step 1's agency question) ends it on `(on hold)` instead. An undisclosed-employer agency posting waits for Step 1's **Agency confirmation handoff**, then becomes `{Role}, via {Agency}`. Inside a scan's `pipeline` run, the scan's counter title applies until one posting remains.
 
 ## Step 0.5 — Liveness gate
@@ -45,7 +53,7 @@ Before running any evaluation, confirm the posting is still live. The Step 0 Pla
    - **active posting evidence:** title/role + a real job description or an application/apply path
    - **closed posting evidence:** expired/closed/"no longer accepting applications", missing JD with only nav/footer after the iframe check below, hard redirect to a generic careers/search page, or 404/410
 2. An empty `main` or nav/footer-only snapshot is **inconclusive** when the page contains an iframe. Company careers pages commonly embed an Ashby board (`jobs.ashbyhq.com`), or another ATS, in an iframe that loads after the outer page. Wait briefly and take one fresh snapshot; inspect the iframe content directly if the browser tool exposes it. If the iframe still cannot be read, do not infer that the posting is closed from the empty outer page alone. Try the Step 0 fallback sources or ask the candidate for the JD.
-3. If the posting has confirmed closed evidence or is a dead/fallback shell after that check, first invalidate any resolved strong-identity job-facts cache using `evaluation-cache.mjs --invalidate` only when the liveness verdict has an explicit closure code (`http_gone`, `expired_url`, `expired_body`, or `listing_page`); `insufficient_content` and the weak `expired_body_soft` signal remain inconclusive (see **Local job-facts cache (#1025)** in `batch/batch-prompt.md`). Then **stop here**: do not run Step 1–Step 4. Tell the candidate the link is dead, and if the entry came from `data/pipeline.md`, mark it `- [x] ~~Company | Role~~ — oferta nieaktywna`.
+3. If the posting has confirmed closed evidence or is a dead/fallback shell after that check, first invalidate any resolved strong-identity job-facts cache using `evaluation-cache.mjs --invalidate` only when the liveness verdict has an explicit closure code (`http_gone`, `expired_url`, `expired_body`, or `listing_page`); `insufficient_content` and the weak `expired_body_soft` signal remain inconclusive (see **Local job-facts cache (#1025)** in `batch/batch-prompt.md`). Then **stop here**: do not run Step 1–Step 4. Tell the candidate the link is dead, and if the entry came from a pipeline inbox (`data/pipeline.md`, or the lane file that `modes/pipeline.md` resolves as `{INBOX}`), mark it in that file as `- [x] ~~URL | Company | Role~~ — posting inactive` When `language.output` differs from this file's language, write the marker text in the output language.
 4. If only JD text was pasted (no URL), there is no link to verify — skip the gate and proceed.
 
 Do not continue to Step 1 until this gate is resolved.
@@ -56,7 +64,7 @@ Do not continue to Step 1 until this gate is resolved.
 
 If `data/blacklist.md` exists, check both the posting's company and posting URL against it before running any evaluation — the file is the candidate's own do-not-apply list (user layer, opt-in; absent file = skip this gate). For `Scope: company` (also the default for blank or unsupported scopes), match the company case- and punctuation-insensitively. For `Scope: domain`, treat the Company cell as a hostname suffix: compare it with the posting URL's hostname, ignoring case and a trailing dot, and match only the exact host or a subdomain (`ibm.com` matches `jobs.ibm.com`, never `notibm.com`). Keep dots and hyphens distinct. If the URL is missing or invalid, domain rules cannot match; still check company rules.
 
-On a hit, **stop before Step 1** and surface the candidate's own recorded decision: tell them which entry matched and quote their recorded reason ("{Company} is on your blacklist (since {Since}): *{Reason}*. Do you still want me to evaluate it?"). Wait for an explicit answer — never silently refuse, never silently proceed. The candidate's call always wins (same HITL spirit as the score < 4.0 rule): an explicit yes continues to Step 1 as normal; anything else stops the pipeline here, and if the entry came from `data/pipeline.md`, mark it `- [x] ~~Company | Role~~ — blacklisted`. A blacklist entry never changes any score.
+On a hit, **stop before Step 1** and surface the candidate's own recorded decision: tell them which entry matched and quote their recorded reason ("{Company} is on your blacklist (since {Since}): *{Reason}*. Do you still want me to evaluate it?"). Wait for an explicit answer — never silently refuse, never silently proceed. The candidate's call always wins (same HITL spirit as the score < 4.0 rule): an explicit yes continues to Step 1 as normal; anything else stops the pipeline here, and if the entry came from a pipeline inbox (`data/pipeline.md`, or the lane file that `modes/pipeline.md` resolves as `{INBOX}`), mark it in that file as `- [x] ~~URL | Company | Role~~ — blacklisted`. A blacklist entry never changes any score.
 
 ## Step 0.7 — Dealbreaker gate
 
@@ -117,7 +125,7 @@ If the final score is >= 4.5, generate a draft of responses for the application 
 **Framework per question:**
 - **Why this role?** → "Your [specific thing] maps directly to [specific thing I built]."
 - **Why this company?** → Mention something specific about the company. "I've been using [product] for [time/purpose]."
-- **Relevant experience?** → A quantified proof point. "Built [X] that [metric]. Sold the company in 2025."
+- **Relevant experience?** → A quantified proof point. "Built [X] that [metric]."
 - **Good fit?** → "I sit at the intersection of [A] and [B], which is exactly where this role lives."
 - **How did you hear?** → Honest: "Found through [portal/scan], evaluated against my criteria, and it scored highest."
 
@@ -125,8 +133,8 @@ If the final score is >= 4.5, generate a draft of responses for the application 
 
 ## Step 5 — Update Tracker
 
-Record it in the tracker the way `oferta` does ("Record in tracker"): a tracker-addition TSV merged by `node merge-tracker.mjs`, never a row written into `data/applications.md` by hand. Fill every field, including the Report link and PDF as ✅.
+Record it in the tracker the way `oferta` does ("Record in tracker"): a tracker-addition TSV merged by `node merge-tracker.mjs`, never a row written into `data/applications.md` by hand. Fill every field, including the Report link. Set the PDF field to ✅ when the PDF was generated and ❌ when it failed.
 
-**If an artifact-generation step fails after the JD and gates are resolved**, continue with the next ones and mark the failed step as pending in the tracker. An unavailable JD or unresolved liveness/confirmation gate stops the pipeline before evaluation and all artifact/tracker writes.
+**If an artifact-generation step fails after the JD and gates are resolved**, continue with the next ones and mark the failed step as pending in the tracker. An unavailable JD or unresolved liveness/confirmation gate stops the pipeline before evaluation and all artifact/tracker writes. One exception: in an unattended run, a dealbreaker hit on a posting that is not agency-mediated writes only the gate's SKIP tracker row (Step 0.7). An agency-mediated posting writes nothing.
 
 **Last step: the community ask (interactive runs only).** When `auto-pipeline` runs on its own, not inside `pipeline` (which asks once, at the end of its run), and this run saved its evaluation report, finish with `node community-asks.mjs next` and follow `modes/_community-asks.md`.

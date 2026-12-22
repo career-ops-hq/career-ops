@@ -26,8 +26,8 @@ import { readFileSync, existsSync, statSync, realpathSync, writeFileSync, symlin
 import { join, dirname, relative, resolve, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { rankSkipBlockers, parseRequirementImportance } from './skip-blockers.mjs';
@@ -102,7 +102,9 @@ function readTextIfExists(path) {
 // a v1 gap list and a v2 one are not comparable — a gap "appearing" in v2 may
 // simply be a word the v1 vocabulary could not see, and a gap "closing" may be
 // an employer name that v1 mistook for a skill.
-export const SCHEMA_VERSION = 2;
+// v3 (2026-12-11): a cv.md link counts by its text, not its URL, so a skill
+// named only in a link target is a gap in v3 where v2 counted it as known.
+export const SCHEMA_VERSION = 3;
 
 // Reports below this global score count as "low fit" — the population whose
 // gaps matter most. Matches the apply threshold in Ethical Use (CLAUDE.md).
@@ -112,6 +114,7 @@ const LOW_FIT_SCORE = 4.0;
 // upskill, jd-skill-gap, and analyze-patterns share ONE source of truth. Re-
 // exported here so existing importers of extractSkills keep working unchanged.
 import { extractSkills } from './skill-extract.mjs';
+import { collapseMarkdownLinks } from './verify-cv-facts.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity as validateResolvedAddresses } from './liveness-browser.mjs';
@@ -210,6 +213,10 @@ export function stripMarkdownComments(raw) {
  * aggregate and targeted paths cannot drift — the drift class #1896 exists to
  * prevent.
  *
+ * A markdown link in cv.md counts by its text, not its target, as in
+ * jd-skill-gap and keyword-match: a repo slug like `kafka-terraform-operator`
+ * in a URL is not a skill the CV shows a reader.
+ *
  * @param {string} cvRaw       raw cv.md (or cv-example.md)
  * @param {string} profileRaw  raw config/profile.yml
  * @param {(err: Error) => void} [onProfileParseFailure]  forwarded to yamlValueText
@@ -217,7 +224,7 @@ export function stripMarkdownComments(raw) {
  */
 export function knownSkillsText(cvRaw, profileRaw, onProfileParseFailure) {
   return [
-    stripMarkdownComments(cvRaw),
+    collapseMarkdownLinks(stripMarkdownComments(cvRaw)),
     yamlValueText(profileRaw, onProfileParseFailure),
   ].join('\n');
 }
@@ -266,21 +273,6 @@ export function readOptionalText(filePath) {
 }
 
 // --- Machine Summary + Gap table parsing ---
-// Mirrors analyze-patterns.mjs (duplicated by design, see header comment).
-function parseMachineSummary(content) {
-  const fenceMatch = machineSummarySection(content).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (!fenceMatch) return null;
-  const raw = fenceMatch[1].trim();
-  if (!raw) return null;
-  try {
-    const parsed = loadYaml(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeList(value) {
   if (Array.isArray(value)) return value.map(v => String(v).trim()).filter(Boolean);
   if (value === null || value === undefined || value === '') return [];
@@ -293,13 +285,15 @@ function normalizeList(value) {
  * gapText concatenates every gap description (hard stops, soft gaps, Gap
  * table rows) — the haystack the skill tokenizer runs over.
  */
-export function parseReportGaps(content) {
+export function parseReportGaps(rawContent) {
+  // Reports saved with CRLF endings: the gap-table pattern's `.*?\n` cannot cross a CR.
+  const content = String(rawContent ?? '').replace(/\r\n?/g, '\n');
   const gapDescriptions = [];
   let score = null;
   let hasMachineSummary = false;
   let requirements = [];
 
-  const summary = parseMachineSummary(content);
+  const summary = loadMachineSummary(content);
   if (summary) {
     hasMachineSummary = true;
     if (typeof summary.score === 'number' && Number.isFinite(summary.score)) score = summary.score;
@@ -493,10 +487,12 @@ function analyze(minReports) {
     reportsRead += 1;
     const { score, gapText, hasMachineSummary, requirements } = parseReportGaps(content);
     if (hasMachineSummary) reportsWithMachineSummary += 1;
-    const trackerScore = parseFloat(row.score);
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(row.score);
     parsedReports.push({
       num: row.num,
-      score: Number.isFinite(trackerScore) ? trackerScore : score,
+      score: trackerScore > 0 ? trackerScore : score,
       gapText,
       date: row.date,
       state: resolveCanonicalStateId(row.status, states),
@@ -849,9 +845,23 @@ if (isMain) {
   // `--min-reports --summary` read '--summary' as the count, parseInt gave NaN
   // and the aggregate branch silently fell back to 5 — a gap map for a threshold
   // nobody asked for, at exit 0. `--url-text --help` printed usage and exited 0
-  // before the "provide a valid URL" check below could run (#2961). The
-  // non-numeric fallback (`--min-reports abc` → 5) is separate behaviour and is
-  // deliberately left alone here.
+  // before the "provide a valid URL" check below could run (#2961).
+  //
+  // A given --min-reports must be a positive integer. parseInt read
+  // `--min-reports abc`, `0`, `-1` and `""` as the default of 5, and `2x` as 2,
+  // so a typo gave a gap map for a threshold nobody asked for, at exit 0.
+  // Checked before validateFlags, which exits 0 on --help, so
+  // `--min-reports "" --help` fails as `--min-reports= --help` does.
+  // A swallowed flag (`--min-reports --summary`) is left to requireOperand.
+  const minReportsArg = flagValue(args, '--min-reports');
+  if (typeof minReportsArg === 'string' && minReportsArg.trim() === '') {
+    console.error('Error: --min-reports requires a value');
+    process.exit(1);
+  }
+  if (typeof minReportsArg === 'string' && !minReportsArg.startsWith('--') && !/^[1-9]\d*$/.test(minReportsArg)) {
+    console.error(`Error: --min-reports must be a positive integer, got ${JSON.stringify(minReportsArg)}`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
   if (args.includes('--self-test')) runSelfTest();
 
@@ -996,11 +1006,8 @@ if (isMain) {
   } else {
     // ====== ORIGINAL AGGREGATE MODE PIPELINE ======
     const minReportsRaw = flagValue(args, '--min-reports');
-    const MIN_REPORTS = (() => {
-      if (minReportsRaw === undefined) return 5;
-      const n = parseInt(minReportsRaw, 10);
-      return Number.isNaN(n) || n < 1 ? 5 : n;
-    })();
+    // Validated as a positive integer at the top of the CLI.
+    const MIN_REPORTS = minReportsRaw === undefined ? 5 : Number(minReportsRaw);
 
     const result = analyze(MIN_REPORTS);
     if (args.includes('--summary')) {

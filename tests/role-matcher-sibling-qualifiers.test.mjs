@@ -128,3 +128,30 @@ try {
 } catch (error) {
   fail(`role-matcher sibling-qualifier tests could not run: ${error.message}`);
 }
+
+// senioritiesAgree: merge-tracker's check for a pair of postings on two
+// different boards, where the URLs cannot tell one opening from two.
+console.log('\nrole-matcher.mjs — senioritiesAgree compares the seniority words of two titles');
+
+try {
+  const { senioritiesAgree } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
+  if (typeof senioritiesAgree !== 'function') throw new Error('role-matcher.mjs does not export senioritiesAgree');
+  const cases = [
+    ['Technical Account Manager', 'Technical Account Manager', true, 'no seniority on either title'],
+    ['Senior Technical Account Manager', 'senior technical account manager (Remote)', true, 'same word, any case'],
+    ['Senior Technical Account Manager', 'Sr. Technical Account Manager', true, '"Sr." stands for Senior'],
+    ['Senior Technical Account Manager', 'Snr Technical Account Manager', true, '"Snr" stands for Senior'],
+    ['Junior Data Analyst', 'Jr. Data Analyst', true, '"Jr." stands for Junior'],
+    ['Sr. Technical Account Manager', 'Technical Account Manager', false, '"Sr." on one title only'],
+    ['Senior Technical Account Manager', 'Technical Account Manager', false, 'Senior on one title only'],
+    ['Customer Success Manager', 'Principal Customer Success Manager', false, 'Principal on one title only'],
+    ['Senior Staff Engineer', 'Staff Engineer', false, 'one extra seniority word'],
+    ['Senior Engineer', 'Principal Engineer', false, 'two different seniority words'],
+  ];
+  for (const [a, b, expected, label] of cases) {
+    if (senioritiesAgree(a, b) === expected && senioritiesAgree(b, a) === expected) pass(`senioritiesAgree: ${label}`);
+    else fail(`senioritiesAgree: ${label}: "${a}" vs "${b}" should be ${expected} (both orders)`);
+  }
+} catch (error) {
+  fail(`senioritiesAgree tests could not run: ${error.message}`);
+}

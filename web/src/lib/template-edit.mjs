@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { loadResolver } from "./template-resolver.mjs";
 import { TemplateRefusal, refusalFrom } from "./template-refusal.mjs";
 import { assertInsideUserDir } from "./template-ownership.mjs";
 
@@ -14,11 +14,6 @@ import { assertInsideUserDir } from "./template-ownership.mjs";
 // route writes the checked text through the shared atomic writer.
 
 export const MAX_TEMPLATE_BYTES = 512 * 1024;
-
-/** @param {string} codeRoot */
-async function loadResolver(codeRoot) {
-  return import(/* webpackIgnore: true */ pathToFileURL(path.join(codeRoot, "cv-templates.mjs")).href);
-}
 
 /** @param {string} text */
 const versionOf = (text) => createHash("sha256").update(text).digest("hex");

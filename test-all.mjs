@@ -24,6 +24,13 @@
  *                                             # below run at the same time as the
  *                                             # discovered suites, in one of the N slots.
  *
+ *   node test-all.mjs --shard <i>/<n>         # Run the i-th of n slices of a full run (CI
+ *                                             # splits a slow leg across machines): every
+ *                                             # n-th discovered suite from the i-th, and the
+ *                                             # inline sections in shard 1 only. Every
+ *                                             # suite is in exactly one shard. See
+ *                                             # tests/shard.mjs.
+ *
  *   A full run (anything but --only) waits for any other full run on this
  *   machine to finish first; CAREER_OPS_TEST_QUEUE=0 skips the wait. See
  *   lib/test-queue.mjs.
@@ -76,7 +83,7 @@ import { join, dirname, basename, relative, delimiter } from 'path';
 import { tmpdir, availableParallelism } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as yaml from 'js-yaml';
-import { pass, fail, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
+import { pass, fail, failIn, failureList, warn, stripJsComments, run, runRejects, runAcrossUtcDay, runAcrossLocalDay, lastRunFailure, describeRunEnd, formatRunFailure, fileExists, finish, results, absorbResults, importSuiteContained, linkNodeModules, ROOT, QUICK, NODE, DEFAULT_SCRIPT_TIMEOUT_MS, nodeTestBudgetMs, getBash, toBashPath, hermeticGitEnv, pinSandboxDataRoot, exitOnInterrupt, ownRootEnv } from './tests/helpers.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { REQUIRED_TOOL_ENV, declaresTool } from './tests/required-tools.mjs';
 import { collectMjsFiles } from './lib/mjs-files.mjs';
@@ -89,6 +96,7 @@ import { MARKER_FILE } from './tests/data-root-guard.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { holdTestQueue } from './lib/test-queue.mjs';
 import { nodeFloor } from './lib/node-floor.mjs';
+import { parseShard, pickShard, runsInlineSections } from './tests/shard.mjs';
 
 /**
  * Read a repo-relative text file as UTF-8.
@@ -285,13 +293,14 @@ function reportNodeTestSuite(rel, ok, stdout, detail, how) {
     pass(`${rel} — node:test suite passed${count ? ` (${count} tests)` : ''}`);
     return;
   }
-  fail(`${rel} — node:test suite failed (${how})`);
   // Surface the runner's own summary; a bare "failed" is not actionable.
   // The trailing window alone is not actionable either: node prints the
   // error message above the frames, so a twelve-line tail kept
   // `actual: false, expected: true` and dropped the interpolated value
   // that says WHICH assertion and by how much (#4017).
-  for (const line of childFailureExcerpt(detail)) {
+  const excerpt = childFailureExcerpt(detail);
+  failIn(rel, `${rel} — node:test suite failed (${how})`, excerpt);
+  for (const line of excerpt) {
     console.log(`      ${line}`);
   }
 }
@@ -330,7 +339,7 @@ async function runDiscovered(filter = null, tools = null) {
     pinSandboxDataRoot();
     const kind = discoveredSuiteKind(readFileSync(f, 'utf-8'));
     if (SUITE_REFUSALS[kind]) {
-      fail(SUITE_REFUSALS[kind](rel));
+      failIn(rel, SUITE_REFUSALS[kind](rel));
       continue;
     }
     if (kind === 'node-test') {
@@ -339,12 +348,12 @@ async function runDiscovered(filter = null, tools = null) {
       // a bare 30s script budget cannot cover on slow-spawn platforms
       // (Windows). Derived from the helpers constant so sandbox runs that
       // shrink the default shrink this budget with it.
-      const out = run(NODE, ['--test', f], { timeout: DEFAULT_SCRIPT_TIMEOUT_MS * PARALLEL_NODE_TEST_BUDGET_FACTOR });
+      const out = run(NODE, ['--test', f], { timeout: nodeTestBudgetMs(rel) });
       const failure = lastRunFailure();
       // run()'s timeout for node:test suites is the FACTOR-scaled budget above.
       // Said the way the parallel loop says it, since a killed suite has no
       // exit status to print — and the line reports the budget actually given.
-      const budgetMs = DEFAULT_SCRIPT_TIMEOUT_MS * PARALLEL_NODE_TEST_BUDGET_FACTOR;
+      const budgetMs = nodeTestBudgetMs(rel);
       const how = failure?.code === 'ETIMEDOUT'
         ? `killed after ${budgetMs / 1000}s`
         : `exit ${failure?.status ?? '?'}`;
@@ -376,13 +385,14 @@ async function runDiscovered(filter = null, tools = null) {
 // and one that keeps the event loop open is cut off after a grace period
 // instead of riding along until finish(). Both are reported, not hidden.
 
-// A node:test suite gets the same 30s budget run() gives it, times this, when
-// it shares the machine with N-1 others. Measured on 8 cores: a file takes
-// about 1.7x as long at 8 jobs as it does alone, and the slowest is 16s alone.
-const PARALLEL_NODE_TEST_BUDGET_FACTOR = 4;
+// A node:test suite gets nodeTestBudgetMs(rel) (tests/helpers.mjs): DEFAULT_SCRIPT_TIMEOUT_MS × NODE_TEST_BUDGET_FACTOR,
+// — the same budget the in-process loop gives it.
 // The serial loop has no limit for an imported suite at all; a child that never
 // exits must not hang the whole run, so this one is only a backstop.
 const PARALLEL_SUITE_TIMEOUT_MS = 5 * 60_000;
+// Named under the total suite time, so a slow run says where it spent that
+// time before a suite reaches its budget and gets killed (#7713).
+const SLOWEST_SUITES_SHOWN = 10;
 
 /**
  * Spawn node on one suite and collect what it printed.
@@ -451,10 +461,10 @@ async function runSuiteInChild(f, scratch, index) {
   const rel = f.slice(ROOT.length + 1);
   const kind = discoveredSuiteKind(readFileSync(f, 'utf-8'));
   if (SUITE_REFUSALS[kind]) {
-    return { ms: 0, lingered: false, report: () => fail(SUITE_REFUSALS[kind](rel)) };
+    return { ms: 0, lingered: false, report: () => failIn(rel, SUITE_REFUSALS[kind](rel)) };
   }
   if (kind === 'node-test') {
-    const r = await spawnSuite(['--test', f], DEFAULT_SCRIPT_TIMEOUT_MS * PARALLEL_NODE_TEST_BUDGET_FACTOR);
+    const r = await spawnSuite(['--test', f], nodeTestBudgetMs(rel));
     const how = r.timedOut ? `killed after ${Math.round(r.ms / 1000)}s` : `exit ${r.status ?? '?'}`;
     return { ms: r.ms, lingered: false, report: () => reportNodeTestSuite(rel, r.status === 0, r.stdout, r, how) };
   }
@@ -469,18 +479,18 @@ async function runSuiteInChild(f, scratch, index) {
     lingered: counts?.lingered === true,
     report: () => {
       if (r.merged) process.stdout.write(r.merged.endsWith('\n') ? r.merged : `${r.merged}\n`);
-      if (counts) absorbResults(counts);
+      if (counts) absorbResults(counts, rel);
       if (r.timedOut) {
-        fail(`${rel} — suite was killed after ${Math.round(r.ms / 1000)}s without finishing`);
+        failIn(rel, `${rel} — suite was killed after ${Math.round(r.ms / 1000)}s without finishing`);
       } else if (!counts) {
         // No result file: the process died before its exit handler ran, so
         // however many assertions printed above, none of them were counted.
-        fail(`${rel} — suite process died without reporting (exit ${r.status ?? '?'}${r.signal ? `, ${r.signal}` : ''}); its assertions above are not in the totals`);
+        failIn(rel, `${rel} — suite process died without reporting (exit ${r.status ?? '?'}${r.signal ? `, ${r.signal}` : ''}); its assertions above are not in the totals`);
       } else if (r.status !== 0) {
         // The suite reported, then the process ended badly anyway: an error
         // thrown from async work after the import resolved. In the serial loop
         // that same error takes the whole run down with it.
-        fail(`${rel} — suite process exited ${r.status ?? r.signal ?? '?'} after reporting (an error outside its awaited work)`);
+        failIn(rel, `${rel} — suite process exited ${r.status ?? r.signal ?? '?'} after reporting (an error outside its awaited work)`);
         // Nothing to excerpt: the error is already in the suite's output above.
       }
     },
@@ -632,6 +642,11 @@ async function runDiscoveredParallel(files, jobs, { withInlineSections = false }
   const wall = (Date.now() - startedAt) / 1000;
   const summed = finished.reduce((n, r) => n + (r?.ms ?? 0), 0) / 1000;
   console.log(`\n  ⏱  ${files.length} discovered suites in ${wall.toFixed(0)}s, ${pool} at a time (${summed.toFixed(0)}s of suite time; --jobs N or CAREER_OPS_TEST_JOBS to change, 1 runs them in-process)`);
+  const slowest = files
+    .map((f, i) => ({ rel: f.slice(ROOT.length + 1), ms: finished[i]?.ms ?? 0 }))
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, SLOWEST_SUITES_SHOWN);
+  console.log(`  ⏱  slowest: ${slowest.map((s) => `${s.rel} ${(s.ms / 1000).toFixed(0)}s`).join(', ')}`);
   if (withInlineSections) {
     console.log(`  ⏱  the inline sections ran at the same time, for the first ${(inlineMs / 1000).toFixed(0)}s, in one of the ${jobs} slots`);
   }
@@ -651,7 +666,7 @@ async function runDiscoveredParallel(files, jobs, { withInlineSections = false }
 // (#1633/#1635) and reply-watch.mjs: an unknown flag outranks --help, so
 // `--help --bogus` is still an error (#2745). `-h` is the only single-dash
 // flag, since the suite has no short flags for it to collide with.
-const FLAGS_WITH_VALUE = new Set(['--only', '--needs', '--jobs', '--inline-child']);
+const FLAGS_WITH_VALUE = new Set(['--only', '--needs', '--jobs', '--shard', '--inline-child']);
 const KNOWN_FLAGS = new Set([...FLAGS_WITH_VALUE, '--quick', '--help']);
 const USAGE = [
   'Usage:',
@@ -660,6 +675,7 @@ const USAGE = [
   '  node test-all.mjs --only <substring>    Run only the discovered tests/**/*.test.mjs whose path matches',
   '  node test-all.mjs --needs <tool,...>    Run only the suites that declare one of these tools',
   '  node test-all.mjs --jobs <N>            At most N discovered suites at a time',
+  '  node test-all.mjs --shard <i>/<n>       The i-th of n slices of a full run (inline sections in shard 1)',
 ].join('\n');
 const ARGS = process.argv.slice(2);
 const UNKNOWN_FLAGS = [];
@@ -694,8 +710,8 @@ if (WANTS_HELP) {
   process.exit(0);
 }
 
-// Below the project's Node floor (lib/node-floor.mjs, #4801) the tracker's
-// node:sqlite cannot load, so every suite that runs tracker.mjs or doctor.mjs
+// Below the project's Node floor (lib/node-floor.mjs, #4801) undici or the
+// tracker's node:sqlite cannot load, so every suite that runs them
 // fails, each with the cause buried in its own output, and only after a full
 // run. Say so once, up front, the way doctor.mjs does, and run nothing. Called
 // where each kind of run starts, after its own flag checks, so a usage error
@@ -791,6 +807,31 @@ const ONLY = hasFlag(process.argv, '--only') ? (flagValue(process.argv, '--only'
 // are installed: the tool-suites CI job, in the cv-visual image. Composes with
 // --only. Like --only, it skips every inline section.
 const NEEDS = hasFlag(process.argv, '--needs') ? (flagValue(process.argv, '--needs') ?? '') : null;
+
+// `--shard i/n`: one slice of a full run (tests/shard.mjs). Only of a full run,
+// and only in parallel: --only and --needs already pick their own subset, and
+// the serial loop runs the inline sections in this process, where a shard
+// other than the first could not leave them out. Checked before either of
+// those runs starts, so a combination is a usage error rather than a run of
+// something else. The inline sections' child is started with the same command
+// line and serial by design, so it skips the checks.
+const SHARD = (() => {
+  if (!hasFlag(process.argv, '--shard')) return null;
+  const parsed = parseShard(flagValue(process.argv, '--shard') ?? '');
+  if (parsed.error) {
+    console.log(`  ❌ ${parsed.error}`);
+    process.exit(1);
+  }
+  if (INLINE_CHILD === null && (ONLY !== null || NEEDS !== null)) {
+    console.log('  ❌ --shard slices a full run; it cannot be combined with --only or --needs');
+    process.exit(1);
+  }
+  if (INLINE_CHILD === null && JOBS === 1) {
+    console.log('  ❌ --shard runs the suites in parallel; it cannot be combined with --jobs 1 or CAREER_OPS_TEST_JOBS=1');
+    process.exit(1);
+  }
+  return parsed;
+})();
 if (NEEDS !== null) {
   const tools = NEEDS.split(',').map((t) => t.trim()).filter(Boolean);
   const unknown = tools.filter((t) => !Object.hasOwn(REQUIRED_TOOL_ENV, t));
@@ -841,9 +882,19 @@ if (INLINE_CHILD === null) {
 // its own, as in runDiscovered(), and none at all is the hard failure
 // runDiscovered() reports once the sections have run.
 if (INLINE_CHILD === null && JOBS > 1) {
-  const files = discoverTests(TESTS_DIR);
-  if (files.length > 1) {
-    await runDiscoveredParallel(files, JOBS, { withInlineSections: true });
+  const all = discoverTests(TESTS_DIR);
+  const files = SHARD ? pickShard(all, SHARD) : all;
+  if (SHARD) {
+    const inline = runsInlineSections(SHARD) ? ', and the inline sections' : '; the inline sections run in shard 1';
+    console.log(`\n🧪 shard ${SHARD.index}/${SHARD.count}: ${files.length} of ${all.length} discovered suites${inline}\n`);
+    if (files.length === 0) {
+      // More shards than suites. Green here would read as a slice that passed.
+      fail(`shard ${SHARD.index}/${SHARD.count} has no suites to run (${all.length} discovered): use fewer shards`);
+      finish();
+    }
+  }
+  if (files.length > 1 || SHARD) {
+    await runDiscoveredParallel(files, JOBS, { withInlineSections: !SHARD || runsInlineSections(SHARD) });
     finish();
   }
 }
@@ -856,7 +907,7 @@ let inlineRunnerFailed = false;
 if (INLINE_CHILD !== null) {
   process.on('exit', () => {
     try {
-      writeFileSync(INLINE_CHILD, JSON.stringify({ ...results(), completed: inlineSectionsCompleted, runnerFailed: inlineRunnerFailed }));
+      writeFileSync(INLINE_CHILD, JSON.stringify({ ...results(), failures: failureList(), completed: inlineSectionsCompleted, runnerFailed: inlineRunnerFailed }));
     } catch {
       // Nothing to report to: the parent reads a missing file as sections that died.
     }
@@ -971,6 +1022,7 @@ const scripts = [
   { name: 'verify-all.mjs --self-test', expectExit: 0 },
   { name: 'calibrate.mjs --self-test', expectExit: 0 },
   { name: 'check-table-freshness.mjs --self-test', expectExit: 0 },
+  { name: 'all-in-comp.mjs --self-test', expectExit: 0 },
   { name: 'check-jd-archive.mjs --self-test', expectExit: 0 },
   { name: 'check-output-names.mjs --self-test', expectExit: 0 },
   { name: 'upskill.mjs --self-test', expectExit: 0 },
@@ -1195,7 +1247,7 @@ try {
     // something still notices it creeping. Nothing did: the reason
     // tracker-writer-lock-tests.mjs was killed rather than flagged is that
     // spending 29 of its 30 seconds looked exactly like spending 2 — the suite
-    // reported "runs OK" either way, right up to the run where it did not.
+    // reported a pass either way, right up to the run where it did not.
     //
     // So the ceiling is not the only signal any more. A script that eats most
     // of its budget says so while it is still passing, which is the point at
@@ -1211,7 +1263,7 @@ try {
     const status = result !== null ? 0 : (failure?.status ?? null);
     const crashed = result === null && crashedBeforeRunning(failure);
     if (status === expectExit && !crashed) {
-      pass(expectExit === 0 ? `${name} runs OK` : `${name} exits ${expectExit} as declared`);
+      pass(`${name} exits ${expectExit} as declared`);
     } else if (allowFail && status !== null && !crashed) {
       // Allowed, not confirmed: the exit depends on user data a developer's
       // copy may carry, so say what happened rather than why it might have.
@@ -1389,14 +1441,15 @@ try {
     fail('verify-cv-facts treated script contents as visible CV facts');
   }
 
-  const visibleResult = run(NODE, ['verify-cv-facts.mjs', visibleMetric], {
+  if (runRejects(NODE, ['verify-cv-facts.mjs', visibleMetric], {
+    stderr: /Metric-like claims absent from sources:\n\s+- 918273645 users/,
+  }, {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: factEnv,
-  });
-  if (visibleResult === null) {
+  })) {
     pass('verify-cv-facts still flags visible unsupported metrics');
   } else {
-    fail('verify-cv-facts missed a visible unsupported metric');
+    fail(`verify-cv-facts missed a visible unsupported metric${formatRunFailure()}`);
   }
 
   rmSync(tmp, { recursive: true, force: true });
@@ -1714,10 +1767,10 @@ try {
   const asUnlisted = classifyAshbyBoard({ jobs: [{ id: AS_UUID, isListed: false }] }, AS_UUID);
   const asBadShape = classifyAshbyBoard({ notJobs: [] }, AS_UUID);
   if (asListed?.result === 'active'
-      && asAbsent?.result === 'expired'
-      && asUnlisted?.result === 'expired'
+      && asAbsent?.result === 'uncertain' && asAbsent?.code === 'ashby_api_unlisted'
+      && asUnlisted?.result === 'uncertain' && asUnlisted?.code === 'ashby_api_unlisted'
       && asBadShape === null) {
-    pass('classifyAshbyBoard: listed→active, absent/unlisted→expired, bad shape→null');
+    pass('classifyAshbyBoard: listed→active, absent/unlisted→uncertain (an unlisted posting can be live), bad shape→null');
   } else {
     fail(`classifyAshbyBoard wrong: listed=${JSON.stringify(asListed)} absent=${JSON.stringify(asAbsent)} unlisted=${JSON.stringify(asUnlisted)} badShape=${JSON.stringify(asBadShape)}`);
   }
@@ -1764,7 +1817,7 @@ try {
     globalThis.fetch = async () => ({ status: 410 });
     const cvLvGone410 = await checkLivenessViaApi(lvUrl);
     if (cvAshbyLive?.result === 'active' && cvAshbyLive?.code === 'ashby_api_ok'
-        && cvAshbyGone?.result === 'expired' && cvAshbyGone?.code === 'ashby_api_unlisted'
+        && cvAshbyGone?.result === 'uncertain' && cvAshbyGone?.code === 'ashby_api_unlisted'
         && cvAshbyMalformed === null
         && cvGhLive?.result === 'active'
         && cvGone?.result === 'expired'
@@ -2649,18 +2702,23 @@ for (const f of skillEntrypoints) {
   }
 }
 
-// Check user files are NOT tracked (gitignored)
+// Check user files are NOT tracked and are gitignored. Untracked alone is not
+// enough: a file missing from .gitignore is one `git add .` away from a commit.
+// A failed git command is a failure here, never a pass.
 const userFiles = [
   'config/profile.yml', 'modes/_profile.md', 'portals.yml',
 ];
 for (const f of userFiles) {
   const tracked = run('git', ['ls-files', f]);
-  if (tracked === '') {
-    pass(`User file gitignored: ${f}`);
-  } else if (tracked === null) {
-    pass(`User file gitignored: ${f}`);
-  } else {
+  if (tracked === null) {
+    fail(`git ls-files failed for ${f}${formatRunFailure()}`);
+  } else if (tracked !== '') {
     fail(`User file IS tracked (should be gitignored): ${f}`);
+  } else if (run('git', ['check-ignore', '-q', f]) === null) {
+    // check-ignore exits 1 for "not ignored" and 128 for an error; either fails.
+    fail(`User file is not gitignored: ${f}${formatRunFailure()}`);
+  } else {
+    pass(`User file untracked and gitignored: ${f}`);
   }
 }
 
@@ -3463,8 +3521,12 @@ if (machineSummaryFenceCount >= 2) {
 
 console.log('\n7e. CV section order check is language-aware');
 
+// The table moved to lib/cv-section-aliases.mjs so the cv.md checks read the
+// same names; generate-pdf.mjs imports it from there.
+const sectionAliasesSource = readFile('lib/cv-section-aliases.mjs');
+
 for (const header of ['podsumowanie zawodowe', 'doświadczenie zawodowe', 'wykształcenie', 'certyfikaty', 'umiejętności']) {
-  if (generatePdfScript.includes(`['${header}',`)) {
+  if (sectionAliasesSource.includes(`['${header}',`)) {
     pass(`SECTION_ALIASES maps Polish header: ${header}`);
   } else {
     fail(`SECTION_ALIASES missing Polish header: ${header}`);
@@ -3476,7 +3538,7 @@ for (const header of ['podsumowanie zawodowe', 'doświadczenie zawodowe', 'wyksz
 // cv.sections — the documented way to correct an order — silently did nothing.
 // Both scripts are required: a CV written in either renders through this table.
 for (const header of ['專業摘要', '工作經歷', '學歷', '證照', '技能', '专业摘要', '工作经历', '学历', '证书', '项目']) {
-  if (generatePdfScript.includes(`['${header}',`)) {
+  if (sectionAliasesSource.includes(`['${header}',`)) {
     pass(`SECTION_ALIASES maps Chinese header: ${header}`);
   } else {
     fail(`SECTION_ALIASES missing Chinese header: ${header}`);
@@ -3974,8 +4036,8 @@ try {
 }
 
 if (
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
-  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: 'Missing value for --report' }, { stdio: ['pipe', 'pipe', 'pipe'] })
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] }) &&
+  runRejects(NODE, ['application-answers.mjs', '--report', '--input', 'answers.json'], { stderr: '--report requires a value' }, { stdio: ['pipe', 'pipe', 'pipe'] })
 ) {
   pass('application-answers CLI rejects missing option values');
 } else {
@@ -5488,7 +5550,7 @@ try {
 // still dedup against the bare form, while an identity-bearing param (e.g.
 // Greenhouse's gh_jid) must NOT be stripped.
 try {
-  const { normalizeUrlForDedup } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+  const { normalizeUrlForDedup, seenJobKey } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
 
   const bare = 'https://acme.jobs.personio.com/job/2670127';
   const withLang = `${bare}?language=en`;
@@ -5547,10 +5609,10 @@ try {
       pipelinePath: join(fixtureRoot, 'data', 'pipeline.md'),
       applicationsPath: join(fixtureRoot, 'data', 'applications.md'),
     });
-    if (seen.has(normalizeUrlForDedup(bare)) && seen.has(normalizeUrlForDedup(withLang))) {
+    if (seen.has(seenJobKey(bare)) && seen.has(seenJobKey(withLang))) {
       pass('scan.mjs loadSeenUrls dedups a history row against a cosmetic query-suffix variant (#2065)');
     } else {
-      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(normalizeUrlForDedup(bare))} has(withLang)=${seen.has(normalizeUrlForDedup(withLang))}`);
+      fail(`scan.mjs loadSeenUrls did not dedup query-suffix variant: has(bare)=${seen.has(seenJobKey(bare))} has(withLang)=${seen.has(seenJobKey(withLang))}`);
     }
 
     // Same dedupUrl-once pattern the main-loop and runSeedScan/scan-ats-full
@@ -5559,7 +5621,7 @@ try {
     let dupeCount = 0;
     let newCount = 0;
     for (const jobUrl of [bare, withLang, withTrailingSlash]) {
-      const dedupUrl = normalizeUrlForDedup(jobUrl);
+      const dedupUrl = seenJobKey(jobUrl);
       if (seen.has(dedupUrl)) {
         dupeCount++;
       } else {
@@ -6417,6 +6479,8 @@ tracked_companies:
   writeFileSync(emptyKeywordPath, `
 title_filter:
   positive: ["AI", "   "]
+location_filter:
+  allow: ["Remote", "   "]
 tracked_companies:
   - name: "Acme"
     careers_url: "https://jobs.lever.co/acme"
@@ -6493,18 +6557,16 @@ tracked_companies:
     fail('validate-portals should accept templates/portals.example.yml');
   }
 
-  const invalidProviderResult = run(NODE, ['validate-portals.mjs', '--file', invalidProviderPath]);
-  if (invalidProviderResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', invalidProviderPath], { stdout: 'tracked_companies[0].provider: unknown provider "missing-provider"' })) {
     pass('validate-portals rejects unknown explicit providers');
   } else {
-    fail('validate-portals should reject unknown explicit providers');
+    fail(`validate-portals should reject unknown explicit providers${formatRunFailure()}`);
   }
 
-  const emptyKeywordResult = run(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath]);
-  if (emptyKeywordResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', emptyKeywordPath], { stdout: /title_filter\.positive\[1\]: keyword must not be empty\n.*location_filter\.allow\[1\]: keyword must not be empty/ })) {
     pass('validate-portals rejects empty title/location keywords');
   } else {
-    fail('validate-portals should reject empty title/location keywords');
+    fail(`validate-portals should reject empty title/location keywords${formatRunFailure()}`);
   }
 
   const duplicateCompanyResult = run(NODE, ['validate-portals.mjs', '--file', duplicateCompanyPath]);
@@ -6514,11 +6576,10 @@ tracked_companies:
     fail('validate-portals should warn on duplicate enabled company names');
   }
 
-  const badContentFilterResult = run(NODE, ['validate-portals.mjs', '--file', badContentFilterPath]);
-  if (badContentFilterResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', badContentFilterPath], { stdout: 'content_filter.positive[1]: keyword must not be empty' })) {
     pass('validate-portals rejects empty content_filter keywords');
   } else {
-    fail('validate-portals should reject empty content_filter keywords');
+    fail(`validate-portals should reject empty content_filter keywords${formatRunFailure()}`);
   }
 
   const deadByTitleKeywordResult = run(NODE, ['validate-portals.mjs', '--file', deadByTitleKeywordPath]);
@@ -6528,11 +6589,10 @@ tracked_companies:
     fail('validate-portals should warn (not error) on a dead by_title_keyword entry');
   }
 
-  const badVisaFilterResult = run(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath]);
-  if (badVisaFilterResult === null) {
+  if (runRejects(NODE, ['validate-portals.mjs', '--file', badVisaFilterPath], { stdout: /visa_filter\.require_mention: must be a boolean when set\n.*visa_filter\.positive\[1\]: keyword must not be empty/ })) {
     pass('validate-portals rejects invalid visa_filter (empty keyword / non-boolean require_mention)');
   } else {
-    fail('validate-portals should reject invalid visa_filter');
+    fail(`validate-portals should reject invalid visa_filter${formatRunFailure()}`);
   }
 
   rmSync(tmp, { recursive: true, force: true });
@@ -8057,6 +8117,28 @@ runRejects(NODE, ['archive-posting.mjs', '--pipeline', '--report=42'], { stderr:
   ? pass('--report with --pipeline: rejected (report keys one posting)')
   : fail(`--report with --pipeline: should exit 1 with the --pipeline conflict message${formatRunFailure()}`);
 
+// archive-posting.mjs ends a failed run with `❌  Failed: <message>` (per URL)
+// or `❌  Fatal: <message>`. Only that terminal line says why it failed; an
+// earlier warning that happens to name ENOTFOUND must not turn a 404 into a
+// skip, and a refused restricted-host redirect is not a network drop.
+const LIVE_TERMINAL_RE = /❌\s+(?:Failed|Fatal):\s*(.*)/g;
+const LIVE_NETWORK_RE = /net::ERR_(?!BLOCKED_BY_CLIENT)|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|Timeout \d+ms exceeded/;
+function isLiveNetworkDrop(stdout, stderr) {
+  const lines = [...`${stdout}\n${stderr}`.matchAll(LIVE_TERMINAL_RE)].map(m => m[1]);
+  return lines.length > 0 && lines.every(l => LIVE_NETWORK_RE.test(l));
+}
+const dnsWarn = 'Blocked request to restricted destination (DNS): https://cdn.example.test/x - getaddrinfo ENOTFOUND cdn.example.test';
+isLiveNetworkDrop('', '   ❌  Failed: page.goto: net::ERR_CONNECTION_RESET at https://example.test')
+  && isLiveNetworkDrop('', '   ❌  Failed: page.goto: Timeout 30000ms exceeded.')
+  && isLiveNetworkDrop('', '❌  Fatal: getaddrinfo ENOTFOUND example.test')
+  ? pass('live archive classifier: terminal connection failure warns')
+  : fail('live archive classifier: terminal connection failure should warn');
+!isLiveNetworkDrop(`${dnsWarn}\n`, '   ❌  Failed: refusing to archive: HTTP 404')
+  && !isLiveNetworkDrop('', '   ❌  Failed: page.goto: net::ERR_BLOCKED_BY_CLIENT at https://example.test')
+  && !isLiveNetworkDrop(dnsWarn, '')
+  ? pass('live archive classifier: earlier network tokens and refused redirects stay failures')
+  : fail('live archive classifier: only the terminal line may classify a network drop');
+
 // live render: gated behind Playwright executable availability
 let hasBrowser = false;
 try {
@@ -8089,7 +8171,13 @@ if (!hasBrowser) {
     const startedAt = Date.now();
     const archiveOut = run('node', ['archive-posting.mjs', liveJobUrl], { timeout: 60000 });
 
-    if (archiveOut === null) {
+    const archiveFailure = archiveOut === null ? lastRunFailure() : null;
+    // A dropped connection to a third-party site says nothing about the script,
+    // so it must not fail the suite; any other non-zero exit still does.
+    const networkDrop = archiveFailure && isLiveNetworkDrop(archiveFailure.stdout, archiveFailure.stderr);
+    if (networkDrop) {
+      warn('live archive skipped — network error reaching the live URL');
+    } else if (archiveOut === null) {
       fail('live archive: script exited non-zero on live URL');
     } else {
       pass('live archive: exited 0');
@@ -10103,6 +10191,8 @@ try {
       // ...and pipeline-lock.mjs runs the shared lock protocol from
       // lib/dir-lock.mjs (#5358), so the fixture carries that too.
       copyFileSync(join(ROOT, 'lib', 'dir-lock.mjs'), join(e2eTmp, 'lib', 'dir-lock.mjs'));
+      // ...and tracker-utils imports its rename retry from lib/rename-retry.mjs.
+      copyFileSync(join(ROOT, 'lib', 'rename-retry.mjs'), join(e2eTmp, 'lib', 'rename-retry.mjs'));
       copyFileSync(join(ROOT, 'lib', 'yaml-document.mjs'), join(e2eTmp, 'lib', 'yaml-document.mjs'));
       // ...and followup-cadence now delegates flag validation to the shared
       // lib/cli-flags.mjs helper, so the fixture carries that too.
@@ -11189,44 +11279,7 @@ try {
   }
   rmSync(highRangeTmp, { recursive: true, force: true });
 
-  // Range-vs-range: two concurrent --count 4 reservations must not overlap.
-  // Terminates by construction: each restart strictly advances the base.
-  let reserveRetries = 1;
-  while (reserveRetries >= 0) {
-    const concTmp = mkdtempSync(join(tmpdir(), 'career-ops-reserve-conc-'));
-    try {
-      const spawnReserve = () => new Promise(resolve => {
-        const child = spawn(NODE, [RESERVE, '--count', '4'], {
-          env: { ...process.env, CAREER_OPS_REPORTS_DIR: concTmp, CAREER_OPS_BATCH_STATE: join(concTmp, 'batch-state.tsv') },
-        });
-        let stdout = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.on('close', () => resolve(stdout.trim()));
-      });
-      const [rangeX, rangeY] = await Promise.all([spawnReserve(), spawnReserve()]);
-      const toNums = r => {
-        const [s, e] = r.split('-').map(Number);
-        return Array.from({ length: e - s + 1 }, (_, i) => s + i);
-      };
-      const overlap = toNums(rangeX).filter(n => toNums(rangeY).includes(n));
-      if (rangeX && rangeY && overlap.length === 0) {
-        pass(`concurrent --count 4 reservations are disjoint (${rangeX} vs ${rangeY})`);
-      } else {
-        throw new Error(`concurrent ranges overlap: ${rangeX} vs ${rangeY} share [${overlap}]`);
-      }
-      break;
-    } catch (e) {
-      if (reserveRetries > 0) {
-        warn(`concurrent reservation test flaked (${e.message}). Retrying once...`);
-        reserveRetries -= 1;
-      } else {
-        fail(`concurrent reservation test failed: ${e.message}`);
-        break;
-      }
-    } finally {
-      rmSync(concTmp, { recursive: true, force: true });
-    }
-  }
+  // Range-vs-range contention: tests/reserve-report-num-concurrency.test.mjs.
 
   // --release with a range deletes every sentinel in it.
   const reserveRunFail = (args, dir) => {
@@ -12029,9 +12082,7 @@ try {
     // --dry-run): must error, exit 1, and — critically — never reach the
     // write path.
     writeFileSync(tracker, seedTracker);
-    const checkResult = run(NODE, ['dedup-tracker.mjs', '--check'], { env });
-    const checkFailure = lastRunFailure();
-    if (checkResult === null && checkFailure?.status === 1 && /unrecognized flag/i.test(checkFailure.stderr)) {
+    if (runRejects(NODE, ['dedup-tracker.mjs', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })) {
       pass('dedup-tracker --check (unrecognized flag) errors and exits 1 (#2744 repro)');
     } else {
       fail(`dedup-tracker --check should error and exit 1 with an "unrecognized flag" message: ${formatRunFailure()}`);
@@ -12047,10 +12098,8 @@ try {
     // short-circuits, otherwise `dedup-tracker.mjs --help --check` would
     // exit 0 instead of erroring.
     writeFileSync(tracker, seedTracker);
-    const mixedResult = run(NODE, ['dedup-tracker.mjs', '--help', '--check'], { env });
-    const mixedFailure = lastRunFailure();
-    if (mixedResult === null && mixedFailure?.status === 1 && /unrecognized flag/i.test(mixedFailure.stderr)
-        && !/Usage:/.test(mixedFailure.stdout || '')) {
+    if (runRejects(NODE, ['dedup-tracker.mjs', '--help', '--check'], { stderr: 'unrecognized flag(s): --check' }, { env })
+        && !/Usage:/.test(lastRunFailure().stdout)) {
       pass('dedup-tracker --help --check still rejects the unrecognized flag (#2746)');
     } else {
       fail(`dedup-tracker --help+--check should still error, not exit clean: ${formatRunFailure()}`);
@@ -12805,32 +12854,23 @@ try {
   fail(`merge-tracker sibling-req clobber guard tests crashed: ${e.message}`);
 }
 
-// Tier-2 (entry num + company): pins the TITLE FIELD ONLY (#2166 review).
+// Tier-2 (entry num + company): an uncorroborated num collision must NOT
+// update the row in place (#8091).
 //
-// The title-preservation guard keys on reportNumMatched, which only tier-1
-// (report number + company) sets — so tier-2 preserves the existing title too.
-// That is intentional: tier-2 fires only AFTER tier-1 failed, i.e. the addition
-// carries a report link that did NOT match the row's while the bare num did.
-// Report-file numbering and tracker-row numbering drift independently, so a
-// tier-2 hit is "these two numbers coincide at this company" — a coincidence,
-// not an expressed intent to retitle. Since date/score/report/notes are all
-// overwritten unconditionally on the update path, the title is the only field
-// left carrying the evidence that two reqs were distinct. This test exists so a
-// future refactor cannot flip that behavior silently.
-//
-// SCOPE — read before extending this test. The fixture below is a deliberately
-// pathological isolation case, and the row it produces is internally
-// inconsistent: the preserved title describes one req while the overwritten
-// report link points at another req's evaluation. That inconsistency is
-// PRE-EXISTING tier-2 behavior, not something this change introduces — before
-// the guard, the same collision overwrote the title as well, which loses
-// strictly more information (the tracker no longer records that the original
-// req was ever applied to). This test therefore asserts ONLY that the title
-// survives; it does NOT endorse the rest of the merged row as correct. The
-// underlying question — whether an uncorroborated num+company collision should
-// update in place at all, versus adding the row or surfacing a conflict — is a
-// tier-2 redesign, deliberately out of scope for this #2165 bugfix.
-console.log('\n🧪 Testing merge-tracker tier-2 (entry num) title preservation...');
+// Tier-2 fires only AFTER tier-1 failed, i.e. the addition carries a report
+// link that did NOT match the row's while the bare num did. Report-file
+// numbering and tracker-row numbering drift independently, so a tier-2 hit is
+// "these two numbers coincide at this company" — a coincidence, not an
+// expressed intent to update. The collision can also be manufactured: a
+// hand-computed "max + 1", a legacy headerless TSV value, or a number
+// re-reserved after its stale sentinel was collected. Before #8091 the tier
+// then overwrote the row's score, date, report and notes while keeping its
+// title, so the result looked like a re-evaluation of a req the user never
+// re-evaluated. The tier now runs the fuzzy tier's own test (a fuzzy title
+// match, the cross-board seniority check when the URLs sit on different
+// boards, and that tier's Via and req-number guards) and otherwise appends
+// the row: a visible duplicate the user can merge beats a silent overwrite.
+console.log('\n🧪 Testing merge-tracker tier-2 (entry num) collision appends...');
 try {
   const { roleFuzzyMatch } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
   const tier2Tmp = mkdtempSync(join(tmpdir(), 'career-ops-tier2-'));
@@ -12856,44 +12896,37 @@ try {
       '7\t2026-02-02\tInitech\tTechnical Program Manager, Compliance\tEvaluated\t4.4/5\t❌\t[22](reports/022-initech-2026-02-02.md)\tnum collision, distinct role\n');
 
     // The isolation above is load-bearing: if these two titles ever DID fuzzy
-    // match, tier-3 could satisfy the assertions below and this would silently
-    // stop testing tier-2. Assert the premise rather than assuming it.
+    // match, tier-2 could satisfy the assertions below and this would silently
+    // stop testing the uncorroborated collision. Assert the premise instead.
     if (!roleFuzzyMatch('Staff Data Engineer, Batch Pipelines', 'Technical Program Manager, Compliance')) {
-      pass('tier-2 fixture roles do not fuzzy-match, so tier-2 is the only tier that can fire');
+      pass('tier-2 fixture roles do not fuzzy-match, so the tier-2 guard is what decides');
     } else {
       fail('tier-2 fixture roles now fuzzy-match — this test no longer isolates tier-2');
     }
 
     const tier2Result = run(NODE, ['merge-tracker.mjs', '--allow-headerless'], { env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ADDITIONS: additionsDir } });
     if (tier2Result === null) {
-      fail('merge-tracker.mjs crashed during tier-2 title preservation test');
+      fail('merge-tracker.mjs crashed during tier-2 collision test');
     } else {
       const merged = readFileSync(tracker, 'utf-8');
       const initechRows = merged.split('\n').filter(l => l.includes('Initech'));
 
-      // Characterization only — this pins that the update path RAN (one row,
-      // not two, and the score moved), which is what makes the title assertion
-      // below non-vacuous. It is not a claim that in-place update is the right
-      // outcome for an uncorroborated tier-2 collision; see SCOPE above.
-      if (initechRows.length === 1 && initechRows[0].includes('4.4/5')) {
-        pass('tier-2 collision takes the in-place update path (pre-existing behavior)');
+      // The uncorroborated num+company collision must NOT update the row in
+      // place: the addition is appended as a second row, and the original row
+      // keeps its score, title and report link untouched.
+      if (initechRows.length === 2
+          && initechRows.some(l => l.includes('Staff Data Engineer, Batch Pipelines') && l.includes('3.6/5'))
+          && initechRows.some(l => l.includes('Technical Program Manager, Compliance') && l.includes('4.4/5'))) {
+        pass('tier-2 collision appends a second row instead of overwriting');
       } else {
-        fail(`tier-2 match/update broken: ${initechRows.length} Initech rows: ${initechRows.join(' // ')}`);
-      }
-
-      if (initechRows.length === 1
-          && initechRows[0].includes('Staff Data Engineer, Batch Pipelines')
-          && !initechRows[0].includes('Technical Program Manager')) {
-        pass('tier-2 update preserves the existing role title (only tier-1 may retitle)');
-      } else {
-        fail(`tier-2 title preservation broken: ${initechRows.join(' // ')}`);
+        fail(`tier-2 collision still updates in place: ${initechRows.length} Initech rows: ${initechRows.join(' // ')}`);
       }
     }
   } finally {
     rmSync(tier2Tmp, { recursive: true, force: true });
   }
 } catch (e) {
-  fail(`merge-tracker tier-2 title preservation tests crashed: ${e.message}`);
+  fail(`merge-tracker tier-2 collision tests crashed: ${e.message}`);
 }
 
 // ── MERGE-TRACKER CROSS-CHANNEL VIA GUARD: NON-LATIN AGENCIES (#1603) ─────
@@ -15181,8 +15214,8 @@ try {
 \\resumeProjectHeading
 \\end{document}
 `);
-  if (tooFew && tooFew.issues.some((i) => /at least 4/i.test(i))) {
-    pass('fewer than 4 sections is still flagged');
+  if (tooFew && tooFew.issues.some((i) => /at least 3/i.test(i))) {
+    pass('fewer than 3 sections is still flagged (Work Experience is optional, #2504)');
   } else {
     fail('section-count check did not flag a CV with too few sections');
   }
@@ -15848,10 +15881,17 @@ try {
   // the per-request call must NOT re-embed the full systemPrompt inline (that
   // would defeat stable-prefix caching and duplicate the context)
   const noInlinePrefix = !/generateContent\(\[[\s\S]*?\{\s*text:\s*systemPrompt\s*\}/.test(src);
-  // inline template, or a named turn (#5571 hands the same turn to the PII guard first in the same block)
+  // inline template, or a named turn (#5571 hands the same turn to the PII guard
+  // first in the same block). The named form is built either from the literal or
+  // from untrustedInput(), the shared data-not-instructions envelope every
+  // evaluator now spreads in, or exactly `${posting.blockG}${untrustedInput(...)}`
+  // with the posting guard's Block G input ahead of it (#46). Any other template
+  // prefix fails, and the declaration must end right after it, so a turn that
+  // repeats the system prompt, ahead or behind, cannot pass.
+  const namedJdTurn = '(?:`JOB DESCRIPTION TO EVALUATE[^`]*`|untrustedInput\\([^)]*\\)|`\\$\\{posting\\.blockG\\}\\$\\{untrustedInput\\([^)]*\\)\\}`)';
   const carriesJdTurn =
     /generateContent\(`JOB DESCRIPTION TO EVALUATE/.test(src) ||
-    /(?:const|let|var)\s+(\w+)\s*=\s*`JOB DESCRIPTION TO EVALUATE[^`]*`[^{}]*?assertGoogleRequestAllowed\(\s*\{[^{}]*?\bturns:\s*\[\s*\1\s*\][^{}]*?\}\s*\);?[^{}]*?await\s+(?:\w+\.)?generateContent\(\s*\1\s*\)/.test(src);
+    new RegExp(`(?:const|let|var)\\s+(\\w+)\\s*=\\s*${namedJdTurn}\\s*;[^{}]*?assertGoogleRequestAllowed\\(\\s*\\{[^{}]*?\\bturns:\\s*\\[\\s*\\1\\s*\\][^{}]*?\\}\\s*\\);?[^{}]*?await\\s+(?:\\w+\\.)?generateContent\\(\\s*\\1\\s*\\)`).test(src);
   if (usesSystemInstruction && noInlinePrefix && carriesJdTurn) {
     pass('gemini-eval moves the static prefix to systemInstruction and sends only the JD turn (#1709)');
   } else {
@@ -17607,7 +17647,7 @@ try {
   //
   // In the REQUIRED suite on purpose: web-ci.yml is informative-only, so asserting
   // this only there would gate nothing. Importing is safe — these are
-  // dependency-free ESM modules and the root suite runs on Node >= 22.13.
+  // dependency-free ESM modules and the root suite runs on Node >= 22.19.
   const webLib = join(ROOT, 'web', 'src', 'lib');
   const runRoutePath = join(ROOT, 'web', 'src', 'app', 'api', 'run', 'route.ts');
   if (!existsSync(webLib)) {
@@ -17674,16 +17714,23 @@ try {
       // Three distinct states, so the message never misdescribes the failure: the
       // unreadable case already called fail() above, an empty directory is its own
       // fault, and only a non-empty list is actually run.
+      // One budget for the run() timeout and the message that reports it.
+      // The batch grows with every new web suite, so a fixed limit needs a hand
+      // edit each time the tree outgrows it. One second per discovered file,
+      // with today's 180 s as the floor: a good run took 116 s for ~449 files,
+      // so 1 s/file is ~4x headroom and the limit tracks the batch (#8375).
+      const WEB_UNIT_BUDGET_MS = Math.max(180_000, webUnits.length * 1_000);
       if (webUnits.length === 0) {
         if (existsSync(join(ROOT, 'web', 'tests', 'lib'))) {
           fail('web/tests/lib contains no *.test.mjs — the #2185 unit suites are not being gated');
         }
-      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: 180000 }) !== null) {
+      } else if (run(NODE, ['--experimental-strip-types', '--test', ...webUnits], { timeout: WEB_UNIT_BUDGET_MS }) !== null) {
         pass('web pdf write-scope unit suites pass (#2185)');
       } else {
-        // The signal distinguishes a timeout/kill from an assertion failure —
-        // run()'s default 30s is short for six suites in one child process.
-        const killed = lastRunFailure()?.signal;
+        // A timeout/kill must read differently from an assertion failure.
+        // node --test handles SIGTERM and exits 1, so the signal alone misses
+        // it; describeRunEnd() also reads the ETIMEDOUT code (#8375).
+        const how = describeRunEnd(lastRunFailure(), WEB_UNIT_BUDGET_MS);
         // Surface the child's own output, for the same reason the per-file
         // node:test path does (see runDiscovered): a bare "failed" is not
         // actionable. It matters MORE here, because this is one child running
@@ -17692,7 +17739,7 @@ try {
         // which of the hundred broke. A flake that only reproduces on a slow
         // runner is then undiagnosable by construction, which is the half of
         // #4017 that outlived its own test.
-        fail(`web pdf write-scope unit suites failed${killed ? ` (killed: ${killed})` : ''} (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
+        fail(`web pdf write-scope unit suites failed (${how}) (run: node --experimental-strip-types --test ${webUnits.join(' ')})${formatRunFailure()}`);
       }
 
       // Parity: everything web/package.json would run must be something we DO run.
@@ -18755,6 +18802,7 @@ try {
     filteredTitle: 40, filteredTier: 5, filteredLocation: 20, filteredPostingAge: 3, filteredSalary: 2,
     filteredContent: 6, filteredCooldown: 1, dupes: 38, newAdded: 8, errors: 0,
     filteredBlacklist: 4, filteredVisa: 7, filteredPostedDate: 2,
+    boardsFailed: 5, boardsRecovered: 6,
   };
   appendScanRunSummary(counters, runsFile);
   appendScanRunSummary({ ...counters, timestamp: '2026-07-04T09:00:00Z' }, runsFile);
@@ -18762,8 +18810,9 @@ try {
   if (runRows[0] === SCAN_RUNS_HEADER.trim() && runRows.length === 3
       && runRows[1].startsWith('2026-07-03T14:02:11Z\tcompleted\t45\t3\t120\t')
       // filtered_blacklist + filtered_visa + filtered_posted_date + filtered_country_eligibility
-      // land in the four trailing columns (last defaults to 0 — not supplied above).
-      && runRows[1].endsWith('\t4\t7\t2\t0')
+      // + boards_failed + boards_recovered land in the six trailing columns
+      // (filtered_country_eligibility defaults to 0 — not supplied above).
+      && runRows[1].endsWith('\t4\t7\t2\t0\t5\t6')
       && runRows[2].startsWith('2026-07-04T09:00:00Z\t')) {
     pass('appendScanRunSummary writes the header once, appends one row per run');
   } else {

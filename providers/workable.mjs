@@ -116,7 +116,9 @@ function assertWorkableUrl(url) {
   } catch {
     throw new Error(`workable: invalid URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:') throw new Error(`workable: URL must use HTTPS: ${url}`);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    throw new Error(`workable: URL must use HTTPS on default port without credentials: ${url}`);
+  }
   if (!ALLOWED_WORKABLE_HOSTS.has(parsed.hostname)) {
     throw new Error(`workable: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_WORKABLE_HOSTS].join(', ')}`);
   }
@@ -140,7 +142,7 @@ export function resolveWorkableSlug(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
   if (parsed.hostname !== 'apply.workable.com') return null;
   const segs = parsed.pathname.split('/').filter(Boolean);
   const first = segs[0]?.toLowerCase();
@@ -419,8 +421,8 @@ export function parseWorkableMarkdown(text, companyName) {
     const title = cols.slice(1, detailsIdx - 5).join(' | ');
     if (!title || title === 'Title') continue;
     const location = cols[detailsIdx - 4] || '';
-    const urlMatch = line.match(/\[View\]\(([^)]+)\)/);
-    let url = urlMatch ? urlMatch[1] : '';
+    const urlMatch = cols[detailsIdx].match(/\[View\]\(([^)]+)\)/);
+    let url = urlMatch ? urlMatch[1].trim() : '';
     if (url.endsWith('.md')) url = url.slice(0, -3);
     if (!url) continue;  // skip rows with no resolvable URL (e.g., malformed [View] link)
 
@@ -507,10 +509,15 @@ export function feedCountryName(code) {
  * The text of one child element of a feed `<job>`: its CDATA sections joined,
  * any text outside them entity-decoded, trimmed. Empty when the element is
  * absent.
+ *
+ * `trim: false` returns the raw value: the Level provider's posting id reads
+ * through this untrimmed, because the identity must never be trimmed — a
+ * padded id is unusable, not a clean id with whitespace removed.
  * @param {string} block
  * @param {string} name
+ * @param {{ trim?: boolean }} [opts]
  */
-export function readFeedField(block, name) {
+export function readFeedField(block, name, { trim = true } = {}) {
   const open = `<${name}>`;
   const start = block.indexOf(open);
   if (start === -1) return '';
@@ -530,7 +537,7 @@ export function readFeedField(block, name) {
     pos = next;
     if (!block.startsWith('<![CDATA[', pos)) break; // the closing tag, or markup the feed does not use
   }
-  return out.trim();
+  return trim ? out.trim() : out;
 }
 
 /**
@@ -543,7 +550,11 @@ export function readFeedField(block, name) {
  * @param {any} raw
  */
 export function workableEmploymentType(raw) {
-  if (/^internship$/i.test(String(raw?.experience ?? '').trim())) return 'Internship';
+  // Only a string level is an internship signal. String() on an object whose
+  // toString is missing throws, and this runs once per row with no try around
+  // it, so one malformed optional field would drop the whole board.
+  const experience = raw?.experience;
+  if (typeof experience === 'string' && /^internship$/i.test(experience.trim())) return 'Internship';
   return raw?.employment_type;
 }
 

@@ -120,7 +120,7 @@ test("every location box names a hint that is on the page as its description", (
   const source = readFileSync(FILTER_BUILDER, "utf8");
   const fields = source.split("<KeywordField").slice(1).map((s) => s.slice(0, s.indexOf("/>")));
   for (const label of ["City or location", "Always include", "Exclude locations", "Never include"]) {
-    const field = fields.find((f) => f.includes(`ariaLabel="${label}"`));
+    const field = fields.find((f) => f.includes(`ariaLabel="${label}"`) || f.includes(`ariaLabel={t("${label}")}`));
     assert.ok(field, `a box labelled ${label}`);
     const ref = field.match(/describedBy=\{(\w+)\}/);
     assert.ok(ref, `${label} has a describedBy`);

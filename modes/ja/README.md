@@ -39,13 +39,11 @@ language:
   modes_dir: modes/ja
 ```
 
-最初のセッションで Claude にこのフィールドを尊重するよう伝えてください（「`profile.yml` を見て、`language.modes_dir` を設定してある」）。以降、Claude は自動的に日本語モードを使用します。
-
-> 注：`language.modes_dir` は慣習であり厳密なスキーマではありません。メンテナが別の構造にしたい場合、このフィールド名はいつでも変更される可能性があります。
+career-ops のルーターはセッションごとに `config/profile.yml` の `language.modes_dir` を読み、`modes/ja/` のモードを自分で読み込みます。エージェントに伝える必要はありません。
 
 ## 何が翻訳されているか？
 
-この最初のイテレーションでは、インパクトの大きい 4 つのモードをカバーしています：
+この最初のイテレーションでは、インパクトの大きいモードをカバーしています：
 
 | ファイル | 翻訳元 | 用途 |
 |---------|-------|------|
@@ -53,10 +51,9 @@ language:
 | `kyujin.md` | `modes/oferta.md` (EN) | 求人の完全評価（A-H ブロック） |
 | `oubo.md` | `modes/apply.md` (EN) | 応募フォーム記入のライブアシスタント |
 | `pipeline.md` | `modes/pipeline.md` (EN) | URL のインボックス / 求人の Second Brain |
+| `interview/` | `modes/interview/` (EN) | 面接：準備プラン、フィードバック付きの練習、振り返り |
 
-残りのモード（`scan`、`batch`、`pdf`、`tracker`、`auto-pipeline`、`deep`、`contacto`、`ofertas`、`project`、`training`）は意図的にこの PR に含めていません。これらは主にツール配管、パス、設定コマンドで構成されており、言語非依存であるべきだからです。
-
-コミュニティが日本語モードを採用すれば、今後の PR でさらにモードを翻訳します。
+残りのモード（`scan`、`batch`、`pdf`、`tracker`、`auto-pipeline`、`deep`、`contacto`、`ofertas`、`project`、`training`）は翻訳されておらず、`modes/` の英語版がそのまま使われます。これらは主にツール配管、パス、設定コマンドで構成されており、言語非依存であるべきだからです。
 
 ## 英語のまま残しているもの
 

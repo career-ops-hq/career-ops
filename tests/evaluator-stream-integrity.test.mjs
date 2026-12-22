@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { listenOnSafePort } from './helpers/listen-safe-port.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -28,6 +29,8 @@ async function fixture(engine, scenario, check) {
       `${engine}-eval.mjs`, 'path-resolver.mjs', 'profile-language.mjs',
       'reserve-report-num.mjs', 'tracker-parse.mjs', 'tracker-aliases.json',
       'tracker-utils.mjs', 'pipeline-lock.mjs', 'utils/token-tracker.mjs',
+      // The evaluators guard the posting before the model reads it (#46).
+      'posting-guard.mjs',
     ]) {
       const dest = join(code, file);
       mkdirSync(dirname(dest), { recursive: true });
@@ -89,10 +92,7 @@ globalThis.fetch = async (...args) => {
         } else res.end(body);
       });
     });
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
+    await listenOnSafePort(server);
     const url = `http://127.0.0.1:${server.address().port}`;
     let output;
     try {

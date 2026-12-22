@@ -21,7 +21,7 @@ The plugin is saved to your claude.ai account. The Code tab downloads it as a sy
 /plugin install career-ops@career-ops
 ```
 
-For a fork, replace `career-ops-hq/career-ops` with your fork's `owner/repo`.
+The marketplace installs the release tag that `source.ref` names in `.claude-plugin/marketplace.json`, never unreleased `main`. For a fork, replace `career-ops-hq/career-ops` with your fork's `owner/repo` here and in that file's `source.repo`, and point `source.ref` at a tag or branch of your fork.
 
 Then start a new session. The first start takes a few seconds longer while the plugin installs its Node packages. Run `/career-ops:career-ops` to open the command menu, or paste a job URL. On a fresh setup the agent walks you through onboarding.
 
@@ -31,7 +31,7 @@ Then start a new session. The first start takes a few seconds longer while the p
 |------|-------|---------------------------|
 | career-ops code | `~/.claude/plugins/cache/career-ops/career-ops/<version>/` (Customize installs: `~/.claude/plugins/synced/`) | No, it is replaced |
 | Node packages | `${CLAUDE_PLUGIN_DATA}/node_modules`: `~/.claude/plugins/data/career-ops-career-ops/` for a `/plugin` install, `~/.claude/plugins/data/career-ops-synced/` for a Customize install | Yes |
-| Your CV, profile, tracker, reports | `~/career-ops-data` | Yes, Claude Code never touches it |
+| Your CV, profile, tracker, reports, local plugins (`plugins.local/`), integrity lock (`plugins.lock`) | `~/career-ops-data` | Yes, Claude Code never touches it |
 
 Claude Code replaces the code folder on every plugin update, so career-ops never keeps your files there. `path-resolver.mjs` detects a plugin install and uses `~/career-ops-data` when nothing else names a data folder.
 
@@ -47,7 +47,7 @@ To use another folder, set `CAREER_OPS_ROOT` (or `CAREER_OPS_DATA_DIR`) to an ab
 
 That setting applies to every Claude Code session, including one you open in a career-ops checkout, where it moves the checkout's data root too.
 
-To keep using the files in a checkout you already have, point `CAREER_OPS_ROOT` at that checkout. Alternatively, add the checkout itself as a local marketplace (`/plugin marketplace add ~/career-ops`). Claude Code then loads the plugin in place from the checkout, nothing is copied, and the checkout keeps its own data and `node_modules`.
+To keep using the files in a checkout you already have, point `CAREER_OPS_ROOT` at that checkout. Alternatively, start Claude Code with `claude --plugin-dir ~/career-ops`. Claude Code then loads the plugin in place from the checkout for that session, nothing is copied, and the checkout keeps its own data and `node_modules`. Adding the checkout as a local marketplace no longer does this: its manifest points at the release tag on GitHub.
 
 Uninstalling the plugin deletes the Node packages folder, not `~/career-ops-data`.
 

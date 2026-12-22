@@ -132,6 +132,8 @@ test('failed refresh and identity mismatch retain successful result and baseline
 });
 test('requisition identity mismatch is detected even at the same URL', () => {
   assert.ok(identityWarnings({ ...app, text: 'Job ID: REQ123' }, { title: app.title, text: 'Job ID: REQ999' }).length);
+  assert.ok(identityWarnings({ ...app, text: 'Req ID: 4521' }, { title: app.title, text: 'Req ID: 7788' }).length);
+  assert.ok(identityWarnings({ ...app, text: 'Requisition ID # 4521' }, { title: app.title, text: 'Requisition ID # 7788' }).length);
 });
 test('deduplication, review scoped to one comparison, and returning revision', async t => {
   const { root, application } = fixture(t);

@@ -6,7 +6,7 @@
  * profile, portals, tracker and everything under data/, reports/, output/,
  * jds/ ...) from the data root to a destination folder. Nothing is ever
  * deleted at the destination, so a file you removed locally stays in the
- * backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json and
+ * backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json, data/references.md and
  * output/contacts.vcf (the default vCard export)
  * hold other people's contact details and are left out unless you pass
  * --include-contacts.
@@ -37,7 +37,7 @@
 
 import {
   accessSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
+  readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'fs';
 import { randomUUID } from 'node:crypto';
 import { homedir, platform as osPlatform } from 'os';
@@ -55,12 +55,67 @@ import {
   isGeneratedTemplateArtifact,
   isUserConfiguredTemplateVariant,
 } from './update-system.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 
 export const DEFAULT_FOLDER = join('Backups', 'career-ops');
 export const PROVIDERS = ['google-drive', 'dropbox', 'onedrive', 'icloud'];
 export const MANIFEST_NAME = '.career-ops-backup.json';
+
+/** Waits between manifest write attempts: up to 4 retries, ~1.1s worst case. */
+export const MANIFEST_RETRY_DELAYS_MS = [100, 200, 300, 500];
+
+/**
+ * Is this the sync client briefly holding the file? On macOS, iCloud's file
+ * provider can answer EDEADLK (errno 11) to an open or rename. libuv has no
+ * name for it, so Node reports "Unknown system error -11" and `code` is not
+ * 'EDEADLK'; match the errno. Elsewhere 11 is EAGAIN, so it is retried too.
+ */
+export function isTransientWriteError(error) {
+  return error?.errno === -11 || error?.code === 'EDEADLK' || error?.code === 'EAGAIN';
+}
+
+/** Error text with the errno, code and syscall that "Unknown system error -11" hides. */
+export function describeFsError(error) {
+  const bits = [];
+  if (error?.code && !String(error.message).includes(error.code)) bits.push(error.code);
+  if (error?.errno !== undefined) bits.push(`errno ${error.errno}`);
+  if (error?.syscall) bits.push(`syscall ${error.syscall}`);
+  return bits.length ? `${error.message} (${bits.join(', ')})` : String(error?.message ?? error);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Write the manifest through a temp file in the same folder and a rename, so a
+ * sync client never uploads a truncated marker and the open-for-truncate on the
+ * existing file (which iCloud can refuse) is avoided. Retries a transient
+ * sync-client refusal a few times, then rethrows the last error.
+ * A failure to remove the temp file never replaces the manifest error or stops
+ * the retries: it is ignored, and at worst leaves a stray dotfile.
+ * `write`, `remove` and `sleep` are injectable for tests.
+ */
+export function writeManifestWithRetry(path, content, { write = writeFileSync, remove = rmSync, sleep = sleepSync, delays = MANIFEST_RETRY_DELAYS_MS } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const tmp = join(dirname(path), `.career-ops-${randomUUID()}.part`);
+    try {
+      write(tmp, content);
+      renameSyncWithRetry(tmp, path);
+      return;
+    } catch (error) {
+      try {
+        remove(tmp, { force: true });
+      } catch {
+        // keep the manifest error and the retry budget
+      }
+      if (!isTransientWriteError(error) || attempt >= delays.length) throw error;
+      sleep(delays[attempt]);
+    }
+  }
+}
 // Where --include-claude-memory puts the memory files at the destination. Not
 // a User Layer path, so it cannot collide with one.
 export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
@@ -68,7 +123,7 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // Files that hold other people's contact details (DATA_CONTRACT.md: third-party
 // PII). Any other .vcf file is left out too. All of it stays out unless the
 // caller opts in with --include-contacts.
-const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'output/contacts.vcf'];
+const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'data/references.md', 'output/contacts.vcf'];
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
@@ -551,7 +606,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(source, part);
       utimesSync(part, new Date(), new Date(file.mtimeMs));
-      renameSync(part, target);
+      renameSyncWithRetry(part, target);
       result.copied++;
       result.bytes += file.size;
     } catch (error) {
@@ -637,7 +692,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   }
   if (!dryRun && result.found > 0) {
     try {
-      writeFileSync(join(dest, MANIFEST_NAME), `${JSON.stringify({
+      writeManifestWithRetry(join(dest, MANIFEST_NAME), `${JSON.stringify({
         lastRun: new Date().toISOString(),
         found: result.found,
         copied: result.copied,
@@ -645,7 +700,7 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
         failed: result.failed.length,
       }, null, 2)}\n`);
     } catch (error) {
-      fail(MANIFEST_NAME, error);
+      fail(MANIFEST_NAME, { message: `files were copied but the marker was not written: ${describeFsError(error)}` });
     }
   }
   return result;
@@ -661,7 +716,7 @@ const USAGE = `Usage:
   node backup.mjs --provider google-drive  # <drive>/Backups/career-ops; also dropbox | onedrive | icloud
   node backup.mjs --provider <name> --account <text>   # pick one drive when several are signed in
   node backup.mjs --provider <name> --folder <relative/path>   # folder under the drive (default Backups/career-ops)
-  node backup.mjs ... --include-contacts # also copy Connections.csv, contacts.tsv, reply-candidates.json, output/contacts.vcf and any other .vcf (other people's contact details); not with --provider or a --dest inside a recognized sync folder unless --allow-synced-contacts is also given (a synced folder moved from its default location is not detected, so verify yourself that the destination is not synced)
+  node backup.mjs ... --include-contacts # also copy Connections.csv, contacts.tsv, reply-candidates.json, data/references.md (including consent records), output/contacts.vcf and any other .vcf (other people's contact details); not with --provider or a --dest inside a recognized sync folder unless --allow-synced-contacts is also given (a synced folder moved from its default location is not detected, so verify yourself that the destination is not synced)
   node backup.mjs ... --include-contacts --allow-synced-contacts # say the contact files may be uploaded by a sync client; the run still warns
   node backup.mjs ... --include-claude-memory # also copy Claude Code's auto-memory for this checkout (~/.claude/projects/<checkout>/memory/) into claude-memory/
   node backup.mjs ... --claude-memory-dir <dir> # the same, from a memory folder you name (when Claude Code keeps it elsewhere)

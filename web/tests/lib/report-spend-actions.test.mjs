@@ -23,10 +23,14 @@ test("the report page shows the verdict before the action row, and delete stays 
     join(dirname(fileURLToPath(import.meta.url)), "../../src/components/report-view.tsx"),
     "utf8",
   );
-  const verdict = src.indexOf(">Verdict<");
+  const verdictMatch = src.match(/>(?:Verdict|\{t\("Verdict"\)\})</);
+  const verdict = verdictMatch?.index ?? -1;
   const generate = src.indexOf("<GeneratePdfButton");
   const checklist = src.indexOf("Apply checklist");
   const apply = src.indexOf("<ApplyButton");
+  assert.match(src,/app\?\.status !== "Applied" && \(\s*<ApplyButton/,
+    "Apply button must be hidden when the application is already Applied",
+  );
   const remove = src.indexOf("<DeleteFromTracker");
   assert.ok(verdict !== -1 && generate !== -1 && remove !== -1);
   assert.ok(verdict < generate, "verdict must come before Generate tailored CV");

@@ -56,6 +56,30 @@ test('Hacker News AI Extraction Logic', async (t) => {
     assert.strictEqual(res.title, '');
     assert.strictEqual(res.location, 'Remote/Unknown');
   });
+
+  // A YAML reply can carry a list or a number where a string is asked for.
+  // `.trim()` on it threw, extractWithAI returned null and main() dropped the
+  // keyword-matched posting without counting it anywhere.
+  const replyModel = (reply) => ({ generateContent: async () => ({ response: { text: () => reply } }) });
+
+  await t.test('should join a location list instead of dropping the posting', async () => {
+    const flow = await extractWithAI('post', replyModel('company: Acme\ntitle: Backend Engineer\nlocation: [Remote, NYC]'));
+    assert.deepStrictEqual(flow, { company: 'Acme', title: 'Backend Engineer', location: 'Remote, NYC' });
+    const block = await extractWithAI('post', replyModel('company: Acme\ntitle: Backend Engineer\nlocation:\n  - Berlin\n  - Remote (EU)'));
+    assert.deepStrictEqual(block, { company: 'Acme', title: 'Backend Engineer', location: 'Berlin, Remote (EU)' });
+  });
+
+  await t.test('should keep a numeric company or title as text', async () => {
+    const res = await extractWithAI('post', replyModel('company: 1010\ntitle: Engineer\nlocation: Remote'));
+    assert.deepStrictEqual(res, { company: '1010', title: 'Engineer', location: 'Remote' });
+  });
+
+  await t.test('should treat a nested object or an empty list as missing, not as text', async () => {
+    const res = await extractWithAI('post', replyModel('company: {name: Acme}\ntitle: Engineer\nlocation: []'));
+    assert.deepStrictEqual(res, { company: '', title: 'Engineer', location: 'Remote/Unknown' });
+    const mixed = await extractWithAI('post', replyModel('company: Acme\ntitle: Engineer\nlocation: [Berlin, null, {city: Paris}]'));
+    assert.strictEqual(mixed.location, 'Berlin');
+  });
 });
 
 // Offline fetch fixture for runs of the real scanner. HN is served from canned

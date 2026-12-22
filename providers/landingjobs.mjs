@@ -10,12 +10,21 @@
 // NOTE: the v1 feed carries no company-name field — the employer slug only
 // appears in the posting URL path (`https://landing.jobs/at/<slug>/<job>`), so
 // `company` is derived best-effort from that slug (humanized) and falls back to
-// the portal entry name. The whole active set is returned in one call.
+// the portal entry name. The feed is paged: a request returns at most 50
+// postings and `?offset=N` skips the first N (`page`, `limit` and `per_page`
+// are ignored), so fetch() walks the offsets until a page comes back empty or short.
 //
 // Wire in via a `job_boards:` entry with `provider: landingjobs`.
 
+import { sleep, fetchJsonWithRetry } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
+
 const FEED_URL = 'https://landing.jobs/api/v1/jobs';
 const TRUSTED_HOST = 'landing.jobs';
+const DEFAULT_MAX_PAGES = 10;
+const MAX_PAGES_CAP = 50;
+const INTER_PAGE_DELAY_MS = 200;
+const PAGE_SIZE = 50; // postings per request; a shorter page is the last one
 
 /** @param {string} url */
 function assertLandingUrl(url) {
@@ -160,14 +169,43 @@ export default {
 
   async fetch(entry, ctx) {
     assertLandingUrl(FEED_URL);
-    // redirect:'error' prevents SSRF via server-side redirects
-    const json = await ctx.fetchJson(FEED_URL, { redirect: 'error' });
-    if (!Array.isArray(json)) {
-      throw new Error(
-        `landingjobs: unexpected API response — expected a JSON array, got ${json === null ? 'null' : typeof json}`,
-      );
-    }
+    const maxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
+      ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
+    const probeCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const pageLimit = Math.min(maxPages, probeCap);
     const fallbackCompany = entry?.name;
-    return json.map(j => normalizeLandingJob(j, fallbackCompany)).filter(Boolean);
+    const seen = new Set();
+    const jobs = [];
+    let offset = 0;
+    for (let page = 0; page < pageLimit; page++) {
+      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+      const url = offset === 0 ? FEED_URL : `${FEED_URL}?offset=${offset}`;
+      // redirect:'error' prevents SSRF via server-side redirects
+      const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
+      if (!Array.isArray(json)) {
+        throw new Error(
+          `landingjobs: unexpected API response — expected a JSON array, got ${json === null ? 'null' : typeof json}`,
+        );
+      }
+      if (json.length === 0) return jobs;
+      for (const raw of json) {
+        // an id seen on an earlier page means the offsets overlapped
+        const key = raw && typeof raw === 'object' ? (raw.id ?? raw.url) : undefined;
+        if (key !== undefined) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        const job = normalizeLandingJob(raw, fallbackCompany);
+        if (job) jobs.push(job);
+      }
+      // a short page is the real end of the feed, so nothing was cut off
+      if (json.length < PAGE_SIZE) return jobs;
+      offset += json.length;
+    }
+    if (probeCap === Infinity) {
+      console.error(`⚠️  landingjobs: ${entry?.name || 'Landing.jobs'} truncated at max_pages=${maxPages} (${jobs.length} jobs)`);
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
+    }
+    return jobs;
   },
 };

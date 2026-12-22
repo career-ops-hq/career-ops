@@ -33,6 +33,7 @@ Read `config/profile.yml` for:
 - `cover_letter.notice_period_days` (default: omit if key absent)
 - `cover_letter.primary_domain` (default: infer from cv.md if absent)
 - `cover_letter.language_learning` (default: empty list if absent)
+- `ai_disclosure`, for the optional closing note (see `_writing.md` → **AI-use disclosure**)
 
 Read `cv.md` for:
 - Professional summary (profile introduction source)
@@ -49,6 +50,9 @@ If `modes/_profile.md` has no `## Writing Style` section and `writing-samples/` 
 ---
 
 ## Step 2 — Parse the JD
+
+Apply the employer-policy check in `modes/_writing.md` → **AI-use disclosure**
+before continuing with an opted-in letter.
 
 Extract:
 - **Role title** (exact wording from JD)
@@ -248,6 +252,9 @@ Specific to this company's actual situation. Not generic.
 [Closing — 1-2 sentences]
 Availability + any gap acknowledgments the user chose to include (Step 5).
 
+[AI-use disclosure — if enabled and applicable]
+Use the closing note from `modes/_writing.md` → **AI-use disclosure**.
+
 [Language closing — if applicable]
 Only if user confirmed inclusion in Step 5. Written in that language. Italic in PDF.
 ```
@@ -335,7 +342,7 @@ Assemble the JSON payload:
       {"lead": "...", "impact": "..."}
     ],
     "problems_section": "{approved problems paragraph}",
-    "closing": "{approved closing}",
+    "closing": "{approved closing, including the AI-use note if approved}",
     "language_closing": "{approved language sentence or null}"
   },
   "user_inputs": [

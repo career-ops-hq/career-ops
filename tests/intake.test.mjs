@@ -62,6 +62,44 @@ const intake = await import(pathToFileURL(join(ROOT, 'intake.mjs')).href);
   else fail(`expected changed, got ${changed[0].status}`);
 }
 
+// ── An AI assistant's export (docs/INTAKE_AI_EXPORT.md) is an intake source ──
+{
+  const tmp = mkdtempSync(join(tmpdir(), 'intake-ai-export-'));
+  const docsDir = join(tmp, 'documents');
+  const env = {
+    ...process.env,
+    CAREER_OPS_DOCUMENTS_DIR: docsDir,
+    CAREER_OPS_INTAKE_STATE: join(tmp, 'intake-state.json'),
+  };
+  try {
+    if (intake.INTAKE_FOLDERS.includes('ai-export')) pass('ai-export/ is one of the intake folders');
+    else fail(`ai-export missing from INTAKE_FOLDERS: ${JSON.stringify(intake.INTAKE_FOLDERS)}`);
+
+    run(NODE, ['intake.mjs'], { env });
+    if (existsSync(join(docsDir, 'ai-export'))) pass('the intake scaffold creates documents/ai-export/');
+    else fail('documents/ai-export/ was not created by the scaffold');
+
+    writeFileSync(join(docsDir, 'ai-export', 'assistant-2026-11.md'),
+      '[1] PROJECT | Built a fictional weather dashboard\n    when: 2025-03\n    evidence: we discussed it\n    confidence: high\n');
+    const scan = JSON.parse(run(NODE, ['intake.mjs'], { env }) || 'null');
+    const src = scan && scan.sources.find((s) => s.path === 'ai-export/assistant-2026-11.md');
+    if (src && src.status === 'new' && src.extractor === 'direct') pass('an export saved in ai-export/ is a new source, read directly');
+    else fail(`ai-export source not picked up: ${JSON.stringify(src)}`);
+
+    const doc = readFileSync(join(ROOT, 'docs', 'INTAKE_AI_EXPORT.md'), 'utf-8');
+    if (doc.includes('documents/ai-export/') && doc.includes('confidence:') && doc.includes('END OF EXPORT')) {
+      pass('docs/INTAKE_AI_EXPORT.md carries the prompt and names documents/ai-export/');
+    } else {
+      fail('docs/INTAKE_AI_EXPORT.md is missing the prompt or the folder');
+    }
+    const mode = readFileSync(join(ROOT, 'modes', 'intake.md'), 'utf-8');
+    if (mode.includes('ai-export/') && /lead, not a fact/.test(mode)) pass('modes/intake.md maps an AI export as leads to confirm');
+    else fail('modes/intake.md does not describe the ai-export source');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 // ── CLI round-trip on an isolated temp documents/ ────────────────────────
 {
   const tmp = mkdtempSync(join(tmpdir(), 'intake-test-'));

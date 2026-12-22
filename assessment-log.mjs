@@ -48,6 +48,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const LOG_PATH = join(CAREER_OPS, 'data/assessments.tsv');
@@ -157,7 +158,7 @@ export function summarize(rows, malformed = []) {
 }
 
 // --- Append (`add` subcommand) ---
-export function buildRow(fields, today) {
+export function buildRow(fields, today, { existingDeadline } = {}) {
   const req = (name) => {
     const v = String(fields[name] ?? '').trim();
     if (!v) throw new Error(`--${name} is required`);
@@ -188,7 +189,8 @@ export function buildRow(fields, today) {
     }
     return base.join('\t'); // byte-identical to the pre-#5733 format
   }
-  if (tail[0] !== '-' && !isOffsetDateTime(tail[0])) {
+  // submit may carry a deadline accepted by an older writer, but cannot replace it.
+  if (tail[0] !== '-' && tail[0] !== existingDeadline && !isOffsetDateTime(tail[0])) {
     throw new Error(`--deadline must be an ISO date-time with the sender's UTC offset or Z (e.g. 2026-11-02T17:00:00-08:00), got "${tail[0]}"`);
   }
   if (tail[1] !== '-' && !DELIVERABLES.includes(tail[1])) {
@@ -204,7 +206,7 @@ export function buildRow(fields, today) {
 // Strict calendar and clock validation: Date.parse accepts or silently rolls over
 // values such as 2026-02-30 and offsets like +99:99, so check the fields explicitly.
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const OFFSET_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|([+-])(\d{2}):?(\d{2}))$/;
+const OFFSET_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))$/;
 const LOCAL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/;
 
 function validCalendarDate(y, m, d) {
@@ -270,7 +272,8 @@ export function formatInZone(iso, tz) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${parts.timeZoneName}`;
 }
 
-const takeHomeKey = (r) => [r.company, r.reportNum ?? '', r.subject].join('\u0000').toLowerCase();
+// Report 042 and report 42 are the same report, so padding is not part of the key.
+const takeHomeKey = (r) => [r.company, String(r.reportNum ?? '').replace(/^0+(?=\d+$)/, ''), r.subject].join('\u0000').toLowerCase();
 
 // Fold append-only rows into one current record per assignment
 // (company + report# + subject); a later non-empty value overrides an earlier one.
@@ -288,24 +291,29 @@ export function foldTakeHomes(rows) {
   return [...byKey.values()];
 }
 
-// Open (unsubmitted) take-homes, soonest deadline first (no deadline last).
+// Open (unsubmitted) take-homes, soonest deadline first. Rows without a
+// readable deadline follow the dated rows in their original order.
 // warn = due within WARN_HOURS and not submitted; overdue = deadline passed.
 export function openTakeHomes(rows, { tz, now = new Date() }) {
-  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(r => {
-    const t = r.deadline ? Date.parse(r.deadline) : NaN;
-    const hoursLeft = Number.isNaN(t) ? null : (t - now.getTime()) / 3600000;
+  const open = foldTakeHomes(rows).filter(r => !r.submittedAt).map(row => {
+    const time = row.deadline ? Date.parse(row.deadline) : NaN;
+    return { row, deadlineAt: Number.isNaN(time) ? Infinity : time };
+  });
+  open.sort((a, b) => a.deadlineAt === b.deadlineAt ? 0 : a.deadlineAt - b.deadlineAt);
+
+  return open.map(({ row: r, deadlineAt }) => {
+    const hasDeadline = Number.isFinite(deadlineAt);
+    const hoursLeft = hasDeadline ? (deadlineAt - now.getTime()) / 3600000 : null;
     return {
       company: r.company, reportNum: r.reportNum, subject: r.subject, platform: r.platform,
       deliverable: r.deliverable, requirementsUrl: r.requirementsUrl,
       deadline: r.deadline,
-      deadlineLocal: Number.isNaN(t) ? null : formatInZone(r.deadline, tz),
+      deadlineLocal: hasDeadline ? formatInZone(deadlineAt, tz) : null,
       hoursLeft: hoursLeft === null ? null : Math.round(hoursLeft * 10) / 10,
       overdue: hoursLeft !== null && hoursLeft < 0,
       warn: hoursLeft !== null && hoursLeft >= 0 && hoursLeft <= WARN_HOURS,
     };
   });
-  open.sort((a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity));
-  return open;
 }
 
 function printOpen(open, tz, source) {
@@ -324,14 +332,30 @@ function printOpen(open, tz, source) {
 function addEntry(args, mode = 'add') {
   const fields = {};
   for (let i = 0; i < args.length; i++) {
-    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)$/);
-    if (m) { fields[m[1]] = args[i + 1] ?? ''; i++; }
+    // Both spellings: `--company Acme` and `--company=Acme`. The `=` form is
+    // self-contained, so it must not consume the next argument.
+    const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)(?:=([\s\S]*))?$/);
+    if (m) {
+      if (m[2] !== undefined) fields[m[1]] = m[2];
+      else {
+        // A value flag followed by another flag has no operand. Taking that flag
+        // as the value wrote it into the append-only log and dropped its own
+        // value (`--stale --threshold 70` stored "--threshold" as the stale note).
+        if (args[i + 1] === undefined || args[i + 1].startsWith('--')) {
+          console.error(`assessment-log: --${m[1]} requires a value.`);
+          console.error(USAGE);
+          process.exit(1);
+        }
+        fields[m[1]] = args[++i];
+      }
+    }
   }
   // LOCAL day: this is the date written into the appended assessments.tsv row,
   // and the UTC day stamped a user record with a day that had not happened yet
   // for anyone west of Greenwich (#3070).
   const today = localToday();
   let row;
+  let existingDeadline;
   try {
     if (mode === 'submit') {
       // Append-only: record a submission as a NEW row for an existing take-home,
@@ -344,11 +368,12 @@ function addEntry(args, mode = 'add') {
       if (!prior) throw new Error('no logged take-home matches --company/--report/--subject (add it first with --kind take-home)');
       fields.kind = 'take-home';
       fields.platform = prior.platform;
-      fields.deadline = prior.deadline ?? '';
+      existingDeadline = prior.deadline ?? '';
+      fields.deadline = existingDeadline;
       fields.deliverable = prior.deliverable ?? '';
       fields['requirements-url'] = prior.requirementsUrl ?? '';
     }
-    row = buildRow(fields, today);
+    row = buildRow(fields, today, { existingDeadline });
   } catch (e) {
     console.error(`assessment-log: ${e.message}`);
     console.error(USAGE);
@@ -357,13 +382,16 @@ function addEntry(args, mode = 'add') {
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
   mkdirSync(dirname(LOG_PATH), { recursive: true });
   let prefix;
+  let eol = '\n';
   if (existsSync(LOG_PATH)) {
     const existing = readFileSync(LOG_PATH, 'utf-8');
-    prefix = existing.endsWith('\n') || existing === '' ? '' : '\n';
+    // A CRLF log gets CRLF rows, so an added row does not leave a bare LF among them.
+    if (existing.includes('\r\n')) eol = '\r\n';
+    prefix = existing.endsWith('\n') || existing === '' ? '' : eol;
   } else {
     prefix = HEADER_COMMENT + '\n';
   }
-  appendFileSync(LOG_PATH, prefix + row + '\n');
+  appendFileSync(LOG_PATH, prefix + row + eol);
   console.log(JSON.stringify({ added: true, row: row.split('\t') }, null, 2));
 }
 
@@ -484,13 +512,15 @@ function printSummary(result) {
 }
 
 function openCommand(args) {
-  const tzIdx = args.indexOf('--tz');
   let zone;
   try {
-    if (tzIdx >= 0 && (args[tzIdx + 1] === undefined || args[tzIdx + 1].startsWith('--'))) {
+    // flagValue/hasFlag read `--tz=Zone` as well as `--tz Zone`; indexOf()
+    // cannot see the `=` form at all.
+    const tz = flagValue(args, '--tz');
+    if (hasFlag(args, '--tz') && (tz === undefined || tz === '' || tz.startsWith('--'))) {
       throw new Error('--tz requires an IANA timezone (e.g. America/Toronto)');
     }
-    zone = resolveTimeZone(tzIdx >= 0 ? args[tzIdx + 1] : undefined);
+    zone = resolveTimeZone(tz);
   } catch (e) {
     console.error(`assessment-log: ${e.message}`);
     process.exit(1);
@@ -523,8 +553,15 @@ function main() {
   }
 
   const validFlags = [...KNOWN_FLAGS, ...valueFlags, ...(args[0] === 'open' ? OPEN_FLAGS : [])];
-  const unknownFlags = args.filter((arg, index) =>
-    arg.startsWith('-') && !consumedValueIndices.has(index) && !validFlags.includes(arg));
+  // A `--flag=value` token names the part before '='; it is valid only for a
+  // value-taking flag (a boolean like --json with '=...' stays unknown), and it
+  // is self-contained so nothing marks the next index consumed. Same reading
+  // lib/cli-flags.mjs's validateFlags() gives.
+  const unknownFlags = args.filter((arg, index) => {
+    if (!arg.startsWith('-') || consumedValueIndices.has(index)) return false;
+    const flag = arg.split('=')[0];
+    return !validFlags.includes(flag) || (arg.includes('=') && !valueFlags.includes(flag));
+  });
   if (unknownFlags.length) {
     console.error(`assessment-log: unrecognized flag(s): ${unknownFlags.join(', ')}. Valid flags: ${validFlags.join(', ')}`);
     console.error(USAGE);

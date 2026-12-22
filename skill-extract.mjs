@@ -22,26 +22,39 @@
 // from a tested core script is a follow-up once both call sites are stable).
 export const SKILL_TOKENS = [
   // Languages
-  'JavaScript', 'TypeScript', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
-  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', '\\.NET', 'SQL',
+  'JavaScript', 'TypeScript', 'Python3', 'Python', 'Ruby', 'Java', 'Golang', 'Rust', 'PHP',
+  'Kotlin', 'Swift', 'Scala', 'Elixir', 'C\\+\\+', 'C#', 'C Sharp', '\\.NET', 'dotnet', 'SQL',
   // Frontend / frameworks
-  'React Native', 'React', 'Angular', 'Vue\\.?js', 'Svelte', 'Next\\.?js',
+  // A bare "Vue" is also the French noun ("une vue d'ensemble", "vue sur la mer",
+  // "point de vue"), so it does not match before d/de/des/du/sur or after a
+  // French determiner, adjective or preposition (de/du/une/la/bonne/par, ...);
+  // a version digit after it ("expérience de Vue 3") is the framework again.
+  // "en Vue" ("applications en Vue") is a technical mention - the noun use
+  // "en vue" continues with de/du and the lookahead already rejects those.
+  // "en" is a noun context too
+  // ("une vue en plongée") but also a real technical mention ("applications
+  // Vue en production"), so "Vue en" is rejected only when what follows is not
+  // a deployment word (production, développement, dev, équipe, test).
+  // "Next JS", "Node JS", "React JS", "Vue JS" and a bare "Vue" are how many
+  // postings write these frameworks. Unlisted, the space splits the name in
+  // jd-skill-gap ("Next", "JS"), and a CV that writes "Next.js" then misses it.
+  'React Native', 'ReactJS', 'React JS', 'React', 'Angular', 'Vue\\.?js', 'Vue JS', '(?:Vue(?=\\s+\\d)|(?<!\\b(?:de|du|des|une|un|la|le|les|cette|ce|cet|mon|ma|ton|ta|son|sa|par|bon|bonne|beau|bel|belle|nouveau|nouvel|nouvelle|meilleur|meilleure|autre|tout|toute|m\\u00eame|meme|seul|seule|petit|petite|grand|grande|premier|premi\\u00e8re|premiere)\\s+)Vue(?!\\s+(?:d|de|des|du|sur)(?!\\w)|\\s+d[\'\u2019])(?!\\s+en(?!\\w)(?!\\s*(?:production|d\\u00e9veloppement|developpement|dev|\\u00e9quipe|equipe|test)(?!\\w))))', 'Svelte', 'Next\\.?js', 'Next JS',
   'Django', 'Flask', 'FastAPI', 'Rails', 'Laravel', 'Symfony', 'Spring',
-  'Node\\.?js', 'NodeJS',
+  'Node\\.?js', 'NodeJS', 'Node JS', 'ASP\\.NET',
   // Data stores
-  'MongoDB', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
+  'MongoDB', 'Mongo', 'MySQL', 'PostgreSQL', 'Postgres', 'Redis', 'Elasticsearch',
   'Snowflake', 'BigQuery', 'Databricks', 'DynamoDB', 'Cassandra',
   // APIs / messaging
   'GraphQL', 'gRPC', 'Kafka', 'RabbitMQ',
   // Cloud / infra
-  'AWS', 'GCP', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
-  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'CI/CD',
-  'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest',
+  'AWS', 'Amazon Web Services', 'GCP', 'Google Cloud Platform', 'Google Cloud', 'Azure', 'Docker', 'Kubernetes', 'k8s', 'Terraform',
+  'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
+  'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
-  'PyTorch', 'TensorFlow', 'scikit-learn', 'Pandas', 'NumPy', 'Spark',
+  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark', 'PySpark',
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
-  'Computer Vision', 'NLP',
+  'Machine Learning', 'Computer Vision', 'NLP',
   // How an LLM application invokes tools (#5292). LLM-engineering postings name
   // it as a requirement in its own right, and in jd-skill-gap an unlisted phrase
   // is split into two meaningless gaps ("Tool", "Calling"). The two names stay
@@ -64,11 +77,19 @@ export const SKILL_TOKENS = [
   // The noun is just as common in that prose, but it is also the skill's name,
   // so it is matched outside this list, and only where it names the skill: see
   // FINE_TUNING_PATTERN.
-  'HuggingFace', 'sklearn',
+  'HuggingFace', 'Hugging-Face', 'ML Ops', 'ML-Ops', 'sklearn',
   'Retrieval-Augmented Generation', 'Retrieval Augmented Generation',
   'Large Language Models?', 'Natural Language Processing',
   // Analytics / enterprise
-  'Tableau', 'Power BI', 'Looker', 'Salesforce', 'SAP',
+  'Tableau', 'Power BI', 'PowerBI', 'Looker', 'Salesforce', 'SAP', 'Oracle',
+  // Work tracking and design (added 2026-12-03, with 'Git', 'Linux',
+  // 'Machine Learning' and 'Oracle' above and EXCEL_SKILL_PATTERN below).
+  // jd-skill-gap drops a requirement's capitalized first word unless this list
+  // knows it (#5280, #8218), so "Jira experience preferred" gave no skill at
+  // all, and "Machine Learning" came out as two gaps, as "Prompt Engineering"
+  // did before #5292. 'Oracle' is also an employer's name, like 'Salesforce'
+  // and 'Snowflake'.
+  'Jira', 'Figma',
   // Testing / QA (added 2026-09-20). The vocabulary had NO testing term at all,
   // so a testing-framework gap could never surface however often JDs demanded
   // one — 16 reports name TDD, 13 JUnit, 10 Jest. Same structural blindness the
@@ -212,8 +233,16 @@ const SAFE_CERT_PATTERN = /(?<!\w)SAFe(?!\w)/;
 // needs one BEFORE the dot), so C++/C#/.NET would never match standalone.
 // (?<!\w)/(?!\w) are equivalent to \b for word-char edges and correct for
 // symbol edges.
+// A posting writes a spaced token with a doubled space or a tab as readily as
+// with one space ("Next  JS"), so the gap between a token's words matches a run
+// of horizontal whitespace. Not \s: a Skills section that ends with "Product"
+// and one that starts with "Marketing" are two lines, not that skill. The token
+// list stays the only table of spellings, and canonicalize collapses the run so
+// the match still resolves to the display form (#8922).
+const spaced = (token) => token.replace(/ /g, '[ \\t]+');
+
 export const SKILL_PATTERN = new RegExp(
-  '(?<!\\w)(?:' + SKILL_TOKENS.join('|') + ')(?!\\w)',
+  '(?<!\\w)(?:' + SKILL_TOKENS.map(spaced).join('|') + ')(?!\\w)',
   'gi'
 );
 
@@ -225,6 +254,91 @@ export const SKILL_PATTERN = new RegExp(
 // capitalized business phrases like "Go-to-market" and "Go-live" are not the
 // language (punctuation like "Go," "Go/Rust" "(Go)" still counts).
 const GO_SKILL_PATTERN = /(?<!\w)Go(?![\w-])/;
+
+// Where grammar capitalizes the first word, so a capital letter there says
+// nothing about meaning: the start of a line, after a sentence end, and after
+// a list marker. A plain line start counts because a line break in posting
+// text mostly starts a new block. In the sample of 1,479 English job postings
+// used below, 40 of 40 lines drawn at random from those that follow a line
+// with no closing punctuation began a heading or a list line, 6 of them with
+// a verb ("Possess exceptional communication"). Two places only look like a
+// start. A line right after one that ends in "or" or "and" goes on with that
+// sentence ("Python or\nGo to build services"), unless it opens with a list
+// marker: 7 of the 9 such lines in the sample start a new item. The period
+// that closes "e.g." or "i.e.", in any letter case, ends no sentence ("e.g. Go
+// to build services"); after another abbreviation, such as "U.S.", it can.
+// GO_VERB_OPENER and EXCEL_VERB_OPENER both begin with it.
+const SENTENCE_START = String.raw`(?:^(?<!\b(?:or|and)[ \t]*\r?\n?)|^(?=[ \t]*[-*+•·])|(?<![Ee]\.[Gg]|[Ii]\.[Ee])[.!?])\s*(?:[-*+•·]\s*)?`;
+
+// At the start of a sentence or a list item, grammar capitalizes the verb too.
+// There "Go" followed by a word the verb takes reads as the verb: "Go above
+// and beyond", "Go beyond the brief", "Go the extra mile", "Go to market",
+// "Go live with the new system", and "Go To Market Lead" in title case.
+// extractSkills() removes those openers before GO_SKILL_PATTERN runs, like
+// EXCEL_VERB_OPENER below. Any other next word ("Go or Rust", "Go, Python",
+// "Go is a plus"), or a place inside a sentence ("Python or Go to build
+// services"), still counts. A list item such as "- Go to build our CLIs" is
+// lost with them, the cheaper mistake by the reasoning at EXCEL_SKILL_PATTERN.
+// In a sample of 1,479 English job postings, the two capitalized mentions
+// that open a sentence or a list item are both the verb ("Go above and
+// beyond" and "Go to" a website); the other 13 name the language after other
+// words.
+const GO_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Go\s+(?:[Aa]bove|[Bb]eyond|[Tt]he|[Tt]o|[Ll]ive)\b`, 'gm');
+
+// 'Excel' is an everyday verb too ("excel in a fast-paced environment"), so it
+// gets the same treatment: a CASE-SENSITIVE pass of its own, and no 'excel' key
+// in CANONICAL (the 'safe' note there says why). As with 'Go', a CV has to write
+// it "Excel" for it to count. In a sample of 1,479 English job postings, a
+// case-insensitive token would have added Excel to 11 postings that never name
+// the spreadsheet, 10 of them through the verb, and this pass misses 12 that
+// write it only in lowercase ("good in excel"). A missed mention costs the
+// skill once; a matched verb reports a requirement the posting never made.
+//
+// 'Agile' is left out on the same measurement, because case separates its
+// senses poorly. Of the 83 postings in the sample that mention the method, 23
+// write it only in lowercase ("an agile team"), which a case-sensitive pass
+// would miss, and a token would add it to 25 postings that use the word only
+// as an adjective or for flexible working ("agile and adaptable", "agile
+// working").
+const EXCEL_SKILL_PATTERN = /(?<!\w)Excel(?!\w)/;
+
+// At the start of a sentence or list item, "Excel at" and "Excel in" can
+// open a verb phrase. A standalone level can name the spreadsheet, and
+// "of proficiency" can continue on the next line. A subject or qualifier
+// must name a spreadsheet feature, even if its text wraps within the item.
+const EXCEL_VERB_OPENER = new RegExp(String.raw`${SENTENCE_START}Excel\s+(at|in)\b`, 'gm');
+const EXCEL_PROFICIENCY_LEVEL = /^[ \t]+(?:an?[ \t]+)?(?:basic|intermediate|advanced|expert)[ \t]+level\b[ \t]*/;
+const EXCEL_LEVEL_OF_PHRASE = /^(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?of\b([ \t]+proficiency\b)?/i;
+const EXCEL_PROFICIENCY_SUBJECT = /^(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?(?:in|at|with)\b/i;
+const EXCEL_LEVEL_QUALIFIER = /^[,;:(][ \t]*(?:(?:\r\n|[\r\n\u2028\u2029])[ \t]*)?(?:especially|particularly)[ \t]+(?:in|at|with)\b/i;
+const EXCEL_QUALIFIER_END = /[,;.!?)]|(?:\r\n|\r(?!\n)|[\n\u2028\u2029])[ \t]*(?=[\r\n\u2028\u2029•·]|(?:[-*+]|\d+[.)]|#{1,6})[ \t])/;
+const EXCEL_FEATURE = /\b(?:pivot\s*tables?|spreadsheets?|workbooks?|formulas?|macros?|VBA|[HVX]LOOKUP|Power\s+Query)\b/i;
+
+// The periods in "e.g." and "i.e." do not end the qualifier.
+const LATIN_ABBREVIATION = /\b(?:e\.g|i\.e)\./gi;
+
+function hasExcelFeature(clause) {
+  const end = clause.replace(LATIN_ABBREVIATION, abbr => abbr.replace(/\./g, ' ')).search(EXCEL_QUALIFIER_END);
+  return EXCEL_FEATURE.test(end === -1 ? clause : clause.slice(0, end));
+}
+
+function isExcelProficiency(afterAt) {
+  const level = EXCEL_PROFICIENCY_LEVEL.exec(afterAt);
+  if (!level) return false;
+
+  let continuation = afterAt.slice(level[0].length);
+  const ofPhrase = EXCEL_LEVEL_OF_PHRASE.exec(continuation);
+  if (ofPhrase) {
+    if (!ofPhrase[1]) return false;
+    continuation = continuation.slice(ofPhrase[0].length).replace(/^[ \t]+/, '');
+    const subject = EXCEL_PROFICIENCY_SUBJECT.exec(continuation);
+    if (subject) return hasExcelFeature(continuation.slice(subject[0].length));
+  }
+  if (!/^(?:$|[\r\n\u2028\u2029.,;:()])/.test(continuation)) return false;
+
+  const qualifier = EXCEL_LEVEL_QUALIFIER.exec(continuation);
+  return !qualifier || hasExcelFeature(continuation.slice(qualifier[0].length));
+}
 
 // 'Fine-tuning' is not in the list either, and case can't separate it from
 // prose the way it does for 'Go': "fine-tuning LLMs" is the skill, while
@@ -288,24 +402,40 @@ export const CANONICAL = {
   'llm': 'LLMs', 'llms': 'LLMs',
   'finetuning': 'Fine-tuning', 'fine-tuning': 'Fine-tuning',
   'fine tuning': 'Fine-tuning',
-  'power bi': 'Power BI',
+  'power bi': 'Power BI', 'powerbi': 'Power BI',
   'github actions': 'GitHub Actions',
   'gitlab ci': 'GitLab CI',
-  'ci/cd': 'CI/CD',
+  'ci/cd': 'CI/CD', 'cicd': 'CI/CD', 'ci cd': 'CI/CD',
   'hugging face': 'Hugging Face',
   'react native': 'React Native',
   'prompt engineering': 'Prompt Engineering',
   'computer vision': 'Computer Vision',
-  'scikit-learn': 'scikit-learn',
+  'scikit-learn': 'scikit-learn', 'scikit learn': 'scikit-learn',
   'c++': 'C++', 'c#': 'C#', '.net': '.NET',
+  // Other spellings of the same skill, each landing on the display name its
+  // sibling token already resolves to (so a CV that writes "ReactJS" meets a JD
+  // that asks for "React", and "Amazon Web Services" meets "AWS"). Spelled-out
+  // names only: "cloud" and "js" alone stay out, per the no-umbrella rule above.
+  'reactjs': 'React', 'react.js': 'React',
+  'mongo': 'MongoDB',
+  'amazon web services': 'AWS',
+  'google cloud platform': 'GCP', 'google cloud': 'GCP',
+  'c sharp': 'C#', 'dotnet': '.NET',
+  'python3': 'Python',
   'nlp': 'NLP', 'rag': 'RAG', 'sql': 'SQL', 'aws': 'AWS', 'gcp': 'GCP',
   'grpc': 'gRPC', 'dbt': 'dbt', 'mlops': 'MLOps', 'mlflow': 'MLflow',
   'otel': 'OpenTelemetry',
   // AI / ML (2026-10-04): the other spellings listed after the Data / ML / AI
   // tokens. Each lands on the display name its sibling token already resolves
   // to, so the known-skills set and the gap list meet however the CV spells it.
-  'huggingface': 'Hugging Face',
+  'huggingface': 'Hugging Face', 'hugging-face': 'Hugging Face',
+  'ml ops': 'MLOps', 'ml-ops': 'MLOps',
+  'react js': 'React', 'vue': 'Vue.js', 'vue js': 'Vue.js',
+  'next js': 'Next.js', 'node js': 'Node.js',
   'sklearn': 'scikit-learn',
+  // PySpark is Spark's Python API, not a separate engine: a CV that lists it
+  // knows Spark, so without this alias upskill reported Spark as a gap for it.
+  'pyspark': 'Spark',
   'large language model': 'LLMs', 'large language models': 'LLMs',
   'retrieval-augmented generation': 'RAG', 'retrieval augmented generation': 'RAG',
   'natural language processing': 'NLP',
@@ -384,7 +514,9 @@ export const CANONICAL = {
  * @returns {string}
  */
 export function canonicalize(token) {
-  const key = token.toLowerCase();
+  // A spelling variant can reach here with doubled whitespace ("Next  JS"), and
+  // every alias key above is single-spaced, so collapse the runs first (#8922).
+  const key = token.toLowerCase().replace(/\s+/g, ' ');
   // Alias map first (k8s → Kubernetes), then display casing from the token
   // list (graphql → GraphQL, pytorch → PyTorch) — never title-case, which
   // manufactures keys like "Graphql" that miss the known-skills set.
@@ -434,8 +566,11 @@ export function extractSkills(text) {
   for (const m of text.matchAll(SKILL_PATTERN)) {
     found.add(canonicalize(m[0]));
   }
-  if (GO_SKILL_PATTERN.test(text)) found.add('Go');
+  if (GO_SKILL_PATTERN.test(text.replace(GO_VERB_OPENER, ' '))) found.add('Go');
   if (SAFE_CERT_PATTERN.test(text)) found.add('SAFe');
+  const withoutExcelVerbs = text.replace(EXCEL_VERB_OPENER, (match, preposition, offset) =>
+    preposition === 'at' && isExcelProficiency(text.slice(offset + match.length)) ? match : ' ');
+  if (EXCEL_SKILL_PATTERN.test(withoutExcelVerbs)) found.add('Excel');
   if (mentionsFineTuning(text)) found.add('Fine-tuning');
   return found;
 }

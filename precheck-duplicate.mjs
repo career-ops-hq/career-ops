@@ -14,8 +14,9 @@
  *   1. url / req   the same posting URL (normalizeUrl(), or another spelling that
  *                  canonicalJobKey() reads as the same posting: an id it extracts,
  *                  like a Greenhouse id on another host or a LinkedIn slug URL, or
- *                  a form it folds on an ATS host, like a Lever `/apply` page;
- *                  never its generic folds of case, slashes or query), or the
+ *                  a form it folds on an ATS host, like a Lever `/apply` page or
+ *                  a channel param such as `?source=LinkedIn`; never its
+ *                  generic folds of case, slashes or query), or the
  *                  same requisition ID
  *                  (REQ_NUMBER_RE via extractReqNumber) at the same or a parent
  *                  company. A bare req ID with an unrelated company never counts.
@@ -42,7 +43,7 @@ import {
   resolveTrackerPath, normalizeCompany, companiesMatchIgnoringCorporateForm,
   loadCanonicalStates, resolveCanonicalStateId,
 } from './tracker-utils.mjs';
-import { canonicalJobKey, normalizeUrl } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, sameFoldedPosting } from './url-key.mjs';
 import { titleIdentityKey } from './detect-reposts.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -172,15 +173,13 @@ export function companyRelation(a, b) {
   return null;
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com)$/;
-
 function samePosting(a, b) {
   const job = canonicalJobKey(a);
   if (!job || job !== canonicalJobKey(b)) return false;
   if (!job.includes('://')) return true;
   const na = normalizeUrl(a);
   const nb = normalizeUrl(b);
-  return Boolean(na && nb) && PATH_FOLD_HOSTS.test(new URL(job).hostname) && new URL(na).search === new URL(nb).search;
+  return Boolean(na && nb) && sameFoldedPosting(new URL(job).hostname, na, nb);
 }
 
 /**
@@ -235,11 +234,19 @@ function formatLine(c) {
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  const company = flagValue(args, '--company');
+  const url = flagValue(args, '--url');
+  for (const [flag, value] of [['--company', company], ['--url', url]]) {
+    if (value?.trim() === '') {
+      console.error(`precheck-duplicate: ${flag} requires a value.\n${USAGE}`);
+      process.exit(1);
+    }
+  }
   const input = {
-    company: flagValue(args, '--company') || '',
+    company: company ?? '',
     title: flagValue(args, '--title') || '',
     req: flagValue(args, '--req') || '',
-    url: flagValue(args, '--url') || '',
+    url: url ?? '',
   };
   const json = args.includes('--json');
   if (!input.company && !input.url) {

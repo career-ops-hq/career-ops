@@ -15,13 +15,14 @@ import path from "node:path";
 import fs from "node:fs";
 import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
+import { isJdRef } from "./jd-source.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
-import { machineSummarySection } from "./machine-summary-section.mjs";
+import { summaryText } from "./machine-summary-section.mjs";
+import { loadMachineSummary } from "./machine-summary.mjs";
 import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
 import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
-const YAML_FENCE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
 const TITLE_RE = /^#\s+Evaluation:\s+(.+?)\s+(?:—|--|–|-)\s+(.+)$/m;
 
 /**
@@ -45,6 +46,18 @@ export function evaluateRunOutcome({ envelope, noOutputMessage, sawError, cleanE
     const stopped = classifyEvaluationGate(text);
     if (stopped) return { ok: false, gated: true, ...stopped };
   }
+  // A clean exit with no envelope at all is the agent's own decision (e.g. it
+  // could not read the posting): say so and point at what the job page shows,
+  // instead of asking for a plain re-run. A malformed envelope (unclosed,
+  // duplicated, missing sections) is not a decision and keeps the re-run advice.
+  // The message names no internal markers: the envelope error is not screen text.
+  if (envelope?.ok === false && cleanExit && !sawError
+      && envelope.error === "The agent emitted no <<report-md>> envelope, so there is no report to save.") {
+    return {
+      ok: false,
+      message: "This evaluation didn't produce a report, so it isn't in your tracker. To see why, read the steps listed above and the Output section below. If the agent could not read the posting, paste the job text or give the employer's link, then run it again. Running it unchanged will most likely stop the same way.",
+    };
+  }
   if (envelope?.ok !== true || !cleanExit || sawError) {
     const why = envelope && envelope.ok === false ? ` (${envelope.error})` : "";
     return {
@@ -64,26 +77,6 @@ export function evaluationOutcomeEvent(outcome, { tokens, costUsd } = {}) {
   if (outcome.ok) return null;
   if (outcome.gated) return { type: "gated", reason: outcome.reason, message: outcome.message, confirmationRequired: outcome.confirmationRequired, tokens, costUsd };
   return { type: "error", msg: outcome.message };
-}
-
-/**
- * Read a YAML scalar from a Machine Summary fence. Quoted or bare; `null` / `~`
- * / empty → null. Does not parse nested maps — company/role/score/via are
- * top-level scalars in batch/batch-prompt.md.
- *
- * @param {string} block
- * @param {string} key
- * @returns {string|null}
- */
-export function yamlScalar(block, key) {
-  const m = String(block ?? "").match(new RegExp(`^${key}:\\s*(.*)$`, "m"));
-  if (!m) return null;
-  let v = m[1].trim();
-  if (!v || v === "null" || v === "~") return null;
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-    v = v.slice(1, -1);
-  }
-  return v.trim() || null;
 }
 
 /**
@@ -124,12 +117,12 @@ function tsvUnsafe(value) {
 }
 
 export function parseReportMeta(markdown) {
-  const fence = machineSummarySection(markdown).match(YAML_FENCE)?.[1] ?? "";
+  const summary = loadMachineSummary(markdown) ?? {};
   const title = String(markdown ?? "").match(TITLE_RE);
-  const company = yamlScalar(fence, "company") || title?.[1]?.trim() || null;
-  const role = yamlScalar(fence, "role") || title?.[2]?.trim() || null;
-  const score = formatScore(yamlScalar(fence, "score"));
-  const via = yamlScalar(fence, "via");
+  const company = summaryText(summary.company) || title?.[1]?.trim() || null;
+  const role = summaryText(summary.role) || title?.[2]?.trim() || null;
+  const score = formatScore(summaryText(summary.score));
+  const via = summaryText(summary.via);
   if (!company || !role) {
     return { ok: false, error: "The report's Machine Summary is missing company or role, so the tracker row cannot be built." };
   }
@@ -305,8 +298,14 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   }
 
   const postingUrl = /^https?:\/\//i.test(String(url ?? "")) ? String(url) : "";
+  // A pasted JD (#7854) has no posting URL, so the TSV's url field stays empty:
+  // it is the key merge-tracker dedupes on, and a file path there would key to
+  // nothing. The reference goes in the notes instead, where outcome.mjs looks
+  // for a `local:jds/…` capture before it tries to re-archive a live URL.
+  const jdReference = isJdRef(url) ? String(url) : "";
   const notes = (ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "")
-    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "");
+    + (!evaluation.full ? `; Focused evaluation: ${evaluation.sections.join(", ") || "fit score only"}` : "")
+    + (jdReference ? `; JD: ${jdReference}` : "");
 
   const written = await spawnScript({
     spawnFn, execPath, root: coreRoot, cwd: root,
@@ -343,9 +342,10 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // turn a saved evaluation into a failed one; readInbox also reconciles
   // against the tracker, so an old checkbox cannot resurrect the posting.
   const pipelinePath = path.join(root, "data", "pipeline.md");
-  if (postingUrl && fs.existsSync(pipelinePath)) {
+  const inboxTarget = postingUrl || jdReference;
+  if (inboxTarget && fs.existsSync(pipelinePath)) {
     try {
-      const completed = await setInboxSkip(pipelinePath, postingUrl, true, {
+      const completed = await setInboxSkip(pipelinePath, inboxTarget, true, {
         lockModule: path.join(coreRoot, "pipeline-lock.mjs"),
       });
       if (!completed.ok && !["unmatched", "not-found"].includes(completed.error)) {

@@ -86,6 +86,25 @@ test("generic hash-route jobs keep distinct identity in both core and web keys",
   assert.equal(webKey(jobB), coreKey(jobB));
 });
 
+test("RippleHire #detail/job/<id> fragment jobs keep distinct identity in both core and web keys", () => {
+  const base = "https://acme.ripplehire.com/candidate/?token=t";
+  const jobA = `${base}#detail/job/1001`;
+  const jobB = `${base}#detail/job/1002`;
+  assert.notEqual(webKey(jobA), webKey(jobB), "two distinct RippleHire openings collapsed to one web dedup key");
+  assert.equal(webKey(jobA), coreKey(jobA));
+  assert.equal(webKey(jobB), coreKey(jobB));
+  assert.equal(webCanonical(jobA), coreCanonical(jobA), "canonical key parity (root url-key.mjs:952 path through normalizeUrl)");
+  assert.equal(webCanonical(jobB), coreCanonical(jobB), "canonical key parity (root url-key.mjs:952 path through normalizeUrl)");
+});
+
+test("fragment language params keep case-insensitive parity between core and web", () => {
+  const en = "https://jobs.example.com/careers#/jobs/123?Lang=en";
+  const de = "https://jobs.example.com/careers#/jobs/123?Lang=de";
+  assert.notEqual(webKey(en), webKey(de));
+  assert.equal(webKey(en), webKey("https://jobs.example.com/careers#/jobs/123?lang=en"));
+  assert.equal(webKey(en), coreKey(en), "root/web parity");
+});
+
 test("promoted fragment identity does not overwrite pre-existing internal comparison params", () => {
   const input = "https://jobs.example.com/careers?_career_ops_fragment_job_id=query-id#/jobs/hash-id";
   const expected = "https://jobs.example.com/careers?_career_ops_fragment_job_id=hash-id&_career_ops_fragment_job_id=query-id";
@@ -147,6 +166,8 @@ test("web postingLanguageKey matches core: the language param leaves the key", (
     "https://jobs.example.com/j/1?Locale=fr_CA&id=7",
     "https://jobs.example.com/careers#/jobs/123?lang=en",
     "https://jobs.example.com/careers?lang=en#/jobs/123",
+    "https://acme.ripplehire.com/candidate/?token=t#detail/job/1001?lang=en",
+    "https://acme.ripplehire.com/candidate/?token=t#detail/job/1001?lang=en-US",
     "https://acme.recruitee.com/o/a?lang=zh-Hant",
     "https://acme.recruitee.com/o/a?lang=English%20(US)",
     "",
@@ -192,6 +213,11 @@ test("web postingUrlRelation matches core on every relation", () => {
     ["https://boards.greenhouse.io/acme/jobs/4001?ref=1", "https://boards.greenhouse.io/acme/jobs/4001?ref=2", "same"],
     ["https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1", "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1", "same"],
     ["https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1", "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R2", "distinct"],
+    ["https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1", "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1?source=LinkedIn", "same"],
+    ["https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902", "https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn", "same"],
+    ["https://careers-acme.icims.com/jobs/1234/analyst/job", "https://careers-acme.icims.com/jobs/1234/analyst/job?in_iframe=1", "same"],
+    ["https://careers-acme.icims.com/jobs/1234/analyst/job", "https://careers-acme.icims.com/jobs/1234/Analyst/job?in_iframe=1", "distinct"],
+    ["https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902", "https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?team=sales", "distinct"],
   ];
   for (const [a, b, expected] of CASES) {
     assert.equal(webRelation(a, b), expected, `web: ${a} vs ${b}`);
@@ -219,6 +245,14 @@ test("a hashbang does not collapse two fragment jobs", () => {
     webKey("https://jobs.example.com/careers#!/job/111"),
     "https://jobs.example.com/careers?_career_ops_fragment_job_id=111",
   );
+});
+
+test("a language query on a #detail/job/<id> route is folded like the other fragment routes", () => {
+  const base = "https://acme.ripplehire.com/candidate/?token=t#detail/job/1001";
+  assert.equal(webRelation(`${base}?lang=en`, `${base}?lang=en-US`), "same");
+  assert.equal(webRelation(`${base}?lang=en`, `${base}?lang=de`), "distinct");
+  assert.equal(webRelation(`${base}?lang=en`, base), "one-sided-language");
+  assert.equal(webRelation(`${base}?lang=en`, `${base}?lang=en-US`), coreRelation(`${base}?lang=en`, `${base}?lang=en-US`), "root/web parity");
 });
 
 test("a language query inside the fragment keeps two versions apart", () => {

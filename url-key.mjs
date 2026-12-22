@@ -23,7 +23,10 @@
  * requires knowing the resource. So the denylist stays narrow and literal, and
  * generic names (ref, source, src) are deliberately NOT stripped — they are
  * functional on some boards, and stripping them would merge two distinct
- * postings, which is the failure direction the RFC tells us to avoid.
+ * postings, which is the failure direction the RFC tells us to avoid. The one
+ * place they are ignored is the comparison of two spellings of one posting on
+ * an ATS host that keeps the posting in its path (sameFoldedPosting()): there
+ * the resource is known, and the path, not the query, names the posting.
  *
  * NO KEY IS NOT A KEY. An input that is not a usable http(s) posting URL
  * returns '' — never a lowercased-string stand-in. A placeholder like "N/A" or
@@ -41,7 +44,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkedInCanonicalKey, linkedInPathJobId } from './lib/linkedin-url.mjs';
-import { resolveHimalayasPosting } from './himalayas-posting.mjs';
+import { resolveHimalayasPosting } from './lib/himalayas-url.mjs';
 
 // Query params that identify a click/campaign, never the posting itself. Keep
 // this list literal and board-specific; see the RFC note above on why generic
@@ -49,7 +52,71 @@ import { resolveHimalayasPosting } from './himalayas-posting.mjs';
 const TRACKING_PARAMS = [
   /^utm_/i, /^gh_src$/i, /^fbclid$/i, /^gclid$/i,
   /^mc_cid$/i, /^mc_eid$/i, /^igshid$/i, /^_hsenc$/i, /^_hsmi$/i, /^trk$/i, /^trackingid$/i,
+  /^msclkid$/i, /^gbraid$/i, /^wbraid$/i, /^yclid$/i, /^ttclid$/i, /^twclid$/i, /^li_fat_id$/i, /^mkt_tok$/i,
 ];
+
+// The generic names `source`, `src` and `ref` stay out of TRACKING_PARAMS (see
+// the RFC note above), but their VALUE can settle it: `source=LinkedIn` or
+// `src=Job Boards: LinkedIn` names the board a click came from, never a
+// posting. Only these channel values are dropped; any other value, such as an
+// Ashby `source=rLVNdemx1O` or a board's own `src=board`, is kept.
+const CHANNEL_PARAM_NAMES = /^(?:source|src|ref)$/i;
+const CHANNEL_PARAM_VALUE = /^(?:job\s*boards?\s*:\s*)?(?:linkedin\d*|linkedinjp|indeed|glassdoor|ziprecruiter|wellfound|dice|trueup)$/i;
+
+function decodeQueryPart(part) {
+  try {
+    return decodeURIComponent(part.replace(/\+/g, ' '));
+  } catch {
+    return part;
+  }
+}
+
+/**
+ * Removes click and campaign tracking from a posting URL and changes nothing
+ * else. It is meant for the URL a person reads and opens (a pipeline.md row),
+ * not for comparing URLs: normalizeUrl and canonicalJobKey are the keys.
+ *
+ * Drops every TRACKING_PARAMS name, plus `source`/`src`/`ref` when the value
+ * names a referral channel (CHANNEL_PARAM_VALUE). Kept params keep their order
+ * and their original encoding. The scheme, host and path are left as written,
+ * and so is everything after the first `#`, even a `?` inside it. A URL with a
+ * second `?` in its query is returned unchanged, because where its query ends
+ * is ambiguous; so is anything that does not parse as an http(s) URL.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function stripTrackingParams(raw) {
+  if (typeof raw !== 'string') return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return raw;
+  // A `?` inside the fragment is not a query: the URL's query ends at the
+  // first `#`, so a fragment that starts first leaves nothing to strip.
+  const queryStart = raw.indexOf('?');
+  const hashStart = raw.indexOf('#');
+  if (queryStart < 0 || (hashStart >= 0 && hashStart < queryStart)) return raw;
+  const query = raw.slice(queryStart + 1, hashStart < 0 ? undefined : hashStart);
+  if (query.includes('?')) return raw;
+  const kept = query.split('&').filter((pair) => {
+    if (!pair) return false;
+    const eq = pair.indexOf('=');
+    const key = decodeQueryPart(eq < 0 ? pair : pair.slice(0, eq));
+    const value = eq < 0 ? '' : decodeQueryPart(pair.slice(eq + 1)).trim();
+    if (TRACKING_PARAMS.some((re) => re.test(key))) return false;
+    if (CHANNEL_PARAM_NAMES.test(key) && CHANNEL_PARAM_VALUE.test(value)) return false;
+    return true;
+  });
+  const rebuilt = kept.join('&');
+  if (rebuilt === query) return raw;
+  return raw.slice(0, queryStart)
+    + (rebuilt ? `?${rebuilt}` : '')
+    + (hashStart < 0 ? '' : raw.slice(hashStart));
+}
 
 // Multi-employer job boards that re-list requisitions hosted elsewhere. One
 // opening routinely carries a LinkedIn URL, an Indeed URL and the employer's
@@ -80,6 +147,13 @@ const AGGREGATOR_SUPPLEMENT = [
   'ziprecruiter.com', // primary board; employers post directly
   'dice.com',        // primary board for tech; employers post directly
   'wellfound.com',   // primary board for startups; employers post directly; providers/wellfound.mjs
+  'arbeitsagentur.de', // multi-employer board; providers/arbeitsagentur.mjs (#8844)
+  // More specific before its parent: app posting IDs and company/job slugs
+  // are different identity schemes, not evidence of different requisitions.
+  'app.welcometothejungle.com', // board with opaque /jobs/{id} URLs
+  'welcometothejungle.com', // both www and app boards; providers/wttj.mjs (#8844)
+  'ycombinator.com', // portfolio-company jobs, not YC's own employer board (#8844)
+  'getro.com',       // hosted multi-employer boards; vanity domains come from portals.yml (#8844)
   // Boards this repository's own scanner reads (#3652). Each host is emitted by
   // the provider named beside it, so a row arriving through scan, pipeline and
   // evaluate carries one of these URLs rather than an employer-controlled one.
@@ -100,7 +174,71 @@ const AGGREGATOR_SUPPLEMENT = [
   'weworkremotely.com', // multi-employer remote board, board-controlled URLs; providers/weworkremotely.mjs
   'nodesk.co',          // multi-employer remote board, board-controlled URLs; providers/nodesk.mjs
   'themuse.com',        // multi-employer board, board-controlled URLs; providers/themuse.mjs
+  'arbeitsagentur.de',  // German federal job board, board-controlled URLs; providers/arbeitsagentur.mjs (#8844)
+  'welcometothejungle.com', // multi-employer board, board-controlled URLs; providers/wttj.mjs (#8844)
   'echojobs.io',        // multi-employer board; providers/echojobs.mjs is retired (#2976), so historical rows only
+  // Job boards and search sites that list many employers' jobs under their own URLs.
+  // Kept here, not in the shared file, so scan.mjs's repost warning does not fire on them.
+  'builtinchicago.org',   // board (Built In city site)
+  'builtinnyc.com',       // board (Built In city site)
+  'builtinseattle.com',   // board (Built In city site)
+  'builtincharlotte.com', // board (Built In city site)
+  'builtinlondon.uk',     // board (Built In city site)
+  'builtinbristol.uk',    // board (Built In city site)
+  'jobs.recruiter.com',   // board
+  'jobs.net',             // board (DirectEmployers network)
+  'dejobs.org',           // board (DirectEmployers network)
+  'jobgether.com',        // board, lists jobs for partner employers it does not name
+  'tealhq.com',           // board
+  'jobs.chicagobusiness.com', // board
+  'startup.jobs',         // board
+  'mediabistro.com',      // board
+  'jobs.nodegree.com',    // board
+  'ziprecruiter.ie',      // board (regional ZipRecruiter)
+  'simplyhired.ie',       // board (regional SimplyHired)
+  'resumegeni.com',       // board
+  'findroles.com',        // board
+  'aijobs.net',           // board
+  'aijobs.app',           // board
+  'voiceaispace.com',     // board
+  'theladders.com',       // board
+  'resuminder.com',       // board
+  'itviec.com',           // board
+  'itjobswatch.co.uk',    // board
+  'flexjobs.com',         // board
+  'career.com',           // board
+  'tryapplynow.com',      // board
+  'simplify.jobs',        // board
+  'remotestack.in',       // board
+  'pnet.co.za',           // board
+  'legalalphabet.com',    // board
+  'hirebase.org',         // board
+  'founditgulf.com',      // board
+  'found.dev',            // board
+  'expertini.work',       // board (regional Expertini)
+  'careerjet.co.in',      // board (regional Careerjet)
+  'jobsora.com',          // board
+  'thejob.dev',           // board
+  'talentmate.com',       // board
+  'jobera.com',           // board
+  'efinancialcareers.com', // board
+  'careerbeacon.com',     // board
+  'ai-governance-jobs.com', // board
+  'source-mate.jobboardly.com', // board (a Jobboardly-hosted board)
+  // Public job banks run by a state.
+  'illinoisjoblink.illinois.gov', // job bank
+  'joblink.delaware.gov', // job bank
+  // Venture-capital portfolio boards.
+  'jobs.airtree.vc',      // portfolio board
+  'jobs.dawncapital.com', // portfolio board
+  'jobs.sapphireventures.com', // portfolio board
+  'jobs.accel.com',       // portfolio board
+  'jobs.foundationcapital.com', // portfolio board
+  'jobs.dcg.co',          // portfolio board
+  // Association boards.
+  'careers.acams.org',    // association board
+  'jobs.garp.org',        // association board
+  'jobs.hiringourheroes.org', // association board
 ];
 
 /** Path to the shared scraper list, overridable the same way scan.mjs allows. */
@@ -204,6 +342,29 @@ function foldHostname(host) {
 // Extractors are keyed on the DOMAIN, never on the path: `/jobs/view/{id}` is
 // also Workable's employer-board shape, where it means something else.
 const AGGREGATOR_POSTING_ID = {
+  // Match the reference decoding in liveness-api.mjs: one URI decode plus
+  // the detail page's special twice-encoded slash, never a second full decode.
+  'arbeitsagentur.de': (u) => {
+    const match = /^\/jobsuche\/jobdetail\/([^/]+)\/?$/.exec(u.pathname);
+    if (!match) return null;
+    try { return decodeURIComponent(match[1]).replace(/%2f/gi, '/'); }
+    catch { return null; }
+  },
+  // The existing app board exposes opaque IDs. Keep its domain separate
+  // from the website's company-scoped slug IDs; those pairs remain UNKNOWN.
+  'app.welcometothejungle.com': (u) => /^\/jobs\/([a-z0-9_-]+)\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // providers/wttj.mjs emits organization.slug + job.slug. The locale is a
+  // URL alias, while the company scopes the slug just as on Himalayas.
+  'welcometothejungle.com': (u) => {
+    const match = /^\/[a-z]{2}(?:-[a-z]{2})?\/companies\/([a-z0-9_-]+)\/jobs\/([a-z0-9_-]+)\/?$/i.exec(u.pathname);
+    return match ? `${match[1]}/${match[2]}` : null;
+  },
+  // Public YC company postings carry a case-sensitive seven-character job
+  // token (or numeric ID); the company and human-readable title may change.
+  'ycombinator.com': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+|[a-z0-9]{7})(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // Getro's numeric job ID is shared by its hosted collection boards; neither
+  // the company slug nor the job-title suffix is the posting's identity.
+  'getro.com': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
   // The shapes and the /comm/ email link are documented in lib/linkedin-url.mjs.
   // parseAggregator has already matched the folded host, so only the path is read.
   'linkedin.com': linkedInPathJobId,
@@ -215,7 +376,7 @@ const AGGREGATOR_POSTING_ID = {
     return jk && /^[\w-]+$/.test(jk) ? jk : null;
   },
   // himalayas.app/companies/{companySlug}/jobs/{jobSlug}, parsed by the resolver
-  // the liveness check already uses (himalayas-posting.mjs). A job slug is unique
+  // the liveness check already uses (lib/himalayas-url.mjs, re-exported by himalayas-posting.mjs). A job slug is unique
   // within its company: a second posting with the same title gets a numeric suffix
   // (`senior-security-engineer-6458775437`), so the pair is the posting identity.
   // Anything that resolver refuses (another host label, a non-tracking query
@@ -224,6 +385,17 @@ const AGGREGATOR_POSTING_ID = {
     const posting = resolveHimalayasPosting(u.href);
     return posting ? `${posting.companySlug}/${posting.jobSlug}` : null;
   },
+  // jobs[.eu].lever.co/jobgether/{postingId}: the Lever board path parseAggregator
+  // folds onto this domain. A native jobgether.com URL carries no such path and
+  // stays UNKNOWN.
+  'jobgether.com': (u) => /^\/jobgether\/([^/]+)/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
+  // Built In, the national site and the city sites: /job/{slug}/{id}, the trailing
+  // number providers/builtin.mjs reads as the job id. Without it two requisitions
+  // at one title read as UNKNOWN and could fold into one tracker row.
+  ...Object.fromEntries(
+    ['builtin.com', 'builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
+      .map((d) => [d, (u) => /^\/job\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null]),
+  ),
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
   // slug-only path carries no id and stays UNKNOWN.
   'jobicy.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
@@ -252,6 +424,11 @@ function parseAggregator(raw) {
   for (const d of aggregatorDomains()) {
     if (host === d || host.endsWith(`.${d}`)) { domain = d; break; }
   }
+  // Jobgether posts for partner employers it does not name, on its own Lever
+  // board, so only the board's path tells it apart from an employer's.
+  if (!domain && /^jobs(\.eu)?\.lever\.co$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'jobgether') {
+    domain = 'jobgether.com';
+  }
   return domain ? { url, domain } : null;
 }
 
@@ -268,6 +445,20 @@ function parseAggregator(raw) {
  */
 export function isAggregatorUrl(raw) {
   return parseAggregator(raw) !== null;
+}
+
+/**
+ * The aggregator board a posting URL is on, as its listed domain.
+ *
+ * Answers "are these two URLs on the same board?" when neither carries a
+ * posting id this module can extract. Region and www hosts fold onto one
+ * domain (`uk.indeed.com` and `www.indeed.com` are both `indeed.com`).
+ *
+ * @param {string} raw - A posting URL (or any string) from a tracker row / TSV.
+ * @returns {string|null} The aggregator domain, or null when the URL is not on one.
+ */
+export function aggregatorDomain(raw) {
+  return parseAggregator(raw)?.domain ?? null;
 }
 
 /**
@@ -289,6 +480,23 @@ export function aggregatorPostingId(raw) {
   return id ? { domain: agg.domain, id } : null;
 }
 
+// A hash-routed board names its posting in the fragment: `#/job/{id}`,
+// `#/jobs/{id}`, `#detail/job/{id}` (RippleHire), with an optional trailing slash, `#!` prefix and query.
+const FRAGMENT_POSTING_ROUTE = /^#!?(?:\/|detail\/)jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i;
+
+/**
+ * The posting id a recognized `#/job/{id}` or `#/jobs/{id}` fragment route
+ * carries, the same routes promoteKnownFragmentIdentity keys on.
+ *
+ * @param {string} hash - A URL's `hash`, leading `#` included.
+ * @returns {string|null} null when the fragment is not a posting route.
+ */
+export function fragmentPostingId(hash) {
+  const match = FRAGMENT_POSTING_ROUTE.exec(hash);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]) || null; } catch { return null; }
+}
+
 /**
  * Promote a known identity-bearing SPA fragment into a functional query key
  * before generic URL normalization drops the fragment. Most fragments are
@@ -303,16 +511,21 @@ export function aggregatorPostingId(raw) {
  * @param {URL} url
  */
 export function promoteKnownFragmentIdentity(url) {
-  const match = /^#!?\/jobs?\/([^/?#]+)\/?(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = FRAGMENT_POSTING_ROUTE.exec(url.hash);
   if (!match) return;
   let jobId;
   try { jobId = decodeURIComponent(match[1]); } catch { return; }
   if (!jobId) return;
   if (match[2]) {
     const frag = new URLSearchParams(match[2]);
-    for (const name of LANGUAGE_PARAMS) {
-      const value = frag.get(name);
-      if (value && !url.searchParams.has(name)) url.searchParams.append(name, value);
+    const copied = new Set();
+    for (const [name, value] of frag) {
+      const lower = name.toLowerCase();
+      if (!LANGUAGE_PARAMS.includes(lower) || copied.has(lower) || !value) continue;
+      copied.add(lower);
+      if (![...url.searchParams.keys()].some((k) => k.toLowerCase() === lower)) {
+        url.searchParams.append(lower, value);
+      }
     }
   }
   if (url.hostname.toLowerCase() === 'app.mokahr.com') {
@@ -427,6 +640,29 @@ export function normalizeUrl(raw) {
   return u.toString();
 }
 
+// A site's root or its index file: a page that lists postings, not one posting.
+const INDEX_PATH = /^\/(?:index\.[a-z]+)?$/i;
+
+/**
+ * True when normalizeUrl(raw) is a key that may stand for more than one
+ * posting. Two cases: normalizeUrl dropped a fragment that is not a recognized
+ * posting route, which is how a hash-routed board (`/#/position/101`) names
+ * its postings; or the key is an index page with no query. Two different
+ * postings can share such a key, so an equal key alone does not prove one
+ * posting.
+ *
+ * @param {string} raw - A posting URL.
+ * @returns {boolean} false when normalizeUrl yields no key.
+ */
+export function isLossyPostingKey(raw) {
+  const key = normalizeUrl(raw);
+  if (!key) return false;
+  const { hash } = new URL(raw.trim());
+  if (hash.length > 1 && !fragmentPostingId(hash)) return true;
+  const keyed = new URL(key);
+  return !keyed.search && INDEX_PATH.test(keyed.pathname);
+}
+
 // Query params naming the language a posting page renders in. An ATS that
 // serves every language version of one posting at one URL tells the versions
 // apart by one of these (Personio `?language=`, Recruitee `?lang=`). scan.mjs
@@ -441,7 +677,7 @@ export const LANGUAGE_PARAMS = ['language', 'lang', 'locale'];
  *  @returns {{language: string, script: string}}
  */
 function stripFragmentLanguage(url) {
-  const match = /^#(!?)(\/jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
+  const match = /^#(!?)((?:\/|detail\/)jobs?\/[^/?#]+\/?)(?:\?([^#]*))?$/i.exec(url.hash);
   if (!match?.[3]) return { language: '', script: '' };
   const frag = new URLSearchParams(match[3]);
   let language = '';
@@ -615,18 +851,16 @@ export function relatePostingLanguageKeys(a, b) {
   return a.language && b.language ? 'distinct' : 'one-sided-language';
 }
 
-const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com)$/;
+export const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[\w-]+\.wd[\w-]*\.myworkdayjobs\.com|wd[\w-]*\.myworkdaysite\.com|jobs\.jobvite\.com|[\w-]+\.teamtailor\.com|[\w-]+\.recruitee\.com)$/;
 
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an id
  * it extracts (the same Greenhouse or SmartRecruiters id on two hosts), which
- * names the posting whatever the rest of the query says, or, with the same
- * query, one path on an ATS host whose spellings it folds (a Lever `/apply`
- * form, an Ashby `/application` tab, a Workable account page, a Workday locale
- * prefix). Its other folds
- * are no evidence here: it lowercases every path, strips every trailing slash
- * and drops `ref` and `source`, and a generic site may tell pages apart by any
- * of those.
+ * names the posting whatever the rest of the query says, or one path on an
+ * ATS host whose spellings it folds (sameFoldedPosting()). On any other site
+ * its other folds are no evidence: it lowercases every path, strips every
+ * trailing slash and drops `ref` and `source`, and a generic site may tell
+ * pages apart by any of those.
  *
  * @param {string} a
  * @param {string} b
@@ -636,13 +870,58 @@ function sameJobSpelling(a, b) {
   const job = canonicalJobKey(a);
   if (!job || job !== canonicalJobKey(b)) return false;
   if (!job.includes('://')) return true;
-  return PATH_FOLD_HOSTS.test(new URL(job).hostname) && new URL(a).search === new URL(b).search;
+  return sameFoldedPosting(new URL(job).hostname, a, b);
 }
 
 const SAME_JOB_TRACKING = [
   /^ref$/i, /^src$/i, /^source$/i,
-  /^lever-origin$/i, /^lever-source$/i, /^rltr$/i,
+  // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
+  /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
+
+// iCIMS serves one posting page with frame and layout params added
+// (`?in_iframe=1` is the page providers/icims.mjs reads).
+const ICIMS_HOST = /\.icims\.com$/;
+const ICIMS_FRAME_PARAMS = /^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i;
+
+// A key's query without the params that never name the posting on a host that
+// keeps the posting in its path.
+function postingQuery(key, host) {
+  const u = new URL(key);
+  for (const name of [...u.searchParams.keys()]) {
+    if (SAME_JOB_TRACKING.some((re) => re.test(name)) || (ICIMS_HOST.test(host) && ICIMS_FRAME_PARAMS.test(name))) {
+      u.searchParams.delete(name);
+    }
+  }
+  return u.search;
+}
+
+/**
+ * Whether two normalizeUrl() keys that canonicalJobKey() reads as one posting
+ * on `host` are one page. On an ATS host whose spellings canonicalJobKey()
+ * folds (a Lever `/apply` form, an Ashby `/application` tab, a Workable
+ * account page, a Workday locale prefix), the posting is in the path, so the
+ * queries must match apart from the channel params canonicalJobKey() drops
+ * (`ref`, `src`, `source`, Lever's `lever-source[]` and `lever-origin`,
+ * `rltr`). Any value of those is ignored here, unlike stripTrackingParams(),
+ * which drops `source` only for a known board value: that function rewrites
+ * the URL a person opens on any site, while this one compares two URLs whose
+ * path already names one posting. iCIMS keeps the posting in the path too and
+ * adds frame params, but its path folds are not known, so its path must match
+ * as written. Any other host: not one page.
+ *
+ * @param {string} host - The canonicalJobKey() hostname.
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+export function sameFoldedPosting(host, a, b) {
+  if (PATH_FOLD_HOSTS.test(host)) return postingQuery(a, host) === postingQuery(b, host);
+  if (ICIMS_HOST.test(host)) {
+    return new URL(a).pathname === new URL(b).pathname && postingQuery(a, host) === postingQuery(b, host);
+  }
+  return false;
+}
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
   'boards.greenhouse.io',
@@ -719,6 +998,29 @@ function smartRecruitersJobId(url) {
   return match ? `${match[1].toLowerCase()}/${match[2].toLowerCase()}` : null;
 }
 
+const PERSONIO_POSTING_HOST = /^([a-z0-9][a-z0-9-]*)\.jobs\.personio\.(?:de|com)$/;
+
+/**
+ * Personio's posting id with its tenant, or null when this URL is not a
+ * Personio posting page.
+ *
+ * A tenant serves one board, with the same posting ids, on two hosts:
+ * `{tenant}.jobs.personio.de` and `{tenant}.jobs.personio.com`
+ * (providers/personio.mjs keys a posting the same way, in
+ * personioListingIdentity). Keyed on the full URL, a row saved under one host
+ * came back as new once the careers_url moved to the other. The tenant stays
+ * in the key because ids are numbered per tenant. The `language` param is
+ * left to the posting-language rule, as on every other host.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function personioJobId(url) {
+  const host = url.hostname.match(PERSONIO_POSTING_HOST);
+  const match = host && url.pathname.match(/^\/job\/(\d+)\/?$/);
+  return match ? `${host[1]}/${match[1]}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -742,6 +1044,15 @@ export function canonicalJobKey(raw) {
   // posting, not a Greenhouse one).
   canonicalizeKnownPostingUrl(u);
 
+  const google = googleCareersJobId(u.href);
+  if (google) return `google-careers:${google}`;
+
+  if (ICIMS_HOST.test(u.hostname)) {
+    for (const key of [...u.searchParams.keys()]) {
+      if (ICIMS_FRAME_PARAMS.test(key)) u.searchParams.delete(key);
+    }
+  }
+
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
 
@@ -750,6 +1061,9 @@ export function canonicalJobKey(raw) {
 
   const smartRecruiters = smartRecruitersJobId(u);
   if (smartRecruiters) return `smartrecruiters:${smartRecruiters}`;
+
+  const personio = personioJobId(u);
+  if (personio) return `personio:${personio}`;
 
   if (u.hostname === 'jobs.ashbyhq.com') {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, '$1');
@@ -775,9 +1089,20 @@ export function canonicalJobKey(raw) {
   }
   if (/^[\w-]+\.wd[\w-]*\.myworkdayjobs\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/[^/]+\/job\/)/, '');
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, '$1');
   }
   if (/^wd[\w-]*\.myworkdaysite\.com$/.test(out.hostname)) {
     out.pathname = out.pathname.replace(/^\/[a-z]{2}-[a-z]{2}(?=\/recruiting\/[^/]+\/[^/]+\/job\/)/, '');
+    out.pathname = out.pathname.replace(/^(\/recruiting\/[^/]+\/[^/]+\/job\/.+?)\/apply(?:\/[^/]+)?$/, '$1');
+  }
+  if (out.hostname === 'jobs.jobvite.com') {
+    out.pathname = out.pathname.replace(/^(\/[^/]+\/job\/[^/]+)\/apply$/, '$1');
+  }
+  if (/\.recruitee\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/o\/[^/]+)\/c\/new$/, '$1');
+  }
+  if (/\.teamtailor\.com$/.test(out.hostname)) {
+    out.pathname = out.pathname.replace(/^((?:\/[a-z]{2}(?:-[a-z]{2})?)?\/jobs\/\d+[^/]*)\/applications\/new$/, '$1');
   }
   return out.toString();
 }

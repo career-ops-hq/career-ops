@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * claude-invocation.mjs — how a headless `claude` run is invoked: which tools each
  * web worker kind may use, and the argv that carries that decision (#2185).
@@ -150,10 +151,15 @@ export function grantsWriteCapability(scope) {
  * Assembled here, not in the route, so a guard can assert on the command line
  * that actually ships instead of on source text that can be rewritten around it.
  *
- * @param {{kind: string, prompt: string}} args
+ * `codeRoot` is set only when the worker's cwd (the data root) is not the code
+ * checkout: Claude Code treats a path outside its cwd as outside the allowed set,
+ * so a split-root install needs `--add-dir` for the worker to read modes/ and the
+ * scripts there. Omitted for a single-root install, whose argv is unchanged.
+ *
+ * @param {{kind: string, prompt: string, codeRoot?: string}} args
  * @returns {string[]}
  */
-export function claudeCliArgs({ kind, prompt }) {
+export function claudeCliArgs({ kind, prompt, codeRoot }) {
   const scope = toolScopeFor(kind);
   return [
     "-p", prompt,
@@ -169,6 +175,7 @@ export function claudeCliArgs({ kind, prompt }) {
     ...(capabilitiesFor(kind).writes ? [] : ["--strict-mcp-config"]),
     "--allowedTools", scope.allowed,
     "--disallowedTools", scope.disallowed,
+    ...(codeRoot ? ["--add-dir", codeRoot] : []),
   ];
 }
 

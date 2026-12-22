@@ -276,6 +276,11 @@
     margin-bottom: 4px;
   }
 
+  /* Chromium draws the default marker without including it in extracted PDF text. */
+  .job > ul > li::marker {
+    content: "•  ";
+  }
+
   .job li strong {
     font-weight: 600;
   }
