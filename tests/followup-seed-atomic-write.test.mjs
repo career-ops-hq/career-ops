@@ -28,21 +28,25 @@ test('followup-seed does not define a local writeFileAtomic mirror', () => {
   );
 });
 
-test('followup-seed imports the canonical writeFileAtomic from tracker-utils', () => {
+test('followup-seed imports the canonical replaceUserFile from tracker-utils', () => {
+  // follow-ups.md is a user file like cv.md: it may be a symlink, so the write
+  // goes through replaceUserFile, which follows the link and carries the mode.
   assert.match(
     source,
-    /import\s*\{[^}]*\bwriteFileAtomic\b[^}]*\}\s*from\s*'\.\/tracker-utils\.mjs'/,
-    'followup-seed must import writeFileAtomic from tracker-utils.mjs (the canonical implementation)',
+    /import\s*\{[^}]*\breplaceUserFile\b[^}]*\}\s*from\s*'\.\/tracker-utils\.mjs'/,
+    'followup-seed must import replaceUserFile from tracker-utils.mjs (the canonical user-file writer)',
   );
 });
 
-test('every follow-up write passes the existing file mode through', () => {
+test('every follow-up write goes through the user-file writer', () => {
   // A replacement created with the umask default would relax a user's 0600
-  // follow-ups.md to 0644 under umask 022. Each writeFileAtomic call site must
-  // read the existing mode and hand it to the helper.
-  const calls = source.split('\n').filter((l) => l.includes('writeFileAtomic(followupsPath,'));
+  // follow-ups.md to 0644 under umask 022, and a bare atomic write would
+  // replace a symlink with a regular file. replaceUserFile does both, so every
+  // call site must use it and none may keep a bare writeFileAtomic.
+  const calls = source.split('\n').filter((l) => l.includes('replaceUserFile(followupsPath,'));
   assert.equal(calls.length, 6, JSON.stringify(calls, null, 2));
-  for (const line of calls) assert.match(line, /\{\s*mode:\s*existingMode\(followupsPath\)\s*\}/, line);
+  const bare = source.split('\n').filter((l) => l.includes('writeFileAtomic(followupsPath,'));
+  assert.deepEqual(bare, [], 'no follow-ups write may bypass replaceUserFile');
 });
 
 test('the canonical writer fsyncs before renaming', () => {
@@ -51,4 +55,7 @@ test('the canonical writer fsyncs before renaming', () => {
   const trackerUtils = readFileSync(join(ROOT, 'tracker-utils.mjs'), 'utf8');
   assert.match(trackerUtils, /writeFileSync\(tmpPath, content, \{ mode, flush: true \}\)/);
   assert.match(trackerUtils, /writeFileSync\(tmpPath, content, \{ flush: true \}\)/);
+  // And it carries the target's mode, which is the property the call sites
+  // used to hand in by hand.
+  assert.match(trackerUtils, /const mode = exists \? statSync\(target\)\.mode & 0o777 : undefined;/);
 });
