@@ -334,7 +334,7 @@ Lim inn en URL eller en stillingsbeskrivelse i AI-CLI-en din. career-ops sjekker
 
 `/career-ops` uten noe etter viser kommandomenyen i CLI-ene som bruker den. Vanlig språk fungerer i alle støttede CLI-er. Som Claude Code-plugin er kommandoen `/career-ops:career-ops`.
 
-Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*.md`-filene, så alle CLI-er ruter en forespørsel likt (modes som bruker nettleseren mye, trenger også Playwright-verktøy). Skråstrekkommandoer er ikke garantert i Codex: spør med vanlig språk, eller kjør én prompt headless med `codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops scan mode in this repo and summarize new matches."` ([docs/CODEX.md](docs/CODEX.md)). Hvordan du kjører den i hver støttede CLI, headless-kommandoer der en CLI har det, og oppsettsnotater per CLI står i [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Alle deler én ruter, `.agents/skills/career-ops/SKILL.md`, og de samme `modes/*.md`-filene, så alle CLI-er ruter en forespørsel likt (modes som bruker nettleseren mye, trenger også Playwright-verktøy). Skråstrekkommandoer er ikke garantert i Codex: spør med vanlig språk, eller kjør én prompt headless med `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). Hvordan du kjører den i hver støttede CLI, headless-kommandoer der en CLI har det, og oppsettsnotater per CLI står i [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Kommandoene til hverdags
 

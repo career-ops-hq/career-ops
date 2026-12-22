@@ -77,7 +77,7 @@ Run the career-ops tracker mode.
 For one-shot workers in Codex, use `codex exec`. Its default sandbox is read-only, so a mode that writes files needs `--sandbox workspace-write`, and one that reads job boards also needs `-c sandbox_workspace_write.network_access=true`:
 
 ```bash
-codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops scan mode in this repo and summarize new matches."
+codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."
 ```
 
 [docs/CODEX.md](CODEX.md#one-shot-workers) has the command for each mode, and the modes that never run under `codex exec` because they render a CV PDF.
