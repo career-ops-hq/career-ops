@@ -158,7 +158,7 @@ function headerSchemaMap(cells) {
   // row would have to carry five different header labels in five different
   // cells to qualify, which no real row does.
   const map = {};
-  cells.forEach((c, i) => { if (HEADER_ALIASES[c] != null) map[HEADER_ALIASES[c]] = i; });
+  cells.forEach((c, i) => { const label = c.replace(/\*\*/g, '').trim(); if (HEADER_ALIASES[label] != null) map[HEADER_ALIASES[label]] = i; });
   return REQUIRED_HEADER_FIELDS.every(k => map[k] != null) ? map : null;
 }
 
@@ -340,19 +340,20 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
  * @returns {string[]|null} Unreadable labels, or null when the file has no header row.
  */
 function unreadableHeaderLabels(lines, { allowTabs = false, allowIndentation = false } = {}) {
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (typeof line !== 'string') continue;
-    if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
-    const next = lines[i + 1];
-    if (typeof next !== 'string' || !isSeparatorRow(next.trim())) continue;
-    const cells = (allowTabs ? splitTrackerCells(line) : line.split('|'))
-      .map(s => s.trim().toLowerCase())
-      .filter(Boolean);
-    const unknown = cells.filter(c => HEADER_ALIASES[c] == null);
-    return unknown.length > 0 ? unknown : null;
-  }
-  return null;
+  // Only the FIRST pipe row can be the tracker's own header. A headerless
+  // tracker's data rows can be followed by an unrelated summary table further
+  // down the file, and that table's header must not be read as the tracker's.
+  const first = lines.find(line => typeof line === 'string' && (allowIndentation ? line.trimStart() : line).startsWith('|'));
+  if (first === undefined) return null;
+  const next = lines[lines.indexOf(first) + 1];
+  if (typeof next !== 'string' || !isSeparatorRow(next.trim())) return null;
+  const cells = (allowTabs ? splitTrackerCells(first) : first.split('|'))
+    .map(s => s.replace(/\*\*/g, '').trim().toLowerCase())
+    .filter(Boolean);
+  const unknown = cells.filter(c => HEADER_ALIASES[c] == null);
+  const present = new Set(cells.map(c => HEADER_ALIASES[c]).filter(Boolean));
+  const missing = REQUIRED_HEADER_FIELDS.filter(f => !present.has(f));
+  return unknown.length > 0 || missing.length > 0 ? { unknown, missing } : null;
 }
 
 /**
@@ -387,10 +388,17 @@ export function resolveColumns(lines, options) {
   }
   const unreadable = unreadableHeaderLabels(lines, options);
   if (unreadable) {
-    const names = unreadable.map(l => `"${l}"`).join(', ');
+    const parts = [];
+    if (unreadable.unknown.length > 0) {
+      const names = unreadable.unknown.map(l => `"${l}"`).join(', ');
+      parts.push(`the column label${unreadable.unknown.length > 1 ? 's' : ''} ${names} `
+        + `${unreadable.unknown.length > 1 ? 'are' : 'is'} not recognised`);
+    }
+    if (unreadable.missing.length > 0) {
+      parts.push(`the header has no ${unreadable.missing.map(f => `"${f}"`).join(', ')} column`);
+    }
     throw new Error(
-      `tracker header: the column label${unreadable.length > 1 ? 's' : ''} ${names} `
-      + `${unreadable.length > 1 ? 'are' : 'is'} not recognised, so the columns cannot be aligned. `
+      `tracker header: ${parts.join(' and ')}, so the columns cannot be aligned. `
       + 'Add the label to tracker-aliases.json or rename the column to one it knows.',
     );
   }

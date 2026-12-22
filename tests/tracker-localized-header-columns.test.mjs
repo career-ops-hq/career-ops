@@ -99,3 +99,39 @@ test('the Spanish labels the guard depends on are in the shared alias table', ()
   assert.equal(HEADER_ALIASES['informe'], 'report');
   assert.equal(HEADER_ALIASES['ubicación'], 'location');
 });
+
+test('a summary table under a headerless tracker is not read as the tracker header', () => {
+  const lines = [
+    '| 1 | 2026-12-01 | Acme | Eng | 4.2/5 | Applied | yes | r | note |',
+    '| 2 | 2026-12-02 | Beta | Dev | 3.0/5 | Applied | no | r2 | note2 |',
+    '',
+    '| Metric | Value |',
+    '|---|---|',
+    '| Applied | 2 |',
+  ];
+  assert.deepEqual(resolveColumns(lines), LEGACY_COLMAP);
+});
+
+test('a marked header missing a required column is refused, naming it', () => {
+  const lines = [
+    '| # | Date | Company | Role | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-12-01 | Acme | Eng | Applied | yes | r | note |',
+  ];
+  assert.throws(() => resolveColumns(lines), (err) => {
+    assert.match(err.message, /no "score" column/);
+    return true;
+  });
+});
+
+test('a bold header label reads as its plain label', () => {
+  const lines = [
+    '| # | Date | Company | Role | **Score** | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-12-01 | Acme | Eng | 4.2/5 | Applied | yes | r | note |',
+  ];
+  const row = parseTrackerRow(lines[2], resolveColumns(lines));
+  assert.equal(row.score, '4.2/5');
+  assert.equal(row.status, 'Applied');
+  assert.equal(row.notes, 'note');
+});
