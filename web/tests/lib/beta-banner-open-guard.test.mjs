@@ -33,7 +33,11 @@ test("only one Report a bug open is in flight at a time", () => {
 test("the pill shows the pending open instead of looking inert", () => {
   assert.match(banner, /const \[opening, setOpening\] = useState\(false\);/);
   const button = banner.slice(banner.indexOf("<button onClick={openReport}"), banner.indexOf("</aside>"));
-  assert.match(button, /disabled=\{opening\}/);
+  // Not `disabled`: a disabled opener is blurred the moment it turns disabled, so
+  // the dialog captures <body> as the element to restore focus to and closing it
+  // drops focus instead of returning it to "Report a bug" (#9729).
+  assert.doesNotMatch(button, /disabled=\{opening\}/);
+  assert.match(button, /aria-disabled=\{opening \|\| undefined\}/);
   assert.match(button, /aria-busy=\{opening \|\| undefined\}/);
   assert.match(button, /opening \? <Loader2/);
   // Spinner respects prefers-reduced-motion, as the other spinners do.

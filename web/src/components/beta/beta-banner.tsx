@@ -105,7 +105,11 @@ export function BetaBanner() {
           <span className="size-1.5 animate-pulse rounded-full bg-brand" /> {meta.version} · {meta.channel}
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
-        <button onClick={openReport} disabled={opening} aria-busy={opening || undefined} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 disabled:opacity-60 max-sm:min-h-[44px]">
+        {/* Not `disabled`: disabling the opener while collect() runs blurs it, so the
+            dialog has no element to hand focus back to when it closes (#9729).
+            aria-disabled keeps the busy state, and the openingRef guard already
+            makes a second click a no-op. */}
+        <button onClick={openReport} aria-disabled={opening || undefined} aria-busy={opening || undefined} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 aria-disabled:opacity-60 max-sm:min-h-[44px]">
           {opening ? <Loader2 className="size-3 motion-safe:animate-spin" /> : <Bug className="size-3" />} {t("Report a bug")}
         </button>
       </aside>
