@@ -28,6 +28,12 @@
  * Anything else after a marker (04/05/2026, 4 Nov 2026, "TBD") is reported as
  * `unparsed` rather than guessed.
  *
+ * A note that says the deadline moved ("closes 2026-10-22 (extended to
+ * 2026-11-05)", "deadline extended to Nov 5") names the date it no longer
+ * closes on and the one it does. The announced date is read, as liveness-core
+ * reads an extended deadline, so a row whose posting was extended is not
+ * reported as overdue.
+ *
  * Run: node closing-soon.mjs                        (JSON to stdout)
  *      node closing-soon.mjs --summary              (human-readable table)
  *      node closing-soon.mjs --within 14            (window in days, default 7)
@@ -155,6 +161,86 @@ function makeDate(y, m, d) {
   return parseDate(`${y}-${pad(m)}-${pad(d)}`);
 }
 
+// "extended to", "postponed until", "new closing date:", "now closes".
+// "from" is not one of the joiners: "extended from Oct 21" names the old date,
+// and the date the note already stated is the new one. "rescheduled" and
+// "moved" are left out on purpose: a note can reschedule an interview on the
+// next sentence, and that date is not this posting's deadline.
+const EXTENSION_CUE_RE = /(?<!\b(?:no|not|without|never|any)\s+)\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
+// The announcement belongs to the deadline only: "start date extended to",
+// "interview postponed to" and the like keep the date the note stated.
+const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort)\b[^.;()]{0,20}$/i;
+// A request for a move is not the move: "extension requested to Nov 5" and
+// "requested an extension to Nov 5" keep the stated date, while "as requested,
+// deadline extended to Nov 5" reports the move that was asked for (#9676).
+const PENDING_REQUEST_RE = /\b(?:extension\s+requested|request(?:ed|ing)?\s+(?:an?\s+)?(?:extension|delay|more\s+time|new\s+(?:deadline|closing\s+date))|request(?:ed|ing)?\s+to\s+(?:be\s+)?(?:extend(?:ed)?|move[ds]?|postpone[ds]?|push(?:ed)?))\b/i;
+// A cue in a later sentence has to say what it moved: "closes 2026-10-22.
+// Deadline extended to 2026-11-05" is this posting's deadline, while "closes
+// 2026-10-22. Training extended to 2026-11-05" is some other date (#9676).
+const CROSS_SENTENCE_SUBJECT_RE = /\b(?:deadline|closing|closes?|close|application|applications|posting|apply|window|it|this)\b[^.;()]{0,24}$/i;
+// A sentence break between the stated date and the cue. A period inside a date
+// ("Nov. 5", "Jan. 2, 2027") is not one, and a semicolon joins two clauses of
+// the same statement ("closing date 2026-10-22; extension to 2026-11-05").
+const SENTENCE_BREAK_RE = /[.!?](?!\s*\d)(?=\s)/g;
+// A period that ends no sentence: a weekday abbreviation in front of a date
+// ("closes Thu. Oct 22, 2026 (extended to ...)").
+const ABBREVIATION_PERIOD_RE = /\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\.$/i;
+
+/** Offsets of the sentence breaks in `text`, with dates and abbreviations left out. */
+function sentenceBreaks(text) {
+  const positions = [];
+  for (const m of text.matchAll(SENTENCE_BREAK_RE)) {
+    if (ABBREVIATION_PERIOD_RE.test(text.slice(0, m.index + 1))) continue;
+    positions.push(m.index);
+  }
+  return positions;
+}
+
+/** Offset just past the last clause break: a semicolon or a sentence break. */
+function lastClauseBreak(text) {
+  let index = 0;
+  for (const m of text.matchAll(/;/g)) index = Math.max(index, m.index + 1);
+  const breaks = sentenceBreaks(text);
+  if (breaks.length) index = Math.max(index, breaks[breaks.length - 1] + 1);
+  return index;
+}
+
+/**
+ * The date a note announces as the new deadline, when it says the deadline
+ * moved. Null when the text names no extension or announces one with no
+ * readable date ("extension to be confirmed"): the stated date then stands.
+ *
+ * @param {string} text - The text just after a marker, wide enough to hold the
+ *   stated date and the announcement that follows it.
+ * @param {Date} today
+ * @returns {{date: Date, form: string}|null}
+ */
+function extensionDate(text, today) {
+  const cue = EXTENSION_CUE_RE.exec(text);
+  if (!cue) return null;
+  const before = text.slice(0, cue.index);
+  // An announcement about something other than the deadline ("start date
+  // extended to", "interview postponed to", "extension requested to") keeps
+  // the date the note stated. A sentence break is no guard of its own: "Nov. 5"
+  // carries a period inside the date, and "Deadline extended to ..." as its own
+  // sentence is the same announcement.
+  if (EXTENSION_OTHER_SUBJECT.test(before)) return null;
+  // "extension requested to Nov 5" asks for a move; it does not make one. Only
+  // the clause holding the cue decides: "closes X; requested an extension;
+  // deadline extended to Y" reports the move that was asked for.
+  if (PENDING_REQUEST_RE.test(before.slice(lastClauseBreak(before)) + cue[0])) return null;
+  // Across a sentence break the announcement has to name the deadline it moved.
+  // The cue counts as part of its sentence: "Now closes" and "New deadline:"
+  // are the subject the cue itself consumed.
+  const breaks = sentenceBreaks(before);
+  if (breaks.length > 0) {
+    const sentence = before.slice(breaks[breaks.length - 1] + 1) + cue[0];
+    if (!CROSS_SENTENCE_SUBJECT_RE.test(sentence)) return null;
+  }
+  const read = readDate(text.slice(cue.index + cue[0].length), today);
+  return read && read.date ? read : null;
+}
+
 /**
  * Read one date off the front of `tail` (the text just after a marker).
  *
@@ -232,6 +318,10 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
   while ((match = MARKER_RE.exec(source)) !== null) {
     const marker = match[1].toLowerCase().replace(/\s+/g, ' ');
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
+    // The extension announcement can sit past the stated date, so it is read
+    // from a wider window than the one the report quotes.
+    const wider = source.slice(match.index + match[0].length, match.index + match[0].length + 90);
+    const announced = extensionDate(wider, today);
     const tail = after.replace(LEAD_IN_RE, '');
     // The date is read from behind a recognised continuation; the claim check
     // still sees it, so an undated "last date to submit" stays a claim.
@@ -246,7 +336,9 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
     const proseLastDate = !read && marker === 'last date' && !LAST_DATE_CLAIM_RE.test(tail);
     const prose = proseClose || proseLastDate || QUANTITY_PROSE_RE.test(tail);
 
-    if (read && read.date) {
+    if (announced) {
+      dates.push({ date: isoDay(announced.date), form: announced.form, marker });
+    } else if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
       if (!prose) unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
@@ -254,7 +346,11 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
       unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }
-  return { dates, unparsed };
+  // Two markers around one announcement ("closes 2026-10-22; deadline extended
+  // to 2026-11-05") state one deadline, not two.
+  const seen = new Set();
+  const unique = dates.filter((d) => (seen.has(d.date) ? false : seen.add(d.date)));
+  return { dates: unique, unparsed };
 }
 
 /** Canonical states from templates/states.yml, as lookups to the label. */

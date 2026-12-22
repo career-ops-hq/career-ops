@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, stripStatusDecoration, statusTextAfterDate } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -1084,6 +1084,38 @@ export function planExpiredHistoryRows(scanHistoryText = '', verdicts = [], norm
 
 export const DEFAULT_TRACKER_STATUSES = ['evaluated', 'applied'];
 
+/**
+ * Whether a Status cell names a canonical state behind its date.
+ *
+ * `stripStatusDecoration` keeps the state in front of the date, which is what
+ * every writer wants, so it cannot also drop a second one a hand edit put
+ * behind it: `Evaluated 2026-12-01, Rejected` reduces to `Evaluated`, and a
+ * sweep that believed it would check a row whose real state is terminal and
+ * could plan a discard for it. Only a caller that holds the canonical states
+ * can tell `Rejected` from `via referral`, so the states come in as an option
+ * and liveness-core keeps its node-builtin-only import closure.
+ *
+ * @param {string} cell - Raw Status cell from applications.md.
+ * @param {{id: string, label: string, aliases?: string[]}[]} [states] - loadCanonicalStates() output.
+ * @returns {boolean}
+ */
+function afterDateNamesState(cell, states) {
+  if (!Array.isArray(states) || states.length === 0) return false;
+  const text = statusTextAfterDate(cell)
+    .replace(/\*\*/g, '')
+    // Whatever separates the date from the state is no part of it: `, Rejected`,
+    // `→ Discarded`, `- Rejected`. The state can also carry a date of its own
+    // (`Rejected (2026-12-02)`).
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim()
+    .toLowerCase();
+  if (!text) return false;
+  return states.some((s) => [s.id, s.label, ...(s.aliases ?? [])]
+    .some((name) => String(name ?? '').trim().toLowerCase() === text));
+}
+
 const isWebUrl = (url) => /^https?:\/\//i.test(url);
 
 const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
@@ -1094,26 +1126,37 @@ const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
  * row's own URL cell, else the **URL:** of its report.
  *
  * @param {string} trackerText applications.md contents
- * @param {{statuses?: string[], reportsRoot?: string}} options
- * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[]}}
+ * @param {{statuses?: string[], reportsRoot?: string, states?: {id: string, label: string, aliases?: string[]}[]}} options
+ *   `states` (loadCanonicalStates() output) makes the sweep read a state a cell
+ *   names behind its date, and skip such a row.
+ * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[], superseded: number[]}}
  */
-export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot } = {}) {
+export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot, states } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const lines = String(trackerText ?? '').split(/\r?\n/);
   const colmap = resolveColumns(lines);
   const targets = [];
   const noUrl = [];
+  const superseded = [];
   const seen = new Set();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    if (!row) continue;
+    // Bold and a date (`**Evaluated** 2026-12-01`) are no part of the state:
+    // closing-soon and close-stale strip them, and a sweep that compared the
+    // raw cell silently skipped every row a user or an older writer decorated.
+    const status = stripStatusDecoration(row.status);
+    if (!wanted.has(status.trim().toLowerCase())) continue;
+    // A second state behind the date is the row's real state, and it is not the
+    // one this sweep checks for.
+    if (afterDateNamesState(row.status, states)) { superseded.push(row.num); continue; }
     const url = rowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
     if (seen.has(url)) continue;
     seen.add(url);
-    targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    targets.push({ num: row.num, company: row.company, role: row.role, status, url });
   }
-  return { targets, noUrl };
+  return { targets, noUrl, superseded };
 }
 
 /**
@@ -1167,10 +1210,10 @@ export function postingClosedNote(day) {
  *
  * @param {string} trackerText
  * @param {Iterable<string>} expiredUrls
- * @param {{statuses?: string[], reportsRoot?: string}} [options]
+ * @param {{statuses?: string[], reportsRoot?: string, states?: {id: string, label: string, aliases?: string[]}[]}} [options]
  * @returns {{num: number, company: string, role: string, status: string, url: string}[]}
  */
-export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAULT_DISCARD_STATUSES, reportsRoot } = {}) {
+export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAULT_DISCARD_STATUSES, reportsRoot, states } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const expired = new Set([...expiredUrls].filter(Boolean));
   if (expired.size === 0 || wanted.size === 0) return [];
@@ -1179,10 +1222,15 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   const rows = [];
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    if (!row) continue;
+    const status = stripStatusDecoration(row.status);
+    if (!wanted.has(status.trim().toLowerCase())) continue;
+    // `Evaluated 2026-12-01, Rejected` is a terminal row, not an Evaluated one
+    // to discard.
+    if (afterDateNamesState(row.status, states)) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
-    rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    rows.push({ num: row.num, company: row.company, role: row.role, status, url });
   }
   return rows;
 }
