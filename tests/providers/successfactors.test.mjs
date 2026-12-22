@@ -197,6 +197,17 @@ try {
     fail(`cityFromSlug multi-word wrong: ${cityFromSlug('/job/Levallois-Perret-Data-Management-Engagement-Architect-92300/1400945133/', 'Data Management Engagement Architect')}`);
   }
   // Accented title (Ingénieur) — unicode word matching keeps the anchor intact.
+  // The title starts on a whole slug word, not on letters inside the city; its end can run on where the slug drops a "/".
+  for (const [slugPath, title, want] of [
+    ['/job/Detroit-IT/123/', 'IT', 'Detroit'],
+    ['/job/Detroit-IT-Manager-MI-48201/123/', 'IT Manager', 'Detroit'],
+    ['/job/London-SAP-S4HANA-Programme-Test-Manager/123/', 'SAP S/4HANA Programme Test Manager', 'London'],
+  ]) {
+    const got = cityFromSlug(slugPath, title);
+    if (got === want) pass(`cityFromSlug starts on a whole word: ${slugPath}`);
+    else fail(`cityFromSlug whole word start: ${slugPath} gave ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  }
+
   if (cityFromSlug('/job/Massy-Ing%C3%A9nieur-Commercial-91743/1351400755/', 'Ingénieur Commercial') === 'Massy') {
     pass('cityFromSlug handles accented (unicode) titles');
   } else {

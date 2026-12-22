@@ -749,6 +749,100 @@ try {
   const copiedWalk = await folderWalk({}, 'https://careers.acme.example.com/jobs/SearchJobs?folderOffset=10');
   if (copiedWalk.count === 21) pass('avature.fetch() ignores a folderOffset copied into api:');
   else fail(`avature.fetch() copied-offset walk = ${JSON.stringify(copiedWalk)}`);
+
+  // Some tenants (Maximus, seen 2026-12-21) name the posting page `Job-Description`.
+  // The card's other links (Refer, Apply, an url-encoded share link) are not the posting.
+  const jobDescriptionCard = (id, title = 'Employment Advisor') => `
+    <article class="article article--result" id="article--${id}">
+      <div class="article__header"><div class="article__header__text">
+        <h3 class="article__header__text__title title title--04">
+          <a class="link" href="https://acme.avature.net/careers/Job-Description/${title.replace(/ /g, '-')}-Huddersfield-UK-Onsite/${id}">
+            ${title}
+          </a>
+        </h3>
+        <div class="article__header__text__subtitle">
+          <span class="list-item-posted">Posted 21-Dec-2026</span> <span class="list-item-jobId">Job ID #${id}</span>
+        </div>
+      </div></div>
+      <div class="article__footer">
+        <a class="button button--refer" href="https://acme.avature.net/careers/Referral?folderId=${id}">Refer</a>
+        <a class="button button--secondary" href="https://acme.avature.net/careers/ApplicationMethods?folderId=${id}">Apply</a>
+        <a href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Facme.avature.net%2Fcareers%2FJob-Description%2FRole%2F${id}">Share</a>
+      </div>
+    </article>`;
+  const jdRows = parseArticles(jobDescriptionCard(39771), 'https://acme.avature.net');
+  if (jdRows.length === 1 && jdRows[0].id === '39771' && jdRows[0].title === 'Employment Advisor'
+    && jdRows[0].url === 'https://acme.avature.net/careers/Job-Description/Employment-Advisor-Huddersfield-UK-Onsite/39771'
+    && jdRows[0].postedAt === Date.UTC(2026, 11, 21)) pass('parseArticles reads a Job-Description link, its id and its posted date');
+  else fail(`parseArticles Job-Description rows = ${JSON.stringify(jdRows)}`);
+
+  let jdThrew = false;
+  try { assertParsedSomething('<a href="/careers/Job-Description/Role/1">Role</a>', 'https://acme.avature.net'); } catch { jdThrew = true; }
+  if (jdThrew) pass('assertParsedSomething throws on unparsed Job-Description links');
+  else fail('assertParsedSomething should throw on unparsed Job-Description links');
+
+  // A Job-Description board: 6 rows a page, 14 postings, jobOffset echoes page 0 and offset advances.
+  const jdOffsets = [];
+  const jdJobs = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, {
+    sleep: async () => {},
+    fetchText: async (url) => {
+      const at = Number(new URL(url).searchParams.get('offset') ?? 0);
+      jdOffsets.push(new URL(url).search);
+      return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) => jobDescriptionCard(at + i + 1)).join('')}`;
+    },
+  });
+  if (jdJobs.length === 14 && new Set(jdJobs.map((j) => j.url)).size === 14) pass('avature.fetch() walks a Job-Description board, healing to offset');
+  else fail(`avature.fetch() Job-Description walk = ${jdJobs.length} jobs, requests ${JSON.stringify(jdOffsets)}`);
+
+  // The same board when only folderOffset advances (jobOffset and offset echo page 0).
+  const jdFolderJobs = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, {
+    sleep: async () => {},
+    fetchText: async (url) => {
+      const at = Number(new URL(url).searchParams.get('folderOffset') ?? 0);
+      return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) => jobDescriptionCard(at + i + 1)).join('')}`;
+    },
+  });
+  if (jdFolderJobs.length === 14) pass('avature.fetch() heals a Job-Description board to folderOffset when offset is inert');
+  else fail(`avature.fetch() folderOffset-only Job-Description walk = ${jdFolderJobs.length} jobs`);
+
+  // The same, with query-style `/Job-Description?folderId=<id>` posting links.
+  const jdQueryJobs = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, {
+    sleep: async () => {},
+    fetchText: async (url) => {
+      const at = Number(new URL(url).searchParams.get('folderOffset') ?? 0);
+      return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) =>
+        `<article class="article article--result"><h3 class="article__header__text__title"><a class="link" href="/careers/Job-Description?folderId=${at + i + 1}">Role</a></h3></article>`).join('')}`;
+    },
+  });
+  if (jdQueryJobs.length === 14) pass('avature.fetch() heals a query-style Job-Description board to folderOffset');
+  else fail(`avature.fetch() query-style Job-Description walk = ${jdQueryJobs.length} jobs`);
+
+  // A transient failure on the offset probe still lets folderOffset heal the walk,
+  // and the board is not tagged partial once it does.
+  const jdProbeFailure = (folderWorks) => async (url) => {
+    const params = new URL(url).searchParams;
+    if (params.has('offset')) throw http(503);
+    const at = Number(params.get('folderOffset') ?? 0);
+    if (params.has('folderOffset') && !folderWorks) return `<div class="list-controls"></div>${jobDescriptionCard(1)}`;
+    return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) => jobDescriptionCard(at + i + 1)).join('')}`;
+  };
+  let jdHealed;
+  const jdHealErr = console.error;
+  console.error = () => {};
+  try {
+    jdHealed = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, { sleep: async () => {}, fetchText: jdProbeFailure(true) });
+  } finally { console.error = jdHealErr; }
+  if (jdHealed.length === 14 && !jdHealed.truncated) pass('avature.fetch() tries folderOffset after a transient failure on the offset probe');
+  else fail(`avature.fetch() offset probe failure: ${jdHealed.length} jobs, truncated ${JSON.stringify(jdHealed.truncated)}`);
+
+  // When no fallback advances, the probe's failure still tags the board partial.
+  let jdStuck;
+  console.error = () => {};
+  try {
+    jdStuck = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, { sleep: async () => {}, fetchText: jdProbeFailure(false) });
+  } finally { console.error = jdHealErr; }
+  if (jdStuck.length === 6 && jdStuck.truncated?.reason === 'fetch-error') pass('avature.fetch() tags the board partial when a fallback probe failed and none advanced');
+  else fail(`avature.fetch() failed probe, no heal: ${jdStuck.length} jobs, truncated ${JSON.stringify(jdStuck.truncated)}`);
 } catch (e) {
   fail(`avature provider tests crashed: ${e.message}`);
 }

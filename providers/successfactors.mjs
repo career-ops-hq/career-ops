@@ -190,7 +190,9 @@ export function cityFromSlug(dataUrl, title) {
   const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let anchorRe;
   try {
-    anchorRe = new RegExp(words.slice(0, 2).map(esc).join('[^\\p{L}\\p{N}]+'), 'u');
+    // Start on a whole slug word: a title of "IT" must not match inside "detroit".
+    // The end stays open, because a slug can drop a "/" ("S/4HANA" → "S4HANA").
+    anchorRe = new RegExp(`(?<![\\p{L}\\p{N}])${words.slice(0, 2).map(esc).join('[^\\p{L}\\p{N}]+')}`, 'u');
   } catch {
     return '';
   }
