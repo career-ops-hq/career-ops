@@ -43,7 +43,7 @@ test('control: another posting, another language or another fragment stays new',
   assert.equal(urlAlreadyPresent(row('https://acme.com/careers#/job/12'), 'https://acme.com/careers#/job/13'), false);
 });
 
-test('the CLI writes no second row and no second capture', () => {
+test('the CLI writes no second row, and one capture for a row that had none', () => {
   const root = mkdtempSync(join(tmpdir(), 'capture-jd-dedup-'));
   roots.push(root);
   mkdirSync(join(root, 'data'), { recursive: true });
@@ -59,7 +59,5 @@ test('the CLI writes no second row and no second capture', () => {
   assert.equal(r.status, 0, describeSpawn(r));
   assert.equal(JSON.parse(r.stdout).duplicate, true, r.stdout);
   assert.equal(readFileSync(pipeline, 'utf-8').match(/^- \[ \]/gm).length, 1);
-  let captures = [];
-  try { captures = readdirSync(join(root, 'jds')); } catch { /* no jds/ at all: nothing captured */ }
-  assert.deepEqual(captures, []);
+  assert.equal(readdirSync(join(root, 'jds')).length, 1);
 });

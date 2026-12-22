@@ -121,6 +121,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Already evaluated every {company} posting.": "Har allerede vurdert alle {company}-utlysningene.",
   "Already in your Inbox.": "Allerede i innboksen din.",
   "Already in your pipeline — nothing changed.": "Allerede i pipelinen din — ingenting endret.",
+  "Already in your pipeline — job description saved.": "Allerede i pipelinen din — stillingsbeskrivelse lagret.",
   "Already reported? A 👍 on an existing issue beats a duplicate:": "Allerede rapportert? Et 👍 på en eksisterende sak er bedre enn en duplikat:",
   "Always include": "Inkluder alltid",
   "An application number is required to snooze this follow-up.": "Det kreves et søknadsnummer for å utsette denne oppfølgingen.",

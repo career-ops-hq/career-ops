@@ -108,9 +108,10 @@ export function captureWriterResult(stdout, stderr, exit) {
           hasText: parsed.hasText === true,
           ...(typeof parsed.company === "string" ? { company: parsed.company } : {}),
           ...(typeof parsed.role === "string" ? { role: parsed.role } : {}),
+          ...(typeof parsed.archived === "boolean" ? { archived: parsed.archived } : {}),
           // A pasted capture's reference, only in the one form the run route
           // will read back; anything else from the child is not passed on.
-          ...(isJdRef(parsed.reference) ? { reference: parsed.reference, archived: parsed.archived === true } : {}),
+          ...(isJdRef(parsed.reference) ? { reference: parsed.reference } : {}),
         };
       }
       if (parsed && typeof parsed === "object" && parsed.ok === false) {

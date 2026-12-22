@@ -75,7 +75,10 @@ third mode: it captures here, then starts one evaluation session.
 ## Failure handling
 
 - A duplicate URL is a no-op, not an error. Say it was already in the inbox and
-  stop; do not re-append and do not commit.
+  stop; do not re-append and do not commit. One exception: when JD text came with
+  the URL and the open row had no capture, the script saves the text for that row
+  (`archived: true`) and `--commit` commits it. Say the text was saved. A stored
+  capture is never replaced.
 - If the data root is not a git repository root, the capture still succeeds and
   the commit is skipped with a reason. Report that reason rather than fixing it
   by broadening the staging.

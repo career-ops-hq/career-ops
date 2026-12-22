@@ -231,22 +231,91 @@ test('duplicate on a different day and labels produces no new archive', async ()
   assert.deepEqual(readdirSync(path.join(root, 'jds')), before);
 });
 
-test('URL-only then text duplicate creates no jds directory', async () => {
+// --- text for a posting that is already queued without any ------------------
+
+test('text for a queued URL-only row is archived and the row drops its note', async () => {
   const root = scratch();
   const url = 'https://acme.test/jobs/url-only';
+  await captureJd({ url, company: 'Acme', role: 'Engineer', dataRoot: root, date: '2026-11-12' });
+  const second = await captureJd({ url, text: 'later text', company: 'Acme', role: 'Engineer', dataRoot: root, date: '2026-11-13' });
+  assert.equal(second.duplicate, true);
+  assert.equal(second.appended, false);
+  assert.equal(second.archived, true);
+  assert.ok(readFileSync(second.capture, 'utf-8').includes('later text'));
+  assert.equal(findCaptureForUrl(path.join(root, 'jds'), url)?.path, second.capture);
+  assert.deepEqual(rowLines(root), [`- [ ] ${url} | Acme | Engineer`]);
+
+  const pipeline = readPipeline(root);
+  const third = await captureJd({ url, text: 'replacement', dataRoot: root, date: '2026-11-14' });
+  assert.equal(third.archived, false);
+  assert.equal(third.capture, null);
+  assert.ok(readFileSync(second.capture, 'utf-8').includes('later text'));
+  assert.equal(readdirSync(path.join(root, 'jds')).length, 1);
+  assert.equal(readPipeline(root), pipeline);
+});
+
+test('the archive is found from the URL the row holds, not the spelling that was pasted', async () => {
+  const root = scratch();
+  const rowUrl = 'https://job-boards.greenhouse.io/acme/jobs/123';
+  await captureJd({ url: rowUrl, dataRoot: root });
+  const second = await captureJd({ url: `${rowUrl}?gh_src=abc`, text: 'later text', dataRoot: root });
+  assert.equal(findCaptureForUrl(path.join(root, 'jds'), rowUrl)?.path, second.capture);
+  assert.ok(readFileSync(second.capture, 'utf-8').includes(`- **URL:** ${rowUrl}\n`));
+});
+
+test('only the note cell leaves the row; other cells, rows and CRLF endings are kept', async () => {
+  const url = 'https://acme.test/jobs/annotated';
+  const before = `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://acme.test/jobs/other | Other | Lead | note: url only\r\n`
+    + `- [ ] ${url} | Acme | Engineer | note: url only | rank: 4.1/5 — fit\r\n\r\n## Processed\r\n`;
+  const root = scratch({ pipeline: before });
+  await captureJd({ url, text: 'JD', dataRoot: root });
+  assert.equal(readPipeline(root), before.replace('Engineer | note: url only', 'Engineer'));
+});
+
+test('a queued row with no note gets the archive and is not rewritten', async () => {
+  const url = 'https://acme.test/jobs/scanned';
+  const before = `# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | Engineer | Remote\n`;
+  const root = scratch({ pipeline: before });
+  const result = await captureJd({ url, text: 'JD', dataRoot: root });
+  assert.equal(result.archived, true);
+  assert.equal(readPipeline(root), before);
+});
+
+test('a URL-only duplicate of a queued row is still a no-op', async () => {
+  const root = scratch();
+  const url = 'https://acme.test/jobs/twice';
   await captureJd({ url, dataRoot: root });
   const before = readPipeline(root);
-  const second = await captureJd({ url, text: 'later text', dataRoot: root });
-  assert.equal(second.duplicate, true);
+  const second = await captureJd({ url, text: '  \n', dataRoot: root });
+  assert.equal(second.archived, false);
+  assert.equal(second.capture, null);
   assert.equal(existsSync(path.join(root, 'jds')), false);
   assert.equal(readPipeline(root), before);
+});
+
+test('--commit records the archive and the edited row; the CLI says the text was saved', () => {
+  const root = scratch();
+  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf-8' });
+  git('init'); git('config', 'user.email', 'jane@example.com'); git('config', 'user.name', 'Jane Smith');
+  const url = 'https://acme.test/jobs/commit-text';
+  assert.equal(captureCli(root, ['--url', url, '--commit']).status, 0);
+  const second = captureCli(root, ['--url', url, '--text-file', '-', '--commit'], { input: 'later text' });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /already in the pipeline: https:\/\/acme\.test\/jobs\/commit-text/);
+  assert.match(second.stdout, /jd\s+\S.*\.md/);
+  assert.match(second.stdout, /commit\s+[0-9a-f]{7}/);
+  const changed = git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n');
+  assert.equal(changed.length, 2, changed.join());
+  assert.ok(changed.includes('data/pipeline.md') && changed.some((f) => /^jds\/.*\.md$/.test(f)));
 });
 
 for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
+  '- [ ] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired',
+  '- [!] https://acme.test/jobs/processed | Acme | Engineer',
 ]) {
-  test(`documented Processed row is a genuine no-op: ${row}`, async () => {
+  test(`closed or failed row is a genuine no-op: ${row}`, async () => {
     const root = scratch({ pipeline: `# Pipeline\n\n## Pending\n\n## Processed\n\n${row}\n` });
     const before = readPipeline(root);
     const result = await captureJd({ url: 'https://acme.test/jobs/processed/', text: 'must not archive', dataRoot: root });

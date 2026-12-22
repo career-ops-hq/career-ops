@@ -38,7 +38,9 @@
  *
  * Without JD text the capture file is skipped and only the pipeline row is
  * written — the "just the URL" path. Rows are deduplicated by URL, so capturing
- * the same posting twice changes nothing and commits nothing.
+ * the same posting twice changes nothing and commits nothing, with one
+ * exception: JD text for an open row that has no capture yet is archived for
+ * that row. A stored capture is never replaced.
  *
  * Capture text is untrusted external content: it is stored verbatim as data and
  * is never interpreted as instructions.
@@ -598,19 +600,58 @@ function samePosting(a, b) {
   return postingUrlRelation(pageA, pageB) === 'same';
 }
 
+/** The posting URL a pipeline row holds, or null when the line is no row. */
+function rowUrl(line) {
+  if (!/^\s*-\s*\[[ xX!]\]/.test(line)) return null;
+  const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
+  // Completed evaluations prefix the URL with a report number; expired
+  // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
+  const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
+  return (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
+}
+
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
-  return text
-    .split(/\r?\n/)
-    .filter((line) => /^\s*-\s*\[[ xX!]\]/.test(line))
-    .some((line) => {
-      const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-      // Completed evaluations prefix the URL with a report number; expired
-      // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
-      const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-      const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-      return samePosting(cell, url);
-    });
+  return text.split(/\r?\n/).some((line) => {
+    const cell = rowUrl(line);
+    return cell !== null && samePosting(cell, url);
+  });
+}
+
+/**
+ * Archive JD text for a posting that is already an open (`- [ ]`) row with no
+ * capture, and drop the row's `note: url only`, which is then untrue. The file
+ * is keyed on the URL the row holds, because that is the one an evaluation
+ * looks up (`--find`), not on the spelling submitted now.
+ *
+ * Nothing is written when a capture exists (the original bytes stay) or when
+ * the row is closed or failed. Caller must hold the pipeline lock.
+ *
+ * @returns {{capture: string|null, rowChanged: boolean}}
+ */
+function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
+  const none = { capture: null, rowChanged: false };
+  const lines = readFileSync(pipelinePath, 'utf-8').split('\n');
+  const at = lines.findIndex((line) => /^\s*-\s*\[ \](?!\s*~~)/.test(line) && samePosting(rowUrl(line), url));
+  if (at < 0) return none;
+
+  let queuedUrl;
+  try {
+    queuedUrl = validateCaptureUrl(rowUrl(lines[at]));
+  } catch {
+    return none; // --find refuses such a URL too, so no capture could be read back
+  }
+  if (findCaptureForUrl(jdsDir, queuedUrl)) return none;
+
+  mkdirSync(jdsDir, { recursive: true });
+  const capture = path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
+  atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false });
+
+  const line = lines[at].replace(/\s*\|\s*note: url only(?=\s*(?:\||$))/, '');
+  if (line === lines[at]) return { capture, rowChanged: false };
+  lines[at] = line;
+  atomicWrite(pipelinePath, lines.join('\n'));
+  return { capture, rowChanged: true };
 }
 
 /**
@@ -725,15 +766,23 @@ export async function captureJd(input = {}) {
   let capturePath = null;
 
   const row = `- [ ] ${url} | ${company} | ${role}${text.trim() ? '' : ' | note: url only'}`;
-  const appended = await withPipelineLock(pipelinePath, () =>
-    appendPendingRowUnlocked(pipelinePath, row, url, () => {
+  const appended = await withPipelineLock(pipelinePath, () => {
+    const outcome = appendPendingRowUnlocked(pipelinePath, row, url, () => {
       if (!text.trim()) return;
       mkdirSync(jdsDir, { recursive: true });
       capturePath = path.join(jdsDir, name);
       atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
       files.push(capturePath);
-    }));
-  if (appended.appended) files.unshift(pipelinePath);
+    });
+    if (outcome.appended) files.unshift(pipelinePath);
+    if (outcome.duplicate && text.trim()) {
+      const saved = archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text });
+      capturePath = saved.capture;
+      if (saved.capture) files.push(saved.capture);
+      if (saved.rowChanged) files.unshift(pipelinePath);
+    }
+    return outcome;
+  });
 
   const result = {
     ok: true,
@@ -742,6 +791,7 @@ export async function captureJd(input = {}) {
     role,
     date,
     capture: capturePath,
+    archived: capturePath !== null,
     hasText: Boolean(text.trim()),
     pipeline: pipelinePath,
     appended: appended.appended,
@@ -750,7 +800,7 @@ export async function captureJd(input = {}) {
     pushed: false,
   };
 
-  if (input.commit && appended.appended && files.length > 0) {
+  if (input.commit && files.length > 0) {
     const message = `chore(capture): ${company || 'unknown'} — ${role || 'posting'}`;
     const git = commitCapture({ dataRoot, files, message, push: input.push === true });
     Object.assign(result, { committed: git.committed, pushed: git.pushed, sha: git.sha, gitReason: git.reason });
@@ -824,7 +874,8 @@ Flags:
   --json             Machine-readable result on stdout.
 
 Without JD text only the pipeline row is written. Captures are deduplicated by
-URL, so capturing the same posting twice changes nothing and commits nothing.`;
+URL, so capturing the same posting twice changes nothing and commits nothing,
+except that JD text for an open row with no capture yet is saved for that row.`;
 
 function readStdin() {
   try {
@@ -913,6 +964,11 @@ async function main(argv) {
 
   if (result.duplicate) {
     console.log(`already in the pipeline: ${result.url}`);
+    if (!result.capture) return 0;
+    console.log(`  jd      ${result.capture} (the row had none)`);
+    if (result.committed) console.log(`  commit  ${result.sha}${result.pushed ? ' (pushed)' : ''}`);
+    else if (result.gitReason) console.log(`  commit  skipped: ${result.gitReason}`);
+    if (pushFailed) { reportPushFailure(); return 1; }
     return 0;
   }
 
