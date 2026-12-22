@@ -33,7 +33,7 @@ import {
   extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
 } from './tracker-parse.mjs';
 import {
-  acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
+  acquireTrackerLock, canonicalizeTrackerPath, resolvePdfIndexPath, resolveTrackerPath, trackerLockDirFor,
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -213,6 +213,13 @@ export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
   // status-log.tsv and salary-observations.tsv: tracker# in column 1.
   for (const path of [paths.statusLog, paths.salary]) {
     for (const line of readLines(path)) addLedgerNum(occupied, line.split('\t')[0]);
+  }
+  // An attachment survives row deletion. Only tracker:N names a tracker
+  // row here, plain numbers are report IDs.
+  for (const line of readLines(options.pdfIndexFile ?? resolvePdfIndexPath(trackerPath))) {
+    const [key, pdf] = line.split('\t');
+    const match = key.trim().match(/^tracker:(\d+)$/);
+    if (match && pdf) addLedgerNum(occupied, match[1]);
   }
   // contacts.tsv: tracker# in column 8, `-` for no application.
   for (const line of readLines(paths.contacts)) addLedgerNum(occupied, line.split('\t')[7]);

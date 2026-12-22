@@ -31,6 +31,10 @@ function fixture(t, requested, ledger) {
   if (ledger) {
     const path = join(dir, ledger.path);
     writeFileSync(path, ledger.contents);
+    if (ledger.path === 'data/pdf-index.tsv') {
+      mkdirSync(join(dir, 'output'));
+      writeFileSync(join(dir, 'output/former.pdf'), '%PDF-1.4\n');
+    }
     if (ledger.override) env.CAREER_OPS_FOLLOWUPS = path;
   }
   const result = spawnSync(NODE, [join(ROOT, 'merge-tracker.mjs')], {
@@ -46,6 +50,7 @@ function fixture(t, requested, ledger) {
 }
 
 const ledgers = [
+  ['attached CV', { path: 'data/pdf-index.tsv', contents: 'tracker:2\toutput/former.pdf\t\t\t2026-10-04\tcv\n' }],
   ['status history', { path: 'data/status-log.tsv', contents: '2\t2026-10-04\tEvaluated\tApplied\tset-status\t\n' }],
   ['follow-ups', { path: 'data/follow-ups.md', contents: '| 1 | 2 | 2026-10-10 | Former Employer | Analyst | Email | Pat | sent |\n' }],
   ['salary observations', { path: 'data/salary-observations.tsv', contents: '2\t2026-10-04\tdesired\t100000\tUSD\trecruiter-call\t\n' }],
@@ -63,4 +68,8 @@ for (const [label, ledger] of ledgers) {
 
 test('an unoccupied reservation keeps its requested number', t => {
   assert.equal(fixture(t, 2), 2);
+});
+
+test('a report key does not reserve the same tracker number', t => {
+  assert.equal(fixture(t, 2, { path: 'data/pdf-index.tsv', contents: '2\toutput/former.pdf\t\t\t2026-10-04\tcv\n' }), 2);
 });

@@ -2015,7 +2015,7 @@ export async function mergeTracker(options = {}) {
     // one the existingApps loop saw.
     // Removed rows can still own ledger history. Both a requested number and
     // the collision fallback must leave those identities with their old owner.
-    const usedNumbers = occupiedTrackerNumbersFromLedgers(APPS_FILE, { rootDir: DATA_ROOT });
+    const usedNumbers = occupiedTrackerNumbersFromLedgers(APPS_FILE, { rootDir: DATA_ROOT, pdfIndexFile: PDF_INDEX_FILE });
     const MAX_COL_IDX = Math.max(...Object.values(COLMAP));
     for (const line of appLines) {
       if (!line.startsWith('|')) continue;
