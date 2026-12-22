@@ -10,67 +10,79 @@
 // `Invalid score format: "Berlin"` - the Location cell read as the Score cell -
 // with advice to fix the row by hand.
 //
-// Run: node --test tests/verify-pipeline-indented-header-columns.test.mjs
+// The indented fallback must not outrank the live table either: an indented
+// EXAMPLE table above a flush-left tracker (a shape users write) carries its own
+// column order, and adopting it would misread every live row.
+//
+// Run: node test-all.mjs --quick --only verify-pipeline-indented-header-columns
 
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
 import { execFileSync } from 'child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { pass, fail, ROOT, NODE, rmSync } from './helpers.mjs';
-
-console.log('\nverify-pipeline — an indented header keeps its own column map');
+import { ROOT, NODE, rmSync } from './helpers.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'co-vp-indented-'));
-try {
-  const reports = join(tmp, 'reports');
-  mkdirSync(reports, { recursive: true });
-  const tracker = join(tmp, 'applications.md');
+const reports = join(tmp, 'reports');
+mkdirSync(reports, { recursive: true });
+const tracker = join(tmp, 'applications.md');
 
-  const INDENTED = '# Applications Tracker\n\n'
-    + '  | # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |\n'
-    + '  |---|---|---|---|---|---|---|---|---|---|\n'
-    + '  | 1 | 2026-12-01 | Acme Corp | Senior Engineer | Berlin | 4.2/5 | Applied | ❌ | — | note |\n';
-  const FLUSH = '# Applications Tracker\n\n'
-    + '| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |\n'
-    + '|---|---|---|---|---|---|---|---|---|---|\n'
-    + '| 1 | 2026-12-01 | Acme Corp | Senior Engineer | Berlin | 4.2/5 | Applied | ❌ | — | note |\n';
-
-  const run = (table) => {
-    writeFileSync(tracker, table, 'utf-8');
-    const env = { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_REPORTS: reports };
-    try {
-      const stdout = execFileSync(NODE, [join(ROOT, 'verify-pipeline.mjs')], {
-        cwd: ROOT, env, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000,
-      });
-      return { status: 0, stdout };
-    } catch (err) {
-      return { status: err.status ?? 1, stdout: `${err.stdout ?? ''}${err.stderr ?? ''}` };
-    }
-  };
-
-  // Control: the same table written flush left is read correctly today, so any
-  // failure below is about the indentation and not about the fixture.
-  const flush = run(FLUSH);
-  if (/Invalid score format/.test(flush.stdout)) {
-    fail('the flush-left control reports a bad score', flush.stdout.split('\n').filter(l => l.includes('❌')).join(' | '));
-  } else {
-    pass('the flush-left control reads Score from the Score column');
+const run = (table) => {
+  writeFileSync(tracker, table, 'utf-8');
+  const env = { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_REPORTS: reports };
+  try {
+    const stdout = execFileSync(NODE, [join(ROOT, 'verify-pipeline.mjs')], {
+      cwd: ROOT, env, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000,
+    });
+    return { status: 0, stdout };
+  } catch (err) {
+    return { status: err.status ?? 1, stdout: `${err.stdout ?? ''}${err.stderr ?? ''}` };
   }
+};
 
-  const indented = run(INDENTED);
-  const bad = indented.stdout.split('\n').filter(l => /Invalid score format|columns are shifted/.test(l));
-  if (bad.length > 0) {
-    fail('an indented tracker with a Location column is read with the wrong columns', bad.join(' | '));
-  } else {
-    pass('an indented tracker with a Location column reads Score from the Score column');
-  }
+const rowErrors = (stdout) => stdout.split('\n').filter(l => /Invalid score format|columns are shifted|Non-canonical status/.test(l));
 
-  const rowErrors = indented.stdout.split('\n').filter(l => l.startsWith('❌ #1'));
-  if (rowErrors.length > 0) {
-    fail('row 1 raises an error although it is valid', rowErrors.join(' | '));
-  } else {
-    pass('row 1 of the indented tracker raises no error');
-  }
-} finally {
+const FLUSH = '# Applications Tracker\n\n'
+  + '| # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |\n'
+  + '|---|---|---|---|---|---|---|---|---|---|\n'
+  + '| 1 | 2026-12-01 | Acme Corp | Senior Engineer | Berlin | 4.2/5 | Applied | ❌ | — | note |\n';
+
+const INDENTED = '# Applications Tracker\n\n'
+  + '  | # | Date | Company | Role | Location | Score | Status | PDF | Report | Notes |\n'
+  + '  |---|---|---|---|---|---|---|---|---|---|\n'
+  + '  | 1 | 2026-12-01 | Acme Corp | Senior Engineer | Berlin | 4.2/5 | Applied | ❌ | — | note |\n';
+
+const EXAMPLE_ABOVE_LIVE = '# Applications Tracker\n\n'
+  + '    | # | Date | Company | Role | Status | Score | PDF | Report | Notes |\n'
+  + '    |---|---|---|---|---|---|---|---|---|\n'
+  + '    | – | 2026-12-01 | Example Co | Example Role | Applied | 3.0/5 | ❌ | — | example |\n'
+  + '\n'
+  + '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n'
+  + '|---|---|---|---|---|---|---|---|---|\n'
+  + '| 2 | 2026-12-02 | Acme Corp | Senior Engineer | 4.2/5 | Applied | ❌ | — | note |\n';
+
+test('a flush-left tracker with a Location column reads Score from the Score column', () => {
+  const { status, stdout } = run(FLUSH);
+  assert.equal(status, 0, stdout.split('\n').filter(l => l.startsWith('❌')).join(' | '));
+  assert.match(stdout, /Pipeline Health/, 'the run reached its health summary');
+  assert.deepEqual(rowErrors(stdout), []);
+});
+
+test('an indented tracker with a Location column reads Score from the Score column', () => {
+  const { status, stdout } = run(INDENTED);
+  assert.equal(status, 0, stdout.split('\n').filter(l => l.startsWith('❌')).join(' | '));
+  assert.match(stdout, /Pipeline Health/, 'the run reached its health summary');
+  assert.deepEqual(rowErrors(stdout), []);
+});
+
+test('an indented example above the live tracker does not lend it its column order', () => {
+  const { status, stdout } = run(EXAMPLE_ABOVE_LIVE);
+  assert.equal(status, 0, stdout.split('\n').filter(l => l.startsWith('❌')).join(' | '));
+  assert.deepEqual(rowErrors(stdout), [], 'the live row is read with the live header, not the example');
+});
+
+test('cleanup', () => {
   rmSync(tmp, { recursive: true, force: true });
-}
+});

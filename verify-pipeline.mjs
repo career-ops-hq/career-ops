@@ -35,7 +35,7 @@ import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
-  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
+  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns, detectColumns, LEGACY_COLMAP,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
   extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
@@ -152,7 +152,11 @@ const lines = content.split('\n');
 // order, so a tracker with a Location column reported "Invalid score format:
 // \"Berlin\"" against a perfectly good row - the row was read, its columns were
 // not.
-const COLMAP = resolveColumns(lines, { allowIndentation: true });
+//
+// Flush left first, indented only as a fallback: an indented EXAMPLE table above
+// the live tracker (a shape users write) would otherwise be detected first and
+// lend the live rows its own column order.
+const COLMAP = detectColumns(lines) ?? detectColumns(lines, { allowIndentation: true }) ?? LEGACY_COLMAP;
 const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
