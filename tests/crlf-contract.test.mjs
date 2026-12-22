@@ -25,6 +25,7 @@ import { applyAdd } from '../add-entry.mjs';
 import { upsertApplicationAnswersSection } from '../application-answers.mjs';
 import { parseOutcomeJournal } from '../calibrate.mjs';
 import { appendPendingRow } from '../capture-jd.mjs';
+import { insertIntoTrackedCompanies, renderPortalEntry } from '../discover-ats.mjs';
 import { writeCompFields } from '../lib/comp-fields.mjs';
 import { computeFixes } from '../fix-slugs.mjs';
 import { analyzeFromContent, parseFollowups } from '../followup-cadence.mjs';
@@ -111,9 +112,15 @@ const RANK_SEGMENT = formatRankSegment(4, 'good fit');
 const CUSTOM = lines('# Custom Instructions -- career-ops', '', '## House Rules', '', '- Write dates as YYYY-MM-DD.', '', '## Output Preferences', '', '- Keep the verdict first.', '');
 const moveFooToLever = text => computeFixes(text, [{ name: 'Foo', status: 'missing', ats: 'greenhouse', suggested: { ats: 'lever', slug: 'foo' } }], { dateStr: '2026-10-12' }).text;
 const PORTALS = lines('tracked_companies:', '  - name: Foo', '    careers_url: https://job-boards.greenhouse.io/old', '    api: https://boards-api.greenhouse.io/v1/boards/old/jobs', '    enabled: true', '');
+const PORTALS_TEMPLATE = readFileSync(join(ROOT, 'templates', 'portals.example.yml'), 'utf-8').replace(/\r\n/g, '\n');
+const NEW_BOARDS = [
+  renderPortalEntry({ name: 'Acme Robotics', careers_url: 'https://jobs.ashbyhq.com/acme' }),
+  renderPortalEntry({ name: 'Globex', careers_url: 'https://boards.greenhouse.io/globex' }),
+];
 const RECONCILE_URL = 'https://jobs.example.test/4521';
 
 const SUMMARY = lines('## Machine Summary', '', '```yaml', 'company: "Northwind"', 'role: "Platform Engineer"', 'score: 4.2', 'final_decision: "Apply"', 'hard_stops: []', '```', '');
+const JSON_SUMMARY = lines('## Machine Summary', '', '```yaml', '{"company":"Northwind","role":"Platform Engineer","score":4.2,"final_decision":"Apply","hard_stops":[]}', '```', '');
 const COMP = { comp_min: 5000, comp_source: 'jd_stated' };
 const debriefSync = fileWriter('reports/007-northwind.md',
   (dir) => runScript(dir, 'debrief-sync.mjs', ['--app', '7', '--dealbreaker', 'On-site relocation is not possible'], { CAREER_OPS_FOLLOWUPS: '', CAREER_OPS_PROFILE: '' }),
@@ -137,9 +144,13 @@ const WRITERS = [
   ['comp-fields: writeCompFields fills a Machine Summary', async (_t, text) => writeCompFields(text, COMP), lines('# R', '', '## Machine Summary', '', '```yaml', 'advertised_comp: x', '```', '')],
   ['comp-fields: writeCompFields fills an empty fence', async (_t, text) => writeCompFields(text, COMP), lines('# R', '', '## Machine Summary', '', '```yaml', '```', '', '## Notes', '')],
   ['debrief-sync: a dealbreaker rewrites the Machine Summary', debriefSync, lines('# Evaluation: Northwind', '', SUMMARY)],
+  ['debrief-sync: a dealbreaker rewrites a JSON Machine Summary', debriefSync, lines('# Evaluation: Northwind', '', JSON_SUMMARY)],
   ['dedup-tracker: promotes and merges a duplicate row', fileWriter('data/applications.md', (dir, path) => runScript(dir, 'dedup-tracker.mjs', [], { CAREER_OPS_TRACKER: path })), tracker(
     '| 1 | 2026-01-01 | Acme | ML Engineer | 4.5/5 | Evaluated | ❌ | [1](reports/1-acme.md) | a |',
     '| 2 | 2026-01-02 | Acme | ML Engineer | 4.0/5 | Interview | ❌ | [1](reports/1-acme.md) | b |')],
+  ['discover-ats: adds boards to tracked_companies', async (_t, text) => insertIntoTrackedCompanies(text, NEW_BOARDS), PORTALS_TEMPLATE],
+  ['employers-pick: --write adds a registry employer to portals.yml', fileWriter('portals.yml',
+    (dir, path) => runScript(dir, 'employers-pick.mjs', ['--name', 'telefonica', '--write'], { CAREER_OPS_PORTALS: path })), PORTALS_TEMPLATE],
   ['fix-slugs: moves a board in portals.yml', async (_t, text) => moveFooToLever(text), PORTALS],
   ['followup-seed: adds and then replaces a pin', fileWriter('follow-ups.md', async (_dir, path) => {
     await replaceNextPin(3, seedOpts(path, '2030-01-15'));
