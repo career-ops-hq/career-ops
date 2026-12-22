@@ -936,12 +936,6 @@ const subjectSpan = (text) => {
 };
 const within = (span, h) => Boolean(span) && h.start >= span.start && h.end <= span.end;
 
-/** True when the body (not the subject) refuses an invitation. */
-function bodyRefusesInvite(text) {
-  const subject = subjectSpan(text);
-  return refusedInviteSpans(text, invitePhraseHits(text)).some(r => !within(subject, r));
-}
-
 /** The invite phrases that occur in `text` at least once as an actual invite. */
 function invitePhrasesIn(text) {
   const hits = invitePhraseHits(text);
@@ -1361,15 +1355,15 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // stops a confirmation reading as one. A rejection stays a rejection.
   // A pasted email often keeps its headers: the Subject line is evidence too.
   const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
-  const evidence = inviteEvidence({ subject: subject.trim(), text });
+  // The evidence pass reads this module's invite phrases for refusals too: a
+  // body that refuses the interview and invites nowhere else stays a refusal,
+  // whatever the subject or calendar markers promote ("Subject: Invitation to
+  // interview" over "we have decided not to move you forward to the next round").
+  const body = String(text || '');
+  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
   let classification = phrases.classification;
-  // A body that refuses the interview and invites nowhere else stays a refusal,
-  // whatever the subject or calendar markers promote: "Subject: Invitation to
-  // interview" over "we have decided not to move you forward to the next round".
-  const refusedOnly = classification === 'unknown' && !evidence.direct && !evidence.bookingLink && !evidence.meetingLink
-    && bodyRefusesInvite(String(text || ''));
   if (classification !== 'rejection') {
-    if (evidence.invite && !refusedOnly) classification = 'invite';
+    if (evidence.invite) classification = 'invite';
     else if (classification === 'invite' && evidence.receipt) classification = 'unknown';
   }
   // Additive (#5732): top-level so every existing key keeps its shape. Read after
