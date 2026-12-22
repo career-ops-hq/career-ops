@@ -18,6 +18,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { validateLatexContent } from '../generate-latex.mjs';
+import { texMask, definesTexCommand, callsTexCommand } from '../lib/tex-macros.mjs';
 
 console.log('\nbuild-cv-latex — legacy templates without the award macros');
 
@@ -387,4 +388,68 @@ function minimalTex(body) {
   unusedCall.issues.length === 0
     ? pass('a call inside a macro nobody invokes is not a call')
     : fail(`an unused macro body was read as a call: ${JSON.stringify(unusedCall.issues)}`);
+}
+
+
+// --- Review round 3: shapes TeX reads differently from their spelling
+//
+// A definition or a call only counts where TeX would actually run it: the
+// dead arm of an \iftrue, a definition local to a { … } group, a default
+// argument an invocation leaves out, a definition stored inside an invoked
+// body, and the document boundary stored in a macro nobody runs.
+{
+  const issuesOf = (body) => validateLatexContent(minimalTex(body), false, null).issues;
+  const flagged = (body) => issuesOf(body).some((i) => /resumeAwardHeading/.test(i));
+
+  // \iftrue runs the true arm: a definition in the \else arm never happens.
+  flagged('\\iftrue\\else\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\fi\n\\resumeAwardHeading{x}{y}')
+    ? pass('a definition in the \\else arm of \\iftrue is not a definition')
+    : fail('a \\iftrue\\else definition was counted as live');
+
+  const iftrueLive = issuesOf('\\iftrue\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\else\\fi\n\\resumeAwardHeading{x}{y}');
+  iftrueLive.length === 0
+    ? pass('a definition in the true arm of \\iftrue is live')
+    : fail(`a \\iftrue true-arm definition was not counted: ${JSON.stringify(iftrueLive)}`);
+
+  // {\newcommand…} is local to the braces: after the group closes the name
+  // is undefined again, so the fallback is still needed.
+  flagged('{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}')
+    ? pass('a \\newcommand local to a { … } group is not a definition')
+    : fail('a grouped \\newcommand was counted as a live definition');
+
+  // Truncated input (`\def\` at the very end) reaches validation: it must
+  // answer, not throw a TypeError out of the scanner.
+  let truncated = null;
+  try { truncated = definesTexCommand('\\def\\', 'resumeAwardHeading') || callsTexCommand('\\def\\', 'resumeAwardHeading'); }
+  catch (e) { truncated = `threw: ${e.message}`; }
+  typeof truncated === 'boolean'
+    ? pass('a truncated \\def\\ does not throw out of validation')
+    : fail(`validation threw on \\def\\: ${truncated}`);
+
+  // The optional default is code: an invocation that omits the argument runs it.
+  flagged('\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{#1}\n\\awardRow')
+    ? pass('a default argument an invocation uses is a call')
+    : fail('a call in a used optional default went unreported');
+  const defaultUnused = issuesOf('\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{#1}');
+  defaultUnused.length === 0
+    ? pass('a default argument of a macro nobody invokes is not a call')
+    : fail(`an unused macro default was read as a call: ${JSON.stringify(defaultUnused)}`);
+  const defaultGiven = issuesOf('\\newcommand{\\awardRow}[1][\\resumeAwardHeading{x}{y}]{#1}\n\\awardRow[plain]');
+  defaultGiven.length === 0
+    ? pass('a default argument the invocation overrides is not a call')
+    : fail(`an overridden default was read as a call: ${JSON.stringify(defaultGiven)}`);
+
+  // An invoked body that defines another macro calls nothing.
+  const nestedInInvoked = issuesOf('\\newcommand{\\mk}{\\newcommand{\\bar}{\\resumeAwardHeading}}\n\\mk');
+  nestedInInvoked.length === 0
+    ? pass('a definition nested in an invoked macro is not a call')
+    : fail(`a nested definition in an invoked body was read as a call: ${JSON.stringify(nestedInInvoked)}`);
+
+  // The boundary search ignores a \begin{document} stored in a macro body.
+  const boundarySource = '\\newcommand{\\unused}{\\begin{document}}\n\\begin{document}\n';
+  const masked = texMask(boundarySource);
+  masked.indexOf('\\begin{document}') === boundarySource.lastIndexOf('\\begin{document}')
+    && masked.length === boundarySource.length
+    ? pass('a \\begin{document} inside a macro body is not the boundary')
+    : fail(`texMask kept the wrong boundary: ${JSON.stringify(masked)}`);
 }
