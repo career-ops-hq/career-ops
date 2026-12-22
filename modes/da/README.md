@@ -29,11 +29,11 @@ Tilføj i `config/profile.yml`:
 
 ```yaml
 language:
-  primary: da
+  output: da
   modes_dir: modes/da
 ```
 
-Mind Claude om det i din første session ("Kig i `profile.yml`, jeg har konfigureret `language.modes_dir`"). Claude bruger så automatisk de danske modes.
+career-ops-routeren læser `language.modes_dir` fra `config/profile.yml` i hver session og indlæser selv modes fra `modes/da/`. Du behøver ikke minde agenten om det.
 
 ## Hvilke modes er oversat?
 
@@ -42,9 +42,9 @@ Denne første iteration dækker de fire modes med størst effekt:
 | Fil | Oversat fra | Rolle |
 |-----|-------------|-------|
 | `_shared.md` | `modes/_shared.md` (EN) | Delt kontekst, arketyper, globale regler, særtræk ved det danske marked |
-| `oferta.md` | `modes/oferta.md` (ES) | Fuld evaluering af et opslag (Blok A-F) |
+| `oferta.md` | `modes/oferta.md` (EN) | Fuld evaluering af et opslag (Blok A-H) |
 | `apply.md` | `modes/apply.md` (EN) | Live-assistent til udfyldelse af ansøgningsformularer |
-| `pipeline.md` | `modes/pipeline.md` (ES) | URL-indbakke / Second Brain til indsamlede opslag |
+| `pipeline.md` | `modes/pipeline.md` (EN) | URL-indbakke / Second Brain til indsamlede opslag |
 
 De øvrige modes (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) forbliver på EN/ES. Deres indhold er primært tooling, stier og kommandoer -- det skal forblive sproguafhængigt.
 
@@ -99,5 +99,5 @@ For at forbedre en oversættelse eller tilføje en mode:
 1. Åbn en Issue med dit forslag (se `CONTRIBUTING.md`)
 2. Følg ordlisten ovenfor for at holde tonen konsistent
 3. Oversæt idiomatisk -- ingen ord-for-ord-oversættelse
-4. Bevar de strukturelle elementer (Blok A-F, tabeller, kodeblokke, værktøjsinstruktioner) uændret
+4. Bevar de strukturelle elementer (Blok A-H, tabeller, kodeblokke, værktøjsinstruktioner) uændret
 5. Test med et rigtigt dansk opslag (Jobindex, The Hub, LinkedIn DK), før du sender din PR

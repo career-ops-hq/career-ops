@@ -2,9 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import yaml from "js-yaml";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
+import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
 import { DEFAULT_FILTERS, cleanChips, type ExploreFilters } from "@/lib/explore";
+import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
+import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { workplacePolicyConfig } from "./workplace-policy.mjs";
 
 /**
  * ACL for portals.yml — the core's scan-filter config (a CONTRACT entry-point,
@@ -17,40 +20,34 @@ import { DEFAULT_FILTERS, cleanChips, type ExploreFilters } from "@/lib/explore"
  * Filter semantics mirror scan.mjs::buildTitleFilter / buildLocationFilter:
  *   title positive → substring match (empty = everything matches)
  *   title negative → substring reject
- *   location always_allow > block > allow (case-insensitive substring)
+ *   location block_hard > always_allow > block > allow (case-insensitive substring);
+ *   block_hard is the one tier always_allow cannot override (scan.mjs, #2956)
  */
-type FilterLists = Pick<ExploreFilters, "positive" | "negative" | "allow" | "block" | "alwaysAllow">;
+type FilterLists = Pick<ExploreFilters, "positive" | "negative" | "allow" | "block" | "alwaysAllow" | "blockHard">;
 
 function listFrom(v: unknown): string[] {
   return cleanChips(v);
 }
 
-/** Serialize filters into a minimal, valid portals.yml. Scalars go through
- *  JSON.stringify (a valid YAML double-quoted scalar) so arbitrary keywords —
- *  colons, quotes, leading dashes — can never break the document or inject YAML. */
-export function serializePortals(f: FilterLists): string {
-  const block = (key: string, items: string[]) =>
-    items.length ? `  ${key}:\n` + items.map((k) => `    - ${JSON.stringify(k)}`).join("\n") + "\n" : "";
-
-  let out = "# Ephemeral Explorer filters — generated per-search, safe to delete.\n";
-  if (f.positive.length || f.negative.length) {
-    out += "title_filter:\n";
-    out += block("positive", f.positive);
-    out += block("negative", f.negative);
-  }
-  if (f.allow.length || f.block.length || f.alwaysAllow.length) {
-    out += "location_filter:\n";
-    out += block("always_allow", f.alwaysAllow);
-    out += block("allow", f.allow);
-    out += block("block", f.block);
-  }
-  return out;
-}
+// serializePortals lives in portals-serialize.mjs (pure, no TS deps) so the web
+// `node --test` suite can load it — the block_hard round-trip (#3102) is exactly
+// a "don't silently drop a tier" property that has to be asserted, not eyeballed.
+export { serializePortals } from "./portals-serialize.mjs";
+import { serializePortals } from "./portals-serialize.mjs";
 
 /** Write the ephemeral filter file to a temp path; caller cleans it up. */
 export function writeTempPortals(f: FilterLists): string {
   const file = path.join(os.tmpdir(), `career-ops-explore-${randomUUID()}.yml`);
-  fs.writeFileSync(file, serializePortals(f), "utf8");
+  // Conditional workplace policy is a profile constraint, not a search chip.
+  // Keep it in ad-hoc scans too; malformed config must not disable the guard.
+  let policy: Record<string, unknown> | undefined;
+  try {
+    const parsed = loadYaml(fs.readFileSync(portalsConfigPath(), "utf8"));
+    policy = workplacePolicyConfig(parsed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  fs.writeFileSync(file, serializePortals(f, policy), "utf8");
   return file;
 }
 
@@ -62,9 +59,9 @@ export function cleanupTempPortals(file: string): void {
   }
 }
 
-function loadYaml(rel: string): Record<string, unknown> | null {
+function readYamlMapping(file: string): Record<string, unknown> | null {
   try {
-    const doc = yaml.load(fs.readFileSync(path.join(careerOpsRoot(), rel), "utf8"));
+    const doc = loadYaml(fs.readFileSync(file, "utf8"));
     return doc && typeof doc === "object" ? (doc as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -81,7 +78,7 @@ export function seedExploreFilters(): { filters: ExploreFilters; seededFrom: str
   const filters: ExploreFilters = { ...DEFAULT_FILTERS, ats: [...DEFAULT_FILTERS.ats] };
   const seededFrom: string[] = [];
 
-  const portals = loadYaml("portals.yml");
+  const portals = readYamlMapping(portalsConfigPath());
   if (portals) {
     const tf = (portals.title_filter ?? {}) as Record<string, unknown>;
     const lf = (portals.location_filter ?? {}) as Record<string, unknown>;
@@ -90,16 +87,17 @@ export function seedExploreFilters(): { filters: ExploreFilters; seededFrom: str
     filters.allow = listFrom(lf.allow);
     filters.block = listFrom(lf.block);
     filters.alwaysAllow = listFrom(lf.always_allow);
-    if (filters.positive.length || filters.allow.length || filters.block.length) seededFrom.push("portals.yml");
+    filters.blockHard = listFrom(lf.block_hard);
+    if (filters.positive.length || filters.allow.length || filters.block.length || filters.blockHard.length) seededFrom.push("portals.yml");
   }
 
   if (filters.positive.length === 0) {
-    const profile = loadYaml("config/profile.yml");
-    const roles = (profile?.target_roles ?? {}) as Record<string, unknown>;
-    const fromRoles = listFrom([
-      ...(typeof roles.primary === "string" ? [roles.primary] : []),
-      ...(Array.isArray(roles.archetypes) ? roles.archetypes : []),
-    ]);
+    // Shape-reading lives in profile-keywords.mjs, mirroring the core's
+    // providers/_profile-keywords.mjs. Inlined here it had drifted from the
+    // core on BOTH fields — `primary` read as a string when it is a list,
+    // `archetypes` spread raw when its entries are objects — so this fallback
+    // returned nothing for every profile.yml the app itself writes.
+    const fromRoles = listFrom(profileTargetKeywords(readYamlMapping(getProfilePath(careerOpsRoot()))));
     if (fromRoles.length) {
       filters.positive = fromRoles;
       seededFrom.push("profile.yml");

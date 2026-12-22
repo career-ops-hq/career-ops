@@ -29,22 +29,23 @@ Aggiungi nel file `config/profile.yml`:
 
 ```yaml
 language:
-  primary: it
+  output: it
   modes_dir: modes/it
 ```
 
-Ricordalo all'agente durante la tua prima sessione ("Guarda in `profile.yml`, ho configurato `language.modes_dir`"). L'agente utilizzerà automaticamente le modalità in italiano.
+Il router di career-ops legge `language.modes_dir` da `config/profile.yml` in ogni sessione e carica da solo le modalità di `modes/it/`. Non serve ricordarlo all'agente.
 
 ## Quali modalità sono tradotte?
 
-Questa prima iterazione copre le quattro modalità a più alto impatto:
+Questa prima iterazione copre le modalità a più alto impatto:
 
 | File | Tradotto da | Ruolo |
 |------|-------------|-------|
 | `_shared.md` | `modes/_shared.md` (EN) | Contesto condiviso, archetipi, regole globali, specificità del mercato italiano |
-| `annuncio.md` | `modes/oferta.md` (ES) | Valutazione completa di un annuncio di lavoro (Blocchi A-F) |
+| `annuncio.md` | `modes/oferta.md` (EN) | Valutazione completa di un annuncio di lavoro (Blocchi A-H) |
 | `candidarsi.md` | `modes/apply.md` (EN) | Assistente live per compilare i moduli di candidatura |
-| `pipeline.md` | `modes/pipeline.md` (ES) | Inbox di URL / Second Brain per gli annunci raccolti |
+| `pipeline.md` | `modes/pipeline.md` (EN) | Inbox di URL / Second Brain per gli annunci raccolti |
+| `interview/` | `modes/interview/` (EN) | Colloqui: piano di preparazione, pratica con feedback, debrief |
 
 Le altre modalità (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) rimangono in inglese/spagnolo. Il loro contenuto riguarda principalmente il tooling, i percorsi e i comandi, e deve rimanere indipendente dalla lingua.
 
@@ -101,5 +102,5 @@ Per migliorare una traduzione o aggiungere una modalità:
 1. Apri una Issue con la tua proposta (vedi `CONTRIBUTING.md`)
 2. Rispetta il lessico indicato sopra per mantenere un tono coerente
 3. Traduci in modo idiomatico -- evita traduzioni letterali o da traduttore automatico
-4. Conserva gli elementi strutturali (Blocchi A-F, tabelle, blocchi di codice, istruzioni strumenti) esattamente come nell'originale
+4. Conserva gli elementi strutturali (Blocchi A-H, tabelle, blocchi di codice, istruzioni strumenti) esattamente come nell'originale
 5. Esegui un test con un vero annuncio in italiano prima di inviare la PR

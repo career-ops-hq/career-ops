@@ -31,22 +31,35 @@ veya
 
 ```yaml
 language:
-  primary: tr
+  output: tr
   modes_dir: modes/tr
 ```
 
-Ardından ilk oturumda Claude'a bu ayarı hatırlat ("profile.yml'e baktım, `language.modes_dir` ayarlanmış"). Bundan sonra Claude otomatik olarak Türkçe modları kullanır.
+career-ops yönlendiricisi her oturumda `config/profile.yml` içindeki `language.modes_dir` değerini okur ve `modes/tr/` altındaki modları kendisi yükler. Ajana bunu hatırlatman gerekmez.
 
 ## Mevcut Modlar
 
 | Dosya | Kaynak | Amaç |
 |-------|--------|------|
 | `_shared.md` | `modes/_shared.md` (EN) | Paylaşılan bağlam, arketipler, global kurallar, Türkiye piyasa özelinde terimler |
-| `is-ilani.md` | `modes/oferta.md` (ES) | Tek bir ilanın tam değerlendirmesi (Bloklar A-G) |
+| `is-ilani.md` | `modes/oferta.md` (EN) | Tek bir ilanın tam değerlendirmesi (Bloklar A-H) |
 | `basvuru.md` | `modes/apply.md` (EN) | Başvuru formu için canlı asistan |
-| `pipeline.md` | `modes/pipeline.md` (ES) | URL gelen kutusu / biriktirilmiş ilanlar için ikinci beyin |
-
-Diğer modlar (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) İngilizce/İspanyolca orijinalleriyle çalışmaya devam eder — içerikleri büyük ölçüde araç komutları, dosya yolları ve yapılandırma talimatlarından oluştuğundan dilden bağımsız kalmaları tercih edilmiştir.
+| `pipeline.md` | `modes/pipeline.md` (EN) | URL gelen kutusu / biriktirilmiş ilanlar için ikinci beyin |
+| `project.md` | `modes/project.md` (EN) | Portfolyo projesi değerlendirmesi |
+| `training.md` | `modes/training.md` (EN) | Eğitim ve kurs değerlendirmesi |
+| `tracker.md` | `modes/tracker.md` (EN) | Başvuru takipçisi |
+| `auto-pipeline.md` | `modes/auto-pipeline.md` (EN) | Tam otomatik süreç (ilan çıkarma, değerlendirme, pdf, yanıt taslağı) |
+| `interview-prep.md` | `modes/interview-prep.md` (EN) | Mülakat hazırlığı |
+| `deep.md` | `modes/deep.md` (EN) | Derinlemesine şirket araştırması |
+| `contacto.md` | `modes/contacto.md` (EN) | İletişim / Soğuk e-posta şablonları |
+| `ofertas.md` | `modes/ofertas.md` (EN) | Teklif karşılaştırma / değerlendirme |
+| `patterns.md` | `modes/patterns.md` (EN) | Başvuru örüntüleri analizi |
+| `followup.md` | `modes/followup.md` (EN) | Takip / Durum kontrolü |
+| `cover.md` | `modes/cover.md` (EN) | Ön yazı hazırlama |
+| `email.md` | `modes/email.md` (EN) | E-posta taslakları |
+| `scan.md` | `modes/scan.md` (EN) | Portal Tarayıcı (İş Keşfi) |
+| `batch.md` | `modes/batch.md` (EN) | Toplu (Batch) değerlendirme çalıştırıcısı |
+| `pdf.md` | `modes/pdf.md` (EN) | Özgeçmiş PDF Üreticisi |
 
 ## Türkiye'ye Özgü Piyasa Kapsamı
 
@@ -55,7 +68,7 @@ Diğer modlar (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `cont
 - **SGK** — Sosyal güvenlik primleri ve brüt/net maaş hesabı
 - **Kıdem tazminatı** — Her hizmet yılı için yasal tazminat
 - **İhbar süresi** — Kanuni bildirim süreleri (2-8 hafta, kıdeme göre)
-- **Deneme süresi** — Yasal maksimum 2 ay
+- **Deneme süresi** — En fazla 2 ay. Toplu iş sözleşmesiyle 4 aya kadar uzatılabilir (4857 sayılı İş Kanunu, m. 15).
 - **Yıllık izin** — Kıdeme göre 14-26 gün yasal minimum
 - **Prim/Bonus** — Performans primleri
 - **Yemek kartı** — Ticket Restaurant, Sodexo, Multinet gibi kartlar
@@ -86,7 +99,7 @@ Modları özelleştirirken veya genişletirken bu kelime dağarcığına uy — 
 | Cover letter | Ön yazı |
 | Resume / CV | Özgeçmiş |
 | Salary | Maaş / Ücret |
-| Compensation | Tazminat |
+| Compensation | Ücret paketi (maaş + yan haklar) |
 | Skills | Beceriler |
 | Interview | Mülakat |
 | Hiring manager | İşe alım yöneticisi / Hiring Manager |
@@ -114,5 +127,5 @@ Bir çeviriyi iyileştirmek veya başka bir modu Türkçeleştirmek istersen:
 1. `CONTRIBUTING.md`'ye göre bir Issue aç
 2. Yukarıdaki kelime kılavuzuna uy — tutarlı ton için
 3. Kelimesi kelimesine çeviri değil, anlam ve deyim bakımından doğal çeviri yap
-4. Yapısal öğeleri (Blok A-G, tablolar, kod blokları, araç talimatları) aynen koru
+4. Yapısal öğeleri (Blok A-H, tablolar, kod blokları, araç talimatları) aynen koru
 5. PR açmadan önce gerçek bir Türkçe ilan (Kariyer.net veya Yenibiris.com) üzerinde test et

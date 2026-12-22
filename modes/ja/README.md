@@ -35,28 +35,25 @@ Claude は `modes/` の代わりにこのフォルダのファイルを読み込
 
 ```yaml
 language:
-  primary: ja
+  output: ja
   modes_dir: modes/ja
 ```
 
-最初のセッションで Claude にこのフィールドを尊重するよう伝えてください（「`profile.yml` を見て、`language.modes_dir` を設定してある」）。以降、Claude は自動的に日本語モードを使用します。
-
-> 注：`language.modes_dir` は慣習であり厳密なスキーマではありません。メンテナが別の構造にしたい場合、このフィールド名はいつでも変更される可能性があります。
+career-ops のルーターはセッションごとに `config/profile.yml` の `language.modes_dir` を読み、`modes/ja/` のモードを自分で読み込みます。エージェントに伝える必要はありません。
 
 ## 何が翻訳されているか？
 
-この最初のイテレーションでは、インパクトの大きい 4 つのモードをカバーしています：
+この最初のイテレーションでは、インパクトの大きいモードをカバーしています：
 
 | ファイル | 翻訳元 | 用途 |
 |---------|-------|------|
 | `_shared.md` | `modes/_shared.md` (EN) | 共通コンテキスト、アーキタイプ、グローバルルール、日本市場の特記事項 |
-| `kyujin.md` | `modes/oferta.md` (EN) | 求人の完全評価（A-F + G legitimacy ブロック） |
+| `kyujin.md` | `modes/oferta.md` (EN) | 求人の完全評価（A-H ブロック） |
 | `oubo.md` | `modes/apply.md` (EN) | 応募フォーム記入のライブアシスタント |
 | `pipeline.md` | `modes/pipeline.md` (EN) | URL のインボックス / 求人の Second Brain |
+| `interview/` | `modes/interview/` (EN) | 面接：準備プラン、フィードバック付きの練習、振り返り |
 
-残りのモード（`scan`、`batch`、`pdf`、`tracker`、`auto-pipeline`、`deep`、`contacto`、`ofertas`、`project`、`training`）は意図的にこの PR に含めていません。これらは主にツール配管、パス、設定コマンドで構成されており、言語非依存であるべきだからです。
-
-コミュニティが日本語モードを採用すれば、今後の PR でさらにモードを翻訳します。
+残りのモード（`scan`、`batch`、`pdf`、`tracker`、`auto-pipeline`、`deep`、`contacto`、`ofertas`、`project`、`training`）は翻訳されておらず、`modes/` の英語版がそのまま使われます。これらは主にツール配管、パス、設定コマンドで構成されており、言語非依存であるべきだからです。
 
 ## 英語のまま残しているもの
 
@@ -110,5 +107,5 @@ language:
 1. `CONTRIBUTING.md` に沿って issue を立てて提案する
 2. トーンの一貫性のため上記の用語集に従う
 3. 自然で慣用的な翻訳を行う — 一語一語の直訳はしない
-4. 構造要素（A-F + G ブロック、テーブル、コードブロック、ツール指示）は原文と完全に一致させる
+4. 構造要素（A-H ブロック、テーブル、コードブロック、ツール指示）は原文と完全に一致させる
 5. PR を出す前に実際の日本の求人（Wantedly や LinkedIn JP など）でテストする

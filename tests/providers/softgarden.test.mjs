@@ -24,6 +24,24 @@ try {
     fail('softgarden.detect() should reject spoofed hosts');
   }
 
+  // An `http:` board is upgraded, never fetched in the clear: the widget page is
+  // what the whole board is read from.
+  const upgraded = resolveWidgetUrl({ api: 'http://acme.softgarden.io/de/widgets/jobs' });
+  if (upgraded === 'https://acme.softgarden.io/de/widgets/jobs') pass('softgarden.resolveWidgetUrl() upgrades an http: board to https');
+  else fail(`softgarden.resolveWidgetUrl() kept a plaintext board: ${upgraded}`);
+
+  // A card href is page-controlled, and resolving it preserves an absolute
+  // scheme: `javascript:alert(1)//job/42` still contains /job/.
+  const card = (href) => `<div class="matchElement" id="job_id_7"><div class="matchValue title"><a href="${href}">Engineer</a></div></div>`;
+  const widgetUrl = 'https://acme.softgarden.io/de/widgets/jobs';
+  const hostileRows = parseWidget(card('javascript:alert(1)//job/7/x'), widgetUrl);
+  const normalRows = parseWidget(card('../../job/7/x'), widgetUrl);
+  if (hostileRows.length === 0 && normalRows.length === 1 && /^https:\/\//.test(normalRows[0].url)) {
+    pass('softgarden.parseWidget() drops a non-http(s) href and keeps a relative one');
+  } else {
+    fail(`softgarden.parseWidget() href handling wrong: hostile=${JSON.stringify(hostileRows)} normal=${JSON.stringify(normalRows.map((r) => r.url))}`);
+  }
+
   if (parseSoftgardenDate('04.07.26') === Date.UTC(2026, 6, 4) && parseSoftgardenDate('7/4/26') === Date.UTC(2026, 6, 4) && parseSoftgardenDate('junk') === undefined) {
     pass('softgarden.parseSoftgardenDate() reads D.M.YY and M/D/YY, rejects junk');
   } else {
@@ -53,6 +71,23 @@ try {
     pass('softgarden.parseWidget() returns [] for card-less / non-string input');
   } else {
     fail('softgarden.parseWidget() should return [] without cards');
+  }
+
+  // decodeEntities (exercised via parseWidget) — the private copy this provider
+  // used to carry guarded the fromCodePoint range but NOT lone surrogate halves,
+  // so `&#xD800;` decoded into an ill-formed UTF-16 string that then travelled
+  // into titles. It also matched hex and decimal with one "#x?[0-9a-fA-F]+"
+  // alternative, so `&#1a2;` silently parsed as codepoint 1 and dropped "a2".
+  // Routing through the shared guarded decoder degrades all three to literal
+  // text while still decoding valid entities.
+  {
+    const badTitle = 'Overflow &#99999999; Surrogate &#xD800; Mixed &#1a2; Valid &#252; &amp;';
+    let badRows, badThrew = null;
+    try { badRows = parseWidget('<html>' + sgCard('333', badTitle, ['Berlin']) + '</html>', 'https://renk-group.softgarden.io/de/widgets/jobs'); } catch (e) { badThrew = e; }
+    const expected = 'Overflow &#99999999; Surrogate &#xD800; Mixed &#1a2; Valid ü &';
+    if (badThrew) fail(`softgarden.parseWidget() threw ${badThrew.name} on a malformed numeric entity: ${badThrew.message}`);
+    else if (badRows.length === 1 && badRows[0].title === expected) pass('softgarden.parseWidget() degrades out-of-range / lone-surrogate / mixed-radix entities to literal text while still decoding valid ones');
+    else fail(`softgarden.parseWidget() malformed-entity handling wrong: ${JSON.stringify(badRows?.[0]?.title)}`);
   }
 
   // fetch — single widget request, jobs normalized.

@@ -29,24 +29,25 @@ Ajoute dans `config/profile.yml` :
 
 ```yaml
 language:
-  primary: fr
+  output: fr
   modes_dir: modes/fr
 ```
 
-Rappelle-le a Claude lors de ta premiere session ("Regarde dans `profile.yml`, j'ai configure `language.modes_dir`"). Claude utilisera automatiquement les modes francais.
+Le routeur career-ops lit `language.modes_dir` dans `config/profile.yml` a chaque session et charge lui-meme les modes de `modes/fr/`. Inutile de le rappeler a l'agent.
 
 ## Quels modes sont traduits ?
 
-Cette premiere iteration couvre les quatre modes a plus fort impact :
+Cette premiere iteration couvre les modes a plus fort impact :
 
 | Fichier | Traduit depuis | Role |
 |---------|----------------|------|
 | `_shared.md` | `modes/_shared.md` (EN) | Contexte partage, archetypes, regles globales, specificites marche francophone |
-| `offre.md` | `modes/oferta.md` (ES) | Evaluation complete d'une offre (Blocs A-F) |
+| `offre.md` | `modes/oferta.md` (EN) | Evaluation complete d'une offre (Blocs A-H) |
 | `postuler.md` | `modes/apply.md` (EN) | Assistant live pour remplir les formulaires de candidature |
-| `pipeline.md` | `modes/pipeline.md` (ES) | Inbox d'URLs / Second Brain pour les offres collectees |
+| `pipeline.md` | `modes/pipeline.md` (EN) | Inbox d'URLs / Second Brain pour les offres collectees |
+| `interview/` | `modes/interview/` (EN) | Entretiens : plan de preparation, entrainement avec retours, debrief |
 
-Les autres modes (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) restent en EN/ES. Leur contenu est surtout du tooling, des chemins et des commandes -- il doit rester independant de la langue.
+Les autres modes (`scan`, `batch`, `pdf`, `tracker`, `outcome`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) restent en EN/ES. Leur contenu est surtout du tooling, des chemins et des commandes -- il doit rester independant de la langue.
 
 ## Ce qui reste en anglais
 
@@ -102,5 +103,5 @@ Pour ameliorer une traduction ou ajouter un mode :
 1. Ouvre une Issue avec ta proposition (voir `CONTRIBUTING.md`)
 2. Respecte le lexique ci-dessus pour garder le ton coherent
 3. Traduis de maniere idiomatique -- pas de traduction mot a mot
-4. Conserve les elements structurels (Blocs A-F, tableaux, blocs de code, instructions outils) a l'identique
+4. Conserve les elements structurels (Blocs A-H, tableaux, blocs de code, instructions outils) a l'identique
 5. Teste avec une vraie offre francophone (Welcome to the Jungle, APEC, Indeed FR) avant de soumettre la PR

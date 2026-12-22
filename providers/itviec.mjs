@@ -1,0 +1,219 @@
+// @ts-check
+/** @typedef {import('./_types.js').Provider} Provider */
+import { citySlug } from './_city-slug.mjs';
+
+// ITviec provider — Vietnam's largest IT job board (https://itviec.com), the
+// project's first Vietnamese source. Wire in via a `job_boards:` entry with
+// `provider: itviec`. Optional per-entry tuning follows the jobstreet/glints
+// convention: `searchKeywords` narrows the listing and `searchLocation`
+// pins a city (Ho Chi Minh / Hanoi / Da Nang).
+//
+// This one parses HTML, which the repo otherwise avoids, so the reason is worth
+// stating: measured on 2026-08-23, itviec.com serves its listing pages fully
+// server-rendered over plain HTTPS — no interstitial, no auth, no JS needed to
+// see the cards. robots.txt (fetched 2026-08-23) disallows only
+// `/subscriptions/new`, a candidate-facing subscription page this provider
+// never requests. The TopCV/VietnamWorks family of Vietnamese boards is
+// Cloudflare- or Vue-rendered and needs a browser; ITviec does not, which is
+// what makes it the right zero-auth entry point for the Vietnamese market.
+//
+// PARSING CONTRACT. Markup-based extraction rots, so the anchors here are the
+// things a redesign is least likely to change:
+//
+//   1. the per-card Stimulus data attribute
+//      `data-search--job-selection-job-slug-value='{slug}'`, which both splits
+//      the page into card windows and carries the posting slug;
+//   2. the posting URL shape `https://itviec.com/it-jobs/{slug}`;
+//   3. the title anchor inside the `<h3 data-search--job-selection-target='jobTitle'>`.
+//
+// No positional markup or layout class is matched. And when a page that clearly
+// IS a listing page yields nothing, this THROWS instead of returning [] — a
+// broken parser must look like a broken board, not like a market with no jobs.
+// That silent-zero failure is the whole risk of scraping and the reason for
+// `assertParsedSomething` below.
+//
+// RETIRED (#8434): since late November 2026 itviec.com answers every HTML page
+// with a Cloudflare 403, a `cf-mitigated: challenge` from US networks and a
+// firewall block from a network in Vietnam, so the measurement above no longer
+// holds. CONTRIBUTING's zero-auth rule rules out getting past it. fetch() now
+// throws an explanation without making a request. detect() still matches
+// `provider: itviec` so an old entry gets that message, and the parsing
+// helpers below stay as they were in case the site opens up again.
+
+import { decodeEntities } from './_html-entities.mjs';
+import { visibleText } from './_html-to-text.mjs';
+import { relativeAgeMs } from '../lib/relative-age.mjs';
+
+export { visibleText } from './_html-to-text.mjs';
+
+const LIST_URL = 'https://itviec.com/it-jobs';
+const RETIRED_MESSAGE =
+  'itviec: itviec.com answers every page with a Cloudflare block (HTTP 403, #8434), ' +
+  'so the board cannot be read without getting past it. Remove `provider: itviec` from ' +
+  'portals.yml, or set `enabled: false`. See docs/SUPPORTED_JOB_BOARDS.md.';
+
+/** A card window opens at its slug attribute; everything up to the next one belongs to it. */
+const CARD_SPLIT_RE = /data-search--job-selection-job-slug-value=['"]([^'"]+)['"]/gi;
+
+/** The title anchor sits inside the card's h3, itself tagged with the same Stimulus target. */
+const TITLE_ANCHOR_RE =
+  /<h3[^>]*data-search--job-selection-target=['"]jobTitle['"][^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>/i;
+
+/** Company name: the first /companies/ link inside the card window (absolute or relative). */
+const COMPANY_LINK_RE = /href=["'](?:https?:\/\/itviec\.com)?\/companies\/[^"']+["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+/** Location: the div with a title attribute right after the map-pin icon. */
+const LOCATION_RE = /#map-pin"?><\/use><\/svg>\s*<div[^>]*title=["']([^"']*)["']/i;
+
+/** Relative publication label: English "Posted … ago" or Vietnamese "Đăng … trước". */
+const POSTED_LABEL_RE =
+  /(?:Posted|Đăng)\s*:?\s*(?:<\/\w+>\s*)?([^.<]{0,40}?(?:ago|trước)|today|yesterday|just now|hôm nay|hôm qua|vừa xong)/i;
+
+const CITY_SLUGS = /** @type {const} */ ({
+  hcm: 'ho-chi-minh-hcm',
+  'ho chi minh': 'ho-chi-minh-hcm',
+  'hồ chí minh': 'ho-chi-minh-hcm',
+  hanoi: 'ha-noi',
+  'ha noi': 'ha-noi',
+  'hà nội': 'ha-noi',
+  danang: 'da-nang',
+  'da nang': 'da-nang',
+  'đà nẵng': 'da-nang',
+});
+
+/**
+ * Resolve an entry location string to an ITviec city path segment.
+ * @param {string} location
+ * @returns {string | null}
+ */
+export function cityPath(location) {
+  return citySlug(location, CITY_SLUGS);
+}
+
+/**
+ * Build the listing URL for a page. The board-wide default is /it-jobs; a
+ * configured keyword and/or city narrow it via path segments, matching the
+ * URLs the board itself generates from its search form.
+ * @param {{ searchKeywords?: string, searchLocation?: string }} [entry]
+ * @param {number} page
+ */
+export function buildListUrl(entry, page) {
+  let path = LIST_URL;
+  const keywords = String(entry?.searchKeywords ?? '').trim().replace(/\s+/g, '-').toLowerCase();
+  if (keywords) path += `/${encodeURIComponent(keywords).replace(/%2F/gi, '')}`;
+  const city = cityPath(entry?.searchLocation);
+  if (city) path += `/${city}`;
+  return page <= 1 ? path : `${path}?page=${page}`;
+}
+
+/**
+ * Parse a relative "posted" label ("today", "1 day ago", "2 weeks ago") into
+ * epoch ms. Unparseable labels return undefined — the contract documents
+ * postedAt as omittable, and inventing a date would be a fabricated claim.
+ * @param {string} text
+ * @param {number} nowMs
+ * @returns {number | undefined}
+ */
+export function parsePostedAt(text, nowMs = Date.now()) {
+  const ageMs = relativeAgeMs(text);
+  return ageMs === undefined ? undefined : nowMs - ageMs;
+}
+
+/**
+ * Parse one listing page into postings.
+ *
+ * Cards are split on the slug attribute, then each window contributes at most
+ * one record keyed by that slug — the first row to carry a title sets it, and
+ * sibling fragments fill company/location/date without depending on where the
+ * surrounding tags sit.
+ *
+ * @param {string} html - Raw listing page.
+ * @returns {{title: string, url: string, company: string, location: string, postedAt?: number}[]}
+ */
+export function parseListingPage(html) {
+  const source = String(html ?? '');
+  CARD_SPLIT_RE.lastIndex = 0;
+
+  /** @type {Map<string, {title: string, url: string, company: string, location: string, postedAt?: number}>} */
+  const bySlug = new Map();
+
+  // Collect the windows first so each card's scope ends where the next begins.
+  /** @type {{slug: string, start: number, end: number}[]} */
+  const windows = [];
+  let m;
+  while ((m = CARD_SPLIT_RE.exec(source)) !== null) {
+    if (windows.length > 0) windows[windows.length - 1].end = m.index;
+    windows.push({ slug: m[1], start: m.index, end: source.length });
+  }
+
+  for (const win of windows) {
+    if (bySlug.has(win.slug)) continue;
+    const card = source.slice(win.start, win.end);
+
+    const titleMatch = TITLE_ANCHOR_RE.exec(card);
+    const title = titleMatch ? visibleText(titleMatch[1]) : '';
+
+    // The card's first /companies/ link wraps only the logo picture; its body
+    // is empty. The employer NAME lives in the first such link WITH text.
+    let company = '';
+    COMPANY_LINK_RE.lastIndex = 0;
+    let cm;
+    while ((cm = COMPANY_LINK_RE.exec(card)) !== null) {
+      const name = visibleText(cm[1]);
+      if (name) { company = name; break; }
+    }
+
+    const locMatch = LOCATION_RE.exec(card);
+    const location = locMatch ? decodeEntities(locMatch[1]).trim() : '';
+
+    const postedMatch = POSTED_LABEL_RE.exec(card);
+    const postedAt = postedMatch ? parsePostedAt(postedMatch[0], Date.now()) : undefined;
+
+    bySlug.set(win.slug, {
+      title,
+      url: `${LIST_URL}/${win.slug}`,
+      company,
+      location,
+      ...(postedAt !== undefined ? { postedAt } : {}),
+    });
+  }
+
+  return [...bySlug.values()].filter((job) => job.title && job.url);
+}
+
+/**
+ * A listing page that parses to nothing is either a markup change or a block —
+ * both are failures, and both must be reported. Returning [] would show up as a
+ * board with no openings, which is indistinguishable from a healthy quiet board
+ * and is the failure mode that makes scrapers untrustworthy.
+ *
+ * The emptiness test is the card-marker SHAPE rather than a marker word: if the
+ * page still carries card slug attributes and the parser found none, the parser
+ * is what broke.
+ * @param {string} html
+ * @param {string} url
+ */
+export function assertParsedSomething(html, url) {
+  // The numeric suffix check is deliberately loose (\d+, not \d{4}): this is a
+  // heuristic that answers "is this still a listing page", so it must err
+  // toward throwing rather than toward silence.
+  if (!/href=["'](?:https?:\/\/itviec\.com)?\/it-jobs\/[a-z0-9-]+-\d+/i.test(String(html ?? ''))) return;
+  throw new Error(
+    `itviec: ${url} still contains job cards but none could be parsed — the listing markup changed`,
+  );
+}
+
+/** @type {Provider} */
+export default {
+  id: 'itviec',
+
+  detect(entry) {
+    return entry?.provider === 'itviec' ? { url: buildListUrl(entry, 1) } : null;
+  },
+
+  async fetch() {
+    // No request on purpose: every page answers a Cloudflare 403, so a call can
+    // only come back as that block.
+    throw new Error(RETIRED_MESSAGE);
+  },
+};

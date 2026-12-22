@@ -1,21 +1,26 @@
 package data
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
-	reReportLink     = regexp.MustCompile(`\[(\d+)\]\(([^)]+)\)`)
-	reScoreValue     = regexp.MustCompile(`(\d+\.?\d*)/5`)
+	reScoreValue     = regexp.MustCompile(`(\d+[.,]?\d*)/5`)
+	reSeparatorRow   = regexp.MustCompile(`^\|\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)
 	reTlDrColon      = regexp.MustCompile(`(?i)\*\*TL;DR:\*\*\s*(.+)`)
@@ -24,9 +29,24 @@ var (
 	reArchetypeColon = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype):\*\*\s*(.+)`)
 	reArchetypeYAML  = regexp.MustCompile(`(?m)^archetype:\s*"?([^"\n]+)"?\s*$`)
 	reReportURL      = regexp.MustCompile(`(?m)^\*\*URL:\*\*\s*(https?://\S+)`)
-	reBatchID        = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
-	reDiscardReasons = regexp.MustCompile(`(?s)discard_reasons:\s*\n((?:\s*-\s*.+?\n)+)`)
-	reDiscardItem    = regexp.MustCompile(`\s*-\s*([^\n]+)`)
+	reReportLabel    = regexp.MustCompile(`^\d+$`)
+	// Backslash escapes a markdown link destination may carry; mirrors the
+	// unescape in tracker-parse.mjs markdownLinkDestination().
+	reMarkdownDestEscape = regexp.MustCompile(`\\([\\()<> ])`)
+	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
+	reDiscardKey         = regexp.MustCompile(`^discard_reasons:\s*$`)
+	reDiscardItem        = regexp.MustCompile(`^\s*-\s+(\S.*)$`)
+	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*[ \t]*([^\n]+)`)
+	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*[ \t]*([^\n]+)`)
+	// A status cell whose date is joined by a hyphen, `Contestada-2026-01-02`.
+	reJoinedStatusDate = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
+	// The date decoration stripStatusDecoration() in tracker-utils.mjs removes:
+	// one written ahead of the state (`2026-01-02 Applied`) and one after it,
+	// with or without a separator (`Offer (2026-01-02)`, `Hired, 2026-01-02`,
+	// `Offer on 2026-01-02`). Keep both in step with STATUS_DATE_RE and
+	// LEADING_STATUS_DATE_RE there.
+	reLeadingStatusDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\b[\s,:–—-]*`)
+	reTrailingStatusDate = regexp.MustCompile(`(?i)\s*(?:[-–—,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?.*$`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -42,24 +62,170 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 			resolved = legacy
 		}
 	}
-	if rel, err := filepath.Rel(careerOpsPath, resolved); err == nil {
-		return rel
+	rel, err := filepath.Rel(careerOpsPath, resolved)
+	if err != nil {
+		// Cross-volume (Windows) has no relative form. Keep the legacy raw
+		// link only when it is itself a contained relative path.
+		if IsSafeRepoRelativePath(link) {
+			return link
+		}
+		return ""
 	}
-	return link
+	// A `Report` cell is tracker data, not a trusted path. Every consumer
+	// joins the result against careerOpsPath and reads it, so a link that
+	// walks out of the data root must not resolve — the same rule the PDF
+	// path already applies to crafted tracker rows.
+	if !IsSafeRepoRelativePath(rel) {
+		return ""
+	}
+	return rel
+}
+
+// repoRootMarker identifies a career-ops checkout. path-resolver.mjs is chosen
+// because that file IS the Node implementation of this same resolution, so the
+// two cannot disagree about which directory is the root.
+const repoRootMarker = "path-resolver.mjs"
+
+// ancestorWithMarker returns the first directory at or above `start` that holds
+// the marker, or "" when there is none.
+//
+// Only fs.ErrNotExist is treated as "not here". Any other stat error means the
+// directory exists and could not be examined, and walking past it would anchor
+// the data root somewhere else entirely — so it is surfaced rather than
+// swallowed into a silent fallback.
+func ancestorWithMarker(start string) (string, error) {
+	dir := start
+	for {
+		_, err := os.Stat(filepath.Join(dir, repoRootMarker))
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("look for %s in %s: %w", repoRootMarker, dir, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", nil
+		}
+		dir = parent
+	}
+}
+
+// FindRepoRoot locates the career-ops checkout independent of the working
+// directory, or "" when it cannot be found.
+//
+// AGENTS.md and DATA_CONTRACT.md both say a relative CAREER_OPS_ROOT /
+// CAREER_OPS_TRACKER is "resolved relative to the repository root", and
+// path-resolver.mjs does that with no reference to cwd at all — it resolves
+// against its own __dirname.
+//
+// Two sources, in order of reliability:
+//
+//	cwd and its ancestors     being run from anywhere inside the checkout
+//	the executable and its    a binary built in the checkout but run from
+//	ancestors                 outside it, which cwd cannot answer
+//
+// Exported so main.go uses this one rather than keeping a second search of its
+// own: CAREER_OPS_TRACKER resolves through here, and two walkers that disagree
+// would let the dashboard and its tracker land on different roots.
+func FindRepoRoot() (string, error) {
+	if cwd, err := os.Getwd(); err == nil {
+		root, statErr := ancestorWithMarker(cwd)
+		if statErr != nil {
+			return "", statErr
+		}
+		if root != "" {
+			return root, nil
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", nil
+	}
+	if resolved, linkErr := filepath.EvalSymlinks(exe); linkErr == nil {
+		exe = resolved
+	}
+	root, statErr := ancestorWithMarker(filepath.Dir(exe))
+	if statErr != nil {
+		return "", statErr
+	}
+	return root, nil
+}
+
+// getRepoRoot keeps the previous contract for callers that have nowhere to put
+// an error: the checkout when it can be found, cwd otherwise.
+func getRepoRoot() string {
+	if root, err := FindRepoRoot(); err == nil && root != "" {
+		return root
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+	return cwd
+}
+
+func resolveTrackerPath(careerOpsPath string) string {
+	if envTracker := strings.TrimSpace(os.Getenv("CAREER_OPS_TRACKER")); envTracker != "" {
+		if filepath.IsAbs(envTracker) {
+			return filepath.Clean(envTracker)
+		}
+		return filepath.Clean(filepath.Join(getRepoRoot(), envTracker))
+	}
+	dataPath := filepath.Clean(filepath.Join(careerOpsPath, "data", "applications.md"))
+	// Fall back ONLY when data/applications.md is genuinely absent. Any other
+	// stat failure means the canonical tracker IS there and could not be
+	// examined, and falling back then sends the reader to a legacy path that
+	// usually does not exist — so a permission error on the real tracker
+	// surfaced as "could not find applications.md", the same mix-up this change
+	// removes one step later in ParseApplications.
+	if _, err := os.Stat(dataPath); err == nil {
+		return dataPath
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// Returned as the resolved path so the caller's own read reports the
+		// real error against the real file, rather than this function inventing
+		// a second error channel for a path it only computes.
+		return dataPath
+	}
+	return filepath.Clean(filepath.Join(careerOpsPath, "applications.md"))
+}
+
+// reportHeaderBytes is how much of a report the URL enrichment scans.
+const reportHeaderBytes = 1000
+
+// readFileHead returns at most the first n bytes of the file at path. A file
+// shorter than n is returned whole.
+func readFileHead(path string, n int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	read, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:read], nil
 }
 
 // ParseApplications reads applications.md and returns parsed applications.
-// It tries both {path}/applications.md and {path}/data/applications.md for compatibility.
-func ParseApplications(careerOpsPath string) []model.CareerApplication {
-	filePath := filepath.Join(careerOpsPath, "applications.md")
+//
+// The error is returned rather than folded into a nil slice because absent and
+// unreadable are different facts and the callers need to tell them apart. A
+// tracker that is not there yet is a first run; one that cannot be opened is
+// the user's whole pipeline being inaccessible, and reporting that as "no
+// applications" both loses the pipeline and makes ComputeProgressMetrics
+// report the search as failing (every rate falls to 0% and renders red).
+//
+// Callers should branch on errors.Is(err, fs.ErrNotExist). Same rule the rest
+// of the project follows for user-layer reads: ENOENT is the only failure that
+// legitimately means empty.
+func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) {
+	filePath := resolveTrackerPath(careerOpsPath)
 	content, err := os.ReadFile(filePath)
 	if err != nil {
-		// Fallback: try data/ subdirectory
-		filePath = filepath.Join(careerOpsPath, "data", "applications.md")
-		content, err = os.ReadFile(filePath)
-		if err != nil {
-			return nil
-		}
+		return nil, fmt.Errorf("read tracker %s: %w", filePath, err)
 	}
 
 	lines := strings.Split(string(content), "\n")
@@ -71,19 +237,43 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 	// reader. Falls back to the legacy fixed layout when no header is present.
 	// This matches the Node tracker tooling, which became header-aware in #954.
 	cols := resolveTrackerColumns(lines)
+	width := trackerRowWidth(cols)
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "|---") || strings.HasPrefix(line, "| #") {
+		if line == "" || strings.HasPrefix(line, "# ") || reSeparatorRow.MatchString(line) || strings.HasPrefix(line, "| #") {
 			continue
 		}
 		if !strings.HasPrefix(line, "|") {
 			continue
 		}
+		// A recognized header can start with any column (or Num instead of #).
+		// Use the same full-schema check as column detection, never a lone label.
+		if detectTrackerColumns([]string{line}) != nil {
+			continue
+		}
 
 		fields := splitTrackerRow(line)
-		if len(fields) < 8 {
+		// A complete row has a cell for every column the header maps, as
+		// parseTrackerRow in tracker-parse.mjs requires. The guard was a fixed 8,
+		// which got both directions wrong: a tracker narrower than that (a
+		// 7-column `# … Status | Report` layout the header detection accepts)
+		// lost every row and read as an empty pipeline with no error, and a row
+		// missing an interior cell under a wider header was read with every
+		// later column shifted one to the left.
+		if len(fields) < width {
 			continue
+		}
+		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
+		// characters, so a cell of `3<US>2` would sanitize to `32` and the write
+		// would land on whichever row genuinely holds 32. Sanitization still
+		// applies to every cell that gets displayed.
+		rawNumber := ""
+		if idx, ok := cols["num"]; ok && idx >= 0 && idx < len(fields) {
+			rawNumber = fields[idx]
+		}
+		for i, field := range fields {
+			fields[i] = SanitizeTerminalText(field)
 		}
 
 		at := func(name string) string {
@@ -95,22 +285,32 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 
 		num++
 		trackerNumber := num
-		if parsedNumber, err := strconv.Atoi(at("num")); err == nil {
+		missingNumber := rawNumber == "" || strings.IndexFunc(rawNumber, func(r rune) bool { return r < '0' || r > '9' }) >= 0
+		if parsedNumber, err := strconv.Atoi(rawNumber); err == nil && !missingNumber {
 			trackerNumber = parsedNumber
+		} else {
+			missingNumber = true
 		}
 		app := model.CareerApplication{
-			Number:  trackerNumber,
-			Date:    at("date"),
-			Company: at("company"),
-			Role:    at("role"),
-			Status:  at("status"),
-			HasPDF:  strings.Contains(at("pdf"), "\u2705"),
+			Number:               trackerNumber,
+			TrackerNumberMissing: missingNumber,
+			Date:                 at("date"),
+			Company:              at("company"),
+			Role:                 at("role"),
+			JobURL:               trackerPostingURL(at("url")),
+			Status:               at("status"),
+			HasPDF:               strings.Contains(at("pdf"), "\u2705"),
+			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column.
+		// Parse score from the Score column. A decimal comma is read as a dot,
+		// as parseScore() in tracker-parse.mjs does.
 		app.ScoreRaw = at("score")
 		if sm := reScoreValue.FindStringSubmatch(at("score")); sm != nil {
-			app.Score, _ = strconv.ParseFloat(sm[1], 64)
+			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
+				app.Score = score
+				app.HasScore = true
+			}
 		}
 
 		// Parse report link. Tracker links are written relative to the
@@ -119,9 +319,9 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 		// back to a careerOpsPath-relative path, which is what every
 		// consumer joins against. Legacy root-relative links are kept as a
 		// fallback when the resolved file does not exist.
-		if rm := reReportLink.FindStringSubmatch(at("report")); rm != nil {
-			app.ReportNumber = rm[1]
-			app.ReportPath = resolveReportPath(careerOpsPath, filePath, rm[2])
+		if link, ok := firstNumberedLink(at("report")); ok {
+			app.ReportNumber = link.label
+			app.ReportPath = resolveReportPath(careerOpsPath, filePath, link.target)
 		}
 
 		// Notes column, when present.
@@ -133,29 +333,36 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 		apps = append(apps, app)
 	}
 
-	// Enrich with job URLs using 5-tier strategy:
+	// Enrich with job URLs using the tracker URL as tier zero, followed by the
+	// legacy 5-tier strategy for trackers that predate the URL column:
+	// 0. URL column in the tracker
 	// 1. **URL:** field in report header (newest reports)
 	// 2. **Batch ID:** in report -> batch-input.tsv URL lookup
 	// 3. report_num -> batch-state completed mapping (legacy)
 	// 4. scan-history.tsv (pipeline scan entries matched by company+role)
 	// 5. company name fallback from batch-input.tsv
-	batchURLs := loadBatchInputURLs(careerOpsPath)
-	reportNumURLs := loadJobURLs(careerOpsPath)
+	inputPath := batchFilePath(careerOpsPath, "batch-input.tsv")
+	statePath := batchFilePath(careerOpsPath, "batch-state.tsv")
+	batchURLs := loadBatchInputURLs(inputPath)
+	reportNumURLs := loadJobURLs(inputPath, statePath)
 
 	for i := range apps {
+		if apps[i].JobURL != "" {
+			continue
+		}
 		if apps[i].ReportPath == "" {
 			continue
 		}
 		fullReport := filepath.Join(careerOpsPath, apps[i].ReportPath)
-		reportContent, err := os.ReadFile(fullReport)
+		// Only the header (first 1000 bytes) is scanned, so only that much is
+		// read. This runs on every reload, including after each status change,
+		// and reading whole reports to keep 1000 bytes of each scaled with the
+		// size of every report behind a URL-less row.
+		headerBytes, err := readFileHead(fullReport, reportHeaderBytes)
 		if err != nil {
 			continue
 		}
-		header := string(reportContent)
-		// Only scan the header (first 1000 bytes) for speed
-		if len(header) > 1000 {
-			header = header[:1000]
-		}
+		header := string(headerBytes)
 
 		// Strategy 1: **URL:** in report
 		if m := reReportURL.FindStringSubmatch(header); m != nil {
@@ -184,21 +391,45 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 	enrichFromScanHistory(careerOpsPath, apps)
 
 	// Strategy 5: company name fallback from batch-input.tsv
-	enrichAppURLsByCompany(careerOpsPath, apps)
+	enrichAppURLsByCompany(inputPath, apps)
 
-	return apps
+	return apps, nil
+}
+
+// batchFilePath returns where to read one of batch/batch-runner.sh's files,
+// batch-input.tsv or batch-state.tsv.
+//
+// The runner keeps both beside itself in the checkout, even when
+// CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR or a .career-ops-data marker put the
+// data root somewhere else (#5115, #5116). Reading them only from the data
+// root found nothing under that layout, so rows that rely on the batch tiers
+// lost their job URL. The checkout's copy wins when it exists. Only when it
+// does not exist is the data root's used, which covers files kept there by
+// hand and the case where no checkout can be found. Any other stat error
+// keeps the checkout path, so the read fails instead of picking up an older
+// copy from the data root. In the default layout both are the same file.
+//
+// A FindRepoRoot error is not reported here: main.go already warns about it
+// at startup, and the data root is the path this read used before.
+func batchFilePath(careerOpsPath, name string) string {
+	if root, err := FindRepoRoot(); err == nil && root != "" {
+		checkoutPath := filepath.Join(root, "batch", name)
+		if _, statErr := os.Stat(checkoutPath); !errors.Is(statErr, fs.ErrNotExist) {
+			return checkoutPath
+		}
+	}
+	return filepath.Join(careerOpsPath, "batch", name)
 }
 
 // loadBatchInputURLs reads batch-input.tsv and returns a map of batch ID -> job URL.
-func loadBatchInputURLs(careerOpsPath string) map[string]string {
-	inputPath := filepath.Join(careerOpsPath, "batch", "batch-input.tsv")
+func loadBatchInputURLs(inputPath string) map[string]string {
 	inputData, err := os.ReadFile(inputPath)
 	if err != nil {
 		return nil
 	}
 	result := make(map[string]string)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -231,9 +462,8 @@ type batchEntry struct {
 // loadJobURLs reads batch TSV files and returns a map of report_num -> job URL.
 // Uses two strategies: (1) report_num mapping for completed jobs, (2) company name
 // matching as fallback for failed/missing jobs.
-func loadJobURLs(careerOpsPath string) map[string]string {
+func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Read batch-input.tsv: id \t url \t source \t notes
-	inputPath := filepath.Join(careerOpsPath, "batch", "batch-input.tsv")
 	inputData, err := os.ReadFile(inputPath)
 	if err != nil {
 		return nil
@@ -242,7 +472,7 @@ func loadJobURLs(careerOpsPath string) map[string]string {
 	// Parse batch-input: extract job URL, company, and role from notes
 	entries := make(map[string]batchEntry) // keyed by id
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -277,7 +507,6 @@ func loadJobURLs(careerOpsPath string) map[string]string {
 	}
 
 	// Read batch-state.tsv: id \t url \t status \t ... \t report_num \t ...
-	statePath := filepath.Join(careerOpsPath, "batch", "batch-state.tsv")
 	stateData, err := os.ReadFile(statePath)
 	if err != nil {
 		return nil
@@ -286,7 +515,7 @@ func loadJobURLs(careerOpsPath string) map[string]string {
 	// Strategy 1: map report_num -> URL only for COMPLETED jobs
 	reportToURL := make(map[string]string)
 	for _, line := range strings.Split(string(stateData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 6 || fields[0] == "id" {
 			continue
 		}
@@ -323,7 +552,7 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 	}
 	byCompany := make(map[string][]scanEntry)
 	for _, line := range strings.Split(string(scanData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 5 || fields[0] == "url" {
 			continue
 		}
@@ -370,17 +599,29 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 
 // normalizeCompany strips common suffixes and lowercases a company name.
 func normalizeCompany(name string) string {
-	s := strings.ToLower(strings.TrimSpace(name))
-	for _, suffix := range []string{" inc.", " inc", " llc", " ltd", " corp", " corporation", " technologies", " technology", " group", " co."} {
-		s = strings.TrimSuffix(s, suffix)
+	// Commas and trailing dots are punctuation around the legal suffix, so
+	// "Acme, Inc." and "Acme Inc" name the same company.
+	words := strings.Fields(strings.ToLower(strings.ReplaceAll(name, ",", " ")))
+	for len(words) > 1 {
+		last := strings.TrimRight(words[len(words)-1], ".")
+		if !companySuffixes[last] {
+			break
+		}
+		words = words[:len(words)-1]
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimRight(strings.Join(words, " "), ".")
+}
+
+// companySuffixes are legal-form and generic trailing words that differ
+// between a tracker row and a batch or scan entry for the same company.
+var companySuffixes = map[string]bool{
+	"inc": true, "llc": true, "ltd": true, "corp": true, "corporation": true,
+	"technologies": true, "technology": true, "group": true, "co": true,
 }
 
 // enrichAppURLsByCompany fills in JobURL for apps that didn't get one via report_num mapping.
 // It matches by company name from batch-input.tsv notes.
-func enrichAppURLsByCompany(careerOpsPath string, apps []model.CareerApplication) {
-	inputPath := filepath.Join(careerOpsPath, "batch", "batch-input.tsv")
+func enrichAppURLsByCompany(inputPath string, apps []model.CareerApplication) {
 	inputData, err := os.ReadFile(inputPath)
 	if err != nil {
 		return
@@ -393,7 +634,7 @@ func enrichAppURLsByCompany(careerOpsPath string, apps []model.CareerApplication
 	}
 	byCompany := make(map[string][]entry)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -492,36 +733,62 @@ func ComputeMetrics(apps []model.CareerApplication) model.PipelineMetrics {
 }
 
 // NormalizeStatus normalizes raw status text to a canonical form.
-// Aliases match states.yml -- keep in sync with career-ops/states.yml
+// Aliases match templates/states.yml, which Node and web load directly. Keep
+// them in sync; TestNormalizeStatusCoversStatesYAML fails on a states.yml
+// spelling this function resolves differently, and test-all.mjs guards the
+// other direction (no literal here that states.yml has never heard of).
 func NormalizeStatus(raw string) string {
 	// Strip markdown bold and trailing dates
 	s := strings.ReplaceAll(raw, "**", "")
-	s = strings.TrimSpace(strings.ToLower(s))
+	// A date before or after the state, as stripStatusDecoration() in
+	// tracker-utils.mjs removes it. Only a bare ` 2026-…` was cut before, so
+	// `Offer (2026-09-03)` or `Hired, 2026-09-03` reached the exact-match
+	// aliases below with the date still on and came back unknown, where every
+	// Node reader saw Offer or Hired.
+	s = reLeadingStatusDate.ReplaceAllString(strings.TrimSpace(s), "")
+	s = reTrailingStatusDate.ReplaceAllString(s, "")
+	// Compose before matching so a decomposed accent (NFD, what macOS writes)
+	// lands on the same literal as the composed one states.yml spells, the way
+	// foldStatusInput() and the web reader NFKC the same cell.
+	s = strings.TrimSpace(strings.ToLower(norm.NFKC.String(s)))
 	// Strip trailing date (e.g., "aplicado 2026-03-12")
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
+	// `Contestada-2026-01-02` joins the date with a hyphen, where the cut above
+	// finds no space, so the whole cell reached the alias match and came back
+	// unknown: the dashboard then dropped it from the responded and active
+	// counts (#8820).
+	if loc := reJoinedStatusDate.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		s = strings.TrimSpace(s[:loc[0]])
+	}
 
+	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
+	dashedBase := strings.TrimSpace(strings.TrimSuffix(s, "-"))
 	switch {
-	// Most restrictive first — accepts English, Spanish, and Turkish
-	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi":
+	// Most restrictive first — accepts English, Spanish, Turkish, Chinese and French
+	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職" || s == "embauché" || s == "embauchée" || s == "embauche" || s == "embauchee":
 		return "hired"
-	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || strings.Contains(s, "geo blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil"):
+	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過" || s == "ne pas postuler":
 		return "skip"
-	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat"):
+	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試" || s == "entretien":
 		return "interview"
-	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif"):
+	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評" || s == "test technique":
+		return "assessment"
+	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用" || s == "offre":
 		return "offer"
-	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi"):
+	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆" || s == "répondu" || s == "repondu":
 		return "responded"
-	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu"):
+	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請" || s == "postulé" || s == "postulée" || s == "postule" || s == "postulee" || s == "candidature envoyée" || s == "candidature envoyee":
 		return "applied"
-	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi"):
+	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
-	case strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
-		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi"):
+	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
+		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":
 		return "discarded"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || s == "condicional" || s == "hold" || s == "monitor" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi"):
+	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
+		return "speculative"
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估" || s == "évalué" || s == "évaluée" || s == "evalue" || s == "evaluee":
 		return "evaluated"
 	default:
 		return s
@@ -554,15 +821,25 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 
 	if m := reRemote.FindStringSubmatch(text); m != nil {
 		remote = cleanTableCell(m[1])
+	} else if m := reRemoteColon.FindStringSubmatch(text); m != nil {
+		remote = cleanTableCell(m[1])
 	}
 
 	if m := reComp.FindStringSubmatch(text); m != nil {
 		comp = cleanTableCell(m[1])
+	} else if m := reCompColon.FindStringSubmatch(text); m != nil {
+		comp = cleanTableCell(m[1])
 	}
 
-	// Truncate long fields
-	if len(tldr) > 120 {
-		tldr = tldr[:117] + "..."
+	archetype = SanitizeTerminalText(archetype)
+	tldr = SanitizeTerminalText(tldr)
+	remote = SanitizeTerminalText(remote)
+	comp = SanitizeTerminalText(comp)
+
+	// Truncate long fields by characters, not bytes: a byte cut splits a
+	// multi-byte character and stops non-Latin text at half the length.
+	if r := []rune(tldr); len(r) > 120 {
+		tldr = string(r[:117]) + "..."
 	}
 
 	return
@@ -572,10 +849,15 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 // the same delimiter logic as ParseApplications: a mixed "| " + tab-separated
 // body, or a pure pipe-delimited row. Field 0 is the first real column (num), so
 // the returned indices match the legacy layout (Status is field 5).
+//
+// A line is tab-delimited only when it holds a tab and at most two pipes, as in
+// tracker-parse.mjs trackerRowSeparator. In a pipe table a tab is note text that
+// set-status.mjs --note keeps verbatim, not a column delimiter.
+// test-fixtures/tracker-row-split-parity.json pins both readers to one table.
 func splitTrackerRow(line string) []string {
 	line = strings.TrimSpace(line)
 	var fields []string
-	if strings.Contains(line, "\t") {
+	if strings.Contains(line, "\t") && strings.Count(line, "|") <= 2 {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
 		line = strings.TrimSpace(line)
@@ -583,8 +865,10 @@ func splitTrackerRow(line string) []string {
 			fields = append(fields, strings.TrimSpace(strings.Trim(p, "|")))
 		}
 	} else {
-		// Pure pipe format.
-		line = strings.Trim(line, "|")
+		// Pure pipe format. Only the two outer pipes come off: in a row ending in
+		// `||` the first of them closes an empty last cell, which parseTrackerRow
+		// keeps and the width guard counts.
+		line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 		for _, p := range strings.Split(line, "|") {
 			fields = append(fields, strings.TrimSpace(p))
 		}
@@ -592,16 +876,194 @@ func splitTrackerRow(line string) []string {
 	return fields
 }
 
+// trackerPostingURL is a row's JobURL from its tracker URL cell: the posting
+// URL the cell names, or "" when it names none — a "—"/"N/A" placeholder (the
+// tracker's empty-cell marker, which a hand-added row carries; "N/A" for a
+// recruiter-sourced role), or a local:jds/ pointer.
+//
+// extractCellURL returns such a cell verbatim, as Node's extractCellUrl does;
+// Node's consumers then key it through normalizeUrl, which yields nothing for
+// a placeholder. Here the consumers only ask whether JobURL is empty: every
+// enrichment tier below runs only for an empty JobURL, so a "—" skipped the
+// report's own **URL:** header and the history tiers, and the pipeline's open
+// action handed "—" to the platform opener. Only an absolute http(s) URL with a
+// host is a posting URL, the same test the viewer's isWebURL applies.
+func trackerPostingURL(cell string) string {
+	value := extractCellURL(cell)
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	return value
+}
+
+// extractCellURL returns the posting URL a tracker URL cell points at, in
+// either written form: the href of the first http(s) markdown link, or the cell
+// verbatim when it holds none (a bare URL on an older tracker, or a "—"/"N/A"
+// placeholder, which trackerPostingURL drops before it reaches JobURL).
+//
+// This is a PORT of extractCellUrl / parseMarkdownLinks / markdownLinkDestination
+// in tracker-parse.mjs, not an approximation of it. It used to be two regexes,
+// and they disagreed with Node at the edges: a hand-edited cell holding two
+// adjacent links read as one malformed URL spanning both. The JobURL tier and
+// merge-tracker's dedup key must agree on a row's URL, so the boundary rules —
+// first link wins, balanced parentheses kept, `[`/`]` allowed in the
+// destination, the same escapes undone — are the same code, not a lookalike.
+//
+// This reader is tier 0 of the JobURL enrichment chain since #3452, and a
+// markdown-wrapped cell it could not read would not error — it would look like
+// a row with no URL and silently fall through to the report/scan-history tiers,
+// which resolve a DIFFERENT posting often enough to matter.
+func extractCellURL(cellValue string) string {
+	value := strings.TrimSpace(cellValue)
+	if value == "" {
+		return ""
+	}
+	for _, link := range parseMarkdownLinks(value) {
+		target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(link.target), "<"), ">")
+		lower := strings.ToLower(target)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			return target
+		}
+	}
+	return value
+}
+
+type markdownLink struct {
+	label  string
+	target string
+}
+
+// firstNumberedLink returns the first link in a Report cell whose label is a
+// report number (`[61](../reports/061-….md)`). It walks parseMarkdownLinks so
+// a target with parentheses, such as `001-acme-(berlin)-….md`, survives whole
+// (career-ops-hq/career-ops#5482).
+func firstNumberedLink(cell string) (markdownLink, bool) {
+	for _, link := range parseMarkdownLinks(cell) {
+		if reReportLabel.MatchString(link.label) {
+			return link, true
+		}
+	}
+	return markdownLink{}, false
+}
+
+// parseMarkdownLinks returns every markdown link in value, in order. Mirrors
+// parseMarkdownLinks in tracker-parse.mjs: the label ends at the first
+// unescaped `]`, it must be followed directly by `(`, and the destination runs
+// to the `)` that balances it, so `(remote)` inside a href survives whole.
+// Works on runes; every delimiter involved is ASCII.
+func parseMarkdownLinks(value string) []markdownLink {
+	r := []rune(value)
+	var links []markdownLink
+	cursor := 0
+	for cursor < len(r) {
+		labelStart := -1
+		for i := cursor; i < len(r); i++ {
+			if r[i] == '[' {
+				labelStart = i
+				break
+			}
+		}
+		if labelStart == -1 {
+			break
+		}
+		labelEnd := -1
+		for i := labelStart + 1; i < len(r); i++ {
+			if r[i] == '\\' {
+				i++
+			} else if r[i] == ']' {
+				labelEnd = i
+				break
+			}
+		}
+		if labelEnd == -1 || labelEnd+1 >= len(r) || r[labelEnd+1] != '(' {
+			cursor = labelStart + 1
+			continue
+		}
+		depth, linkEnd := 1, -1
+		for i := labelEnd + 2; i < len(r); i++ {
+			if r[i] == '\\' {
+				i++
+			} else if r[i] == '(' {
+				depth++
+			} else if r[i] == ')' {
+				depth--
+				if depth == 0 {
+					linkEnd = i
+					break
+				}
+			}
+		}
+		if linkEnd == -1 {
+			cursor = labelStart + 1
+			continue
+		}
+		if target, ok := markdownLinkDestination(string(r[labelEnd+2 : linkEnd])); ok {
+			links = append(links, markdownLink{label: string(r[labelStart+1 : labelEnd]), target: target})
+		}
+		cursor = linkEnd + 1
+	}
+	return links
+}
+
+// markdownLinkDestination extracts the destination from the text between `](`
+// and its balancing `)`: an angle-bracketed `<...>` form, or the run up to the
+// first whitespace outside parentheses. Mirrors markdownLinkDestination in
+// tracker-parse.mjs, including undoing the same escapes.
+func markdownLinkDestination(raw string) (string, bool) {
+	r := []rune(strings.TrimLeftFunc(raw, unicode.IsSpace))
+	if len(r) > 0 && r[0] == '<' {
+		for i := 1; i < len(r); i++ {
+			if r[i] == '\\' {
+				i++
+			} else if r[i] == '>' {
+				return reMarkdownDestEscape.ReplaceAllString(string(r[1:i]), "$1"), true
+			}
+		}
+		return "", false
+	}
+	depth, end := 0, len(r)
+	for i := 0; i < len(r); i++ {
+		switch {
+		case r[i] == '\\':
+			i++
+		case r[i] == '(':
+			depth++
+		case r[i] == ')' && depth > 0:
+			depth--
+		case unicode.IsSpace(r[i]) && depth == 0:
+			end = i
+		}
+		if end != len(r) {
+			break
+		}
+	}
+	destination := strings.TrimSpace(string(r[:end]))
+	if destination == "" {
+		return "", false
+	}
+	return reMarkdownDestEscape.ReplaceAllString(destination, "$1"), true
+}
+
 // trackerHeaderAliases maps a lowercased header cell to a canonical field name.
-// Mirrors HEADER_ALIASES in tracker-parse.mjs (including the Spanish aliases) so
-// the Go data layer tolerates the same customized layouts as the Node tracker
-// tooling after #954.
+// Mirrors tracker-aliases.json, which Node and web load directly. Keep the full
+// table in sync; TestTrackerHeaderAliasesMatchSharedJSON guards exact parity.
 var trackerHeaderAliases = map[string]string{
-	"#": "num", "num": "num", "date": "date",
+	"#": "num", "num": "num",
+	"date": "date", "fecha": "date", "datum": "date", "data": "date",
+	"dato": "date", "tanggal": "date", "tarih": "date",
 	"company": "company", "empresa": "company",
+	"firma": "company", "virksomhed": "company", "virksomhet": "company", "perusahaan": "company",
+	"entreprise": "company", "azienda": "company", "şirket": "company",
 	"via": "via", "role": "role", "puesto": "role",
-	"location": "location", "score": "score", "status": "status",
-	"pdf": "pdf", "report": "report", "notes": "notes",
+	"rolle": "role", "rola": "role", "vaga": "role", "ruolo": "role", "rol": "role",
+	"location": "location", "ort": "location",
+	"score": "score", "punteggio": "score", "puan": "score",
+	"status": "status", "statut": "status", "stato": "status", "durum": "status",
+	"pdf": "pdf", "materials": "pdf", "report": "report", "rapor": "report",
+	"apply link": "applylink", "apply": "applylink",
+	"follow-up": "followup", "follow up": "followup", "followup": "followup",
+	"notes": "notes", "notlar": "notes", "url": "url",
 }
 
 // legacyTrackerColumns is the original fixed layout in splitTrackerRow field
@@ -646,6 +1108,20 @@ func detectTrackerColumns(lines []string) map[string]int {
 	return nil
 }
 
+// trackerRowWidth is how many cells a complete row has under cols: one per
+// column up to the highest one mapped. The Go twin of parseTrackerRow's
+// dynamic width guard; splitTrackerRow drops the outer pipes, so no edge cells
+// are counted.
+func trackerRowWidth(cols map[string]int) int {
+	width := 0
+	for _, idx := range cols {
+		if idx+1 > width {
+			width = idx + 1
+		}
+	}
+	return width
+}
+
 // resolveTrackerColumns returns the header-detected column map, falling back to
 // the legacy fixed layout when no header row is found.
 func resolveTrackerColumns(lines []string) map[string]int {
@@ -655,84 +1131,111 @@ func resolveTrackerColumns(lines []string) map[string]int {
 	return legacyTrackerColumns
 }
 
-// UpdateApplicationStatus updates the status of an application in applications.md.
 func UpdateApplicationStatus(careerOpsPath string, app model.CareerApplication, newStatus string) error {
 	return UpdateApplicationStatusAndNotes(careerOpsPath, app, newStatus, "")
 }
 
-// replaceStatusInLine rewrites only the Status cell of a tracker row, leaving
-// every other cell untouched. The previous implementation used
-// strings.Replace(line, oldStatus, …, 1), which replaces the first occurrence of
-// the status text anywhere in the row — so a status word appearing as a
-// substring of an earlier cell (e.g. Company "Applied Materials") was rewritten
-// instead of the Status cell, corrupting that cell while the status appeared to
-// stay unchanged (#1180). Matching is whole-cell (never a substring) and, as the
-// old comment claimed but the code did not, case-insensitive.
+// trackerIdentity is one way to name a row to set-status.mjs: a selector flag
+// and its value. Report numbers and tracker row numbers are two independent
+// counters sharing one number space (see set-status.mjs's header), so the flag
+// is what states which space the value belongs to — report #32 and row #32 are
+// different applications.
+type trackerIdentity struct{ flag, value string }
+
+// trackerIdentities returns every identity app carries, the one to write with
+// first. A row can carry both: #42 linking report #7 answers to either
+// selector, and a pending repair filed under one has to be findable under the
+// other once a merge adds a report link to a row that had none.
 //
-// statusField is the Status column index in splitTrackerRow field space (5 in
-// the legacy layout), resolved from the table header so a customized layout
-// (e.g. an inserted Location column) targets the right cell.
-func replaceStatusInLine(line, oldStatus, newStatus string, statusField int) string {
-	want := strings.TrimSpace(oldStatus)
-
-	// Mixed "| " + tab-separated format (mirrors ParseApplications). The body is
-	// tab-split, so cell index equals the field index.
-	if strings.Contains(line, "\t") {
-		prefix, body, found := strings.Cut(line, "|")
-		if !found {
-			return line
-		}
-		cells := strings.Split(body, "\t")
-		if idx := statusCellIndex(cells, statusField, want); idx >= 0 {
-			cells[idx] = spliceCellValue(cells[idx], newStatus)
-			return prefix + "|" + strings.Join(cells, "\t")
-		}
-		return line
+// The report link is preferred: it is the identity a report filename carries.
+// A row added without an evaluation has no report link at all (`tracker` mode,
+// a backfilled recruiter inbound), and its # cell is then the only identity it
+// has. A row whose # cell is a backfill sentinel carries neither, because
+// Number is then just its position in the table.
+//
+// `#0` is refused along with the sentinel: set-status.mjs accepts `--row 0` and
+// saves the status, but followup-seed.mjs rejects a non-positive application
+// number, so an Applied write would report a partial save that no retry can
+// repair. A refusal naming the row is the better failure.
+func trackerIdentities(app model.CareerApplication) []trackerIdentity {
+	var ids []trackerIdentity
+	if app.ReportNumber != "" {
+		ids = append(ids, trackerIdentity{"--report-link", app.ReportNumber})
 	}
-
-	// Pure pipe format. strings.Split keeps the segments between pipes; content
-	// cell N is segment N+1 (segment 0 is the empty text before the leading
-	// pipe), so the Status field maps to segment statusField+1.
-	segments := strings.Split(line, "|")
-	if idx := statusCellIndex(segments, statusField+1, want); idx >= 0 {
-		segments[idx] = spliceCellValue(segments[idx], newStatus)
-		return strings.Join(segments, "|")
+	if !app.TrackerNumberMissing && app.Number > 0 {
+		ids = append(ids, trackerIdentity{"--row", strconv.Itoa(app.Number)})
 	}
-	return line
+	return ids
 }
 
-// statusCellIndex returns the index of the Status cell. It prefers the canonical
-// column (canonicalIdx, matching ParseApplications) and verifies it by value; if
-// that doesn't match — e.g. a custom tracker layout — it falls back to the first
-// cell that equals want exactly. Matching is whole-cell and case-insensitive,
-// never a substring, so a status word inside an earlier cell is never hit.
-// Returns -1 when nothing matches, so the caller leaves the row untouched rather
-// than corrupt a guess.
-func statusCellIndex(cells []string, canonicalIdx int, want string) int {
-	if canonicalIdx < len(cells) && strings.EqualFold(strings.TrimSpace(cells[canonicalIdx]), want) {
-		return canonicalIdx
+// trackerSelector returns the flag and value a status write should name app's
+// row with: the first of trackerIdentities.
+func trackerSelector(app model.CareerApplication) (flag, value string, ok bool) {
+	ids := trackerIdentities(app)
+	if len(ids) == 0 {
+		return "", "", false
 	}
-	for i, c := range cells {
-		if strings.EqualFold(strings.TrimSpace(c), want) {
-			return i
-		}
-	}
-	return -1
+	return ids[0].flag, ids[0].value, true
 }
 
-// spliceCellValue swaps a cell's inner value while preserving its surrounding
-// whitespace, so "| Applied |" becomes "| Interview |" rather than "|Interview|".
-func spliceCellValue(cell, newVal string) string {
-	trimmed := strings.TrimSpace(cell)
-	if trimmed == "" {
-		if len(cell) >= 2 {
-			half := len(cell) / 2
-			return cell[:half] + newVal + cell[half:]
+// HasTrackerIdentity reports whether a status write can name app's row.
+func HasTrackerIdentity(app model.CareerApplication) bool {
+	return len(trackerIdentities(app)) > 0
+}
+
+// SameTrackerRow reports whether one selector addresses both rows, so a caller
+// can find a row again after re-reading the tracker. It compares the identities
+// a write could use, not the row's contents — a status write changes Status and
+// Notes. A row with no identity matches nothing, including itself.
+//
+// It intersects the identity SETS rather than comparing the preferred selector
+// of each, because the preferred one can change under a row while the row stays
+// the same: a merge that attaches report #7 to tracker row #32 moves it from
+// `--row 32` to `--report-link 7`, and comparing first-to-first would stop
+// recognising the row the cursor was on (#7331 review). The flag is part of each
+// key, so `--row 32` and `--report-link 32` are still two different rows.
+func SameTrackerRow(a, b model.CareerApplication) bool {
+	for _, want := range trackerIdentities(a) {
+		for _, got := range trackerIdentities(b) {
+			if want == got {
+				return true
+			}
 		}
-		return " " + newVal + " "
 	}
-	start := strings.Index(cell, trimmed)
-	return cell[:start] + newVal + cell[start+len(trimmed):]
+	return false
+}
+
+// UpdateApplicationStatusAndNotes delegates to the canonical writer so status,
+// notes, the transition ledger and Applied follow-up seeding share one path.
+// Notes use the CLI's idempotent "; " separator; empty notes are unchanged.
+// Only the child takes the tracker lock: holding it here would deadlock.
+func UpdateApplicationStatusAndNotes(careerOpsPath string, app model.CareerApplication, newStatus, notesAppend string) error {
+	if strings.ContainsAny(notesAppend, "|\r\n\t") {
+		return fmt.Errorf("notes cannot contain table delimiters or line breaks")
+	}
+	if !isCanonicalStatusName(newStatus) {
+		return fmt.Errorf("unrecognized status: %q", newStatus)
+	}
+	if !HasTrackerIdentity(app) {
+		return fmt.Errorf("application has no tracker identity: no report link, and its # cell is not a positive number — number the row to change its status")
+	}
+	return runStatusWriter(careerOpsPath, app, newStatus, notesAppend)
+}
+
+// IsCanonicalStatusName reports whether status is one of the states.yml
+// stages, matched case-insensitively. The pipeline screen uses it to decide
+// which rows belong on the OTHER tab.
+func IsCanonicalStatusName(status string) bool {
+	return isCanonicalStatusName(status)
+}
+
+// Reject malformed UI input cheaply; the writer validates against states.yml.
+func isCanonicalStatusName(status string) bool {
+	switch strings.ToLower(status) {
+	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "discarded", "skip":
+		return true
+	}
+	return false
 }
 
 // cleanTableCell removes trailing pipes and whitespace from a table cell value.
@@ -745,29 +1248,39 @@ func cleanTableCell(s string) string {
 // StatusPriority returns the sort priority for a status (lower = higher priority).
 func StatusPriority(status string) int {
 	switch NormalizeStatus(status) {
+	// Hired sorts first, as in statusGroupOrder (screens/pipeline.go), the
+	// order the group headers and the metrics strip use. -1 keeps the other
+	// values as they are.
+	case "hired":
+		return -1
 	case "interview":
 		return 0
 	case "offer":
 		return 1
-	case "responded":
+	case "assessment":
 		return 2
-	case "applied":
+	case "responded":
 		return 3
-	case "evaluated":
+	case "applied":
 		return 4
-	case "skip":
+	case "evaluated":
 		return 5
-	case "rejected":
+	// Right after evaluated, as in statusGroupOrder.
+	case "speculative":
 		return 6
-	case "discarded":
+	case "skip":
 		return 7
-	default:
+	case "rejected":
 		return 8
+	case "discarded":
+		return 9
+	default:
+		return 10
 	}
 }
 
 // ComputeProgressMetrics computes progress-oriented analytics from applications.
-func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetrics {
+func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]int) model.ProgressMetrics {
 	pm := model.ProgressMetrics{}
 
 	// Count by normalized status
@@ -787,10 +1300,8 @@ func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetric
 			}
 		}
 
-		if norm == "offer" {
-			pm.TotalOffers++
-		}
-		if norm != "skip" && norm != "rejected" && norm != "discarded" {
+		switch norm {
+		case "applied", "responded", "assessment", "interview", "offer":
 			pm.ActiveApps++
 		}
 	}
@@ -800,22 +1311,79 @@ func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetric
 	}
 
 	// Funnel: each stage counts all apps that reached at least that stage.
-	// An app in "interview" has passed through evaluated -> applied -> responded -> interview.
+	// An app in "interview" has passed through evaluated -> applied -> responded -> assessment -> interview.
+	// "hired" is terminal success and proves every earlier stage (a landed job
+	// proves the offer, the interviews, the response, and the submission), so it
+	// counts into all four existing funnel tiers — matching computeFunnel() in stats.mjs, the
+	// canonical funnel definition, whose docstring already describes this exact
+	// math as mirroring this function.
 	total := len(apps)
-	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["rejected"]
-	responded := statusCounts["responded"] + statusCounts["interview"] + statusCounts["offer"]
-	interview := statusCounts["interview"] + statusCounts["offer"]
-	offer := statusCounts["offer"]
+	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
+	responded := statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
+	assessment := statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]
+	interview := statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]
+	offer := statusCounts["offer"] + statusCounts["hired"]
+	if len(history) > 0 {
+		applied, responded, assessment, interview, offer = 0, 0, 0, 0, 0
+		ranks := make(map[int]int)
+		var unnumberedRanks []int
+		for _, app := range apps {
+			if NormalizeStatus(app.Status) == "skip" {
+				continue
+			}
+			rank := funnelRank(app.Status)
+			if app.TrackerNumberMissing {
+				unnumberedRanks = append(unnumberedRanks, rank)
+				continue
+			}
+			if history[0][app.Number] > rank {
+				rank = history[0][app.Number]
+			}
+			if rank > ranks[app.Number] {
+				ranks[app.Number] = rank
+			}
+		}
+		for _, rank := range ranks {
+			unnumberedRanks = append(unnumberedRanks, rank)
+		}
+		for _, rank := range unnumberedRanks {
+			if rank >= 1 {
+				applied++
+			}
+			if rank >= 2 {
+				responded++
+			}
+			if rank >= 3 {
+				assessment++
+			}
+			if rank >= 4 {
+				interview++
+			}
+			if rank >= 5 {
+				offer++
+			}
+		}
+	}
 
+	// The Progress headline and funnel must report the same historical offers.
+	pm.TotalOffers = offer
+
+	// Top stage counts every tracked row, including rows backfilled without a
+	// score (#1799) — hence "Tracked", not "Evaluated", which already means both
+	// a status value and the Stats screen's scored count.
 	pm.FunnelStages = []model.FunnelStage{
-		{Label: "Evaluated", Count: total, Pct: 100.0},
+		{Label: "Tracked", Count: total, Pct: 100.0},
 		{Label: "Applied", Count: applied, Pct: safePct(applied, total)},
 		{Label: "Responded", Count: responded, Pct: safePct(responded, applied)},
+		{Label: "Assessment", Count: assessment, Pct: safePct(assessment, applied)},
 		{Label: "Interview", Count: interview, Pct: safePct(interview, applied)},
 		{Label: "Offer", Count: offer, Pct: safePct(offer, applied)},
 	}
 
-	// Rates (relative to applied)
+	// Rates (relative to applied). The denominator travels with them so the
+	// renderer can tell an absent rate from a measured 0% — see
+	// model.ProgressMetrics.RatesDenominator.
+	pm.RatesDenominator = applied
 	if applied > 0 {
 		pm.ResponseRate = float64(responded) / float64(applied) * 100
 		pm.InterviewRate = float64(interview) / float64(applied) * 100
@@ -849,8 +1417,12 @@ func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetric
 		{Label: "  <3.0", Count: buckets[4]},
 	}
 
-	// Weekly activity: group by ISO week from Date field, show last 8 weeks.
+	// Weekly activity: group by ISO week from the Date field and show the eight
+	// calendar weeks that end with the latest dated week. A week with no
+	// applications stays in the list with a zero count, so a quiet week reads as
+	// a gap instead of vanishing and joining its neighbours.
 	weekCounts := make(map[string]int)
+	var latest time.Time
 	for _, app := range apps {
 		if app.Date == "" {
 			continue
@@ -860,25 +1432,20 @@ func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetric
 			continue
 		}
 		year, week := t.ISOWeek()
-		key := fmt.Sprintf("%d-W%02d", year, week)
-		weekCounts[key]++
+		weekCounts[fmt.Sprintf("%d-W%02d", year, week)]++
+		if t.After(latest) {
+			latest = t
+		}
 	}
-
-	// Sort weeks and take last 8
-	var weeks []string
-	for w := range weekCounts {
-		weeks = append(weeks, w)
-	}
-	sort.Strings(weeks)
-	if len(weeks) > 8 {
-		weeks = weeks[len(weeks)-8:]
-	}
-
-	for _, w := range weeks {
-		pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
-			Week:  w,
-			Count: weekCounts[w],
-		})
+	if !latest.IsZero() {
+		for i := 7; i >= 0; i-- {
+			year, week := latest.AddDate(0, 0, -7*i).ISOWeek()
+			key := fmt.Sprintf("%d-W%02d", year, week)
+			pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
+				Week:  key,
+				Count: weekCounts[key],
+			})
+		}
 	}
 
 	return pm
@@ -890,82 +1457,6 @@ func safePct(part, whole int) float64 {
 		return 0
 	}
 	return float64(part) / float64(whole) * 100
-}
-
-// UpdateApplicationStatusAndNotes updates both the status and notes of an application in applications.md.
-func UpdateApplicationStatusAndNotes(careerOpsPath string, app model.CareerApplication, newStatus string, newNotes string) error {
-	filePath := filepath.Join(careerOpsPath, "applications.md")
-	content, err := os.ReadFile(filePath)
-	if err != nil {
-		filePath = filepath.Join(careerOpsPath, "data", "applications.md")
-		content, err = os.ReadFile(filePath)
-		if err != nil {
-			return err
-		}
-	}
-
-	lines := strings.Split(string(content), "\n")
-	found := false
-
-	colmap := resolveTrackerColumns(lines)
-	statusIdx, statusOk := colmap["status"]
-	if newStatus != "" && !statusOk {
-		return fmt.Errorf("status column not found in tracker")
-	}
-	notesIdx, notesOk := colmap["notes"]
-	if newNotes != "" && !notesOk {
-		return fmt.Errorf("notes column not found in tracker, cannot append notes")
-	}
-
-	for i, line := range lines {
-		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
-			continue
-		}
-		if app.ReportNumber != "" && strings.Contains(line, fmt.Sprintf("[%s]", app.ReportNumber)) {
-			l := line
-			if newStatus != "" {
-				l = replaceStatusInLine(l, app.Status, newStatus, statusIdx)
-			}
-			if newNotes != "" {
-				l = replaceNotesInLine(l, app.Notes, newNotes, notesIdx)
-			}
-			lines[i] = l
-			found = true
-			break
-		}
-	}
-
-	if !found {
-		return fmt.Errorf("application not found: report %s", app.ReportNumber)
-	}
-
-	return os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0644)
-}
-
-func replaceNotesInLine(line, oldNotes, newNotes string, notesField int) string {
-	if notesField < 0 {
-		return line
-	}
-	if strings.Contains(line, "\t") {
-		prefix, body, found := strings.Cut(line, "|")
-		if !found {
-			return line
-		}
-		cells := strings.Split(body, "\t")
-		if notesField < len(cells) {
-			cells[notesField] = spliceCellValue(cells[notesField], newNotes)
-			return prefix + "|" + strings.Join(cells, "\t")
-		}
-		return line
-	}
-
-	segments := strings.Split(line, "|")
-	idx := notesField + 1
-	if idx < len(segments) {
-		segments[idx] = spliceCellValue(segments[idx], newNotes)
-		return strings.Join(segments, "|")
-	}
-	return line
 }
 
 // LoadReportDiscardReasons parses predicted discard reasons from a report file.
@@ -986,17 +1477,74 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 	}
 	text := string(content)
 
-	match := reDiscardReasons.FindStringSubmatch(text)
-	if len(match) < 2 {
-		return nil
-	}
-
-	itemsMatch := reDiscardItem.FindAllStringSubmatch(match[1], -1)
+	// Read the YAML list line by line: it ends at the first line that is not
+	// an item, so the closing "---" of the front matter is never a reason.
 	var reasons []string
-	for _, item := range itemsMatch {
-		reasons = append(reasons, strings.TrimSpace(item[1]))
+	inList := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !inList {
+			inList = reDiscardKey.MatchString(line)
+			continue
+		}
+		m := reDiscardItem.FindStringSubmatch(line)
+		if m == nil {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			break
+		}
+		if reason := SanitizeTerminalText(yamlScalar(m[1])); reason != "" {
+			reasons = append(reasons, reason)
+		}
 	}
 	return reasons
+}
+
+// yamlScalar returns a one-line YAML scalar without its surrounding quotes.
+// yamlSlashEscapes rewrites YAML escape pairs for strconv, left to right, so a
+// doubled backslash stays doubled and only an unescaped backslash-slash becomes a
+// slash (strconv does not know that YAML-only escape).
+func yamlSlashEscapes(v string) string {
+	if !strings.Contains(v, `\/`) {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v))
+	for i := 0; i < len(v); {
+		if v[i] == '\\' && i+1 < len(v) {
+			if v[i+1] == '/' {
+				b.WriteByte('/')
+				i += 2
+				continue
+			}
+			if v[i+1] == '\\' {
+				b.WriteByte('\\')
+				b.WriteByte('\\')
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(v[i])
+		i++
+	}
+	return b.String()
+}
+
+func yamlScalar(raw string) string {
+	v := strings.TrimSpace(raw)
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		// YAML double quotes take escapes strconv does not (a backslash-slash for a
+		// slash), so decode those first, keeping an escaped backslash intact.
+		if u, err := strconv.Unquote(yamlSlashEscapes(v)); err == nil {
+			return strings.TrimSpace(u)
+		}
+		return strings.TrimSpace(v[1 : len(v)-1])
+	}
+	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
+		return strings.TrimSpace(strings.ReplaceAll(v[1:len(v)-1], "''", "'"))
+	}
+	return v
 }
 
 // SaveAnonymousStat records an anonymized win stat to data/reported-hires.tsv.

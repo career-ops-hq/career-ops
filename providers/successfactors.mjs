@@ -1,5 +1,9 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { decodeEntities } from './_html-entities.mjs';
+import { isClassicCareerUrl } from './successfactors-classic.mjs';
+import { boardTruncation, markTruncated } from '../lib/board-truncation.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 
 // SAP SuccessFactors provider — Recruiting Marketing (RMK, ex-jobs2web) career
 // sites (Career Site Builder's branded job boards). These are the portals big
@@ -18,9 +22,13 @@
 // each loop advances startrow by the number of tiles actually returned, and a
 // per-id dedup set guards against overlap or a server that ignores the offset.
 //
+// Without a `locale` param the endpoint lists only the tenant's default-locale
+// postings, so every locale the site advertises is read as well (see fetchRmk).
+//
 // Detection: branded RMK hosts (jobs.zf.com) contain no "successfactors" string,
 // so detect() only auto-claims literal *.successfactors.eu/.com and jobs2web
-// URLs. The branded portals are wired up with an explicit `provider:
+// URLs, plus <tenant>.jobs.hr.cloud.sap, the host of SAP-hosted RMK sites.
+// The branded portals are wired up with an explicit `provider:
 // successfactors` in portals.yml (which bypasses detect()); `api:` may override
 // careers_url when the public careers_url isn't the RMK origin.
 //
@@ -48,17 +56,35 @@
 // language switcher on {origin}/search/ (the `locale=xx_XX` links), query every
 // one, and dedup by job id. CSB carries a real posting date, so postedAt is set.
 //
+// The classic career site (career<N>.successfactors.eu/career?company=<ID>) is
+// neither RMK nor CSB: providers/successfactors-classic.mjs reads it, and
+// detect() below leaves its URLs to that provider.
+//
 // Strategy selection: `sfVariant: csb` on the portal entry forces CSB directly;
 // otherwise the RMK tile path runs first and, only if it yields zero postings
 // (the empty-shell signature), we fall back to CSB automatically.
 
-const MAX_PAGES = 40; // safety cap on request count (RMK tile pagination)
-const MAX_JOBS = 1000; // cap total postings pulled per site (both strategies)
+const MAX_PAGES = 40; // default cap on tile pages per RMK read (the default set, or one locale)
+const MAX_JOBS = 1000; // default cap on total postings pulled per site (both strategies)
+// Opt-in ceilings. An entry may raise the defaults with `max_pages` / `max_jobs`
+// up to these bounds; without either key the defaults above apply unchanged.
+const RMK_MAX_PAGES_CEILING = 400;
+const MAX_JOBS_CEILING = 10000;
 
 // CSB knobs.
 const CSB_PAGE_SIZE = 10; // fixed by the /services/recruiting/v1/jobs API
-const CSB_MAX_PAGES_PER_LOCALE = 100; // safety cap per locale (100*10 = 1000 postings)
+const CSB_MAX_PAGES_PER_LOCALE = 100; // default cap per locale (100*10 = 1000 postings)
+const CSB_MAX_PAGES_CEILING = 500; // opt-in ceiling per locale via `max_pages`
 const CSB_MAX_LOCALES = 16; // guard against a tenant advertising an absurd locale list
+// The API's own default sort ("recent", which the site itself sends) is not a
+// stable order: each page request reshuffles ties, so offset paging returned
+// only ~400 distinct ids of BMW's 521 per pass. "date" is nearly stable; a
+// second sweep picks up the few same-day ties it still shuffles across pages.
+const CSB_SORT = 'date';
+const CSB_SWEEPS = 2;
+// Pages per locale fetched in parallel once page 0 has reported totalJobs. Each
+// call returns only 10 postings, so a 500-job tenant was ~50 calls in a row.
+const CSB_PAGE_CONCURRENCY = 6;
 // Locales tried when /search/ discovery yields nothing (fetch failed / markup
 // changed). de_DE + en_US cover the DACH targets this provider is aimed at.
 const CSB_DEFAULT_LOCALES = ['de_DE', 'en_US'];
@@ -67,43 +93,80 @@ const CSB_DEFAULT_LOCALES = ['de_DE', 'en_US'];
 // locale for jobs published in several languages.
 const CSB_LOCALE_PRIORITY = ['de_DE', 'en_US', 'en_GB', 'en_EN'];
 
+// Host guard, applied before any robots/provider request: a SuccessFactors board
+// is a public https site on a named domain (jobs.sap.com, jobs.zf.com,
+// jobs.schaeffler.com, careers.te.com, *.successfactors.eu/.com, ...). Branded
+// RMK domains are tenant-chosen and cannot be listed, so the allowlist is
+// "public named host": no credentials, no loopback/private/link-local/metadata
+// address, no bare IP, no non-default port, and https only.
+/** @param {URL} u */
+export function isAllowedHost(u) {
+  if (u.protocol !== 'https:') return false;
+  if (u.username || u.password || u.port) return false;
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.') || h.startsWith('[')) return false; // single-label or IPv6 literal
+  if (/^\d+(?:\.\d+){0,3}$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false; // IPv4 in any spelling
+  if (/(^|\.)(localhost|local|internal|localdomain|home\.arpa|lan)$/.test(h)) return false;
+  return true;
+}
+
 /** @param {import('./_types.js').PortalEntry} entry */
-function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
+export function resolveConfig(entry) {
+  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (!isAllowedHost(u)) return null;
+  // Preserve a brand/tenant path prefix when the configured URL carries one —
+  // some holding companies run several acquired brands off one shared RMK
+  // instance, disambiguated by a path segment instead of a separate domain
+  // (e.g. careers.nemetschek.com/Bluebeam/ vs. .../Vectorworks/). Strip a
+  // trailing known-endpoint segment — /search/ (the page tenants commonly
+  // configure as careers_url), or one of the API paths this module itself
+  // builds below (/tile-search-results/, /services/recruiting/v1/jobs), in
+  // case an `api:` override points straight at one — plus any trailing
+  // slash, so all of those collapse to the same brand-scoped base instead of
+  // doubling the endpoint segment onto itself. Single-domain tenants (the
+  // common case) have an empty pathname, so base === origin unchanged.
+  //
+  // A saved-search "category" page, /go/<Category-Name>/<numericId>/ (with an
+  // optional /<offset>/ once it is paginated, /go/All-Jobs/9170201/25/), is the
+  // URL people copy from a careers page. It is not a brand prefix: tacked in
+  // front of /tile-search-results/ it answers 200 with a full page and zero
+  // tiles, which reads as a healthy empty board. Strip it so the tile endpoint
+  // resolves to the tenant root; a brand segment in FRONT of /go/ survives
+  // (/Bluebeam/go/X/123/ -> /Bluebeam).
+  //
+  // A posting page, /job/<Title>/<id>/ (RMK) or /job/<Title>/<id>-<locale>
+  // (CSB), is no prefix either: copied as careers_url it read as an empty
+  // board. Strip it the same way, keeping a brand segment in front of it.
+  const path = u.pathname
+    .replace(/\/job\/[^/]+\/\d+(?:-[a-z]{2}_[a-z]{2})?\/?$/i, '')
+    .replace(/\/go\/[^/]+\/\d+(?:\/\d+)?\/?$/i, '')
+    .replace(/\/(?:search|tile-search-results|services\/recruiting\/v1\/jobs)\/?$/i, '')
+    .replace(/\/+$/, '');
+  const base = u.origin + path;
   return {
     origin: u.origin,
-    tileApi: `${u.origin}/tile-search-results/`,
+    base,
+    tileApi: `${base}/tile-search-results/`,
+    // jobBase stays origin-only: RMK tile data-url paths for a brand-scoped
+    // tenant already carry the brand segment (confirmed against Nemetschek's
+    // /Bluebeam/tile-search-results/ output), so prefixing base here would
+    // double it up.
     jobBase: u.origin,
-    jobsApi: `${u.origin}/services/recruiting/v1/jobs`,
-    searchPage: `${u.origin}/search/`,
+    jobsApi: `${base}/services/recruiting/v1/jobs`,
+    searchPage: `${base}/search/`,
   };
-}
-
-// Minimal HTML entity decoder — titles carry named (&amp;) and numeric
-// (&#252; / &#xfc;) entities. We only need the handful that show up in job
-// titles; anything else is left as-is.
-const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-/** @param {string} s */
-function decodeEntities(s) {
-  return s.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (m, body) => {
-    if (body[0] === '#') {
-      const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
-    }
-    return NAMED_ENTITIES[body.toLowerCase()] ?? m;
-  });
 }
 
 /** @param {string} s */
 function clean(s) {
-  return decodeEntities(s.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(s.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 // RMK job paths encode the city as the leading slug segment:
@@ -132,7 +195,9 @@ export function cityFromSlug(dataUrl, title) {
   const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let anchorRe;
   try {
-    anchorRe = new RegExp(words.slice(0, 2).map(esc).join('[^\\p{L}\\p{N}]+'), 'u');
+    // Start on a whole slug word: a title of "IT" must not match inside "detroit".
+    // The end stays open, because a slug can drop a "/" ("S/4HANA" → "S4HANA").
+    anchorRe = new RegExp(`(?<![\\p{L}\\p{N}])${words.slice(0, 2).map(esc).join('[^\\p{L}\\p{N}]+')}`, 'u');
   } catch {
     return '';
   }
@@ -173,7 +238,31 @@ export function parseTiles(htmlText, jobBase) {
     // swallow the "City" label text too.
     const cityM = block.match(/id="[^"]*-section-city-value">([\s\S]*?)<\/div>/);
     const city = cityM ? clean(cityM[1]) : cityFromSlug(path, title);
-    const url = /^https?:\/\//i.test(path) ? path : jobBase + (path.startsWith('/') ? path : '/' + path);
+    const trimmedPath = path.trim();
+    if (!trimmedPath) continue;
+    if (trimmedPath.startsWith('//')) {
+      try {
+        const resolved = new URL(trimmedPath, jobBase);
+        if (resolved.origin !== new URL(jobBase).origin) continue;
+      } catch {
+        continue;
+      }
+    }
+    let url;
+    if (/^https?:\/\//i.test(trimmedPath)) {
+      url = trimmedPath;
+    } else {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(trimmedPath, jobBase);
+      } catch {
+        continue;
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') continue;
+      url = parsedUrl.origin === new URL(jobBase).origin
+        ? jobBase + (trimmedPath.startsWith('/') ? trimmedPath : '/' + trimmedPath)
+        : parsedUrl.href;
+    }
     out.push({ id, title, url, location: city });
   }
   return out;
@@ -181,12 +270,15 @@ export function parseTiles(htmlText, jobBase) {
 
 // ── CSB helpers ──────────────────────────────────────────────────────────────
 
-// Pull the tenant's advertised locales from the {origin}/search/ page. The CSB
-// language switcher renders them as `/search/?q=&startrow=0&locale=xx_XX` links
+// Pull the tenant's advertised locales from the {origin}/search/ page (read by
+// both strategies). The language switcher renders them as
+// `/search/?q=&startrow=0&locale=xx_XX` links
 // (HTML-escaped, so `&amp;` — the regex just anchors on `locale=`). Returns a
-// de-duped, priority-ordered list; empty when the markup carries none.
+// de-duped, priority-ordered list of at most CSB_MAX_LOCALES; empty when the
+// markup carries none. listLocales returns the whole list, so a caller can tell
+// which locales the limit left out.
 /** @param {string} html */
-export function extractLocales(html) {
+export function listLocales(html) {
   const found = new Set();
   const re = /locale=([a-z]{2}_[A-Z]{2})\b/g;
   let m;
@@ -197,48 +289,62 @@ export function extractLocales(html) {
     return i === -1 ? CSB_LOCALE_PRIORITY.length : i;
   };
   all.sort((a, b) => prio(a) - prio(b) || a.localeCompare(b));
-  return all.slice(0, CSB_MAX_LOCALES);
+  return all;
 }
 
-// CSB posting dates are rendered in the query locale's short format: US tenants
-// send M/D/YY with slashes ("6/18/26"), European (de_DE) tenants send D.M.YY
-// with dots ("20.11.23"). Infer the field order from the separator, treat a
-// 2-digit year as 20YY, and return epoch ms. Anything unexpected yields
-// undefined so a consumer sees "unknown date" rather than a bogus timestamp.
-/** @param {unknown} raw */
-export function parseCsbDate(raw) {
+/** @param {string} html */
+export function extractLocales(html) {
+  return listLocales(html).slice(0, CSB_MAX_LOCALES);
+}
+
+// CSB posting dates are rendered in the query locale's short format: en_US
+// sends M/D/YY ("6/18/26"), de_DE D.M.YY ("20.11.23"), fr_FR and pt_BR
+// D/M/YYYY ("05/10/2026"), hu_HU "2025. 07. 03.". Slashes are month-first only
+// for the US locales; with no locale they stay month-first as before. A 2-digit
+// year is 20YY. Anything unexpected yields undefined so a consumer sees
+// "unknown date" rather than a bogus timestamp.
+const CSB_MONTH_FIRST_LOCALES = new Set(['en_US', 'es_US']);
+
+/** @param {unknown} raw @param {string} [locale] */
+export function parseCsbDate(raw, locale) {
   if (typeof raw !== 'string') return undefined;
   const s = raw.trim();
-  let a, b, year;
-  let slash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
-  let dot = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
+  let month, day, year;
+  const slash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  const dot = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
+  const yearFirst = s.match(/^(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})\.?$/);
   if (slash) {
-    // M/D/Y
-    [, a, b, year] = slash;
+    [, month, day, year] = slash;
+    if (locale && !CSB_MONTH_FIRST_LOCALES.has(locale)) [month, day] = [day, month];
   } else if (dot) {
-    // D.M.Y — swap to month/day
-    [, b, a, year] = dot;
+    [, day, month, year] = dot;
+  } else if (yearFirst) {
+    [, year, month, day] = yearFirst;
   } else {
     return undefined;
   }
-  const month = Number(a);
-  const day = Number(b);
+  const m = Number(month);
+  const d = Number(day);
   let y = Number(year);
   if (y < 100) y += 2000;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
-  const ms = Date.UTC(y, month - 1, day);
-  return Number.isFinite(ms) ? ms : undefined;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return undefined;
+  const ms = Date.UTC(y, m - 1, d);
+  return new Date(ms).getUTCDate() === d ? ms : undefined;
 }
 
 // jobLocationShort is an array of strings like "Karlovy Vary, CZE, 36004<br/>"
 // (one per work location). Strip the trailing <br/> and any other markup, drop
 // empties, and join multiple locations with " / ".
+//
+// The jobs API also appends a comma after the last field ("Bend, OR, USA, ").
+// clean() is shared with titles, which may legitimately end in a comma, so
+// the extra comma comes off here only. Interior commas and a postal code stay.
 /** @param {unknown} raw */
 export function cleanCsbLocation(raw) {
   const parts = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
   const cleaned = [];
   for (const p of parts) {
-    const s = clean(String(p));
+    const s = clean(String(p)).replace(/,+$/, '').trim();
     if (s && !cleaned.includes(s)) cleaned.push(s);
   }
   return cleaned.join(' / ');
@@ -247,7 +353,7 @@ export function cleanCsbLocation(raw) {
 // Map one CSB jobs-API response to raw {id, title, url, location, postedAt}.
 // Records nest the useful fields under `.response`; a record without an id or a
 // title is skipped (can't build a stable dedup key or a meaningful listing).
-/** @param {any} json @param {{origin:string}} cfg @param {string} locale */
+/** @param {any} json @param {{origin:string, base?:string}} cfg @param {string} locale */
 export function parseCsbJobs(json, cfg, locale) {
   const list = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult : [];
   const out = [];
@@ -264,33 +370,64 @@ export function parseCsbJobs(json, cfg, locale) {
     // ("Mergers-&amp;-Acquisitions"). Decode entities, then drop the URL-
     // structural chars (& ? #) a raw entity would otherwise inject into the
     // path, leaving any existing %XX escapes untouched.
-    const slug = decodeEntities(String(r.unifiedUrlTitle || r.urlTitle || 'job'))
-      .replace(/[?#&]+/g, '-')
-      .replace(/-{2,}/g, '-');
-    const url = `${cfg.origin}/job/${slug}/${id}-${locale}`;
+    const slug = (decodeEntities(String(r.unifiedUrlTitle || r.urlTitle || 'job')).trim() || 'job')
+      .replace(/[?#&\s/\\]+/g, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^-|-$/g, '') || 'job';
+    // "." and ".." (also as %2e) are path dot-segments: /job/../1-en_US resolves to
+    // /1-en_US and drops the posting route. Same cosmetic fallback as a blank slug.
+    const safeSlug = /^(?:\.|%2e){1,2}$/i.test(slug) ? 'job' : slug;
+    const url = `${cfg.base || cfg.origin}/job/${safeSlug}/${id}-${locale}`;
     out.push({
       id,
       title,
       url,
       location: cleanCsbLocation(r.jobLocationShort),
-      postedAt: parseCsbDate(r.unifiedStandardStart),
+      postedAt: parseCsbDate(r.unifiedStandardStart, locale),
     });
   }
   return out;
 }
 
-/** Resolve the per-locale page cap: positive integer `max_pages`, else default. */
-function resolveCsbMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, CSB_MAX_PAGES_PER_LOCALE);
-  return CSB_MAX_PAGES_PER_LOCALE;
+/** Positive integer config value, else null. */
+function posInt(v) {
+  return Number.isInteger(v) && v > 0 ? v : null;
+}
+
+/**
+ * Resolve the caps for one strategy. `raised` is true when the entry asks for
+ * more than the defaults — the only case that adds request volume. A `max_pages` below the CSB default still
+ * lowers the per-locale cap as before; on RMK it is only honored upward.
+ * @param {any} entry @param {'rmk'|'csb'} kind
+ */
+export function resolveLimits(entry, kind) {
+  const mp = posInt(entry?.max_pages);
+  const mj = posInt(entry?.max_jobs);
+  const defPages = kind === 'csb' ? CSB_MAX_PAGES_PER_LOCALE : MAX_PAGES;
+  const ceiling = kind === 'csb' ? CSB_MAX_PAGES_CEILING : RMK_MAX_PAGES_CEILING;
+  let maxPages = defPages;
+  if (mp !== null) maxPages = kind === 'csb' ? Math.min(mp, ceiling) : Math.max(defPages, Math.min(mp, ceiling));
+  const maxJobs = mj !== null ? Math.min(mj, MAX_JOBS_CEILING) : MAX_JOBS;
+  return { maxPages, maxJobs, raised: maxPages > defPages || maxJobs > MAX_JOBS };
 }
 
 // CSB strategy: discover locales, paginate the JSON jobs API per locale, dedup
 // by id across locales+pages. `total` from the first page bounds pagination;
 // an empty/short page also stops the loop.
-/** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx */
-async function fetchCsb(entry, cfg, ctx) {
+//
+// `probe: true` marks the post-RMK fallback probe: RMK already answered (the
+// board is reachable, just empty of tiles), so an all-locales CSB failure must
+// NOT read as a dead board — return [] instead of throwing.
+/** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx @param {{probe?: boolean}} [opts] */
+async function fetchCsb(entry, cfg, ctx, { probe = false, quiet = false } = {}) {
+  // The post-RMK probe only looks for the empty-shell signature: defaults, so an
+  // RMK entry's raised max_pages is never read as a CSB raise.
+  const limits = resolveLimits(probe ? { ...entry, max_pages: undefined, max_jobs: undefined } : entry, 'csb');
+  const { maxPages } = limits;
+  // A quiet probe (the entry will be re-read in full at its own limits) only needs
+  // to learn whether the board has any posting, so it stops at the first one and
+  // the full read does not repeat its requests.
+  const maxJobs = quiet ? 1 : limits.maxJobs;
   let locales = CSB_DEFAULT_LOCALES;
   try {
     const html = await ctx.fetchText(cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } });
@@ -300,72 +437,240 @@ async function fetchCsb(entry, cfg, ctx) {
     // Discovery is best-effort; fall back to the default locale set.
   }
 
-  const maxPages = resolveCsbMaxPages(entry);
   const jobs = [];
+  const truncated = [];
   const seen = new Set();
+  // When EVERY locale fails without a single successful request the board is
+  // unreachable, not empty — THROW so scan/portal-health record a failure
+  // instead of "live but empty" (meituan/tencent idiom). The FIRST failure is
+  // retained and surfaced: later locales usually fail for the same root cause,
+  // and keeping the first makes the thrown error deterministic.
+  let succeededOnce = false;
+  let firstErr = null;
 
   for (const locale of locales) {
-    if (jobs.length >= MAX_JOBS) break;
-    let total = null;
-    for (let page = 0; page < maxPages; page++) {
-      let json;
-      try {
-        json = await ctx.fetchJson(cfg.jobsApi, {
-          method: 'POST',
-          redirect: 'error',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ keywords: '', locale, location: '', pageNumber: page, sortBy: 'recent' }),
-        });
-      } catch {
-        break; // this locale failed (e.g. 307 legacy redirect) — try the next
-      }
-      if (total === null) {
-        total = typeof json?.totalJobs === 'number' ? json.totalJobs : null;
-      }
-      // Page-fullness checks below use the raw response count, not rows.length:
-      // parseCsbJobs drops id/title-less records, and a full API page with a
-      // few dropped records would otherwise look "short" and stop pagination
-      // before reaching later pages that still hold valid jobs.
-      const rawCount = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult.length : 0;
-      if (rawCount === 0) break;
-      const rows = parseCsbJobs(json, cfg, locale);
-
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
-        if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
-        jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
-      }
-      if (jobs.length >= MAX_JOBS) break;
-      // Stop once we've covered the reported total, or on a short page.
-      if (total !== null && (page + 1) * CSB_PAGE_SIZE >= total) break;
-      if (rawCount < CSB_PAGE_SIZE) break;
+    if (jobs.length >= maxJobs) {
+      truncated.push(`locales not read: ${locales.slice(locales.indexOf(locale)).join(', ')}`);
+      break;
     }
+    const fetchPage = (page) => ctx.fetchJson(cfg.jobsApi, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ keywords: '', locale, location: '', pageNumber: page, sortBy: CSB_SORT }),
+    });
+    let total = null;
+    let failed = false;
+    // True only when a cap (page or job) ended the read of this locale. A short
+    // page, an empty page, the reported total, or a fetch error are not caps.
+    let capHit = false;
+    const localeIds = new Set();
+    for (let sweep = 0; sweep < CSB_SWEEPS; sweep++) {
+      const lastPageFor = (count) => Math.min(maxPages - 1, Math.ceil(count / CSB_PAGE_SIZE) - 1);
+      let lastPage = total === null ? maxPages - 1 : lastPageFor(total);
+      let page = 0;
+      // Page 0 carries totalJobs. With a total known, the remaining pages go out
+      // CSB_PAGE_CONCURRENCY at a time; without one we cannot tell where the
+      // board ends, so pages stay one at a time and a short page stops the loop.
+      pages: while (page <= lastPage) {
+        const width = total === null ? 1 : CSB_PAGE_CONCURRENCY;
+        const batch = Array.from({ length: Math.min(width, lastPage - page + 1) }, (_, i) => page + i);
+        const results = await Promise.allSettled(batch.map(fetchPage));
+        for (let i = 0; i < batch.length; i++) {
+          const result = results[i];
+          if (result.status === 'rejected') {
+            firstErr ??= result.reason;
+            failed = true;
+            // Keep successful siblings from this batch before leaving the locale.
+            continue;
+          }
+          succeededOnce = true;
+          const json = result.value;
+          if (total === null) {
+            total = Number.isFinite(json?.totalJobs) && json.totalJobs >= 0 ? json.totalJobs : null;
+            if (total !== null) lastPage = lastPageFor(total);
+          }
+          // Page-fullness checks below use the raw response count, not rows.length:
+          // parseCsbJobs drops id/title-less records, and a full API page with a
+          // few dropped records would otherwise look "short" and stop pagination
+          // before reaching later pages that still hold valid jobs.
+          const rawCount = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult.length : 0;
+          if (rawCount === 0) break pages;
+          const rows = parseCsbJobs(json, cfg, locale);
+
+          for (const row of rows) {
+            localeIds.add(row.id);
+            if (seen.has(row.id)) continue;
+            seen.add(row.id);
+            const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+            if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
+            jobs.push(job);
+            if (jobs.length >= maxJobs) {
+              capHit = total === null || localeIds.size < total;
+              break pages;
+            }
+          }
+          if (batch[i] === maxPages - 1 && rawCount >= CSB_PAGE_SIZE && (total === null || (batch[i] + 1) * CSB_PAGE_SIZE < total)) capHit = true;
+          // Stop once we've covered the reported total, or on a short page.
+          if (total !== null && (batch[i] + 1) * CSB_PAGE_SIZE >= total) break pages;
+          if (rawCount < CSB_PAGE_SIZE) break pages;
+        }
+        if (failed) break pages;
+        page = batch[batch.length - 1] + 1;
+      }
+      if (failed || total === null || localeIds.size >= total || jobs.length >= maxJobs) break;
+    }
+    // A cap, not a failure or the natural end, stopped this locale: say so instead
+    // of returning a silent subset.
+    // A cap seen in an early sweep no longer applies once a later sweep has read
+    // every posting the board reported.
+    if (capHit && total !== null && localeIds.size >= total) capHit = false;
+    if (capHit) truncated.push(total !== null ? `${locale} ${localeIds.size} of ${total} jobs` : `${locale} ${localeIds.size} jobs, total unknown`);
+  }
+  if (truncated.length && !quiet) {
+    warnTruncated(entry, truncated.join('; '), 'csb', maxPages, maxJobs);
+    if (!probe && !boardTruncation(jobs)) {
+      markTruncated(jobs, jobs.length >= maxJobs ? 'job-cap' : 'page-cap', { fetched: jobs.length });
+    }
+  }
+  if (!probe && !succeededOnce && firstErr) throw firstErr;
+  if (!quiet && firstErr && succeededOnce && (!probe || jobs.length > 0)) {
+    markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
   }
   return jobs;
 }
 
+// Names the entry and the knobs that raise the cap that stopped the read, in
+// the wording eightfold.mjs uses for the same situation.
+/** @param {any} entry @param {string} what @param {'rmk'|'csb'} kind @param {number} maxPages @param {number} maxJobs */
+function warnTruncated(entry, what, kind, maxPages, maxJobs) {
+  const pages = kind === 'csb' ? `max_pages=${maxPages} per locale` : `max_pages=${maxPages}`;
+  console.error(`⚠️  successfactors: ${entry.name} truncated at ${pages}, max_jobs=${maxJobs} (${what}) — raise max_pages and/or max_jobs on this entry for more`);
+}
+
 // RMK strategy: the original /tile-search-results/ HTML-fragment scraper.
+//
+// Locale gating applies here too: without a `locale` param the tile endpoint
+// returns only the tenant's default-locale set. On some tenants every locale
+// lists the same postings (one id, one URL); on others each locale lists
+// different postings, and the default set is only one of them. So after the
+// default read, every locale the /search/ language switcher advertises is read
+// with `&locale=xx_XX`, and postings are deduped by id. A posting URL carries
+// no locale, and the site opens it in its own locale, so the URL and the dedup
+// key do not depend on the read that found the posting. `max_pages` bounds
+// each read and `max_jobs` the whole board, as on CSB.
+//
+// The locale reads are skipped for a bounded probe (ctx.maxPages) and for an
+// empty default read (the CSB empty-shell signature). Every request goes through
+// fetchTextWithRetry. When the result may miss a locale (max_jobs reached before
+// it, the /search/ page failed, a locale read failed, or the page lists more
+// locales than CSB_MAX_LOCALES), the provider warns and marks the result.
 /** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx */
 async function fetchRmk(entry, cfg, ctx) {
+  // A bounded probe (ctx.maxPages, e.g. verify-portals) never raises the cap, so
+  // it stops at ctx.maxPages without warning.
+  const probeLimit = posInt(ctx?.maxPages);
+  const { maxPages: cappedPages, maxJobs } = resolveLimits(
+    probeLimit ? { ...entry, max_pages: undefined, max_jobs: undefined } : entry, 'rmk');
+  const maxPages = probeLimit ? Math.min(cappedPages, probeLimit) : cappedPages;
   const jobs = [];
   const seen = new Set();
+  // Caps that stopped a read (raising max_pages / max_jobs helps), and locales
+  // that were not read for another reason (raising the limits does not help).
+  const truncated = [];
+  const unread = [];
+  // The cap that stopped each read, for the marker: the final job count alone
+  // cannot tell a page cap from a board that ended on its own at max_jobs.
+  const capReasons = new Set();
+  // A failed default read fails the board; a failed locale read only marks the
+  // result as partial.
+  const defaultCap = await readRmkPass(entry, cfg, ctx, { locale: null, maxPages, maxJobs, probeLimit, jobs, seen });
+  if (defaultCap) {
+    capReasons.add(defaultCap);
+    truncated.push(`stopped at ${Math.min(jobs.length, maxJobs)} jobs, more were still being returned`);
+  }
+  if (!probeLimit && jobs.length > 0) {
+    let locales = [];
+    try {
+      const all = listLocales(await fetchTextWithRetry(ctx, cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } }));
+      locales = all.slice(0, CSB_MAX_LOCALES);
+      if (all.length > locales.length) unread.push(`over the ${CSB_MAX_LOCALES}-locale limit: ${all.slice(locales.length).join(', ')}`);
+    } catch (err) {
+      unread.push(`locale list not read: ${err?.message || err}`);
+    }
+    for (let i = 0; i < locales.length; i++) {
+      const locale = locales[i];
+      if (jobs.length >= maxJobs) {
+        capReasons.add('job-cap');
+        truncated.push(`locales not read: ${locales.slice(i).join(', ')}`);
+        break;
+      }
+      try {
+        const localeCap = await readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen });
+        if (localeCap) {
+          capReasons.add(localeCap);
+          truncated.push(`${locale} stopped at a cap, more were still being returned`);
+        }
+      } catch (err) {
+        unread.push(`${locale} failed: ${err?.message || err}`);
+      }
+    }
+  }
+  const cappedResult = jobs.slice(0, maxJobs);
+  if (truncated.length) {
+    warnTruncated(entry, truncated.join('; '), 'rmk', maxPages, maxJobs);
+    // A page cap wins over a job cap: raising max_jobs alone does not read the
+    // pages a page cap skipped.
+    markTruncated(cappedResult, capReasons.has('page-cap') ? 'page-cap' : 'job-cap', { fetched: cappedResult.length });
+  }
+  // A read that did not happen outranks a cap in the marker, as on CSB: raising
+  // the limits would not bring those postings back.
+  if (unread.length) {
+    console.error(`⚠️  successfactors: ${entry.name} read only part of its locales (${unread.join('; ')}) — the result may be partial`);
+    markTruncated(cappedResult, 'fetch-error', { fetched: cappedResult.length });
+  }
+  // The cap is checked between pages, so the last page can overshoot it.
+  return cappedResult;
+}
+
+// One paginated read of the tile endpoint, for one locale or (null) the default
+// set. New postings go into the shared `jobs`/`seen`. Returns the cap that ended
+// the read while the last page was still delivering new rows — i.e. the board
+// very likely has more: 'job-cap' when max_jobs was reached, otherwise
+// 'page-cap'. Returns null when the read ended on its own. The RMK fragment
+// carries no total, so the warning can only say "at least".
+/**
+ * @param {any} entry @param {any} cfg @param {import('./_types.js').Context} ctx
+ * @param {{ locale: string|null, maxPages: number, maxJobs: number, probeLimit: number|null, jobs: any[], seen: Set<string> }} opts
+ * @returns {Promise<'job-cap'|'page-cap'|null>}
+ */
+async function readRmkPass(entry, cfg, ctx, { locale, maxPages, maxJobs, probeLimit, jobs, seen }) {
+  const seenRaw = new Set();
+  const localeParam = locale ? `&locale=${encodeURIComponent(locale)}` : '';
   let startrow = 0;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const htmlText = await ctx.fetchText(`${cfg.tileApi}?startrow=${startrow}`, {
+  /** @type {'job-cap'|'page-cap'|null} */
+  let capped = null;
+  let pageSize = 0;
+  for (let page = 0; page < maxPages; page++) {
+    const htmlText = await fetchTextWithRetry(ctx, `${cfg.tileApi}?startrow=${startrow}${localeParam}`, {
       redirect: 'error',
       headers: { accept: 'text/html' },
     });
     const tiles = parseTiles(htmlText, cfg.jobBase);
-    if (tiles.length === 0) break;
+    // Pagination follows the rows the source returned, not the ones parseTiles kept:
+    // a title-less tile must not end the walk or leave the next offset overlapping.
+    const rawIds = [...htmlText.matchAll(/<li class="job-tile job-id-(\d+)/g)].map((m) => m[1]);
+    if (rawIds.length === 0) break;
+    // Fullness is judged on the rows the source returned, not on the tiles that
+    // survived parseTiles' filtering.
+    const rawTiles = rawIds.length;
+    if (page === 0) pageSize = rawTiles;
 
-    let fresh = 0;
+    let fresh = rawIds.filter((id) => !seenRaw.has(id)).length;
+    for (const id of rawIds) seenRaw.add(id);
     for (const tile of tiles) {
       if (seen.has(tile.id)) continue;
       seen.add(tile.id);
-      fresh++;
       jobs.push({
         title: tile.title,
         url: tile.url,
@@ -374,12 +679,22 @@ async function fetchRmk(entry, cfg, ctx) {
       });
     }
     // No new ids this page → server ignored the offset (or we've looped). Stop.
+    // Counted per read: a locale that lists postings already read under another
+    // locale is still walked to its end.
     if (fresh === 0) break;
-    if (jobs.length >= MAX_JOBS) break;
-    startrow += tiles.length;
+    startrow += rawTiles;
+    if (jobs.length >= maxJobs || page === maxPages - 1) {
+      // A short final page means the board ended on its own, not at the cap.
+      // Slicing that drops jobs, or a full page, means more may exist. A short page
+      // after the first wins over the ceiling: the board ended on its own, even
+      // when its last job is exactly the max_jobs-th.
+      if (!probeLimit && (jobs.length > maxJobs || rawTiles >= pageSize)) {
+        capped = jobs.length >= maxJobs ? 'job-cap' : 'page-cap';
+      }
+      break;
+    }
   }
-  // The cap is checked between pages, so the last page can overshoot it.
-  return jobs.slice(0, MAX_JOBS);
+  return capped;
 }
 
 /** @type {Provider} */
@@ -387,14 +702,30 @@ export default {
   id: 'successfactors',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (/successfactors\.(eu|com)|jobs2web\.com/i.test(url)) return { url };
+    const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+    if (!raw) return null;
+    const url = raw.trim();
+    // The classic career site (career<N>.successfactors.eu/career?company=) is a
+    // different app that answers 404 here: successfactors-classic.mjs reads it.
+    if (isClassicCareerUrl(url)) return null;
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    if (!isAllowedHost(parsed)) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (/^(?:[^.]+\.)*(?:successfactors\.(?:eu|com)|jobs2web\.com)$/.test(host)) return { url };
+    // One tenant label only, stricter than the rule above on purpose: every
+    // registry board on this host has one, and a nested name is not a tenant site.
+    if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.jobs\.hr\.cloud\.sap$/.test(host)) return { url };
     return null;
   },
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`successfactors: cannot resolve origin for ${entry.name}`);
+    if (!cfg) throw new Error(`successfactors: cannot resolve a public https host for ${entry?.name}`);
 
     // Explicit opt-in goes straight to CSB. RMK tenants (the majority) run the
     // tile scraper; only when it comes back empty — the CSB empty-shell
@@ -405,6 +736,39 @@ export default {
     }
     const rmkJobs = await fetchRmk(entry, cfg, ctx);
     if (rmkJobs.length > 0) return rmkJobs;
-    return fetchCsb(entry, cfg, ctx);
+    // RMK answered (healthy, possibly legitimately empty) — the CSB call here
+    // is only a probe for the empty-shell signature, so it must not turn a
+    // failing/absent CSB endpoint into a dead-board throw.
+    // An opted-in entry (raised max_pages/max_jobs) that turns out to be CSB gets
+    // a second read at its own limits; the bounded probe stays quiet.
+    const raised = resolveLimits(entry, 'csb').raised;
+    const probed = await fetchCsb(entry, cfg, ctx, { probe: true, quiet: raised });
+    if (raised && probed.length > 0) {
+      // The probe just saw a posting, so a failed or partial full read (the locale
+      // that held it rejected or came back empty) must not shrink the board:
+      // keep the probed posting and say so.
+      let full = [];
+      let failure = null;
+      try {
+        full = await fetchCsb(entry, cfg, ctx);
+      } catch (err) {
+        failure = err;
+      }
+      // Compare by the CSB posting id (the url ends /{id}-{locale}); the slug and the
+      // locale can differ between the two reads of the same posting.
+      const idOf = (j) => /\/(\d+)-[A-Za-z_]+\/?$/.exec(j.url)?.[1] ?? j.url;
+      const have = new Set(full.map(idOf));
+      const missing = probed.filter((j) => !have.has(idOf(j)));
+      if (failure || missing.length > 0) {
+        console.error(`⚠️  successfactors: ${entry.name} full read at the raised limits ${failure ? `failed (${failure.message})` : 'missed a posting the probe found'} — keeping the probed posting; the result may be partial`);
+        if (missing.length > 0) {
+          full.push(...missing);
+        }
+        if (failure || boardTruncation(full)) markTruncated(full, 'fetch-error', { fetched: full.length });
+        return full;
+      }
+      return full;
+    }
+    return probed;
   },
 };

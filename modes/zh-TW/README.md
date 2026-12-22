@@ -45,7 +45,7 @@ language:
 `modes_dir` 只提供台灣的市場脈絡，`output` 才決定產出文字的語言。若只設 `modes_dir` 而不設 `output`，
 助理會載入台灣規則、但仍以預設語言（`en`）產出文字。
 
-第一次會談時提醒助理遵循這兩個欄位即可。
+career-ops 路由器每次會談都會讀取 `config/profile.yml` 中的這兩個欄位，並自動載入 `modes/zh-TW/` 下的模式，不需要提醒助理。
 
 ## 翻譯了哪些檔案？
 
@@ -54,7 +54,7 @@ language:
 | 檔名 | 對應原檔 | 用途 |
 |---|---|---|
 | `_shared.md` | `modes/_shared.md` | 共用脈絡、個人檔案偵測、全域規則，以及台灣市場特性 |
-| `oferta.md` | `modes/oferta.md` | 完整職缺評估（Block A–F ＋ G 真實性查核） |
+| `oferta.md` | `modes/oferta.md` | 完整職缺評估（Block A–H） |
 | `apply.md` | `modes/apply.md` | 網頁表單填寫的即時助理 |
 | `pipeline.md` | `modes/pipeline.md` | URL 收件匣／職缺蒐集的第二大腦 |
 

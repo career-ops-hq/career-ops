@@ -2,6 +2,25 @@
 
 當求職者輸入職缺描述（JD 文字或 URL 連結）時，**一律**輸出以下七個維度的深度評估結果（A–F 評估 ＋ G 真實性）：
 
+## 維度 A 之前的關卡
+
+依 `modes/oferta.md` 中的原文套用以下各節，全部在維度 A 之前執行。在那裡停下的關卡，在這裡也停下。
+
+- **Unattended runs**：不提問，也不等待。原本要詢問求職者的關卡，改以該段落指定的 `needs_confirmation` 行結束。
+- **Liveness gate**：求職者貼的是 URL 時，先確認職缺仍然有效（LinkedIn 連結先套用 AGENTS.md → **LinkedIn JD loading guard**）。已關閉的職缺在此停止；讀不到內容的頁面是「未確認」，不是「已關閉」。
+- **Blacklist gate**：若存在 `data/blacklist.md`，比對公司與職缺 URL。命中時停下，向求職者出示其本人記錄的決定，詢問是否仍要評估。黑名單絕不改變任何分數。
+- **Dealbreaker gate**：把 JD 與求職者本人的硬性規則比對（`config/profile.yml` → `dealbreakers` 與 `compensation.minimum`、`modes/_profile.md`、`modes/_custom.md`）。命中需要同時有一條硬性規則，和一句直接陳述違反事實的 JD 原文；推斷出的事實不算命中，未寫明的薪資也絕不構成違反薪資底線。互動式工作階段中停下，引用規則與 JD 原文，並詢問「這違反你的規則：{規則}。仍要評估嗎？」。Headless 執行時不提問：依 `modes/oferta.md` 寫入 SKIP 列與 `needs_confirmation` 行（保持英文）。
+- **Agency confirmation gate**：JD 暗示有仲介或獵頭居中（「我們的客戶」、仲介網域、未寫明雇主）時，先詢問職缺來自哪家仲介，等到明確回答後才寫入 tracker、報告或履歷。依 `modes/_shared.md` → **Agency confirmation handoff** 處理。
+
+## GitHub 證據新鮮度檢查
+
+各道關卡之後、維度 A 之前，執行一次 `node evidence-freshness.mjs`（`modes/oferta.md` → **GitHub evidence freshness**）。它只讀取、需主動開啟：`config/profile.yml` 沒有 `evidence_freshness.enabled: true` 時，它輸出 `disabled`，不發出任何呼叫。批次 worker 不執行它，只讀取 runner 提供的結果（`batch/batch-prompt.md` → Step 1.7）。
+
+- **`"stale": true`** → 把腳本輸出的英文 `notice` 翻譯成 `language.output`，作為回覆的第一行，接著用 `language.output` 寫出「要不要先執行 `expand`，再重新評估？」的對應說法；不等回答，繼續評估。無人值守執行時不要提問。
+- **其他任何結果** → 什麼都不說，繼續。
+- 絕不從這裡執行 `expand` 或 `github-evidence.mjs`，也絕不因為這項檢查更動任何分數、維度或決定。
+- 寫進報告：Machine Summary 的 `evidence_freshness` 欄位；僅在 stale 時，在報告標頭加上 `**GitHub evidence:**` 一行，內容為翻譯後的 `notice`。腳本無法執行時，記為 `not_evaluated` 並繼續。
+
 ## 步驟 0 — 職缺原型辨識
 
 將該職缺歸類為 6 種原型之一（參見 `_shared.md`）。若為混合型，標明最接近的 2 種。這會決定：
@@ -189,6 +208,58 @@
 
 ---
 
+## 結論 (lead)
+
+在 Block G 之後、`## Risk Summary` 之前寫入 `## 結論 (lead)` 區塊。它回答讀者打開報告時唯一想問的問題：我該投遞嗎？
+
+**衍生，絕不自行判斷。** `## Machine Summary` 中的 `final_decision` 是唯一事實來源。本區塊以一句話複述同一判斷，絕不引入另一個判斷——若兩者不一致，以欄位為準，本區塊即為缺陷。粗體的判斷即該欄位的值：Apply、Consider、Research first 或 Skip。
+
+**`(lead)` 標記承擔實際作用，且刻意與語言無關。** 網頁報告檢視憑該標記（而非標題詞或區塊字母）將對應區塊提升為頁首重點，因此譯文保留各自的名詞與同一括註：`## 結論 (lead)`、`## Verdict (lead)`。切勿翻譯 `(lead)`，也不要為本區塊編字母——它不屬於 A–H 序列。
+
+**不引入新判斷。** 寫到此處時全部輸入均已齊備。給出判斷，外加一條源自報告已確立內容的理由；不要重新評分，不要補充證據。
+
+區塊格式：
+
+```markdown
+## 結論 (lead)
+
+**Apply.** 核心能力軸高度匹配且無硬性阻斷，維度 G 為 High Confidence。
+```
+
+---
+
+## Risk Summary (Block G 之後)
+
+在緊接 Block G 的 `## 結論 (lead)` 區塊之後、Block H 之前，以 `## Risk Summary` 區塊收尾報告本文 —— 每個風險訊號一列，順序固定 —— 讓候選人真正關心的問題（「這家公司值得加入嗎？」）在一個畫面內得到解答，而不必自己去拼湊 Block A、Block G 與外部檔案。
+
+**只做彙整，不產生新判斷。** 每一列都引用來源訊號已經得出的結論。摘要絕不重新評分、重新加權或推翻原判斷 —— 如果某一列看起來有問題，應當修正來源訊號，而不是改這裡。
+
+每列三種狀態：`✅ {明確結論}` / `⚠️ {發現的問題}` / `— not evaluated`。**`— not evaluated` 是一等狀態：** 某個訊號無法執行時必須明確寫出該列，而不是省略，這樣全 ✅ 的摘要才可信。**特例：** 面試紅旗一列的未評估情況渲染為 `— no interview sessions yet`（同一「未評估」概念針對該列的更具體表述 —— 交叉參照檢查確實執行了，只是沒有找到紅旗檔案），並非第四種狀態。帶有未核實標記的紅旗檔案屬於一般的 `— not evaluated` 狀態，不適用此特例：檔案存在，所以該列不能說沒有面試 session。
+
+列標籤、`| Signal | Status |` 表頭與狀態詞皆為固定字面量，請勿翻譯：Machine Summary 的 `risk_summary` 欄位依賴它們。
+
+| 訊號 | 來源 | 該列渲染方式 |
+|------|------|------------|
+| Posting legitimacy | Block G 的評級 | `✅ High Confidence`；Proceed with Caution / Suspicious 渲染為 `⚠️ {tier} — {一句話原因}` |
+| Employment classification | Block G 內的僱用性質訊號 | 檢查已執行且無異常時 `✅ clear`；標記觸發時 `⚠️ contractor-style language: "{引用原文}"`；無法執行時 `— not evaluated` |
+| Culture screen | Block A 的文化篩查欄位 | `✅ pass`，或 `⚠️ caution — {證據}` / `⚠️ fail — {證據}`；未做篩查時 `— not evaluated` |
+| Interview red flags | `interview-prep/{company-slug}-redflags.md`（來自 `interview-redflag` 模式） | **交叉參照，不是複製：** 檔案存在時寫出其目前警告等級並附相對連結 —— `[{level}](../interview-prep/{company-slug}-redflags.md)`（相對於 `reports/`）；否則 `— no interview sessions yet`。**未經核實的檔案：** 若檔案包含標記 `<!-- career-ops:redflags-unverified -->`（`interview-redflag` 在沒有任何真實面試 session 支撐的情況下保留了該檔案），絕不寫出其警告等級：渲染為 `— not evaluated: [unverified analysis](../interview-prep/{company-slug}-redflags.md)`，`risk_summary.interview_redflags` 為 `not_evaluated`。只認標記，不認註記文字：註記以使用者的輸出語言書寫。 |
+| AI claims vs. infrastructure | Block G 中的 AI／基礎設施一致性檢查（若存在） | 本報告包含該檢查時鏡射其結論（`✅ consistent` / `⚠️ {發現}`）；否則 `— not evaluated`。該檢查一旦存在此列自動啟用，無順序相依 |
+
+區塊格式：
+
+```markdown
+## Risk Summary
+
+| Signal | Status |
+|--------|--------|
+| Posting legitimacy | ✅ High Confidence |
+| Employment classification | ⚠️ contractor-style language: "{quoted phrase}" |
+| Culture screen | ⚠️ caution — {evidence} |
+| Interview red flags | — no interview sessions yet |
+| AI claims vs. infrastructure | — not evaluated |
+```
+
 ## 評估後處理流程 (Post-evaluation)
 
 **在產生 Block A–G 的評估結果之後，必須無條件執行以下兩個步驟：**
@@ -210,8 +281,12 @@
 **URL:** {職缺原連結}
 **Archetype:** {偵測到的原型分類}
 **Score:** {X/5}
+**決定:** {應徵 | 考慮 | 先調查 | 略過}
 **Legitimacy:** {高信心 | 審慎推進 | 疑似虛假}
 **PDF:** {CV 產生狀態，如 ❌ 或 ✅}
+**GitHub evidence:** {檢查輸出的 `notice`，譯成 `language.output`；僅在 stale 時有這一行}
+
+{`## 結論 (lead)` 的那一句，逐字複製}
 
 ---
 
@@ -236,18 +311,74 @@
 ## G) 職缺真實性評估
 (此處填入維度 G 的詳細訊號分析)
 
-## H) 開放式問題擬答草稿
+## 結論 (lead)
+(一句話給出投或不投的判斷 —— 複述 `final_decision`，見上文結論一節)
+
+## Risk Summary
+(每個風險訊號一列，順序固定 —— 見上文 Risk Summary 一節)
+
+## H) 開放式問題擬答草稿 (draft)
 (僅在綜合評分 >= 4.5 且應徵表單有問答框時產生)
 
 ---
 
 ## ATS 關鍵字擷取
 (列出 15–20 個從該 JD 中擷取的高頻核心技術／業務關鍵字，用於履歷最佳化)
+
+## Keyword Coverage
+（由 `keyword-match.mjs` (1b) 產生——覆蓋率 %、present、missing）
+
+## Job Description (archived verbatim)
+（職缺描述全文，逐字貼上——見下方要求）
+
+## Machine Summary
+（供下游腳本讀取的 YAML 區塊——見下方要求）
+```
+
+**Machine Summary（必要）：** 報告末尾、`## Job Description (archived verbatim)` 之後的 YAML 區塊。腳本依標題而非位置尋找它，所以放在最後，不擋在讀者與 Block A 之間。schema、欄位的確切名稱與規則以 `batch/batch-prompt.md` 為準（唯一來源，這裡不重複）。標題 `## Machine Summary` 與欄位名稱維持英文。其中包括 `advertised_comp`（職缺描述中寫明的薪資數字，原樣照錄，沒有則為 `null`）、`risk_summary`（Risk Summary 區塊轉成的對應表）與 `requirement_importance`（Block B 逐列對應；職缺描述沒有可用的要求清單時為 `[]`）。
+
+**JD 存檔（必要，#2789）：** 每份報告都必須包含 `## Job Description (archived verbatim)` 一節，原樣貼上職缺描述全文，不得摘要或改寫。該標題維持英文，因為 `check-jd-archive.mjs` 依名稱尋找它。`**URL:**` 不是存檔：職缺關閉後連結就會失效，原始要求也再也找不回來。該節第一行寫來源上可見的刊登日期（`Posted: {日期或頁面上顯示的相對時間}`，確實沒有時寫 `Posted: not visible in source`），不要用報告檔案本身的時間代替。若 JD 過長或無法完整引用，用 `archive-posting.mjs` (下方命令) 存檔，並在該節中**只**寫這一句：`See jds/{filename} for the full archive (archive-posting.mjs --report={num}).`。不得以改寫代替原文；完整規則見 `modes/oferta.md` 的 **JD archival**。
+
+**命令參數（#5853）：** 不要把職缺 URL、公司 slug 或報告路徑直接寫進命令列，加引號也不行。用檔案工具把這些值寫入一個 JSON 檔（`{"url": "…", "company": "{company-slug}", "report": "{num}"}`），然後執行下面的命令：它會檢查每個值（slug 必須符合 `^[a-z0-9-]+$`），並且不經過 shell，把每個值作為獨立參數傳給腳本。未通過檢查的值會中止執行：要改的是值，而不是檢查。完整規則見 `modes/oferta.md` 的 **Command arguments**。
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("archive-posting: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+if (typeof p.url !== "string" || !/^https?:\/\//i.test(p.url)) fail("url must be an http(s) URL");
+const args = ["archive-posting.mjs", p.url];
+if (p.company != null) { if (typeof p.company !== "string" || !/^[a-z0-9-]+$/.test(p.company)) fail("company must match ^[a-z0-9-]+$"); args.push("--company=" + p.company); }
+if (p.report != null) { if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number"); args.push("--report=" + p.report); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+### 1b. 嵌入 ATS 關鍵字覆蓋率
+
+儲存報告後執行 `keyword-match.mjs` (下方命令)，把 `## Keyword Coverage` 區塊貼在 ATS 關鍵字擷取之下（標題維持英文）。僅供診斷：只有當關鍵字反映真實經驗時才補充。
+
+為此，把 `{"report": "reports/{###}-{company-slug}-{YYYY-MM-DD}.md"}` 寫入一個 JSON 檔（見上方 **命令參數**），然後執行：
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("keyword-match: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+if (typeof p.report !== "string" || !/^reports\/[0-9]{3,}-[a-z0-9-]+-[0-9]{4}-[0-9]{2}-[0-9]{2}\.md$/.test(p.report)) fail("report must be reports/{###}-{company-slug}-{YYYY-MM-DD}.md");
+const args = ["keyword-match.mjs", p.report];
+if (p.cv != null) { if (typeof p.cv !== "string" || p.cv === "" || p.cv.startsWith("-")) fail("cv must be a file path"); args.push("--cv", p.cv); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
 ```
 
 ### 2. 登錄到 Tracker 紀錄簿
 
-在 `data/applications.md` 的末尾追加這筆紀錄：
+將這筆紀錄登記到 tracker：寫入 TSV 檔（`_shared.md` 的規則 9），再以 `node merge-tracker.mjs` 合併；嚴禁直接在 `data/applications.md` 中手動新增資料列。欄位：
 - 依序遞增的 ID 編號
 - 日期
 - 公司名稱

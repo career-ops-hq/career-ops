@@ -1,0 +1,193 @@
+// providers/_connection-scope.mjs — give one unit of work (one board in a
+// sweep) its own connection pool, and release every socket in it when the
+// unit ends.
+//
+// Why: Node's fetch keeps one keep-alive socket open per origin it has talked
+// to, and in practice those sockets stay ESTABLISHED for the rest of the
+// process. Shortening keepAliveTimeout does not release them, and neither does
+// a `connection: close` request header; only closing the pool does. That is
+// harmless for a provider that serves a whole directory from one hostname
+// (greenhouse, lever, ashby), and ruinous for one that gives every tenant its
+// own hostname (workday, icims, bamboohr): a full sweep visits tens of
+// thousands of distinct origins and so holds tens of thousands of idle sockets.
+//
+// Measured on macOS, Node 26, 2,000 BambooHR boards in one fresh process:
+// established sockets grew in a straight line, ~1 per board, to 1,927 at the
+// end. In the full nightly order (greenhouse, lever, ashby, workday, icims,
+// bamboohr) the later stages then fail wholesale: on two consecutive nights
+// Workday successes collapsed after its first 3,500-5,000 tenants, iCIMS lost
+// 60-86% of its boards and BambooHR 99.9%, while the same BambooHR boards
+// answered normally when fetched on their own.
+//
+// The scope uses undici's OWN fetch together with its Agent. Mixing the npm
+// package's Agent with Node's built-in fetch is not safe across versions: an
+// undici 6 Agent handed to Node 26's fetch fails every request with
+// "invalid onError method", because the dispatcher handler interface changed.
+// A matched pair works on every Node version this project supports.
+//
+// undici is optional at runtime, exactly as for trusted proxy egress in
+// _http.mjs: if it cannot be imported, withConnectionScope() just runs the
+// work with the default pool. CAREER_OPS_CONNECTION_SCOPE=0 opts out.
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createDirectConnect } from './_tls-connect.mjs';
+
+const storage = new AsyncLocalStorage();
+
+/** @type {null | false | { Agent: any, fetch: typeof fetch }} */
+let undiciModule = null; // null = not tried yet, false = unavailable
+
+async function loadUndici() {
+  if (undiciModule === null) {
+    try {
+      const mod = await import('undici');
+      undiciModule = (typeof mod.Agent === 'function' && typeof mod.fetch === 'function')
+        ? { Agent: mod.Agent, fetch: mod.fetch }
+        : false;
+    } catch {
+      undiciModule = false;
+    }
+  }
+  return undiciModule;
+}
+
+/**
+ * The pool and fetch for the unit of work currently running, if any.
+ * @returns {{ agent: any, fetch: typeof fetch } | undefined}
+ */
+export function currentConnectionScope() {
+  return storage.getStore();
+}
+
+/**
+ * Run `fn` with a private connection pool, then destroy the pool.
+ *
+ * `destroy` (not `close`) is deliberate: when a caller's watchdog has already
+ * given up on `fn`, its requests may still be in flight, and close() would
+ * wait for them. Destroying aborts them and frees their sockets now.
+ *
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @param {{ agentOptions?: object, signal?: AbortSignal, paceMeter?: PaceMeter }} [options]
+ * @returns {Promise<T>}
+ */
+export async function withConnectionScope(fn, { agentOptions, signal, paceMeter } = {}) {
+  // The board-level abort signal (a sweep's per-company watchdog) rides in the
+  // same store, so every scoped request can fold it into its own timeout and a
+  // timed-out board stops issuing work instead of running on in the background
+  // (#5570). It is carried even when the pool itself is skipped, so cancellation
+  // never depends on undici being present. The pace meter rides the same way.
+  if (process.env.CAREER_OPS_CONNECTION_SCOPE === '0') {
+    return signal || paceMeter ? storage.run({ signal, paceMeter }, fn) : fn();
+  }
+  const undici = await loadUndici();
+  if (!undici) return signal || paceMeter ? storage.run({ signal, paceMeter }, fn) : fn();
+  const resolvedAgentOptions = typeof agentOptions?.connect === 'function'
+    ? agentOptions
+    : (() => {
+      const connectObj = agentOptions?.connect && typeof agentOptions.connect === 'object'
+        ? agentOptions.connect
+        : undefined;
+      const { socketPath: connectSocketPath, ...restConnect } = connectObj ?? {};
+      const socketPath = connectSocketPath !== undefined
+        ? connectSocketPath
+        : agentOptions?.socketPath;
+      return {
+        ...agentOptions,
+        connect: createDirectConnect({
+          ...agentOptions?.tls,
+          ...(socketPath !== undefined ? { path: socketPath } : undefined),
+          ...(agentOptions?.connectTimeout !== undefined ? { timeout: agentOptions.connectTimeout } : undefined),
+          ...(typeof agentOptions?.autoSelectFamily === 'boolean'
+            ? {
+              autoSelectFamily: agentOptions.autoSelectFamily,
+              autoSelectFamilyAttemptTimeout: agentOptions.autoSelectFamilyAttemptTimeout,
+            }
+            : undefined),
+          ...restConnect,
+        }),
+      };
+    })();
+  const agent = new undici.Agent(resolvedAgentOptions);
+  try {
+    return await storage.run({ agent, fetch: undici.fetch, signal, paceMeter }, fn);
+  } finally {
+    await agent.destroy().catch(() => {});
+  }
+}
+
+/**
+ * Run `fn` carrying only a board-level abort signal, with no private pool.
+ * Single-host sources deliberately share one pool, but a timed-out board still
+ * needs its work cancelled (#5570), so they carry the signal this way.
+ *
+ * @template T
+ * @param {AbortSignal} signal
+ * @param {() => T} fn
+ * @param {PaceMeter} [paceMeter]
+ * @returns {T}
+ */
+export function withAbortScope(signal, fn, paceMeter) {
+  return storage.run({ signal, paceMeter }, fn);
+}
+
+/**
+ * The board-level abort signal for the unit of work currently running, if any.
+ * @returns {AbortSignal | null}
+ */
+export function currentAbortSignal() {
+  return storage.getStore()?.signal ?? null;
+}
+
+/**
+ * @typedef {{ waitedMs: number, active: number, activeSince: number }} PaceMeter
+ * Wall-clock time the unit of work has spent waiting for a host-pacing slot
+ * (providers/_host-pacing.mjs). A sweep's board watchdog adds it to its
+ * deadline, so time spent in the pacer queue never uses up the board's budget.
+ * `waitedMs` holds finished waits; `active` counts waits in progress, which
+ * started at `activeSince`. Overlapping waits of one board count once.
+ */
+
+/** @returns {PaceMeter} */
+export function createPaceMeter() {
+  return { waitedMs: 0, active: 0, activeSince: 0 };
+}
+
+/**
+ * Run `wait` and record its wall-clock time on `meter`.
+ *
+ * @template T
+ * @param {PaceMeter|null} meter
+ * @param {() => Promise<T>} wait
+ * @returns {Promise<T>}
+ */
+export async function meterWait(meter, wait) {
+  if (!meter) return wait();
+  if (meter.active++ === 0) meter.activeSince = Date.now();
+  try {
+    return await wait();
+  } finally {
+    if (--meter.active === 0) meter.waitedMs += Date.now() - meter.activeSince;
+  }
+}
+
+/**
+ * Milliseconds waited so far, including a wait still in progress.
+ * @param {PaceMeter} meter
+ */
+export function paceMeterWaitedMs(meter) {
+  return meter.waitedMs + (meter.active > 0 ? Date.now() - meter.activeSince : 0);
+}
+
+/**
+ * The pace meter of the unit of work currently running, if any.
+ * @returns {PaceMeter | null}
+ */
+export function currentPaceMeter() {
+  return storage.getStore()?.paceMeter ?? null;
+}
+
+/** Test hook: forget the cached import result. */
+export function _resetConnectionScopeForTests() {
+  undiciModule = null;
+}

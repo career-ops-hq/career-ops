@@ -16,6 +16,8 @@
  */
 
 /** @type {string[]} */
+import { asciiFold } from '../lib/ascii-fold.mjs';
+
 const DEFAULT_SUSPICIOUS_DOMAINS = [
   'bit.ly',
   'tinyurl.com',
@@ -36,6 +38,7 @@ const DEFAULT_ATS_ALLOWLIST = [
   'smartrecruiters.com',
   'jobvite.com',
   'myworkdayjobs.com',
+  'myworkdaysite.com',
   'recruitee.com',
   'workable.com',
   'icims.com',
@@ -45,6 +48,16 @@ const DEFAULT_ATS_ALLOWLIST = [
   'jazz.co',
   'bamboohr.com',
   'teamtailor.com',
+  'paycomonline.net',
+  'paylocity.com',
+  'careers.hibob.com',
+  'join.com',
+  'hirehive.com',
+  'recruitmentplatform.com',
+  'taleez.com',
+  'kula.ai',
+  'careers-page.com',
+  'wellfound.com',
 ];
 
 /** @type {Record<string, number>} */
@@ -67,16 +80,26 @@ export function classifyTrustLevel(score) {
   return 'low';
 }
 
+const normalizeHostname = (raw) => (typeof raw === 'string' ? raw.trim().toLowerCase().replace(/\.+$/, '') : '');
+
 /**
- * Check whether a URL string is well-formed and uses http(s).
+ * Check whether a URL string is well-formed, uses http(s), and carries no embedded credentials.
  *
  * @param {string} url
  * @returns {{ valid: boolean, flag?: string }}
  */
 export function validateUrl(url) {
+  if (typeof url !== 'string') {
+    return { valid: false, flag: 'invalid_url' };
+  }
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      || !parsed.hostname
+      || parsed.username
+      || parsed.password
+    ) {
       return { valid: false, flag: 'invalid_url' };
     }
     return { valid: true };
@@ -89,17 +112,49 @@ export function validateUrl(url) {
  * Check whether a hostname matches or is a subdomain of any entry in a
  * domain list.  E.g. hostname "abc.bit.ly" matches blocklist entry "bit.ly".
  *
- * @param {string} hostname — lowercased hostname from URL
+ * @param {string} hostname — hostname from URL
  * @param {string[]} domainList
  * @returns {boolean}
  */
 export function matchesDomainList(hostname, domainList) {
-  for (const domain of domainList) {
-    if (hostname === domain || hostname.endsWith('.' + domain)) {
+  const host = normalizeHostname(hostname);
+  if (!host || !Array.isArray(domainList)) return false;
+  for (const entry of domainList) {
+    const domain = normalizeHostname(entry);
+    if (domain && (host === domain || host.endsWith('.' + domain))) {
       return true;
     }
   }
   return false;
+}
+
+
+/**
+ * ASCII-fold a company name for comparison against a hostname.
+ *
+ * NFD is the right tool HERE and the wrong one in foldStatusInput()
+ * (tracker-utils.mjs, #2705). There the fold must not collapse distinct
+ * identities — Żubr must never become Zubr. Here we are deliberately comparing
+ * against an ASCII hostname, so folding to the ASCII base letter is the whole
+ * point: "societegenerale.com" IS the ASCII folding of "Société Générale".
+ *
+ * The previous `[^a-z0-9 ]` strip DELETED accented letters instead of folding
+ * them, so "Société Générale" became "socit gnrale" and matched neither the
+ * slug nor any word of its own domain (#2924).
+ *
+ * @param {string} company
+ * @returns {string} Lowercased, space-separated ASCII, or '' when nothing Latin remains.
+ */
+export function asciiFoldForHostname(company) {
+  // punctuation: 'delete', not the shared default of 'space'. Deliberate, and
+  // the reason this migration was not a straight swap (#3040): the word-level
+  // check below matches any word of 3+ chars, so turning punctuation into a
+  // separator would CREATE words that were never there —
+  // "Smith&Jones" -> [smith, jones], and `smith` substring-matches
+  // smithfield.com, so a mismatch that should be flagged silently is not.
+  // Fewer false penalties is the safe direction in general; on a legitimacy
+  // validator, the flag NOT firing is the failure that costs something.
+  return asciiFold(company, { punctuation: 'delete' });
 }
 
 /**
@@ -116,7 +171,12 @@ export function matchesDomainList(hostname, domainList) {
 export function companyMatchesHostname(company, hostname) {
   if (!company || !hostname) return true; // can't evaluate → no flag
 
-  const normalized = company.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+  const normalized = asciiFoldForHostname(company);
+  // Nothing Latin survived (a CJK, Cyrillic, Greek, … name). Deliberate, not
+  // an oversight: hostnames are effectively ASCII, so such a name can never
+  // appear in one and the absence of a match proves nothing. "Working" here
+  // would flag every non-Latin company posting on its own legitimate domain —
+  // trading a silent skip for a systematic false positive (#2924).
   if (!normalized) return true;
 
   // Full slug check (all spaces removed)
@@ -145,28 +205,25 @@ export function companyMatchesHostname(company, hostname) {
  */
 export function buildTrustValidator(config) {
   // Disabled or absent config → return a no-op that gives every job 100/high
-  if (!config || config.enabled === false) {
+  if (!config || typeof config !== 'object' || config.enabled === false) {
     return () => ({ score: 100, flags: [], level: /** @type {const} */ ('high') });
   }
 
-  const suspiciousDomains = (Array.isArray(config.suspicious_domains)
-    ? config.suspicious_domains
-    : DEFAULT_SUSPICIOUS_DOMAINS)
-    .map(d => String(d).toLowerCase().trim())
+  const normalizeDomainList = (list, fallback) => (Array.isArray(list) ? list : fallback)
+    .filter((d) => typeof d === 'string')
+    .map((d) => normalizeHostname(d))
     .filter(Boolean);
 
-  const atsAllowlist = (Array.isArray(config.ats_allowlist)
-    ? config.ats_allowlist
-    : DEFAULT_ATS_ALLOWLIST)
-    .map(d => String(d).toLowerCase().trim())
-    .filter(Boolean);
+  const suspiciousDomains = normalizeDomainList(config.suspicious_domains, DEFAULT_SUSPICIOUS_DOMAINS);
+  const atsAllowlist = normalizeDomainList(config.ats_allowlist, DEFAULT_ATS_ALLOWLIST);
 
   return (job) => {
     /** @type {string[]} */
     const flags = [];
     let score = 100;
 
-    const url = typeof job.url === 'string' ? job.url.trim() : '';
+    const entry = job && typeof job === 'object' ? job : {};
+    const url = typeof entry.url === 'string' ? entry.url.trim() : '';
 
     // Rule 1 — Missing URL
     if (!url) {
@@ -187,10 +244,10 @@ export function buildTrustValidator(config) {
       return { score: clamped, flags, level: classifyTrustLevel(clamped) };
     }
 
-    // Parse hostname for domain checks
+    // Parse normalized hostname for domain checks
     let hostname = '';
     try {
-      hostname = new URL(url).hostname.toLowerCase();
+      hostname = normalizeHostname(new URL(url).hostname);
     } catch {
       // Already validated above, but guard defensively
       const clamped = Math.max(0, score);
@@ -204,7 +261,7 @@ export function buildTrustValidator(config) {
     }
 
     // Rule 4 — Company ↔ domain mismatch (skip for ATS-hosted URLs)
-    const company = typeof job.company === 'string' ? job.company.trim() : '';
+    const company = typeof entry.company === 'string' ? entry.company.trim() : '';
     if (company && !matchesDomainList(hostname, atsAllowlist)) {
       if (!companyMatchesHostname(company, hostname)) {
         flags.push('company_domain_mismatch');

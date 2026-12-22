@@ -1,245 +1,531 @@
 #!/usr/bin/env node
 
 /**
- * reserve-report-num.mjs — Atomically reserve the next report number.
+ * reserve-report-num.mjs - shared atomic report-number allocator.
  *
- * Fixes the race condition described in #749: when two Claude Code windows
- * (or batch workers) run simultaneously they each compute `max(existing)+1`
- * independently and collide on the same report-number slot.
+ * The CLI and every evaluator use the exported API below. Reservations account
+ * for report files, reservation sentinels, tracker row IDs, report links in
+ * the tracker, and tracker numbers the ledgers still name after their row was
+ * deleted or merged away (status-log.tsv, follow-ups.md,
+ * salary-observations.tsv, contacts.tsv). The tracker scan and sentinel
+ * creation run under the same lock as tracker writers, while O_CREAT|O_EXCL
+ * keeps claims atomic across processes.
  *
- * ## How it works
- *
- * Uses `fs.writeFileSync(path, data, { flag: 'wx' })` — which maps to
- * `open(O_CREAT|O_EXCL)` on POSIX and `CreateFile(CREATE_NEW)` on Windows —
- * to create a sentinel file atomically.  If two processes try to claim the
- * same number simultaneously only one succeeds; the loser increments and
- * retries.  No external lock daemon or advisory file is needed.
- *
- * The sentinel is a zero-byte marker named `NNN-RESERVED.md` inside
- * `reports/`.  The caller (mode file or agent) must:
- *   1. Run this script to get a number.
- *   2. Write the real report file `NNN-{slug}-{date}.md`.
- *   3. Delete the sentinel (or let verify-pipeline.mjs GC it on next run).
- *
- * ## Usage
- *
+ * Usage:
  *   node reserve-report-num.mjs
- *   # stdout: 035           (zero-padded, 3 digits)
- *
  *   node reserve-report-num.mjs --count 8
- *   # stdout: 042-049       (reserves a contiguous range — for multi-agent
- *   #                        fan-outs: reserve first, hand each parallel
- *   #                        worker its own number. On collision the whole
- *   #                        range restarts past the taken slot, so skipped
- *   #                        numbers become permanent gaps — expected, not
- *   #                        corruption. Range protection follows the normal
- *   #                        sentinel TTL: reserve right before spawning.)
- *
  *   node reserve-report-num.mjs --release 035
  *   node reserve-report-num.mjs --release 042-049
- *   # Deletes the sentinel(s) (call after writing the real report(s)).
- *
  *   node reserve-report-num.mjs --gc
- *   # Removes all stale sentinels older than MAX_SENTINEL_AGE_MS.
- *   # Called automatically by verify-pipeline.mjs.
  *
- * The script exits with code 0 on success, non-zero on fatal error.
+ * Unrecognized arguments are rejected (exit 1, nothing reserved).
  */
 
-import { readdirSync, writeFileSync, unlinkSync, statSync, existsSync, mkdirSync } from 'fs';
-import { join, dirname } from 'path';
+import {
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
+  openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
+} from 'fs';
+import { randomUUID } from 'crypto';
+import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { getCareerOpsRoot, resolveBatchStatePaths } from './path-resolver.mjs';
+import {
+  extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
+} from './tracker-parse.mjs';
+import {
+  acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
+} from './tracker-utils.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const REPORTS_DIR = process.env.CAREER_OPS_REPORTS_DIR || join(__dirname, 'reports');
-
-// Sentinels older than this are considered stale and may be GC'd.
-// 4 hours covers any reasonable interactive or batch session.
+const ROOT = getCareerOpsRoot();
 const MAX_SENTINEL_AGE_MS = 4 * 60 * 60 * 1000;
-
-// Maximum number of retries before giving up (guards against pathological
-// contention — in practice 2-3 parallel windows will resolve in < 5 tries).
 const MAX_RETRIES = 50;
-
-// Maximum range size for --count (guards typos like --count 800).
 const MAX_COUNT = 50;
+const RESERVATION_TOKEN = Symbol('career-ops-report-reservation-token');
+const USAGE_LINES = [
+  'Usage: node reserve-report-num.mjs [--count <1-N>] [--release <NNN>[-<MMM>]] [--gc]',
+  '',
+  '  (no flags)                Reserve 1 report number (default)',
+  `  --count <1-${MAX_COUNT}>            Reserve N report numbers, printed as a range`,
+  '  --release <NNN>[-<MMM>]  Release a previously reserved number or range',
+  '  --gc                      Garbage-collect stale reservation sentinels',
+  '',
+];
 
-// ── helpers ─────────────────────────────────────────────────────────────────
-
-function pad(n) {
-  return String(n).padStart(3, '0');
+/** Format a report ID with a minimum width of three digits. */
+export function formatReportNumber(num) {
+  if (!Number.isSafeInteger(num) || num < 1) {
+    throw new TypeError(`Report number must be a positive integer, got ${num}`);
+  }
+  return String(num).padStart(3, '0');
 }
 
-/** Return the highest numeric slot currently taken in reports/ (files + sentinels). */
-function maxSlot() {
-  if (!existsSync(REPORTS_DIR)) return 0;
-  const entries = readdirSync(REPORTS_DIR);
-  let max = 0;
-  for (const name of entries) {
-    const m = name.match(/^(\d{3})-/);
-    if (m) max = Math.max(max, parseInt(m[1], 10));
+function reportsDirFor(options = {}) {
+  return resolve(options.reportsDir
+    || process.env.CAREER_OPS_REPORTS_DIR
+    || join(options.rootDir || ROOT, 'reports'));
+}
+
+function trackerPathFor(options = {}) {
+  return options.trackerPath
+    ? canonicalizeTrackerPath(options.trackerPath)
+    : resolveTrackerPath(options.rootDir || ROOT);
+}
+
+// Read where batch-runner.sh writes it, in the checkout, and the data root's
+// copy too, as merge-tracker.mjs reads them. With the data root elsewhere, a
+// reservation made by hand read a file that never exists and handed out
+// numbers the runner recorded as failed.
+function batchStateFilesFor(options = {}) {
+  const explicit = options.batchStateFile || process.env.CAREER_OPS_BATCH_STATE;
+  return explicit ? [resolve(explicit)] : resolveBatchStatePaths(options.rootDir || ROOT);
+}
+
+// Mirrors merge-tracker.mjs's loadFailedReportNumbers: a report number the
+// batch runner itself recorded as "failed" must not be handed out again, or
+// the two scripts disagree by construction — this script re-issues the
+// number, then merge-tracker.mjs refuses to merge a tracker line for it.
+function occupiedFromFailedBatchState(batchStateFiles) {
+  const failed = new Set();
+  for (const batchStateFile of batchStateFiles) {
+    if (!existsSync(batchStateFile)) continue;
+    for (const line of readFileSync(batchStateFile, 'utf-8').split(/\r?\n/)) {
+      if (!line.trim() || line.startsWith('id\t')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 6) continue;
+      const status = cols[2];
+      const reportNum = cols[5];
+      if (status === 'failed' && reportNum && reportNum !== '-') {
+        // Digits only, positive, safe: parseInt would accept "12abc" and
+        // 9007199254740992, and an unsafe number in the occupied set makes
+        // reserveReportNumbers throw "No safe report-number range remains".
+        const n = /^\d+$/.test(reportNum) ? Number(reportNum) : NaN;
+        if (Number.isSafeInteger(n) && n > 0) failed.add(n);
+      }
+    }
   }
+  return failed;
+}
+
+// A bare date file is not a report. `scan-ats-full.mjs --md-out reports/` writes
+// its digest as `reports/YYYY-MM-DD.md`, which matches `/^(\d+)-/` and is read
+// as report #2026 — pushing every later reservation to 2027+, silently and
+// permanently.
+//
+// Deliberately narrow: report filenames in the wild are not all
+// `NNN-slug-DATE.md` (`1001-taken.md` and `NNN-RESERVED.md` are both real), so
+// requiring a trailing date would drop legitimate occupancy. Exclude only names
+// that are *entirely* a date. See tests/reserve-report-num.test.mjs.
+const BARE_DATE_FILE_RE = /^\d{4}-\d{2}-\d{2}\.md$/;
+
+function occupiedFromReports(reportsDir) {
+  const occupied = new Set();
+  if (!existsSync(reportsDir)) return occupied;
+  for (const name of readdirSync(reportsDir)) {
+    if (BARE_DATE_FILE_RE.test(name)) continue;
+    const match = name.match(/^(\d+)-/);
+    if (!match) continue;
+    const num = parseInt(match[1], 10);
+    if (Number.isInteger(num) && num > 0) occupied.add(num);
+  }
+  return occupied;
+}
+
+function occupiedFromTracker(trackerPath) {
+  const occupied = new Set();
+  if (!existsSync(trackerPath)) return occupied;
+
+  const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
+  // Read every row shape set-status.mjs reads and updates: an indented row or
+  // one with tab-separated cells is still a live application, and its number
+  // must not be handed out again.
+  const parseOptions = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, parseOptions);
+  for (const line of lines) {
+    const row = parseTrackerRow(line, colmap, parseOptions);
+    if (!row) continue;
+    if (row.num > 0) occupied.add(row.num);
+    for (const reportNum of extractTrackerReportNumbers(row.report)) {
+      if (reportNum > 0) occupied.add(reportNum);
+    }
+  }
+  return occupied;
+}
+
+// Tracker numbers the ledgers still key on. `tracker.mjs delete` and
+// dedup-tracker.mjs remove a row but leave its status-log lines, follow-ups,
+// salary observations and contacts under its old number. Handing that number
+// to a new row would give the new application the old one's history, so a
+// number any of them still names stays taken even once its row is gone.
+const LEDGER_NUM_RE = /^\d+$/;
+// The three non-table line shapes followup-cadence.mjs reads an application
+// number from: a legacy bullet (`- 2026-10-09 · #12 Acme — note`, BULLET_RE),
+// a pin (`- next #12 2026-10-20`, OVERRIDE_RE) and a clear
+// (`- cleared #12 2026-10-21`, CLEARED_RE). Any other `#N` in the file is
+// prose, not a reference.
+const FOLLOWUP_LINE_NUM_RES = [
+  /^-\s+\d{4}-\d{2}-\d{2}\s+·\s+#(\d+)\s/,
+  /^-\s+(?:next|cleared)\s+#(\d+)\s+\d{4}-\d{2}-\d{2}/i,
+];
+
+function ledgerPathsFor(trackerPath, options = {}) {
+  const dataDir = join(options.rootDir || ROOT, 'data');
+  return {
+    // Beside the tracker, as lib/status-hooks.mjs statusLogPath() writes it.
+    statusLog: join(dirname(trackerPath), 'status-log.tsv'),
+    // Every place a follow-up can land. A status change seeds it beside the
+    // tracker (lib/status-hooks.mjs seedFollowupOnApplied); followup-seed and
+    // the readers default to the data root's data/follow-ups.md or honor
+    // CAREER_OPS_FOLLOWUPS. These are one file in the default layout and
+    // split when the tracker lives elsewhere, so count each distinct one.
+    followups: [...new Set([
+      process.env.CAREER_OPS_FOLLOWUPS,
+      join(dataDir, 'follow-ups.md'),
+      join(dirname(trackerPath), 'follow-ups.md'),
+    ].filter(Boolean).map(p => resolve(p)))],
+    salary: join(dataDir, 'salary-observations.tsv'),
+    contacts: join(dataDir, 'contacts.tsv'),
+  };
+}
+
+// A missing ledger is normal (most installs never write one). Any other read
+// failure propagates: treating an unreadable ledger as empty is exactly how a
+// number it names would be handed out again.
+function readLines(path) {
+  try {
+    return readFileSync(path, 'utf-8').split(/\r?\n/);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw err;
+  }
+}
+
+function addLedgerNum(occupied, cell) {
+  const raw = String(cell ?? '').trim();
+  if (!LEDGER_NUM_RE.test(raw)) return;
+  const n = Number(raw);
+  if (Number.isSafeInteger(n) && n > 0) occupied.add(n);
+}
+
+export function occupiedTrackerNumbersFromLedgers(trackerPath, options = {}) {
+  const occupied = new Set();
+  const paths = ledgerPathsFor(trackerPath, options);
+  // status-log.tsv and salary-observations.tsv: tracker# in column 1.
+  for (const path of [paths.statusLog, paths.salary]) {
+    for (const line of readLines(path)) addLedgerNum(occupied, line.split('\t')[0]);
+  }
+  // contacts.tsv: tracker# in column 8, `-` for no application.
+  for (const line of readLines(paths.contacts)) addLedgerNum(occupied, line.split('\t')[7]);
+  // follow-ups.md: table rows are `| num | appNum | ...`.
+  for (const line of paths.followups.flatMap(readLines)) {
+    if (line.startsWith('|')) {
+      const parts = line.split('|');
+      if (LEDGER_NUM_RE.test(String(parts[1] ?? '').trim())) addLedgerNum(occupied, parts[2]);
+      continue;
+    }
+    for (const re of FOLLOWUP_LINE_NUM_RES) {
+      const m = line.match(re);
+      if (m) { addLedgerNum(occupied, m[1]); break; }
+    }
+  }
+  return occupied;
+}
+
+function collectOccupied(reportsDir, trackerPath, batchStateFiles, options) {
+  const occupied = occupiedFromReports(reportsDir);
+  for (const num of occupiedFromTracker(trackerPath)) occupied.add(num);
+  for (const num of occupiedFromFailedBatchState(batchStateFiles)) occupied.add(num);
+  for (const num of occupiedTrackerNumbersFromLedgers(trackerPath, options)) occupied.add(num);
+  return occupied;
+}
+
+function highestNumber(numbers) {
+  let max = 0;
+  for (const num of numbers) max = Math.max(max, num);
   return max;
 }
 
-/**
- * One readdir pass → Set of numeric prefixes currently occupying slots
- * (e.g. "042" from "042-acme-2026-07-02.md" or "042-RESERVED.md").
- * Advisory only — real atomicity comes from claimSlot's O_CREAT|O_EXCL write.
- */
-function takenPrefixes() {
-  const taken = new Set();
-  if (!existsSync(REPORTS_DIR)) return taken;
-  for (const name of readdirSync(REPORTS_DIR)) {
-    const m = name.match(/^(\d+)-/);
-    if (m) taken.add(m[1]);
-  }
-  return taken;
+function sentinelPath(reportsDir, num) {
+  return join(reportsDir, `${formatReportNumber(num)}-RESERVED.md`);
 }
 
-/**
- * Attempt to atomically claim slot `n`. Returns true on success.
- * `taken` is an optional pre-scanned Set from takenPrefixes(); without it,
- * the occupancy pre-check scans REPORTS_DIR itself. Either way the check is
- * only advisory — the 'wx' write below is what guarantees atomicity.
- */
-function claimSlot(n, taken = null) {
-  // Check if any file (real report or sentinel) already occupies this slot
-  const occupied = taken
-    ? taken.has(pad(n))
-    : existsSync(REPORTS_DIR) && readdirSync(REPORTS_DIR).some(name => name.startsWith(`${pad(n)}-`));
-  if (occupied) return false;
-
-  const sentinel = join(REPORTS_DIR, `${pad(n)}-RESERVED.md`);
+function claimSlot(reportsDir, num, occupied, token) {
+  if (occupied.has(num)) return false;
   try {
-    // 'wx' = O_CREAT | O_EXCL — fails if file already exists.
-    writeFileSync(sentinel, '', { flag: 'wx' });
+    writeFileSync(sentinelPath(reportsDir, num), JSON.stringify({
+      pid: process.pid,
+      token,
+      created_at: new Date().toISOString(),
+    }), { flag: 'wx' });
     return true;
   } catch (err) {
-    if (err.code === 'EEXIST') return false; // another process beat us
-    throw err; // unexpected FS error
+    if (err?.code === 'EEXIST') return false;
+    throw err;
   }
 }
 
-/** Release (delete) the sentinel for slot `n`. */
-function releaseSlot(n) {
-  const sentinel = join(REPORTS_DIR, `${pad(n)}-RESERVED.md`);
-  if (existsSync(sentinel)) unlinkSync(sentinel);
+const UNSAFE_SENTINEL = Symbol('unsafe-sentinel');
+
+function readSentinelOwner(sentinel) {
+  let fd;
+  try {
+    const st = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!st) return null;
+    if (st.isSymbolicLink() || !st.isFile()) return UNSAFE_SENTINEL;
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    fd = openSync(sentinel, flags);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile() || fdStat.size > 65536) return UNSAFE_SENTINEL;
+    return JSON.parse(readFileSync(fd, 'utf-8'));
+  } catch (err) {
+    if (err?.code === 'ELOOP') return UNSAFE_SENTINEL;
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+function releaseSlot(reportsDir, num, { token, force = false } = {}) {
+  const sentinel = sentinelPath(reportsDir, num);
+  try {
+    const owner = readSentinelOwner(sentinel);
+    if (owner === UNSAFE_SENTINEL) return false;
+    if (!force && owner?.token !== token) return false;
+    const unlinkStat = lstatSync(sentinel, { throwIfNoEntry: false });
+    if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) return false;
+    unlinkSync(sentinel);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+function processIsAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
 }
 
 /**
- * Reserve `count` contiguous slots. All-or-nothing per attempt: if any slot
- * in the candidate range is already taken, release the slots claimed so far
- * and restart past the collision. Each slot claim is individually atomic
- * (O_CREAT|O_EXCL), which is all the pipeline needs — contiguity is an
- * ergonomic property, not a correctness one. Skipped numbers become
- * permanent gaps; report numbers are opaque IDs, so gaps are harmless.
- * Returns the array of reserved numbers, or null if MAX_RETRIES attempts
- * were exhausted. Terminates under contention: `base` strictly advances
- * past every collision, so two racing ranges can never livelock.
+ * Reserve one or more contiguous report IDs.
+ *
+ * @param {number} [count=1] Number of IDs to reserve (1-50).
+ * @param {object} [options] Path and lock overrides.
+ * @returns {Promise<number[]>} Reserved numeric IDs.
  */
-function reserveRange(count) {
-  let base = maxSlot() + 1;
-  let tries = 0;
-  // One directory scan per attempt, shared by every per-slot check;
-  // refreshed only after a collision forces a retry.
-  let taken = takenPrefixes();
-  while (tries < MAX_RETRIES) {
-    const claimed = [];
-    let failedAt = -1;
-    for (let n = base; n < base + count; n++) {
-      if (claimSlot(n, taken)) {
-        claimed.push(n);
-      } else {
-        failedAt = n;
-        break;
-      }
-    }
-    if (failedAt === -1) return claimed;
-    for (const n of claimed) releaseSlot(n);
-    base = failedAt + 1;
-    tries++;
-    taken = takenPrefixes();
+export async function reserveReportNumbers(count = 1, options = {}) {
+  if (!Number.isInteger(count) || count < 1 || count > MAX_COUNT) {
+    throw new RangeError(`Reservation count must be an integer from 1 to ${MAX_COUNT}`);
   }
-  return null;
+
+  const reportsDir = reportsDirFor(options);
+  const trackerPath = trackerPathFor(options);
+  const batchStateFiles = batchStateFilesFor(options);
+  mkdirSync(reportsDir, { recursive: true });
+
+  const lock = await acquireTrackerLock(trackerLockDirFor(trackerPath), {
+    timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
+    retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
+    staleMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_STALE_MS) || 10 * 60_000,
+    tracker: trackerPath,
+    ...options.lockOptions,
+  });
+
+  try {
+    let occupied = collectOccupied(reportsDir, trackerPath, batchStateFiles, options);
+    let base = highestNumber(occupied) + 1;
+    const token = randomUUID();
+
+    for (let tries = 0; tries < MAX_RETRIES; tries++) {
+      const end = base + (count - 1);
+      if (!Number.isSafeInteger(base) || !Number.isSafeInteger(end)) {
+        throw new RangeError('No safe report-number range remains');
+      }
+      const claimed = [];
+      let failedAt = null;
+      for (let num = base; num <= end; num++) {
+        if (claimSlot(reportsDir, num, occupied, token)) {
+          claimed.push(num);
+        } else {
+          failedAt = num;
+          break;
+        }
+      }
+      if (failedAt == null) {
+        Object.defineProperty(claimed, RESERVATION_TOKEN, { value: token });
+        return claimed;
+      }
+
+      for (const num of claimed) releaseSlot(reportsDir, num, { token });
+      occupied = collectOccupied(reportsDir, trackerPath, batchStateFiles, options);
+      base = Math.max(failedAt + 1, highestNumber(occupied) + 1);
+    }
+  } finally {
+    lock.release();
+  }
+
+  throw new Error(`Could not claim ${count} report slot(s) after ${MAX_RETRIES} retries`);
 }
 
-/** GC stale sentinels (no real report was written within MAX_SENTINEL_AGE_MS). */
-function gc() {
-  if (!existsSync(REPORTS_DIR)) return;
+/**
+ * Release reservation sentinels after report creation or on failure.
+ * Only the array returned by reserveReportNumbers owns its sentinels. The CLI
+ * uses force mode as an explicit administrative cleanup path.
+ */
+export async function releaseReportNumbers(numbers, options = {}) {
+  const reportsDir = reportsDirFor(options);
+  const values = Array.isArray(numbers) ? numbers : [numbers];
+  for (const num of values) {
+    if (!Number.isSafeInteger(num) || num < 1) {
+      throw new TypeError(`Report number must be a positive integer, got ${num}`);
+    }
+  }
+  const force = options.force === true;
+  const token = options.reservationToken || numbers?.[RESERVATION_TOKEN];
+  if (!force && !token) throw new Error('Reservation ownership token is required for release');
+  if (!existsSync(reportsDir)) return 0;
+
+  const trackerPath = trackerPathFor(options);
+  const lock = await acquireTrackerLock(trackerLockDirFor(trackerPath), {
+    timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
+    retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
+    staleMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_STALE_MS) || 10 * 60_000,
+    tracker: trackerPath,
+    ...options.lockOptions,
+  });
+  try {
+    return values.reduce(
+      (removed, num) => removed + Number(releaseSlot(reportsDir, num, { token, force })),
+      0,
+    );
+  } finally {
+    lock.release();
+  }
+}
+
+/** Remove reservation sentinels older than the configured TTL. */
+export async function gcStaleReportReservations(options = {}) {
+  const reportsDir = reportsDirFor(options);
+  if (!existsSync(reportsDir)) return 0;
+
+  const trackerPath = trackerPathFor(options);
+  const lock = await acquireTrackerLock(trackerLockDirFor(trackerPath), {
+    timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
+    retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
+    staleMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_STALE_MS) || 10 * 60_000,
+    tracker: trackerPath,
+    ...options.lockOptions,
+  });
+  const maxAgeMs = options.maxAgeMs ?? MAX_SENTINEL_AGE_MS;
   const now = Date.now();
   let removed = 0;
-  for (const name of readdirSync(REPORTS_DIR)) {
-    if (!name.endsWith('-RESERVED.md')) continue;
-    const full = join(REPORTS_DIR, name);
-    try {
-      const { mtimeMs } = statSync(full);
-      if (now - mtimeMs > MAX_SENTINEL_AGE_MS) {
-        unlinkSync(full);
-        removed++;
-        process.stderr.write(`reserve-report-num: GC stale sentinel ${name}\n`);
+  try {
+    for (const name of readdirSync(reportsDir)) {
+      if (!/^\d+-RESERVED\.md$/.test(name)) continue;
+      const fullPath = join(reportsDir, name);
+      try {
+        const st = lstatSync(fullPath, { throwIfNoEntry: false });
+        if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+        if (now - st.mtimeMs > maxAgeMs) {
+          const owner = readSentinelOwner(fullPath);
+          if (owner === UNSAFE_SENTINEL || (owner?.pid && processIsAlive(owner.pid))) continue;
+          const unlinkStat = lstatSync(fullPath, { throwIfNoEntry: false });
+          if (!unlinkStat || unlinkStat.isSymbolicLink() || !unlinkStat.isFile()) continue;
+          unlinkSync(fullPath);
+          removed++;
+          process.stderr.write(`reserve-report-num: GC stale sentinel ${name}\n`);
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
       }
-    } catch {
-      // Already gone — fine.
     }
+  } finally {
+    lock.release();
   }
   if (removed > 0) {
     process.stderr.write(`reserve-report-num: removed ${removed} stale sentinel(s)\n`);
   }
+  return removed;
 }
 
-// ── CLI ──────────────────────────────────────────────────────────────────────
+async function runCli() {
+  const args = process.argv.slice(2);
+  const [cmd, arg] = args;
+  const options = {};
 
-const [,, cmd, arg] = process.argv;
-
-if (cmd === '--release') {
-  const m = (arg || '').match(/^(\d{1,3})(?:-(\d{1,3}))?$/);
-  if (!m) {
-    process.stderr.write('Usage: node reserve-report-num.mjs --release <NNN>[-<MMM>]\n');
-    process.exit(1);
+  // Each command takes a fixed number of arguments, including --help / -h so
+  // `--help --bogus` fails fast rather than printing usage with exit 0.
+  const argCounts = new Map([['--count', 2], ['--release', 2], ['--gc', 1], ['--help', 1], ['-h', 1]]);
+  const allowed = cmd === undefined ? 0 : argCounts.get(cmd);
+  const offending = allowed === undefined ? cmd : args[allowed];
+  if (offending !== undefined) {
+    process.stderr.write(`reserve-report-num: unrecognized argument: ${offending}\n${USAGE_LINES.join('\n')}`);
+    return 1;
   }
-  const start = parseInt(m[1], 10);
-  const end = m[2] ? parseInt(m[2], 10) : start;
-  if (end < start) {
-    process.stderr.write('reserve-report-num: --release range end must be >= start\n');
-    process.exit(1);
+
+  if (cmd === '--help' || cmd === '-h') {
+    process.stdout.write(USAGE_LINES.join('\n'));
+    return 0;
   }
-  for (let n = start; n <= end; n++) releaseSlot(n);
-  process.exit(0);
-}
 
-if (cmd === '--gc') {
-  gc();
-  process.exit(0);
-}
-
-// Default (or --count N): reserve the next slot(s).
-let count = 1;
-if (cmd === '--count') {
-  if (!/^\d+$/.test(arg || '')) {
-    process.stderr.write(`Usage: node reserve-report-num.mjs --count <1-${MAX_COUNT}>\n`);
-    process.exit(1);
+  if (cmd === '--release') {
+    const match = (arg || '').match(/^(\d+)(?:-(\d+))?$/);
+    if (!match) {
+      process.stderr.write('Usage: node reserve-report-num.mjs --release <NNN>[-<MMM>]\n');
+      return 1;
+    }
+    const start = parseInt(match[1], 10);
+    const end = match[2] ? parseInt(match[2], 10) : start;
+    const rangeCount = end - start + 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+        || start < 1 || end < start || rangeCount > MAX_COUNT) {
+      process.stderr.write(`reserve-report-num: --release requires a safe ascending range of at most ${MAX_COUNT} slots\n`);
+      return 1;
+    }
+    await releaseReportNumbers(
+      Array.from({ length: rangeCount }, (_, index) => start + index),
+      { ...options, force: true },
+    );
+    return 0;
   }
-  count = parseInt(arg, 10);
-  if (count < 1 || count > MAX_COUNT) {
-    process.stderr.write(`Usage: node reserve-report-num.mjs --count <1-${MAX_COUNT}>\n`);
-    process.exit(1);
+
+  if (cmd === '--gc') {
+    await gcStaleReportReservations(options);
+    return 0;
+  }
+
+  let count = 1;
+  if (cmd === '--count') {
+    if (!/^\d+$/.test(arg || '')) {
+      process.stderr.write(`Usage: node reserve-report-num.mjs --count <1-${MAX_COUNT}>\n`);
+      return 1;
+    }
+    count = parseInt(arg, 10);
+    if (count < 1 || count > MAX_COUNT) {
+      process.stderr.write(`Usage: node reserve-report-num.mjs --count <1-${MAX_COUNT}>\n`);
+      return 1;
+    }
+  }
+
+  try {
+    const numbers = await reserveReportNumbers(count, options);
+    process.stdout.write(count === 1
+      ? `${formatReportNumber(numbers[0])}\n`
+      : `${formatReportNumber(numbers[0])}-${formatReportNumber(numbers[numbers.length - 1])}\n`);
+    return 0;
+  } catch (err) {
+    process.stderr.write(`reserve-report-num: ${err.message}\n`);
+    return 1;
   }
 }
-// Any other/unknown cmd falls through to a single reserve — unchanged
-// legacy behavior.
 
-mkdirSync(REPORTS_DIR, { recursive: true });
-
-const nums = reserveRange(count);
-if (!nums) {
-  process.stderr.write(`reserve-report-num: could not claim ${count} slot(s) after ${MAX_RETRIES} retries\n`);
-  process.exit(1);
+if (isMainModule(import.meta.url)) {
+  process.exitCode = await runCli();
 }
-
-process.stdout.write(
-  count === 1
-    ? pad(nums[0]) + '\n'
-    : `${pad(nums[0])}-${pad(nums[nums.length - 1])}\n`
-);
-process.exit(0);

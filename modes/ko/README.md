@@ -29,22 +29,23 @@
 
 ```yaml
 language:
-  primary: ko
+  output: ko
   modes_dir: modes/ko
 ```
 
-첫 세션에서 Claude에게 이 설정을 확인하라고 알려주세요. 예: "`profile.yml`에 `language.modes_dir`를 설정해뒀어." 이후 Claude는 자동으로 한국어 모드를 사용합니다.
+career-ops 라우터는 매 세션마다 `config/profile.yml`의 `language.modes_dir`를 읽고 `modes/ko/`의 모드를 직접 불러옵니다. 에이전트에게 따로 알려줄 필요가 없습니다.
 
 ## 어떤 모드가 번역되어 있나요?
 
-이번 첫 버전은 영향도가 가장 큰 네 가지 모드를 다룹니다.
+이번 첫 버전은 영향도가 가장 큰 모드를 다룹니다.
 
 | 파일 | 번역 기준 | 역할 |
 |---------|----------------|------|
 | `_shared.md` | `modes/_shared.md` (EN) | 공통 컨텍스트, archetype, 전역 규칙, 한국 채용 시장 특화 맥락 |
-| `gonggo.md` | `modes/oferta.md` (ES) | 채용 공고 전체 평가 (블록 A-F) |
+| `gonggo.md` | `modes/oferta.md` (EN) | 채용 공고 전체 평가 (블록 A-H) |
 | `jiwon.md` | `modes/apply.md` (EN) | 지원서 입력 폼을 채우는 live assistant |
-| `pipeline.md` | `modes/pipeline.md` (ES) | 수집한 채용 공고 URL inbox / Second Brain |
+| `pipeline.md` | `modes/pipeline.md` (EN) | 수집한 채용 공고 URL inbox / Second Brain |
+| `interview/` | `modes/interview/` (EN) | 면접: 준비 계획, 피드백이 있는 연습, 디브리프 |
 
 다른 모드(`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`)는 기존 EN/ES 모드를 그대로 사용합니다. 해당 파일들은 주로 tooling, 경로, 명령어 중심이라 언어와 독립적으로 동작합니다.
 
@@ -103,5 +104,5 @@ language:
 1. 제안을 담은 Issue를 엽니다 (`CONTRIBUTING.md` 참고)
 2. 위 용어집을 따라 문체를 일관되게 유지합니다
 3. 직역이 아니라 자연스러운 한국어로 번역합니다
-4. 구조 요소(블록 A-F, 표, 코드블록, 도구 지시문)는 그대로 유지합니다
+4. 구조 요소(블록 A-H, 표, 코드블록, 도구 지시문)는 그대로 유지합니다
 5. 실제 한국어 채용 공고(원티드, 리멤버, 잡코리아, 사람인, LinkedIn KR 등)로 테스트한 뒤 PR을 보냅니다

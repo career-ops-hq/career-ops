@@ -7,9 +7,13 @@
 //
 // The search API is public but wants a bearer token. The career-site home page
 // is a small (~5 KB) bootstrap document that embeds an ANONYMOUS JWT as
-// `"token":"eyJ…"` — no login, no session cookies needed. Flow per fetch:
+// `"token":"eyJ…"` — no login needed. It ALSO sets session cookies, and some
+// tenants (verified live on careers-kln) reject the search call with
+// "HTTP 401 CSOD Unauthorized" unless those cookies come back alongside the
+// token, so both halves of the bootstrap response matter. Flow per fetch:
 //
-//   1. GET  {origin}/ux/ats/careersite/{siteId}/home?c={corpName}   → extract token
+//   1. GET  {origin}/ux/ats/careersite/{siteId}/home?c={corpName}
+//                                          → extract token AND session cookies
 //   2. POST {origin}/services/x/career-site/v1/search               → page through
 //      body: {careerSiteId, careerSitePageId, pageNumber (1-based), pageSize,
 //             cultureId, cultureName, searchText:"", …empty facet arrays}
@@ -23,6 +27,16 @@
 // shape; the branded corporate page goes in careers_url and the csod.com URL in
 // `api:` (same convention as workday/successfactors).
 
+// Titles arrive HTML-escaped, so the tag strip below is not enough on its own:
+// an undecoded "R&amp;D Engineer" fails the user's own title_filter positive
+// "r&d" and is silently dropped, and a negative like "sales & marketing" never
+// vetoes "Sales &amp; Marketing Lead". Shared decoder, same as softgarden and
+// radancy (#2487, #2921).
+import { decodeEntities } from './_html-entities.mjs';
+import { sleep } from './_http.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
+
 const PAGE_SIZE = 25; // server default; verified OHB serves exactly 25/page
 const MAX_PAGES = 40; // safety cap on request count (40*25 = 1000 postings)
 const MAX_JOBS = 1000; // cap total postings pulled per site
@@ -34,27 +48,53 @@ const PAGE_DELAY_MS = 120; // polite pacing between search requests
  * @returns {{origin: string, siteId: number, corpName: string, homeUrl: string, searchApi: string} | null}
  */
 export function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
+  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  const host = u.host.toLowerCase();
+  // HTTPS only: the bootstrap Set-Cookie values are replayed on the search
+  // request, so an http: entry would put session cookies on the wire in clear.
+  if (u.protocol !== 'https:') return null;
+  if (u.username || u.password || u.port) return null;
+  const host = u.hostname.toLowerCase();
   if (host !== 'csod.com' && !host.endsWith('.csod.com')) return null;
   const m = u.pathname.match(/\/ux\/ats\/careersite\/(\d+)\//i) || u.pathname.match(/\/ux\/ats\/careersite\/(\d+)$/i);
   if (!m) return null;
   const siteId = Number(m[1]);
   const corpName = u.searchParams.get('c') || host.split('.')[0];
+  const origin = `https://${host}`;
   return {
-    origin: u.origin,
+    origin,
     siteId,
     corpName,
-    homeUrl: `${u.origin}/ux/ats/careersite/${siteId}/home?c=${encodeURIComponent(corpName)}`,
-    searchApi: `${u.origin}/services/x/career-site/v1/search`,
+    homeUrl: `${origin}/ux/ats/careersite/${siteId}/home?c=${encodeURIComponent(corpName)}`,
+    searchApi: `${origin}/services/x/career-site/v1/search`,
   };
+}
+
+/**
+ * Build a `Cookie` request header from the bootstrap response's Set-Cookie
+ * headers. Only the leading name=value pair is meaningful on a request;
+ * attributes (path/HttpOnly/Secure/SameSite/Expires) describe storage rules for
+ * a browser jar and are dropped. A repeated name takes its last definition,
+ * mirroring jar semantics. Returns '' when nothing usable was set, which the
+ * caller treats as "send no cookie header at all".
+ * @param {string[]} setCookies @returns {string}
+ */
+export function cookieHeaderFrom(setCookies) {
+  const jar = new Map();
+  for (const raw of Array.isArray(setCookies) ? setCookies : []) {
+    if (typeof raw !== 'string') continue;
+    const pair = raw.split(';', 1)[0].trim();
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue; // no '=', or an empty name — not a cookie
+    jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+  return [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
 }
 
 /**
@@ -109,13 +149,15 @@ export function parseRequisitions(json, cfg) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    const id = r.requisitionId != null ? String(r.requisitionId) : '';
-    const title = String(r.displayJobTitle || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const id = r.requisitionId != null ? String(r.requisitionId).trim() : '';
+    const title = decodeEntities(String(r.displayJobTitle || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!id || !title) continue;
+    const seg = safeEncodeURIComponent(id);
+    if (seg === null) continue;
     out.push({
       id,
       title,
-      url: `${cfg.origin}/ux/ats/careersite/${cfg.siteId}/home/requisition/${id}?c=${encodeURIComponent(cfg.corpName)}`,
+      url: `${cfg.origin}/ux/ats/careersite/${cfg.siteId}/home/requisition/${seg}?c=${encodeURIComponent(cfg.corpName)}`,
       location: cleanLocations(r.locations),
       postedAt: parseCsodDate(r.postingEffectiveDate),
     });
@@ -135,8 +177,9 @@ export default {
   id: 'csod',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
+    const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+    if (!raw) return null;
+    const url = raw.trim();
     // Host check (not a path substring) so evil.com/x.csod.com can't spoof it,
     // and the URL must carry the careersite path shape we know how to drive.
     return resolveConfig({ api: url }) ? { url } : null;
@@ -144,20 +187,45 @@ export default {
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`csod: cannot resolve careersite URL for ${entry.name}`);
+    if (!cfg) throw new Error(`csod: cannot resolve careersite URL for ${entry?.name}`);
 
-    const html = await ctx.fetchText(cfg.homeUrl, { headers: { accept: 'text/html' } });
+    // The bootstrap page yields two things, not one: the anonymous bearer
+    // token, and — on some tenants — the session cookies the search API
+    // insists on. careers-kln rejects an otherwise valid token+body with
+    // "HTTP 401 CSOD Unauthorized" until those cookies come back with it, so
+    // the token alone is not a sufficient credential. Prefer ctx.fetchResponse
+    // to see Set-Cookie; fall back to fetchText when the caller's ctx predates
+    // it (older embedders and test mocks), which keeps the pre-cookie
+    // behaviour intact for tenants that never needed it.
+    //
+    // cfg.homeUrl and cfg.searchApi are both built from the same parsed
+    // origin, so replaying these cookies cannot reach a third-party host.
+    // redirect:'error' on the bootstrap keeps that true: origin validation
+    // covers the URL we ask for, not wherever a 3xx would send us.
+    let html;
+    let cookie = '';
+    if (typeof ctx.fetchResponse === 'function') {
+      const res = await ctx.fetchResponse(cfg.homeUrl, { redirect: 'error', headers: { accept: 'text/html' } });
+      const setCookies = typeof res?.headers?.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      cookie = cookieHeaderFrom(setCookies);
+      html = await res.text();
+    } else {
+      html = await ctx.fetchText(cfg.homeUrl, { redirect: 'error', headers: { accept: 'text/html' } });
+    }
     const token = extractToken(html);
     if (!token) throw new Error(`csod: no anonymous token on ${cfg.homeUrl}`);
 
-    const wait = (ms) => (ctx.sleep ? ctx.sleep(ms) : new Promise((r) => setTimeout(r, ms)));
-    const maxPages = resolveMaxPages(entry);
+    const entryMaxPages = resolveMaxPages(entry);
+    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const maxPages = Math.min(entryMaxPages, ctxCap);
     const jobs = [];
     const seen = new Set();
     let total = null;
+    let stopReason = 'complete';
+    let page = 1;
 
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await wait(PAGE_DELAY_MS);
+    for (; page <= maxPages; page++) {
+      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
       const json = await ctx.fetchJson(cfg.searchApi, {
         method: 'POST',
         redirect: 'error',
@@ -165,6 +233,7 @@ export default {
           'content-type': 'application/json',
           accept: 'application/json',
           authorization: `Bearer ${token}`,
+          ...(cookie ? { cookie } : {}),
         },
         body: JSON.stringify({
           careerSiteId: cfg.siteId,
@@ -185,11 +254,15 @@ export default {
           customFieldRadios: [],
         }),
       });
-      if (total === null) {
-        total = typeof json?.data?.totalCount === 'number' ? json.data.totalCount : null;
+      if (total === null && Number.isFinite(json?.data?.totalCount) && json.data.totalCount >= 0) {
+        total = json.data.totalCount;
       }
       const rows = parseRequisitions(json, cfg);
-      if (rows.length === 0) break;
+      // Rows the source returned, before parseRequisitions() dropped any. The
+      // short-page stop below must use this: a full page with one untitled
+      // requisition would otherwise read as the last page.
+      const rawCount = Array.isArray(json?.data?.requisitions) ? json.data.requisitions.length : 0;
+      if (rawCount === 0) break;
 
       let fresh = 0;
       for (const row of rows) {
@@ -199,13 +272,22 @@ export default {
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
+        if (jobs.length >= MAX_JOBS) {
+          if (total === null || jobs.length < total) stopReason = 'job-cap';
+          break;
+        }
       }
-      // No new ids → server ignored the page number (or we've looped). Stop.
-      if (fresh === 0) break;
-      if (jobs.length >= MAX_JOBS) break;
+      if (stopReason !== 'complete') break;
+      // No new ids on a page that yielded rows → server ignored the page number (or we've looped). Stop.
+      if (rows.length > 0 && fresh === 0) break;
       if (total !== null && page * PAGE_SIZE >= total) break;
-      if (rows.length < PAGE_SIZE) break;
+      if (rawCount < PAGE_SIZE) break;
+      if (page === maxPages && entryMaxPages < ctxCap && (total === null || page * PAGE_SIZE < total)) {
+        stopReason = 'page-cap';
+      }
+    }
+    if (stopReason !== 'complete') {
+      markTruncated(jobs, stopReason, { fetched: jobs.length, ...(total === null ? {} : { total }) });
     }
     return jobs;
   },

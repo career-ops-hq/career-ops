@@ -13,8 +13,8 @@
  * Default tier is 'mid' if no keywords match.
  */
 
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { validateFlags } from './lib/cli-flags.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
 
 /**
  * Classifies a job title into exactly one seniority tier.
@@ -33,7 +33,8 @@ export function classifyTier(title) {
   }
 
   // Preprocess title to avoid false positives with common acronyms
-  let cleanTitle = title
+  // NFC, so a decomposed accent ("Ju\u0301nior") matches the precomposed matchers.
+  let cleanTitle = title.normalize('NFC')
     .replace(/\bA\.I\./ig, 'AI')
     .replace(/\bA\.I\b/ig, 'AI')
     .replace(/\bA\.\s+I\b/ig, 'AI')
@@ -41,6 +42,12 @@ export function classifyTier(title) {
     .replace(/\bI\.T\b/ig, 'IT')
     .replace(/\bI\.\s+T\b/ig, 'IT')
     .replace(/\bi\/o\b/ig, 'IO');
+
+  // "distinguished" is senior only when it modifies a role, not an event or
+  // series ("Distinguished Lecture Series"); up to two qualifiers may sit
+  // between ("Distinguished Software Engineer").
+  const DISTINGUISHED_ROLE = "distinguished\\s+(?:[\\w-]+\\s+){0,2}(?:engineer|scientist|architect|fellow|researcher|developer|professor|lecturer|designer)";
+  const DISTINGUISHED_ROLE_RE = new RegExp(`\\b${DISTINGUISHED_ROLE}\\b`, 'i');
 
   // Define matchers with tier and weight (higher weight wins)
   const matchers = [
@@ -51,8 +58,13 @@ export function classifyTier(title) {
     { pattern: /\bdirector\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bprincipal\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bstaff\b/i, tier: 'senior', weight: 4 },
-    { pattern: /\blead\b/i, tier: 'senior', weight: 4 },
-    { pattern: /\bsenior\b/i, tier: 'senior', weight: 4 },
+    { pattern: /\blead\b(?![\s-]+(?:generation\b|gen\b(?![\s-]*ai\b)))/i, tier: 'senior', weight: 4 },
+    { pattern: /\bsenior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
+    // Spanish and Portuguese spell it with an accent ("Sénior", "Sênior").
+    { pattern: /\bs[eéê]nior\b(?![\s-]+living\b)/i, tier: 'senior', weight: 4 },
+    { pattern: /\b(?:svp|evp)\b/i, tier: 'senior', weight: 4 },
+    { pattern: /\bvice-president\b/i, tier: 'senior', weight: 4 },
+    { pattern: DISTINGUISHED_ROLE_RE, tier: 'senior', weight: 4 },
     { pattern: /\bsr\b/i, tier: 'senior', weight: 4 },
     { pattern: /\bsr\./i, tier: 'senior', weight: 4 },
     { pattern: /\bhead\s+of\b/i, tier: 'senior', weight: 4 },
@@ -63,36 +75,185 @@ export function classifyTier(title) {
     { pattern: /\bmid\b/i, tier: 'mid', weight: 3 },
     { pattern: /\b[a-z]{2,}[\s-](ii)\b/i, tier: 'mid', weight: 3 },
     { pattern: /\b(l4|l5)\b/i, tier: 'mid', weight: 3 },
+    // Portuguese and Spanish "Pleno" is the rung between Júnior and Sênior, so
+    // it is the mid band itself rather than a title with no level word in it
+    // (#8990 review). "A tiempo pleno" is full-time work, not a rung, so that
+    // phrase is left out of the marker.
+    { pattern: /(?<!tiempo\s)\bpleno\b/i, tier: 'mid', weight: 3 },
 
     // Entry Tier (weight 2)
     { pattern: /\bentry-level\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bentry\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bassociate\b/i, tier: 'entry', weight: 2 },
     { pattern: /\bjunior\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bjr\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bj[uú]nior\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bfreshers?\b/i, tier: 'entry', weight: 2 },
+    // "New Grad", "New Graduate" and "Early Career" are explicit. A bare
+    // "Graduate" is left out on purpose: it is also a degree.
+    { pattern: /\bnew[\s-]+grad(?:uate)?s?\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\bearly[\s-]+career\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b[a-z]{2,}[\s-](i)\b/i, tier: 'entry', weight: 2 },
     { pattern: /\b(l1|l2)\b/i, tier: 'entry', weight: 2 },
+    // New-grad hiring labels that main's "new grad" pattern above misses ("New College Grad -
+    // Process Engineer", "Recent Graduate", "University Grad"). Without them these titles
+    // fell through to the 'mid' default and skip_tiers: [mid] dropped them.
+    { pattern: /\bnew\s+college\s+grad(?:uate)?s?\b/i, tier: 'entry', weight: 2 },
+    { pattern: /\b(?:recent|university)\s+grad(?:uate)?s?\b/i, tier: 'entry', weight: 2 },
 
     // Intern Tier (weight 1)
     { pattern: /\binternship\b/i, tier: 'intern', weight: 1 },
     { pattern: /\bintern\b/i, tier: 'intern', weight: 1 },
     { pattern: /\btrainee\b/i, tier: 'intern', weight: 1 },
     { pattern: /\bco-op\b/i, tier: 'intern', weight: 1 },
+    { pattern: /\bapprentice(?:ship)?\b/i, tier: 'intern', weight: 1 },
+    { pattern: /\bworking\s+student\b/i, tier: 'intern', weight: 1 },
+    // German, French, Spanish and Portuguese words for an intern or trainee.
+    { pattern: /\b(?:werkstudent(?:in)?|praktikant(?:in)?|praktikum|azubi|auszubildende[nr]?|stagiaire|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i, tier: 'intern', weight: 1 },
     {
       pattern: {
-        test: (t) => /\bgraduate\b/i.test(t) && /\b(program|scheme)\b/i.test(t)
+        test: (t) => /\bgraduate\b/i.test(t) && /\b(program|scheme)\b/i.test(t),
+        // Position of the level word itself, not of the "program" qualifier.
+        // Deliberately NOT named `search`: overloading a String.prototype method
+        // name on a matcher object makes `pattern.search(title)` read as the
+        // built-in, which coerces its argument to a RegExp — CodeQL flagged it
+        // as regex injection on the CLI's argv-derived title. The regex here is
+        // a literal and nothing is compiled from input, but the name was the
+        // problem, for a reader as much as for the analyzer.
+        levelWordIndex: (t) => t.search(/\bgraduate\b/i)
       },
       tier: 'intern',
       weight: 1
     }
   ];
 
+  // Guard (a): "Associate <senior noun>" resolves to senior. The `associate`
+  // prefix qualifies the seniority band of a senior role; it does not demote it
+  // to entry-level. Checked before the position loop because `associate` always
+  // precedes the senior noun, so the leftmost-marker rule would fire on
+  // `associate` at index 0 and return entry.
+  //
+  // The noun list is CLOSED, and has to stay that way: in plenty of fields
+  // `associate` genuinely does mark the junior variant, and those must keep
+  // resolving to entry — Associate Attorney, Associate Editor, Associate
+  // Producer, Associate Manager, Associate Consultant. A generic "associate
+  // never demotes" rule breaks every one of them.
+  //
+  // The academic ranks are on the list because `associate` names a RANK there
+  // rather than a junior variant: Associate Professor is the rung above
+  // Assistant Professor, and Dean/Provost/Chancellor/Superintendent head an
+  // institution (#3178). The criterion is institution-level head, not
+  // office-level deputy — which is why Registrar, Bursar and Librarian stay
+  // off, along with Rector (a parish `associate rector` IS the junior one).
+  const associateAt = cleanTitle.search(/\bassociate\b/i);
+  if (associateAt >= 0) {
+    // A junior marker that LEADS the title still decides it. "Intern, Associate
+    // Dean of Student Life" is an internship in a dean's office, not a
+    // deanship — the same doctrine the position loop below applies to
+    // "Summer Intern, Director of Product". Without this the guard returns
+    // early and inverts the very harm #3178 is about, on the same board.
+    const juniorAt = cleanTitle.search(/\b(?:intern(?:ship)?|trainee|co-op|graduate|j[uú]nior|jr\.?|entry(?:-level)?|apprentice(?:ship)?|early[\s-]career|new[\s-]grad(?:uate)?|working[\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[aá]gio|estagi[aá]ri[oa])\b/i);
+    if (juniorAt < 0 || juniorAt > associateAt) {
+      const afterAssociate = cleanTitle.slice(associateAt + 'associate'.length);
+      // WHITESPACE only, and at most two words of gap. Both bounds carry
+      // weight. Any comma or dash after `associate` means `associate` is the
+      // role and what follows is a separate clause: "Research Associate -
+      // Professor Smith Laboratory" and "Administrative Associate, Office of
+      // the Dean" are junior roles that a to-end-of-string search reads as
+      // senior. The two-word cap then stops "Office of the Dean" and real
+      // employers named for a noun on this list — Dean & Company (whose entry
+      // title is literally "Associate Consultant"), Dean Foods, Dean Witter,
+      // Provost Umphrey. It also keeps the legal pair honest: bare `counsel`
+      // is off the list because a firm's associate IS the junior lawyer, and
+      // without the bound "Associate Counsel, Office of the General Counsel"
+      // would match `general counsel` from the department name.
+      if (/^\s+(?:[a-z]+\s+){0,2}(director|vice[\s-]+president|vp|principal|partner|chief|head\s+of|professor|dean|provost|chancellor|superintendent|general\s+counsel)\b/i.test(afterAssociate)) {
+        return 'senior';
+      }
+    }
+  }
+
+  // Guard (b): [intern/entry marker] + [programme bridge noun] + [senior role noun]
+  // resolves to senior. "Intern Program Director" manages an intern programme; it is
+  // not itself an internship. The bridge-noun set is a closed list — a generic
+  // adjacency rule breaks "Junior Staff Accountant" (staff is a senior matcher but
+  // not a bridge word for this construction).
+  // "Pleno" is a mid-band word, not a junior one: a programme bridge does not
+  // lift it, because a "Pleno Program Director" is a mid-level title rather
+  // than a director's (#8990 review). It stays out of this list for that
+  // reason, and the position rule below reads it as mid.
+  const levelMarkers = "(?:intern(?:ship)?|trainee|co-op|graduates?|j[u\\u00fa]nior|jr\\.?|entry(?:-level)?|apprentice(?:ship)?|early[\\s-]career|new[\\s-](?:college[\\s-])?grad(?:uate)?s?|working[\\s-]student|freshers?|praktikum|stagiaire|werkstudent(?:in)?|praktikant(?:in)?|azubi|auszubildende[nr]?|becari[oa]|pasante|est[a\\u00e1]gio|estagi[a\\u00e1]ri[oa])";
+  const programBridge = new RegExp(`\\b${levelMarkers}\\s+(?:programs?|programmes?|schemes?|talent|cohort)\\b`, 'i');
+  // An earlier level marker in its own clause ("Intern, Apprenticeship
+  // Programme Director") is the role's level and stays; the guard then does not
+  // run, and the position rule below reads the leftmost marker.
+  const bridgeAt = cleanTitle.search(programBridge);
+  const beforeBridge = bridgeAt > 0 ? cleanTitle.slice(0, bridgeAt) : '';
+  // Any clause of its own before the bridge ("Intern, Office of the ...") marks
+  // the level; the clause need not end right at the bridge. "associate" is an
+  // entry-level role word in its own right, so a leading one keeps its level
+  // too: "Administrative Associate, Office of the Jr. Program Director" is an
+  // associate role, not the director's (#8990 review).
+  // The Pleno rung keeps the full-time exclusion here too: "A tiempo pleno, Jr.
+  // Program Director" says full-time, not mid, so the director decides it
+  // (#8990 review).
+  const earlierLevel = new RegExp(`\\b(?:${levelMarkers}|mid-level|(?<!tiempo\\s)pleno|associate)\\b`, 'i');
+  // The marker must sit in a clause of its own, closed by a real separator:
+  // "Intern, Office of the ..." keeps the level, while "Intern and Graduate
+  // Program Director" is one clause about a programme and stays senior. An
+  // unspaced hyphen is part of a word, not a separator ("Co-op"), the same
+  // reading the role clause below uses (#8922).
+  const bridgeParts = beforeBridge.split(/[,;:|/\u2013\u2014]|\s+-|-\s+/);
+  const independentEarlierMarker = bridgeParts.length > 1 && bridgeParts.slice(0, -1).some((clause) => earlierLevel.test(clause));
+  if (bridgeAt >= 0 && !independentEarlierMarker) {
+    // Only the role clause counts: it runs from the bridge to the next real
+    // separator. A senior word after the separator names the office, not the
+    // role ("Junior Program Analyst, Office of the Director"), and a leading
+    // context clause is not the role either ("Engineering, Intern Program
+    // Director"). A hyphen inside a word ("Vice-President") is no separator.
+    const bridgeMatch = cleanTitle.match(programBridge);
+    const rest = cleanTitle.slice((bridgeMatch?.index ?? 0) + (bridgeMatch?.[0].length ?? 0));
+    // A hyphen straight after "Lead" belongs to "Lead-Generation", which the
+    // senior nouns below already exclude: splitting there would leave a bare
+    // "Lead" and lift the title. Only that word takes the exception, so
+    // "Coordinator - Generation Director" still splits (#8990 review).
+    const sep = rest.search(/[,;:|/\u2013\u2014]|(?<!\blead\s*)(?:\s+-|-\s+)/i);
+    const roleClause = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
+    if (new RegExp(`\\b(chief|svp|evp|vp|vice[\\s-]+president|director|principal|staff|lead(?![\\s-]+(?:generation\\b|gen\\b(?![\\s-]*ai\\b)))|s[eêé]nior(?![\\s-]+living\\b)|sr\\.?|head\\s+of|partner|${DISTINGUISHED_ROLE})\\b`, 'i').test(roleClause)) {
+      return 'senior';
+    }
+  }
+
+  // POSITION decides, not seniority rank. Ranking by weight meant any senior
+  // word anywhere outranked an explicit programme marker, and in real titles
+  // that word is usually naming the team, office or person the role sits beside
+  // — "Summer Intern, Director of Product" is an internship. English job titles
+  // put the level first, so the LEFTMOST marker is the role's own level. That
+  // still reads "Senior Intern Coordinator" as senior: there the senior word
+  // genuinely leads the title.
+  //
+  // This is not cosmetic: scan.mjs drops a posting whose tier is in
+  // `skip_tiers` without naming it, so a junior candidate skipping `senior`
+  // silently lost the internships they were scanning for.
+  //
+  // Weight survives only as the tie-break for two markers at the same offset,
+  // which keeps the longer, more specific pattern of an overlapping pair
+  // (`mid-level` over `mid`, `entry-level` over `entry`).
   let bestMatch = null;
+  let bestIndex = Infinity;
 
   for (const matcher of matchers) {
-    if (matcher.pattern.test(cleanTitle)) {
-      if (!bestMatch || matcher.weight > bestMatch.weight) {
-        bestMatch = matcher;
-      }
+    // Match first: the graduate matcher is a COMPOUND condition (graduate AND
+    // program/scheme), so its position alone would fire on a bare "Graduate
+    // Engineer" that the condition itself rejects.
+    if (!matcher.pattern.test(cleanTitle)) continue;
+    const index = typeof matcher.pattern.levelWordIndex === 'function'
+      ? matcher.pattern.levelWordIndex(cleanTitle)
+      : cleanTitle.search(matcher.pattern);
+    if (index < 0) continue;
+    if (index < bestIndex || (index === bestIndex && matcher.weight > bestMatch.weight)) {
+      bestMatch = matcher;
+      bestIndex = index;
     }
   }
 
@@ -102,19 +263,30 @@ export function classifyTier(title) {
 export default classifyTier;
 
 // CLI and inline test mode
-const isDirect = process.argv[1] &&
-  (path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)));
+const isDirect = isMainModule(import.meta.url);
+
+// The title is the only positional, so `--help` was classified as a job title
+// and answered `mid` at exit 0 (#2852). Validated up front via
+// lib/cli-flags.mjs's validateFlags() (#2775), which also rejects unrecognized
+// flags before --help so `--help --bogus` still errors.
+const KNOWN_FLAGS = ['--test', '--help', '-h'];
+
+const USAGE = `Usage:
+  node classify-tier.mjs "<job-title>"   # print the seniority tier
+  node classify-tier.mjs --test          # run the inline test cases
+  node classify-tier.mjs --help          # show this message
+
+Tiers: intern, entry, mid, senior. Defaults to mid when no keyword matches.`;
 
 if (isDirect) {
   const args = process.argv.slice(2);
+  validateFlags(args, KNOWN_FLAGS, USAGE);
   if (args.includes('--test')) {
     runTests();
   } else if (args.length > 0) {
-    console.log(classifyTier(args[0]));
+    console.log(classifyTier(args.join(' ')));
   } else {
-    console.log('Usage:');
-    console.log('  node classify-tier.mjs "<job-title>"');
-    console.log('  node classify-tier.mjs --test');
+    console.log(USAGE);
   }
 }
 

@@ -6,8 +6,18 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/santifer/career-ops/dashboard/internal/model"
 	"github.com/santifer/career-ops/dashboard/internal/theme"
 )
+
+func TestViewerCurrentStatusPairsLeadsWithRowStatus(t *testing.T) {
+	m := ViewerModel{app: model.CareerApplication{Status: "Interview"}}
+
+	pairs := m.currentStatusPairs()
+	if len(pairs) == 0 || pairs[0].Canonical != "Interview" {
+		t.Fatalf("currentStatusPairs()[0] = %+v, want Interview leading", pairs[0])
+	}
+}
 
 func TestViewerRebuildRenderClampsScrollOffset(t *testing.T) {
 	m := ViewerModel{
@@ -151,5 +161,26 @@ func TestViewerIndentsWrappedBlockquoteLines(t *testing.T) {
 	}
 	if !strings.HasPrefix(lines[1], "  ") {
 		t.Fatalf("expected wrapped blockquote continuation to align with text, got %q", lines[1])
+	}
+}
+
+func TestViewerShowsReportNumberAboveDate(t *testing.T) {
+	m := ViewerModel{
+		lines:  []string{"# Evaluation: X", "", "**Date:** 2026-12-11", "**Score:** 3.9/5"},
+		width:  80,
+		height: 20,
+		theme:  theme.NewTheme("catppuccin-mocha"),
+		app:    model.CareerApplication{ReportNumber: "2587"},
+	}
+	plain := ansi.Strip(strings.Join(m.renderAll(), "\n"))
+	numIdx := strings.Index(plain, "#: 2587")
+	dateIdx := strings.Index(plain, "Date:")
+	if numIdx < 0 || dateIdx < 0 || numIdx > dateIdx {
+		t.Fatalf("expected report number line above Date, got %q", plain)
+	}
+
+	m.app.ReportNumber = ""
+	if strings.Contains(ansi.Strip(strings.Join(m.renderAll(), "\n")), "#:") {
+		t.Fatalf("expected no number line without a report number")
 	}
 }

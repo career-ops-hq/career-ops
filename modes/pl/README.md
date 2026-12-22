@@ -29,22 +29,23 @@ Dodaj w `config/profile.yml`:
 
 ```yaml
 language:
-  primary: pl
+  output: pl
   modes_dir: modes/pl
 ```
 
-Przypomnij o tym Claude'owi podczas pierwszej sesji ("Zajrzyj do `profile.yml`, ustawiłem `language.modes_dir`"). Claude automatycznie użyje polskich trybów.
+Router career-ops w każdej sesji czyta `language.modes_dir` z `config/profile.yml` i sam ładuje tryby z `modes/pl/`. Nie trzeba o tym przypominać agentowi.
 
 ## Które tryby są przetłumaczone?
 
-Ta pierwsza iteracja obejmuje cztery tryby o najwyższym wpływie:
+Ta pierwsza iteracja obejmuje tryby o najwyższym wpływie:
 
 | Plik | Przetłumaczony z | Rola |
 |---------|----------------|------|
 | `_shared.md` | `modes/_shared.md` (EN) | Wspólny kontekst, archetypy, reguły globalne, specyfika polskiego rynku |
-| `oferta.md` | `modes/oferta.md` (ES) | Pełna ocena oferty (Bloki A-F) |
+| `oferta.md` | `modes/oferta.md` (EN) | Pełna ocena oferty (Bloki A-H) |
 | `aplikuj.md` | `modes/apply.md` (EN) | Asystent na żywo do wypełniania formularzy aplikacyjnych |
-| `pipeline.md` | `modes/pipeline.md` (ES) | Inbox URL-i / Second Brain dla zebranych ofert |
+| `pipeline.md` | `modes/pipeline.md` (EN) | Inbox URL-i / Second Brain dla zebranych ofert |
+| `interview/` | `modes/interview/` (EN) | Rozmowy kwalifikacyjne: plan przygotowań, ćwiczenia z feedbackiem, debrief |
 
 Pozostałe tryby (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) zostają w EN/ES. Ich treść to głównie tooling, ścieżki i komendy -- musi pozostać niezależna od języka.
 
@@ -102,5 +103,5 @@ Aby ulepszyć tłumaczenie lub dodać tryb:
 1. Otwórz Issue z propozycją (zobacz `CONTRIBUTING.md`)
 2. Trzymaj się powyższego słownika, aby zachować spójny ton
 3. Tłumacz idiomatycznie -- bez tłumaczenia słowo w słowo
-4. Zachowaj elementy strukturalne (Bloki A-F, tabele, bloki kodu, instrukcje narzędzi) identycznie
+4. Zachowaj elementy strukturalne (Bloki A-H, tabele, bloki kodu, instrukcje narzędzi) identycznie
 5. Przetestuj na prawdziwej polskiej ofercie (Pracuj.pl, No Fluff Jobs, Just Join IT) przed wysłaniem PR-a
