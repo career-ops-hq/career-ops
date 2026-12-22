@@ -59,8 +59,10 @@ export function createPrepProgress({ fetcher = (url, init) => fetch(url, init), 
       const res = await fetcher(PATH, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...next, revision }) });
       const d = await res.json().catch(() => ({}));
       if (res.ok) {
-        base = next;
-        revision = d.revision;
+        // A reply that can't be read leaves the older revision in place. The next
+        // save is then refused once and picks up the current progress.
+        if (d.ticks) receive(d);
+        else base = next;
         unsaved = unsaved.filter((change) => !sent.includes(change));
         show(); // a change dropped while this save carried it is on disk now
         return "";
@@ -77,7 +79,8 @@ export function createPrepProgress({ fetcher = (url, init) => fetch(url, init), 
     async load() {
       const res = await fetcher(PATH);
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(d.error || "Could not read your saved progress.");
+      // Without `ticks` the reply was cut off. Taking it for an empty checklist would erase the saved one.
+      if (!res.ok || !d.ticks) throw new Error(d.error || "Could not read your saved progress.");
       if (loaded) return; // React's development mode loads twice; a late second answer may be out of date
       receive(d);
       loaded = true;
@@ -97,7 +100,9 @@ export function createPrepProgress({ fetcher = (url, init) => fetch(url, init), 
       chain = chain.then(async () => {
         const error = await save().catch(() => NOT_SAVED);
         onSave(error);
-        return !error;
+        // A save before this one may have carried the change already. A newer
+        // change that then fails is reported above, not as this one's failure.
+        return !error || !unsaved.includes(change);
       });
       return chain;
     },

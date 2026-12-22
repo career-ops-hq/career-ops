@@ -31,6 +31,15 @@ export function hasOversizedTask(raw) {
   return tasks.some((list) => Array.isArray(list) && list.some((t) => t && typeof t.text === "string" && t.text.length > MAX_TASK_TEXT));
 }
 
+export const MAX_TASKS = 200;
+
+/** True when one company has more tasks than are kept. Refused for the same
+ *  reason: dropping the last one would lose a task the page shows as saved. */
+export function hasTooManyTasks(raw) {
+  const tasks = raw && typeof raw === "object" && raw.tasks && typeof raw.tasks === "object" ? Object.values(raw.tasks) : [];
+  return tasks.some((list) => Array.isArray(list) && list.length > MAX_TASKS);
+}
+
 /** Coerce untrusted JSON into { ticks, tasks }. Never throws. */
 export function normalizeProgress(raw) {
   const out = { ticks: {}, tasks: {} };
@@ -43,7 +52,7 @@ export function normalizeProgress(raw) {
       if (!Array.isArray(list) || company === "__proto__") continue; // never let a key reach the prototype
       out.tasks[company] = list
         .filter((t) => t && typeof t.id === "string" && typeof t.text === "string")
-        .slice(0, 200)
+        .slice(0, MAX_TASKS)
         .map((t) => ({ id: t.id.slice(0, 40), text: t.text.slice(0, MAX_TASK_TEXT), done: t.done === true }));
     }
   }

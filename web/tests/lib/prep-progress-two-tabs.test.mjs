@@ -161,6 +161,81 @@ test("a second load that answers late doesn't undo a save", async (t) => {
   assert.deepEqual(page.view, saved());
 });
 
+test("a task over the limit is refused, so the page doesn't show it as saved", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: { acme: Array.from({ length: 199 }, (_, i) => task(`t${i}`)) } }));
+  const a = await openPage();
+  const b = await openPage();
+  assert.equal(await a.mutate(addTask("acme", task("from a"))), true);
+  const add = addTask("acme", task("from b"));
+  assert.equal(await b.mutate(add), false);
+  assert.match(b.error, /at most 200 tasks/);
+  b.drop(add); // as the form does, which keeps the draft
+  assert.deepEqual(b.view, saved());
+  assert.equal(saved().tasks.acme.at(-1).id, "from a");
+});
+
+test("a save shows what the server kept, not what was sent", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`item ${i}`, true])), tasks: {} }));
+  const page = await openPage();
+  await page.mutate(tick("one too many"));
+  assert.deepEqual(page.view, saved());
+});
+
+test("after a reply that can't be read, the next save keeps what another tab saved", async (t) => {
+  const { saved } = useRoot(t);
+  let cut = false;
+  const a = await openPage(async (url, init) => {
+    const res = await route(url, init);
+    return cut ? new Response("{", { status: res.status }) : res;
+  });
+  const b = await openPage();
+  cut = true;
+  assert.equal(await a.mutate(tick("a1")), true);
+  cut = false;
+  await b.mutate(tick("b1"));
+  await a.mutate(tick("a2"));
+  assert.deepEqual(saved().ticks, { a1: true, b1: true, a2: true });
+});
+
+test("a cut-off load is an error, not an empty checklist", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: { kept: true }, tasks: {} }));
+  const page = createPrepProgress({ fetcher: (url, init) => (init ? route(url, init) : new Response("{", { status: 200 })), onChange() {} });
+  await assert.rejects(page.load(), /Could not read/);
+  assert.equal(await page.mutate(tick("new")), false);
+  assert.deepEqual(saved().ticks, { kept: true });
+});
+
+test("a change an earlier save carried counts as saved when a newer one then fails", async (t) => {
+  const { saved } = useRoot(t);
+  const waiting = [];
+  let puts = 0;
+  const page = await openPage(async (url, init) => {
+    if (init?.method === "PUT") {
+      if (++puts > 2) throw new Error("offline");
+      await new Promise((go) => waiting.push(go));
+    }
+    return route(url, init);
+  });
+  const reached = async (n) => { while (waiting.length < n) await new Promise((r) => setImmediate(r)); };
+  const a = page.mutate(tick("a"));
+  await reached(1);
+  const b = page.mutate(tick("b"));
+  const c = page.mutate(addTask("acme", task("c")));
+  waiting[0]();
+  await reached(2); // this save carries b and c
+  const d = page.mutate(tick("d"));
+  waiting[1]();
+  assert.deepEqual(await Promise.all([a, b, c, d]), [true, true, true, false]);
+  assert.deepEqual(saved().tasks.acme.map((x) => x.id), ["c"]);
+  assert.equal(page.error, "Could not save your progress.", "the newer change still reports its own failure");
+});
+
 test("nothing is saved before the progress has loaded", async (t) => {
   const { file } = useRoot(t);
   fs.mkdirSync(path.dirname(file), { recursive: true });
