@@ -627,6 +627,14 @@ function parseMarkdownRows(text, diag) {
         if (diag) diag.strayPipes++;
       }
     }
+    // A row still wider than the header could not be folded: no Notes column to
+    // put the extra cells in (a user's own layout), or the header puts more
+    // columns right of Notes than the row has. Every column after the stray
+    // pipe is shifted, so it is corruption like any other and belongs in the
+    // diagnostics rather than in a clean bill of health. Rows below a second
+    // table's header are indexed against the FIRST table's columns by design,
+    // so they are not counted here.
+    if (secondaryFrom === null && parts.length > width && diag) diag.raggedRows++;
     const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
     // Last index holding a real cell. `parts` carries the trailing empty part
     // whether or not the row ended with a pipe, because an unclosed one was
@@ -724,7 +732,7 @@ export function removeRowByNum(content, num) {
 // diagnostics tell the user what to fix at the source (normalize-statuses.mjs,
 // dedup-tracker.mjs).
 function parseTracker(states, ctx) {
-  const diag = { mojibake: 0, scoreInStatus: 0, unknownStatus: 0, badId: 0, badDate: 0, strayPipes: 0 };
+  const diag = { mojibake: 0, scoreInStatus: 0, unknownStatus: 0, badId: 0, badDate: 0, strayPipes: 0, raggedRows: 0 };
   const { rows, layout } = parseMarkdownRows(readFileSync(ctx.mdPath, 'utf-8'), diag);
 
   const usedIds = new Set();
@@ -889,6 +897,7 @@ function reportDiagnostics(diag, ctx) {
   if (diag.badId) ctx.error(`  ${diag.badId} missing/malformed/duplicate id(s), reassigned in the index`);
   if (diag.badDate) ctx.error(`  ${diag.badDate} malformed date(s), kept as-is`);
   if (diag.strayPipes) ctx.error(`  ${diag.strayPipes} row(s) with stray pipes, folded into notes`);
+  if (diag.raggedRows) ctx.error(`  ${diag.raggedRows} row(s) have more cells than the header, so a column after the extra cell is shifted — check the row for a stray pipe`);
   ctx.error('Fix at the source with `node normalize-statuses.mjs` / `node dedup-tracker.mjs`, then re-sync.');
   return total;
 }
