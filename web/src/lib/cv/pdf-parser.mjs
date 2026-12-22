@@ -21,14 +21,17 @@ const NAME_PARTICLES = new Set([
   "ter", "ten", "af", "av", "y", "i", "e",
 ]);
 
+const PROSE_FUNCTION_WORDS = new Set(["For", "To", "In", "With", "Of", "At", "On", "And", "Or"]);
+
 function isLikelyPersonName(text) {
   if (!text || /\d/.test(text)) return false;
   const words = text.split(" ");
   if (words.length === 0 || words.length > 6) return false;
   return words.every((word, idx) => {
     if (idx > 0 && NAME_PARTICLES.has(word)) return true;
+    if (idx > 0 && PROSE_FUNCTION_WORDS.has(word)) return false;
     const segments = word.split("-");
-    return segments.every((seg) => /^\p{Lu}[\p{L}'’.]*$/u.test(seg));
+    return segments.every((seg) => /^[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}'’.]*$/u.test(seg));
   });
 }
 

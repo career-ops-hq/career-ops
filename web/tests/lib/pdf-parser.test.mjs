@@ -192,4 +192,20 @@ test("parseCvTextToMarkdown rejects phone and prose headers while keeping names 
   const particleName = parseCvTextToMarkdown("Maria de la Cruz\nmaria@example.com\nMadrid, Spain");
   assert.equal(particleName.candidate.fullName, "Maria de la Cruz");
   assert.ok(particleName.markdown.includes("# CV -- Maria de la Cruz"));
+
+  const titleCasedProse = parseCvTextToMarkdown("Looking For Work\nExperienced engineer.\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(titleCasedProse.candidate.fullName, undefined);
+  assert.ok(titleCasedProse.markdown.startsWith("# CV\n"));
+
+  const openToOpps = parseCvTextToMarkdown("Open To Opportunities\nBackend developer.\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(openToOpps.candidate.fullName, undefined);
+  assert.ok(openToOpps.markdown.startsWith("# CV\n"));
+
+  const uncasedName = parseCvTextToMarkdown("王小明\nwang@example.com\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(uncasedName.candidate.fullName, "王小明");
+  assert.ok(uncasedName.markdown.includes("# CV -- 王小明"));
+
+  const decomposedName = parseCvTextToMarkdown("Jose\u0301 Doe\njose@example.com\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(decomposedName.candidate.fullName, "Jose\u0301 Doe");
+  assert.ok(decomposedName.markdown.includes("# CV -- Jose\u0301 Doe"));
 });
