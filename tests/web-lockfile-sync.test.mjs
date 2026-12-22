@@ -125,6 +125,9 @@ const compareOne = (v, comparator) => {
   }
   // A partial bound stops where the named part stops: ">1.2" is ">=1.3.0" and
   // "<=1.2" is "<1.3.0"; ">1" is ">=2.0.0" and "<=1" is "<2.0.0".
+  // "<1.2" is npm's "<1.2.0-0" and "<1" is "<1.0.0-0": the boundary and its
+  // prereleases are outside the range.
+  if (patch === null && op === '<') return cmpVersion(v, { nums: [major, minor ?? 0, 0], pre: '0' }) < 0;
   if (patch === null && (op === '>' || op === '<=')) {
     const nums = minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0];
     // ">1" starts at 2.0.0. "<=1" is npm's "<2.0.0-0": the boundary and its
@@ -216,6 +219,8 @@ ok(satisfies('1.0.0', '>*') === false && satisfies('1.0.0', '<x') === false, 'a 
 ok(satisfies('2.0.0-beta.1', '<=1 <2.0.0-beta.10') === false && satisfies('1.9.0', '<=1 <2.0.0-beta.10') === true,
   '<=1 is <2.0.0-0, so a 2.0.0 prerelease is outside it');
 ok(satisfies('2.4.0-beta.1', '1.2.3 - 2.3') === false, 'a partial hyphen upper bound stops before the next minor, prerelease included');
+ok(satisfies('1.2.0-beta.1', '<1.2 >=1.2.0-beta.0') === false && satisfies('1.1.9', '<1.2 >=1.1.0-beta.0') === true,
+  '<1.2 is <1.2.0-0, so a 1.2.0 prerelease is outside it');
 
 // npm's lookup: nested node_modules first, then each parent, then the root.
 const installedFor = (from, name) => {

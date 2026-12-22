@@ -46,6 +46,8 @@ test("the busy pill stays focusable so the dialog can hand focus back", () => {
   // opener. aria-disabled shows the same state without moving focus; the
   // openingRef guard is what actually blocks a second open.
   const button = banner.slice(banner.indexOf("<button onClick={openReport}"), banner.indexOf("</aside>"));
-  assert.doesNotMatch(button, /\sdisabled=\{/);
+  // A bare `disabled` would blur it just the same; aria-disabled and the
+  // Tailwind disabled: variants do not match (the dash or colon is not "=").
+  assert.doesNotMatch(button, /\sdisabled(?=[\s={/>])/);
   assert.match(button, /aria-disabled:opacity-60/);
 });
