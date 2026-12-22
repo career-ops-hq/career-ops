@@ -176,9 +176,14 @@ any copy Git already has:
 
 ```bash
 cd ~/career-data
-git rm --cached --ignore-unmatch .env
-git add .gitignore
-git status --short   # only .gitignore and .env should be staged
+git rm --cached --ignore-unmatch .env && git add .gitignore && git status --short
+```
+
+If `git rm` fails, the line stops there: fix what it reports before you go on, or the next
+commit keeps your keys. Otherwise the status should show `.gitignore` staged, `D  .env` if
+Git was tracking the file, and nothing else staged. Then commit:
+
+```bash
 git commit -m "Ignore .env"
 ```
 
