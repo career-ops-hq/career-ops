@@ -1064,6 +1064,36 @@ func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
 	}
 }
 
+// A stray tab in Notes moves every column to its right, so a row that is complete
+// only with its empty last cells is left out rather than shown under a number, or
+// a status, that tracker-parse.mjs reads elsewhere.
+func TestParseApplicationsSkipsTabRowWithAMovedColumn(t *testing.T) {
+	for _, header := range []string{
+		"| Notes | # | Company | Role | Score | Status | Report | URL |",
+		"| # | Company | Role | Score | Notes | Status | Report | URL |",
+	} {
+		cells := map[string]string{"Notes": "called\t12", "#": "7", "Company": "Example Co", "Role": "Engineer", "Score": "4/5", "Status": "Applied"}
+		row := func(notes string) string {
+			var out []string
+			for _, name := range strings.Split(strings.Trim(header, "| "), " | ") {
+				if name == "Notes" {
+					out = append(out, notes)
+				} else {
+					out = append(out, cells[name])
+				}
+			}
+			return "| " + strings.Join(out, "\t")
+		}
+		tempDir, _ := writeTracker(t, strings.Join([]string{
+			header, "|---|---|---|---|---|---|---|---|", row("called"), row(cells["Notes"]), "",
+		}, "\n"))
+		apps := mustParseApplications(t, tempDir)
+		if len(apps) != 1 || apps[0].Number != 7 || apps[0].Status != "Applied" || apps[0].Notes != "called" {
+			t.Errorf("%s: got %+v, want only #7 Applied with its own note", header, apps)
+		}
+	}
+}
+
 // A pipe row with an empty # cell keeps its columns, also when the header has a
 // column of the user's own and the cell after # holds a number.
 func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {

@@ -266,6 +266,13 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		if len(fields) < width {
 			continue
 		}
+		// Complete only with its empty last cells, and holding a cell too many: a
+		// stray tab in Notes moved every later column. parseTrackerRow folds that
+		// cell back into Notes and set-status.mjs writes at the folded place, so
+		// the row is not guessed at here. With Notes last nothing has moved.
+		if notesAt, ok := cols["notes"]; ok && notesAt < width-1 && len(fields) > width && len(splitTrackerRow(line)) < width {
+			continue
+		}
 		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
 		// characters, so a cell of `3<US>2` would sanitize to `32` and the write
 		// would land on whichever row genuinely holds 32. Sanitization still
