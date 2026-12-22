@@ -36,6 +36,7 @@ import { normalizeReportLink } from './tracker-links.mjs';
 import { defaultPipelinePath, getCareerOpsRoot, pipelineOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
+import { canonicalLockPath } from './lib/lock-path.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
 import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
@@ -245,8 +246,15 @@ function pendingRows(text, section) {
 // bare read here followed by a bare write later silently dropped any offers
 // appended in between — and the .pre-reconcile.bak, copied before they
 // landed, did not have them either.
-function reconcile() {
+function reconcile(lockedPath = null) {
   const { target, linkRoot } = inboxTarget();
+  // The lock guards the file the link named when it was taken. A link
+  // retargeted while this run waited would be written without that lock.
+  if (lockedPath !== null && canonicalLockPath(target) !== lockedPath) {
+    console.error(`❌ ${PIPELINE_FILE} now points somewhere else than when the lock was taken; nothing was changed. Re-run reconcile.`);
+    process.exitCode = 1;
+    return;
+  }
   const source = readFileSync(target, 'utf-8');
   const eol = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
@@ -411,7 +419,8 @@ if (DRY_RUN) {
   reconcile();
 } else {
   try {
-    await withPipelineLock(PIPELINE_FILE, reconcile);
+    const lockedPath = canonicalLockPath(PIPELINE_FILE);
+    await withPipelineLock(lockedPath, () => reconcile(lockedPath));
   } catch (err) {
     if (!(err instanceof LockTimeoutError)) throw err;
     console.error(`❌ ${err.message} — another process is writing pipeline.md; nothing was changed. Re-run once it finishes.`);

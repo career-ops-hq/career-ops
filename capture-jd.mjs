@@ -647,9 +647,16 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
 
   // A lane inbox (CAREER_OPS_PIPELINE) can sit outside the data repo. git add
   // refuses such a path, and the capture in jds/ would go uncommitted with it.
+  // Directories are compared by real path, so an aliased data root still owns
+  // its inbox; the file itself is not resolved, so git sees a symlink as one.
+  const real = (p) => {
+    try { return realpathSync.native(p); } catch { return path.resolve(p); }
+  };
+  const repo = real(dataRoot);
   const inRepo = files.filter((file) => {
-    const rel = path.relative(dataRoot, path.resolve(dataRoot, file));
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    const abs = path.resolve(dataRoot, file);
+    const rel = path.relative(repo, path.join(real(path.dirname(abs)), path.basename(abs)));
+    return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
   });
   if (inRepo.length === 0) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
 
