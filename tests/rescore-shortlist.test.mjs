@@ -355,6 +355,7 @@ test('build-features keeps the previous features.json when the new write fails',
       env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
     });
     assert.ok(exitedNonZero(r), describeSpawn(r, 'the write under the size limit fails'));
+    assert.match(r.stderr, /\bEFBIG\b/, describeSpawn(r, 'the failure is the size limit, not an earlier error'));
     assert.equal(readFileSync(out, 'utf-8'), '[]\n', 'the previous cache is left whole');
   });
 });
