@@ -198,6 +198,30 @@ test('the merge rechecks a tagged link against a row tracked after the import wa
   });
 });
 
+test('the merge recheck names the row that carries the posting link before an unlinked row', () => {
+  const lever = 'https://jobs.lever.co/acme-example/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const tracker = trackerText([
+    '| 1 | 2026-06-01 | Acme Example | Data Engineer | 4.1/5 | Applied | ❌ | — | | |',
+    `| 2 | 2026-06-03 | Acme Example | Data Engineer | 4.0/5 | Applied | ❌ | — | | [lever](${lever}) |`,
+  ]);
+  withRoot({ tracker, csv: 'Company,Title\n' }, (fx) => {
+    const additions = join(fx.root, 'additions');
+    mkdirSync(additions);
+    mkdirSync(join(fx.root, 'batch'), { recursive: true });
+    writeFileSync(join(fx.root, 'batch', 'batch-state.tsv'), BATCH_HEADER);
+    writeFileSync(join(additions, '3-acme-example.tsv'),
+      'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl\n'
+      + `3\t2026-06-05\tAcme Example\tData Engineer\tApplied\tN/A\t❌\t—\tImported\t${lever}?source=LinkedIn\n`);
+    const env = { ...process.env, CAREER_OPS_ROOT: fx.root, CAREER_OPS_TRACKER: fx.trackerPath, CAREER_OPS_ADDITIONS: additions,
+      CAREER_OPS_BATCH_STATE: join(fx.root, 'batch', 'batch-state.tsv'), CAREER_OPS_MERGE_CSV_IMPORT: '1' };
+    delete env.CAREER_OPS_DATA_DIR;
+    const r = spawnSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { encoding: 'utf-8', env, timeout: 60_000 });
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(r.stdout, /already tracked as #2/, describeSpawn(r));
+    assert.equal(rowsOf(readFileSync(fx.trackerPath, 'utf-8')).length, 2);
+  });
+});
+
 test('a stage named like an object property is an unknown stage, not a crash', () => {
   const csv = 'Company,Title,Status\nAcme Example,Analyst,constructor\nGlobex Example,Engineer,Applied\n';
   withRoot({ csv }, (fx) => {
