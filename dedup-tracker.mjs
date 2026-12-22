@@ -32,6 +32,7 @@ import {
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
   stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+  statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
@@ -758,6 +759,23 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
+    // A dated Status cell (`Applied 2026-09-03`) this merge would drop: every
+    // removed row's, and the keeper's own when a promotion replaces it. Its date
+    // is often the only record of when the row reached that state, so the whole
+    // cell moves to the keeper's Notes below, as normalize-statuses does.
+    // A removed cell identical to the one the keeper keeps loses nothing.
+    const keptCell = bestStatus === keeper.status ? String(keeper.status ?? '').trim() : null;
+    const datedCells = [];
+    for (const row of cluster) {
+      const cell = String(row.status ?? '').trim();
+      if (cell === keptCell) continue;
+      if (statusDateInCell(cell) && !datedCells.includes(cell)) datedCells.push(cell);
+    }
+    if (datedCells.length && COLMAP.notes == null) {
+      console.warn(`⚠️  Skipping merge into #${keeper.num}: no Notes column to keep the status date in "${datedCells[0]}".`);
+      continue;
+    }
+
     // Update keeper's status if a removed entry had a more advanced one
     if (bestStatus !== keeper.status) {
       const lineIdx = keeper.lineIdx;
@@ -824,6 +842,22 @@ for (const [company, companyEntries] of groups) {
             ? `${mergedNotes}; ${additions.join('; ')}`
             : additions.join('; ');
         }
+      }
+    }
+
+    // The moved cell goes first, unless Notes already holds an apply date:
+    // parseAppliedDate() takes the first one, and a date the user wrote in
+    // Notes outranks one copied from a Status cell. Loaded only when a dated
+    // cell moves, like the status hooks below.
+    const { parseAppliedDate } = datedCells.length ? await import('./followup-cadence.mjs') : {};
+    for (const cell of datedCells) {
+      if (hasNoteEntry(mergedNotes, cell)) continue;
+      if (parseAppliedDate(mergedNotes)) {
+        // A bare final link needs its terminator once it is no longer last.
+        if (lastLink && mergedNotes.endsWith(lastLink)) mergedNotes += '.';
+        mergedNotes = `${mergedNotes}; ${cell}`;
+      } else {
+        mergedNotes = prependNote(mergedNotes, cell);
       }
     }
 
