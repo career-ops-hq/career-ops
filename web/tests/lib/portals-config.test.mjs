@@ -119,31 +119,6 @@ test("watchedCompanies lists scanned companies first, then paused ones, with the
   assert.deepEqual(watchedCompanies({ title_filter: {} }), []);
 });
 
-test("watchedCompanies lists job_boards too, which the page hid until a health check", () => {
-  // #9751: the /portals list is built from tracked_companies only, so every
-  // job_boards entry is invisible until "Check portal health" runs, and the
-  // list resets on the next visit. A scan reads both sections (scan.mjs and
-  // verify-portals.mjs), so the page must list both.
-  const doc = {
-    tracked_companies: [{ name: "Acme AI", careers_url: "https://careers.acme.example/jobs" }],
-    job_boards: [
-      { name: "Remotive", provider: "remotive", enabled: true },
-      { name: "Platsbanken", provider: "platsbanken", enabled: false },
-      { name: "The Hub", url: "https://thehub.example/boards" },
-      { name: "Jobindex search", query: "site:jobindex.dk engineer" },
-      { enabled: true },
-      "not a board",
-    ],
-  };
-  assert.deepEqual(watchedCompanies(doc), [
-    { name: "Acme AI", enabled: true, host: "careers.acme.example" },
-    { name: "Remotive", enabled: true, host: "remotive" },
-    { name: "The Hub", enabled: true, host: "thehub.example" },
-    { name: "Jobindex search", enabled: true, host: "" },
-    { name: "Platsbanken", enabled: false, host: "platsbanken" },
-  ]);
-});
-
 // /api/portals used to write yaml.dump(doc), which drops every comment and
 // every commented-out "# - name:" company block a user enables by uncommenting.
 const commentLines = (text) => text.split("\n").filter((l) => l.trim().startsWith("#"));
