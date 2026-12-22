@@ -1981,14 +1981,15 @@ const BLOCK_HEADING = String.raw`#{1,4}[ \t]*(?:(?:Block[ \t]+)?[A-H](?![A-Za-z0
 // integrity: flagged`, `Integrity — clean`, a bullet, a quote or a table row.
 // "clean" has to stand alone or lead into its reason, so "Integrity: clean energy
 // is what we stand for" and "Integrity: flagged by two reviews" stay.
+const EMOJI = String.raw`[\p{Extended_Pictographic}\p{Regional_Indicator}][\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200D\uFE0F]*`;
 const INTEGRITY_LABEL_LINE = new RegExp(
-  String.raw`^[ \t>*+#|_\[\x60•-]*(?:(?:[ x]\]|\d+[.)])[ \t][*_\x60|\[ \t]*)?(?:\p{Extended_Pictographic}\uFE0F?[*_\x60 \t]*)?`
+  String.raw`^[ \t>*+#|_\[\x60•-]*(?:(?:[ x]\]|\d+[.)])[ \t][*_\x60|\[ \t]*)?(?:${EMOJI}[*_\x60 \t]*)?`
     + String.raw`(?:posting[ \t]+)?(?:guard[ \t]+)?integrity(?:[ \t]+(?:verdict|check|status))?(?:[*_\x60 \t]*\([^()\n]{0,40}\))?`
-    + String.raw`[*_\x60\] \t]*[:|=—–-][*_\x60:|"'“ \t]*(?:\p{Extended_Pictographic}\uFE0F?[*_\x60 \t]*)?`
+    + String.raw`[*_\x60\] \t]*[:|=—–-][*_\x60:|"'“ \t]*(?:${EMOJI}[*_\x60 \t]*)?`
     + String.raw`(?:clean[*_\x60"'”\]]*(?:[.!,;:][*_\x60]*)?[ \t]*`
     + String.raw`(?:$|(?:no|nothing|none|because|the[ \t]+(?:posting[ \t]+)?guard)\b|[(\[|—–]|-[ \t]|\p{Extended_Pictographic}`
     + String.raw`|(?<=[ \t])[*_\x60]*(?:posting[ \t]+)?legitimacy\b)`
-    + String.raw`|flagged[ \t]*(?:$|[^\p{L}\p{N}\s-]|-[ \t]|(?:for|due|because)\b))[^\n]*(?:\n|$)`,
+    + String.raw`|flagged[*_\x60"'”\]]*[ \t]*(?:$|[^\p{L}\p{N}\s*_\x60"'”\]-]|-[ \t]|(?:for|due|because)\b))[^\n]*(?:\n|$)`,
   'gimu',
 );
 // The Legitimacy tier on the same line is not the guard's to drop: only the
@@ -2006,22 +2007,26 @@ const dropVerdictLines = (text) => text.replace(INTEGRITY_LABEL_LINE, dropVerdic
  * and in Block G. Any other section can hold the same words about the company.
  */
 function withoutVerdictLines(report) {
+  // Where the next section starts, at or after `from`: a heading of one of the
+  // given levels, a block heading, a bold section title or the archived posting.
+  // A heading that is itself a verdict line opens no section.
+  const sectionStart = (from, level) => {
+    const rest = report.slice(from);
+    const jd = JD_HEADING_RE.exec(rest)?.index ?? rest.length;
+    const heading = new RegExp(String.raw`^(?:#{1,${level}}(?!#)|${BLOCK_HEADING}|\*\*[A-Z]\))[^\n]*`, 'gim');
+    for (const m of rest.slice(0, jd).matchAll(heading)) {
+      if (m[0].search(INTEGRITY_LABEL_LINE) !== 0) return from + m.index;
+    }
+    return from + jd;
+  };
   // An H1 at the top is the report's title, unless it already heads a block ("# A) Role").
   const title = new RegExp(String.raw`^\s*(?!${BLOCK_HEADING})#(?!#)[^\n]*`, 'i').exec(report)?.[0].length ?? 0;
-  const first = /^(?:#{1,6}[^\n]|\*\*[A-Z]\))/m.exec(report.slice(title));
-  const g = BLOCK_G_HEADING.exec(report);
-  const headerEnd = Math.min(first ? title + first.index : report.length, g?.index ?? report.length);
+  const headerEnd = sectionStart(title, 6);
   const header = dropVerdictLines(report.slice(0, headerEnd));
+  const g = BLOCK_G_HEADING.exec(report);
   if (!g) return header + report.slice(headerEnd);
   const start = g.index + g[0].length;
-  const level = /^#+/.exec(g[0])[0].length;
-  const isVerdict = (line) => line.search(INTEGRITY_LABEL_LINE) === 0;
-  let end = report.length;
-  for (const m of report.slice(start).matchAll(new RegExp(String.raw`^(?:#{1,${level}}(?!#)|${BLOCK_HEADING}|\*\*[A-Z]\))[^\n]*`, 'gim'))) {
-    if (isVerdict(m[0])) continue;
-    end = start + m.index;
-    break;
-  }
+  const end = sectionStart(start, /^#+/.exec(g[0])[0].length);
   return header + report.slice(headerEnd, start) + dropVerdictLines(report.slice(start, end)) + report.slice(end);
 }
 

@@ -273,6 +273,9 @@ test('withIntegrityLine drops a verdict the model wrote in another spelling', ()
     '**Integrity**: clean, because the guard found nothing',
     '**Integrity**: clean ✅',
     '✅ Integrity: clean',
+    '🧑‍💻 Integrity: clean',
+    '👍🏽 Integrity: clean',
+    '**Integrity**: **flagged** (hidden text)',
     '- 🟢 **Integrity**: clean',
     '**Posting guard integrity:** clean',
     '##  Integrity: clean',
@@ -300,6 +303,7 @@ test('withIntegrityLine keeps a line that only talks about integrity', () => {
     'Integrity: clean energy is what we stand for',
     'Integrity: clean room experience required',
     '- Integrity: flagged by two employee reviews',
+    '- **Integrity**: **flagged** by two employee reviews',
     '| Integrity | flagged as a core value on the careers page |',
   ]) {
     const report = withIntegrityLine(`## G) Posting Legitimacy\n${kept}\n`, findings);
@@ -363,6 +367,13 @@ test('withIntegrityLine drops another spelling only from the header and Block G'
     withIntegrityLine(`${blockB}## G) Posting Legitimacy\n### Signals\nIntegrity: clean\nFresh\n\n${jd}`, findings),
     `# Example Co\n\n## B) Match\n${row}\n## G) Posting Legitimacy\n\n**Integrity:** clean\n\n### Signals\nFresh\n\n${jd}`,
   );
+  for (const top of ['# Example Co\n', '']) {
+    assert.equal(
+      withIntegrityLine(`${top}## Integrity: clean\n## A) Role\nx\n## G) Posting Legitimacy\nok\n`, findings),
+      `${top}## A) Role\nx\n## G) Posting Legitimacy\n\n**Integrity:** clean\n\nok\n`,
+    );
+  }
+  assert.ok(withIntegrityLine(`# G) Posting Legitimacy\nok\n\n${jd}`, findings).endsWith(jd));
   assert.equal(withIntegrityLine(`Body\nIntegrity: clean\n\n${jd}`, findings), `Body\n\n**Integrity:** clean\n\n${jd}`);
 });
 
