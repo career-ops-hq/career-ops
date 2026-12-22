@@ -55,7 +55,9 @@ holds only fictional placeholders.
 
 Exact values you list under `protected:` in `config/privacy.yml`. Matching is:
 
-- **case-insensitive** for text;
+- **case-insensitive** for text, and **spacing-insensitive**: any run of
+  whitespace between words (two spaces, a no-break space, a line break from a
+  wrapped PDF line) matches one space;
 - **digits-only** for numbers and phones, so `+1 555 010 0199`,
   `15550100199` and `(555) 010-0199` all match one entry;
 - **length-floored**: a value shorter than 5 characters (or 5 digits) is

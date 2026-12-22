@@ -9,6 +9,7 @@ import {
   loadPrivacyGuard,
   CATEGORY,
   MIN_DIGITS_RUN,
+  configuredTextPattern,
 } from './lib/privacy-guard.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -144,7 +145,7 @@ function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
   const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
   const numbers = (guard?.digitStrings?.size ?? 0) + (guard?.digitRuns?.size ?? 0) > 0;
   if (values.length === 0 && !numbers) return [];
-  const res = values.map((v) => new RegExp(escapeRe(v), 'gi'));
+  const res = values.map((v) => new RegExp(configuredTextPattern(v), 'gi'));
   const found = [];
   const files = walkTree(dataRoot, {
     skip: (entry) => entry.isDirectory() && STATUS_SKIP_DIRS.has(entry.name),
@@ -237,7 +238,7 @@ function scrub(text, guard, map) {
   const sortedValues = [...guard.textValues].sort((a, b) => b.length - a.length);
   for (const value of sortedValues) {
     if (value.length < 5) continue;
-    const re = new RegExp(escapeRe(value), 'gi');
+    const re = new RegExp(configuredTextPattern(value), 'gi');
     let m;
     while ((m = re.exec(text)) !== null) {
       const start = m.index;
