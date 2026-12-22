@@ -318,7 +318,12 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
     const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase()));
-    if (map) return map;
+    if (map) {
+      // Real cell count, not the map's highest index: an unmapped trailing
+      // column is still a column of the file.
+      COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+      return map;
+    }
   }
   return null;
 }
@@ -359,6 +364,15 @@ export function resolveColumns(lines, options) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
  * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
  */
+// The physical width of the header a column map came from. `parseTrackerRow`
+// needs it to tell a row with a stray pipe from a row that is simply wider than
+// the map: a layout whose last column is one no field claims (a user's own
+// `| Contact |`) leaves that column out of the map, so the map's highest index
+// is one short of the file's real width, and folding on it would swallow the
+// user's column into Notes. A WeakMap keeps the map's own shape unchanged -
+// every caller does `Math.max(...Object.values(colmap))` on it.
+const COLMAP_WIDTH = new WeakMap();
+
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
@@ -382,8 +396,12 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // shared reader, so every script that goes through it sees the same row.
   let cells = parts;
   const notesAt = colmap.notes;
-  if (notesAt != null && parts.length > width) {
-    const trailing = Math.max(...Object.values(colmap)) - notesAt;
+  // The file's own column count when the map came from a header; the map's
+  // highest index only when it did not (the legacy layout, a bare colmap).
+  const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
+  const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
+  if (notesAt != null && parts.length > expected) {
+    const trailing = physical - notesAt;
     const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
     if (trailing >= 0 && tailStart > notesAt) {
       cells = [
