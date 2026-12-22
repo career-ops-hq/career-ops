@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Trash2, Loader2 } from "lucide-react";
 import { useT } from "@/components/i18n-provider";
+import { reportLeftMessage } from "@/lib/orphan-report.mjs";
 
 // disc#9: remove a bogus tracker row (e.g. a job marked Evaluated after the CLI
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →
@@ -15,6 +16,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
   const [open, setOpen] = useState(false);
   const [orphan, setOrphan] = useState<string | null>(null);
   const [removeReport, setRemoveReport] = useState(false);
+  const [left, setLeft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -23,6 +25,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
     setErr("");
     setOrphan(null);
     setRemoveReport(false);
+    setLeft(null);
     try {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
@@ -47,7 +50,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n, deleteReport: removeReport }),
+        body: JSON.stringify({ n, deleteReport: removeReport, report: removeReport ? orphan ?? undefined : undefined }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -55,13 +58,37 @@ export function DeleteFromTracker({ n }: { n: string }) {
         setBusy(false);
         return;
       }
-      // Row is gone — leave the (now-orphaned) report page for the pipeline.
+      // The row is gone. If the report was asked for and stayed behind, say so
+      // here: the delete control went with the row, so sending the user back to
+      // repeat a delete that already happened would be wrong.
+      if (removeReport && !d.reportRemoved) {
+        setBusy(false);
+        setLeft(typeof d.reportRemoveReason === "string" ? d.reportRemoveReason : "failed");
+        return;
+      }
       router.push("/pipeline");
       router.refresh();
     } catch {
       setErr(t("Delete failed."));
       setBusy(false);
     }
+  }
+
+  if (left) {
+    return (
+      <div className="rounded-lg border border-amber-400/30 bg-amber-500/[0.06] p-3 text-xs">
+        <p className="text-foreground">{t(reportLeftMessage(left), { n, file: orphan ?? "" })}</p>
+        <button
+          onClick={() => {
+            router.push("/pipeline");
+            router.refresh();
+          }}
+          className="mt-2 rounded-md border border-border px-2.5 py-1 text-muted max-sm:min-h-[44px] transition-colors hover:text-foreground"
+        >
+          {t("Go to the pipeline")}
+        </button>
+      </div>
+    );
   }
 
   if (!open) {

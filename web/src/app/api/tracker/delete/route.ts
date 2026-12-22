@@ -3,7 +3,7 @@ import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
-import { removeReportFile } from "@/lib/orphan-report.mjs";
+import { removeReportFile, reportRemovalDecision } from "@/lib/orphan-report.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 let deleting = false;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; deleteReport?: boolean }>(req);
+  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; deleteReport?: boolean; report?: string }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = String(body.n ?? "").trim();
   if (!/^\d+$/.test(num)) {
@@ -131,7 +131,15 @@ export async function POST(req: Request) {
     // dialog can ask for the file to go too, off by default, so a web-only user
     // can leave the tracker clean without touching the CLI.
     const orphan = parseOrphanReport(result.err);
-    const removed = !dryRun && body.deleteReport && orphan ? removeReportFile(careerOpsRoot(), orphan) : null;
+    // Consent is bound to the report the dialog previewed, and only the boolean
+    // true asks for the removal at all (see reportRemovalDecision).
+    const decision = reportRemovalDecision({ orphan, previewed: body.report, deleteReport: body.deleteReport });
+    const removed =
+      !dryRun && decision
+        ? decision.remove && orphan
+          ? removeReportFile(careerOpsRoot(), orphan)
+          : { removed: false, reason: decision.reason ?? "changed" }
+        : null;
     return Response.json({
       ok: true,
       dryRun,
