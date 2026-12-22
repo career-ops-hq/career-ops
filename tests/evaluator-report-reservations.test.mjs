@@ -97,7 +97,7 @@ for (const engine of ['openai', 'ollama']) {
       if (!scenario.defaultRoot && !scenario.noTracker) write(dataTracker, trackerText(42, 73));
       const env = {
         ...isolatedEnv(), OPENAI_API_KEY: '', OPENAI_TIMEOUT_MS: '15000',
-        OLLAMA_TIMEOUT_MS: '15000', OLLAMA_NUM_CTX: '32768',
+        OLLAMA_TIMEOUT_MS: '15000', OLLAMA_NUM_CTX: '65536',
       };
       if (scenario.envKey) env[scenario.envKey] = scenario.relative ? '../external' : dataRoot;
       if (scenario.marker) write(join(codeRoot, '.career-ops-data'), '../external\n');

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -1760,6 +1760,7 @@ async function main() {
     // The prereq line above already reports the broken file, by position only.
     profileParses && checkProfileShape(projectRoot),
     checkTitleFilterConflicts(projectRoot),
+    await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
     ...(userLayerWritable
@@ -2009,7 +2010,28 @@ function checkTitleFilterConflicts(root) {
   };
 }
 
-function onboardingState(root) {
+// The career-ops index: one line. Off (or not agreed to) is said and never
+// probed; on is a short GET of the server's status page, a warning when it
+// does not answer, since a scan then simply runs on the user's portals.
+async function checkCareerOpsIndex(root) {
+  const portalsPath = prereqFile(root, PORTALS_PREREQ);
+  let config = {};
+  if (existsSync(portalsPath)) {
+    try {
+      config = loadYaml(readFileSync(portalsPath, 'utf-8')) ?? {};
+    } catch {
+      // A portals.yml that does not parse is reported by its own check.
+      config = {};
+    }
+  }
+  const { resolveIndexSetting, readIndexState, checkIndexServer } = await import('./lib/career-ops-index.mjs');
+  const { setting } = resolveIndexSetting(config);
+  const stored = readIndexState(root).consent;
+  const { fetchJson } = await import('./providers/_http.mjs');
+  return checkIndexServer({ setting, stored, fetchJson });
+}
+
+async function onboardingState(root) {
   const autoCopied = [];
   // Same rule as main(): never seed User Layer files inside a plugin copy.
   const pluginInstall = checkPluginInstall(root);
@@ -2034,6 +2056,24 @@ function onboardingState(root) {
         // Gracefully handle read-only filesystems (e.g., CI/CD or containerized environments)
         // by leaving the file uncopied and letting onboardingNeeded/prereq checks handle it.
       }
+    }
+  }
+  // The tracker, so the dashboard and web have one before the first merge.
+  // --target names another checkout, so CAREER_OPS_TRACKER must not redirect it
+  // (the same rule checkDataRoot follows).
+  const trackerPath = explicitTarget ? defaultTrackerPath(root) : resolveTrackerPath(root);
+  if (INIT_TEMPLATES && userLayerWritable && !existsSync(trackerPath)) {
+    const writePath = explicitTarget ? join(root, 'data', 'applications.md') : resolveTrackerPathForWrite(root);
+    try {
+      // Loaded here, not at the top: tracker-parse.mjs reads tracker-aliases.json
+      // on import, and a plain doctor run must not depend on it.
+      const { NEW_TRACKER_CONTENT } = await import('./tracker-parse.mjs');
+      mkdirSync(dirname(writePath), { recursive: true });
+      writeFileSync(writePath, NEW_TRACKER_CONTENT, { flag: 'wx' });
+      const rel = relative(root, writePath);
+      autoCopied.push(rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel.split(sep).join('/') : writePath);
+    } catch {
+      // Same as the templates: a read-only root leaves the tracker for the first merge.
     }
   }
   const missing = USER_LAYER_PREREQS
@@ -2377,7 +2417,7 @@ if (CHECK_DATA) {
   // lets the process end after stdout drains.
   process.exitCode = result.ok ? 0 : 1;
 } else if (JSON_OUT) {
-  console.log(JSON.stringify(onboardingState(projectRoot)));
+  console.log(JSON.stringify(await onboardingState(projectRoot)));
   process.exit(0);
 } else {
   main().catch((err) => {

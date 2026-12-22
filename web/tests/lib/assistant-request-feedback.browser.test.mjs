@@ -221,6 +221,37 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   await until(async () => (await page.getByRole("button", { name: "Review pending actions", exact: true }).count()) === 0);
   assert.deepEqual(writes, []);
 
+  // A setting saved in another tab can change while the reply is streaming.
+  let enabled = true;
+  const reads = [];
+  await page.route("**/api/followups/cadence**", (route) => {
+    reads.push(enabled);
+    return route.fulfill({ json: { enabled } });
+  });
+  for (const [name, action] of [
+    ["navigate", '<<act:navigate {"path":"/followups?tab=due#today"}>>'],
+    ["legacy", "<<go:/followups>>"],
+  ]) {
+    enabled = true;
+    await send(name);
+    replies.get(name).write("Checking " + name);
+    await until(async () => (await latest.innerText()).includes("Checking " + name));
+    enabled = false;
+    replies.get(name).end("\n" + action);
+    await until(async () => (await status.innerText()) === "Reply ready.");
+    assert.match(await latest.innerText(), /blocked navigation/);
+    assert.equal(new URL(page.url()).pathname, "/pipeline");
+  }
+  assert.deepEqual(reads, [false, false], "each action reads the setting when it arrives");
+
+  await send("null-navigation");
+  replies.get("null-navigation").end('<<act:navigate null>>\nStill here.\n<<act:navigate {"path":"/followups"}>>');
+  await until(async () => /^(Reply ready|Request failed)/.test(await status.innerText()));
+  assert.equal(await status.innerText(), "Reply ready.");
+  assert.match(await latest.innerText(), /Still here\./);
+  assert.deepEqual(reads, [false, false, false], "only the following valid action reads the setting");
+  assert.equal(new URL(page.url()).pathname, "/pipeline");
+
   await send("closed");
   await page.keyboard.press("Escape");
   await until(() => focused(open));
@@ -259,4 +290,110 @@ test("request feedback is transition-only, quiet when closed and user-navigated"
   assert.equal(replies.has("save failure"), false);
   await until(async () => (await status.innerText()) === "");
   assert.deepEqual(unexpected, []);
+});
+
+async function delayedEditFixture(t) {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const contact = page.getByRole("textbox", { name: "Contact", exact: true });
+  let session = 0, revision = 0;
+  await page.addInitScript(() => localStorage.setItem("career-ops:config", JSON.stringify({ cliId: "fixture-cli" })));
+  await page.route("**/api/**", (route) => route.request().method() === "GET" ? route.continue() : route.abort());
+  await page.route("**/api/clis", (route) => route.fulfill({ json: { clis: [{ id: "fixture-cli", installed: true }] } }));
+  await page.route("**/api/assistant/chats**", (route) => route.fulfill({ json: route.request().method() === "PUT"
+    ? { ...route.request().postDataJSON(), revision: ++revision, title: "Fixture" } : { chats: [], errors: [] } }));
+  await page.route("**/api/apply/close", (route) => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/apply/session", (route) => route.fulfill({ json: {
+    id: "session-" + ++session, title: "Fixture form", fields: [{ id: "contact", type: "text", label: "Contact" }],
+  } }));
+  await page.route("**/api/assistant", (route) => route.fulfill({
+    contentType: "text/plain",
+    body: 'Drafting.\n<<act:navigate {"path":"/followups"}>>\n<<act:setApplyField {"field":"contact","value":"suggested"}>>',
+  }));
+
+  async function readForm(value) {
+    await page.getByPlaceholder("Paste an application form URL").filter({ visible: true }).fill("https://example.com/application");
+    await button("Read form").click();
+    await contact.fill(value);
+  }
+
+  await page.goto(`${origin.origin}/apply`);
+  await readForm("original");
+  await button("Ask the assistant").click();
+
+  async function editContact(whilePending) {
+    const cadence = "**/api/followups/cadence?only=enabled";
+    let release;
+    const hold = new Promise((resolve) => { release = resolve; });
+    await page.route(cadence, async (route) => {
+      await hold;
+      await route.fulfill({ json: { enabled: false } });
+    }, { times: 1 });
+    const check = page.waitForRequest(cadence);
+    await page.getByRole("textbox", { name: "Message to assistant" }).fill("Edit contact");
+    await button("Send").click();
+    await check;
+    if (whilePending) await whilePending();
+    const response = page.waitForResponse(cadence);
+    release();
+    assert.equal((await response).ok(), true);
+    await page.getByRole("status", { name: "Assistant request status" }).filter({ hasText: "Reply ready." }).waitFor({ state: "attached" });
+    return page.getByRole("group", { name: "Latest assistant reply" }).innerText();
+  }
+
+  return { page, button, contact, readForm, editContact, sessionCount: () => session };
+}
+
+const editOptions = { skip: liveServerSkip("ASSISTANT_FEEDBACK_TEST_URL"), timeout: 60_000 };
+test("a delayed assistant edit stays with the original application form", editOptions, async (t) => {
+  const { page, button, contact, readForm, editContact, sessionCount } = await delayedEditFixture(t);
+  const original = await editContact();
+  assert.equal(await contact.inputValue(), "suggested");
+  assert.ok(original.includes('Updated "contact".'));
+
+  const reply = await editContact(async () => {
+    // Reopen the very same URL and field id while the first action is waiting.
+    await page.keyboard.press("Escape");
+    await button("new").click();
+    await readForm("replacement");
+    await button("Ask the assistant").click();
+  });
+  assert.equal(sessionCount(), 2);
+  assert.equal(await contact.inputValue(), "replacement");
+  assert.ok(!reply.includes('Updated "contact".'));
+});
+
+async function refuseFill(page, button) {
+  const { unsupportedSessionJson } = await import("../../src/lib/apply/unsupported-ats.mjs");
+  const refusal = unsupportedSessionJson({
+    vendor: "workday", label: "Workday", postingUrl: "https://example.com/application",
+  }, null, true);
+  await page.route("**/api/apply/fill", (route) => route.fulfill({ json: refusal }));
+  await page.keyboard.press("Escape");
+  await button("Fill the real form & review").click();
+  await page.getByText(refusal.message, { exact: true }).waitFor();
+  await button("Ask the assistant").click();
+}
+
+test("a fill refusal invalidates a pending field edit", editOptions, async (t) => {
+  const { page, button, editContact } = await delayedEditFixture(t);
+  const reply = await editContact(() => refuseFill(page, button));
+  assert.ok(!reply.includes('Updated "contact".'));
+  assert.match(reply, /No edit was made\./);
+});
+
+test("a new request after a fill refusal cannot see or edit the closed draft", editOptions, async (t) => {
+  const { page, button, editContact } = await delayedEditFixture(t);
+  await refuseFill(page, button);
+  const request = page.waitForRequest("**/api/assistant");
+  const reply = await editContact();
+  const { pageContext } = (await request).postDataJSON();
+  assert.doesNotMatch(pageContext, /APPLY FORM|Contact: "original"/);
+  assert.ok(!reply.includes('Updated "contact".'));
+  assert.match(reply, /No edit was made\./);
 });

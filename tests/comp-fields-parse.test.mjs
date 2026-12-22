@@ -60,7 +60,8 @@ test('bands in different currencies are not combined', () => {
   assert.equal(inherited.currency, 'USD');
 });
 
-import { compFromReport, writeCompFields, readMachineSummary, compFromAts } from '../lib/comp-fields.mjs';
+import { compFromReport, writeCompFields, compFromAts } from '../lib/comp-fields.mjs';
+import { loadMachineSummary } from '../lib/machine-summary.mjs';
 
 function report({ comp = '', adv = 'null', blockD = '' } = {}) {
   return `# Eval\n\n## Machine Summary\n\n\`\`\`yaml\ncompany: "X"\nrole: "Y"\nscore: 4.0\nadvertised_comp: ${adv}\n${comp}\`\`\`\n\n## D) Comp\n\n${blockD}\n\n## E) Next\n`;
@@ -95,7 +96,7 @@ test('comp fields are written after a multiline advertised_comp value', () => {
   for (const adv of ['>-\n  $150K-$200K\n  per year', '"$150K-$200K"', '|\n  $150K-$200K\n\n  per year']) {
     const md = report({ adv });
     const out = writeCompFields(md, fields);
-    const ms = readMachineSummary(out);
+    const ms = loadMachineSummary(out);
     assert.ok(ms, JSON.stringify(adv));
     assert.equal(ms.comp_min, 150000, JSON.stringify(adv));
     assert.equal(ms.comp_source, 'jd_stated');

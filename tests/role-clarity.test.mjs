@@ -235,6 +235,8 @@ test('supervisor: a generic team, office or unit is not a named department', () 
     'The Student Services Team runs intake.',
     'INFORMATION SERVICES DEPARTMENT',
     'DEPARTMENT OF FINANCE',
+    'Join the EUROPE MIDDLE EAST AND AFRICA SALES team.',
+    'Join OUR Engineering team.',
   ]) {
     assert.equal(status(analyzeRoleClarity(`Reports to the CTO.\n${named}`), 'supervisor'), 'present', named);
   }
