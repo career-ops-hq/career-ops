@@ -245,7 +245,24 @@ USAGE
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --cli) CLI="$2"; shift 2 ;;
-    --parallel) PARALLEL="$2"; shift 2 ;;
+    --parallel)
+      # Refused here, not trusted by arithmetic later: `(( running < PARALLEL ))`
+      # in the pool loop never breaks on a non-numeric value, so `--parallel 8x`
+      # spun with "value too great for base" on every pass and processed nothing,
+      # and `--parallel abc` read the unset variable `abc` as 0 and quietly ran
+      # one worker. Same shape as --limit and --worker-timeout below.
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]] || [[ "$2" =~ ^0+$ ]]; then
+        echo "ERROR: --parallel must be a positive integer (1 or more workers)."
+        exit 1
+      fi
+      # Leading zeroes would read as octal, and an oversized value can wrap.
+      PARALLEL="${2#"${2%%[!0]*}"}"
+      if [[ ${#PARALLEL} -gt 19 ]] || { [[ ${#PARALLEL} -eq 19 ]] && [[ "$PARALLEL" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --parallel must be at most 9223372036854775807; use a small number of workers."
+        exit 1
+      fi
+      shift 2
+      ;;
     --dry-run) DRY_RUN=true; shift ;;
     --retry-failed) RETRY_FAILED=true; shift ;;
     --resume-paused) RESUME_PAUSED=true; shift ;;
@@ -267,7 +284,21 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
-    --max-retries) MAX_RETRIES="$2"; shift 2 ;;
+    --max-retries)
+      # 0 is meaningful (no retries); anything else non-numeric reached the
+      # `(( retries < MAX_RETRIES ))` comparisons in every retry path.
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: --max-retries must be a non-negative integer (0 for no retries)."
+        exit 1
+      fi
+      MAX_RETRIES="${2#"${2%%[!0]*}"}"
+      MAX_RETRIES="${MAX_RETRIES:-0}"
+      if [[ ${#MAX_RETRIES} -gt 19 ]] || { [[ ${#MAX_RETRIES} -eq 19 ]] && [[ "$MAX_RETRIES" > 9223372036854775807 ]]; }; then
+        echo "ERROR: --max-retries must be at most 9223372036854775807."
+        exit 1
+      fi
+      shift 2
+      ;;
     --min-score) MIN_SCORE="$2"; shift 2 ;;
     --skip-pdf) SKIP_PDF=true; shift ;;
     --mode)
