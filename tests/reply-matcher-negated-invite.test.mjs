@@ -318,7 +318,7 @@ for (const wish of ['extend our apologies for cancelling your phone screen', 'of
     body_snippet: `We cannot invite you to our office and would like to ${wish}.`,
   });
 }
-for (const wish of ['extend a formal invitation to a video interview', 'offer you a video interview', 'offer you another time for a video interview', 'offer you a second video interview', 'offer you a 30-minute video interview', 'offer you a brief informal final round remote technical video interview', 'have a video interview with you']) {
+for (const wish of ['extend a formal invitation to a video interview', 'offer you a video interview', 'offer you another time for a video interview', 'offer you a second video interview', 'offer you a 30-minute video interview', 'offer you a brief informal final round remote technical video interview', 'have a video interview with you', 'offer you a video interview including feedback']) {
   expectInterview(`a refused office visit beside "and would like to ${wish}"`, {
     body_snippet: `We cannot invite you to our office and would like to ${wish}.`,
   });
@@ -333,6 +333,10 @@ for (const [until, action] of [
   ['our review of your assessment is finished', false],
   ['the hiring manager has reviewed your assessment', false],
   ['our company has reviewed your assessment', false],
+  ['your assessment (stage 1) has been reviewed', false],
+  ['our team has reviewed all applicants\u2019 assessments', false],
+  ['all candidates\u2019 assessments have been reviewed', false],
+  ['the candidate has reviewed and completed the assessment', true],
   ['someone on the platform side has reviewed your assessment', false],
   ['the assessment is finished', true],
   ['your assessment is finished', true],
