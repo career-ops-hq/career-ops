@@ -214,6 +214,18 @@ test('a fresh install with no tracker gets one holding the imported rows', () =>
   });
 });
 
+test('a fresh install importing rows with no links still gets a URL column', () => {
+  // The tracker outlives the import: later evaluations dedup on the URL column.
+  const csv = 'Company,Title,Date Applied\nAcme Example,Analyst,2026-04-03\n';
+  withRoot({ tracker: null, csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.ok(text.split('\n').includes(HEADER), text);
+    assert.equal(rowsOf(text).length, 1);
+  });
+});
+
 test('slash dates read day first when the file proves it', () => {
   const csv = 'Company,Title,Date Applied\nAcme Example,Analyst,03/04/2026\nGlobex Example,Engineer,25/04/2026\n';
   withRoot({ csv }, (fx) => {
@@ -257,6 +269,30 @@ test('a date column mixing day-first and month-first dates is refused', () => {
     assert.equal(r.status, 1, describeSpawn(r));
     assert.match(r.stderr, /day\/month\/year and month\/day\/year/);
     assert.equal(readFileSync(fx.trackerPath, 'utf-8'), before);
+  });
+});
+
+test('a long date with its weekday and an ordinal day keeps its date', () => {
+  // A spreadsheet's long date format leads with the weekday, and hand-typed dates
+  // carry ordinals. Neither was read, so each row got the import day as its date.
+  const csv = [
+    'Company,Title,Date Applied',
+    'Acme Example,Analyst,"Tuesday, December 1, 2026"',
+    'Globex Example,Engineer,"Dec. 22nd, 2026"',
+    'Initech Example,Developer,3rd Nov 2026',
+    'Hooli Example,Designer,"Tue, 22 Dec 2026"',
+    'Umbrella Example,Manager,"Monday, December 1, 2026"',
+  ].join('\n');
+  withRoot({ csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.equal(rowFor(text, 'Acme Example')[2], '2026-12-01');
+    assert.equal(rowFor(text, 'Globex Example')[2], '2026-12-22');
+    assert.equal(rowFor(text, 'Initech Example')[2], '2026-11-03');
+    assert.equal(rowFor(text, 'Hooli Example')[2], '2026-12-22');
+    // 1 December 2026 is a Tuesday: the date is not guessed from a wrong weekday.
+    assert.match(rowFor(text, 'Umbrella Example')[9], /no date in source/);
   });
 });
 

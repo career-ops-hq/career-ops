@@ -280,7 +280,7 @@ const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an
  * extracted id, whatever the rest of the query says, or one path on an ATS
- * host whose spellings it folds, with the same query.
+ * host whose spellings it folds (sameFoldedPosting()).
  *
  * @param {string} a
  * @param {string} b
@@ -290,13 +290,45 @@ function sameJobSpelling(a, b) {
   const job = canonicalJobKey(a);
   if (!job || job !== canonicalJobKey(b)) return false;
   if (!job.includes("://")) return true;
-  return PATH_FOLD_HOSTS.test(new URL(job).hostname) && new URL(a).search === new URL(b).search;
+  return sameFoldedPosting(new URL(job).hostname, a, b);
 }
 
 const SAME_JOB_TRACKING = [
   /^ref$/i, /^src$/i, /^source$/i,
-  /^lever-origin$/i, /^lever-source$/i, /^rltr$/i,
+  // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
+  /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
+
+const ICIMS_HOST = /\.icims\.com$/;
+const ICIMS_FRAME_PARAMS = /^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i;
+
+function postingQuery(key, host) {
+  const u = new URL(key);
+  for (const name of [...u.searchParams.keys()]) {
+    if (SAME_JOB_TRACKING.some((re) => re.test(name)) || (ICIMS_HOST.test(host) && ICIMS_FRAME_PARAMS.test(name))) {
+      u.searchParams.delete(name);
+    }
+  }
+  return u.search;
+}
+
+/**
+ * Two keys of one canonicalJobKey() posting on `host` are one page: on a
+ * path-fold ATS host, the same query apart from channel params; on iCIMS, the
+ * same path as written and the same query apart from channel and frame params.
+ *
+ * @param {string} host
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+function sameFoldedPosting(host, a, b) {
+  if (PATH_FOLD_HOSTS.test(host)) return postingQuery(a, host) === postingQuery(b, host);
+  if (ICIMS_HOST.test(host)) {
+    return new URL(a).pathname === new URL(b).pathname && postingQuery(a, host) === postingQuery(b, host);
+  }
+  return false;
+}
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
   "boards.greenhouse.io",
@@ -386,6 +418,29 @@ function googleCareersId(url) {
   return /^\/about\/careers\/applications\/jobs\/results\/(\d+)(?:-[^/]*)?\/?$/i.exec(url.pathname)?.[1] ?? null;
 }
 
+const PERSONIO_POSTING_HOST = /^([a-z0-9][a-z0-9-]*)\.jobs\.personio\.(?:de|com)$/;
+
+/**
+ * Personio's posting id with its tenant, or null when this URL is not a
+ * Personio posting page.
+ *
+ * A tenant serves one board, with the same posting ids, on two hosts:
+ * `{tenant}.jobs.personio.de` and `{tenant}.jobs.personio.com`
+ * (providers/personio.mjs keys a posting the same way, in
+ * personioListingIdentity). Keyed on the full URL, a row saved under one host
+ * came back as new once the careers_url moved to the other. The tenant stays
+ * in the key because ids are numbered per tenant. The `language` param is
+ * left to the posting-language rule, as on every other host.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function personioJobId(url) {
+  const host = url.hostname.match(PERSONIO_POSTING_HOST);
+  const match = host && url.pathname.match(/^\/job\/(\d+)\/?$/);
+  return match ? `${host[1]}/${match[1]}` : null;
+}
+
 export function canonicalJobKey(raw) {
   if (typeof raw !== "string") return "";
   const s = raw.trim();
@@ -406,9 +461,9 @@ export function canonicalJobKey(raw) {
   const google = googleCareersId(u);
   if (google) return `google-careers:${google}`;
 
-  if (/\.icims\.com$/.test(u.hostname)) {
+  if (ICIMS_HOST.test(u.hostname)) {
     for (const key of [...u.searchParams.keys()]) {
-      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+      if (ICIMS_FRAME_PARAMS.test(key)) u.searchParams.delete(key);
     }
   }
 
@@ -420,6 +475,9 @@ export function canonicalJobKey(raw) {
 
   const smartRecruiters = smartRecruitersJobId(u);
   if (smartRecruiters) return `smartrecruiters:${smartRecruiters}`;
+
+  const personio = personioJobId(u);
+  if (personio) return `personio:${personio}`;
 
   if (u.hostname === "jobs.ashbyhq.com") {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, "$1");

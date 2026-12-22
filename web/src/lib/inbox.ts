@@ -56,7 +56,7 @@ export function seniorityFromTitle(title: string): Seniority | null {
 // judged against the authorized regions, not waved through on the word alone.
 const GLOBAL_REMOTE = /\b(worldwide|world wide|global|globally)\b/i;
 const ANYWHERE = /\banywhere\b/i;
-function isUniversalRemote(loc: string): boolean {
+export function isUniversalRemote(loc: string): boolean {
   if (GLOBAL_REMOTE.test(loc)) return true;
   if (!ANYWHERE.test(loc)) return false;
   // "anywhere in <place>" is scoped to that place unless the place is the world.
@@ -69,7 +69,7 @@ const BARE_REMOTE = /^\s*(?:remote|remoto)\s*$/i;
  *  bounded by non-letters (or string edges) on both sides — so a short code
  *  like "us" can't match inside "Russia" and "uk" can't match "Ukraine".
  *  Regions are normalized (trimmed, lowercased) and regex-escaped. */
-function regionMatches(loc: string, region: string): boolean {
+export function regionMatches(loc: string, region: string): boolean {
   const r = region.trim().toLowerCase();
   if (!r) return false;
   const escaped = r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
