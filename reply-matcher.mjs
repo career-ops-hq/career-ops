@@ -1014,8 +1014,8 @@ export function classifyReply(cand) {
   // date after it: "no offer, as decided by our committee" is still a refusal.
   const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position|currently|presently|now))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
   const offerLimit = new RegExp('\\b(?:until|unless|before|without|via)\\b'
-    + '|\\b(?:by|through|over)\\s+(?:(?:the|our|your|an?|regular)\\s+)*(?:e-?mail|mail|post|phone|fax|text|sms|portal|docusign'
-    + '|today|tonight|tomorrow|end|\\d+|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+    + '|\\b(?:by|through|over)\\s+(?:(?:the|our|your|an?|regular|next|this|coming)\\s+)*(?:e-?mail|mail|post|phone|fax|text|sms|portal|docusign'
+    + '|today|tonight|tomorrow|end|week|month|\\d+(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
     + '|january|february|march|april|may|june|july|august|september|october|november|december)\\b');
 
   // 4. Auto-confirmation keywords
@@ -1071,6 +1071,16 @@ export function classifyReply(cand) {
   const hasRejectionPhrases = rejectionPhrases.phraseStrength === 'strong'
     && rejectionPhrases.classification === 'rejection';
   if (hasRejectionPhrases) evidence.push(...rejectionPhrases.matchedPhrases);
+  // "We are pursuing other candidates for that role, but we would like to invite
+  // you to interview for this one" says both, so a person decides.
+  if (hasRejectionPhrases && signal !== 'rejection' && !hasRejectionKeywords && !refusesOffer
+    && inviteEvidence({ subject, text: body, from: cand.from || '' }).direct) {
+    return {
+      type: 'Unknown',
+      evidence: Array.from(new Set([...evidence, 'rejection and invitation wording'])),
+      suggestedTrackerUpdate: 'Needs Review'
+    };
+  }
   const isRejected = signal === 'rejection' || hasRejectionKeywords || refusesOffer || hasRejectionPhrases;
   if (isRejected) {
     if (signal === 'rejection' && !evidence.includes('rejection')) evidence.push('rejection');

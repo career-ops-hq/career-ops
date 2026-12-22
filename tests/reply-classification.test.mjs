@@ -100,6 +100,9 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'We cannot extend an offer until your references are checked.',
     'We cannot send you an offer letter by the end of the week.',
     'We are unable to send an offer letter through our portal.',
+    'We cannot send you an offer letter by next Friday.',
+    'We cannot send you an offer letter by the 25th.',
+    'We cannot send you an offer letter by the end of this month.',
   ]) {
     const limited = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(limited.suggestedTrackerUpdate, 'Needs Review', body);
@@ -107,6 +110,25 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
 
   // An upstream offer signal is explicit and still wins.
   assert.equal(classifyReply({ signal: 'offer', body_snippet: "We can't wait to send you an offer letter." }).type, 'Offer');
+});
+
+test('a rejection phrase beside a live invitation goes to review', () => {
+  for (const body of [
+    "We're pursuing other candidates for a different opening, but we'd like to schedule an interview with you.",
+    'We have decided to move forward with other candidates for the Senior role, but we would like to invite you to interview for the Staff role.',
+  ]) {
+    const both = classifyReply({ from: 'hr@acme.com', subject: 'Acme', body_snippet: body });
+    assert.equal(both.suggestedTrackerUpdate, 'Needs Review', body);
+  }
+
+  // Mentioning a past interview, or a possible later one, is still a rejection.
+  for (const body of [
+    'Thank you for interviewing with us. We have decided to move forward with other candidates.',
+    'Thank you for completing the phone screen and the final round interview. We are pursuing other candidates.',
+    'We have decided to pursue other candidates. We may invite you to interview for future roles.',
+  ]) {
+    assert.equal(classifyReply({ from: 'hr@acme.com', subject: 'Interview with Acme', body_snippet: body }).type, 'Rejected', body);
+  }
 });
 
 test('a negated rejection phrase is not a rejection', () => {
