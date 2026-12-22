@@ -4,7 +4,7 @@
  * generate-pdf.mjs — HTML → PDF via Playwright
  *
  * Usage:
- *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
+ *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--no-report-inference] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
  *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]
  *
  * --batch renders every document in a JSON manifest (an array of
@@ -1994,7 +1994,7 @@ async function generatePDF() {
   // output filename rather than pinning every render to a CV.
   // Supplied and value are separate questions: `--kind=` yields '', which is
   // falsy, so a guard reading the value alone waves the flag through.
-  let kindFlag = '', kindSupplied = false, reportSupplied = false;
+  let kindFlag = '', kindSupplied = false, reportSupplied = false, reportInferenceDisabled = false;
   // No flag seen yet: null, not a paper size. The default belongs to
   // lib/page-format.mjs, which ranks it below the user's config/profile.yml.
   let inputPath, outputPath, format = null, country = null, reportNum = '', allowReorder = false, allowNonChronological = false;
@@ -2018,6 +2018,11 @@ async function generatePDF() {
     } else if (arg.startsWith('--report=')) {
       reportSupplied = true;
       reportNum = arg.split('=')[1].trim();
+    } else if (arg === '--no-report-inference') {
+      // For a caller that knows it has no report (the checked Profile CV
+      // path). Without this the filename guess below would key the render to
+      // whatever three-digit number a name happens to carry.
+      reportInferenceDisabled = true;
     } else if (arg === '--report') {
       // Same missing-operand case as --kind below. Swallowed, the render writes
       // no manifest row for the report the caller named. The value is CLEARED as
@@ -2204,7 +2209,7 @@ async function generatePDF() {
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--require-cv-source] [--no-clobber] [--upload-copy] [--upload-role="Role"]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--no-report-inference] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--require-cv-source] [--no-clobber] [--upload-copy] [--upload-role="Role"]');
     console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
@@ -2225,7 +2230,7 @@ async function generatePDF() {
   // modes/pdf.md names them (output/cv-{candidate}-{report}-{company}-...).
   // Only for a single render; a batch carries reportNum per entry. Printed, so
   // a wrong guess is visible; --report always wins.
-  if (!reportSupplied) {
+  if (!reportSupplied && !reportInferenceDisabled) {
     const inferred = inferReportNumber(outputPath, inputPath);
     if (inferred) {
       reportNum = inferred.reportNum;

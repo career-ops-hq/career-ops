@@ -484,3 +484,17 @@ check('custom template content also passes through the real primary-source fact 
   writeFileSync(join(f.root, 'injected.html'), '<!doctype html><html><body><p>Managed 999 people.</p>{{EXPERIENCE}}</body></html>');
   f.rejects(['--template', 'injected.html'], {}, /Fact check failed[\s\S]*999 people/);
 }));
+
+check('a report-shaped file name is not inferred when generate-cv had no --report', () => withFixture(f => {
+  // No --report was given, so the row must stay unkeyed: a three-digit number
+  // in a file name is not the caller naming a report and must not replace
+  // another application's tracker link.
+  const result = f.cli([], {}, { html: 'output/cv-123-v1.html', pdf: 'output/cv-123-v1.pdf' });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(result.stdout.includes('using report 123'), false, 'the child must not guess a report from the name');
+  assert.equal(result.stderr.includes('using report 123'), false, 'the child must not guess a report from the name');
+  const rows = readFileSync(join(f.root, 'data/pdf-index.tsv'), 'utf8').split('\n').filter(line => line && !line.startsWith('#'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].split('\t')[0], '', 'the manifest row is unkeyed');
+  assert.equal(existsSync(f.paths.pdf), false, 'the default output path was not written');
+}));
