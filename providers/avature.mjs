@@ -80,7 +80,7 @@ const FALLBACK_OFFSET_PARAM = 'offset';
 // The key FolderDetail tenants page by.
 const FOLDER_OFFSET_PARAM = 'folderOffset';
 const FOLDER_LINK = /\/FolderDetail[/?]/i;
-const JOB_DESCRIPTION_LINK = /\/Job-Description\//i;
+const JOB_DESCRIPTION_LINK = /\/Job-Description[/?]/i;
 // The posting page's name in a link: `JobDetail`, `FolderDetail` or `Job-Description`.
 const DETAIL_PAGE = String.raw`(?:(?:Job|Folder)Detail|Job-Description)`;
 // A posting link's path, `/<detail page>/` or `/<detail page>?`, as an href attribute value.

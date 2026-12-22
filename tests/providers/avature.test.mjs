@@ -756,6 +756,18 @@ try {
   });
   if (jdFolderJobs.length === 14) pass('avature.fetch() heals a Job-Description board to folderOffset when offset is inert');
   else fail(`avature.fetch() folderOffset-only Job-Description walk = ${jdFolderJobs.length} jobs`);
+
+  // The same, with query-style `/Job-Description?folderId=<id>` posting links.
+  const jdQueryJobs = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, {
+    sleep: async () => {},
+    fetchText: async (url) => {
+      const at = Number(new URL(url).searchParams.get('folderOffset') ?? 0);
+      return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) =>
+        `<article class="article article--result"><h3 class="article__header__text__title"><a class="link" href="/careers/Job-Description?folderId=${at + i + 1}">Role</a></h3></article>`).join('')}`;
+    },
+  });
+  if (jdQueryJobs.length === 14) pass('avature.fetch() heals a query-style Job-Description board to folderOffset');
+  else fail(`avature.fetch() query-style Job-Description walk = ${jdQueryJobs.length} jobs`);
 } catch (e) {
   fail(`avature provider tests crashed: ${e.message}`);
 }
