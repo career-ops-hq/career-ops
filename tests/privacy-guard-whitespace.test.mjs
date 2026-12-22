@@ -263,6 +263,23 @@ test('redact mode keeps a response that is one JSON string valid in response.tex
   assert.match(text, /^ ".*"\n$/s);
 });
 
+test('a body with a no-break space around a quoted string is plain text in response.text()', async () => {
+  const guard = guardFor(['Jordan\nPlaceholder']);
+  const wrapped = wrapFetch(
+    async (_url, init) => {
+      const wire = `\u00a0${JSON.stringify(JSON.parse(init.body).input)}`;
+      return { ok: true, text: async () => wire, json: async () => JSON.parse(wire) };
+    },
+    { guard, redact: true },
+  );
+  const response = await wrapped('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    body: JSON.stringify({ input: `Cover letter by ${NAME}.` }),
+  });
+  // Not JSON, so the configured value goes back as written, line break and all.
+  assert.equal(await response.text(), '\u00a0"Cover letter by Jordan\nPlaceholder."');
+});
+
 test('pii-workspace scrub merges overlapping values in a file with many existing tokens', () => {
   const guard = guardFor(['Candidate is Jordan', NAME]);
   const text = `${'PRIVACY_VALUE_1 '.repeat(150000)}Candidate is Jordan Placeholder`;
