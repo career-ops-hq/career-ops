@@ -96,7 +96,12 @@ function endAbandonedRuns(store, nowMs) {
       : "The runner stopped before it recorded a result, and the job was paused.";
     if (run) end(run, "failed", message);
     if (job) job.lastError = message;
-    return false;
+    if (job?.status !== "paused") return false;
+    // Still queued, so resuming the job runs it at the next check, as a new run.
+    delete item.claimToken;
+    delete item.claimedAt;
+    delete item.runId;
+    return true;
   });
   for (const run of store.runs) {
     if (!unfinished(run)) continue;

@@ -676,9 +676,16 @@ test("a run whose worker died while its job was paused ends as failed", () => {
   assert.equal(store.runs.find((run) => run.id === claim.runId).state, "running", "a fresh claim may still have a worker");
   tick(store, now + TICK_MS);
   assert.equal(store.runs.find((run) => run.id === claim.runId).state, "failed");
-  assert.equal(store.queue.some((item) => item.jobId === claim.job.id), false);
   // Run now on the paused job starts a new run.
-  assert.notEqual(claimManualJob(store, claim.job.id, now + TICK_MS).runId, claim.runId);
+  assert.notEqual(claimManualJob(structuredClone(store), claim.job.id, now + TICK_MS).runId, claim.runId);
+  // So does resuming it, at the next check and not only at its next due time.
+  const waiting = tick(structuredClone(store), now + TICK_MS + 1_000);
+  assert.notEqual(waiting?.job.id, claim.job.id, "a paused job does not run");
+  store.jobs[0].status = "active";
+  store.jobs[1].status = "paused";
+  const resumed = tick(store, now + TICK_MS + 1_000);
+  assert.equal(resumed.job.id, claim.job.id);
+  assert.notEqual(resumed.runId, claim.runId);
 });
 
 test("a run of a job deleted meanwhile still reaches an end state", async () => {
