@@ -56,7 +56,9 @@ for (const field of FIELDS) {
 // not compare the two.
 
 const parseVersion = (value) => {
-  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/.exec(value.trim());
+  // Anchored: trailing text ("1.2.3foo") is not a version, so the entry reads
+  // as unreadable instead of silently passing as 1.2.3. Build metadata is fine.
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value.trim());
   if (!m) return null;
   return { nums: [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)], pre: m[4] ?? null };
 };
@@ -97,7 +99,8 @@ const compareOne = (v, comparator) => {
   if (!m) return null;
   const op = m[1] ?? '';
   const wild = (s) => s === undefined || /^[xX*]$/.test(s);
-  if (wild(m[2])) return true;
+  // A strict bound on a wildcard (">*", "<x") admits no version at all.
+  if (wild(m[2])) return op !== '>' && op !== '<';
   const major = Number(m[2]);
   const minor = wild(m[3]) ? null : Number(m[3]);
   const patch = wild(m[4]) ? null : Number(m[4]);
@@ -111,7 +114,9 @@ const compareOne = (v, comparator) => {
           // ^0.0 and ^0.0.x are >=0.0.0 <0.1.0; only an explicit patch
           // (^0.0.84) stops at the next patch.
           : minor !== null ? (patch === null ? [0, 1, 0] : [0, 0, patch + 1]) : [1, 0, 0];
-    return cmpVersion(v, { nums: upper, pre: null }) < 0;
+    // npm's exclusive upper bound is a "-0" prerelease ("<2.0.0-0"): the
+    // boundary itself and a prerelease of it are outside the range.
+    return cmpVersion(v, { nums: upper, pre: '0' }) < 0;
   }
   if (op === '' || op === '=') {
     if (minor === null) return v.nums[0] === major;
@@ -121,8 +126,10 @@ const compareOne = (v, comparator) => {
   // A partial bound stops where the named part stops: ">1.2" is ">=1.3.0" and
   // "<=1.2" is "<1.3.0"; ">1" is ">=2.0.0" and "<=1" is "<2.0.0".
   if (patch === null && (op === '>' || op === '<=')) {
-    const next = { nums: minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0], pre: null };
-    return op === '>' ? cmpVersion(v, next) >= 0 : cmpVersion(v, next) < 0;
+    const nums = minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0];
+    // ">1" starts at 2.0.0. "<=1" is npm's "<2.0.0-0": the boundary and its
+    // prereleases are outside it, so "<=1 <2.0.0-beta.10" admits no 2.0.0 beta.
+    return op === '>' ? cmpVersion(v, { nums, pre: null }) >= 0 : cmpVersion(v, { nums, pre: '0' }) < 0;
   }
   const r = cmpVersion(v, base);
   if (op === '>=') return r >= 0;
@@ -141,9 +148,11 @@ const hyphenRange = (text) => {
   const hi = part.exec(m[2]);
   if (!lo || !hi) return text;
   const lower = `>=${lo[1]}.${lo[2] ?? 0}.${lo[3] ?? 0}${lo[4]}`;
+  // A partial upper bound stops before the next minor/major, as npm writes it
+  // ("<2.4.0-0"), so neither the boundary nor a prerelease of it gets in.
   const upper = hi[3] !== undefined ? `<=${m[2].replace(/^v/, '')}`
-    : hi[2] !== undefined ? `<${hi[1]}.${Number(hi[2]) + 1}.0`
-      : `<${Number(hi[1]) + 1}.0.0`;
+    : hi[2] !== undefined ? `<${hi[1]}.${Number(hi[2]) + 1}.0-0`
+      : `<${Number(hi[1]) + 1}.0.0-0`;
   return `${lower} ${upper}`;
 };
 
@@ -202,6 +211,11 @@ ok(satisfies('1.2.9', '>1.2') === false && satisfies('1.3.0', '>1.2') === true, 
 ok(satisfies('1.5.0', '=1') === true, '=1 matches any 1.x');
 ok(satisfies('1.0.0', '*') === true && satisfies('1.0.0-beta.1', '*') === false, '* matches releases but not prereleases');
 ok(satisfies('1.0.0', '') === true && satisfies('1.0.0-beta.1', '') === false, 'an empty range matches releases but not prereleases');
+ok(satisfies('1.2.3foo', '^1.2.3') === null, 'trailing text after a version is unreadable, not 1.2.3');
+ok(satisfies('1.0.0', '>*') === false && satisfies('1.0.0', '<x') === false, 'a strict wildcard bound admits no version');
+ok(satisfies('2.0.0-beta.1', '<=1 <2.0.0-beta.10') === false && satisfies('1.9.0', '<=1 <2.0.0-beta.10') === true,
+  '<=1 is <2.0.0-0, so a 2.0.0 prerelease is outside it');
+ok(satisfies('2.4.0-beta.1', '1.2.3 - 2.3') === false, 'a partial hyphen upper bound stops before the next minor, prerelease included');
 
 // npm's lookup: nested node_modules first, then each parent, then the root.
 const installedFor = (from, name) => {
