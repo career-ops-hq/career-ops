@@ -137,6 +137,60 @@ test('the removal keeps the pin when the row is Applied again by the time it run
   } finally { s.cleanup(); }
 });
 
+// A move into Applied, then an undo stopped after the retraction was logged.
+function stoppedUndo(earlier = '') {
+  const s = sandbox({ status: 'Evaluated', ledger: earlier || null });
+  assert.equal(s.run(['--row', '7', 'Applied']).status, 0);
+  const pin = s.followupsText();
+  assert.equal(s.run(['--row', '7', '--undo']).status, 0);
+  writeFileSync(join(s.dir, 'data', 'follow-ups.md'), pin);
+  return { ...s, log: () => readFileSync(join(s.dir, 'data', 'status-log.tsv'), 'utf-8') };
+}
+
+test('repeating an undo that was stopped before the pin removal removes the pin', () => {
+  const s = stoppedUndo();
+  try {
+    assert.equal(s.pins(7).length, 1);
+    const log = s.log();
+    const preview = s.run(['--row', '7', '--undo', '--dry-run', '--json']);
+    assert.equal(preview.status, 0, describeSpawn(preview));
+    assert.equal(s.pins(7).length, 1);
+    const r = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.changed, false);
+    assert.equal(out.newStatus, 'Evaluated');
+    assert.equal(out.followupRetracted.retracted, true);
+    assert.deepEqual(s.pins(7), []);
+    assert.equal(s.log(), log);
+    const again = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(JSON.parse(again.stdout).code, 'nothing-to-undo');
+  } finally { s.cleanup(); }
+});
+
+test('finishing a stopped undo does not step back an earlier change', () => {
+  const s = stoppedUndo('7\t2026-02-02\tSKIP\tEvaluated\tset-status\t\n');
+  try {
+    const r = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).newStatus, 'Evaluated');
+    assert.deepEqual(s.pins(7), []);
+    const next = s.run(['--row', '7', '--undo', '--json']);
+    assert.equal(next.status, 0, describeSpawn(next));
+    assert.equal(JSON.parse(next.stdout).newStatus, 'SKIP');
+  } finally { s.cleanup(); }
+});
+
+test('finishing a stopped undo still honours the review guards', () => {
+  const s = stoppedUndo();
+  try {
+    const r = s.run(['--row', '7', '--undo', '--expect-row', '0'.repeat(64), '--json']);
+    assert.equal(r.status, 3, describeSpawn(r));
+    assert.equal(JSON.parse(r.stdout).code, 'row-changed');
+    assert.equal(s.pins(7).length, 1);
+  } finally { s.cleanup(); }
+});
+
 test('undo --dry-run reports the pin it would remove and writes nothing', () => {
   const followups = `${LOGGED}\n- next #7 2026-02-10 (set 2026-02-03)\n`;
   const s = sandbox({ status: 'Applied', ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n', followups });

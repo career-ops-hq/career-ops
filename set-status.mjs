@@ -61,10 +61,11 @@
  * --undo takes back the row's last logged status change: it restores the
  * prior status and appends a retraction line ("-" to-state) to the ledger, so
  * every ledger reader drops the change as if it never happened. It refuses
- * when the tracker no longer shows that change's status (someone edited the
- * row since) and when the change has no known prior status. Undoing a move
- * into Applied also removes the follow-up pin that move seeded; the JSON
- * output reports it as `followupRetracted`.
+ * when the tracker shows neither that change's status nor the one before it
+ * (someone edited the row since) and when the change has no known prior status.
+ * Undoing a move into Applied also removes the follow-up pin that move seeded;
+ * the JSON output reports it as `followupRetracted`. An undo that was stopped
+ * part-way is finished by running it again.
  *
  * When the new status is Applied, the JSON output carries
  * `"followupSeedCandidate": true` — the hook point for seeding
@@ -774,6 +775,8 @@ async function notesForRepair(num, notes) {
 // last surviving entry of this row's ledger replay. Read under the lock, so no
 // writer can append between this read and the retraction below.
 let undone = null;
+// The earlier undo this one finishes, when that one left its follow-up pin.
+let unfinishedUndo = null;
 if (flags.undo) {
   let ledger = '';
   try {
@@ -781,21 +784,35 @@ if (flags.undo) {
   } catch (err) {
     if (err.code !== 'ENOENT') failWith(EXIT_USAGE, 'read-failure', `Cannot read status log: ${err.message}`);
   }
-  undone = replayObservations(parseStatusLog(ledger, states).observations).get(target.num)?.at(-1) ?? null;
-  if (!undone) {
-    failWith(EXIT_NOT_FOUND, 'nothing-to-undo', `#${target.num} has no logged status change to undo`);
+  const observations = parseStatusLog(ledger, states).observations.filter((obs) => obs.num === target.num);
+  undone = replayObservations(observations).get(target.num)?.at(-1) ?? null;
+  // The follow-up pin goes last, after the retraction is logged, so an undo
+  // stopped in between (killed, or the follow-ups lock stayed busy) leaves the
+  // pin and nothing in the ledger to undo. Repeating the command finishes that
+  // undo. The pin is the evidence: once it is gone, a repeat goes one change
+  // further, as before.
+  const retracted = observations.at(-1)?.to === '-' && statusKey(oldStatus) !== 'Applied'
+    ? replayObservations(observations.slice(0, -1)).get(target.num)?.at(-1) : null;
+  if (retracted?.to === 'Applied') {
+    const pin = { trackerPath: APPS_FILE, since: retracted.date, authoredNotes: target.notes, quiet: true };
+    if ((await retractFollowupOnUndo(target.num, { ...pin, dryRun: true })).retracted) unfinishedUndo = { ...retracted, pin };
   }
-  if (statusKey(oldStatus) !== undone.to) {
+  if (unfinishedUndo) undone = null;
+  else if (!undone) failWith(EXIT_NOT_FOUND, 'nothing-to-undo', `#${target.num} has no logged status change to undo`);
+  // The prior status is accepted too: the row is already back there, after an
+  // undo stopped before it logged the retraction or a hand edit, and the logged
+  // change is what is left to take back.
+  if (undone && ![undone.to, undone.from].includes(statusKey(oldStatus))) {
     failWith(EXIT_AMBIGUOUS, 'undo-stale',
       `#${target.num} is ${oldStatus}, but its last logged change was to ${undone.to}. Set the status you want instead.`,
       { currentStatus: oldStatus, lastLogged: undone.to });
   }
-  if (!undone.from) {
+  if (undone && !undone.from) {
     failWith(EXIT_USAGE, 'undo-unknown-prior',
       `#${target.num}'s last logged change (to ${undone.to}) has no recorded prior status. Set the status you want instead.`);
   }
 }
-const newStatus = flags.keepStatus ? oldStatus : undone ? undone.from : requestedStatus;
+const newStatus = flags.keepStatus || unfinishedUndo ? oldStatus : undone ? undone.from : requestedStatus;
 if (flags.keepStatus && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
@@ -818,6 +835,27 @@ if (flags.expectStatus !== null
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
     { currentStatus: oldStatus });
+}
+if (unfinishedUndo) {
+  const { pin, from, to, date } = unfinishedUndo;
+  // The removal takes the follow-ups lock and reads the row again itself.
+  lock?.release();
+  const followupRetracted = await retractFollowupOnUndo(target.num, { ...pin, dryRun: flags.dryRun });
+  if (!followupRetracted.retracted) {
+    failWith(EXIT_USAGE, 'undo-not-finished',
+      `The last undo of #${target.num} left its follow-up pin, and it could not be removed now (${followupRetracted.reason ?? 'already gone'})`,
+      { followupRetracted });
+  }
+  if (flags.json) {
+    console.log(JSON.stringify({
+      changed: false, num: target.num, company: target.company, role: target.role, oldStatus, newStatus,
+      ...(flags.dryRun ? { dryRun: true } : {}),
+      undone: { from, to, date }, followupRetracted, tracker: APPS_FILE,
+    }, null, 2));
+  } else {
+    console.log(`✅ #${target.num} ${target.company} — ${target.role}: ${flags.dryRun ? 'would remove' : 'removed'} the follow-up pin the last undo left. Status stays ${oldStatus}`);
+  }
+  process.exit(EXIT_OK);
 }
 const rawLine = lines[target.lineIdx];
 const separator = trackerRowSeparator(rawLine);
@@ -1203,7 +1241,9 @@ if (flags.json) {
   console.log(JSON.stringify(result, null, 2));
 } else {
   const verb = undone ? (flags.dryRun ? 'would undo' : 'undid') : flags.dryRun ? 'would set' : changed ? 'set' : 'already';
-  console.log(`✅ #${target.num} ${target.company} — ${target.role}: ${verb} ${oldStatus} → ${newStatus}${note ? ` (note: ${note})` : ''}`);
+  const move = undone && !statusChanged && undone.from !== undone.to
+    ? `${undone.from} → ${undone.to} (status was already ${newStatus})` : `${oldStatus} → ${newStatus}`;
+  console.log(`✅ #${target.num} ${target.company} — ${target.role}: ${verb} ${move}${note ? ` (note: ${note})` : ''}`);
   // Only when seeding did NOT happen. The advisory predates the seeding above
   // and asked the user to do by hand what now runs for them; leaving it
   // unconditional would read as a contradiction right under "Follow-up seeded".

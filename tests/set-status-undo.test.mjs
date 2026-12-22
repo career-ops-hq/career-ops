@@ -100,6 +100,21 @@ test('undo refuses when the tracker no longer matches the last logged change', (
   } finally { s.cleanup(); }
 });
 
+test('undo finishes one that was stopped before it logged the retraction', () => {
+  // The state a kill between the two writes leaves: status back, change still logged.
+  const s = sandbox('Evaluated', '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n');
+  try {
+    const r = s.run('--row', '7', '--undo');
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.match(r.stdout, /undid Evaluated → Applied \(status was already Evaluated\)/);
+    assert.equal(s.status7(), 'Evaluated');
+    assert.deepEqual(s.timeline(), []);
+    const again = s.run('--row', '7', '--undo', '--json');
+    assert.equal(again.status, 2, describeSpawn(again));
+    assert.equal(JSON.parse(again.stdout).code, 'nothing-to-undo');
+  } finally { s.cleanup(); }
+});
+
 test('undo with no logged change fails without writing', () => {
   const s = sandbox('Applied');
   try {
