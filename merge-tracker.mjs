@@ -33,7 +33,7 @@ import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, REQ_NUMBER_RE, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -912,7 +912,9 @@ export async function mergeTracker(options = {}) {
         const before = prev.slice(0, at);
         const startsClause = at === 0 || /[.;]\s+$/.test(before) || REEVAL_MARKER_END_RE.test(before);
         const rest = prev.slice(at + incoming.length);
-        if (startsClause && (/^\.*$/.test(rest) || /^[.;]\s/.test(rest))) return true;
+        // The clause may end in its own period before the next separator:
+        // set-status writes `Remote.; user note` after a note that had one.
+        if (startsClause && (/^\.*$/.test(rest) || /^\.*[.;]\s/.test(rest))) return true;
       }
       return false;
     };
@@ -2736,12 +2738,15 @@ export async function mergeTracker(options = {}) {
         // date under the row's own report number is older too; there the report
         // is already on the row, so nothing is recorded.
         //
-        // The posting URL is identity, not part of the evaluation. When the
-        // addition matched by its report or URL and the row's URL cell is empty,
-        // its URL fills the cell, so a later evaluation of a different opening
-        // with the same title is not paired with this row by the fuzzy tiers. An
-        // aggregator URL is not used as the key, as in the update below. Any other
-        // URL the row does not already key on is named in a warning.
+        // The posting's identity is not part of the evaluation. When the addition
+        // matched by its report or URL, what identifies the posting and is
+        // missing from the row is kept, so a later evaluation of a different
+        // opening with the same title is not paired with this row by the fuzzy
+        // tiers: its employer URL fills an empty URL cell or replaces an
+        // aggregator one (an aggregator URL never becomes the key, as in the
+        // update below), and its `JD: local:jds/…` reference and req number go
+        // into Notes when the row has none. Any other URL the row does not
+        // already key on is named in a warning.
         const additionDay = String(addition.date).trim();
         const rowDay = String(duplicate.date).trim();
         if (oldReportNum != null
@@ -2755,11 +2760,22 @@ export async function mergeTracker(options = {}) {
             + `than this one (${reportNum != null ? `report ${reportNum}, ` : ''}${additionDay}); kept the row's evaluation`,
           );
           const recordsReport = reportNum != null && reportNum !== oldReportNum;
-          const fillUrl = COLMAP.url != null && (reportNumMatched || dupReason === 'url')
-            && isUnsetUrlCell(duplicate.url)
+          const provenMatch = reportNumMatched || dupReason === 'url';
+          const fillUrl = COLMAP.url != null && provenMatch
+            && (isUnsetUrlCell(duplicate.url) || isAggregatorUrl(duplicate.url))
             && Boolean(normalizeUrl(addition.url)) && !isAggregatorUrl(addition.url);
+          const identityNotes = [];
+          if (provenMatch) {
+            const jdRef = jdReferenceNote(addition.notes);
+            if (jdRef && !jdReferenceNote(duplicate.notes)) identityNotes.push(`JD: ${jdRef}`);
+            // Read without the JD clause: a file name such as `acme-job-1234.md`
+            // reads as a req number of its own.
+            const req = String(addition.notes ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, '').match(REQ_NUMBER_RE);
+            if (req && !extractReqNumber(duplicate.notes)) identityNotes.push(req[0].trim());
+          }
           if (fillUrl) {
-            console.log(`   ↳ filled #${duplicate.num}'s empty URL cell with ${addition.url}`);
+            console.log(`   ↳ ${isUnsetUrlCell(duplicate.url) ? 'filled' : 'replaced'} #${duplicate.num}'s `
+              + `${isUnsetUrlCell(duplicate.url) ? 'empty' : 'aggregator'} URL cell with ${addition.url}`);
           } else if (normalizeUrl(addition.url)
               && normalizeUrl(addition.url) !== normalizeUrl(postingUrl(duplicate))) {
             console.warn(
@@ -2769,22 +2785,28 @@ export async function mergeTracker(options = {}) {
           }
           if (!recordsReport && !notesAlreadyHold(duplicate.notes, addition.notes)) {
             console.warn(
-              `⚠️  ${file}: its notes were not written to #${duplicate.num} (an older evaluation `
+              `⚠️  ${file}: its notes${identityNotes.length ? ', other than what identifies the posting,' : ''} `
+              + `were not written to #${duplicate.num} (an older evaluation `
               + `${reportNum == null ? 'with no report link' : 'of the report already on the row'}); `
               + 'add them with set-status --note if they still apply',
             );
           }
           const writeNote = recordsReport && !recorded;
-          if (writeNote || fillUrl) {
-            let notes = duplicate.notes;
-            if (writeNote) {
-              const prevNotes = String(duplicate.notes ?? '').trim();
+          if (writeNote || fillUrl || identityNotes.length) {
+            // A clause after a trailing Location label is joined with `; `, as
+            // mergeNotes() does: the dashboard reads the label to the next `;`.
+            const appendClause = (notes, clause) => {
+              const prevNotes = String(notes ?? '').trim();
               const base = ['—', '-', 'N/A'].includes(prevNotes) ? '' : prevNotes.replace(/\s*\.\s*$/, '');
-              const lateNote = `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`;
-              notes = !base ? lateNote
-                : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${lateNote}` : `${base}. ${lateNote}`);
-              warnNoteUnwritten(file, addition, notes);
+              return !base ? clause
+                : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${clause}` : `${base}. ${clause}`);
+            };
+            let notes = duplicate.notes;
+            for (const clause of identityNotes) notes = appendClause(notes, clause);
+            if (writeNote) {
+              notes = appendClause(notes, `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`);
             }
+            if (writeNote || identityNotes.length) warnNoteUnwritten(file, addition, notes);
             const keptLine = buildRow({ ...duplicate, notes, ...(fillUrl ? { url: addition.url } : {}) });
             if (replaceTrackerLine(duplicate.raw, keptLine)) {
               const refreshed = parseAppLine(keptLine);
@@ -2794,7 +2816,7 @@ export async function mergeTracker(options = {}) {
               console.error(
                 `❌ ${file}: could not locate tracker row #${duplicate.num} `
                 + `(${duplicate.company} — ${duplicate.role}) to record `
-                + `${writeNote ? `report ${reportNum}` : 'its URL'}; this addition was NOT merged.`,
+                + `${writeNote ? `report ${reportNum}` : 'what identifies its posting'}; this addition was NOT merged.`,
               );
               failedAdditions.push(file);
               continue;

@@ -493,3 +493,59 @@ ok('an older evaluation with an aggregator URL does not make it the key, and say
     assert.match(run.output, /its URL https:\/\/www\.linkedin\.com\/jobs\/view\/4000002 was not applied to #9/);
   } finally { cleanup(env); }
 });
+
+ok('a replay after set-status joined a note to one ending in a period leaves the tracker unchanged', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7, notes: 'Remote.' });
+    assert.equal(runMerge(env).status, 0);
+    runSetStatus(env, ['--report', '7', 'Evaluated', '--note', 'user note']);
+    assert.match(cells(rows(env)[0]).notes, /^Remote\.; .*user note/);
+    const once = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation of the row\'s own report replaces an aggregator URL with the employer one', () => {
+  const env = makeEnv();
+  try {
+    const linkedin = 'https://www.linkedin.com/jobs/view/4000003';
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9).replace(/\| — \|$/, `| ${linkedin} |`)]);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-05', score: '3.0/5', report: 9 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const line = rows(env)[0];
+    assert.ok(line.includes(URL), `the employer URL is not the key:\n${line}`);
+    assert.ok(!line.includes('linkedin.com'), `the aggregator URL is still the key:\n${line}`);
+    assert.equal(cells(line).score, '4.2/5');
+    assert.equal(cells(line).date, '2026-12-09');
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation of a pasted JD keeps its JD reference and req number on a row that has neither', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '9-fixture-co.tsv', {
+      num: 9, date: '2026-12-05', score: '3.0/5', report: 9, url: '',
+      notes: 'first pass; JD: local:jds/fixture-co-job-1234.md; Req #R4455',
+    });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.score, '4.2/5');
+    assert.match(row.notes, /JD: local:jds\/fixture-co-job-1234\.md/);
+    assert.match(row.notes, /Req #R4455/);
+    assert.doesNotMatch(row.notes, /job-1234\.md\. job-1234|first pass|Re-eval/);
+    assert.match(run.output, /its notes, other than what identifies the posting, were not written to #9/);
+    // The same TSV again records nothing more.
+    const once = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '9-fixture-co.tsv');
+    assert.equal(runMerge(env).status, 0);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
