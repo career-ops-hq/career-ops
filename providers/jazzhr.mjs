@@ -119,6 +119,11 @@ function resolvePostingUrl(href, base) {
   } catch { return null; }
 }
 
+// The board URL of a deactivated account answers 200 with a notice page. Either
+// marker is enough: the page title, or the sentence in its heading and meta
+// description.
+const INACTIVE_ACCOUNT_RE = /<title>\s*JazzHR - Inactive Career Page\s*<\/title>|\bThis (?:JazzHR )?account is no longer active\b/i;
+
 /** @param {string} html @param {string} boardHref @param {string} companyName */
 export function parseJazzHRList(html, boardHref, companyName) {
   if (typeof html !== 'string') return [];
@@ -160,6 +165,16 @@ export function parseJazzHRList(html, boardHref, companyName) {
     if (!url) continue;
     addJob(url, clean(match[2]), '');
     if (jobs.length >= MAX_JOBS) break;
+  }
+
+  // Checked only when no posting parsed, so a live board whose text contains
+  // the same sentence keeps its postings. Status 404 makes the scanner and
+  // verify-portals report a dead board instead of an empty one.
+  if (jobs.length === 0 && INACTIVE_ACCOUNT_RE.test(html)) {
+    const gone = /** @type {Error & { status?: number }} */ (
+      new Error(`jazzhr: the account behind ${boardHref} is no longer active`));
+    gone.status = 404;
+    throw gone;
   }
 
   // Requires a real segment after `/apply/`, matching `resolvePostingUrl`'s
