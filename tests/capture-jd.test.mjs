@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync, statSync, utimesSync, symlinkSync, lstatSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync, statSync, utimesSync, symlinkSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -281,6 +281,60 @@ test('a queued row with no note gets the archive and is not rewritten', async ()
   assert.equal(readPipeline(root), before);
 });
 
+test('a company or role that reads "note: url only" keeps its cell', async () => {
+  const url = 'https://acme.test/jobs/odd-role';
+  const before = `# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | note: url only | Remote\n`;
+  const root = scratch({ pipeline: before });
+  assert.equal((await captureJd({ url, text: 'JD', dataRoot: root })).archived, true);
+  assert.equal(readPipeline(root), before);
+});
+
+test('a retry after the row write failed drops the note and keeps the archive', async () => {
+  const root = scratch();
+  const url = 'https://acme.test/jobs/interrupted';
+  await captureJd({ url, company: 'Acme', role: 'Engineer', dataRoot: root });
+  const queued = readPipeline(root);
+  const first = await captureJd({ url, text: 'original', company: 'Acme', role: 'Engineer', dataRoot: root });
+  // The state an interruption between the two writes leaves: archive saved, note still there.
+  writeFileSync(path.join(root, 'data', 'pipeline.md'), queued);
+  const retry = await captureJd({ url, text: 'replacement', company: 'Acme', role: 'Engineer', dataRoot: root });
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.archived, false);
+  assert.deepEqual(rowLines(root), [`- [ ] ${url} | Acme | Engineer`]);
+  assert.ok(readFileSync(first.capture, 'utf-8').includes('original'));
+  assert.equal(readdirSync(path.join(root, 'jds')).length, 1);
+});
+
+test('text with a NUL is refused before any write, for a new row and a queued one', async () => {
+  const root = scratch();
+  const url = 'https://acme.test/jobs/nul';
+  const fresh = await captureJd({ url, text: 'JD\u0000 body', dataRoot: root });
+  assert.equal(fresh.ok, false);
+  assert.match(fresh.error, /NUL character/);
+  assert.equal(existsSync(path.join(root, 'jds')), false);
+  await captureJd({ url, dataRoot: root });
+  const before = readPipeline(root);
+  assert.equal((await captureJd({ url, text: 'JD\u0000 body', dataRoot: root })).ok, false);
+  assert.equal(readPipeline(root), before);
+  assert.equal((await captureJd({ url, text: 'JD body', dataRoot: root })).archived, true);
+});
+
+test('a jds/ folder that cannot be listed never costs a stored capture its bytes', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'needs POSIX permissions and a non-root user' : false,
+}, async () => {
+  const root = scratch();
+  const input = { url: 'https://acme.test/jobs/unlisted', company: 'Acme', role: 'Engineer', date: '2026-11-12', dataRoot: root };
+  const first = await captureJd({ ...input, text: 'original' });
+  const jdsDir = path.join(root, 'jds');
+  chmodSync(jdsDir, 0o300);
+  try {
+    await assert.rejects(captureJd({ ...input, text: 'replacement' }), { code: 'EACCES' });
+  } finally {
+    chmodSync(jdsDir, 0o700);
+  }
+  assert.ok(readFileSync(first.capture, 'utf-8').includes('original'));
+});
+
 test('a URL-only duplicate of a queued row is still a no-op', async () => {
   const root = scratch();
   const url = 'https://acme.test/jobs/twice';
@@ -307,6 +361,16 @@ test('--commit records the archive and the edited row; the CLI says the text was
   const changed = git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n');
   assert.equal(changed.length, 2, changed.join());
   assert.ok(changed.includes('data/pipeline.md') && changed.some((f) => /^jds\/.*\.md$/.test(f)));
+
+  // Interrupted after the archive: the retry commits the row it repairs.
+  const pipelineFile = path.join(root, 'data', 'pipeline.md');
+  writeFileSync(pipelineFile, readPipeline(root).replace(/^(- \[ \].*)$/m, '$1 | note: url only'));
+  git('commit', '-qam', 'interrupted');
+  const retry = captureCli(root, ['--url', url, '--text-file', '-', '--commit'], { input: 'later text' });
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.match(retry.stdout, /commit\s+[0-9a-f]{7}/);
+  assert.doesNotMatch(retry.stdout, /^\s+jd\s/m);
+  assert.equal(git('show', '--name-only', '--format=', 'HEAD').stdout.trim(), 'data/pipeline.md');
 });
 
 for (const row of [

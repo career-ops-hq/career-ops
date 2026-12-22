@@ -292,6 +292,9 @@ export const MIN_PASTED_JD_CHARS = 200;
 /** Longest pasted job description accepted, in characters. Far past any real posting. */
 export const MAX_PASTED_JD_CHARS = 200_000;
 
+/** Shown when JD text holds a NUL: jd-local.mjs would refuse the archive as not text. */
+const NUL_TEXT_ERROR = "That text contains a NUL character, so it can't be saved as a job description. Copy the posting again and paste it here.";
+
 /** Line endings folded to `\n` and the outer whitespace trimmed: the text that is hashed and stored. */
 export function normalizePastedText(text) {
   return String(text ?? '').replace(/\r\n?/g, '\n').trim();
@@ -310,7 +313,7 @@ export function validatePastedText(text) {
   if (!t) return { ok: false, reason: 'empty', error: 'Paste the job description first.' };
   // jd-local.mjs refuses an archive with a NUL as not text, so one saved here
   // could never be evaluated.
-  if (t.includes('\u0000')) return { ok: false, reason: 'not-text', error: "That text contains a NUL character, so it can't be saved as a job description. Copy the posting again and paste it here." };
+  if (t.includes('\u0000')) return { ok: false, reason: 'not-text', error: NUL_TEXT_ERROR };
   if (t.length < MIN_PASTED_JD_CHARS) {
     return { ok: false, reason: 'too-short', error: `That is only ${t.length} characters. Paste the whole posting, not just the title.` };
   }
@@ -624,13 +627,15 @@ export function urlAlreadyPresent(text, url) {
  * is keyed on the URL the row holds, because that is the one an evaluation
  * looks up (`--find`), not on the spelling submitted now.
  *
- * Nothing is written when a capture exists (the original bytes stay) or when
- * the row is closed or failed. Caller must hold the pipeline lock.
+ * A stored capture keeps its bytes; only a leftover note is dropped, so a retry
+ * finishes a capture that stopped between the two writes. A closed or failed
+ * row is left alone. Caller must hold the pipeline lock.
  *
- * @returns {{capture: string|null, rowChanged: boolean}}
+ * @returns {{capture: string|null, files: string[]}} the capture written now, if
+ *   any, and the files a commit should include.
  */
 function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
-  const none = { capture: null, rowChanged: false };
+  const none = { capture: null, files: [] };
   const lines = readFileSync(pipelinePath, 'utf-8').split('\n');
   const at = lines.findIndex((line) => /^\s*-\s*\[ \](?!\s*~~)/.test(line) && samePosting(rowUrl(line), url));
   if (at < 0) return none;
@@ -641,17 +646,23 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
   } catch {
     return none; // --find refuses such a URL too, so no capture could be read back
   }
-  if (findCaptureForUrl(jdsDir, queuedUrl)) return none;
 
+  // Listed here because findCaptureForUrl() answers null for a folder it cannot
+  // read, which would let the write below replace a capture it did not see.
   mkdirSync(jdsDir, { recursive: true });
-  const capture = path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
-  atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false });
+  readdirSync(jdsDir);
+  const stored = findCaptureForUrl(jdsDir, queuedUrl)?.path;
+  const capture = stored ? null : path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
+  if (capture) {
+    atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false });
+  }
 
-  const line = lines[at].replace(/\s*\|\s*note: url only(?=\s*(?:\||$))/, '');
-  if (line === lines[at]) return { capture, rowChanged: false };
+  // Only the cell after URL, company and role: a role can read the same.
+  const line = lines[at].replace(/^((?:[^|]*\|){2}[^|]*?)\s*\|\s*note: url only(?=\s*(?:\||$))/, '$1');
+  if (line === lines[at]) return { capture, files: capture ? [capture] : [] };
   lines[at] = line;
   atomicWrite(pipelinePath, lines.join('\n'));
-  return { capture, rowChanged: true };
+  return { capture, files: [pipelinePath, capture || stored] };
 }
 
 /**
@@ -748,6 +759,7 @@ export async function captureJd(input = {}) {
   const dataRoot = path.resolve(input.dataRoot || getCareerOpsRoot());
   const date = input.date || today();
   const text = String(input.text ?? '');
+  if (text.includes('\u0000')) return { ok: false, error: NUL_TEXT_ERROR, reason: 'not-text' };
 
   const derived = deriveLabels(url, input.title || '');
   const company = oneLine(input.company, 80) || derived.company;
@@ -778,8 +790,7 @@ export async function captureJd(input = {}) {
     if (outcome.duplicate && text.trim()) {
       const saved = archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text });
       capturePath = saved.capture;
-      if (saved.capture) files.push(saved.capture);
-      if (saved.rowChanged) files.unshift(pipelinePath);
+      files.push(...saved.files);
     }
     return outcome;
   });
@@ -964,8 +975,7 @@ async function main(argv) {
 
   if (result.duplicate) {
     console.log(`already in the pipeline: ${result.url}`);
-    if (!result.capture) return 0;
-    console.log(`  jd      ${result.capture} (the row had none)`);
+    if (result.capture) console.log(`  jd      ${result.capture} (the row had none)`);
     if (result.committed) console.log(`  commit  ${result.sha}${result.pushed ? ' (pushed)' : ''}`);
     else if (result.gitReason) console.log(`  commit  skipped: ${result.gitReason}`);
     if (pushFailed) { reportPushFailure(); return 1; }
