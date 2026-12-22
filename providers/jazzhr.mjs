@@ -169,10 +169,13 @@ export function parseJazzHRList(html, boardHref, companyName) {
 
   // Checked only when no posting parsed, so a live board whose text contains
   // the same sentence keeps its postings. Status 404 makes the scanner and
-  // verify-portals report a dead board instead of an empty one.
+  // verify-portals report a dead board instead of an empty one. The message
+  // leaves out the board URL: classifyFetchError reads the word "network"
+  // anywhere in a message as a network failure, and a tenant name can contain
+  // that word.
   if (jobs.length === 0 && INACTIVE_ACCOUNT_RE.test(html)) {
     const gone = /** @type {Error & { status?: number }} */ (
-      new Error(`jazzhr: the account behind ${boardHref} is no longer active`));
+      new Error('jazzhr: the JazzHR account of this board is no longer active'));
     gone.status = 404;
     throw gone;
   }

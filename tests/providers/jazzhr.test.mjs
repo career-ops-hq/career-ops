@@ -116,6 +116,16 @@ try {
     else fail(`inactive account: ${label} was not reported as a dead board: ${error ? `${error.status} ${error.message}` : 'no error'}`);
   }
 
+  // The tenant name must not change how the error is classified: the word
+  // "network" in a message reads as a network failure.
+  const { classifyFetchError } = await import(pathToFileURL(join(ROOT, 'verify-portals.mjs')).href);
+  let networkTenantError = null;
+  try {
+    await provider.fetch({ name: 'X', careers_url: 'https://examplenetwork.applytojob.com/apply' }, { fetchText: async () => `<html><body>${inactiveHeading}</body></html>` });
+  } catch (e) { networkTenantError = e; }
+  if (classifyFetchError(networkTenantError) === 'slug_gone') pass('inactive account: a tenant name with "network" is still classified as slug_gone');
+  else fail(`inactive account: a tenant name with "network" was classified as ${classifyFetchError(networkTenantError)}`);
+
   const liveWithPhrase = mod.parseJazzHRList(`${list}<p>This account is no longer active.</p>`, board, 'X');
   if (liveWithPhrase.length === 2) pass('the inactive-account sentence on a board with postings does not hide them');
   else fail(`live board with the inactive-account sentence failed ${JSON.stringify(liveWithPhrase)}`);
