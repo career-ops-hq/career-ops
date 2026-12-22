@@ -135,7 +135,7 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 ./batch/batch-runner.sh --resume-paused
 ```
 
-A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a previous run crashed, the stale lock is detected and removed automatically.
+A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a previous run crashed, the stale lock is detected and removed automatically. Only one run at a time can replace a stale lock. If a run is killed while doing so, remove the `batch-runner.pid.recover` directory.
 
 ## Prerequisites
 
