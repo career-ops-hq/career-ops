@@ -89,7 +89,7 @@ test("JD text for a URL already queued without any is archived, and the reply sa
   assert.equal(data.duplicate, true);
   assert.equal(data.archived, true);
   assert.equal(jds().length, before + 1);
-  assert.doesNotMatch(pipeline().split("\n").find((line) => line.includes(url)), /url only/);
+  assert.doesNotMatch(pipeline().split("\n").find((line) => line.split(" ")[3] === url), /url only/);
   const again = await (await post({ url, text: "Something else." })).json();
   assert.equal(again.archived, false, "a stored description is never replaced");
   assert.equal(jds().length, before + 1);

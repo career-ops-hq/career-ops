@@ -632,7 +632,8 @@ export function urlAlreadyPresent(text, url) {
  * row is left alone. Caller must hold the pipeline lock.
  *
  * @returns {{capture: string|null, files: string[]}} the capture written now, if
- *   any, and the files a commit should include.
+ *   any, and the files this call wrote. A capture that was already stored is
+ *   left out: another tool may have written it, so it is not ours to commit.
  */
 function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
   const none = { capture: null, files: [] };
@@ -662,7 +663,7 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
   if (line === lines[at]) return { capture, files: capture ? [capture] : [] };
   lines[at] = line;
   atomicWrite(pipelinePath, lines.join('\n'));
-  return { capture, files: [pipelinePath, capture || stored] };
+  return { capture, files: capture ? [pipelinePath, capture] : [pipelinePath] };
 }
 
 /**
@@ -761,9 +762,11 @@ export async function captureJd(input = {}) {
   const text = String(input.text ?? '');
   if (text.includes('\u0000')) return { ok: false, error: NUL_TEXT_ERROR, reason: 'not-text' };
 
-  const derived = deriveLabels(url, input.title || '');
-  const company = oneLine(input.company, 80) || derived.company;
-  const role = oneLine(input.role, 80) || derived.role;
+  // The labels go into the archive's header, so a NUL is dropped here as well.
+  const label = (value) => String(value ?? '').replace(/\u0000/g, '');
+  const derived = deriveLabels(url, label(input.title));
+  const company = oneLine(label(input.company), 80) || derived.company;
+  const role = oneLine(label(input.role), 80) || derived.role;
   let name;
   try {
     if (text.trim()) name = captureName({ company, role, url, date });
