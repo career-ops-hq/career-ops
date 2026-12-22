@@ -762,11 +762,12 @@ export async function captureJd(input = {}) {
   const text = String(input.text ?? '');
   if (text.includes('\u0000')) return { ok: false, error: NUL_TEXT_ERROR, reason: 'not-text' };
 
-  // The labels go into the archive's header, so a NUL is dropped here as well.
-  const label = (value) => String(value ?? '').replace(/\u0000/g, '');
-  const derived = deriveLabels(url, label(input.title));
-  const company = oneLine(label(input.company), 80) || derived.company;
-  const role = oneLine(label(input.role), 80) || derived.role;
+  // The labels go into the archive's header, so a NUL is dropped here as well,
+  // including one the URL encodes (`%00`).
+  const derived = deriveLabels(url, input.title || '');
+  const label = (value) => oneLine(String(value ?? '').replace(/\u0000/g, ''), 80);
+  const company = label(input.company) || label(derived.company);
+  const role = label(input.role) || label(derived.role);
   let name;
   try {
     if (text.trim()) name = captureName({ company, role, url, date });

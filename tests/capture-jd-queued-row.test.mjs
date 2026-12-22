@@ -129,12 +129,16 @@ test('text with a NUL is refused before any write, for a new row and a queued on
   assert.equal((await captureJd({ url, text: 'JD body', dataRoot: root })).archived, true);
 });
 
-test('a NUL in a label or title never reaches the row or the archive', async () => {
+test('a NUL in a label, title or URL-derived company never reaches the row or the archive', async () => {
   const root = scratch();
   const labels = { company: 'Ac\u0000me', role: 'Engi\u0000neer' };
   const queued = 'https://acme.test/jobs/nul-label';
   await captureJd({ url: queued, dataRoot: root });
+  const derived = 'https://boards.greenhouse.io/ac%00me/jobs/123';
+  await captureJd({ url: derived, dataRoot: root });
   const saved = [
+    await captureJd({ url: derived, text: 'JD', dataRoot: root }),
+    await captureJd({ url: 'https://boards.greenhouse.io/ac%00me/jobs/456', text: 'JD', dataRoot: root }),
     await captureJd({ url: queued, text: 'JD', ...labels, dataRoot: root }),
     await captureJd({ url: 'https://acme.test/jobs/nul-new', text: 'JD', ...labels, dataRoot: root }),
     await captureJd({ url: 'https://acme.test/jobs/nul-title', text: 'JD', title: 'Engi\u0000neer at Ac\u0000me', dataRoot: root }),
