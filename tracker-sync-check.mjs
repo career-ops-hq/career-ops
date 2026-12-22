@@ -242,7 +242,8 @@ export function countTrackerRefs(content, num) {
  * Point `#N in tracker` references in active-interviews.md at the row that
  * kept their place (dedup-tracker). The file is hand-edited, so the reference
  * is rewritten in place. A move whose source number is a live row is skipped.
- * Moves are applied in order, so a chain carries on.
+ * Moves are applied in order, so a chain carries on. Throws, writing nothing,
+ * when the user saved the file in the meantime.
  *
  * @param {string} path - active-interviews.md.
  * @param {Array<{from:number,to:number}>} moves
@@ -251,7 +252,8 @@ export function countTrackerRefs(content, num) {
  */
 export function rekeyTrackerRefs(path, moves, { live } = {}) {
   if (!existsSync(path)) return { moved: 0 };
-  let content = readFileSync(path, 'utf-8');
+  const original = readFileSync(path, 'utf-8');
+  let content = original;
   let moved = 0;
   for (const { from, to } of moves) {
     if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
@@ -261,7 +263,7 @@ export function rekeyTrackerRefs(path, moves, { live } = {}) {
       return ref.replace(num, String(to));
     });
   }
-  if (moved > 0) replaceUserFile(path, content);
+  if (moved > 0) replaceUserFile(path, content, { expected: original });
   return { moved };
 }
 

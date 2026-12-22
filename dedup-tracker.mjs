@@ -35,7 +35,7 @@ import {
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, markedNotesReportLinks, splitNoteSegments, parseScore,
 } from './tracker-parse.mjs';
-import { createTrackerIdentity, reportNumOf } from './lib/tracker-identity.mjs';
+import { createTrackerIdentity } from './lib/tracker-identity.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -530,8 +530,8 @@ for (const companyEntries of groups.values()) {
     const seenReports = new Set(reports.filter(field => field.reportNumber != null).map(field => field.link));
     const lastLink = reports.at(-1)?.link;
     for (let k = 1; k < cluster.length; k++) {
-      const dupReport = String(cluster[k].report || '').trim();
-      if (reportNumOf(dupReport) !== null && !ids.sameReport(cluster[k], keeper)) {
+      const dupReport = ids.reportsMissingFrom(cluster[k], keeper);
+      if (dupReport !== null) {
         const reportNote = `also evaluated in ${dupReport}`;
         if (!hasNoteSegment(mergedNotes, reportNote)) {
           // A bare final `Report: [1](…)` marker is accepted only while it
@@ -718,19 +718,18 @@ if (!DRY_RUN && pendingValid && removed > 0) {
 }
 preLiveNums = new Set(entries.map(e => e.num));
 liveNums = new Set(entries.filter(e => !committed || !linesToRemove.has(e.lineIdx)).map(e => e.num));
-} finally {
-  trackerTransaction?.close();
-}
-
-// After the tracker lock is released: both hooks re-read the row this run
-// wrote, and the follow-up seeder takes its own lock.
 if (pendingValid) {
-try {
   // The removed rows' follow-ups, contacts, salary observations and
   // active-interviews references belong to the row that kept their place.
   // Left under the old number the kept row shows none, and the Applied seeding
   // below would start its cadence over. A move that fails is kept in a small
   // pending file beside the tracker so a later run completes it.
+  //
+  // Done before the tracker lock is released. Another run could otherwise
+  // remove the kept row before its references arrive, or replace the pending
+  // file with a copy that lacks this run's moves (#9721). Each store takes its
+  // own lock inside this one, always in that order.
+  //
   // Salary observations and active interviews sit in the tracker's workspace.
   // RAW_APPS_FILE, so a symlinked tracker keeps the workspace it is linked from.
   const workspaceRoot = resolveWorkspaceRoot(RAW_APPS_FILE);
@@ -791,6 +790,15 @@ try {
       console.error(`⚠ ${MOVE_LABELS[kind]} were not moved to the kept row (${saved ? 'kept for the next run' : 'not saved, so the next run will not retry'}): ${message}`);
     }
   }
+}
+} finally {
+  trackerTransaction?.close();
+}
+
+// After the tracker lock is released: both hooks re-read the row this run
+// wrote, and the follow-up seeder takes its own lock.
+if (pendingValid) {
+try {
   if (committed) {
     for (const p of promotions) {
       const to = resolveCanonicalState(p.to, CANONICAL_STATES);

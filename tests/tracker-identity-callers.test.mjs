@@ -104,6 +104,30 @@ test('a removed row\'s report stays in Notes unless it is the kept row\'s own fi
   assert.doesNotMatch(same[0], /also evaluated in/);
 });
 
+test('a removed row\'s report is kept whatever form its Report cell takes', t => {
+  const kept = (a, b) => dedupRows(t, [{ Report: a, Score: '4.5/5' }, { Report: b, Score: '4.0/5' }]);
+  const own = '[42](reports/042-fernhollow-data.md)';
+  const cases = [
+    // Notes readers need a numbered link, so a cell without one is given it.
+    ['reports/043-fernhollow-platform.md', 'also evaluated in [43](reports/043-fernhollow-platform.md)'],
+    ['[report](reports/043-fernhollow-platform.md)', 'also evaluated in [43](reports/043-fernhollow-platform.md)'],
+    ['[report](<reports/043 set/043-fernhollow.md>)', 'also evaluated in [43](<reports/043 set/043-fernhollow.md>)'],
+    // Two links, the first reusing the kept report's number for another file.
+    ['[42](reports/042-other.md) [43](reports/043-b.md)', 'also evaluated in [42](reports/042-other.md) [43](reports/043-b.md)'],
+  ];
+  for (const [report, note] of cases) {
+    const rows = kept(own, report);
+    assert.equal(rows.length, 1, report);
+    assert.ok(rows[0].includes(`; ${note} |`), `${report}\n${rows[0]}`);
+  }
+  // Nothing is added when the kept row already links the same file, or neither has a report.
+  for (const [a, b] of [[own, 'reports/042-fernhollow-data.md'], [`${own} [43](reports/043-b.md)`, '[43](reports/043-b.md)'], [own, '—'], ['—', '—']]) {
+    const rows = kept(a, b);
+    assert.equal(rows.length, 1, b);
+    assert.doesNotMatch(rows[0], /also evaluated in/, b);
+  }
+});
+
 test('a posting URL is read from a report linked with a #section', t => {
   // Evaluated rows, so only the two different URLs can keep them apart.
   const rows = [

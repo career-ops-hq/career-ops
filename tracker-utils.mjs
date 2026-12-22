@@ -854,10 +854,12 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  *
  * @param {string} path - Final file path to replace.
  * @param {string} content - Complete file content to write.
- * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
+ * @param {{mode?: number, expected?: string}} [options] - `mode`: permission bits
+ *   for the replacement. `expected`: the content the replacement was built from;
+ *   throws, leaving the file as it is, when the file holds anything else.
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
+export function writeFileAtomic(path, content, { mode: requestedMode, expected } = {}) {
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     // The rename replaces the file, so a fresh temp file would come back under
@@ -876,6 +878,10 @@ export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
       // sets it exactly.
       writeFileSync(tmpPath, content, { mode, flush: true });
       chmodSync(tmpPath, mode);
+    }
+    // Checked last, so only a save between this read and the rename can be lost.
+    if (expected !== undefined && readFileSync(path, 'utf-8') !== expected) {
+      throw new Error(`${path} changed while it was being rewritten`);
     }
     renameSyncWithRetry(tmpPath, path);
   } catch (err) {
@@ -943,9 +949,10 @@ export function backupFileAtomically(filePath) {
  *
  * @param {string} path - The file to replace (may be a symlink, or not exist yet).
  * @param {string} content - Complete file content to write.
+ * @param {{expected?: string}} [options] - See writeFileAtomic().
  * @returns {void}
  */
-export function replaceUserFile(path, content) {
+export function replaceUserFile(path, content, { expected } = {}) {
   const target = userFileWriteTarget(path);
   const exists = existsSync(target);
   // A rename only needs the directory to be writable, so it would replace a
@@ -953,7 +960,7 @@ export function replaceUserFile(path, content) {
   // (throws EACCES/EPERM).
   if (exists) accessSync(target, fsConstants.W_OK);
   const mode = exists ? statSync(target).mode & 0o777 : undefined;
-  writeFileAtomic(target, content, { mode });
+  writeFileAtomic(target, content, { mode, expected });
 }
 
 /**
