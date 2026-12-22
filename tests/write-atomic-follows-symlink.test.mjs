@@ -15,6 +15,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, lstatSync, statSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../tracker-utils.mjs';
+import { rekeyContacts } from '../lib/contacts-rekey.mjs';
+import { appendContact } from '../contact-extract.mjs';
 
 function workspace() {
   const dir = mkdtempSync(join(tmpdir(), 'atomic-symlink-'));
@@ -46,6 +48,44 @@ test('a dangling symlink is followed to the file an in-place write would create'
     writeFileAtomic(linkPath, 'first entry\n');
     assert.ok(lstatSync(linkPath).isSymbolicLink(), 'the link is still a link');
     assert.equal(readFileSync(missing, 'utf8'), 'first entry\n', 'the write landed on the link target');
+  } finally { ws.cleanup(); }
+});
+
+const CONTACTS_HEADER = '# name\tcompany\ttype\ttitle\tphone\temail\tlinkedin\ttracker\tnotes';
+const CONTACT_ROW = 'Jane Doe\tExampleCorp\trecruiter\t\t\tjane@example.test\t\t9\tnote';
+
+function contactsWorkspace() {
+  const dir = mkdtempSync(join(tmpdir(), 'atomic-symlink-contacts-'));
+  const privateDir = join(dir, 'private');
+  mkdirSync(privateDir, { recursive: true, mode: 0o700 });
+  const linked = join(privateDir, 'contacts.tsv');
+  writeFileSync(linked, [CONTACTS_HEADER, CONTACT_ROW, ''].join('\n'), { mode: 0o600 });
+  const linkPath = join(dir, 'contacts.tsv');
+  symlinkSync(linked, linkPath);
+  return { dir, linked, linkPath, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+const trackerCells = (text) => text.split('\n').filter(Boolean).slice(1).map((line) => line.split('\t')[7]);
+
+test('a rekey through a symlinked contacts file moves the linked file, not the link', async () => {
+  const ws = contactsWorkspace();
+  try {
+    const { moved } = await rekeyContacts(ws.linkPath, [{ from: 9, to: 7 }], { live: new Set([7]) });
+    assert.equal(moved, 1, 'the move is reported');
+    assert.ok(lstatSync(ws.linkPath).isSymbolicLink(), 'the link is still a link');
+    assert.deepEqual(trackerCells(readFileSync(ws.linked, 'utf8')), ['7'], 'the linked file carries the move');
+    assert.equal(statSync(ws.linked).mode & 0o777, 0o600, 'the linked file kept its mode');
+  } finally { ws.cleanup(); }
+});
+
+test('a saved contact through a symlinked contacts file lands in the linked file', async () => {
+  const ws = contactsWorkspace();
+  try {
+    const total = await appendContact({ name: 'Al Roe', company: 'ExampleCorp', email: 'al@example.test', tracker: '7' }, ws.linkPath);
+    assert.equal(total, 2, 'the contact is counted');
+    assert.ok(lstatSync(ws.linkPath).isSymbolicLink(), 'the link is still a link');
+    assert.deepEqual(trackerCells(readFileSync(ws.linked, 'utf8')), ['9', '7'], 'the linked file holds both contacts');
+    assert.equal(statSync(ws.linked).mode & 0o777, 0o600, 'the linked file kept its mode');
   } finally { ws.cleanup(); }
 });
 
