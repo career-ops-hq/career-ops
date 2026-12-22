@@ -285,7 +285,7 @@ prints the command that restores the old value. After that, every
 | `whitespace` | `git diff --cached --check`, skipping Markdown, where two trailing spaces are a line break |
 | `gofmt` | An unformatted staged `dashboard/*.go` file. Skipped when `gofmt` is not on `PATH` |
 | `coverage` | `validate-system-paths-coverage.mjs` |
-| `lint` | `npm run lint`, when a `.mjs` file is staged. It reads the working tree, so an unstaged fix can hide a syntax error in the staged copy |
+| `lint` | `npm run lint`, when a `.mjs` file is staged. The hook names the failing files; run `npm run lint` for the errors. It reads the working tree, so an unstaged fix can hide a syntax error in the staged copy |
 
 The hook is opt-in, and `npm install` never enables it. CI runs `lint`,
 `coverage`, `gofmt` (through the dashboard's Go tests) and the user-layer part
@@ -305,7 +305,8 @@ the setting comes from. For `global`, either unset it there with
 `git config --global --unset core.hooksPath`, or keep it and switch it off in
 this clone with `git config core.hooksPath /dev/null`, which points git at a
 directory with no hooks in it. `git config --unset core.hooksPath` undoes that
-override.
+override. For `worktree`, run `git config --worktree --unset core.hooksPath`
+in that worktree, then check again: the clone's own value, if any, applies next.
 
 ### Recommended git settings
 

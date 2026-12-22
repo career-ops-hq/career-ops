@@ -27,9 +27,9 @@ import {
   SECRET_ALLOW_MARKER,
   USER_PATHS,
   blockedPathReason,
+  failedLintFiles,
   findSecrets,
   isScaffold,
-  lintSummary,
   parseSkip,
   whitespaceSummary,
 } from '../.githooks/pre-commit.mjs';
@@ -342,26 +342,58 @@ test('a key with trailing spaces stays out of the whitespace report', (t) => {
   assert.ok(!r.stderr.includes(key), 'git --check echoed the line holding the key');
 });
 
-test('lintSummary keeps the file, line and error and drops the source line', () => {
+test('failedLintFiles names the failing files and nothing node --check quotes', () => {
   const key = FAKES['AWS access key ID'];
-  // scripts/check-syntax.mjs output for one file, as node --check words it.
+  // scripts/check-syntax.mjs output, as node --check words it. Each file puts
+  // the key somewhere a filter on line shape would let through.
   const out = [
     '✗ src/k.mjs',
     '/repo/src/k.mjs:1',
-    `export const k = '${key}' + ;`,
-    '                            ^',
+    `const u = '${key}' + ; //:1`,
+    '                     ^',
     '',
     "SyntaxError: Unexpected token ';'",
-    '    at checkSyntax (node:internal/main/check_syntax:84:5)',
+    '✗ src/dup.mjs',
+    '/repo/src/dup.mjs:2',
+    `const ${key} = 2;`,
+    '      ^',
     '',
-    'Node.js v26.14.0',
+    `SyntaxError: Identifier '${key}' has already been declared`,
+    '✗ src/tpl.mjs',
+    '/repo/src/tpl.mjs:3',
+    `✗ ${key}.mjs`,
+    '^',
     '',
-    '1 file(s) failed syntax check.',
+    'SyntaxError: Invalid or unexpected token',
+    '',
+    '3 file(s) failed syntax check.',
   ].join('\n');
-  assert.equal(
-    lintSummary(out),
-    ['✗ src/k.mjs', '/repo/src/k.mjs:1', "SyntaxError: Unexpected token ';'", '1 file(s) failed syntax check.'].join('\n'),
+  const files = new Set(['src/k.mjs', 'src/dup.mjs', 'src/tpl.mjs']);
+  assert.deepEqual(failedLintFiles(out, (f) => files.has(f)), [...files]);
+});
+
+test('a syntax error blocks the commit by file name without quoting the source', (t) => {
+  const { commit, dir, env } = hookRepo(t);
+  env.CAREER_OPS_HOOK_SKIP = 'coverage,secrets';
+  // A stand-in for scripts/check-syntax.mjs: the same output format around the
+  // real `node --check` message, without the repository walk it imports.
+  mkdirSync(join(dir, 'scripts'));
+  writeFileSync(
+    join(dir, 'scripts', 'check-syntax.mjs'),
+    [
+      "import { spawnSync } from 'node:child_process';",
+      "const r = spawnSync(process.execPath, ['--check', 'src/dup.mjs'], { encoding: 'utf-8' });",
+      'if (r.status === 0) process.exit(0);',
+      "console.error('✗ src/dup.mjs');",
+      'console.error(r.stderr.trim());',
+      'process.exit(1);',
+    ].join('\n'),
   );
+  const key = FAKES['AWS access key ID'];
+  const r = commit({ 'src/dup.mjs': `const ${key} = 1;\nconst ${key} = 2;\n` });
+  assert.ok(exitedNonZero(r), describeSpawn(r, 'the commit went through with a syntax error staged'));
+  assert.match(r.stderr, /✗ lint\n {4}src\/dup\.mjs\n {4}Run `npm run lint`/);
+  assert.ok(!r.stderr.includes(key), 'the lint check quoted the source');
 });
 
 test('a symlink replaced by a file holding a key is scanned', (t) => {

@@ -28,6 +28,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { validateFlags } from '../lib/cli-flags.mjs';
 import { isMainModule } from '../lib/is-main-module.mjs';
@@ -51,6 +52,7 @@ export const USER_PATHS = [
   /^cv\.md$/,
   /^config\/profile\.yml$/,
   /^config\/plugins\.yml$/,
+  /^config\/privacy\.yml$/,
   /^modes\/_profile\.md$/,
   /^modes\/_custom\.md$/,
   /^modes\/_brief\.md$/,
@@ -330,33 +332,29 @@ function checkCoverage(root) {
 }
 
 /**
- * The file, line and error of each `npm run lint` failure, without the source
- * line and caret `node --check` prints under them. That line can hold a
- * credential, and the hook never prints what it scanned. `npm run lint` run by
- * hand still shows it.
+ * The files `npm run lint` failed, by name. `node --check` quotes the source
+ * under each one, and its messages quote identifiers, so any other line can
+ * hold a credential, and the hook never prints what it scanned. A quoted source
+ * line can start with ✗ too, so a name counts only when it is a real file.
  *
  * @param {string} output - scripts/check-syntax.mjs stdout and stderr.
- * @returns {string}
+ * @param {(path: string) => boolean} isFile - Whether a repo-relative path exists.
+ * @returns {string[]}
  */
-export function lintSummary(output) {
+export function failedLintFiles(output, isFile) {
   return output
-    .split('\n')
-    .filter(
-      (l) =>
-        /^✗ /.test(l) ||
-        /^\S.*:\d+$/.test(l) ||
-        /^[A-Za-z]*Error: /.test(l) ||
-        /^\d+ file\(s\) failed/.test(l) ||
-        /^note: /.test(l),
-    )
-    .join('\n');
+    .split(/\r?\n/)
+    .filter((l) => l.startsWith('✗ '))
+    .map((l) => l.slice(2))
+    .filter((f) => f.endsWith('.mjs') && isFile(f));
 }
 
 function checkLint(root, staged) {
   if (!staged.some((f) => f.endsWith('.mjs'))) return { ok: true, skipped: 'no .mjs file staged' };
   const result = runNode(root, join('scripts', 'check-syntax.mjs'));
   if (result.ok) return result;
-  return { ok: false, detail: lintSummary(result.detail) || 'scripts/check-syntax.mjs failed' };
+  const files = failedLintFiles(result.detail, (f) => existsSync(join(root, f)));
+  return { ok: false, detail: [...files, 'Run `npm run lint` to see the errors.'].join('\n') };
 }
 
 export const CHECKS = [
