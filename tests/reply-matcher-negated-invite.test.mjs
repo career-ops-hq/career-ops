@@ -294,8 +294,13 @@ expectInterview('a refused office visit beside "and would like to invite you to 
 for (const body of [
   'We cannot invite you to our office and will not schedule an interview.',
   'We have decided not to invite you to interview and will keep your details on file.',
+  // A wish that cancels, or a prerequisite about an interview or a meeting,
+  // stays in the refusal with its date.
+  'We cannot invite you to our office and would like to cancel your phone screen.',
+  'We cannot invite you to interview until we have reviewed your phone screen.',
+  'We cannot invite you to interview until after our internal meeting on 12 January 2027 at 10:00.',
 ]) {
-  expectNotInterview(`a refusal that runs on after "and will": ${body.slice(0, 50)}…`, { body_snippet: body });
+  expectNotInterview(`a refusal that runs on to the end of its clause: ${body.slice(0, 50)}…`, { body_snippet: body });
 }
 
 // A French refusal drops a kept English subject from the English reading too.
@@ -303,4 +308,16 @@ for (const from of ['jobs@acme.example', 'Marie Dupont <marie@acme.example>']) {
   expectNotInterview(`French refusal under a kept "Re: Interview invitation" (from ${from})`, {
     from, subject: 'Re: Interview invitation', body_snippet: 'Nous ne pouvons pas vous rencontrer.',
   });
+}
+expectNotInterview('a meeting prerequisite under a kept "Re: Interview invitation"', {
+  subject: 'Re: Interview invitation',
+  body_snippet: 'We cannot invite you to interview until after our internal meeting on 12 January 2027 at 10:00.',
+});
+// ...but a caller's interview signal keeps the subject, and the English receipt
+// wording does not turn it into an Auto-confirmation.
+{
+  const r = classifyReply({ from: 'Marie Dupont <marie@acme.example>', subject: 'Re: Interview invitation', signal: 'interview_invite',
+    body_snippet: 'Thank you for applying. Nous ne pouvons pas vous rencontrer.' });
+  if (r.suggestedTrackerUpdate === 'Interview') pass('an interview_invite signal outranks a French refusal after an English receipt');
+  else fail(`an interview_invite signal outranks a French refusal after an English receipt: got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }

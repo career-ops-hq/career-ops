@@ -228,6 +228,16 @@ for (const [label, text, expected] of [
     else fail(`analyzeInvite: ${label}: ${r.classification} ${r.inviteEvidence?.when} (want ${want})`);
   }
 }
+// A wish that cancels, or a prerequisite about an interview or a meeting,
+// stays in the refusal; a wish to meet and an assessment request end it.
+for (const [text, expected] of [
+  ['We cannot invite you to our office and would like to cancel your phone screen.', 'unknown'],
+  ['We cannot invite you to interview until we have reviewed your phone screen.', 'unknown'],
+  ['Subject: Re: Interview invitation\n\nWe cannot invite you to interview until after our internal meeting on 12 January 2027 at 10:00.', 'unknown'],
+  ['We cannot invite you to our office and would like to invite you to a video interview.', 'invite'],
+]) {
+  expectClass(`${expected === 'invite' ? 'a wish to meet ends the refusal' : 'stays refused'}: ${text.slice(0, 60)}…`, text, expected);
+}
 // outsideSpans keeps exactly the hits no span overlaps; touching is not overlap.
 {
   const spans = [{ start: 30, end: 40 }, { start: 5, end: 10 }, { start: 8, end: 15 }];

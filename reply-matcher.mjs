@@ -1190,8 +1190,9 @@ export function classifyReply(cand) {
   // subject ends with it instead of running on into the body; offsets match
   // `text`, whose separators are one character too.
   // A French refusal drops a kept "Re:" subject from the English reading too;
-  // spaces keep the body's offsets.
-  const frenchDropsSubject = frenchBodyRefuses && keptSubject;
+  // spaces keep the body's offsets. A caller's interview signal keeps it: the
+  // signal outranks the refusal, and the receipt check below reads the subject.
+  const frenchDropsSubject = frenchBodyRefuses && keptSubject && signal !== 'interview_invite';
   const liveSubject = frenchDropsSubject ? ' '.repeat(subject.length) : subject;
   const live = withoutRefusedInvites(`${cand.from || ''}\n${liveSubject}\n${body}`,
     [...interviewKeywords, ...actionKeywords], { start: subjectAt, end: subjectAt + subject.length }, interviewKeywords);
