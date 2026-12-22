@@ -777,6 +777,25 @@ export function parseFollowups(content) {
 // test-all.mjs imports it as `parseFollowupsContent`. Same function, two names.
 export { parseFollowups as parseFollowupsContent };
 
+// The day each row entered the state it is in, with that state. A row whose last
+// ledger line is not an observed change (backfill, manual) is left out.
+export function statusLogStageDates(statusLogContent) {
+  const stages = new Map();
+  if (!statusLogContent) return stages;
+  let states;
+  try {
+    states = loadCanonicalStates(join(CODEBASE_ROOT, 'templates', 'states.yml'));
+  } catch (err) {
+    console.error(`[followup-cadence] cannot read canonical states, ignoring status-log.tsv: ${err.message}`);
+    return stages;
+  }
+  for (const [num, timeline] of foldObservations(parseStatusLog(statusLogContent, states).observations)) {
+    const last = timeline.at(-1);
+    if (last?.dayMath && isRealCalendarDate(last.date)) stages.set(num, { status: last.to, date: last.date });
+  }
+  return stages;
+}
+
 // --- Next-date overrides (pins) ---
 // A user can PIN an application's next follow-up date, taking precedence over
 // the computed cadence (a pin even revives a cold application) until a
@@ -1194,6 +1213,7 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
   const overridesRaw = parseNextOverrides(String(followupsContent ?? ''));
   const clearedRaw = parseClearedDirectives(followupsContent);
   const appliedOn = statusLogAppliedDates(statusLogContent);
+  const stages = statusLogStageDates(statusLogContent);
 
   // Follow-ups, pins and retirements filed under a removed duplicate belong to
   // the row that kept its place (redirect lines in follow-ups.md).
@@ -1252,16 +1272,26 @@ export function analyzeFromContent(trackerContent, followupsContent = '', { enab
       if (lastDate) daysSinceLastFollowup = daysBetween(lastDate, now);
     }
 
+    // Once the company has replied, the clock runs from the reply, not from the
+    // application. Follow-ups sent before it do not count, and neither does the
+    // pin followup-seed.mjs wrote for the first follow-up after applying.
+    const stage = normalized === 'applied' ? null : stages.get(app.num);
+    const stageDate = stage && normalizeStatus(stage.status) === normalized ? stage.date : null;
+    const clockStart = stageDate ?? appliedDate;
+    const lastTouch = stageDate && (lastFollowupDate ?? '') < stageDate ? null : lastFollowupDate;
+    const pin = overrides.get(app.num);
+    const seededPin = stageDate !== null && pin?.date === addDays(appDate, CADENCE.applied_first);
+
     // Extracted before urgency: whether a person can be written to is an input to it.
     const contacts = extractContacts(app.notes);
     const hasRepliableContact = contacts.some((c) => (c.email ? !/no-?reply|donotreply/i.test(c.email) : !!c.name));
-    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount, hasRepliableContact);
-    let nextFollowupDate = computeNextFollowupDate(normalized, appliedDate, lastFollowupDate, followupCount);
+    let urgency = computeUrgency(normalized, daysBetween(parseDate(clockStart), now), lastTouch ? daysSinceLastFollowup : null, followupCount, hasRepliableContact);
+    let nextFollowupDate = computeNextFollowupDate(normalized, clockStart, lastTouch, followupCount);
 
     // A pinned next-date takes precedence over the computed cadence (explicit
     // user intent — it even revives a cold application) until a follow-up
     // logged after the pin resumes the normal schedule.
-    const nextOverride = resolveNextOverride(overrides.get(app.num), lastFollowupDate);
+    const nextOverride = seededPin ? null : resolveNextOverride(pin, lastFollowupDate);
     if (nextOverride) {
       nextFollowupDate = nextOverride;
       urgency = daysBetween(parseDate(nextOverride), now) >= 0 ? 'overdue' : 'waiting';

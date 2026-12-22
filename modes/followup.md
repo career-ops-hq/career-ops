@@ -214,7 +214,9 @@ schedule for a single application:
 `#42` is the application number, the first date is the pinned NEXT follow-up
 date, and `(set …)` is the day the pin was made. Pins take precedence over
 the computed schedule until a follow-up is logged on or after the set-date;
-the latest pin per application wins; deleting the line clears the pin.
+the latest pin per application wins; deleting the line clears the pin. The pin
+seeded at apply time stops counting once `status-log.tsv` shows the application
+moved on to Responded, Assessment or Interview.
 
 Pins may be seeded AUTOMATICALLY when an application turns Applied —
 `node followup-seed.mjs <num>` (run by the `apply` mode's Step 9) appends a
@@ -244,5 +246,7 @@ After showing all drafts, summarize:
 | Responded | 1 day (urgent reply) | Every 3 days | No limit |
 | Assessment | 1 day (assessment invite/submission) | Every 3 days | No limit |
 | Interview | 1 day after (thank-you) | Every 3 days | No limit |
+
+For Responded, Assessment and Interview, the first follow-up counts from the day `status-log.tsv` says the row entered that status, or from the application date when the log does not say.
 
 These defaults can be overridden via `node followup-cadence.mjs --applied-days N`.
