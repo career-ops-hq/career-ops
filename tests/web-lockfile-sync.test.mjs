@@ -93,7 +93,7 @@ const cmpVersion = (a, b) => {
 
 // One comparator: true / false, or null for a form this does not read ("1.2.3 - 2.0.0").
 const compareOne = (v, comparator) => {
-  const m = /^(>=|<=|>|<|=|\^|~)?v?(\d+|x|X|\*)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(?:-([0-9A-Za-z.-]+))?$/.exec(comparator);
+  const m = /^(>=|<=|>|<|=|\^|~)?v?(\d+|x|X|\*)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(comparator);
   if (!m) return null;
   const op = m[1] ?? '';
   const wild = (s) => s === undefined || /^[xX*]$/.test(s);
@@ -113,17 +113,22 @@ const compareOne = (v, comparator) => {
           : minor !== null ? (patch === null ? [0, 1, 0] : [0, 0, patch + 1]) : [1, 0, 0];
     return cmpVersion(v, { nums: upper, pre: null }) < 0;
   }
-  if (op === '') {
+  if (op === '' || op === '=') {
     if (minor === null) return v.nums[0] === major;
     if (patch === null) return v.nums[0] === major && v.nums[1] === minor;
     return cmpVersion(v, base) === 0;
+  }
+  // A partial bound stops where the named part stops: ">1.2" is ">=1.3.0" and
+  // "<=1.2" is "<1.3.0"; ">1" is ">=2.0.0" and "<=1" is "<2.0.0".
+  if (patch === null && (op === '>' || op === '<=')) {
+    const next = { nums: minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0], pre: null };
+    return op === '>' ? cmpVersion(v, next) >= 0 : cmpVersion(v, next) < 0;
   }
   const r = cmpVersion(v, base);
   if (op === '>=') return r >= 0;
   if (op === '>') return r > 0;
   if (op === '<=') return r <= 0;
-  if (op === '<') return r < 0;
-  return r === 0;
+  return r < 0;
 };
 
 // "1.2.3 - 2.0.0" is ">=1.2.3 <=2.0.0"; a partial upper bound stops before the
@@ -145,7 +150,7 @@ const hyphenRange = (text) => {
 // npm lets a prerelease match only a comparator set that names a prerelease on
 // the same major.minor.patch: 0.35.7-beta.1 does not satisfy ^0.35.6.
 const allowsPre = (v, comparator) => {
-  const m = /^(?:>=|<=|>|<|=|\^|~)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$/.exec(comparator);
+  const m = /^(?:>=|<=|>|<|=|\^|~)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(comparator);
   return !!m && m[4] !== undefined
     && Number(m[1]) === v.nums[0] && Number(m[2] ?? 0) === v.nums[1] && Number(m[3] ?? 0) === v.nums[2];
 };
@@ -159,7 +164,9 @@ const satisfies = (version, range) => {
   const clean = range.trim().replace(/^npm:(?:@[^/]+\/)?[^@]+@/, '').replace(/(>=|<=|>|<|=|\^|~)\s+/g, '$1');
   const ok = clean.split('||').some((part) => {
     let text = part.trim();
-    if (text === '' || text === '*' || text === 'latest') return true;
+    // "latest" is a dist-tag, not a range; "" and "*" are the empty comparator
+    // set, which every release matches but no prerelease does.
+    if (text === 'latest') return true;
     text = hyphenRange(text);
     const comparators = text.split(/\s+/).filter(Boolean);
     let unknownHere = false;
@@ -187,6 +194,14 @@ ok(satisfies('0.0.84', '^0.0') === true, '^0.0 allows any 0.0.x');
 ok(satisfies('0.0.84', '^0.0.x') === true, '^0.0.x allows any 0.0.x');
 ok(satisfies('0.0.84', '^0.0.84') === true && satisfies('0.0.85', '^0.0.84') === false, '^0.0.84 stops at the next patch');
 ok(satisfies('1.5.0', 'npm:pkg@^1') === true, 'an npm alias is compared by the range after the name');
+ok(satisfies('1.2.4', '^1.2.3+build.1') === true, 'build metadata in a comparator is ignored');
+ok(satisfies('1.5.0', '<=1') === true && satisfies('2.0.0', '<=1') === false, '<=1 stops before 2.0.0');
+ok(satisfies('1.5.0', '>1') === false && satisfies('2.0.0', '>1') === true, '>1 starts at 2.0.0');
+ok(satisfies('1.2.9', '<=1.2') === true && satisfies('1.3.0', '<=1.2') === false, '<=1.2 stops before 1.3.0');
+ok(satisfies('1.2.9', '>1.2') === false && satisfies('1.3.0', '>1.2') === true, '>1.2 starts at 1.3.0');
+ok(satisfies('1.5.0', '=1') === true, '=1 matches any 1.x');
+ok(satisfies('1.0.0', '*') === true && satisfies('1.0.0-beta.1', '*') === false, '* matches releases but not prereleases');
+ok(satisfies('1.0.0', '') === true && satisfies('1.0.0-beta.1', '') === false, 'an empty range matches releases but not prereleases');
 
 // npm's lookup: nested node_modules first, then each parent, then the root.
 const installedFor = (from, name) => {
