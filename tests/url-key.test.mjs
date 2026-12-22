@@ -568,3 +568,30 @@ ok('no key, no lossiness', () => {
   assert.equal(isLossyPostingKey('N/A'), false);
   assert.equal(isLossyPostingKey('local:jds/acme.md'), false);
 });
+
+ok('a hash-route posting is one posting in every language', () => {
+  // A single-page careers site keeps its route in the hash, so the language sits
+  // inside the fragment where the query-param loop never looked: every language
+  // read as a new posting and came back in Pending (#9832).
+  const en = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=en');
+  const de = canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de');
+  const plain = canonicalJobKey('https://jobs.example.com/careers#/jobs/123');
+  assert.equal(en, plain);
+  assert.equal(de, plain);
+});
+
+ok('only the language comes out of a hash route', () => {
+  // Stripping the language must not collapse two postings: the route's own job
+  // id still tells them apart.
+  assert.notEqual(
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/124?lang=de'),
+  );
+});
+
+ok('a language inside the hash and one in the query give the same key', () => {
+  assert.equal(
+    canonicalJobKey('https://jobs.example.com/careers?lang=de#/jobs/123'),
+    canonicalJobKey('https://jobs.example.com/careers#/jobs/123?lang=de'),
+  );
+});

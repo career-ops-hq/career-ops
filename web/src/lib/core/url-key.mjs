@@ -489,6 +489,11 @@ export function canonicalJobKey(raw) {
       u.searchParams.delete(key);
     }
   }
+  // A single-page careers site keeps its route in the hash, so the language of a
+  // hash-route posting sits inside the fragment (`#/jobs/123?lang=de`) where the
+  // query loop above never looks. normalizeUrl() copies the route's parameters
+  // into the key, which made each language its own posting (#9832).
+  stripFragmentLanguage(u);
   const normalized = normalizeUrl(u.href);
   if (!normalized) return "";
   const out = new URL(normalized);
