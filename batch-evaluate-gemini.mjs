@@ -656,7 +656,7 @@ async function main() {
     { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
   ));
   
-  const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
+  const { results, failures } = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
     return processOffer(browser, pipelineLines[lineIdx], runIdx);
   });
 
@@ -666,7 +666,14 @@ async function main() {
   // Rewrite pipeline.md inline
   await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
 
-  console.log(`\n🎉 Batch processing complete! Merging tracker additions...`);
+  const summary = summarizeBatch(results, failures, pendingIndices.length);
+  console.log(`\n${summary.line}`);
+  // Non-zero when an offer failed: the status is the only thing a wrapper, a
+  // cron entry or the shell batch runner reads, and a failed offer is still
+  // pending rather than done.
+  process.exitCode = summary.exitCode;
+
+  console.log('Merging tracker additions...');
   try {
     const mergeOutput = execFileSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: ROOT, encoding: 'utf-8' });
     console.log(mergeOutput.trim());
@@ -682,10 +689,25 @@ if (isMainModule(import.meta.url)) {
   });
 }
 
+/**
+ * Run every pending offer, at most `concurrency` at a time.
+ *
+ * A failed offer must not stop the others, but it must not disappear either.
+ * A rejection here used to be swallowed and the offer simply absent from the
+ * results, so a run where nothing was evaluated looked exactly like a clean
+ * one. Both ways an offer can fail are now recorded in `failures`: a rejected
+ * processor, and a result the processor itself declined to mark processed.
+ *
+ * @param {number[]} pendingIndices - Line numbers of the pending offers.
+ * @param {number} concurrency - How many offers may run at once.
+ * @param {(lineIdx: number, runIdx: number) => Promise<{line: string, processed: boolean}>} processorFn
+ * @returns {Promise<{results: Map<number, {line: string, processed: boolean}>, failures: Map<number, Error>}>}
+ */
 export async function processPipelineBatch(pendingIndices, concurrency, processorFn) {
   let active = 0;
   let index = 0;
   const results = new Map();
+  const failures = new Map();
 
   await new Promise((resolve) => {
     function next() {
@@ -697,12 +719,17 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
         active++;
         const currentIndex = index++;
         const lineIdx = pendingIndices[currentIndex];
-        
+
         processorFn(lineIdx, currentIndex + 1)
           .then(res => {
             results.set(lineIdx, res);
+            if (!res?.processed) {
+              failures.set(lineIdx, new Error('the evaluator did not process this offer'));
+            }
           })
-          .catch(() => {})
+          .catch((err) => {
+            failures.set(lineIdx, err instanceof Error ? err : new Error(String(err)));
+          })
           .finally(() => {
             active--;
             next();
@@ -712,5 +739,33 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
     next();
   });
 
-  return results;
+  return { results, failures };
+}
+
+/**
+ * The run's closing line and the exit status it earns.
+ *
+ * The batch used to announce a completed run and exit 0 however many offers
+ * failed, so a wrapper or a cron entry reading the status was told the batch
+ * succeeded when none of it did. The status follows the count now, and the
+ * failures are named as left pending, which is what they are: their pipeline
+ * lines stay unchecked for the next run.
+ *
+ * @param {Map<number, {processed: boolean}>} results - Per-offer results.
+ * @param {Map<number, Error>} failures - Offers that did not complete.
+ * @param {number} total - Pending offers the run started with.
+ * @returns {{evaluated: number, failed: number, exitCode: number, line: string}}
+ */
+export function summarizeBatch(results, failures, total) {
+  const failed = failures instanceof Map ? failures.size : 0;
+  const evaluated = Math.max(0, (Number.isInteger(total) ? total : results.size) - failed);
+  if (failed === 0) {
+    return { evaluated, failed, exitCode: 0, line: `🎉 Batch complete: ${evaluated} of ${total} pending offers evaluated.` };
+  }
+  return {
+    evaluated,
+    failed,
+    exitCode: 1,
+    line: `Batch finished with failures: ${evaluated} of ${total} pending offers evaluated, ${failed} failed and left pending in pipeline.md.`,
+  };
 }
