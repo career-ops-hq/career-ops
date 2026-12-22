@@ -50,14 +50,24 @@ test('a dash that starts a list of benefits is not a range', () => {
     assert.deepEqual(range(text), [210000, 210000, 'USD', 'year'], text);
   }
   assert.deepEqual(range('$250K - 401k, dental'), [250000, 250000, 'USD', 'year']);
+  assert.deepEqual(range(`$250K - 401k${' '.repeat(60)}dental`), [250000, 250000, 'USD', 'year']);
+  assert.equal(parseCompText(`401k - 520k${' '.repeat(60)}dental`)?.min, 520000);
   assert.deepEqual(range('$250K - 401k match'), [250000, 250000, 'USD', 'year']);
   assert.deepEqual(range('$250K - $401k w/ match'), [250000, 250000, 'USD', 'year']);
   assert.deepEqual(range('$250K - 401k\n- dental\n- PTO'), [250000, 250000, 'USD', 'year']);
 });
 
-test('a joining word the range parser does not read leaves the text as it was', () => {
+test('a range the parser cannot read is read as it was before', () => {
   const p = parseCompText('$250K up to $401K');
   assert.deepEqual([p.min, p.max, p.upTo], [null, 250000, true]);
+  assert.equal(parseCompText('₽250K - ₽401K').max, 250000);
+  assert.equal(parseCompText('$250.55K - usd 401K').max, 250550);
+  assert.equal(parseCompText('$401K - usd 520.25K').min, 520250);
+});
+
+test('a second band beside the 401K one is kept', () => {
+  const p = parseCompText('$250K - $401K in one city, $300K - $600K in another');
+  assert.deepEqual([p.min, p.max, p.bands], [250000, 600000, 2]);
 });
 
 test('an amount paid into the plan is not the other bound', () => {
