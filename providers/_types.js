@@ -313,6 +313,11 @@
  * @property {(url: string, opts?: FetchOptions) => Promise<string>}  fetchText
  * @property {(url: string, opts?: FetchOptions) => Promise<unknown>} fetchJson
  * @property {(url: string, opts?: FetchOptions) => Promise<Response>} fetchResponse  Raw Response (timeout + non-2xx guard applied); for providers needing response headers.
+ * @property {((url: string, opts?: FetchOptions, onText: (text: string) => Promise<void> | void) => Promise<{bytes: number, complete: boolean}>)} [fetchStream]
+ *                              Optional streaming text reader for a provider that reads one
+ *                              large document (level.mjs): present only when the caller
+ *                              supplies it (tests); otherwise the provider uses the shared
+ *                              fetchTextStream from _http.mjs. One request either way.
  * @property {number} [maxPages] Optional pagination hint. When set (verify-portals.mjs's
  *                              health probe passes 1), a paginating provider SHOULD stop
  *                              after this many pages — the probe only needs the first page

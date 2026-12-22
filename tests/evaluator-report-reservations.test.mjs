@@ -43,6 +43,8 @@ function prepareCode(codeRoot, engine) {
     `${engine}-eval.mjs`, 'path-resolver.mjs', 'profile-language.mjs',
     'reserve-report-num.mjs', 'tracker-parse.mjs', 'tracker-aliases.json',
     'tracker-utils.mjs', 'pipeline-lock.mjs', 'utils/token-tracker.mjs',
+    // The evaluators guard the posting before the model reads it (#46).
+    'posting-guard.mjs',
     'modes/_shared.md', 'modes/oferta.md',
   ];
   for (const file of files) {
@@ -95,7 +97,7 @@ for (const engine of ['openai', 'ollama']) {
       if (!scenario.defaultRoot && !scenario.noTracker) write(dataTracker, trackerText(42, 73));
       const env = {
         ...isolatedEnv(), OPENAI_API_KEY: '', OPENAI_TIMEOUT_MS: '15000',
-        OLLAMA_TIMEOUT_MS: '15000', OLLAMA_NUM_CTX: '32768',
+        OLLAMA_TIMEOUT_MS: '15000', OLLAMA_NUM_CTX: '65536',
       };
       if (scenario.envKey) env[scenario.envKey] = scenario.relative ? '../external' : dataRoot;
       if (scenario.marker) write(join(codeRoot, '.career-ops-data'), '../external\n');

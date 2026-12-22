@@ -3,7 +3,7 @@
 import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition, type MouseEvent, type PointerEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText } from "lucide-react";
+import { Search, ChevronsUpDown, X, Compass, ArrowRight, ExternalLink, Download, FileText, Table, Kanban, Calendar } from "lucide-react";
 import type { Application, AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
@@ -40,11 +40,14 @@ import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
+import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
 
 type Tab = (typeof PIPELINE_TABS)[number];
 type SavedView = NonNullable<ReturnType<typeof normalizeView>>;
 
-const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted"] as const;
+const SORT_KEYS = ["tracker", "company", "role", "score", "status", "date", "applied", "posted", "reposted", "changed"] as const;
+// The column headers sort on every key but the status-change date, which only the sort menu offers.
+const HEADER_SORT_KEYS = SORT_KEYS.filter((key) => key !== "changed");
 const VIEWS_KEY = "career-ops:pipeline-views";
 type SortKey = (typeof SORT_KEYS)[number];
 type TranslateFn = ReturnType<typeof useT>;
@@ -71,8 +74,29 @@ function sortColumnLabel(t: TranslateFn, key: SortKey): string {
       return t("posted");
     case "reposted":
       return t("reposted");
+    case "changed":
+      return t("last status change");
   }
 }
+
+// The column headers sort on a wide screen. Below that the date column is
+// hidden and on a phone most headers are, so the same sorts are a menu.
+const PHONE_SORTS = [
+  { value: "score:-1", label: "Score, best first" },
+  { value: "score:1", label: "Score, lowest first" },
+  { value: "date:-1", label: "Evaluated (newest)" },
+  { value: "date:1", label: "Evaluated (oldest)" },
+  { value: "applied:-1", label: "Applied (newest)" },
+  { value: "applied:1", label: "Applied (oldest)" },
+  { value: "posted:-1", label: "Posted (newest)" },
+  { value: "posted:1", label: "Posted (oldest)" },
+  { value: "reposted:-1", label: "Reposted (most recent)" },
+  { value: "reposted:1", label: "Reposted (oldest)" },
+  { value: "changed:-1", label: "Last status change (newest)" },
+  { value: "changed:1", label: "Last status change (oldest)" },
+  { value: "company:1", label: "Company, A to Z" },
+  { value: "status:1", label: "Status" },
+] as const;
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
 // The filter with no limit: every row passes. Used when the plugin is absent,
@@ -118,6 +142,7 @@ export function PipelineView({
   const t = useT();
   const [isPending, startNavigation] = useTransition();
   const [pendingTab, setPendingTab] = useState<Tab | null>(null);
+  const [displayMode, setDisplayMode] = useState<"table" | "kanban" | "timeline">("table");
   // Starts AFTER the POST succeeds. React replays the confirmed save over
   // intervening snapshots and discards it when the refresh transition settles.
   const [visibleApplications, showSavedStatus] = useOptimistic(applications, applySavedStatus<Application>);
@@ -154,7 +179,7 @@ export function PipelineView({
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
-  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS);
+  const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
   const sortKey = resolvedSort.key as SortKey;
   const sortDir = resolvedSort.dir;
   const sort = { key: sortKey, dir: sortDir };
@@ -361,7 +386,7 @@ export function PipelineView({
         router.refresh();
       });
     },
-    [tab, router, showSavedStatus],
+    [tab, router, showSavedStatus, t],
   );
   const onHeldSave = useCallback((
     key: string,
@@ -533,7 +558,7 @@ export function PipelineView({
   const mountedRows = filtered.slice(span.start, span.end);
   const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
-  const columnCount = SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
+  const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
   const hasSelection = filtered.some((r) => selected.has(applicationKey(r)));
 
@@ -585,7 +610,7 @@ export function PipelineView({
       window.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
     };
-  }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection]);
+  }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection, displayMode]);
 
   const selectedRows = filtered.filter((r) => selected.has(applicationKey(r)));
   const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k));
@@ -681,10 +706,10 @@ export function PipelineView({
     void commitStatus(rows, status);
   }
 
-  const keyState = useRef({ visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending });
+  const keyState = useRef({ visibleTab, displayMode, filtered, filteredKeys, cursor, selectedRows, isPending });
   const requestRef = useRef(requestStatus);
   useLayoutEffect(() => {
-    keyState.current = { visibleTab, filtered, filteredKeys, cursor, selectedRows, isPending };
+    keyState.current = { visibleTab, displayMode, filtered, filteredKeys, cursor, selectedRows, isPending };
     requestRef.current = requestStatus;
   });
   const selectionToken = appliedSelectionToken(selectedRows.map((row) => applicationKey(row)));
@@ -709,7 +734,7 @@ export function PipelineView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const state = keyState.current;
-      if (state.visibleTab === "INBOX") return;
+      if (state.visibleTab === "INBOX" || state.displayMode !== "table") return;
       const target = event.target;
       const typing = typingFromTarget(target instanceof Element ? {
         tagName: target.tagName,
@@ -719,6 +744,7 @@ export function PipelineView({
       } : null);
       const command = trackerCommand({
         key: event.key,
+        displayMode: state.displayMode,
         typing,
         composing: event.isComposing || event.key === "Process",
         metaKey: event.metaKey,
@@ -829,6 +855,44 @@ export function PipelineView({
                 </button>
               )}
             </div>
+            <div className="flex items-center rounded-md border border-border bg-surface/60 p-0.5" role="group" aria-label={t("Pipeline view mode")}>
+              <button
+                type="button"
+                aria-pressed={displayMode === "table"}
+                onClick={() => setDisplayMode("table")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "table" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Table aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Table")}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "kanban"}
+                onClick={() => setDisplayMode("kanban")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "kanban" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Kanban aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Kanban")}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={displayMode === "timeline"}
+                onClick={() => setDisplayMode("timeline")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  displayMode === "timeline" ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+                )}
+              >
+                <Calendar aria-hidden="true" className="size-3.5" />
+                <span className="max-sm:sr-only">{t("Timeline")}</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={downloadCsv}
@@ -900,6 +964,31 @@ export function PipelineView({
               {t("Include unknown")}
             </label>
           </fieldset>
+        )}
+        {visibleTab !== "INBOX" && (
+          <label
+            className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
+            title={displayMode === "timeline" ? t("Timeline shows newest applications first") : undefined}
+          >
+            {t("Sort")}
+            <select
+              aria-label={t("Sort tracked roles")}
+              disabled={displayMode === "timeline"}
+              value={`${sort.key}:${sort.dir}`}
+              onChange={(event) => {
+                const [key, dir] = event.target.value.split(":");
+                setParams({ sort: key, dir: Number(dir) });
+              }}
+              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground disabled:cursor-not-allowed"
+            >
+              {!PHONE_SORTS.some((option) => option.value === `${sort.key}:${sort.dir}`) && (
+                <option value={`${sort.key}:${sort.dir}`}>{sort.key}</option>
+              )}
+              {PHONE_SORTS.map((option) => (
+                <option key={option.value} value={option.value}>{t(option.label)}</option>
+              ))}
+            </select>
+          </label>
         )}
         {views.map((view) => {
           const active = view.tab === tab && view.q === q && view.min === minFilter && view.sort === sort.key && view.dir === sort.dir;
@@ -1139,7 +1228,7 @@ export function PipelineView({
         </div>
       )}
 
-      {visibleTab !== "INBOX" && (
+      {visibleTab !== "INBOX" && displayMode === "table" && (
         <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
       )}
 
@@ -1166,6 +1255,27 @@ export function PipelineView({
           )}
         </>
       ) : isPending || filtered.length > 0 ? (
+        displayMode === "kanban" ? (
+          <PipelineKanbanView
+            apps={filtered}
+            detailQuery={detailQuery}
+            heldSaves={heldSaves}
+            onStatusSaved={onStatusSaved}
+            onHeldSave={onHeldSave}
+            onOpen={followDetail}
+            onArm={stampDetail}
+          />
+        ) : displayMode === "timeline" ? (
+          <PipelineTimelineView
+            apps={filtered}
+            detailQuery={detailQuery}
+            heldSaves={heldSaves}
+            onStatusSaved={onStatusSaved}
+            onHeldSave={onHeldSave}
+            onOpen={followDetail}
+            onArm={stampDetail}
+          />
+        ) : (
         /* ── Tracker table ──
            overflow-x-auto, not overflow-hidden: the rounded corners still clip,
            but a table too wide for the viewport can now be scrolled to instead
@@ -1195,7 +1305,7 @@ export function PipelineView({
                     onChange={() => setSelected(allSelected ? new Set() : new Set(filteredKeys))}
                   />
                 </th>
-                {SORT_KEYS.map((k) => (
+                {HEADER_SORT_KEYS.map((k) => (
                   <th
                     key={k}
                     aria-sort={sort.key === k ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
@@ -1262,6 +1372,7 @@ export function PipelineView({
             )}
           </table>
         </div>
+        )
       ) : trackerEmptyMessage({ shape: trackerShape, query, min: minFilter, tab }).kind === "filtered" ? (
         <div className="mt-4 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-12 text-center">
           <h2 className="font-display text-lg">{empty?.heading}</h2>

@@ -9,7 +9,7 @@ import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from
 import { localISODate } from "@/lib/followups";
 import { accumulateTokens, createAgentTextJoiner, isFatalGenericStderr, killMsForKind, noOutputError, timeoutMessage } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli } from "@/lib/spawn-cli.mjs";
-import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, readLanguageConfig } from "@/lib/career-ops";
+import { careerOpsRoot, readMemory, findReportFile, readInbox, readLanguageConfig } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { dataFolderMissingMessage, unsafeDataRootMessage } from "@/lib/core/data-root.mjs";
 import { resolvePdfPaths, type PdfPaths } from "@/lib/pdf-paths.mjs";
@@ -129,6 +129,8 @@ export async function POST(req: Request) {
         mode: fs.readFileSync(/* turbopackIgnore: true */ requiredPath, "utf8"),
         canonicalMode: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/oferta.md"), "utf8"),
         shared: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "modes/_shared.md"), "utf8"),
+        // sharedFiles[0] is modes/_shared.md; the rest are the declared markets' layers.
+        marketShared: lang.sharedFiles.slice(1).map((rel) => fs.readFileSync(/* turbopackIgnore: true */ path.join(root, rel), "utf8")),
         batch: fs.readFileSync(/* turbopackIgnore: true */ path.join(root, "batch/batch-prompt.md"), "utf8"),
         sections: evaluation.sections,
       });
@@ -202,14 +204,15 @@ export async function POST(req: Request) {
   }
 
   // Resolve the posting date HERE rather than asking the agent for it. The
-  // scanner already wrote it from the provider's own `offer.postedAt`, so this
-  // copies a recorded value instead of inviting a guess — and modes/oferta.md is
+  // inbox row carries the provider's own `offer.postedAt`, so this copies a
+  // recorded value instead of inviting a guess. The scan's first_seen day is a
+  // found date, never a posting date, so it is not a fallback — and modes/oferta.md is
   // explicit that a guessed date is worse than an absent one (the POSTED column
   // renders absent as `—`, a wrong date as a fresh req). Unknown URL → undefined
   // → report-persist writes no segment at all.
   const postedAt =
     kind === "evaluate"
-      ? readInbox().find((j) => j.url === input)?.postedAt ?? readScanDates().get(input)
+      ? readInbox().find((j) => j.url === input)?.postedAt
       : undefined;
   // Which CV template the worker fills. Resolved HERE, for the same reason `lang`
   // is: the worker has no Bash (#2172), so it cannot run cv-templates.mjs and the
@@ -706,6 +709,10 @@ export async function POST(req: Request) {
                   setting: pageFormat?.setting ?? null,
                   declared: envelope.format,
                   country: envelope.country,
+                  // A reader that could not load the core reports it here, so the
+                  // run can say the profile was never read instead of letting a
+                  // null look like "nothing stated".
+                  coreUnavailable: pageFormat?.coreUnavailable ?? false,
                 });
                 sendWarnings(sheet.warnings);
                 await saveBuiltCv({

@@ -42,7 +42,7 @@ import {
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
@@ -51,10 +51,12 @@ import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { HYDRATING_CODES, extractApplyControls, postingIdentity } from './liveness-browser.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { APPLY_MIN } from './lib/score-action.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { fetchResponse } from './providers/_http.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 // Ambient privacy guard over global fetch. Installed explicitly here (rather
 // than relying on NODE_OPTIONS) so the OpenRouter path is guarded in a plain
@@ -907,7 +909,7 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     // The title leads the content, as fetch-jd.mjs prints it: the normalizers
     // keep it apart from the text and a description need not repeat it.
     const unreadable = unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text });
-    if (!unreadable) return (title ? `${title}\n\n${text}` : text).slice(0, JD_TEXT_CAP);
+    if (!unreadable) return cutText(title ? `${title}\n\n${text}` : text, JD_TEXT_CAP);
     // The ATS says the posting is closed (Workday canApply, SmartRecruiters
     // active): a browser read would only lose that. Any other unreadable
     // reason (too short ...) still falls through to the page.
@@ -942,7 +944,7 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
         return (document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim();
       }, NON_CONTENT_SELECTOR);
       unreadable = unreadableJobPage({ status: response?.status() ?? 0, requestedUrl: url, finalUrl: page.url(), text });
-      if (!unreadable) return text.slice(0, JD_TEXT_CAP);
+      if (!unreadable) return cutText(text, JD_TEXT_CAP);
     } catch (e) {
       console.warn(`[fetch] Playwright error: ${e.message} — falling back to plain fetch.`);
     } finally {
@@ -976,7 +978,7 @@ export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) 
     const text = html.replace(/<([^>]*)(>?)/g, (tag, body, close) => (close && body ? ' ' : tag)).replace(/\s+/g, ' ').trim();
     const unreadable = unreadableJobPage({ status: r.status, requestedUrl: url, finalUrl, text });
     if (unreadable) throw new Error(`no job description (${unreadable})`);
-    return text.slice(0, JD_TEXT_CAP);
+    return cutText(text, JD_TEXT_CAP);
   } catch (e) {
     throw new Error(`Could not fetch job page: ${e.message}`);
   }
@@ -1023,8 +1025,9 @@ export function parsePortals(rawOverride) {
 // ---------------------------------------------------------------------------
 // pipeline.md management
 // ---------------------------------------------------------------------------
-function readPipeline() {
-  const content = readFile('data/pipeline.md') ?? '';
+function readPipeline(pipelinePath = resolvePipelinePath(DATA_ROOT)) {
+  let content = '';
+  try { content = fs.readFileSync(pipelinePath, 'utf-8'); } catch { content = ''; }
   const pending = [];
   for (const line of content.split('\n')) {
     const m = line.match(/^- \[ \] (.+)/);
@@ -1045,7 +1048,11 @@ function readPipeline() {
 // finishing jobs/1 ticked jobs/12. It also rewrote the file with an unlocked,
 // truncating writeFileSync, which erased any row a scanner appended through
 // appendToPipeline in between. The URL is read the way readPipeline reads it.
-export async function markPipelineDone(url, { pipelinePath = path.join(DATA_ROOT, 'data', 'pipeline.md') } = {}) {
+export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath(DATA_ROOT) } = {}) {
+  // True only when this call actually ticked the row: cmdPipeline resolves the
+  // path once (#9202), and reporting a completion for a row that was not in the
+  // file it wrote would hide a listing that is still pending in the other file.
+  let done = false;
   await withPipelineLock(pipelinePath, async () => {
     if (!fs.existsSync(pipelinePath)) return;
     const lines = fs.readFileSync(pipelinePath, 'utf-8').split('\n');
@@ -1053,7 +1060,9 @@ export async function markPipelineDone(url, { pipelinePath = path.join(DATA_ROOT
     if (i === -1) return;
     lines[i] = lines[i].replace('- [ ]', '- [x]');
     atomicWriteFile(pipelinePath, lines.join('\n'));
+    done = true;
   });
+  return done;
 }
 
 // Both writes go through the shared writers in scan.mjs rather than this
@@ -1180,7 +1189,6 @@ async function cmdEvaluate(input, ctx) {
     console.log('Fetching job page...');
     try {
       const content = await fetchJobPage(input);
-      jdText = `URL: ${input}\n\n${content}`;
       archiveText = content;
     } catch (e) {
       console.error(e.message);
@@ -1188,12 +1196,21 @@ async function cmdEvaluate(input, ctx) {
     }
   }
 
+  // Posting integrity gate (#46): the model reads the guard's cleaned text, never
+  // the raw posting, and gets the guard's findings as Block G input. The archive
+  // keeps the cleaned text too, so a later reader of the report meets no payload.
+  const posting = guardPosting(archiveText);
+  archiveText = posting.clean;
+  jdText = input?.startsWith('http') ? `URL: ${input}\n\n${posting.clean}` : posting.clean;
+
   console.log('\nEvaluating...');
   const systemPrompt = buildSystemPrompt(modeContent, ctx, { evaluate: true });
 
   let resultObj;
   try {
-    resultObj = await callOpenRouter(systemPrompt, `Evaluate this job listing:${untrustedInput(jdText)}`);
+    resultObj = await callOpenRouter(systemPrompt, `${posting.blockG}
+
+Evaluate this job listing:${untrustedInput(jdText)}`);
   } catch (e) {
     if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
       throw e;
@@ -1255,7 +1272,7 @@ async function cmdEvaluate(input, ctx) {
     // Extract Legitimacy from LLM output or fall back to placeholder
     const legitMatch = result.match(/\*\*Legitimacy:\*\*\s*([^\n]+)/);
     const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
-    writeFile(relPath, `**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(result, archiveText)}`);
+    writeFile(relPath, `**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
 
     // The score comes from the same SCORE_SUMMARY as company and role. A regex
     // over the whole reply read the first digit after "score", which could be
@@ -1293,7 +1310,12 @@ async function cmdEvaluate(input, ctx) {
 
 // -- PIPELINE --
 async function cmdPipeline(ctx, options = {}) {
-  const pending = readPipeline();
+  // Resolved once, before the pending rows are read, and the same path is used
+  // for each completion: readPipeline() and markPipelineDone() each resolved it
+  // on their own, so a data/pipeline.md appearing mid-run could leave the row
+  // this run read pending while reporting it complete (#9202).
+  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+  const pending = readPipeline(pipelinePath);
   if (pending.length === 0) {
     console.log('No pending listings in pipeline.md.');
     return;
@@ -1310,8 +1332,11 @@ async function cmdPipeline(ctx, options = {}) {
     try {
       const res = await cmdEvaluate(item.url, ctx);
       if (res && res.success === true) {
-        await markPipelineDone(item.url);
-        console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        if (await markPipelineDone(item.url, { pipelinePath })) {
+          console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        } else {
+          console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+        }
       } else {
         console.warn(`  Evaluation incomplete or failed. Listing preserved as pending in pipeline.md for retry.`);
       }

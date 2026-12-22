@@ -573,17 +573,11 @@ test('a page with no extractable JD but a closure banner is closed, not a plain 
   } finally { net.restore(); }
 });
 
-test('named Latin-1 entities decode in visible text, case-sensitively', async () => {
-  const net = stubNetwork(() => html(page(`<p>${BODY}</p>`, { body: '<p>Ce poste est ferm&eacute; &mdash; M&uuml;nchen &Eacute;cole.</p>' })));
-  try {
-    const out = await fetchJdFromPage('https://careers.example.com/job/1');
-    assert.ok(out);
-  } finally { net.restore(); }
-  const { LATIN1_ENTITIES } = await import('../lib/jd-parse.mjs');
-  assert.equal(LATIN1_ENTITIES.eacute, 'é');
-  assert.equal(LATIN1_ENTITIES.Eacute, 'É');
-  assert.equal(LATIN1_ENTITIES.uuml, 'ü');
-  assert.equal(Object.hasOwn(LATIN1_ENTITIES, 'nbsp'), false);
+test('named Latin-1 entities decode in visible text, case-sensitively', () => {
+  const found = jdFromPageHtml(page(`<p>${BODY}</p><p>Ce poste est ferm&eacute; &mdash; M&uuml;nchen &Eacute;cole.</p>`));
+  assert.ok(found);
+  assert.match(found.text, /fermé — München École/);
+  assert.doesNotMatch(found.text, /&eacute;|&Eacute;|&uuml;|&mdash;/);
 });
 
 test('a closure banner on a page that names several postings is not attributed to the URL', async () => {
@@ -635,6 +629,33 @@ test('a Phenom page that ships a hidden expiry view is not closed by that banner
     assert.ok(out.text.length > 100);
   } finally { net.restore(); }
   assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null);
+});
+
+test('the job-expired-view spelling of the hidden expiry view is skipped too', () => {
+  const tpl = '<div ph-page-state="expired" class="phw-d-none job-expired-view"><h2>the job you are trying to apply for has been filled.</h2></div>';
+  assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null);
+});
+
+test('either script-toggle marker is enough for the job-expired-view spelling', () => {
+  for (const attrs of ['ph-page-state="expired" class="job-expired-view"', 'class="phw-d-none job-expired-view phw-pt-4"']) {
+    const tpl = `<div ${attrs}><h2>the job you are trying to apply for has been filled.</h2></div>`;
+    assert.equal(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'), null, attrs);
+  }
+});
+
+test('a visible job-expired-view banner still closes the page', () => {
+  const tpl = '<div class="job-expired-view"><h2>This job is no longer available.</h2></div>';
+  assert.ok(pageClosureEvidence(page(`<p>${BODY}</p>`, { body: tpl }), 'https://careers.example.com/job/1'));
+});
+
+test('a real banner beside a hidden job-expired-view panel, or one only a script names, still closes the page', () => {
+  const panel = '<div ph-page-state="expired" class="phw-d-none job-expired-view"><h2>the job you are trying to apply for has been filled.</h2></div>';
+  for (const body of [
+    `${panel}<h2>This job is no longer available.</h2>`,
+    `<script>var t = '${panel}';</script><h2>This job is no longer available.</h2>`,
+  ]) {
+    assert.ok(pageClosureEvidence(page(`<p>${BODY}</p>`, { body }), 'https://careers.example.com/job/1'), body);
+  }
 });
 
 test('a real closure banner next to a hidden expiry view still closes the page', () => {

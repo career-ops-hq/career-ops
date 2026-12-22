@@ -39,8 +39,10 @@
  * those hard errors (`code: "empty_text"`) rather than a successful-looking
  * empty JD — the documented silent fallback only fires if the tool actually
  * reports failure. So is a Cloudflare challenge or block page served in place
- * of the posting (`code: "bot_challenge"`). Reuses liveness-browser.mjs's SSRF host guard and
- * realistic-UA context so it isn't instantly bot-walled.
+ * of the posting (`code: "bot_challenge"`), and so is LinkedIn's sign-in wall
+ * served in place of a LinkedIn posting (`code: "sign_in_required"`). Reuses
+ * liveness-browser.mjs's SSRF host guard and realistic-UA context so it isn't
+ * instantly bot-walled.
  */
 
 import { readFileSync, existsSync } from 'fs';
@@ -64,6 +66,7 @@ import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
+import { linkedInCanonicalKey } from './lib/linkedin-url.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 
@@ -536,9 +539,12 @@ async function fetchGreenhouseJd(apiUrl, postingUrl, textCap, timeoutMs) {
  *
  * `descriptionPlain` is already plain text but is only the first slice of the
  * JD. `lists` carries the labeled sections ("Requirements", "Nice to have")
- * as separate HTML blocks, and `additionalPlain` the trailing "Life at …" /
- * benefits / comp copy — both appended in the order the rendered page shows
- * them, or the JD loses its requirements and its comp entirely. The share is
+ * as separate HTML blocks, `salaryDescriptionPlain` the pay section, and
+ * `additionalPlain` the trailing "Life at …" / benefits / comp copy — all
+ * appended in the order the rendered page shows them, or the JD loses its
+ * requirements and its comp entirely. The pay section is free text: usually a
+ * pay range or a pay-transparency note, but some boards put the whole
+ * responsibilities and requirements block in it. The share is
  * not marginal: on a sampled gopuff posting `descriptionPlain` is 760 chars
  * against 938 in `additionalPlain`, and `additionalPlain` is never contained
  * in `descriptionPlain` (checked over 10 postings on two boards). Do NOT also
@@ -573,8 +579,9 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
     : '';
   // Lever can leave the plain-text fields empty while still serving the HTML.
   const intro = str(json.descriptionPlain) || jdHtmlToText(json.description);
+  const pay = str(json.salaryDescriptionPlain) || jdHtmlToText(json.salaryDescription);
   const closing = str(json.additionalPlain) || jdHtmlToText(json.additional);
-  const body = [intro, lists, closing].filter(Boolean).join('\n\n');
+  const body = [intro, lists, pay, closing].filter(Boolean).join('\n\n');
   if (!body) return null;
 
   const meta = [];
@@ -675,7 +682,10 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
 
   const loc = json?.location || {};
   const meta = [];
-  const where = str(loc.fullLocation) || [str(loc.city), str(loc.country)].filter(Boolean).join(', ');
+  // The street address exists only in location.address; fullLocation carries
+  // the region but stops at the city, so the address goes in front of it.
+  const place = str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(', ');
+  const where = [str(loc.address).replace(/\s+/g, ' '), place].filter(Boolean).join(', ');
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');
   else if (loc.hybrid === true) meta.push('Work model: Hybrid');
@@ -1211,6 +1221,34 @@ export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) 
 }
 
 /**
+ * LinkedIn's sign-in wall served in place of a LinkedIn posting, as a jd-mode
+ * failure, or null. Pure — exported for tests.
+ *
+ * Logged out, linkedin.com/jobs/view/<id> is sometimes the guest posting page
+ * and sometimes a wall: a redirect to /authwall, or an HTTP 429 followed by a
+ * redirect to the home page. Both clear the length floor, and neither is caught
+ * by landedPageFailure(): /authwall keeps the posting id inside its
+ * sessionRedirect parameter, so it does not read as leaving the posting, and
+ * the home page has no sign-in sentence for liveness to match. LinkedIn shows a
+ * posting only on a URL that carries its id, so a LinkedIn posting read from a
+ * page whose URL does not carry the same id is refused (linkedInCanonicalKey(),
+ * the posting identity url-key.mjs dedups by). `sign_in_required` is the code
+ * liveness gives a sign-in page.
+ *
+ * @param {string} requestedUrl - the posting URL the caller asked for
+ * @param {string} readUrl - the URL of the document that was read
+ */
+export function linkedInWallFailure(requestedUrl, readUrl) {
+  const posting = linkedInCanonicalKey(requestedUrl);
+  if (!posting || linkedInCanonicalKey(readUrl) === posting) return null;
+  return {
+    error: `LinkedIn served ${readUrl} instead of the posting (${posting}): a sign-in wall or another page, not the JD`,
+    code: 'sign_in_required',
+    url: readUrl,
+  };
+}
+
+/**
  * Write a jd-mode result to stdout, or fail with `empty_text` when the
  * extraction came back empty enough to be useless.
  *
@@ -1718,14 +1756,17 @@ async function main() {
     if (mode === 'listing') {
       process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
     } else {
-      const challenge = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
-      const result = challenge ? null : normalizeJd(raw, finalUrl, maxChars);
+      // A wall served in place of the posting: Cloudflare's, or LinkedIn's
+      // sign-in page, judged by the URL the document read was loaded from.
+      const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl })
+        || linkedInWallFailure(url, readDocument?.url || finalUrl);
+      const result = wall ? null : normalizeJd(raw, finalUrl, maxChars);
       // Judged whenever the page loaded another document on its own, whether
       // that landed during the hydration wait or mid-read, and whatever
       // history.replaceState() did to its URL since.
       const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, readDocument.url) : null;
-      if (challenge || closed) {
-        console.error(JSON.stringify(challenge || closed));
+      if (wall || closed) {
+        console.error(JSON.stringify(wall || closed));
         process.exitCode = 1;
       } else {
         // The landed document's status, only for a document the page loaded

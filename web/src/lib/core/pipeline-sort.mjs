@@ -66,11 +66,11 @@ export function sortRows(rows, sort, scoreOf, companyLabel = (row) => String(row
       // never reach the row-number tie-break below.
       return av === bv ? 0 : (av - bv) * dir;
     }
-    if (sort.key === 'applied' || sort.key === 'posted' || sort.key === 'reposted') {
+    if (sort.key === 'applied' || sort.key === 'posted' || sort.key === 'reposted' || sort.key === 'changed') {
       // Most rows were evaluated and never sent, so most have no application
       // date, and many have no posting or repost date. Those rows sort after every dated row in both directions, the way
       // an unusable score does, rather than filling the top of an ascending sort.
-      const field = sort.key === 'applied' ? 'appliedDate' : sort.key === 'posted' ? 'postedAt' : 'repostedAt';
+      const field = { applied: 'appliedDate', posted: 'postedAt', reposted: 'repostedAt', changed: 'lastStatusChange' }[sort.key];
       const av = a[field] || '';
       const bv = b[field] || '';
       if (!av || !bv) return av === bv ? 0 : av ? -1 : 1;
