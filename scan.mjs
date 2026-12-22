@@ -6931,10 +6931,11 @@ async function main() {
       // A first read starts a week back from now. Keep that day, or a later
       // retry would start later and miss the oldest offers. Only searches with
       // no place yet are added, to the file as it is now: another scan may have
-      // saved its own since this one started.
+      // saved its own since this one started. This scan's go first, as the file
+      // holds a limited number and keeps the first ones.
       const stored = readIndexState(DATA_ROOT).searches ?? {};
       const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if (Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...stored, ...kept } });
+      if (Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }

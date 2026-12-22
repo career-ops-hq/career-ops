@@ -402,6 +402,11 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   const own = { ...others, '[["query","Engineer*"]]': { since: '2026-11-20T00:00:00Z' } };
   const again = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: own } });
   assert.deepEqual(again.savedState, { consent: 'yes', searches: own });
+  // The file holds 200 searches. When it is full, this scan's own is still kept.
+  const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
+  const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
+  assert.deepEqual(last.savedState.searches['[["query","Engineer*"]]'], { since: firstSince(last.indexRequests) });
+  assert.equal(Object.keys(last.savedState.searches).length, 200);
 });
 
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
