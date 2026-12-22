@@ -318,7 +318,12 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
     const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase().normalize('NFC')));
-    if (map) return map;
+    if (map) {
+      // Real cell count, not the map's highest index: an unmapped trailing
+      // column is still a column of the file.
+      COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+      return map;
+    }
   }
   return null;
 }
@@ -359,6 +364,15 @@ export function resolveColumns(lines, options) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
  * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
  */
+// The physical width of the header a column map came from. `parseTrackerRow`
+// needs it to tell a row with a stray pipe from a row that is simply wider than
+// the map: a layout whose last column is one no field claims (a user's own
+// `| Contact |`) leaves that column out of the map, so the map's highest index
+// is one short of the file's real width, and folding on it would swallow the
+// user's column into Notes. A WeakMap keeps the map's own shape unchanged -
+// every caller does `Math.max(...Object.values(colmap))` on it.
+const COLMAP_WIDTH = new WeakMap();
+
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
@@ -371,9 +385,37 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // still complete (tracker-utils rebuildRow supports them).
   const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
   if (parts.length < width) return null;
-  const num = parseInt(parts[colmap.num], 10);
+  // A pipe typed into a free-text cell splits it into extra cells, and every
+  // column to its right moves one place: `asked about C|C++` in Notes left the
+  // URL cell holding `C++`, which `extractCellUrl` then reads as no URL at all.
+  // Notes is the column users type prose into, so the extra cells fold back
+  // there and the columns the layout declares to its right keep their own
+  // values. Same repair tracker.mjs's own parser makes (#9704); this is the
+  // shared reader, so every script that goes through it sees the same row.
+  let cells = parts;
+  const notesAt = colmap.notes;
+  // The file's own column count when the map came from a header; the map's
+  // highest index only when it did not (the legacy layout, a bare colmap).
+  const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
+  const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
+  if (notesAt != null && parts.length > expected) {
+    const trailing = physical - notesAt;
+    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
+    if (trailing >= 0 && tailStart > notesAt) {
+      cells = [
+        ...parts.slice(0, notesAt),
+        parts.slice(notesAt, tailStart).join(' | '),
+        ...parts.slice(tailStart),
+      ];
+    }
+  }
+  // Read the number from the folded cells: a layout that puts Notes left of
+  // the number is legal, and there the fold rewrites the cells the number
+  // sits in - a number read from the pre-fold split is the note's tail
+  // (#9718 review).
+  const num = parseInt(cells[colmap.num], 10);
   if (isNaN(num)) return null;
-  const at = (k) => (colmap[k] != null ? (parts[colmap[k]] ?? '') : '');
+  const at = (k) => (colmap[k] != null ? (cells[colmap[k]] ?? '') : '');
   const row = {
     num,
     date: at('date'),
