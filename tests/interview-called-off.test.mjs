@@ -44,6 +44,11 @@ const CALLED_OFF = [
   ['German active', 'Einladung zum Vorstellungsgespräch', `Leider müssen wir Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr absagen.`],
   ['the invitation quoted below', 'Re: Invitation to interview', `Your interview has been cancelled.\n\n> We would like to invite you to an interview on ${day} at 14:00.`],
   ['the old meeting link', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled.\nhttps://meet.google.com/abc-defg-hij`],
+  ['a reason that says "should"', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled as the role should be filled internally.`],
+  ['a closing "if"', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled, please write to us if you have questions.`],
+  ['an unrelated date after it', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled. Our office is closed on ${later} at 09:00.`],
+  ['the old booking link', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled. Our old booking link was https://calendly.com/acme/interview for reference.`],
+  ['the booking link in the quoted message', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled.\n> Book your interview: https://calendly.com/acme/interview`],
 ];
 for (const [name, subject, text] of CALLED_OFF) {
   test(`called off: ${name}`, () => {
@@ -64,6 +69,11 @@ const STILL_ON = [
   ['a new time', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. The new time is ${later} at 10:00.`],
   ['a booking link', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. Please choose another slot: https://calendly.com/acme/interview`],
   ['a new invitation', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. We would like to invite you to an interview with another team.`],
+  ['another meeting was cancelled', 'Invitation to interview', 'Our internal planning meeting was cancelled. Your interview is confirmed.'],
+  ['a cancellation only in the quoted message', 'Invitation to interview', 'Your interview is confirmed.\n> Your interview has been cancelled.'],
+  ['a replacement in the same sentence', 'Your interview with Acme', 'Your interview was cancelled, but we would like to invite you to an interview with another team.'],
+  ['a new time in the same sentence', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled and moved to ${later} at 10:00.`],
+  ['a rule about not confirming', 'Invitation to interview', `Your interview is on ${day} at 14:00. Your interview is cancelled if you do not confirm.`],
 ];
 for (const [name, subject, text] of STILL_ON) {
   test(`still an interview: ${name}`, () => {
