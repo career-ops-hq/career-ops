@@ -202,7 +202,7 @@ console.log('10. a full disk never loses the alert');
   const append = superseding('append', `fs.appendFileSync = ${full};`);
   check('no second write is needed for the new item', append.status === 0, append.stderr);
   check('the new alert is the one pending', append.open.length === 1 && /2 overdue/.test(append.open[0]), JSON.stringify(append.open));
-  const rewrite = superseding('rewrite', `fs.writeFileSync = (file, ...rest) => (/\.tmp/.test(String(file)) ? (${full})() : write(file, ...rest));`);
-  check('a failed write is reported', rewrite.status !== 0 && /ENOSPC/.test(rewrite.stderr), `${rewrite.status} ${rewrite.stderr}`);
+  const rewrite = superseding('rewrite', `fs.writeFileSync = (file, ...rest) => { if (String(file).endsWith('.tmp')) throw Object.assign(new Error('ENOSPC on ' + file), { code: 'ENOSPC' }); return write(file, ...rest); };`);
+  check('a failed write is reported', rewrite.status !== 0 && /ENOSPC on .*agent-inbox.*\.tmp/.test(rewrite.stderr), `${rewrite.status} ${rewrite.stderr}`);
   check('the old alert stays pending', rewrite.open.length === 1 && /1 overdue/.test(rewrite.open[0]), JSON.stringify(rewrite.open));
 }
