@@ -351,8 +351,25 @@ function cleanCompanyName(raw) {
   return s;
 }
 
+// The words that lead from the name to the verb belong to neither: "Lovable just raised", "Acme
+// has closed", "Perplexity wrapping talks to raise". Kept in the name, they made a second company
+// ("Lovable just" next to "Lovable"), whose sources and score were not added to the first.
+const LEAD_ADVERB = String.raw`(?:just|recently|reportedly|quietly|officially|finally)`;
+const LEAD_AUX = String.raw`(?:has|have|had|is|are|was|were)(?:\s+(?:${LEAD_ADVERB}|now|also|already|still))*`;
+const RAISE_TALKS = String.raw`(?:in\s+(?:\w+\s+)?talks|near(?:s|ing)\s+(?:an?\s+)?deal|(?:wrapping|finali[sz]ing)(?:\s+up)?\s+(?:talks|(?:an?\s+)?deal))\s+to`;
+const RAISE_PLAN = String.raw`(?:trying|looking|planning|aiming|seeking|preparing|hoping|expected|poised|set|about|ready|plans|aims|seeks|looks|wants|hopes|expects|prepares)\s+to`;
+const NAME_TO_VERB_RE = new RegExp(String.raw`\s+(?:(?:${LEAD_AUX}|${LEAD_ADVERB})\s+(?=(?:raised|landed|secured|closed|nabbed|bagged|announced|got|received|hit|reached|valued)\b)|(?:${LEAD_AUX}\s+)?(?:${LEAD_ADVERB}\s+)?(?:${RAISE_TALKS}|${RAISE_PLAN})\s+(?=(?:raise|hit|reach)\b)|as\s+it\s+(?=(?:raises|lands|secures|closes|nabs|bags|announces|gets|receives|hits|reaches)\b))`, 'i');
+const IN_TALKS_RE = new RegExp(String.raw`^(.+?)(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+${RAISE_TALKS}\s+raise\b`, 'i');
+
+function dropLeadIn(title) {
+  // "Eat Just raised $200M": a capital in front of a lower-case verb is still the name.
+  return title.replace(NAME_TO_VERB_RE, (words, offset) => (
+    /^\s+\p{Lu}/u.test(words) && /\p{Ll}/u.test(title[offset + words.length]) ? words : ' '));
+}
+
 export function extractCompanyFromFundingTitle(title) {
-  const t = stripPublisher(xmlText(title));
+  const headline = stripPublisher(xmlText(title));
+  const t = dropLeadIn(headline);
   if (/^(ask hn|tell hn|who is hiring|launch hn)\b/i.test(t)) return '';
 
   const patterns = [
@@ -366,14 +383,14 @@ export function extractCompanyFromFundingTitle(title) {
     /^(.+?)\s+(?:hits?|hit|reaches?|reached)\s+(?:a\s+)?\$[\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\s+valuation\b/i,
     /^(.+?)\s+valued\s+at\s+\$[\d.,]+(?:\.\d+)?\s*(?:billion|million|bn|[bkmt])?\b/i,
     /^(.+?)\s+emerges? from stealth\b/i,
-    /^(.+?)\s+in\s+talks\s+to\s+raise\b/i,
   ];
 
   for (const re of patterns) {
     const match = t.match(re);
     if (match?.[1]) return cleanCompanyName(match[1]);
   }
-  return '';
+  // No amount and no round: "Kalshi in talks to raise money".
+  return cleanCompanyName(headline.match(IN_TALKS_RE)?.[1] || '');
 }
 
 export function extractFundingDetails(text) {
