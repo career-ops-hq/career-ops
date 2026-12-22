@@ -26,7 +26,12 @@ docker run --rm --init --ipc=host --platform linux/amd64 \
   sh -c 'npm install --ignore-scripts --package-lock=false && npm run test:cv-visual'
 ```
 
-CI uses these same commands and [`tests/cv-visual/Dockerfile`](../tests/cv-visual/Dockerfile).
+CI runs the same `docker run` command in the image built from
+[`tests/cv-visual/Dockerfile`](../tests/cv-visual/Dockerfile). It pulls that image from
+`ghcr.io/career-ops-hq/career-ops-cv-visual`, where `cv-visual-image.yml` publishes it
+from `main` tagged with the Dockerfile's hash, and builds it when that tag does not
+exist, as on a pull request that edits the Dockerfile. Both build it without a context,
+so the Dockerfile cannot `COPY` files from the repository.
 
 A separate CI job, `tool-suites`, runs in the same image the discovered suites
 that need a real Chromium or a TeX engine, with the tool required so that a
