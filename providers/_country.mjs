@@ -502,6 +502,60 @@ export function withoutCityCountryCode(location, code) {
   const rest = text.replace(pairs, '$1');
   return rest === text ? location : rest;
 }
+
+/**
+ * Two-letter codes of the countries the places in a location end in: a
+ * three-letter code ("Ottawa, ON, CAN"), a country slot ("Bengaluru, KA, IN",
+ * see countrySlot) or a well-known city's own code ("Pune, IN"). A location
+ * names a country this way without writing its name, so a location_filter
+ * entry that names the country ("India") is read against these. A US state
+ * code is no country here: "Dublin, OH", "Indianapolis, IN" and "Austin TX,
+ * US" give nothing but the US.
+ *
+ * A slot that is also a US state code (IN, CA, DE, IL) counts only with more
+ * evidence in the same place, because US boards list places with commas too:
+ * "Seattle, WA, San Francisco, CA" and "Chicago, Cook County, IL" are no
+ * country. The evidence is a region code right before the slot that is no US
+ * state's and is one of that country's regions ("Toronto, ON, CA", "München,
+ * BY, DE"; SLOT_REGIONS), or a well-known city of that country ("Chennai, TN, IN").
+ * @param {unknown} location
+ * @returns {string[]}
+ */
+// Per country code, its well-known cities anywhere in a place: "chennai, tn" for IN.
+const CITIES_OF_COUNTRY = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
+  const cities = PLACE_ALIASES.filter(([c]) => c === code).map(([, name]) => escape(name)).join('|');
+  return [code, new RegExp(`(?<![\\p{L}\\p{N}])(?:${cities})(?![\\p{L}\\p{N}])`, 'u')];
+}));
+// Region codes that boards print before a slot that is also a US state code, and
+// that are no US code themselves ("Toronto, ON, CA", "München, BY, DE",
+// "Bengaluru, KA, IN"). DC, US and SF are not here: "Remote - NY, DC, CA" is US.
+const SLOT_REGIONS = new Map(Object.entries({
+  CA: 'ab bc mb nb nl ns nt nu on pe qc sk yt',
+  DE: 'bw by be bb hb hh he mv ni nw rp sl sn st sh th',
+  IN: 'an ap br cg ch dl dn gj hp hr jh jk ka kl ld mh ml mz od pb py rj sk tg ts tr up uk wb',
+}).map(([country, regions]) => [country, new Set(regions.split(' '))]));
+function foreignSlotEvidence(slot, code) {
+  const region = withoutWorkModeWords(slot.head.split(',').at(-1) ?? '');
+  if (SLOT_REGIONS.get(code)?.has(region)) return true;
+  return CITIES_OF_COUNTRY.get(code)?.test(fold(slot.head)) ?? false;
+}
+export function placeCountryCodes(location) {
+  if (typeof location !== 'string') return [];
+  const codes = new Set(trailingCountryCodes(location));
+  for (const segment of location.split(/[;·|/]|\s(?:or|and|&)\s/)) {
+    const slot = countrySlot(segment);
+    if (!slot) continue;
+    const code = slot.code.toUpperCase();
+    if (!isAssignedCountryCode(code)) continue;
+    if (USPS_STATE_CODES.has(slot.code) && !foreignSlotEvidence(slot, code)) continue;
+    codes.add(code);
+  }
+  const text = fold(location);
+  for (const [code, cities] of CITY_BEFORE_OWN_CODE) {
+    if (text.search(cities) !== -1) codes.add(code);
+  }
+  return [...codes];
+}
 // "MI, Italy" or "WA 6000, Australia" at the end of a place: a two-letter region, its
 // postcode if there is one, and the country after it, up to the next separator. A "/"
 // needs spaces around it, as in TRAILING_ALPHA3, so both read the same places. No two
