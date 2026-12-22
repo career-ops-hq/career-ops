@@ -1,0 +1,42 @@
+// parseCompText keeps the period of a figure written with "+": the plus in
+// "$120,000+ a year" used to separate the two, so a later payroll word ("paid
+// monthly") multiplied an annual salary.
+// Run: node --test tests/comp-fields-plus-figure.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+
+const read = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.period, p.statedPeriod];
+};
+
+test('a "+" after the figure does not separate it from its period', () => {
+  // "a year", "a day" and "a week": the payroll word after them used to win.
+  assert.deepEqual(read('$120,000+ a year, paid monthly'), [120000, null, 'USD', 'year', 'year']);
+  assert.deepEqual(read('$120K+ a year, paid biweekly'), [120000, null, 'USD', 'year', 'year']);
+  assert.deepEqual(read('$120,000 + a yr, paid monthly'), [120000, null, 'USD', 'year', 'year']);
+  assert.deepEqual(read('120,000+ USD a year, paid monthly'), [120000, null, 'USD', 'year', 'year']);
+  assert.deepEqual(read('$200+ a day, paid weekly'), [52000, null, 'USD', 'year', 'day']);
+  assert.deepEqual(read('$1,000+ a week, paid monthly'), [52000, null, 'USD', 'year', 'week']);
+  // The UK shorthand uses the same test: "£500+ pd" gave no pay at all.
+  assert.deepEqual(read('£30,000+ pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('£500+ pd'), [130000, null, 'GBP', 'year', 'day']);
+  assert.deepEqual(read('£12.50+ph'), [12.5, null, 'GBP', 'hour', 'hour']);
+  // The top of a range is not checked: the parser closes it at the figure, "+" or not.
+  const range = parseCompText('$100,000 - $120,000+ a year, paid monthly');
+  assert.deepEqual([range.min, range.statedPeriod], [100000, 'year']);
+});
+
+test('a "+" on a bare count is not a money figure', () => {
+  // The count comes first, so tying "a year" to it would win over "monthly". The
+  // maximum is left unchecked: the count also marks the pay as a floor, a
+  // separate fault that these cases must not pin.
+  for (const [text, min] of [['3+ a year, $8,000 monthly', 96000], ['5+ PD days, £2,500 per month', 30000]]) {
+    const pay = parseCompText(text);
+    assert.equal(pay.min, min, text);
+    assert.equal(pay.statedPeriod, 'month', text);
+  }
+});
