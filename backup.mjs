@@ -224,7 +224,10 @@ function editorLeftover(name) {
 function isContactFile(dir, base) {
   // A hidden copy (`.contacts.tsv.bak`, `.Connections.csv`) is the same data.
   const n = base.replace(/^\./, '');
-  return base.endsWith('.vcf') || n.endsWith('.vcf') || CONTACT_FILES.some((f) => dir + n === f.toLowerCase());
+  // contacts.tsv sits beside its tracker (path-resolver contactsPath), so a
+  // lane's ledger can be in any folder under the data root (#9088).
+  return base.endsWith('.vcf') || n.endsWith('.vcf') || n === 'contacts.tsv'
+    || CONTACT_FILES.some((f) => dir + n === f.toLowerCase());
 }
 
 /**

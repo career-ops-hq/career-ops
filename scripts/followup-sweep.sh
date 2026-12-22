@@ -48,7 +48,7 @@ case "$enabled_status" in
     ;;
 esac
 
-PROMPT="Run the career-ops 'followup' mode (modes/followup.md) against $ROOT/data/applications.md and $ROOT/data/follow-ups.md. Run node followup-cadence.mjs, and for every overdue/urgent entry generate the follow-up email/LinkedIn draft per the mode's framework (voice-dna.md guardrails apply). Write the full dashboard plus every generated draft to $DRAFT_FILE as markdown. Do NOT send, submit, or record anything as sent -- draft-only, for the user to review later. If there is nothing overdue/urgent, write a one-line note to that file saying so instead."
+PROMPT="Run the career-ops 'followup' mode (modes/followup.md). Run node followup-cadence.mjs, which reads the tracker and the follow-up log wherever this install keeps them, and for every overdue/urgent entry generate the follow-up email/LinkedIn draft per the mode's framework (voice-dna.md guardrails apply). Write the full dashboard plus every generated draft to $DRAFT_FILE as markdown. Do NOT send, submit, or record anything as sent -- draft-only, for the user to review later. If there is nothing overdue/urgent, write a one-line note to that file saying so instead."
 
 # Headless claude -p denies any tool call that would need approval, so grant
 # exactly what the sweep needs: the read-only scripts modes/followup.md runs,

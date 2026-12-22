@@ -33,7 +33,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMarkdownLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, scanHistoryPath } from './path-resolver.mjs';
 import { parsedScanHistory } from './lib/scan-history-columns.mjs';
 import { fileURLToPath } from 'url';
 
@@ -436,7 +436,7 @@ async function main() {
 
   let weeks = flagValue(args, '--weeks');
   if (!weeks) {
-    const shPath = join(root, 'data', 'scan-history.tsv');
+    const shPath = scanHistoryPath(root);
     weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', hire.date) ?? '';
   }
 

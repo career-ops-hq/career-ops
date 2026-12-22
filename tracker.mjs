@@ -58,7 +58,7 @@ import { dirname, resolve, join, basename } from 'path';
 import { pathToFileURL, fileURLToPath } from 'url';
 import { format } from 'util';
 import { performance } from 'node:perf_hooks';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { contactsPath as resolveContactsPath, followupsPath, getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import {
@@ -1552,7 +1552,7 @@ async function followupNote(ctx, rawNum, liveNums) {
   // Each file is read on its own: when one cannot be read, the count from the
   // other still reaches the notice and the failure is reported apart.
   const failures = [];
-  const path = process.env.CAREER_OPS_FOLLOWUPS || join(dirname(ctx.mdPath), 'follow-ups.md');
+  const path = ctx.followupsPath();
   if (existsSync(path)) {
     try {
       const { parseFollowups, parseRedirects, resolveRedirect } = await import('./followup-cadence.mjs');
@@ -1566,7 +1566,7 @@ async function followupNote(ctx, rawNum, liveNums) {
       failures.push(`follow-ups (${err.message})`);
     }
   }
-  const contactsPath = join(dirname(ctx.mdPath), 'contacts.tsv');
+  const contactsPath = ctx.contactsPath();
   if (existsSync(contactsPath)) {
     try {
       const count = readFileSync(contactsPath, 'utf-8').split('\n')
@@ -1770,6 +1770,11 @@ const TOP_LEVEL_USAGE = [
  * @param {string} [options.dbPath] - Derived index; defaults to the .db beside mdPath.
  * @param {string} [options.ledgerPath] - Transition ledger; defaults to the
  *   status-log.tsv beside mdPath, where set-status.mjs writes it.
+ * @param {string} [options.followupsPath] - Follow-up log read for the delete
+ *   notice; defaults to path-resolver.mjs followupsPath(). A caller that
+ *   targets another tracker passes this and contactsPath, as it does dbPath.
+ * @param {string} [options.contactsPath] - Contacts ledger read for the delete
+ *   notice; defaults to path-resolver.mjs contactsPath().
  * @param {{write: Function}} [options.stdout=process.stdout] - Command output.
  * @param {{write: Function}} [options.stderr=process.stderr] - Diagnostics.
  * @returns {Promise<number>} The exit status the CLI exits with.
@@ -1803,6 +1808,12 @@ export async function runTracker(command, args = [], options = {}) {
         throw new TrackerExit(1);
       }
       return path;
+    },
+    followupsPath() {
+      return options.followupsPath || followupsPath(getCareerOpsRoot());
+    },
+    contactsPath() {
+      return options.contactsPath || resolveContactsPath(getCareerOpsRoot());
     },
     ledgerPath() {
       return options.ledgerPath || resolveLedgerPath(mdPath);

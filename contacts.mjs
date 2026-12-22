@@ -59,10 +59,10 @@ import { createHash } from 'crypto';
 import { validateFlags, hasFlag, flagValue } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { unescapeFormulaCell } from './lib/tsv-formula-escape.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { contactsPath, getCareerOpsRoot } from './path-resolver.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
-const CONTACTS_PATH = join(DATA_ROOT, 'data/contacts.tsv');
+const CONTACTS_PATH = contactsPath(DATA_ROOT);
 const DEFAULT_VCF = join(DATA_ROOT, 'output/contacts.vcf');
 
 
@@ -382,7 +382,7 @@ function printSummary(contacts, quality) {
 
   if (!contacts.length) {
     console.log('  No contacts yet.');
-    console.log('  Add lines to data/contacts.tsv:');
+    console.log(`  Add lines to ${CONTACTS_PATH}:`);
     console.log('  {name}\\t{company}\\t{type}\\t{title}\\t{phone}\\t{email}\\t{linkedin}\\t{tracker#|-}\\t{notes}');
     console.log('  Export to your phone with: node contacts.mjs --vcf');
   } else {
@@ -445,14 +445,14 @@ function writeVcf(contacts, quality) {
   const issues = quality.shortRows.length + quality.missingRequired.length
     + quality.invalidTypes.length + quality.duplicates.length;
   if (issues) {
-    console.error(`⚠ ${issues} data-quality issue${issues === 1 ? '' : 's'} in data/contacts.tsv (details: node contacts.mjs --summary):`);
+    console.error(`⚠ ${issues} data-quality issue${issues === 1 ? '' : 's'} in ${CONTACTS_PATH} (details: node contacts.mjs --summary):`);
     if (quality.shortRows.length) console.error(`    ${quality.shortRows.length} row${quality.shortRows.length === 1 ? '' : 's'} with fewer than 4 cells (skipped)`);
     if (quality.missingRequired.length) console.error(`    ${quality.missingRequired.length} row${quality.missingRequired.length === 1 ? '' : 's'} missing name or company (skipped)`);
     if (quality.invalidTypes.length) console.error(`    ${quality.invalidTypes.length} contact${quality.invalidTypes.length === 1 ? '' : 's'} with off-enum type (kept)`);
     if (quality.duplicates.length) console.error(`    ${quality.duplicates.length} duplicated contact${quality.duplicates.length === 1 ? '' : 's'} (the last line wins)`);
   }
   if (!contacts.length) {
-    console.log('No contacts to export — data/contacts.tsv is empty or missing. No file written.');
+    console.log(`No contacts to export — ${CONTACTS_PATH} is empty or missing. No file written.`);
     return;
   }
   const outPath = resolve(vcfPathArg ?? DEFAULT_VCF);

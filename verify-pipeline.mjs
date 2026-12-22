@@ -22,6 +22,7 @@
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
  * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
  * 19. Row URL matches its linked report: verify-tracker-url-match.mjs's findings (error, see #6061)
+ * 20. No follow-up or contacts ledger left where an older layout wrote it (warning — see #9088)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -33,7 +34,7 @@ import { readFileSync, readdirSync, existsSync, mkdirSync, unlinkSync, statSync 
 import { validateFlags } from './lib/cli-flags.mjs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { followupsPath, getCareerOpsRoot, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
@@ -724,10 +725,9 @@ if (syncResult) {
 // their follow-ups are working, so a silent zero is actively misleading. This is
 // the only place that difference is visible.
 //
-// Path resolution deliberately matches the two consumers (CAREER_OPS/data/...)
-// rather than APPS_FILE's directory: the check exists to predict what they will
-// do, so it has to read the same file they read.
-const FOLLOWUPS_FILE = join(CAREER_OPS, 'data', 'follow-ups.md');
+// The same resolver the two consumers use: the check exists to predict what
+// they will do, so it has to read the same file they read.
+const FOLLOWUPS_FILE = followupsPath(CAREER_OPS);
 const FOLLOWUPS_COLUMNS = '| num | appNum | date | company | role | channel | contact | notes |';
 if (!existsSync(FOLLOWUPS_FILE)) {
   ok('No follow-ups.md yet — nothing to schema-check');
@@ -737,15 +737,15 @@ if (!existsSync(FOLLOWUPS_FILE)) {
     ok('follow-ups.md has no table rows yet');
   } else if (!fups.sawSeparator) {
     error(`follow-ups.md has table rows but no header delimiter row, so every row is skipped — expected ${FOLLOWUPS_COLUMNS} (see modes/followup.md)`,
-          "add the | --- | delimiter row directly under the header in data/follow-ups.md");
+          `add the | --- | delimiter row directly under the header in ${FOLLOWUPS_FILE}`);
   } else if (fups.dataRows === 0) {
     ok('follow-ups.md has no logged follow-ups yet');
   } else if (fups.parsed === 0) {
     error(`follow-ups.md: none of its ${fups.dataRows} row(s) parse, so stats.mjs and followup-cadence.mjs will both report zero follow-ups — expected column order ${FOLLOWUPS_COLUMNS} (see modes/followup.md)`,
-          "reorder the columns in data/follow-ups.md to the documented order and make num and appNum integers");
+          `reorder the columns in ${FOLLOWUPS_FILE} to the documented order and make num and appNum integers`);
   } else if (fups.unparsedLines.length > 0) {
     warn(`follow-ups.md: ${fups.unparsedLines.length} of ${fups.dataRows} rows will be skipped by stats.mjs and followup-cadence.mjs (line${fups.unparsedLines.length === 1 ? '' : 's'} ${fups.unparsedLines.join(', ')}) — expected ${FOLLOWUPS_COLUMNS}`,
-         "fix the listed lines in data/follow-ups.md so num and appNum are integers in the documented column order");
+         `fix the listed lines in ${FOLLOWUPS_FILE} so num and appNum are integers in the documented column order`);
   } else {
     ok(`follow-ups.md schema valid (${fups.parsed} logged follow-up${fups.parsed === 1 ? '' : 's'})`);
   }
@@ -917,6 +917,18 @@ if (urlMatchResult.mismatches.length === 0) {
     ? 'No rows with both a URL and a report link, nothing to compare'
     : `No row URL disagrees with its linked report (${urlMatchResult.checked} row(s) checked)`);
 }
+
+// --- Check 20: ledgers left where an older layout wrote them (#9088) ---
+// Follow-ups and contacts follow the tracker's folder, so a file in data/ (or
+// beside a legacy root-level tracker) goes unread. It may belong to another
+// tracker, so the user decides whether to merge it.
+const stray = strayLedgers(CAREER_OPS);
+for (const { name, stray: file, resolved } of stray) {
+  warn(`${file} is no longer read: this tracker's ledger is ${resolved}`,
+    `if ${file} belongs to this tracker, merge its rows into ${resolved} and delete it; otherwise `
+    + (name === 'follow-ups.md' ? 'set CAREER_OPS_FOLLOWUPS to this tracker\'s log (close-stale --confirm refuses until then)' : `move it out of ${dirname(file)} (dedup-tracker holds contact moves until then)`));
+}
+if (stray.length === 0) ok('No follow-up or contacts ledger left where an older layout wrote it');
 
 // --- Summary ---
 console.log('\n' + '='.repeat(50));

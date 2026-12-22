@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -379,11 +378,6 @@ func LoadPendingRows(careerOpsPath string) ([]PendingRow, error) {
 		rows[i].Status = statuses[pendingURLKey(rows[i].URL)]
 	}
 	return rows, nil
-}
-
-// PendingPipelinePath is the file the Inbox tab reads.
-func PendingPipelinePath(careerOpsPath string) string {
-	return filepath.Join(careerOpsPath, "data", "pipeline.md")
 }
 
 // readOptional returns a file's text, or "" when it does not exist.

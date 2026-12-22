@@ -3,7 +3,7 @@ import path from 'path';
 import { atsVendorOf } from './ats-vendor.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { detectColumns, extractCellUrl, isHeaderRow, isSeparatorRow, linkedReportNumbers, reportUrlForNumbers as reportUrlFromReports } from './tracker-parse.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath, scanHistoryPath as resolveScanHistoryPath } from './path-resolver.mjs';
 import { resolveSite as resolveAdpMyjobsSite } from './providers/adp-myjobs.mjs';
 import { boardPermalinkOf as careerPuckPermalinkOf } from './providers/careerpuck.mjs';
 import { parseComeetCareersPage } from './providers/comeet.mjs';
@@ -364,7 +364,7 @@ function readIfPresent(file) {
 export function loadHistoryAtsSeeds({
   dataRoot = getCareerOpsRoot(),
   trackerPath = resolveTrackerPath(dataRoot),
-  scanHistoryPath = process.env.CAREER_OPS_SCAN_HISTORY || path.join(dataRoot, 'data/scan-history.tsv'),
+  scanHistoryPath = resolveScanHistoryPath(dataRoot),
 } = {}) {
   const reportsRoot = path.join(resolveWorkspaceRoot(trackerPath), 'reports');
   const unique = new Map();

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, pipelineOverride, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite, strayLedgers } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -1525,7 +1525,8 @@ Paste job URLs below as \`- [ ] {url}\` then run \`/career-ops pipeline\`.
 
 function checkPipelineFile() {
   const filePath = resolvePipelinePath(projectRoot);
-  const shown = process.env.CAREER_OPS_PIPELINE ? filePath : 'data/pipeline.md';
+  const lane = pipelineOverride();
+  const shown = lane ? filePath : relative(projectRoot, filePath).split(sep).join('/');
   if (existsSync(filePath)) {
     return { pass: true, label: `${shown} ready` };
   }
@@ -1537,7 +1538,7 @@ function checkPipelineFile() {
     return {
       pass: false,
       label: `${shown} could not be created`,
-      fix: process.env.CAREER_OPS_PIPELINE
+      fix: lane
         ? `Run: mkdir -p "$(dirname "$CAREER_OPS_PIPELINE")" && touch "$CAREER_OPS_PIPELINE"`
         : 'Run: mkdir -p data && touch data/pipeline.md',
     };
@@ -1687,6 +1688,20 @@ function checkUserTemplates(root) {
   };
 }
 
+// A follow-up or contacts ledger left where an older layout wrote it goes
+// unread once the ledgers follow the tracker's folder (#9088). Nothing merges
+// it, since it may belong to another tracker.
+function checkStrayLedgers(root) {
+  const stray = strayLedgers(root);
+  if (stray.length === 0) return null;
+  return {
+    warn: true,
+    label: `${stray.length} follow-up/contacts ledger${stray.length === 1 ? ' is' : 's are'} no longer read`,
+    fix: stray.map(({ name, stray: file, resolved }) => `${file}: this tracker's ledger is ${resolved}; merge the rows there if they belong to it, then delete ${file}`
+      + (name === 'follow-ups.md' ? `. If it is another tracker's log, set CAREER_OPS_FOLLOWUPS to ${resolved} (close-stale --confirm refuses until then)` : '')),
+  };
+}
+
 function checkProfileShape(root) {
   const profilePath = profilePathFor(root);
   if (!existsSync(profilePath)) return null;   // the prereq check owns "absent"
@@ -1763,6 +1778,7 @@ async function main() {
     await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
+    checkStrayLedgers(projectRoot),
     ...(userLayerWritable
       ? [checkAutoDir('data'), checkPipelineFile(), checkAutoDir('output'), checkAutoDir('reports')]
       : []),
@@ -2103,6 +2119,7 @@ async function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
+  const strayLedgerCheck = checkStrayLedgers(root);
   const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
@@ -2113,6 +2130,7 @@ async function onboardingState(root) {
     ...(cvShape?.warn ? [`${cvShape.label}\n→ ${[].concat(cvShape.fix || []).join('\n  ')}`] : []),
     ...(userTemplates?.warn ? [`${userTemplates.label}\n→ ${[].concat(userTemplates.fix || []).join('\n  ')}`] : []),
     ...(envFileProfile ? [`${envFileProfile.label}\n→ ${envFileProfile.fix.join('\n  ')}`] : []),
+    ...(strayLedgerCheck ? [`${strayLedgerCheck.label}\n→ ${strayLedgerCheck.fix.join('\n  ')}`] : []),
     ...invalidYaml.map((check) => check.label),
     ...unpersonalized.map((u) => `${u.path} ${u.reason} — ${u.impact}\n→ Personalize it from cv.md before running evaluations.`),
   ];

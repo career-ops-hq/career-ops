@@ -21,7 +21,7 @@ import { matchCandidates, classifyReply } from './reply-matcher.mjs';
 import { resolveColumns, parseTrackerRow, trackerRowIdentity } from './tracker-parse.mjs';
 import { resolveTrackerPath, loadCanonicalStates } from './tracker-utils.mjs';
 import { readReplyProposals, hasProposalReceipt } from './lib/reply-proposals.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { followupsPath, getCareerOpsRoot } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseFollowups } from './followup-cadence.mjs';
@@ -34,7 +34,7 @@ const DATA_ROOT = getCareerOpsRoot();
 export const DEFAULT_CANDIDATES_PATH = process.env.CAREER_OPS_REPLY_CANDIDATES
   || path.join(DATA_ROOT, 'data', 'reply-candidates.json');
 export const APPS_FILE = resolveTrackerPath(DATA_ROOT);
-export const FOLLOWUPS_FILE = path.join(DATA_ROOT, 'data', 'follow-ups.md');
+export const FOLLOWUPS_FILE = followupsPath(DATA_ROOT);
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 // CAREER_OPS_DEBUG=1 turns on the timing output (it always reports the sync
 // time and forwards tracker.mjs's parse/ledger/write timing), and a sync slower

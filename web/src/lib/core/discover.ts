@@ -1,6 +1,6 @@
-import path from "node:path";
 import { careerOpsRoot, readInbox, readApplications } from "@/lib/career-ops";
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
+import { scanHistoryPath } from "@/lib/core/lane-paths.mjs";
 import { canon } from "@/lib/explore-ai";
 
 /**
@@ -15,7 +15,7 @@ export function assembleDedupContext(): { urls: Set<string>; lines: string[] } {
   const companies = new Set<string>();
   const roles = new Set<string>();
 
-  const historyFile = path.join(careerOpsRoot(), "data", "scan-history.tsv");
+  const historyFile = scanHistoryPath(careerOpsRoot());
   let history: Set<string> | null = null;
   try {
     history = cachedFileValue(historyFile, "scan-canon-urls", (tsv) => {

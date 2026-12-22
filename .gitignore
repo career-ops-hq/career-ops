@@ -202,6 +202,9 @@ reports/*-RESERVED.md
 # which is a later pattern and therefore wins.
 applications.md
 follow-ups.md
+# contacts.tsv (third-party names and email addresses) lives beside the tracker
+# too, so it follows the tracker out of data/ (#9088).
+contacts.tsv
 
 # The tracker's derived SQLite index (tracker.mjs, #918). It sits beside the
 # tracker markdown, so on the standard layout it lands in data/ and is already

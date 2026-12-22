@@ -51,10 +51,10 @@ import { parseContacts } from './contacts.mjs';
 import { normalizeCompany, companiesMatchIgnoringCorporateForm } from './tracker-utils.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { contactsPath, getCareerOpsRoot } from './path-resolver.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
-const CONTACTS_PATH = join(DATA_ROOT, 'data/contacts.tsv');
+const CONTACTS_PATH = contactsPath(DATA_ROOT);
 
 // --- CLI args ---
 const KNOWN_FLAGS = ['--company', '--summary', '--self-test', '--help', '-h'];

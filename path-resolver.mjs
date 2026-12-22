@@ -1,6 +1,6 @@
 import { resolve, dirname, join, basename, parse, sep, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -319,25 +319,120 @@ export function rawTrackerPath(rootDir) {
 }
 
 /**
- * The default pipeline inbox, root/data/pipeline.md, whatever lane is set.
+ * The default pipeline inbox, whatever lane is set: root/data/pipeline.md,
+ * or a legacy root/pipeline.md when only that one exists.
  *
  * @param {string} rootDir The career-ops data root directory
  * @returns {string}
  */
 export function defaultPipelinePath(rootDir) {
-  return join(rootDir, 'data', 'pipeline.md');
+  const current = join(rootDir, 'data', 'pipeline.md');
+  const legacy = join(rootDir, 'pipeline.md');
+  return isMissing(current) && existsSync(legacy) ? legacy : current;
+}
+
+// Only a missing current inbox (ENOENT, or ENOTDIR when data is a file) falls
+// back to the legacy one: an unreadable data/ is an error to report, not a
+// reason to read another file.
+function isMissing(file) {
+  try {
+    statSync(file);
+    return false;
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return true;
+    throw err;
+  }
 }
 
 /**
- * The pipeline inbox: CAREER_OPS_PIPELINE when set (a lane's own inbox, used
- * as given, so a relative value is relative to the working directory), else
- * the default inbox. lib/pipeline-md.mjs parses what this names.
+ * CAREER_OPS_PIPELINE, trimmed, or null when unset or blank. It names a lane's
+ * own inbox, which may sit outside the data root.
+ *
+ * @returns {string|null}
+ */
+export function pipelineOverride() {
+  return process.env.CAREER_OPS_PIPELINE?.trim() || null;
+}
+
+/**
+ * The pipeline inbox as an absolute path: CAREER_OPS_PIPELINE when set (a
+ * relative value is relative to the working directory), else the default
+ * inbox. lib/pipeline-md.mjs parses what this names.
  *
  * @param {string} rootDir The career-ops data root directory
  * @returns {string}
  */
 export function resolvePipelinePath(rootDir) {
-  return process.env.CAREER_OPS_PIPELINE?.trim() || defaultPipelinePath(rootDir);
+  return resolve(pipelineOverride() ?? defaultPipelinePath(rootDir));
+}
+
+/**
+ * The scan history, the scanner's dedup source: CAREER_OPS_SCAN_HISTORY when
+ * set (a lane's own history; a relative value is relative to the working
+ * directory, as CAREER_OPS_PIPELINE is), else root/data/scan-history.tsv.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string} Absolute path
+ */
+export function scanHistoryPath(rootDir) {
+  return resolve(process.env.CAREER_OPS_SCAN_HISTORY?.trim() || join(rootDir, 'data', 'scan-history.tsv'));
+}
+
+// The folder that holds the tracker's own ledgers (follow-ups, contacts):
+// beside the tracker when CAREER_OPS_TRACKER moves it, else root/data. The
+// status hooks, dedup-tracker.mjs and tracker.mjs wrote beside the tracker
+// while every reader looked in root/data, so with the tracker moved a pin or a
+// contact landed in a file nothing read (#9088).
+function trackerLedgerDir(rootDir) {
+  return process.env.CAREER_OPS_TRACKER?.trim()
+    ? dirname(resolveTrackerPath(rootDir))
+    : resolve(rootDir, 'data');
+}
+
+/**
+ * The follow-up log and next-date pins: CAREER_OPS_FOLLOWUPS when set (a
+ * relative value is relative to the working directory), else follow-ups.md in
+ * the tracker's ledger folder (see trackerLedgerDir).
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string} Absolute path
+ */
+export function followupsPath(rootDir) {
+  const override = process.env.CAREER_OPS_FOLLOWUPS?.trim();
+  return override ? resolve(override) : join(trackerLedgerDir(rootDir), 'follow-ups.md');
+}
+
+/**
+ * The contacts ledger: contacts.tsv in the tracker's ledger folder (see
+ * trackerLedgerDir). Its rows cite tracker numbers, so it moves with the
+ * tracker.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {string} Absolute path
+ */
+export function contactsPath(rootDir) {
+  return join(trackerLedgerDir(rootDir), 'contacts.tsv');
+}
+
+/**
+ * Ledgers an older layout wrote that followupsPath and contactsPath no longer
+ * read: root/data/ once CAREER_OPS_TRACKER moves the ledger folder, and root/
+ * beside a legacy root-level applications.md. Nothing merges them, since a
+ * stray file may belong to another tracker; doctor and verify-pipeline name
+ * each one next to the file now read. An explicit CAREER_OPS_FOLLOWUPS is a
+ * lane's own choice, so it reports no stray follow-up log.
+ *
+ * @param {string} rootDir The career-ops data root directory
+ * @returns {{name: string, stray: string, resolved: string}[]} Absolute paths
+ */
+export function strayLedgers(rootDir) {
+  const ledgers = [['contacts.tsv', contactsPath(rootDir)]];
+  if (!process.env.CAREER_OPS_FOLLOWUPS?.trim()) ledgers.push(['follow-ups.md', followupsPath(rootDir)]);
+  // Compared by real spelling: a symlinked data/ names the resolved file too.
+  return ledgers.flatMap(([name, resolved]) => [join(rootDir, 'data', name), join(rootDir, name)]
+    .map((candidate) => resolve(candidate))
+    .filter((candidate) => existsSync(candidate) && realSpelling(candidate) !== realSpelling(resolved))
+    .map((stray) => ({ name, stray, resolved })));
 }
 
 /**

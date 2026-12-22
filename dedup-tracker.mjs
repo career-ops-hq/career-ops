@@ -25,7 +25,7 @@ import {
 } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
+import { contactsPath, followupsPath, getCareerOpsRoot, rawTrackerPath, resolveTrackerPath, strayLedgers } from './path-resolver.mjs';
 import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
@@ -1003,14 +1003,22 @@ try {
   const workspaceRoot = resolveWorkspaceRoot(RAW_APPS_FILE);
   const movers = {
     contacts: async (moves) => {
+      // A stray ledger may hold the moved row's contacts (#9088): keep the
+      // move pending until the user merges it, as for follow-ups below.
+      const strayLedger = strayLedgers(CAREER_OPS).find((l) => l.name === 'contacts.tsv');
+      if (strayLedger) throw new Error(`${strayLedger.stray} is no longer read; merge its rows into ${strayLedger.resolved} and delete it`);
       const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
-      const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), moves, { live: liveNums });
+      const { moved } = await rekeyContacts(contactsPath(CAREER_OPS), moves, { live: liveNums });
       if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
     },
     followups: async (moves) => {
+      // A stray log may hold the moved row's follow-ups (#9088): keep the move
+      // pending until the user merges it, rather than record it elsewhere.
+      const strayLog = strayLedgers(CAREER_OPS).find((l) => l.name === 'follow-ups.md');
+      if (strayLog) throw new Error(`${strayLog.stray} is no longer read; merge its rows into ${strayLog.resolved} and delete it, or set CAREER_OPS_FOLLOWUPS`);
       const { recordFollowupRedirects } = await import('./followup-seed.mjs');
       const { moved } = await recordFollowupRedirects(moves, {
-        followupsPath: process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'),
+        followupsPath: followupsPath(CAREER_OPS),
       });
       if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
     },

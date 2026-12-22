@@ -20,7 +20,8 @@ import { execFileSync, execFile } from 'child_process';
 import { promisify } from 'util';
 import { rejectPrivateOrInvalid, checkUrlLiveness, LIVENESS_CONTEXT_OPTIONS } from './liveness-browser.mjs';
 import { isClosureEvidence } from './liveness-core.mjs';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
+import { formatPipelineRow, parsePipelineEntry, pipelineEntries, setEntryChecked } from './lib/pipeline-md.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -84,7 +85,7 @@ export const PATHS = {
   // reports success, the tracker gains no rows, and the evidence sits in a
   // directory the user has no reason to open.
   trackerAdditions: join(DATA_ROOT, 'batch', 'tracker-additions'),
-  pipeline:    join(DATA_ROOT, 'data', 'pipeline.md')
+  pipeline:    resolvePipelinePath(DATA_ROOT)
 };
 
 let apiKey;
@@ -216,9 +217,9 @@ export function parseBatchArgs(args) {
  * @returns {number[]}
  */
 export function pendingOfferIndices(pipelineLines, limit) {
-  const indices = pipelineLines
-    .map((l, i) => l.trim().startsWith('- [ ]') ? i : -1)
-    .filter(i => i !== -1);
+  const indices = pipelineEntries(pipelineLines.join('\n'))
+    .filter(entry => !entry.finished && !entry.expired && !entry.indented)
+    .map(entry => entry.index);
   return limit > 0 ? indices.slice(0, limit) : indices;
 }
 
@@ -467,12 +468,12 @@ async function verifyPostingLiveness(browser, url) {
 }
 
 export async function processOffer(browser, line, idx, _evaluate = evaluateWithRetry, _checkLiveness = verifyPostingLiveness) {
-  const match = line.match(/- \[\s*\]\s+(https?:\/\/\S+)(?:\s*\|\s*([^|]+)\s*\|\s*(.+))?/);
-  if (!match) return { line, processed: false };
+  const entry = parsePipelineEntry(line);
+  if (!entry || entry.checked || entry.expired || !/^https?:\/\//i.test(entry.cells[0])) return { line, processed: false };
 
-  const url = match[1];
-  let companyHint = match[2] ? match[2].trim() : 'Unknown';
-  let titleHint = match[3] ? match[3].trim() : 'Unknown';
+  const [url, company, title] = entry.cells;
+  let companyHint = company || 'Unknown';
+  let titleHint = title || 'Unknown';
 
   console.log(`\n========================================`);
   console.log(`🔄 Processing [${idx}]: ${companyHint} - ${titleHint}`);
@@ -485,8 +486,8 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     if (!isClosureEvidence(liveness)) {
       return { line, processed: false, outcome: 'unconfirmed-dead-posting' };
     }
-    const label = match[2] ? `${companyHint} | ${titleHint}` : url;
-    const newLine = `- [x] ~~${label}~~ — oferta nieaktywna`;
+    const label = company ? `${companyHint} | ${titleHint}` : url;
+    const newLine = formatPipelineRow([`~~${label}~~ — oferta nieaktywna`], { checked: true });
     console.log(`⏭️ Closed posting: ${companyHint} - ${titleHint}`);
     return { line: newLine, processed: true, outcome: 'dead-posting' };
   }
@@ -582,7 +583,7 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
     console.log(`✅ Success: ${company} - ${role} | Score: ${score}/5 | Saved as ${filename}`);
     
     // Mark as checked
-    const newLine = line.replace(/- \[\s*\]/, '- [x]');
+    const newLine = setEntryChecked(line, true);
     return { line: newLine, processed: true };
 
   } catch (err) {
@@ -593,16 +594,19 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
 
 // Applies the processed results to the CURRENT text of pipeline.md. A run takes
 // minutes and scan.mjs, plugins.mjs or agent-inbox.mjs may append to the file
-// meanwhile, so each result replaces the first line that still equals the
-// pending line it came from (`originals` is the start-of-run snapshot, indexed
-// like `results`). Every other line is kept as it is; a pending line that was
-// edited or removed during the run is reported in `unmatched`, not rewritten.
+// meanwhile, so each result replaces the first open Pending line that still
+// equals the pending line it came from (`originals` is the start-of-run
+// snapshot, indexed like `results`). An identical open row under Processed is
+// never a match: pendingOfferIndices did not select it. Every other line is
+// kept as it is; a pending line that was edited or removed during the run is
+// reported in `unmatched`, not rewritten.
 export function mergeProcessedLines(currentText, originals, results) {
   const lines = currentText.split('\n');
+  const open = new Set(pendingOfferIndices(lines, 0));
   const unmatched = [];
   for (const [lineIdx, res] of results.entries()) {
     if (!res.processed) continue;
-    const at = lines.indexOf(originals[lineIdx]);
+    const at = lines.findIndex((line, i) => open.has(i) && line === originals[lineIdx]);
     if (at === -1) {
       unmatched.push(originals[lineIdx].match(/https?:\/\/\S+/)?.[0] ?? originals[lineIdx].trim());
       continue;

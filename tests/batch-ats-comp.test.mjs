@@ -13,9 +13,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
-import { lineCompensation, parsePending } from '../sync-batch-input.mjs';
+import { entryCompensation, parsePending } from '../sync-batch-input.mjs';
+import { parsePipelineEntry } from '../lib/pipeline-md.mjs';
 import { applyAtsComp } from '../lib/comp-fields.mjs';
 import { loadMachineSummary } from '../lib/machine-summary.mjs';
+
+const lineCompensation = (body) => entryCompensation(parsePipelineEntry(`- [ ] ${body}`));
 
 const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/\r\n/g, '\n');
 const FN = SRC.match(/^apply_ats_comp\(\) \{\n[\s\S]*?\n\}\n/m);
@@ -24,7 +27,7 @@ function report(summary) {
   return `# Evaluation: Example Co - Data Analyst\n\n**URL:** https://jobs.example.com/1\n\n## Machine Summary\n\n\`\`\`yaml\n${summary}\n\`\`\`\n`;
 }
 
-test('lineCompensation reads the 5th positional cell only', () => {
+test('entryCompensation reads the 5th positional cell only', () => {
   assert.equal(lineCompensation('https://jobs.example.com/1 | Example Co | Analyst | Remote | 120000-160000 USD'), '120000-160000 USD');
   assert.equal(lineCompensation('https://jobs.example.com/1 | Example Co | Analyst |  | 120000-160000 USD | posted: 2026-01-02'), '120000-160000 USD');
   assert.equal(lineCompensation('https://jobs.example.com/1 | Example Co | Analyst | Remote'), '');

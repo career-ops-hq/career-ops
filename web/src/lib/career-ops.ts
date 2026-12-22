@@ -8,6 +8,7 @@ import { resolveDataRoot } from "@/lib/core/data-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { portalsConfigPath as resolvePortalsPath } from "@/lib/portals-config.mjs";
 import { readTrackerFile, resolveTrackerPath, trackerLinkDirs } from "@/lib/core/tracker-files.mjs";
+import { pipelinePath, scanHistoryPath } from "@/lib/core/lane-paths.mjs";
 import { cachedFileValue } from "@/lib/stat-file-cache.mjs";
 import { resolveCodeRoot, resolveRootScript } from "@/lib/core/code-root.mjs";
 import { resolveEvalModeFiles } from "@/lib/core/eval-mode-files.mjs";
@@ -121,12 +122,13 @@ function read(rel: string): string | null {
 export type InboxFit = { score: number; reason: string };
 export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; postedFromScan?: boolean; rankStamp?: string; fit?: InboxFit | null; eligibility?: "ok" | "warn" | null };
 
-/** Parse data/pipeline.md. The row grammar and its labeled-segment handling
- *  live in pipeline-table.mjs — see there for the column rules (#1015, #1017). */
+/** Parse the pipeline inbox (data/pipeline.md or the CAREER_OPS_PIPELINE lane).
+ *  The row grammar and its labeled-segment handling live in pipeline-table.mjs
+ *  — see there for the column rules (#1015, #1017). */
 export function readInbox(
   applications: (Pick<Application, "url"> & Partial<Pick<Application, "report">>)[] = readApplications(),
 ): InboxJob[] {
-  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  const file = pipelinePath(careerOpsRoot());
   // A missing pipeline.md is null here. Any other read error throws, so an
   // unreadable inbox does not show up as an empty one (web/AGENTS.md).
   const jobs = cachedFileValue(file, "inbox", (text) => parseInbox(text));
@@ -191,7 +193,7 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
  * a malformed row is skipped, never thrown (missing ≠ corrupt).
  */
 export function readScanDates(): Map<string, string> {
-  const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
+  const file = scanHistoryPath(careerOpsRoot());
   // Missing file: null, so an empty map. Other read errors throw.
   const dates = cachedFileValue(file, "scan-dates", (tsv) => {
     const parsed = new Map<string, string>();
@@ -215,15 +217,15 @@ export function readScanDates(): Map<string, string> {
  *  null when the file is absent. Other read errors throw, so a caller can
  *  tell a missing history from a broken one. */
 export function readScanHistoryLines(): string[] | null {
-  const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
+  const file = scanHistoryPath(careerOpsRoot());
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
 }
 
-/** data/pipeline.md text, reused until the file's mtime or size changes.
+/** Pipeline inbox text (the file readInbox reads), reused until its mtime or size changes.
  *  null when the file is absent (nothing was triaged here yet). Other read
  *  errors throw, so a broken pipeline cannot read as "no processed rows". */
 export function readPipelineText(): string | null {
-  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  const file = pipelinePath(careerOpsRoot());
   return cachedFileValue(file, "pipeline-text", (text) => text);
 }
 
@@ -268,7 +270,7 @@ export async function withCloseDates(applications: Application[]): Promise<Appli
   if (!mod) return applications;
   // Parsed once per scan-history version: the file can run to hundreds of MB,
   // and re-parsing it on every request made each page load take seconds.
-  const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
+  const file = scanHistoryPath(careerOpsRoot());
   const index = cachedFileValue(file, "close-dates", (text) => (text ? mod.closeDatesByUrl(text) : null));
   if (!index) return applications;
   return applications.map((app) => {
@@ -346,10 +348,10 @@ async function loadPostingFactsModule(): Promise<PostingFactsModule | null> {
  *  the index is then built from the liveness log alone, which is small. The
  *  index is shared between requests, so callers only read it. */
 function postingFacts(mod: PostingFactsModule): Map<string, unknown> {
-  const data = path.join(careerOpsRoot(), "data");
-  const liveness = path.join(data, "liveness-checks.tsv");
+  const root = careerOpsRoot();
+  const liveness = path.join(root, "data", "liveness-checks.tsv");
   const index = cachedFileValue(
-    path.join(data, "scan-history.tsv"),
+    scanHistoryPath(root),
     "posting-facts",
     (text) => mod.postingFactsIndex(text, read("data/liveness-checks.tsv") ?? ""),
     [liveness],
@@ -368,7 +370,7 @@ export async function withPostingDates(
   const mod = await loadPostingFactsModule();
   if (!mod) return applications;
   try {
-    fs.statSync(path.join(careerOpsRoot(), "data", "scan-history.tsv"));
+    fs.statSync(scanHistoryPath(careerOpsRoot()));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return applications;
     throw error;

@@ -538,7 +538,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 
 // enrichFromScanHistory fills JobURL from scan-history.tsv by matching company name.
 func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication) {
-	scanPath := filepath.Join(careerOpsPath, "scan-history.tsv")
+	scanPath := ScanHistoryPath(careerOpsPath)
 	scanData, err := os.ReadFile(scanPath)
 	if err != nil {
 		return

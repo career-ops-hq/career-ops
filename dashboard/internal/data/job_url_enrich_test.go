@@ -52,7 +52,11 @@ func TestJobURLLookupsAcceptCRLFFiles(t *testing.T) {
 		}
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "scan-history.tsv"), []byte("url\tfirst_seen\tsource\ttitle\tcompany\r\nhttps://jobs/2\t2026-01-01\tx\tDev\tBeta\r\n"), 0o644); err != nil {
+	t.Setenv("CAREER_OPS_SCAN_HISTORY", "")
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data", "scan-history.tsv"), []byte("url\tfirst_seen\tsource\ttitle\tcompany\r\nhttps://jobs/2\t2026-01-01\tx\tDev\tBeta\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	apps := []model.CareerApplication{{Company: "Beta", Role: "Dev"}}

@@ -79,6 +79,19 @@ test('a pending line edited during the run is left alone and does not stop the m
   assert.match(warnings[0], /https:\/\/example\.test\/job\/2\b/);
 });
 
+test('an identical open row under Processed above Pending is not the one ticked', () => {
+  // pendingOfferIndices selects only the Pending copy, so the merge must tick
+  // that copy and leave the Processed one as it was.
+  const text = ['## Processed', PENDING[0], '', '## Pending', PENDING[0], ''].join('\n');
+  const snapshot = snapshotOf(text);
+  const results = new Map([[4, { line: done(PENDING[0]), processed: true }]]);
+
+  const { text: merged, unmatched } = mergeProcessedLines(text, snapshot, results);
+
+  assert.equal(merged, ['## Processed', PENDING[0], '', '## Pending', done(PENDING[0]), ''].join('\n'));
+  assert.deepEqual(unmatched, []);
+});
+
 test('CRLF line endings and a missing final newline are preserved', () => {
   const crlf = ['## Pending', ...PENDING, ''].join('\r\n');
   const results = new Map([[1, { line: done(PENDING[0]) + '\r', processed: true }]]);

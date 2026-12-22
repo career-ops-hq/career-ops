@@ -88,9 +88,8 @@ import { OBSERVATIONAL_SCAN_HISTORY_STATUSES, SCAN_HISTORY_COLUMNS, forEachScanH
 import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, hasProfileOverride, pipelineOverride, resolvePipelinePath, scanHistoryPath as resolveScanHistoryPath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
 import { robotsAllows } from './robots-check.mjs';
@@ -141,7 +140,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -158,14 +157,14 @@ const PROFILE_PATH = hasProfileOverride() ? getProfilePath() : getProfilePath(DA
 // to carry their own bare-relative copy, so a sibling could check existence and
 // create data/pipeline.md in the cwd, then append the actual results to the
 // anchored one (#3510). One resolution, imported, cannot drift.
-export const SCAN_HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || path.join(DATA_ROOT, 'data/scan-history.tsv');
+export const SCAN_HISTORY_PATH = resolveScanHistoryPath(DATA_ROOT);
 export const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 
 // The closing hint names the lane's inbox when CAREER_OPS_PIPELINE is set.
 // `/career-ops pipeline` alone reads data/pipeline.md unless the agent's own
 // environment carries the same variable, so a lane run that only says "run
 // pipeline" sends the user to the other lane's inbox (#6379).
-export function pipelineRunHint(lane = process.env.CAREER_OPS_PIPELINE) {
+export function pipelineRunHint(lane = pipelineOverride()) {
   const file = lane?.trim();
   return file
     ? `→ Run /career-ops pipeline ${file} to evaluate new offers (this lane's inbox, not data/pipeline.md).`
@@ -4591,21 +4590,21 @@ export async function appendToPipeline(offers, {
     const rows = fresh.map(formatPipelineOffer).filter(Boolean);
     if (rows.length === 0) return 0;
 
-    const headings = [...text.matchAll(/^##[ \t].*$/gm)];
-    const pending = headings.find(h => sectionKind(h[0]) === 'pending');
+    const lines = text.split('\n');
+    const lineStart = (line) => lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0);
+    const pending = pipelineSection(lines, 'pending');
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
     if (!pending) {
       // No Pending section found — insert one before Processed (or at end)
-      const processed = headings.find(h => sectionKind(h[0]) === 'processed');
-      const insertAt = processed ? processed.index : text.length;
+      const processed = pipelineSection(lines, 'processed');
+      const insertAt = processed ? lineStart(processed.heading) : text.length;
       const block = `${eol}## Pending${eol}${eol}` + rows.join(eol) + eol + eol;
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     } else {
-      // Find the end of existing Pending content (next ## or end)
-      const afterMarker = pending.index + pending[0].length;
-      const nextSection = text.indexOf('\n## ', afterMarker);
-      // Land before the \r of a CRLF line break so it stays one break.
+      // Land on the line break before the next section's heading (or at the
+      // end), before the \r of a CRLF break so it stays one break.
+      const nextSection = pending.end < lines.length ? lineStart(pending.end) - 1 : -1;
       const insertAt = nextSection === -1 ? text.length : (text[nextSection - 1] === '\r' ? nextSection - 1 : nextSection);
 
       const block = eol + rows.join(eol) + eol;

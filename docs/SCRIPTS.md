@@ -1285,6 +1285,8 @@ Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That f
 
 Defaults are unchanged, so a single-lane setup needs none of this. Note that the remaining outputs (`data/scan-runs.tsv`, `data/portal-health.tsv`, `data/applications.md`) are still shared across lanes, so `stats.mjs` and the other analytics scripts pool lanes together.
 
+The tracker's ledgers move with the tracker: with `CAREER_OPS_TRACKER` set, `follow-ups.md` and `contacts.tsv` live beside it rather than in `data/`, and `CAREER_OPS_FOLLOWUPS` names the follow-up log outright. `path-resolver.mjs` resolves every one of these paths (`resolvePipelinePath`, `scanHistoryPath`, `followupsPath`, `contactsPath`), and the web app and the dashboard mirror it. Relative values have different anchors: the scripts resolve `CAREER_OPS_PIPELINE`, `CAREER_OPS_SCAN_HISTORY` and `CAREER_OPS_FOLLOWUPS` against the working directory, `CAREER_OPS_TRACKER` against the checkout, and the web app and dashboard resolve every lane variable against the checkout. The web's report save also runs `reserve-report-num.mjs` and `merge-tracker.mjs` from the data root. Use absolute paths whenever you run scripts outside the checkout or keep the data root apart from it; a relative value then names the same file only by chance.
+
 **Progress:** every 25 sources, and once at the end, the scan prints a line such as `[14:02:31] scan: 50/120 sources done` to stderr. It prints under `--quiet` too, so a long unattended scan never looks stalled, and it stays out of the `--json` receipt on stdout.
 
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
