@@ -33,6 +33,153 @@ function assertRecruiteeUrl(url) {
   return url;
 }
 
+// Recruitee's Careers Site API needs a per-company X-Careers-Sites-Token from
+// 10 February 2027 and answers 401 without it, and career-ops cannot obtain a
+// token for the boards it scans. The XML offer feed is not covered by the token
+// and lists the same offers (verified against five boards on 2026-12-22), so an
+// auth refusal on the JSON endpoint falls back to it.
+const RECRUITEE_XML_SUFFIX = '/api/offers.xml';
+
+/**
+ * The XML feed URL for a careers_url, or null when the entry is not a trusted
+ * tenant URL (same rules as resolveApiUrl).
+ *
+ * @param {any} entry
+ * @returns {string|null}
+ */
+function resolveXmlUrl(entry) {
+  const raw = typeof entry?.careers_url === 'string' ? entry.careers_url : '';
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (!RECRUITEE_HOST_RE.test(parsed.hostname)) return null;
+  return `https://${parsed.hostname}${RECRUITEE_XML_SUFFIX}`;
+}
+
+/** The five XML entities Recruitee writes, plus numeric character references. */
+function decodeXmlText(text) {
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/**
+ * Split an XML document into nodes: `{ name, attrs, children, text }`.
+ *
+ * A hand-written parser, not a dependency: the feed is machine-generated and
+ * flat (elements, text, one level of nesting), so the grammar it has to accept
+ * is small. It is exported for unit tests.
+ *
+ * @param {string} xml
+ * @returns {Array<{name: string, attrs: Record<string, string>, children: any[], text: string}>}
+ */
+export function parseRecruiteeXml(xml) {
+  const root = { name: '#root', attrs: {}, children: [], text: '' };
+  const stack = [root];
+  const tagRe = /<(\/?)([A-Za-z0-9:_-]+)((?:\s+[A-Za-z0-9:_-]+\s*=\s*"[^"]*")*)\s*(\/?)>/g;
+  let last = 0;
+  let m;
+  const pushText = (raw) => {
+    if (!raw) return;
+    const text = raw.replace(/^<!\[CDATA\[|\]\]>$/g, '');
+    stack[stack.length - 1].text += decodeXmlText(text);
+  };
+  while ((m = tagRe.exec(xml))) {
+    pushText(xml.slice(last, m.index));
+    last = tagRe.lastIndex;
+    const [, closing, name, attrText, selfClosing] = m;
+    if (closing) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const attrs = {};
+    for (const a of attrText.matchAll(/([A-Za-z0-9:_-]+)\s*=\s*"([^"]*)"/g)) attrs[a[1]] = decodeXmlText(a[2]);
+    const node = { name, attrs, children: [], text: '' };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) stack.push(node);
+  }
+  pushText(xml.slice(last));
+  return root.children;
+}
+
+/** `careers-url` → `careers_url`: the JSON payload's own spelling. */
+function snakeName(name) {
+  return name.replace(/-/g, '_');
+}
+
+/**
+ * One parsed node as a JSON-payload value: a scalar when it has no children, an
+ * object when it does, and an array when its children repeat one element name
+ * (`<locations><location>…`).
+ *
+ * @param {any} node
+ * @returns {any}
+ */
+function xmlValue(node) {
+  if (!node.children.length) {
+    const text = node.text.trim();
+    if (node.attrs.type === 'integer') return text === '' ? null : Number(text);
+    if (node.attrs.type === 'boolean') return text === 'true';
+    return text;
+  }
+  const names = node.children.map((c) => c.name);
+  const repeated = names.length > 1 && new Set(names).size === 1;
+  if (repeated) return node.children.map((c) => xmlValue(c));
+  const out = {};
+  for (const child of node.children) out[snakeName(child.name)] = xmlValue(child);
+  return out;
+}
+
+/**
+ * A Recruitee `/api/offers.xml` document as the JSON payload the offer parser
+ * already understands, so one mapper serves both feeds. Exported for unit tests.
+ *
+ * Descriptions and requirements arrive escaped twice in the feed (`&amp;lt;p`
+ * for a literal `&lt;p`), so those two are decoded one extra time to match what
+ * the JSON endpoint returns.
+ *
+ * @param {string} xml
+ * @returns {{offers: any[]}}
+ */
+export function parseRecruiteeXmlResponse(xml) {
+  const nodes = parseRecruiteeXml(xml);
+  const hash = nodes.find((n) => n.name === 'hash') ?? nodes[0];
+  const offersNode = hash?.children?.find((n) => n.name === 'offers');
+  if (!offersNode) throw new Error('recruitee: unexpected XML response — expected <offers>, got none');
+  const offers = offersNode.children
+    .filter((n) => n.name === 'offer')
+    .map((n) => {
+      const offer = xmlValue(n);
+      // `<locations><location>…</locations>` collapses to one object when the
+      // offer has a single location; the JSON payload always lists an array,
+      // and the mapper reads it as one.
+      for (const field of ['locations', 'tags', 'open_questions']) {
+        if (offer[field] === '') offer[field] = [];
+        else if (offer[field] && !Array.isArray(offer[field])) {
+          const only = Object.values(offer[field])[0];
+          offer[field] = only === undefined ? [] : [].concat(only);
+        }
+      }
+      for (const field of ['description', 'requirements']) {
+        if (typeof offer[field] === 'string' && offer[field] !== '') {
+          offer[field] = decodeXmlText(offer[field]);
+        }
+      }
+      return offer;
+    });
+  return { offers };
+}
+
 function resolveApiUrl(entry) {
   const raw = typeof entry?.careers_url === 'string' ? entry.careers_url : '';
   if (!raw) return null;
@@ -100,7 +247,19 @@ export default {
     const apiUrl = resolveApiUrl(entry);
     if (!apiUrl) throw new Error(`recruitee: cannot derive API URL for ${entry.name}`);
     assertRecruiteeUrl(apiUrl);
-    const json = await ctx.fetchJson(apiUrl, { redirect: 'error', maxBytes: RECRUITEE_MAX_BYTES });
+    let json;
+    try {
+      json = await ctx.fetchJson(apiUrl, { redirect: 'error', maxBytes: RECRUITEE_MAX_BYTES });
+    } catch (err) {
+      // A token-gated JSON endpoint answers 401; the XML feed carries the same
+      // offers without one. Any other failure is the caller's to handle.
+      if (!isAuthRefusal(err)) throw err;
+      const xmlUrl = resolveXmlUrl(entry);
+      if (!xmlUrl || typeof ctx.fetchText !== 'function') throw err;
+      assertRecruiteeUrl(xmlUrl);
+      const xml = await ctx.fetchText(xmlUrl, { redirect: 'error', maxBytes: RECRUITEE_MAX_BYTES });
+      json = parseRecruiteeXmlResponse(xml);
+    }
     return parseRecruiteeResponse(json, entry.name, {
       allLanguages: ctx?.dedupIncludeLanguage === true,
       preferredLanguageRank: typeof ctx?.preferredLanguageRank === 'function' ? ctx.preferredLanguageRank : null,
@@ -109,6 +268,21 @@ export default {
     });
   },
 };
+
+/**
+ * Whether a fetch failure is the API refusing the call for want of a credential:
+ * a 401/403, or the scanner's own `auth` classification of one.
+ *
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isAuthRefusal(err) {
+  const status = err?.status ?? err?.statusCode ?? err?.response?.status;
+  if (status === 401 || status === 403) return true;
+  if (typeof err?.kind === 'string' && err.kind === 'auth') return true;
+  if (typeof err?.code === 'string' && (err.code === 'auth' || err.code === 'unauthorized')) return true;
+  return /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(String(err?.message ?? ''));
+}
 
 // The query param a Recruitee offer page takes its rendering language from.
 // Without it the page renders the offer's default language.
