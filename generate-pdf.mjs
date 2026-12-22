@@ -1414,6 +1414,17 @@ export function enforcePageBudget(pageCount, { maxPages = 2, strictPages = false
  * @param {{noClobber?: boolean, outputRoot?: string, outputAnchor?: object}} [options]
  * @returns {Promise<string>} The draft path that was written.
  */
+// A caller that owns a private directory (the Profile CV generator) can ask for
+// an explicit delivery receipt: this marker is written only once the PDF has
+// actually been published, so a warn-only overflow draft (exit 0, no PDF) leaves
+// it absent. The caller then reads the receipt instead of rescanning a pathname
+// that a racing ancestor rename may have moved.
+function writeDeliveryMarker() {
+  const marker = process.env.CAREER_OPS_PDF_DELIVERY_MARKER;
+  if (!marker) return;
+  writeFileSync(marker, 'delivered\n', { flag: 'wx' });
+}
+
 async function writeOverflowDraft(outputPath, pdfBuffer, { noClobber = false, outputRoot, outputAnchor } = {}) {
   const draftBase = outputPath.replace(/\.pdf$/i, '');
   const publish = noClobber
@@ -2990,10 +3001,65 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           try { return new URL(trimmed, resolvedBase).href; }
           catch { return null; }
         };
-        const rewriteCssUrls = (css, resolve) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (match, quote, raw) => {
-          const next = resolve(raw);
-          return next ? `url(${quote}${next}${quote})` : match;
+        const cssUnescape = (raw) => raw.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(\r\n|[\s\S]))/g, (m, hex, ch) => {
+          if (hex) {
+            const cp = parseInt(hex, 16);
+            return cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : String.fromCodePoint(cp);
+          }
+          return ch === '\n' || ch === '\r\n' || ch === '\r' || ch === '\f' ? '' : ch;
         });
+        // A resolved path may carry parentheses or quotes: always serialize it
+        // as a double-quoted CSS string with backslash escapes so the token
+        // stays valid (`url(/tmp/cv(1)/photo.png)` would be a bad URL token).
+        const cssQuote = (value) => '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+          .replace(/\n/g, '\\a ').replace(/\r/g, '\\d ').replace(/\f/g, '\\c ') + '"';
+        const rewriteCssUrls = (css, resolve) => {
+          // Quoted url() may hold parentheses, so the quoted forms are matched
+          // before the bare one; URL( and Url( are the same function in CSS.
+          let out = css.replace(/url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|((?:[^()\s'"\\]|\\[\s\S])*))\s*\)/gi, (match, dq, sq, bare) => {
+            const next = resolve(cssUnescape(dq ?? sq ?? bare ?? ''));
+            return next ? `url(${cssQuote(next)})` : match;
+          });
+          out = out.replace(/@import(\s+)(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)')/gi, (match, lead, dq, sq) => {
+            const next = resolve(cssUnescape(dq ?? sq ?? ''));
+            return next ? `@import${lead}${cssQuote(next)}` : match;
+          });
+          return out;
+        };
+        // srcset separates candidates by commas, but a URL token runs to the
+        // first whitespace, so a data: URL keeps its commas instead of being
+        // split and rewritten into a file URL.
+        const parseSrcset = (value) => {
+          const candidates = [];
+          const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+          let i = 0;
+          while (i < value.length) {
+            while (i < value.length && (isSpace(value[i]) || value[i] === ',')) i++;
+            if (i >= value.length) break;
+            const start = i;
+            while (i < value.length && !isSpace(value[i])) i++;
+            let url = value.slice(start, i);
+            let descriptor = '';
+            if (url.endsWith(',')) {
+              url = url.replace(/,+$/, '');
+            } else {
+              while (i < value.length && isSpace(value[i])) i++;
+              const from = i;
+              let depth = 0;
+              while (i < value.length) {
+                const ch = value[i];
+                if (ch === '(') depth++;
+                else if (ch === ')' && depth > 0) depth--;
+                else if (ch === ',' && depth === 0) break;
+                i++;
+              }
+              descriptor = value.slice(from, i).trim();
+              if (i < value.length && value[i] === ',') i++;
+            }
+            candidates.push([url, descriptor]);
+          }
+          return candidates;
+        };
         for (const element of parsed.querySelectorAll('[href], [src], [poster], [srcset], [style]')) {
           for (const attribute of ['href', 'src', 'poster']) {
             const next = absolute(element.getAttribute(attribute));
@@ -3001,9 +3067,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           }
           const srcset = element.getAttribute('srcset');
           if (srcset) {
-            element.setAttribute('srcset', srcset.split(',').map((candidate) => {
-              const [url, ...descriptor] = candidate.trim().split(/\s+/);
-              return [absolute(url) || url, ...descriptor].join(' ');
+            element.setAttribute('srcset', parseSrcset(srcset).map(([url, descriptor]) => {
+              const next = absolute(url) || url;
+              return descriptor ? `${next} ${descriptor}` : next;
             }).join(', '));
           }
           const style = element.getAttribute('style');
@@ -3081,6 +3147,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       publishWorkspaceFile(outputPath, pdfBuffer, outputRoot, opts.outputAnchor);
     }
     else writeFileAtomic(outputPath, pdfBuffer);
+    writeDeliveryMarker();
 
     console.log(`✅ PDF generated: ${outputPath}`);
     console.log(`📊 Pages: ${pageCount}`);
