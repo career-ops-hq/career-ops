@@ -75,7 +75,9 @@ export function AppShell({ children, followupsEnabled }: { children: React.React
             <LanguageToggle className="p-2 text-muted hover:bg-surface-hover hover:text-foreground" />
           </div>
           <CommandPalette followupsEnabled={followupsEnabled} />
-          <nav className="flex flex-col gap-1">
+          {/* The links scroll on their own, so the footer (usage meter, theme) keeps
+              its place above the room Ask and the version pill take at md-tall. */}
+          <nav className="flex min-h-0 flex-col gap-1 overflow-y-auto">
             {visibleNavItems(followupsEnabled).map(({ href, label, icon: Icon, chip }) => {
               const active = isActivePath(href, pathname);
               return (

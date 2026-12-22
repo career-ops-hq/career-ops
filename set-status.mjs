@@ -62,7 +62,9 @@
  * prior status and appends a retraction line ("-" to-state) to the ledger, so
  * every ledger reader drops the change as if it never happened. It refuses
  * when the tracker no longer shows that change's status (someone edited the
- * row since) and when the change has no known prior status.
+ * row since) and when the change has no known prior status. Undoing a move
+ * into Applied also removes the follow-up pin that move seeded; the JSON
+ * output reports it as `followupRetracted`.
  *
  * When the new status is Applied, the JSON output carries
  * `"followupSeedCandidate": true` — the hook point for seeding
@@ -127,7 +129,7 @@ import {
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
-  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, archiveJdOnInterview,
+  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 
@@ -180,7 +182,8 @@ const USAGE = `Usage: node set-status.mjs <tracker#|company> <state> [--note "..
                      is already <state>; checked under the writer lock
   --undo             Take back the row's last logged status change: restore the
                      prior status and retract the change from status-log.tsv.
-                     Replaces <state>
+                     Undoing a move into Applied also removes the follow-up
+                     pin it seeded. Replaces <state>
   --force            Allow a numeric selector despite a report-link mismatch, or despite a
                      report-less row whose number another row claims as its report link
   --dry-run          Resolve and validate, but write nothing
@@ -1128,6 +1131,21 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
   });
 }
 
+// An undo that takes the row back out of Applied takes back the pin that move
+// seeded. Left in place, the next move into Applied finds it, reports
+// already-seeded and keeps the old date. Same lock order and failure policy as
+// the seeding above.
+let followupRetracted = null;
+if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
+  followupRetracted = await retractFollowupOnUndo(target.num, {
+    trackerPath: APPS_FILE,
+    since: undone.date,
+    authoredNotes,
+    dryRun: flags.dryRun,
+    quiet: flags.json,
+  });
+}
+
 // ── JD archive trigger on Interview (#4506-direction-2) ─────────────
 //
 // The last reliable moment the posting is still likely live
@@ -1165,6 +1183,7 @@ const result = {
   ...(undone ? { undone: { from: undone.from, to: undone.to, date: undone.date } } : {}),
   ...(!undone && statusChanged && newStatus === 'Applied' ? { followupSeedCandidate: true } : {}),
   ...(followupSeeded ? { followupSeeded } : {}),
+  ...(followupRetracted ? { followupRetracted } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
   ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),

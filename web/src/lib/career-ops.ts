@@ -120,7 +120,7 @@ function read(rel: string): string | null {
 }
 
 export type InboxFit = { score: number; reason: string };
-export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; postedFromScan?: boolean; rankStamp?: string; fit?: InboxFit | null };
+export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; postedFromScan?: boolean; rankStamp?: string; fit?: InboxFit | null; eligibility?: "ok" | "warn" | null };
 
 /** Parse the pipeline inbox (data/pipeline.md or the CAREER_OPS_PIPELINE lane).
  *  The row grammar and its labeled-segment handling live in pipeline-table.mjs
@@ -149,7 +149,9 @@ const warnedReports = new Set<string>();
  *  only, as readLinkedReport: with two, which was evaluated is a guess.
  *  readInbox runs on several pages over every tracker row, so the link folders
  *  are resolved once and each report is cached: an unchanged one costs a stat.
- *  Containment is checked when the file is read. A missing report adds no URL.
+ *  Containment is checked before the file is read, as readLinkedReport does:
+ *  a link that resolves outside the project is never opened. A missing report
+ *  adds no URL.
  *  So does one that cannot be read, with a warning: its posting stays in the
  *  inbox, and one bad file does not take the list down. */
 function linkedReportUrlReader(root: string): (app: { report?: string }) => string[] {
@@ -157,9 +159,18 @@ function linkedReportUrlReader(root: string): (app: { report?: string }) => stri
   return (app) => {
     for (const file of linkedReportPaths(app, root, soleMarkdownLinkTarget, dirs)) {
       try {
-        const urls = cachedFileValue(file, "report-posting-urls", (text) =>
-          containedRealpath(file, root) ? reportPostingUrls(text) : null,
-        );
+        // containedRealpath's check, inline as in readLinkedReport: only a
+        // missing report is "not found"; any other resolution failure (EACCES,
+        // ELOOP) reaches the warning below.
+        let real: string;
+        try {
+          real = fs.realpathSync(file);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw err;
+        }
+        if (!real.startsWith(fs.realpathSync(root) + path.sep)) continue;
+        const urls = cachedFileValue(file, "report-posting-urls", reportPostingUrls);
         if (urls) return urls;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
@@ -208,6 +219,14 @@ export function readScanDates(): Map<string, string> {
 export function readScanHistoryLines(): string[] | null {
   const file = scanHistoryPath(careerOpsRoot());
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
+}
+
+/** Pipeline inbox text (the file readInbox reads), reused until its mtime or size changes.
+ *  null when the file is absent (nothing was triaged here yet). Other read
+ *  errors throw, so a broken pipeline cannot read as "no processed rows". */
+export function readPipelineText(): string | null {
+  const file = pipelinePath(careerOpsRoot());
+  return cachedFileValue(file, "pipeline-text", (text) => text);
 }
 
 /** The commute plugin's data/commute.tsv, parsed (pipeline-commute.mjs).

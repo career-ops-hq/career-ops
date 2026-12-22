@@ -199,7 +199,7 @@ for (const e of entries) {
   // Check for dates in status
   if (/\d{4}-\d{2}-\d{2}/.test(e.status)) {
     error(`#${e.num}: Status contains date: "${e.status}" — dates go in date column`,
-      "run node normalize-statuses.mjs to strip the date from the status cell (add --dry-run to preview); put the date in the Date column by hand if it matters");
+      "run node normalize-statuses.mjs to leave the state in the status cell and move the dated cell to Notes (add --dry-run to preview)");
     badStatuses++;
   }
 }

@@ -55,7 +55,7 @@ const HEADERS_TIMEOUT_MS = 10_000;
 const KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
 function parseArgs(argv) {
-  const flags = { port: 7788, host: '127.0.0.1', eval: true };
+  const flags = { port: 7788, host: '127.0.0.1', eval: true, quiet: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--port') flags.port = Number(argv[++i]);
@@ -63,6 +63,7 @@ function parseArgs(argv) {
     else if (arg === '--host') flags.host = String(argv[++i]);
     else if (arg.startsWith('--host=')) flags.host = arg.slice(7);
     else if (arg === '--no-eval') flags.eval = false;
+    else if (arg === '--quiet') flags.quiet = true;
     else if (arg === '--help' || arg === '-h') flags.help = true;
   }
   return flags;
@@ -348,6 +349,8 @@ Usage: node capture-server.mjs [options]
   --port <n>     Port to listen on (default: 7788)
   --host <addr>  Interface to bind (default: 127.0.0.1)
   --no-eval      Ignore evaluate:true; captures never start an evaluation
+  --quiet        Do not print the capture token at startup (read it from
+                 data/.capture-token instead)
   --help
 
 Environment:
@@ -384,7 +387,15 @@ into the extension's options page.`);
     console.log(`  listening   http://${flags.host}:${flags.port}`);
     console.log(`  data root   ${dataRoot}`);
     console.log(`  evaluation  ${evalEnabled ? 'enabled (one detached session per capture)' : 'disabled'}`);
-    console.log(`  token       ${token}`);
+    if (flags.quiet) {
+      // --quiet: keep the bearer token out of stdout (terminal logs, tmux
+      // capture, journald). It still lives in the 0600 token file; point at
+      // that path instead of printing the secret. Default output is unchanged
+      // so the documented paste-into-extension setup flow keeps working.
+      console.log(`  token       (quiet: read ${path.join(dataRoot, 'data', '.capture-token')})`);
+    } else {
+      console.log(`  token       ${token}`);
+    }
     console.log('');
     console.log('  Paste the token into the extension options page');
     console.log('  (chrome-extension://<id>/options.html).');
