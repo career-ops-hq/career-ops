@@ -124,11 +124,16 @@ test("a lock timeout from the checkout's lock is reported as busy, and nothing i
 // ---------------------------------------------------------------------------
 
 async function withRoots(codeRoot, dataRoot, fn) {
-  const keys = ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR"];
+  // CAREER_OPS_PIPELINE picks the pipeline file the route writes (a lane, see
+  // pipelineInboxPath); a value inherited from the shell would send the fixture
+  // tests to that real inbox instead. Set (empty) rather than deleted: an empty
+  // value is present, so a lane in the data root's .env cannot take over either.
+  const keys = ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_ROOT", "CAREER_OPS_DATA_DIR", "CAREER_OPS_PIPELINE"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   process.env.CAREER_OPS_CODE_ROOT = codeRoot;
   process.env.CAREER_OPS_ROOT = dataRoot;
   process.env.CAREER_OPS_DATA_DIR = "";
+  process.env.CAREER_OPS_PIPELINE = "";
   try {
     return await fn();
   } finally {
@@ -204,11 +209,21 @@ test("an undo names which identical row it means with at, and at must be a whole
     // Two lines carry the URL, so two match; Skip closes only the open one.
     assert.deepEqual(await post({ url: BETA }), { status: 200, body: { ok: true, done: true, matched: 2, changed: 1 } });
     assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, row, ""].join("\n"));
-    // at: 1 is the copy Skip just closed (the second identical line).
-    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1 }), {
+    // at: 1 is the copy Skip just closed (the second identical line), of: 2 how
+    // many identical rows the file holds — the count Skip reported with it.
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1, of: 2 }), {
       status: 200, body: { ok: true, done: false, matched: 1, changed: 1 },
     });
     assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, open, ""].join("\n"));
+    // A count the file no longer holds: the ordinal cannot be trusted, so the
+    // undo is refused instead of flipping the wrong copy.
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1, of: 3 }), {
+      status: 409, body: { error: "The pipeline changed since that Skip: reopen the row from the Inbox.", code: "stale" },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), ["## Pending", "", row, open, ""].join("\n"));
+    assert.deepEqual(await post({ url: BETA, done: false, row, at: 1, of: 0 }), {
+      status: 400, body: { error: "of must be the row's identical-row count" },
+    });
     assert.deepEqual(await post({ url: BETA, done: false, at: -1 }), { status: 400, body: { error: "at must be the row's ordinal" } });
     assert.deepEqual(await post({ url: BETA, done: false, at: 1.5 }), { status: 400, body: { error: "at must be the row's ordinal" } });
     assert.deepEqual(await post({ url: BETA, done: false, at: "1" }), { status: 400, body: { error: "at must be the row's ordinal" } });

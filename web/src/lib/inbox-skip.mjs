@@ -24,18 +24,19 @@ const unlocked = (_pipelinePath, run) => run();
  * @param {string} pipelinePath absolute path to data/pipeline.md
  * @param {string} url posting URL or `local:jds/` reference
  * @param {boolean} done
- * @param {{ lockModule?: string, timeoutMs?: number, row?: string, at?: number }} [options]
+ * @param {{ lockModule?: string, timeoutMs?: number, row?: string, at?: number, of?: number }} [options]
  *   row: only that line may be flipped (an undo naming the row a Skip closed);
- *   at: which of identical rows it is (0-based)
+ *   at: which of identical rows it is (0-based); of: how many identical rows
+ *   there were when the handle was written
  * @returns {Promise<{ ok: true, text: string, matched: number, changed: number,
- *   rows: { row: string, at: number }[] }
- *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" }>}
+ *   rows: { row: string, at: number, of: number }[] }
+ *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" | "stale" }>}
  */
 export async function setInboxSkip(pipelinePath, url, done, options = {}) {
   // A posting URL or a `local:jds/` reference (a pasted JD's row, #7854).
   const parsed = inboxRowTarget(url);
   if (!parsed) return { ok: false, error: "invalid-url" };
-  const row = { row: options.row, at: options.at };
+  const row = { row: options.row, at: options.at, of: options.of };
 
   const lockModule = options.lockModule;
   if (!lockModule) return setInboxSkipWithLock(pipelinePath, parsed, done, unlocked, {}, row);

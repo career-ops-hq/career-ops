@@ -18,6 +18,7 @@ const ERROR_HTTP: Record<string, number> = {
   "unmatched": 404,
   "not-found": 404,
   "busy": 409,
+  "stale": 409,
 };
 
 const ERROR_MSG: Record<string, string> = {
@@ -25,10 +26,11 @@ const ERROR_MSG: Record<string, string> = {
   "unmatched": "no pipeline row for that URL",
   "not-found": "pipeline.md not found",
   "busy": "The pipeline is being written right now (CLI or another tab). Try again.",
+  "stale": "The pipeline changed since that Skip: reopen the row from the Inbox.",
 };
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ url?: unknown; done?: unknown; row?: unknown; at?: unknown }>(req);
+  const body = await readJsonObject<{ url?: unknown; done?: unknown; row?: unknown; at?: unknown; of?: unknown }>(req);
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
 
   const url = typeof body.url === "string" ? body.url : "";
@@ -53,6 +55,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "at must be the row's ordinal" }, { status: 400 });
   }
   const at = body.at as number | undefined;
+  // How many identical rows carried that line when the Skip wrote the handle.
+  // The undo refuses a handle whose count has changed (`stale`) rather than
+  // flipping a row the ordinal no longer points at.
+  if (body.of !== undefined && !(Number.isInteger(body.of) && (body.of as number) >= 1)) {
+    return NextResponse.json({ error: "of must be the row's identical-row count" }, { status: 400 });
+  }
+  const of = body.of as number | undefined;
 
   // The same file the core writers use (CAREER_OPS_PIPELINE when set), so an
   // undo reaches the row a Skip closed.
@@ -66,7 +75,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await setInboxSkip(file, url, done, { lockModule, row, at });
+    const result = await setInboxSkip(file, url, done, { lockModule, row, at, of });
     if (!result.ok) {
       const code = result.error;
       return NextResponse.json(

@@ -84,10 +84,12 @@ export type SourceState = {
 };
 
 /** A pipeline row a Skip closed: its URL spelling, the line the Skip wrote in
- *  pipeline.md and which of identical rows it is (`at`, 0-based). The undo
- *  names all three, so it reopens that row — and leaves a second, already
- *  checked row with the same URL (or the same text) as it was. */
-export type SkipRow = { url: string; row: string; at: number };
+ *  pipeline.md, which of identical rows it is (`at`, 0-based) and how many
+ *  identical rows there were then (`of`). The undo names all of them, so it
+ *  reopens that row — leaves a second, already checked row with the same URL (or
+ *  the same text) as it was — and refuses the handle when the twin count moved
+ *  (the ordinal would point elsewhere). */
+export type SkipRow = { url: string; row: string; at: number; of?: number };
 
 /** What one Explore Skip did, for the notice that offers "Move to Inbox".
  *  `rows` are the pipeline rows the click closed — a posting can have several
@@ -223,6 +225,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
   // Serialize the undo for one posting the way the Inbox does.
   const skipChains = useRef(new Map<string, Promise<void>>());
   const skipNoticeSeq = useRef(0);
+  // The Skip that installed the notice now shown for a posting. "Move to Inbox"
+  // only restores the card whose Skip is still that one — a later Skip for the
+  // same posting keeps its own notice and its own hidden card.
+  const skipNoticeByUrl = useRef(new Map<string, number>());
   const [mode, setModeState] = useState<ExploreMode>("scan");
   const [aiIntent, setAiIntent] = useState("");
   const [aiTrace, setAiTrace] = useState<AiTraceChunk[]>([]);
@@ -535,12 +541,16 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       // with the same URL is left alone. A failed skip can still carry rows:
       // those an earlier target closed before the failure.
       const rows: SkipRow[] = Array.isArray(d?.rows)
-        ? d.rows.filter((row): row is SkipRow =>
-            !!row && typeof row === "object"
-            && typeof (row as SkipRow).url === "string"
-            && typeof (row as SkipRow).row === "string"
-            && (row as SkipRow).row !== ""
-            && Number.isInteger((row as SkipRow).at) && (row as SkipRow).at >= 0)
+        ? (d.rows as unknown[]).flatMap((raw) => {
+            const row = raw as Partial<SkipRow> | null;
+            if (!row || typeof row.url !== "string" || typeof row.row !== "string" || row.row === "") return [];
+            if (!Number.isInteger(row.at) || (row.at as number) < 0) return [];
+            const at = row.at as number;
+            // `of` is passed on only when the Skip reported it: a made-up count
+            // would refuse a good handle as stale.
+            const of = Number.isInteger(row.of) && (row.of as number) > at ? (row.of as number) : undefined;
+            return [{ url: row.url, row: row.row, at, ...(of === undefined ? {} : { of }) }];
+          })
         : [];
       if (!d || d.error || !r.ok) {
         setError(d?.code === "busy"
@@ -549,8 +559,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         if (rows.length > 0) {
           // Something was closed: the card leaves the list and the notice
           // offers to reopen what did close.
+          const noticeId = (skipNoticeSeq.current += 1);
+          skipNoticeByUrl.current.set(offer.url, noticeId);
           setSkipped((s) => new Set([...s, offer.url]));
-          setSkipNotice({ id: (skipNoticeSeq.current += 1), url: offer.url, company: offer.company, title: offer.title, rows });
+          setSkipNotice({ id: noticeId, url: offer.url, company: offer.company, title: offer.title, rows });
           router.refresh();
           if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
@@ -560,8 +572,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       }
       if (!d.skipped) return false;
       setError(null);
+      const noticeId = (skipNoticeSeq.current += 1);
+      skipNoticeByUrl.current.set(offer.url, noticeId);
       setSkipped((s) => new Set([...s, offer.url]));
-      setSkipNotice({ id: (skipNoticeSeq.current += 1), url: offer.url, company: offer.company, title: offer.title, rows });
+      setSkipNotice({ id: noticeId, url: offer.url, company: offer.company, title: offer.title, rows });
       // The closed row leaves the Inbox and the pipeline counts: refresh the
       // server-rendered views the way an Add does.
       router.refresh();
@@ -597,14 +611,24 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
       }
     };
-    const showCard = () => setSkipped((s) => {
-      const next = new Set(s);
-      next.delete(notice.url);
-      return next;
-    });
+    // Only the Skip this undo belongs to may bring the card back: a newer Skip
+    // for the same posting owns `skipped` now, and its card stays hidden.
+    const showCard = () => {
+      if (skipNoticeByUrl.current.get(notice.url) !== notice.id) return;
+      skipNoticeByUrl.current.delete(notice.url);
+      setSkipped((s) => {
+        const next = new Set(s);
+        next.delete(notice.url);
+        return next;
+      });
+    };
     try {
       while (pending.length > 0) {
-        await queueInboxSkip(skipChains.current, pending[0].url, false, undefined, { row: pending[0].row, at: pending[0].at });
+        await queueInboxSkip(skipChains.current, pending[0].url, false, undefined, {
+          row: pending[0].row,
+          at: pending[0].at,
+          of: pending[0].of,
+        });
         pending.shift();
         reopened += 1;
       }

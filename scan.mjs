@@ -4568,12 +4568,16 @@ export async function appendToPipeline(offers, {
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
   resolveLocalRef = localJdPostingUrl,
+  alreadyLocked = false,
 } = {}) {
   if (offers.length === 0) return 0;
 
   // The row count comes back through the lock so the caller can tell a saved
-  // offer from one this write boundary refused (#7740).
-  return await withPipelineLock(pipelinePath, async () => {
+  // offer from one this write boundary refused (#7740). The lock is not
+  // reentrant, so a caller that must append and then change the same file in
+  // one step — Explore's Skip appends a row and closes it — takes the lock
+  // itself and passes alreadyLocked, the way appendToScanHistory below does.
+  const write = async () => {
     // Auto-create with standard skeleton if missing (fresh-install guard).
     let text = existsSync(pipelinePath)
       ? readFileSync(pipelinePath, 'utf-8')
@@ -4620,7 +4624,9 @@ export async function appendToPipeline(offers, {
 
     atomicWriteFile(pipelinePath, text);
     return rows.length;
-  });
+  };
+  if (alreadyLocked) return await write();
+  return await withPipelineLock(pipelinePath, write);
 }
 
 // data/scan-history.tsv has exactly the same set of concurrent writers as

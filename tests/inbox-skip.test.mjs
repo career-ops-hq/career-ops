@@ -105,6 +105,25 @@ try {
   const dupRetry = applyInboxSkip(dupUndo.text, BETA, false, { row: dupHandle.row, at: dupHandle.at });
   check('the undo retry after that stays on the same copy and changes nothing',
     dupRetry.ok && dupRetry.changed === 0 && dupRetry.text === dupUndo.text);
+  // `of`: how many identical rows carried that line when the Skip wrote the
+  // handle. An identical row added or removed above moves every later ordinal,
+  // so the handle can name another copy — or none. A count that no longer
+  // matches is refused (stale) before anything is flipped, instead of
+  // reopening the wrong copy or answering ok with nothing changed. A retry is
+  // unaffected: its own flip does not change how many identical rows there are.
+  check('a skip handle carries how many identical rows there are',
+    dupHandle.of === 2 && twinClosed.rows[0].of === 1);
+  const withAddedTwin = dupSkip.text.split('\n');
+  withAddedTwin.splice(2, 0, `- [ ] ${BETA} | Beta | Engineer`);
+  const shiftedTwins = withAddedTwin.join('\n');
+  check('a twin added above moves the ordinal: the undo with the old count is refused, nothing changes',
+    applyInboxSkip(shiftedTwins, BETA, false, { row: dupHandle.row, at: dupHandle.at, of: dupHandle.of }).error === 'stale'
+      && applyInboxSkip(shiftedTwins, BETA, false, { row: dupHandle.row, at: dupHandle.at }).ok
+      && applyInboxSkip(shiftedTwins, BETA, false, { row: dupHandle.row, at: dupHandle.at }).changed === 1);
+  const withoutTwin = dupSkip.text.split('\n').filter((l, i) => i !== 2).join('\n');
+  check('a twin removed above is refused too, and the retry with the right count still matches',
+    applyInboxSkip(withoutTwin, BETA, false, { row: dupHandle.row, at: dupHandle.at, of: dupHandle.of }).error === 'stale'
+      && applyInboxSkip(dupUndo.text, BETA, false, { row: dupHandle.row, at: dupHandle.at, of: dupHandle.of }).ok);
   check('the same handle without its ordinal matches both identical copies',
     applyInboxSkip(dupSkip.text, BETA, false, { row: dupHandle.row }).changed === 2);
   check('a row name that is not a Pending row with that URL is unmatched',

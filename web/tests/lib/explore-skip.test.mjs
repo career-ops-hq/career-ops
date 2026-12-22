@@ -38,9 +38,9 @@ function childEnv(root) {
   return { ...env, CAREER_OPS_ROOT: root, CAREER_OPS_CODE_ROOT: ROOT };
 }
 
-function call(root, payload) {
+function call(root, payload, extraEnv) {
   const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', LOADER, '--input-type=module', '-e', code], {
-    cwd: root, input: JSON.stringify(payload), env: childEnv(root), encoding: 'utf8', timeout: 30_000,
+    cwd: root, input: JSON.stringify(payload), env: { ...childEnv(root), ...extraEnv }, encoding: 'utf8', timeout: 30_000,
   });
   return result;
 }
@@ -59,9 +59,22 @@ function assertSkipped(result, skipped, urls) {
   const out = JSON.parse(result.stdout);
   assert.equal(out.skipped, skipped);
   assert.deepEqual(out.rows.map((row) => row.url), urls);
-  assert.ok(out.rows.every((row) => typeof row.row === 'string' && row.row.startsWith('- [x] ') && Number.isInteger(row.at) && row.at >= 0), 'each row carries the line it wrote and its ordinal');
+  assert.ok(out.rows.every((row) => typeof row.row === 'string' && row.row.startsWith('- [x] ') && Number.isInteger(row.at) && row.at >= 0 && Number.isInteger(row.of) && row.of > row.at), 'each row carries the line it wrote, its ordinal and the identical-row count');
   return out;
 }
+
+test('a posting whose URL carries brackets is appended and closed: the row stores it escaped, the match reads it back', () => withRoot((root) => {
+  // pipeline.md stores a URL with its brackets backslash-escaped; the offer
+  // arrives plain. The key of the stored row is computed on the unescaped URL,
+  // so the row this Skip just appended is the row it goes on to close.
+  const url = 'https://boards.greenhouse.io/acme/jobs/[7]';
+  const result = call(root, { offers: [offer('7', { url, title: 'Data Analyst 7' })] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the bracketed row it appended'));
+  const out = assertSkipped(result, 1, ['https://boards.greenhouse.io/acme/jobs/\\[7\\]']);
+  assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/\\[7\\] | Acme | Data Analyst 7');
+  const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
+  assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/\\\[7\\\] \| Acme \| Data Analyst 7$/m);
+}));
 
 test('a posting with no pipeline row is written closed, and no scan-history row is recorded', () => withRoot((root) => {
   const result = call(root, { offers: [offer('1')] });
@@ -238,3 +251,34 @@ test('the undo finds the row by its line text even after another row above it is
   assert.equal(applyInboxSkip(closed, 'https://boards.greenhouse.io/acme/jobs/11', false, { row: '- [x] something else entirely' }).error, 'unmatched');
 }));
 
+
+test('a locked pipeline file fails Skip as busy and appends nothing: no open row is queued behind the lock', async () => {
+  // The append and the close are one transaction under one pipeline lock: a
+  // file someone else is writing must stop the click before a row is appended,
+  // not append an open row and then fail to close it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'explore-skip-'));
+  const platform = path.join(root, 'data/pipeline.md');
+  const before = ['# Pipeline — Pending URLs', '', '## Pending', ''].join('\n');
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.writeFileSync(platform, before);
+  const { acquirePipelineLock } = await import(pathToFileURL(path.join(ROOT, 'pipeline-lock.mjs')).href);
+  const held = await acquirePipelineLock(platform);
+  try {
+    // Contention timing, the way the other lock tests set it: the file stays
+    // held, so Skip must give up quickly instead of waiting out its 8s budget.
+    const result = call(root, { offers: [offer('12')] }, {
+      CAREER_OPS_PIPELINE_LOCK_TIMEOUT_MS: '400',
+      CAREER_OPS_PIPELINE_LOCK_MAX_WAIT_MS: '800',
+    });
+    assert.equal(result.status, 0, describeSpawn(result, 'Skip reports the busy pipeline'));
+    const out = JSON.parse(result.stdout);
+    assert.equal(out.skipped, 0);
+    assert.equal(out.code, 'busy');
+    assert.equal(out.error, 'Your pipeline file is being updated. Try Skip again in a moment.');
+    assert.deepEqual(out.rows, []);
+    assert.equal(fs.readFileSync(platform, 'utf8'), before, 'nothing was appended while the lock was held');
+  } finally {
+    held.release();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

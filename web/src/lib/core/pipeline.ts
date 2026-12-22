@@ -118,11 +118,14 @@ process.stdin.on("end", async () => {
 }
 
 /** One pipeline row a Skip closed: its URL (or `local:jds/` reference — the
- *  row's own spelling), the line as the Skip wrote it and `at`, which of
- *  identical rows (same text) it is, 0-based. The undo reopens that row — not
- *  another one that happens to carry the same URL, not an identical twin and
- *  not whatever row moved into its line number afterwards. */
-export type SkipRow = { url: string; row: string; at: number };
+ *  row's own spelling), the line as the Skip wrote it, `at` — which of
+ *  identical rows (same text) it is, 0-based — and `of`, how many identical
+ *  rows there were in the file when it was closed. The undo reopens that row —
+ *  not another one that happens to carry the same URL, not an identical twin
+ *  and not whatever row moved into its line number afterwards; `of` is what
+ *  tells the writer the twin count is unchanged (a twin added or removed
+ *  elsewhere moves the ordinal, so the handle is refused as stale). */
+export type SkipRow = { url: string; row: string; at: number; of?: number };
 export type SkipResult = { skipped: number; rows: SkipRow[]; error?: string; code?: string };
 
 function skipRows(value: unknown): SkipRow[] {
@@ -130,9 +133,13 @@ function skipRows(value: unknown): SkipRow[] {
   const rows: SkipRow[] = [];
   for (const row of value) {
     if (!row || typeof row !== "object") continue;
-    const { url, row: text, at } = row as { url?: unknown; row?: unknown; at?: unknown };
+    const { url, row: text, at, of } = row as { url?: unknown; row?: unknown; at?: unknown; of?: unknown };
     if (typeof url === "string" && typeof text === "string" && text !== "") {
-      rows.push({ url, row: text, at: Number.isInteger(at) && (at as number) >= 0 ? (at as number) : 0 });
+      const atValue = Number.isInteger(at) && (at as number) >= 0 ? (at as number) : 0;
+      // `of` is passed on only when the writer reported it: a made-up count
+      // would refuse a good handle as stale.
+      const ofValue = Number.isInteger(of) && (of as number) >= atValue + 1 ? (of as number) : undefined;
+      rows.push({ url, row: text, at: atValue, ...(ofValue === undefined ? {} : { of: ofValue }) });
     }
   }
   return rows;
@@ -182,7 +189,7 @@ export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipRes
   const lockUrl = pathToFileURL(path.join(codeRoot, "pipeline-lock.mjs")).href;
   const urlKeyUrl = pathToFileURL(path.join(codeRoot, "url-key.mjs")).href;
   const code = `
-import { appendToPipeline, PIPELINE_PATH, localJdPostingUrl } from ${JSON.stringify(scanUrl)};
+import { appendToPipeline, PIPELINE_PATH, localJdPostingUrl, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
 import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
 import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
 import { inboxRowTarget, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
@@ -196,14 +203,31 @@ process.stdin.on("end", async () => {
   let skipped = 0;
   let closed = 0;
   const rowsClosed = [];
-  try {
+  // What a Skip writes, in one pipeline lock: the rows appended for postings
+  // with no row yet, the re-read, and the closes. The lock is not reentrant,
+  // so both core writers run unlocked inside it — the append (alreadyLocked)
+  // and setInboxSkip (the unlocked lock passed below). Held across all three, a
+  // Skip either lands whole or writes nothing: a locked pipeline file stops the
+  // click before a row is queued, and no half-done Skip (a newly queued open
+  // row whose close failed) is left in the Inbox.
+  const unlocked = (_path, run) => run();
+  const run = async () => {
     const offers = JSON.parse(input);
     const read = () => (existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, "utf8") : "");
     const keyOf = (url) => canonicalJobKey(url || "");
     // A row names its posting either by its http(s) URL or, for a cached-JD
     // row (local:jds/...), by the URL that file's frontmatter records — the
     // same rule the scanner's own dedup uses (keysInPipeline in scan.mjs).
-    const rowUrl = (row) => entryUrl(row) || (entryLocalRef(row) ? localJdPostingUrl(entryLocalRef(row)) : null);
+    // The stored URL is the escaped spelling the row was written with (its
+    // brackets backslash-escaped), while an offer carries the plain URL, so the
+    // inverse (scan.mjs unescapeMarkdownField) is applied before the key is
+    // computed. The row's own stored text is left alone: the close writer
+    // compares that cell exactly.
+    const rowUrl = (row) => {
+      const stored = entryUrl(row);
+      if (stored) return unescapeMarkdownField(stored);
+      return entryLocalRef(row) ? localJdPostingUrl(entryLocalRef(row)) : null;
+    };
     const isClosed = (row) => row.finished || row.expired;
     // What the writer can flip: a row in the Skip scope lib/inbox-skip.mjs
     // edits (the first Pending section — skipScope) whose checkbox cell names
@@ -227,7 +251,7 @@ process.stdin.on("end", async () => {
       // skipped too, and one still open elsewhere is left for the final error.
       if (inScope.length > 0 ? inScope.every(isClosed) : rows.every(isClosed)) skipped += 1;
     }
-    if (append.length) await appendToPipeline(append);
+    if (append.length) await appendToPipeline(append, { alreadyLocked: true });
 
     // Re-read: an appended row carries the writer's own spelling of the URL.
     const after = read();
@@ -240,7 +264,7 @@ process.stdin.on("end", async () => {
       }
     }
     for (const target of targets) {
-      const out = await setInboxSkip(PIPELINE_PATH, target, true, withPipelineLock);
+      const out = await setInboxSkip(PIPELINE_PATH, target, true, unlocked);
       if (!out.ok) {
         const error = out.error === "busy"
           ? "Your pipeline file is being updated. Try Skip again in a moment."
@@ -250,13 +274,15 @@ process.stdin.on("end", async () => {
         process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed, error, code: out.error }));
         return;
       }
-      // The writer hands back the lines it changed, read under its own lock:
-      // a row removed above between our read and the lock cannot point the
-      // undo at a same-URL twin, and rows closed before a later failure keep
-      // their undo handle.
+      // The writer hands back the lines it changed — read and flipped under the
+      // lock this child already holds — so the handle names the row it really
+      // closed (its text, its ordinal among identical rows and how many there
+      // are), and rows closed before a later failure keep their undo handle.
       if (out.changed > 0) {
         closed += out.changed;
-        for (const row of out.rows) rowsClosed.push({ url: target, row: row.row, at: row.at });
+        for (const row of out.rows) {
+          rowsClosed.push({ url: target, row: row.row, at: row.at, ...(row.of === undefined ? {} : { of: row.of }) });
+        }
       }
     }
     if (closed === 0 && skipped === 0) {
@@ -264,7 +290,15 @@ process.stdin.on("end", async () => {
       return;
     }
     process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
+  };
+  try {
+    await withPipelineLock(PIPELINE_PATH, run);
   } catch (e) {
+    // The lock was not ours to take: nothing was read or written.
+    if (e && e.name === "LockTimeoutError") {
+      process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "Your pipeline file is being updated. Try Skip again in a moment.", code: "busy" }));
+      return;
+    }
     process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed, error: String((e && e.message) || e) }));
   }
 });
