@@ -65,6 +65,11 @@ test('a range the parser cannot read is read as it was before', () => {
   assert.equal(parseCompText('$401K - usd 520.25K').min, 520250);
 });
 
+test('a 401K band in another currency or period than the next one rejects both', () => {
+  assert.equal(parseCompText('USD 250K - USD 401K (US); CAD 300K - CAD 500K (Canada)'), null);
+  assert.equal(parseCompText('$250K - $401K per year; $100 - $150 per hour'), null);
+});
+
 test('a second band beside the 401K one is kept', () => {
   const p = parseCompText('$250K - $401K in one city, $300K - $600K in another');
   assert.deepEqual([p.min, p.max, p.bands], [250000, 600000, 2]);
