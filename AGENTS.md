@@ -252,7 +252,7 @@ When the user records a `hired` or `accepted` outcome, celebrate first, then off
 
 ## Headless / Batch Mode
 
-`modes/_headless.md` has each CLI's headless command, the worker permissions rule (#2876) and report-number reservation. Read it before spawning a worker, before a parallel fan-out, and before writing or reviewing code that launches an agent CLI headless. Three rules hold everywhere: never add a blanket auto-approve flag (`--dangerously-skip-permissions`, `--yolo`, …) to a new spawner; reserve report numbers with `node reserve-report-num.mjs --count N` before spawning parallel evaluators; and never run evaluations (`oferta`, `auto-pipeline`, batch), research, cover letters or CV PDFs headless under Pi: it never asks before using bash, edit or write.
+`modes/_headless.md` has each CLI's command, the worker permissions rule (#2876) and report-number reservation. Read it before spawning a worker, before a parallel fan-out, and before writing or reviewing code that launches an agent CLI headless. Three rules hold everywhere: never add a blanket auto-approve flag (`--dangerously-skip-permissions`, `--yolo`, …) to a new spawner; reserve report numbers with `node reserve-report-num.mjs --count N` before a parallel fan-out; and never run evaluations, research, cover letters or CV PDFs headless under Pi.
 
 ## Stack and Conventions
 
