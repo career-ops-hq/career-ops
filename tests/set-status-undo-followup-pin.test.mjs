@@ -247,7 +247,8 @@ test('an undo that fails keeps the order of the pins, as the last one counts', (
 test('a pin removed after the tracker write comes back too when the undo is not logged', () => {
   const seeded = '- next #7 2026-02-10 (set 2026-02-03)\n';
   const late = '- next #7 2026-02-10 (set 2026-02-04)\n';
-  for (const followups of [seeded, '']) {
+  const older = '- next #7 2026-02-08 (set 2026-02-01)\n';
+  for (const followups of [seeded, '', older + older + seeded]) {
     const s = applied();
     try {
       const file = join(s.dir, 'data', 'follow-ups.md');

@@ -988,7 +988,7 @@ try {
     if (late.retracted) {
       const { pins, before } = followupRetracted;
       // What the row had before either removal: the late pins came last.
-      followupRetracted = { ...late, pins: [...pins, ...late.pins], before: before ? [...new Set([...before, ...late.pins])] : late.before };
+      followupRetracted = { ...late, pins: [...pins, ...late.pins], before: before ? [...before, ...late.pins] : late.before };
     }
     else if (late.reason) followupRetracted = { ...late, ...followupRetracted };
   }
