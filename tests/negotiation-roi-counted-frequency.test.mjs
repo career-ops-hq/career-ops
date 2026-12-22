@@ -48,12 +48,14 @@ test('a Unicode dash reads like a hyphen in a counted cadence', () => {
 });
 
 test('every spelled-out count in front of a cadence is a count', () => {
-  const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'twenty', 'few', 'several', 'multiple', 'many', 'dozen'];
+  const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'fifteen', 'twenty', 'thirty', 'hundred', 'couple', 'few', 'several', 'multiple', 'many', 'numerous', 'dozen'];
   for (const w of words) {
     for (const c of ['daily', 'weekly', 'monthly', 'quarterly', 'annually', 'yearly']) {
       assert.equal(per(`It ran ${w} times ${c}.`), null, `${w} times ${c}`);
     }
   }
+  assert.equal(per('It ran a couple of times weekly.'), null);
+  assert.equal(per('It ran dozens of times daily.'), null);
   // "times" as a noun is not a count: the cadence still reads.
   assert.equal(per('We review response times weekly.'), 52);
   assert.equal(per('Lead times monthly went down.'), 12);
@@ -64,12 +66,14 @@ test('the count check covers every form of a cadence', () => {
     'It ran twice every week.', 'It ran two times each week.', 'It ran five times every day.',
     'It ran three times each day.', 'It ran twice every month.', 'It ran four times each month.',
     'It ran twice every quarter.', 'It ran three times every year.', 'It ran 3 times every week.',
+    'It ran twice every six months.', 'It ran three times every two weeks.', 'It ran twice every other week.',
   ];
   for (const t of counted) assert.equal(per(t), null, t);
   // A counted form leaves the CLI count in charge.
   assert.equal(resolveFrequency('It ran two times each week.', { occurrencesPerYear: 104 }).occurrencesPerYear, 104);
+  assert.equal(resolveFrequency('It ran twice every six months.', { occurrencesPerYear: 4 }).occurrencesPerYear, 4);
   // The uncounted forms keep their rates.
-  const bare = { 'It ran every day.': 260, 'It ran each week.': 52, 'It ran every month.': 12, 'It ran every quarter.': 4, 'It ran every year.': 1, 'It ran once a year.': 1 };
+  const bare = { 'It ran every day.': 260, 'It ran each week.': 52, 'It ran every month.': 12, 'It ran every quarter.': 4, 'It ran every year.': 1, 'It ran once a year.': 1, 'It ran every six months.': 2, 'It ran every other week.': 26 };
   for (const [t, n] of Object.entries(bare)) assert.equal(per(t), n, t);
 });
 

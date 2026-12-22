@@ -97,15 +97,15 @@ const FREQUENCY_MAP = {
 // annualizes at the wrong rate. The two unambiguous ones have their own rows.
 // The rest match nothing here ("bi-monthly" is every two months or twice a
 // month), so the frequency comes from --frequency/--occurrences or not at all.
-// The count check guards every form of a bare cadence ("twice every week",
-// "five times each day"). It names the count words rather than any word before
+// The count check guards every row and every form of a cadence ("twice every
+// week", "three times every two weeks", "a couple of times daily"). It names the count words rather than any word before
 // "times", so "we review response times weekly" still reads weekly.
-const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|few|several|multiple|many|dozen)\s+times)[\s-]*)`;
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)(?:\s+of)?\s+times)[\s-]*)`;
 const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
-  { re: /\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/i, key: 'biweekly' },
-  { re: /\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/i, key: 'semimonthly' },
-  { re: /\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/i, key: 'semiannually' },
+  { re: counted(/\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/), key: 'biweekly' },
+  { re: counted(/\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/), key: 'semimonthly' },
+  { re: counted(/\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/), key: 'semiannually' },
   { re: counted(/\bdaily\b|\bevery\s+day\b|\beach\s+day\b/), key: 'daily' },
   { re: counted(/\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/), key: 'weekly' },
   { re: counted(/\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/), key: 'monthly' },
