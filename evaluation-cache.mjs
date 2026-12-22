@@ -263,7 +263,8 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
     // the only closure marker and revive another still-fresh copy.
     let skipped = [];
     const stamped = [];
-    // Shared by all reports: the tracker lock is held while this waits.
+    // Shared by all reports, because the tracker lock is held while this waits.
+    // Once it is used up, a busy report is skipped at once.
     let reportWaitMs = 5_000;
     for (const record of records) {
       // A record whose block cannot be replaced keeps the tombstone it already
@@ -314,7 +315,7 @@ export async function invalidateJobFacts({ reportsDir = join(getCareerOpsRoot(),
       let reportLock;
       const asked = Date.now();
       try {
-        reportLock = await acquireReportLock(record.path, { timeoutMs: Math.max(100, reportWaitMs) });
+        reportLock = await acquireReportLock(record.path, { timeoutMs: reportWaitMs });
       } catch (error) {
         if (error.code !== 'LOCK_TIMEOUT') throw error;
         skipped.push({ path: record.path, reason: 'another command is changing the report; run it again' });

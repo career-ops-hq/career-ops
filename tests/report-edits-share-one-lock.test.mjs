@@ -141,9 +141,14 @@ test('a report that stays busy is left alone, and the command says so', async ()
   const ws = workspace();
   try {
     const before = ws.text();
-    const lock = `${ws.report}.lock`;
-    mkdirSync(lock);
-    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'test', started_at: new Date().toISOString() }));
+    // Two more reports on the same posting: one busy as well, one free.
+    const busyCopy = join(ws.root, 'reports', '008-northwind-2026-01-06.md');
+    const freeCopy = join(ws.root, 'reports', '009-northwind-2026-01-07.md');
+    for (const copy of [busyCopy, freeCopy]) writeFileSync(copy, before);
+    for (const report of [ws.report, busyCopy]) {
+      mkdirSync(`${report}.lock`);
+      writeFileSync(join(`${report}.lock`, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'test', started_at: new Date().toISOString() }));
+    }
     // debrief-sync and the invalidation share the tracker lock: one at a time.
     const answers = ws.start('answers');
     const debrief = ws.start('debrief');
@@ -151,12 +156,18 @@ test('a report that stays busy is left alone, and the command says so', async ()
     assert.match(answers.out, /report is busy/);
     assert.equal(await debrief.done, 1, debrief.out);
     assert.match(debrief.out, /report is busy/);
-    const cache = ws.start('cache');
+    const cache = ws.start('cache', `const { mkdirSync } = fs;
+fs.mkdirSync = (dir, ...rest) => { if (String(dir).endsWith('008-northwind-2026-01-06.md.lock')) fs.appendFileSync(${JSON.stringify(join(ws.root, 'tries'))}, 'x'); return mkdirSync(dir, ...rest); };`);
     assert.equal(await cache.done, 3, cache.out);
     const said = JSON.parse(cache.out);
     assert.equal(said.status, 'invalidated-partial');
-    assert.deepEqual(said.stamped, []);
-    assert.match(said.skipped[0].reason, /another command is changing the report/);
+    assert.equal(said.stamped.length, 1);
+    assert.match(said.stamped[0], /009-northwind/, 'the free report is still marked');
+    assert.match(readFileSync(freeCopy, 'utf-8'), EDITS.cache);
+    assert.deepEqual(said.skipped.map((s) => s.reason), Array(2).fill('another command is changing the report; run it again'));
+    // The first busy report used up the time: the second one is not waited for.
+    assert.ok(readFileSync(join(ws.root, 'tries'), 'utf-8').length <= 2);
+    assert.equal(readFileSync(busyCopy, 'utf-8'), before);
     assert.equal(ws.text(), before);
     assert.doesNotMatch(readFileSync(join(ws.root, 'data', 'applications.md'), 'utf-8'), /Dealbreaker/);
   } finally { ws.close(); }
