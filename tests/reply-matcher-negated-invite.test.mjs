@@ -312,6 +312,35 @@ for (const body of [
   expectNotInterview(`a refusal that runs on to the end of its clause: ${body.slice(0, 50)}…`, { body_snippet: body });
 }
 
+// "Extend" and "offer" end a refusal only with an invitation or a meeting.
+for (const wish of ['extend our apologies for cancelling your phone screen', 'offer our apologies for cancelling your phone screen', 'offer you feedback on your phone screen']) {
+  expectNotInterview(`a refusal with "and would like to ${wish}"`, {
+    body_snippet: `We cannot invite you to our office and would like to ${wish}.`,
+  });
+}
+for (const wish of ['extend a formal invitation to a video interview', 'offer you a video interview', 'offer you another time for a video interview']) {
+  expectInterview(`a refused office visit beside "and would like to ${wish}"`, {
+    body_snippet: `We cannot invite you to our office and would like to ${wish}.`,
+  });
+}
+// A prerequisite the employer still has to work on asks for nothing; one that
+// waits on the candidate is still a request.
+for (const [until, action] of [
+  ['we have reviewed your assessment for the phone screen', false],
+  ['we\u2019ve reviewed your assessment', false],
+  ['our hiring team has finished reviewing your assessment', false],
+  ['your assessment for the phone screen has been reviewed', false],
+  ['we receive your completed assessment', true],
+  ['your assessment has been completed', true],
+  ['we have reviewed the assessment you still need to complete', true],
+  ['the assessment for the phone screen is completed', true],
+]) {
+  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: `We cannot schedule an interview until ${until}.` });
+  const ok = action ? r.type === 'Need Action' && r.suggestedTrackerUpdate !== 'Interview' : r.type === 'Unknown' && r.suggestedTrackerUpdate === 'Needs Review';
+  if (ok) pass(`"until ${until}" ${action ? 'is a request' : 'asks for nothing'}`);
+  else fail(`"until ${until}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+
 // A French refusal drops a kept English subject from the English reading too.
 for (const from of ['jobs@acme.example', 'Marie Dupont <marie@acme.example>']) {
   expectNotInterview(`French refusal under a kept "Re: Interview invitation" (from ${from})`, {
