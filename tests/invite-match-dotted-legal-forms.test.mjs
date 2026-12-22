@@ -46,3 +46,19 @@ test('initials that are not a legal form, or that are the whole name, stay', () 
   assert.equal(normalizeCompanyName('A.B.C. Studios'), 'a b c studios');
   assert.notEqual(normalizeCompanyName('Acme S.A.'), normalizeCompanyName('Globex S.A.'));
 });
+
+test('a dotted group is read whole: one that spells no form keeps all its letters', () => {
+  // "N.A.S.A." is one group. Its tail "S.A." is a form, but only whole groups
+  // count, so the key does not collapse onto "Acme N.A.".
+  assert.equal(normalizeCompanyName('Acme N.A.S.A.'), 'acme n a s a');
+  const rows = [{ num: 1, company: 'Acme N.A.', role: 'Backend Engineer', status: 'Applied', notes: '' }];
+  assert.ok(matchInvite({ company: 'Acme N.A.S.A.' }, rows)[0]?.nameScore < 1);
+});
+
+test('the invite key and companiesMatchIgnoringCorporateForm() agree on repeated and mixed forms', () => {
+  // One dotted form is stripped, as companiesMatchIgnoringCorporateForm() joins
+  // the whole dotted tail into one word: "S.A. S.A." is "sasa", no form.
+  for (const name of ['Acme S.A. S.A.', 'Acme S.A., Inc.', 'Acme SA SA', 'Acme S.A.', 'Acme N.A.S.A.']) {
+    assert.equal(normalizeCompanyName(name) === 'acme', companiesMatchIgnoringCorporateForm('Acme', name), name);
+  }
+});
