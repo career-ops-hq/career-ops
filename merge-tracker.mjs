@@ -427,7 +427,10 @@ function formatUrlCell(raw, previousCell = '') {
  * @param {string} [options.additionsDir] - Pending TSVs; defaults to `<dataRoot>/batch/tracker-additions`.
  * @param {string} [options.batchStateFile] - The one batch-state.tsv to read; defaults to every file
  *   resolveBatchStatePaths(dataRoot) names: the checkout's, where batch-runner.sh writes it, and the data root's.
- * @param {string} [options.pdfIndexFile] - PDF manifest; defaults to `<workspace>/data/pdf-index.tsv`.
+ * @param {string} [options.pdfIndexFile] - PDF manifest; defaults to `<dataRoot>/data/pdf-index.tsv`.
+ * @param {string} [options.pdfWorkspace] - The workspace that manifest's rows are measured against;
+ *   defaults to `dataRoot`. The CLI passes its own tracker-resolved workspace, because only it knows
+ *   about a redirected or symlinked tracker.
  * @param {string} [options.lockDir] - Tracker lock directory; defaults to trackerLockDirFor(appsFile).
  * @param {{timeoutMs?: number, retryMs?: number, staleMs?: number}} [options.lock] - Lock timing.
  * @param {{dryRun?: boolean, verify?: boolean, migrate?: boolean, migrateVia?: boolean, migrateUrls?: boolean, backfillUrls?: boolean}} [options.flags]
@@ -484,11 +487,12 @@ export async function mergeTracker(options = {}) {
   // still honoured, because the CLI passes its own pdfIndexFile.
   const PDF_INDEX_FILE = options.pdfIndexFile ?? join(resolve(DATA_ROOT), 'data', 'pdf-index.tsv');
   // The workspace those rows are measured against, captured once so the manifest, the two
-  // liveness checks and the post-merge sync cannot disagree (CodeRabbit on #8898). The CLI
-  // passes its own manifest, and its workspace is the tracker's; a manifest this function
-  // chose belongs to the workspace the caller handed it.
-  const PDF_WORKSPACE = options.pdfWorkspace
-    ?? (options.pdfIndexFile ? resolveWorkspaceRootFor(DATA_ROOT) : resolve(DATA_ROOT));
+  // liveness checks and the post-merge sync cannot disagree (CodeRabbit on #8898). Both the
+  // manifest and its workspace belong to the caller: an explicit pdfIndexFile used to pull
+  // the workspace back through the environment, so a caller passing its own manifest still
+  // had its PDFs judged in the workspace CAREER_OPS_TRACKER named. The CLI, which alone
+  // knows about a redirected or symlinked tracker, passes pdfWorkspace itself.
+  const PDF_WORKSPACE = options.pdfWorkspace ?? resolve(DATA_ROOT);
   const CHILD_ENV = options.childEnv
     ?? { ...process.env, CAREER_OPS_TRACKER: APPS_FILE, CAREER_OPS_PDF_INDEX: PDF_INDEX_FILE };
 
@@ -3012,6 +3016,9 @@ if (isMainModule(import.meta.url)) {
     batchStateFile: process.env.CAREER_OPS_BATCH_STATE || undefined,
     csvImport: process.env.CAREER_OPS_MERGE_CSV_IMPORT === '1',
     pdfIndexFile: resolvePdfIndexPathFor(DATA_ROOT),
+    // The manifest may follow a redirected or symlinked tracker; its rows are measured
+    // in that tracker's workspace, which this process resolves and an embedder cannot.
+    pdfWorkspace: resolveWorkspaceRootFor(DATA_ROOT),
     lockDir: trackerLockDirFor(appsFile),
     lock: {
       timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,

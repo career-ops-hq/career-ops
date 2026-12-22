@@ -71,6 +71,25 @@ try {
   } else {
     fail('the fixture put a PDF in the other workspace');
   }
+  // Same again with the manifest named explicitly: an embedder that hands over both
+  // dataRoot and pdfIndexFile must not have its PDFs judged in the workspace the
+  // environment names (CodeRabbit on #8898, merge-tracker.mjs:490).
+  writeFileSync(join(mine, 'data', 'applications.md'), TRACKER);
+  const explicit = await mergeTracker({
+    appsFile: join(mine, 'data', 'applications.md'),
+    dataRoot: mine,
+    pdfIndexFile: join(mine, 'data', 'pdf-index.tsv'),
+    additionsDir: join(mine, 'additions'),
+    batchStateFile: join(mine, 'no-batch.tsv'),
+    logger: silent,
+  });
+  const explicitRow = readFileSync(join(mine, 'data', 'applications.md'), 'utf-8')
+    .split('\n').find((line) => line.startsWith('| 1 |')) ?? '';
+  if (explicit === 0 && explicitRow.includes('✅')) {
+    pass('an explicit manifest is measured in the workspace that was handed over with it');
+  } else {
+    fail(`an explicit manifest was judged in the environment's workspace: exit ${explicit}, row ${JSON.stringify(explicitRow)}`);
+  }
 } finally {
   if (saved.tracker === undefined) delete process.env.CAREER_OPS_TRACKER; else process.env.CAREER_OPS_TRACKER = saved.tracker;
   if (saved.index === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = saved.index;
