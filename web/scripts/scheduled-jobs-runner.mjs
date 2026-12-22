@@ -65,6 +65,35 @@ function claimIsStale(item, nowMs) {
   return !Number.isFinite(claimedMs) || nowMs - claimedMs >= QUEUE_CLAIM_STALE_MS;
 }
 
+/**
+ * End the runs no worker will finish. A run whose worker died is retried by the
+ * next claim, but that never comes when the job was paused or deleted meanwhile,
+ * and a job that takes the runner down each time was retried for ever, first in
+ * the queue, so the jobs behind it never ran.
+ * Called at claim time: main() holds the runner lock, so no worker is alive.
+ */
+function endAbandonedRuns(store, nowMs) {
+  const end = (run, state, message) => Object.assign(run, { at: new Date(nowMs).toISOString(), state, message });
+  store.queue = store.queue.filter((item) => {
+    if (!claimIsStale(item, nowMs)) return true;
+    const job = store.jobs.find((candidate) => candidate.id === item.jobId);
+    const run = store.runs.find((candidate) => candidate.id === item.runId);
+    const tries = run?.attempt || 0;
+    if (job?.status === "active" && tries < MAX_ATTEMPTS) return true;
+    const message = job?.status === "active"
+      ? `The scan stopped before it finished ${tries} times in a row.`
+      : "The scan stopped before it finished, and the job was paused.";
+    if (run) end(run, "failed", message);
+    if (job) job.lastError = message;
+    return false;
+  });
+  for (const run of store.runs) {
+    if (run.state !== "running" && run.state !== "queued") continue;
+    if (store.queue.some((item) => item.runId === run.id)) continue;
+    end(run, "cancelled", "The job was deleted before the scan finished.");
+  }
+}
+
 function claimQueueItem(store, item, job, nowMs) {
   if (item.claimToken && !claimIsStale(item, nowMs)) return null;
   if (item.claimToken) {
@@ -90,6 +119,7 @@ function claimQueueItem(store, item, job, nowMs) {
 }
 
 export function claimDueJob(store, nowMs = Date.now()) {
+  endAbandonedRuns(store, nowMs);
   for (const item of store.queue) {
     const job = store.jobs.find((candidate) => candidate.id === item.jobId && candidate.status === "active");
     if (!job) continue;
@@ -102,6 +132,7 @@ export function claimDueJob(store, nowMs = Date.now()) {
 export function claimManualJob(store, jobId, nowMs = Date.now()) {
   const job = store.jobs.find((candidate) => candidate.id === jobId && candidate.status !== "deleted");
   if (!job) return null;
+  endAbandonedRuns(store, nowMs);
   let item = store.queue.find((candidate) => candidate.jobId === jobId);
   if (!item) {
     item = { id: randomUUID(), jobId, queuedAt: new Date(nowMs).toISOString() };
@@ -450,6 +481,10 @@ export function executeJob(root, job, options = {}) {
   };
 }
 
+function runResult(at, job, result) {
+  return { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" };
+}
+
 export async function recordCompletion(storePath, claim, result, inMemoryStore = null) {
   const at = nowIso();
   const apply = (store) => {
@@ -457,7 +492,13 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
     const queueItem = claim.queueId && store.queue.find((item) => item.id === claim.queueId && item.claimToken === claim.claimToken);
     // A stale worker may finish after another worker reclaimed the item. Its
     // result must not overwrite the newer claim's run or job metadata.
-    if (claim.queueId && !queueItem) return;
+    if (claim.queueId && !queueItem) {
+      // Deleting the job takes its queue item, and no other worker has this run.
+      const orphan = store.queue.some((item) => item.id === claim.queueId) ? null
+        : store.runs.find((item) => item.id === claim.runId && item.state === "running");
+      if (orphan) Object.assign(orphan, runResult(at, job, result));
+      return;
+    }
     const current = store.jobs.find((item) => item.id === job.id);
     if (current) {
       current.lastRunAt = at;
@@ -468,8 +509,8 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
     }
 
     const run = store.runs.find((item) => item.id === claim.runId && item.jobId === job.id);
-    if (run) Object.assign(run, { at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" });
-    else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, at, durationMs: result.durationMs, state: result.state, attempt: result.attempt, message: result.message, rolesFound: result.rolesFound, engine: job.engine || "full" });
+    if (run) Object.assign(run, runResult(at, job, result));
+    else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, ...runResult(at, job, result) });
     store.queue = store.queue.filter((item) => !(item.id === claim.queueId && item.claimToken === claim.claimToken));
     if (store.runs.length > MAX_RUNS) store.runs = store.runs.slice(0, MAX_RUNS);
   };

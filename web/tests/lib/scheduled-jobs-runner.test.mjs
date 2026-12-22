@@ -616,6 +616,63 @@ test("queue claim is durable until completion and stale claims are reclaimable",
   assert.equal(store.runs.length, 1);
 });
 
+// Two hourly jobs, both due. A worker that dies leaves its claim in the queue.
+function twoDueJobs() {
+  const at = "2026-08-08T08:00:00.000Z";
+  const job = (digit) => ({ id: `${digit}1111111-1111-4111-8111-111111111111`, status: "active", startAt: at, every: 1, unit: "hours" });
+  const queued = (digit) => ({ id: `${digit}2222222-2222-4222-8222-222222222222`, jobId: job(digit).id, queuedAt: at });
+  return { jobs: [job(1), job(2)], runs: [], queue: [queued(1), queued(2)] };
+}
+const OK_RESULT = { state: "success", attempt: 1, rolesFound: 2, durationMs: 1, message: "ok" };
+const TICK_MS = 15 * 60_000;
+
+test("a job that keeps taking the runner down gives way after three tries", () => {
+  const store = twoDueJobs();
+  let now = Date.parse("2026-08-08T12:00:00.000Z");
+  for (let i = 0; i < MAX_ATTEMPTS; i += 1, now += TICK_MS) assert.equal(claimDueJob(store, now).job.id, store.jobs[0].id);
+  assert.equal(claimDueJob(store, now).job.id, store.jobs[1].id);
+  const run = store.runs.find((item) => item.jobId === store.jobs[0].id);
+  assert.equal(run.state, "failed");
+  assert.match(run.message, /3 times in a row/);
+  assert.equal(store.jobs[0].lastError, run.message);
+});
+
+test("a run whose worker died while its job was paused ends as failed", () => {
+  const store = twoDueJobs();
+  const now = Date.parse("2026-08-08T12:00:00.000Z");
+  const claim = claimDueJob(store, now);
+  store.jobs[0].status = "paused";
+  assert.equal(claimDueJob(store, now + 1_000).job.id, store.jobs[1].id);
+  assert.equal(store.runs.find((run) => run.id === claim.runId).state, "running", "a fresh claim may still have a worker");
+  claimDueJob(store, now + TICK_MS);
+  assert.equal(store.runs.find((run) => run.id === claim.runId).state, "failed");
+  assert.equal(store.queue.some((item) => item.jobId === claim.job.id), false);
+  // Run now on the paused job starts a new run.
+  assert.notEqual(claimManualJob(store, claim.job.id, now + TICK_MS).runId, claim.runId);
+});
+
+test("a run of a job deleted meanwhile still reaches an end state", async () => {
+  const now = Date.parse("2026-08-08T12:00:00.000Z");
+  const deleteFirst = (store) => {
+    const claim = claimDueJob(store, now);
+    store.jobs[0].status = "deleted";
+    store.queue = store.queue.filter((item) => item.jobId !== store.jobs[0].id);
+    return { claim, run: () => store.runs.find((item) => item.id === claim.runId) };
+  };
+  const finished = twoDueJobs();
+  const alive = deleteFirst(finished);
+  await recordCompletion("unused", alive.claim, OK_RESULT, finished);
+  assert.equal(alive.run().state, "success");
+  assert.equal(finished.jobs[0].lastRunAt, undefined);
+
+  const died = twoDueJobs();
+  const dead = deleteFirst(died);
+  claimDueJob(died, now + TICK_MS);
+  assert.equal(dead.run().state, "cancelled");
+  await recordCompletion("unused", dead.claim, OK_RESULT, died);
+  assert.equal(dead.run().state, "cancelled");
+});
+
 test("daily recurrence preserves local wall-clock time over DST", () => {
   const beforeSpring = Date.parse("2026-03-07T14:00:00.000Z");
   const spring = nextFutureRun("2026-03-07T09:00:00.000-05:00", 1, "days", beforeSpring, "America/Toronto");
