@@ -355,11 +355,17 @@ function cleanCompanyName(raw) {
 // has closed", "Perplexity wrapping talks to raise". Kept in the name, they made a second company
 // ("Lovable just" next to "Lovable"), whose sources and score were not added to the first.
 const LEAD_ADVERB = String.raw`(?:just|recently|reportedly|quietly|officially|finally)`;
-const LEAD_AUX = String.raw`(?:has|have|had|is|are|was|were)(?:\s+(?:${LEAD_ADVERB}|now|also|already|still))*`;
+const LEAD_AUX = String.raw`(?:has|have|had|is|are|was|were)(?:\s+(?:${LEAD_ADVERB}|now|also|already|still)){0,3}`;
 const RAISE_TALKS = String.raw`(?:in\s+(?:(?:early|advanced|active|final|late(?:-stage)?|preliminary|exploratory|funding)\s+)?talks|near(?:s|ing)\s+(?:an?\s+)?deal|(?:wrapping|finali[sz]ing)(?:\s+up)?\s+(?:talks|(?:an?\s+)?deal))\s+to`;
 const RAISE_PLAN = String.raw`(?:trying|looking|planning|aiming|seeking|preparing|hoping|expected|poised|set|about|ready|plans|aims|seeks|looks|wants|hopes|expects|prepares)\s+to`;
-const NAME_TO_VERB_RE = new RegExp(String.raw`\s+(?:(?:${LEAD_AUX}|${LEAD_ADVERB}(?:\s+${LEAD_ADVERB})*)\s+(?=(?:raised|landed|secured|closed|nabbed|bagged|announced|got|received|hit|reached|valued)\b)|(?:${LEAD_AUX}\s+)?(?:${LEAD_ADVERB}\s+)?(?:${RAISE_TALKS}|${RAISE_PLAN})\s+(?=(?:raise|hit|reach)\b)|as\s+it\s+(?=(?:raises|lands|secures|closes|nabs|bags|announces|gets|receives|hits|reaches)\b))`, 'i');
+const NAME_TO_VERB_RE = new RegExp(String.raw`\s+(?:(?:${LEAD_AUX}|${LEAD_ADVERB}(?:\s+${LEAD_ADVERB}){0,2})\s+(?=(?:raised|landed|secured|closed|nabbed|bagged|announced|got|received|hit|reached|valued)\b)|(?:${LEAD_AUX}\s+)?(?:${LEAD_ADVERB}\s+)?(?:${RAISE_TALKS}|${RAISE_PLAN})\s+(?=(?:raise|hit|reach)\b)|as\s+it\s+(?=(?:raises|lands|secures|closes|nabs|bags|announces|gets|receives|hits|reaches)\b))`, 'i');
 const IN_TALKS_RE = new RegExp(String.raw`^(.+?)(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+${RAISE_TALKS}\s+raise\b`, 'i');
+
+// A plan or talks to raise something that is not funding: "in advanced talks to raise wages",
+// "plans to raise $15 minimum wage". The words up to the funding noun or the amount may not
+// start another clause ("raise wages after $50M round").
+const FUNDING_OBJECT = String.raw`(?:\s+(?!(?:after|amid|and|before|despite|following|for|on|while|with)\b)[^\s$€£]+){0,5}\s+(?:[$€£]?\d[\d.,]*\s*(?:trillion|billion|million|bn|mn|[tbmk])\b|[$€£]\d{1,3}(?:,\d{3}){2,}|[$€£]\d{3},\d{3}\b|(?:funding|funds?|round|series\s+[a-h]|seed|pre-seed|capital|money|cash|financing|investment|equity|debt|valuation)\b)`;
+const OTHER_RAISE_RE = new RegExp(String.raw`(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+(?:in\s+(?:[\w-]+\s+){0,2}talks\s+to|${RAISE_TALKS}|${RAISE_PLAN})\s+raise\b(?!${FUNDING_OBJECT}|\s+(?:from|again)\b|\s*(?:$|[^\s\w$€£]))`, 'i');
 
 function dropLeadIn(title) {
   // "Eat Just raised $200M": a capital in front of a lower-case verb is still the name.
@@ -368,7 +374,7 @@ function dropLeadIn(title) {
 }
 
 export function extractCompanyFromFundingTitle(title) {
-  const headline = stripPublisher(xmlText(title));
+  const headline = stripPublisher(xmlText(title)).replace(OTHER_RAISE_RE, ' ');
   const t = dropLeadIn(headline);
   if (/^(ask hn|tell hn|who is hiring|launch hn)\b/i.test(t)) return '';
 

@@ -51,6 +51,14 @@ try {
     // A plan to raise something else is not a funding round.
     ['Netflix plans to raise prices', ''],
     ['Acme in union talks to raise wages', ''],
+    ['Acme in advanced talks to raise wages', ''],
+    ['Acme in talks to raise wages after $50M round', ''],
+    ['Acme plans to raise $15 minimum wage', ''],
+    ['Acme plans to raise funding', 'Acme'],
+    ['Acme plans to raise $25M Series A', 'Acme'],
+    ['Acme in talks to raise as much as $2 billion', 'Acme'],
+    ['Acme in talks to raise from Sequoia', 'Acme'],
+    ['Acme hopes to raise $750,000', 'Acme'],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);
