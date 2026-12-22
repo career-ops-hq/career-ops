@@ -84,7 +84,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { extractJdSkillsByClass, classifySkillGaps } from './jd-skill-gap.mjs';
 import { parseAmount, compensationCurrency, compensationPeriod, unifyRangeDashes } from './providers/_salary-text.mjs';
-import { ROLE_STOPWORDS, BASELINE_TOKENS, normalizeTitle } from './role-matcher.mjs';
+import { ROLE_STOPWORDS, BASELINE_TOKENS, SENIORITY_TOKENS, normalizeTitle } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES } from './tracker-utils.mjs';
@@ -257,6 +257,10 @@ export function normalizeRoleTitle(title) {
     text = ` ${text} `.split(` ${from} `).join(` ${to} `).trim();
   }
 
+  return { text: ` ${text} `, tokens: roleTitleContentTokens(text) };
+}
+
+function roleTitleContentTokens(text) {
   const tokens = text
     .split(' ')
     .filter((w) => w.length >= 2 && !ROLE_STOPWORDS.has(w) && !FUNCTION_WORDS.has(w) && !LEVEL_NUMERALS.has(w));
@@ -264,7 +268,7 @@ export function normalizeRoleTitle(title) {
   // content; a leading one is the word itself ("IV Nurse").
   if (tokens.length > 1 && tokens[tokens.length - 1] === 'iv') tokens.pop();
 
-  return { text: ` ${text} `, tokens };
+  return tokens;
 }
 
 // ── Title detection ──────────────────────────────────────────────────
@@ -810,6 +814,34 @@ export const NON_SOFTWARE_TITLE_TERMS = Object.freeze([
   'police officer', 'social worker', 'teacher', 'preschool',
 ]);
 
+function occupationForms(term) {
+  const forms = [term, `${term}s`, `${term}es`];
+  if (term.endsWith('y')) forms.push(`${term.slice(0, -1)}ies`);
+  return forms;
+}
+
+const DOMAIN_OCCUPATION_NOUNS = new Set(
+  NON_SOFTWARE_TITLE_TERMS.map((term) => term.split(' ').at(-1)),
+);
+const DOMAIN_OCCUPATION_FORMS = new Map(
+  [...DOMAIN_OCCUPATION_NOUNS].flatMap((noun) => occupationForms(noun).map((form) => [form, noun])),
+);
+
+function normalizeDomainOccupationPhrases(title) {
+  // Normalize the occupation noun even without its qualifier: "Drivers" and
+  // "Truck Drivers" must compare with the same spelling of "driver".
+  const text = title.text.split(' ').map((word) => DOMAIN_OCCUPATION_FORMS.get(word) ?? word).join(' ');
+  return { text, tokens: roleTitleContentTokens(text) };
+}
+
+function domainOccupationWithoutSeniority({ text }) {
+  const words = text.trim().split(' ');
+  // Head and chief describe leadership scope, so retain them as part of the role.
+  const start = words.findIndex((word) => !SENIORITY_TOKENS.has(word) || word === 'head' || word === 'chief');
+  // Keep the reverse-containment guard for a generic one-word occupation.
+  return start !== -1 && words.length - start >= 2 ? words.slice(start).join(' ') : '';
+}
+
 /**
  * Occupation nouns that make a posting a software/data role whatever else the
  * title says. When one of these appears the denylist is not consulted at all:
@@ -828,25 +860,20 @@ const TECH_ROLE_RE = /\b(?:(?:engineer|developer|programmer|architect|scientist)
  *
  * 5 = the title names a software/data occupation.
  * 1 = the title names a non-software occupation.
- * 4 = neither: no evidence either way, and unknown when there is no title.
+ * 4 = no domain penalty when the occupation is targeted or there is no
+ *     evidence either way. Unknown when there is no title.
  *
  * @param {string|null} title
+ * @param {{primary?: string[], archetypes?: string[]}} [targets]
  * @returns {{score: number, evidence: string, unknown: boolean}}
  */
-export function scoreDomain(title) {
+export function scoreDomain(title, targets) {
   if (!title) {
     return { score: UNKNOWN_SCORE, evidence: 'no title to classify', unknown: true };
   }
-  const findTerm = (padded) => {
-    for (const term of NON_SOFTWARE_TITLE_TERMS) {
-      const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-      if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-      if (forms.some((f) => padded.includes(f))) return term;
-    }
-    return null;
-  };
-  const { text } = normalizeRoleTitle(title);
-  const nonSoftwareTerm = findTerm(text);
+  const hasTerm = (padded, term) => occupationForms(term).some((form) => padded.includes(` ${form} `));
+  const normalizedTitle = normalizeRoleTitle(title);
+  const nonSoftwareTerm = NON_SOFTWARE_TITLE_TERMS.find((term) => hasTerm(normalizedTitle.text, term));
   if (TECH_ROLE_RE.test(title)) {
     // A denylisted occupation enumerated alongside the generic "engineer(s)",
     // in either order and with qualifiers, is a trade posting, not a software
@@ -923,11 +950,7 @@ export function scoreDomain(title) {
     const engineerItem = (item) => /^(?:[\w-]+\s+){0,3}engineers?$/.test(occupationCore(item));
     const tradeItem = (item) => {
       const padded = ` ${foldForCompare(item)} `;
-      return NON_SOFTWARE_TITLE_TERMS.some((term) => {
-        const forms = [` ${term} `, ` ${term}s `, ` ${term}es `];
-        if (term.endsWith('y')) forms.push(` ${term.slice(0, -1)}ies `);
-        return forms.some((f) => padded.includes(f));
-      });
+      return NON_SOFTWARE_TITLE_TERMS.some((term) => hasTerm(padded, term));
     };
     const tradeAlongside = items.some((item) => engineerItem(item) && !tradeItem(item))
       && items.some((item) => tradeItem(item) && !engineerItem(item));
@@ -935,7 +958,23 @@ export function scoreDomain(title) {
       return { score: 5, evidence: 'title names a software/data occupation', unknown: false };
     }
   }
-  if (nonSoftwareTerm !== null) {
+  if (nonSoftwareTerm) {
+    const roles = [...(targets?.primary ?? []), ...(targets?.archetypes ?? [])];
+    const posting = normalizeDomainOccupationPhrases(normalizedTitle);
+    const postingOccupation = domainOccupationWithoutSeniority(posting);
+    const matchingRole = roles.find((role) => {
+      if (typeof role !== 'string') return false;
+      const target = normalizeDomainOccupationPhrases(normalizeRoleTitle(role));
+      return titlesOverlapAsPhrase(posting, target)
+        || (postingOccupation && postingOccupation === domainOccupationWithoutSeniority(target));
+    });
+    if (matchingRole) {
+      return {
+        score: UNKNOWN_SCORE,
+        evidence: `title matches configured target role "${matchingRole}" (non-software term: "${nonSoftwareTerm}")`,
+        unknown: false,
+      };
+    }
     return {
       score: 1,
       evidence: `title names a non-software occupation ("${nonSoftwareTerm}")`,
@@ -2296,21 +2335,19 @@ export function prescore({
     notes.push(`the posting title could not be detected (${err?.message ?? err}), so title and domain scored as unknown`);
   }
 
-  let hasTargets = false;
+  let targets;
   const signals = {
-    // profileTargets() is read INSIDE the guard, not hoisted above it: a profile
-    // whose shape surprises us must degrade this one signal to unknown, not take
-    // the whole run down.
+    // Read the profile inside the title guard. The domain signal below can
+    // still classify the title if the profile could not be read.
     title: {
       ...safeSignal('title', () => {
-        const targets = profileTargets(profile);
-        hasTargets = targets.primary.length + targets.archetypes.length > 0;
+        targets = profileTargets(profile);
         return scoreTitle(confidentTitle ? detected : null, targets);
       }, notes),
       weight: WEIGHTS.title,
     },
     requirements: { ...safeSignal('requirements', () => scoreRequirements(jdText, cvText), notes), weight: WEIGHTS.requirements },
-    domain: { ...safeSignal('domain', () => scoreDomain(confidentTitle ? detected : null), notes), weight: WEIGHTS.domain },
+    domain: { ...safeSignal('domain', () => scoreDomain(confidentTitle ? detected : null, targets), notes), weight: WEIGHTS.domain },
     comp: {
       ...safeSignal('comp', () => scoreComp(extractJdComp(jdText), profileFloor(profile)), notes),
       weight: WEIGHTS.comp,
@@ -2362,7 +2399,9 @@ export function prescore({
   if (!profile) missingInputs.push('config/profile.yml');
   // Targeting can live in modes/_profile.md instead. This gate has no parser
   // for that prose, so an empty YAML target list cannot authorize a skip.
-  else if (!hasTargets) missingInputs.push('target_roles in config/profile.yml');
+  else if (!targets || targets.primary.length + targets.archetypes.length === 0) {
+    missingInputs.push('target_roles in config/profile.yml');
+  }
   if (!String(cvText ?? '').trim()) missingInputs.push('cv.md');
 
   let verdict;
