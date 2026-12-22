@@ -409,8 +409,9 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
       ];
     }
   }
-  // Read the number from the folded cells: the fold is part of parsing a row,
-  // so every field - the number included - comes from what the fold produced
+  // Read the number from the folded cells: a layout that puts Notes left of
+  // the number is legal, and there the fold rewrites the cells the number
+  // sits in - a number read from the pre-fold split is the note's tail
   // (#9718 review).
   const num = parseInt(cells[colmap.num], 10);
   if (isNaN(num)) return null;
