@@ -27,7 +27,7 @@
 import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, pageRepeats } from './_paginate.mjs';
 
 const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.prospective\.ch$/;
 const NOT_TENANTS = new Set(['www', 'direktlink', 'ohws']);
@@ -147,6 +147,7 @@ export default {
     const tenant = resolveTenant(entry);
     if (!tenant) throw new Error(`prospective: expected an https <tenant>.prospective.ch careers_url for ${entry?.name ?? 'entry'}`);
     const company = String(entry?.name ?? '');
+    const repeats = pageRepeats();
     /** @param {number} page */
     const fetchPage = async (page) => {
       const html = await fetchTextWithRetry(ctx, `https://${tenant}.prospective.ch/index.cfm?sprCd=en&wlgo=1&seq=${page}`, { redirect: 'error' });
@@ -159,6 +160,11 @@ export default {
       // own pager position is one of its rows next to every vacancy row it
       // carried (parsed or not); a source whose pager never ends hits the
       // helper's reported safety ceiling, not a silent count.
+      // A second copy in a row of pages already served, with the pager still leading on, is a
+      // server looping: the rest cannot be paged to (a partial read, not the end).
+      if (markers > 0 && repeats(rows.map((row) => row.url ?? row.html)) >= 2 && nextPage(page + 1)) {
+        throw Object.assign(new Error(`prospective: page ${page} of ${tenant} repeats pages already read`), { walkReason: 'repeated-page' });
+      }
       return {
         items: parsed,
         rows: markers === 0 ? [] : [{ pagerSeq: page }, ...rows],

@@ -447,6 +447,13 @@ Notes:
   Workday's age labels top out at an unbounded "30+ Days Ago" bucket, which is
   deliberately never read as an unambiguous age.
 
+**Workday boards also stop early without a window.** Once a board has been read
+to its end, later scans stop at the postings that full read covered. Each board
+is still read in full on its own day of a seven-day rotation
+(`scan_history.full_read_every_days` in `portals.yml` changes the interval), and
+`node scan.mjs --full-read` reads every board in full now. The run summary
+counts the boards read incrementally.
+
 Rule of thumb: set `--since` a little wider than your scan interval. Scanning
 weekly, `--since 10` keeps a margin for a skipped run.
 

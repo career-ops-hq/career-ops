@@ -235,11 +235,12 @@ try {
     jobs.length === 5000 && calls.length === 251 && !boardTruncation(jobs)
       ? pass('apple.fetch() reads an exact-page-multiple board whole, ending on the empty page')
       : fail(`apple exact multiple: ${jobs.length} jobs, ${calls.length} requests`);
-    // A board that re-serves the same page forever ends on the page of seen postings.
+    // A board that re-serves the same page forever ends on the page of seen postings,
+    // and is partial while Apple still reports more.
     ({ ctx, calls } = recordingCtx(() => hydration(Array.from({ length: 20 }, (_, i) => row(String(i), `R${i}`)), 100000)));
     ({ result: jobs } = await quiet(() => provider.fetch(ENTRY, ctx)));
-    jobs.length === 20 && calls.length === 2 && !boardTruncation(jobs)
-      ? pass('apple.fetch() ends a walk on a page of already-seen postings (an endless re-served page)')
+    jobs.length === 20 && calls.length === 2 && boardTruncation(jobs)?.reason === 'repeated-page'
+      ? pass('apple.fetch() ends a walk on a page of already-seen postings (an endless re-served page), reported partial')
       : fail(`apple re-served page: ${jobs.length} jobs, ${calls.length} requests`);
     // max_pages on the entry is an explicit sample: honoured and reported (entry-limit).
     ({ ctx, calls } = recordingCtx(board(5010)));
@@ -260,16 +261,15 @@ try {
     jobs.length === 40 && boardTruncation(jobs)?.reason === 'fetch-error' && logged.some((l) => /stopped "corporate strategy" at page 3/.test(l))
       ? pass('apple.fetch() keeps the pages read before a later-page failure and reports fetch-error')
       : fail(`apple later-page failure: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, logged ${JSON.stringify(logged)}`);
-    // A changed page shape on a later page is still loud, not a partial read.
+    // A changed page shape on a later page keeps what was read, named for what it is.
     ({ ctx } = recordingCtx((call) => (call.n === 1 ? '<!doctype html><p>no blob</p>' : board(5010)(call))));
-    let msg = '';
-    await provider.fetch(ENTRY, ctx).catch((e) => { msg = e.message; });
-    /hydration blob/.test(msg)
-      ? pass('apple.fetch() throws on a changed page shape on a later page too')
-      : fail(`apple later-page shape change: ${JSON.stringify(msg)}`);
+    ({ result: jobs, logged } = await quiet(() => provider.fetch(ENTRY, ctx)));
+    jobs.length === 20 && boardTruncation(jobs)?.reason === 'malformed-page' && logged.some((l) => /hydration blob/.test(l))
+      ? pass('apple.fetch() keeps the pages read before a changed page shape and reports malformed-page')
+      : fail(`apple later-page shape change: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, logged ${JSON.stringify(logged)}`);
     // Every axis failing on its first page is an outage, not an empty board.
     ({ ctx } = recordingCtx(() => { throw new Error('HTTP 503'); }));
-    msg = '';
+    let msg = '';
     await quiet(() => provider.fetch({ ...ENTRY, apple: { queries: ['a', 'b'], teams: [] } }, ctx).catch((e) => { msg = e.message; }));
     msg === 'HTTP 503'
       ? pass('apple.fetch() throws when every search fails on its first page')

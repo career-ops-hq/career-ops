@@ -1,6 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
-import { paginate, reportWalks, scalarId } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId, fieldId } from './_paginate.mjs';
 
 // 4 Day Week provider — board-wide aggregator of 4-day-week / reduced-hours
 // roles. Public, zero-auth JSON API: https://4dayweek.io/api/v2/jobs
@@ -163,7 +163,7 @@ export default {
 
     const walk = await paginate(ctx, entry, {
       start: 1, fetchPage, idOf: (job) => job.url,
-      rowId: (j) => scalarId(j?.id) ?? j?.slug,
+      rowId: (j) => fieldId(j, 'id', 'slug'),
     });
     return reportWalks(walk.items, '4dayweek', entry?.name, [walk.truncated]);
   },

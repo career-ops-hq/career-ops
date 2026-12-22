@@ -428,13 +428,13 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ keywords: '', locale, location: '', pageNumber, sortBy: CSB_SORT }),
       });
-      succeededOnce = true;
       // Progress is judged on the records the API returned, not the rows
       // parseCsbJobs kept: a dropped id/title-less record must not read as
       // "no new ids" or a short page. A reply without the record list is a
       // failed page (providers/_paginate.mjs), never an empty locale.
       const raw = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult : null;
       const parsed = raw ? parseCsbJobs(json, cfg, locale) : [];
+      if (raw) succeededOnce = true; // an answer without the list is no proof the board is up
       for (const row of parsed) localeIds.add(row.id);
       return {
         items: parsed.filter((row) => !seen.has(row.id)),

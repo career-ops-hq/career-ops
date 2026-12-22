@@ -263,7 +263,7 @@ export default {
     });
 
     let requests = 0;
-    /** @type {import('./_paginate.mjs').WalkTruncation[]} */
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} one per locale walk, null when read to its end */
     const walkCuts = [];
     /** @type {string[]} */
     const reasons = [];
@@ -327,11 +327,12 @@ export default {
       // reads hasNextPage, the source's own word, so all three are the one
       // 'source-reports-more' stop with its one message.
       const stalled = (walk.end === 'no-new-ids' || walk.end === 'empty' || walk.truncated?.reason === 'repeated-page') && last?.hasNextPage;
+      const cut = walk.truncated && !stalled && !(/** @type {any} */ (walk.error)?.notCumulative) ? walk.truncated : null;
+      walkCuts.push(cut);
       if (/** @type {any} */ (walk.error)?.notCumulative) {
         reasons.push('not-cumulative');
-      } else if (walk.truncated && !stalled) {
-        walkCuts.push(walk.truncated);
-        reasons.push(walk.truncated.reason);
+      } else if (cut) {
+        reasons.push(cut.reason);
       } else if (!probing && stalled) {
         // The source reports more rows but the response added none (or none at all).
         reasons.push('source-reports-more');

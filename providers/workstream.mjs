@@ -27,7 +27,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, parsePage } from './_paginate.mjs';
 
 const ORIGIN = 'https://www.workstream.us';
 const INTER_PAGE_DELAY_MS = 500;
@@ -142,12 +142,9 @@ export default {
     /** @param {number} page */
     const fetchPage = async (page) => {
       const html = await fetchTextWithRetry(ctx, `${ORIGIN}/j/${board.hex}/${slug}/positions${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
-      let parsed;
-      try {
-        parsed = parseWorkstreamPage(html, board.hex, slug, company);
-      } catch (err) {
-        throw Object.assign(/** @type {Error} */ (err), { workstreamMarkup: true });
-      }
+      // A page that is not a Workstream list (markup changed) fails the board on
+      // page one and is a reported 'malformed-page' partial read later.
+      const parsed = parsePage(() => parseWorkstreamPage(html, board.hex, slug, company));
       // totalPages is not an end: the walk goes on until an empty page or a
       // page of postings already read.
       return { rows: parsed.rows, items: parsed.jobs, next: page + 1 };
@@ -156,9 +153,6 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1, fetchPage, idOf: (j) => j.url, rowId: (r) => r?.href, delayMs: INTER_PAGE_DELAY_MS,
     });
-    // A page that is not a Workstream list (markup changed) fails the scan on any
-    // page, as it always did; only a failed request is a partial read.
-    if (/** @type {any} */ (walk.error)?.workstreamMarkup) throw walk.error;
     const jobs = walk.items;
     if (walk.error) console.warn(`workstream: ${company}: page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${jobs.length} postings`);
     reportWalks(jobs, 'workstream', company, [walk.truncated]);

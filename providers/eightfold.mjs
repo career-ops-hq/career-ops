@@ -80,7 +80,7 @@ import { BROWSER_LIKE_USER_AGENT, abortableSleep, fetchJsonWithRetry, isCloudfla
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { coerceId } from './_ids.mjs';
 import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 
 const EIGHTFOLD_HOST_RE = /^[a-z0-9-]+\.eightfold\.ai$/i;
 // A bare DNS name with at least two labels and an alphabetic TLD. That shape
@@ -536,9 +536,10 @@ export default {
     // Pages read decide whether a 429 still leaves a partial board to return.
     let requestsMade = 0;
     let pagesReadTotal = 0;
-    // Why the board is partial, for markTruncated: a rate limit (retry later)
-    // or a failed request. The most actionable reason wins.
-    /** @type {Set<'rate-limited'|'fetch-error'>} */
+    // Why the board is partial, for markTruncated: a rate limit (retry later),
+    // a failed request, or a page that could not be read. The most actionable
+    // reason wins.
+    /** @type {Set<'rate-limited'|'fetch-error'|'malformed-page'>} */
     const partialReasons = new Set();
     // Walks the helper itself ended short (an entry max_pages/max_jobs sample,
     // or the safety ceiling): reported through reportWalks.
@@ -756,7 +757,7 @@ export default {
         if (api === 'pcsx' && !(json && typeof json === 'object' && 'positions' in json)) {
           const normalized = normalizePcsxPage(json);
           if (!normalized) {
-            throw new Error(`eightfold: ${entry.name} returned an unrecognized /api/pcsx/search body at start=${start}`);
+            throw malformedPage(`eightfold: ${entry.name} returned an unrecognized /api/pcsx/search body at start=${start}`);
           }
           return { positions: normalized.positions, ...(normalized.count === undefined ? {} : { count: normalized.count }) };
         }
@@ -766,7 +767,7 @@ export default {
         // complete and leave the board unmarked. An empty list stays a real
         // end of results.
         if (!Array.isArray(json?.positions)) {
-          throw new Error(`eightfold: ${entry.name} returned a ${api === 'pcsx' ? '/api/pcsx/search' : '/api/apply/v2/jobs'} body with no positions list at start=${start}`);
+          throw malformedPage(`eightfold: ${entry.name} returned a ${api === 'pcsx' ? '/api/pcsx/search' : '/api/apply/v2/jobs'} body with no positions list at start=${start}`);
         }
         return json;
       };
@@ -805,7 +806,7 @@ export default {
         const err = walkError;
         const status = /** @type {any} */ (err)?.status;
         // A probe of a query walk rethrows even after a page, unwrapped, as
-        // ADDING_A_PROVIDER.md requires; the full walk keeps its existing rule.
+        // ADDING_A_PROVIDER.md requires.
         // A transient failure that outlasted the patience budget ends a full
         // walk the way a 429 does: keep the pages read and say the board is
         // partial. (A query walk already keeps a failed query's pages and
@@ -831,6 +832,11 @@ export default {
             if (firstPageFailures === 0) firstPageError = err;
             firstPageFailures += 1;
           }
+        } else if (query === null && !probing && read > 0 && !currentAbortSignal()?.aborted) {
+          // A later page of the full walk that failed or could not be read
+          // costs only the rest of the board: the pages read are kept, as in
+          // every walk (providers/_paginate.mjs).
+          failed = err;
         } else {
           throw err;
         }
@@ -843,7 +849,7 @@ export default {
       } else if (failed) {
         const cause = failed instanceof Error ? failed.message : String(failed);
         console.error(`⚠️  eightfold: ${label} failed after ${read} jobs (${cause}) — the board is partial`);
-        partialReasons.add('fetch-error');
+        partialReasons.add(/** @type {any} */ (failed)?.walkReason === 'malformed-page' ? 'malformed-page' : 'fetch-error');
       }
 
       if (rateLimited && query !== null) {
@@ -870,7 +876,7 @@ export default {
       // any single walk. The canonical `truncated` says which, so a caller can
       // tell "scan again later" from "the host failed"; the legacy
       // `eightfoldTruncated` tag stays for callers that read it.
-      const reason = ['rate-limited', 'fetch-error'].find((r) => partialReasons.has(/** @type {any} */ (r)));
+      const reason = ['rate-limited', 'fetch-error', 'malformed-page'].find((r) => partialReasons.has(/** @type {any} */ (r)));
       markTruncated(all, /** @type {string} */ (reason), {
         fetched: all.length,
         ...(fullWalkTotal === null ? {} : { total: fullWalkTotal }),

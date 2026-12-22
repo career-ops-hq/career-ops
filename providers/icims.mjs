@@ -15,7 +15,7 @@
 import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 
 // Pagination ends only on proof the board is done (providers/_paginate.mjs):
 // an empty page, or a page of postings already seen (some tenants serve the
@@ -142,6 +142,9 @@ class MovedTenant extends Error {
   constructor(origin) { super(`icims: tenant moved to ${origin}`); this.origin = origin; }
 }
 
+/** A link to one posting (/jobs/{id}/{slug}/job), inside a card or not. */
+const POSTING_LINK_RE = /href="[^"]*\/jobs\/\d+\/[^"/]+\/job/;
+
 /**
  * Walk one host's search pages for `entry`. Split out of fetch() so a
  * fallback host runs exactly the same pagination and truncation rules.
@@ -185,7 +188,13 @@ async function fetchPortal(origin, entry, ctx, hops = 0) {
     // cards (off-origin, title-less) is not read as the end of the board.
     // No reliable page size or total on the search page, so every page has a
     // next one; the walk ends on an empty page or a page of seen postings.
-    return { rows: String(html).split('iCIMS_JobCardItem').slice(1), items: parseIcimsSearchPage(html, origin, entry.name), next: pageNum + 1 };
+    const rows = String(html).split('iCIMS_JobCardItem').slice(1);
+    // Posting links with no card around them: the card markup changed, so the
+    // page could not be read. It is not an empty board, nor the end of one.
+    if (rows.length === 0 && POSTING_LINK_RE.test(String(html))) {
+      throw malformedPage(`icims: ${searchUrl(origin, pageNum)} links to postings but has no job cards — the listing markup changed`);
+    }
+    return { rows, items: parseIcimsSearchPage(html, origin, entry.name), next: pageNum + 1 };
   };
   let walk;
   try {

@@ -284,10 +284,13 @@ function trimStr(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-/** A job row from the search response, or null when it has no usable URL. */
+/** A job row from the search response, or null when it has no title or no usable URL. */
 function toRow(job, origin, entry) {
   const rawUrl = trimStr(job?.url) || trimStr(job?.applyUrl);
-  if (!rawUrl) return null;
+  // A job with no title is never usable. Kept, it would claim its URL and the
+  // dedup would drop the same posting served complete on another page.
+  const title = trimStr(job?.title);
+  if (!rawUrl || !title) return null;
   // Normalize to an absolute URL so the dedup key matches what the
   // ashby/greenhouse providers emit (Consider returns absolute ATS links,
   // but resolve defensively in case a relative path ever appears).
@@ -302,7 +305,7 @@ function toRow(job, origin, entry) {
   }
   const salary = salaryOf(job);
   return {
-    title: trimStr(job.title),
+    title,
     url,
     company: trimStr(job.companyName) || trimStr(entry?.name),
     location: locationString(job),

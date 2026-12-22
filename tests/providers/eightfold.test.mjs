@@ -327,18 +327,23 @@ try {
   };
 
   // Contract (providers/_paginate.mjs): a full-board page with no positions
-  // list is a failed page (the full walk's rule: a later non-transient failure throws), and a re-served page of id-less postings ends on
+  // list is a failed page (the pages read are kept, reported malformed-page), and a re-served page of id-less postings ends on
   // their canonical URLs instead of reading as new rows at every offset.
+  const keptPages = async (ctx) => {
+    const orig = console.error;
+    const lines = [];
+    console.error = (...a) => lines.push(a.join(' '));
+    try { return { jobs: await ef.fetch(TENANT, ctx), lines }; } finally { console.error = orig; }
+  };
   {
-    let caught = null;
     const { ctx } = recording((c) => {
       const start = Number(new URL(c.url).searchParams.get('start') || 0);
       return start === 0 ? { count: 30, positions: Array.from({ length: 10 }, (_, i) => position(String(i), `Role ${i}`)) } : { positions: null };
     });
-    await ef.fetch(TENANT, ctx).catch((e) => { caught = e; });
-    caught && /no positions list at start=10/.test(caught.message)
+    const { jobs, lines } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'malformed-page' && lines.some((l) => /no positions list at start=10/.test(l))
       ? pass('eightfold full-board walk refuses a later {positions: null} page (a failed page, never the board\'s end)')
-      : fail(`full-board positions:null: ${caught?.message ?? 'returned as complete'}`);
+      : fail(`full-board positions:null: ${jobs.length} jobs, ${JSON.stringify(jobs.truncated)}`);
     let n = 0;
     const idless = Array.from({ length: 10 }, (_, i) => ({ name: `Role ${i}`, canonicalPositionUrl: `https://microsoft.eightfold.ai/careers/job/u${i}` }));
     const { ctx: repCtx } = recording(() => { n++; return { positions: idless }; });
@@ -417,11 +422,10 @@ try {
       const start = Number(new URL(c.url).searchParams.get('start') || 0);
       return start === 0 ? pcsxPage(Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), 25) : null;
     });
-    let caught = null;
-    await ef.fetch(TENANT, ctx).catch((e) => { caught = e; });
-    caught && !(caught instanceof TypeError) && /unrecognized \/api\/pcsx\/search body at start=10/.test(caught.message)
+    const { jobs, lines } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'malformed-page' && lines.some((l) => /unrecognized \/api\/pcsx\/search body at start=10/.test(l))
       ? pass('eightfold reports a null PCSX page as an unrecognized body, not a TypeError')
-      : fail(`null pcsx page: ${caught && caught.constructor.name}: ${caught && caught.message}`);
+      : fail(`null pcsx page: ${jobs.length} jobs, ${lines}`);
   }
 
   // Only the first page decides the API. A 403 after v2 has served pages is an
@@ -434,11 +438,10 @@ try {
       if (start === 0) return { positions: Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), count: 30 };
       throw httpErr(403, 'Forbidden');
     });
-    let caught = null;
-    await ef.fetch(TENANT, ctx).catch((e) => { caught = e; });
-    caught?.status === 403 && calls.every((c) => c.url.includes('/api/apply/v2/jobs'))
+    const { jobs } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'fetch-error' && calls.every((c) => c.url.includes('/api/apply/v2/jobs'))
       ? pass('eightfold treats a 403 after page 0 as an error and never probes PCSX mid-walk')
-      : fail(`mid-walk 403: caught=${caught && caught.status} urls=${[...new Set(calls.map((c) => c.url.split('?')[0]))].join(' ')}`);
+      : fail(`mid-walk 403: ${jobs.length} jobs, ${JSON.stringify(jobs.truncated)} urls=${[...new Set(calls.map((c) => c.url.split('?')[0]))].join(' ')}`);
   }
 
   // A 200 from PCSX that is not a PCSX page means the endpoint moved again.
@@ -654,10 +657,10 @@ try {
         return pageOf(url);
       },
     };
-    const err = await ef.fetch(TENANT, ctx).then(() => null, (e) => e);
-    err instanceof SyntaxError && calls === 2 && waits.every((w) => w <= 250)
+    const { jobs } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'fetch-error' && calls === 2 && waits.every((w) => w <= 250)
       ? pass('eightfold does not retry or spend budget on a malformed JSON body')
-      : fail(`malformed JSON: ${err}, ${calls} calls, waits=${waits.join(',')}`);
+      : fail(`malformed JSON: ${jobs.length} jobs, ${calls} calls, waits=${waits.join(',')}`);
   }
   {
     // Retry-After longer than the request-level clamp is honored as the minimum
@@ -1306,7 +1309,7 @@ try {
         return pcsxPage(q === 'a' ? rows(ids(1, 10)) : rows([200]), q === 'a' ? 30 : 1);
       });
       const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
-      jobs.length === 11 && jobs.truncated?.reason === 'fetch-error'
+      jobs.length === 11 && jobs.truncated?.reason === 'malformed-page'
         && calls.some((c) => params(c).get('query') === 'b')
         && /"a" failed after 10 jobs \(.*unrecognized \/api\/pcsx\/search body/.test(errors[0] ?? '')
         ? pass('eightfold treats a malformed PCSX page as that query\'s failure, keeping its earlier rows (#7792)')
@@ -1326,7 +1329,7 @@ try {
       const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b', 'c'] } }, ctx));
       const empty = recording(() => ({ positions: [], count: 0 }));
       const { result: none } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a'] } }, empty.ctx));
-      jobs.length === 1 && jobs.truncated?.reason === 'fetch-error' && errors.filter((e) => /no positions list/.test(e)).length === 2
+      jobs.length === 1 && jobs.truncated?.reason === 'malformed-page' && errors.filter((e) => /no positions list/.test(e)).length === 2
         && none.length === 0 && none.truncated === undefined
         ? pass('eightfold treats a query page with no positions list as a failed page, and an empty list as the end (#7792)')
         : fail(`no positions list: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}, empty=${none.length}/${JSON.stringify(none.truncated)}`);

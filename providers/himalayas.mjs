@@ -336,15 +336,10 @@ export default {
     /** @param {string | null} cursor */
     const fetchPage = async (cursor) => {
       // The browse feed ends only when a response omits nextCursor: an empty
-      // `jobs` that still carries one is not the end. Follow it within this
-      // page (the repeated-cursor guard bounds the chain), so the walk's
-      // empty-page rule only ever sees an empty page the feed really ended on.
-      let { json, next } = await request(cursor);
-      while (json.jobs.length === 0 && next !== null) {
-        await sleep(INTER_PAGE_DELAY_MS, ctx);
-        ({ json, next } = await request(next));
-      }
-      return { rows: json.jobs, items: parseHimalayasResponse(json), next };
+      // `jobs` that still carries one leads on (`continues`), and the walk
+      // counts that request like any other.
+      const { json, next } = await request(cursor);
+      return { rows: json.jobs, items: parseHimalayasResponse(json), next, continues: next !== null };
     };
     const walk = await paginate(ctx, entry, { start: /** @type {string | null} */ (null), fetchPage, idOf: (job) => job.url, rowId, delayMs: INTER_PAGE_DELAY_MS });
     return reportWalks(walk.items, 'himalayas', name, [walk.truncated]);

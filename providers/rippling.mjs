@@ -272,7 +272,12 @@ export default {
     // keyed by its full identity: sibling rows share a posting id but differ
     // by location, so a dropped row never reads as "no new rows" and a server
     // that ignores `page` ends the walk.
-    const rowId = (j) => JSON.stringify([j?.id ?? null, j?.url ?? null, j?.locations ?? null, j?.name ?? null]);
+    // A row with none of these has no identity to key on: null, and the walk
+    // keys it by its whole content (rowFingerprint).
+    const rowId = (/** @type {any} */ j) => {
+      const identity = [j?.id, j?.url, j?.locations, j?.name];
+      return identity.every((v) => v === undefined || v === null || v === '') ? null : JSON.stringify(identity.map((v) => v ?? null));
+    };
     const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (u) => u, rowId, delayMs: INTER_PAGE_DELAY_MS });
     if (walk.error) {
       const err = /** @type {any} */ (walk.error);

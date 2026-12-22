@@ -505,6 +505,9 @@ function reportWalk(jobs, name, walk) {
   return reportWalks(jobs, 'wellfound', name, [walk.truncated]);
 }
 
+/** Partial reads the entry asked for: a real failure is always reported before one of these. */
+const SAMPLES = new Set(['entry-limit', 'company-cap']);
+
 /**
  * Walk one company's jobs pages to the list's proven end.
  * @param {any} ctx
@@ -587,10 +590,12 @@ async function fetchBoard(entry, ctx, pace, probing) {
   };
   /** @type {Map<string, {name: string, slug: string}>} */
   const expand = new Map();
-  /** @type {{ truncated: import('./_paginate.mjs').WalkTruncation | null, error?: unknown } | null} */
-  let partialWalk = null;
-  /** @type {string | null} */
-  let partialReason = null;
+  /**
+   * Every partial read of this entry, whichever search or company it was in;
+   * `printed` when its own line already said what failed.
+   * @type {Array<{ truncated: import('./_paginate.mjs').WalkTruncation, printed: boolean }>}
+   */
+  const cuts = [];
 
   for (const { path, label } of urls) {
     /** @type {number | null} */
@@ -645,12 +650,12 @@ async function fetchBoard(entry, ctx, pace, probing) {
       // A probe, a bad slug, and a failure with nothing read yet stay loud.
       if (probing || jobs.length === 0 || /** @type {any} */ (err)?.wellfoundSlugError) throw err;
       console.error(`⚠️  wellfound: ${name} — ${label} could not be read: ${errText(err)}`);
-      partialReason ??= 'fetch-error';
+      cuts.push({ truncated: { reason: 'fetch-error', fetched: 0 }, printed: true });
       continue;
     }
     for (const job of walk.items) add(job);
     if (probing) return jobs;
-    if (walk.truncated) partialWalk ??= walk;
+    if (walk.truncated) cuts.push({ truncated: walk.truncated, printed: walk.error !== undefined });
     if (total !== null && shown < total) {
       for (const c of atLimit) if (!expand.has(c.slug)) expand.set(c.slug, c);
     }
@@ -661,7 +666,7 @@ async function fetchBoard(entry, ctx, pace, probing) {
   const toRead = maxCompanies === null ? companies : companies.slice(0, maxCompanies);
   if (toRead.length < companies.length) {
     console.error(`⚠️  wellfound: ${name} partly read (company-cap): ${companies.length} companies show ${HIGHLIGHT_LIMIT} jobs on the board; read all jobs of the first ${toRead.length} (wellfound.max_companies); remove wellfound.max_companies to read them all`);
-    partialReason ??= 'company-cap';
+    cuts.push({ truncated: { reason: 'company-cap', fetched: 0 }, printed: true });
   }
   for (const company of toRead) {
     let result;
@@ -670,16 +675,18 @@ async function fetchBoard(entry, ctx, pace, probing) {
       result = await walkCompany(ctx, pace, company.slug, company.name, null, false);
     } catch (err) {
       console.error(`⚠️  wellfound: ${name} — could not read all jobs of ${company.name}: ${errText(err)}`);
-      partialReason ??= 'fetch-error';
+      cuts.push({ truncated: { reason: 'fetch-error', fetched: 0 }, printed: true });
       continue;
     }
-    if (result.walk.truncated) partialWalk ??= result.walk;
+    if (result.walk.truncated) cuts.push({ truncated: result.walk.truncated, printed: result.walk.error !== undefined });
     for (const job of result.jobs) add(job);
   }
 
-  if (partialWalk) return reportWalk(jobs, name, partialWalk);
-  if (partialReason) markTruncated(jobs, partialReason, { fetched: jobs.length });
-  return jobs;
+  // One mark for the entry: a failure anywhere outranks a sample anywhere.
+  const worst = cuts.find((c) => !SAMPLES.has(c.truncated.reason)) ?? cuts[0];
+  if (!worst) return jobs;
+  if (worst.printed) return markTruncated(jobs, worst.truncated.reason, { fetched: jobs.length });
+  return reportWalks(jobs, 'wellfound', name, [worst.truncated, null]); // a merge: no one walk's total describes it
 }
 
 /** @type {Provider} */

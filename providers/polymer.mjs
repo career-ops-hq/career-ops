@@ -3,7 +3,7 @@
 
 import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 // Polymer Hire provider (→ tracked_companies:). A tenant's public board is
 // https://jobs.polymer.co/<slug>, and the board reads a public no-auth JSON
@@ -184,13 +184,13 @@ export default {
       const apiUrl = `https://${API_HOST}/v1/hire/organizations/${slug}/jobs?page=${page}`;
       const parsed = parsePolymerPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, slug);
       // `is_last` is trusted only on a page that has rows; an empty page ends the walk on its own.
-      return { rows: parsed.rows, items: parsed.jobs, next: parsed.isLast ? null : page + 1 };
+      return { rows: parsed.rows, items: parsed.jobs, total: parsed.count, next: parsed.isLast ? null : page + 1 };
     };
     // Page one failing, or any failure under a probe, propagates unwrapped; a
     // later page failing on a scan keeps what was read (a reported partial).
     const walk = await paginate(ctx, entry, {
       start: 1, fetchPage, idOf: (job) => job.url,
-      rowId: (/** @type {any} */ r) => r?.id ?? r?.job_id,
+      rowId: (/** @type {any} */ r) => fieldId(r, 'id', 'job_id'),
       delayMs: PAGE_DELAY_MS,
     });
     if (walk.error) {

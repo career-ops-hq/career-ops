@@ -30,7 +30,7 @@
 // Pagination is `/jobs?page=N`. The boards checked on 2026-11-18 hold 1 to 3
 // postings, so the page size is not known; a page past the end answers 200
 // with no cards, which is where the walk stops (as does a page that serves
-// the same postings as the one before it, in case a board ignores `page`).
+// the same postings as any page before it, in case a board ignores `page`).
 // The stop is decided from what the page returned, never from how many of its
 // postings are new (the page number counts as progress next to the posting
 // urls, so a page of only already-seen postings does not end the walk). There
@@ -51,7 +51,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, malformedPage, pageRepeats } from './_paginate.mjs';
 
 const INTER_PAGE_DELAY_MS = 250;
 // Key of the one progress row that carries a page's own number.
@@ -179,10 +179,7 @@ export default {
   async fetch(entry, ctx) {
     const host = boardHost(entry?.careers_url);
     const company = String(entry?.name ?? '');
-    let lastUrls = '';
-
-    /** A failed page: page 1 throws it, a later one is reported 'malformed-page'. @param {string} message */
-    const malformed = (message) => Object.assign(new Error(message), { walkReason: 'malformed-page', walkDetail: message });
+    const repeats = pageRepeats();
 
     /** @param {number} page */
     const fetchPage = async (page) => {
@@ -195,23 +192,21 @@ export default {
       // Every page is checked: an error page answered with 200 has no cards either,
       // and must not read as the end of the board.
       if (!CAREER_SITE_RE.test(html)) {
-        throw malformed(`bizneo: ${url} does not look like a Bizneo career site (no career-site page)`);
+        throw malformedPage(`bizneo: ${url} does not look like a Bizneo career site (no career-site page)`);
       }
       const { jobs: parsed, cards, blocks } = parseListingPage(html, host, company);
       // A markup change can start on a later page too.
       if (cards > 0 && parsed.length === 0) {
-        throw malformed(`bizneo: ${url} has job cards but none could be parsed — the listing markup changed`);
+        throw malformedPage(`bizneo: ${url} has job cards but none could be parsed — the listing markup changed`);
       }
       if (cards === 0) {
         if (POSTING_LINK_RE.test(html)) {
-          throw malformed(`bizneo: ${url} links to postings but has no job cards — the listing markup changed`);
+          throw malformedPage(`bizneo: ${url} links to postings but has no job cards — the listing markup changed`);
         }
         return { rows: [], items: [], next: null }; // a page past the end
       }
-      // A board that ignores `page` serves the same list again: that page is the end.
-      const urls = parsed.map((j) => j.url).join('\n');
-      const repeat = urls === lastUrls;
-      lastUrls = urls;
+      // A board that ignores `page` serves a list it already served: that page is the end.
+      const repeat = repeats(parsed.map((j) => j.url)) > 0;
       return {
         // The page number is progress next to the raw cards (see the header): a
         // page of only already-seen postings does not end the walk, a repeat does.

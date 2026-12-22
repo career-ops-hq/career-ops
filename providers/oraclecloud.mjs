@@ -54,7 +54,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 // `oraclecloud(?:[1-9][0-9]?)?` = oraclecloud.com plus oraclecloud1.com …
 // oraclecloud99.com. No leading zero, at most two digits — a bounded family,
@@ -326,7 +326,7 @@ export default {
       idOf: (job) => job.url,
       // Progress is judged on the raw rows, so a row the parser drops (no
       // URL) neither ends the walk nor reads as "no new ids".
-      rowId: (/** @type {any} */ req) => req?.Id ?? req?.RequisitionNumber,
+      rowId: (/** @type {any} */ req) => fieldId(req, 'Id', 'RequisitionNumber'),
       delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (offset) => {
         const apiUrl = buildApiUrl(site, offset, PAGE_SIZE);

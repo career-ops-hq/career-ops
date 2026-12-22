@@ -17,7 +17,7 @@
 // short page, or the source repeating its last page twice past the end. An
 // entry max_pages is an explicit, reported sample.
 
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, parsePage, pageRepeats } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { fetchResponseWithRetry } from './_http.mjs';
@@ -113,10 +113,8 @@ export default {
     const board = resolveBoard(entry);
     if (!board) throw new Error(`taleobe: careers_url must be a *.tbe.taleo.net career center link with org and cws for ${entry?.name}`);
 
-    const seen = new Set();
     let cookie = '';
-    let dupPages = 0; // consecutive full pages with nothing new that repeat the page before them
-    let lastSig = '';
+    const repeats = pageRepeats();
     /** @param {number} page */
     const fetchPage = async (page) => {
       const url = page === 0
@@ -128,42 +126,29 @@ export default {
       });
       if (page === 0) cookie = sessionCookie(res);
       const html = await res.text();
-      // Only a failed request is a partial read; a wrong answer (maintenance
-      // page, changed markup) fails the scan loud on any page, as before.
-      /** @type {ReturnType<typeof parseTaleoBePage>} */
-      let parsed;
-      try {
+      // A wrong answer (maintenance page, changed markup) fails the board on
+      // page one and is a reported 'malformed-page' partial read later.
+      const parsed = parsePage(() => {
         if (/<title>[^<]*Come Back Soon/i.test(html) && !/viewJobLink/.test(html)) {
           throw new Error(`taleobe: ${board.org} answered the maintenance page`);
         }
         if (page === 0 && !/\/ats\/careers\/v2\//.test(html)) {
           throw new Error(`taleobe: ${board.org} did not answer a Taleo career center page`);
         }
-        parsed = parseTaleoBePage(html, board, entry.name);
-      } catch (err) {
-        throw Object.assign(/** @type {Error} */ (err), { fatal: true });
-      }
+        return parseTaleoBePage(html, board, entry.name);
+      });
       const { jobs: rows, rawCount, rids } = parsed;
-      // Freshness and the repeat signature are judged on the requisitions the
-      // source linked, kept or not: a page of title-less rows is not a repeat
-      // of another such page unless its requisition ids are the same.
-      let fresh = 0;
-      for (const rid of rids) {
-        if (seen.has(rid)) continue;
-        seen.add(rid);
-        fresh++;
-      }
+      // The repeat test reads the requisitions the source linked, kept or not: a
+      // page of title-less rows is a copy only of a page with the same requisition ids.
       // The end is a short page (by the rows the source returned, not the rows kept). Offset paging
       // can also overlap while listings change, so one full page of already-seen rows does not end
-      // the walk; the source repeats its last page past the end, so two repeats of the same page in a row
-      // do. A page of already-seen rows that is NOT a copy of the page before it is overlap from a
+      // the walk; the source repeats its last page past the end, so two repeats of served pages in a row
+      // do. A page of already-seen rows that is NOT a copy of a page already served is overlap from a
       // changing list, not the end, so it neither ends the walk nor counts toward it. That is why
       // progress ids are row positions, not posting ids: the helper's "page of only seen ids" end would
       // stop at the first overlap page; the repeat rule below is this source's proof of its end, and an
       // endless source still meets the helper's safety ceiling.
-      const sig = rids.join('\n');
-      dupPages = fresh === 0 ? (sig === lastSig ? dupPages + 1 : 0) : 0;
-      lastSig = sig;
+      const dupPages = repeats(rids);
       return {
         items: rows,
         rows: rids.map((rid, i) => ({ position: page * PAGE_SIZE + i, rid })),
@@ -175,7 +160,6 @@ export default {
     // Progress is a row's position, by design (see above): the repeat rule is
     // this source's proof of its end.
     const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (row) => `row:${row.position}`, delayMs: INTER_PAGE_DELAY_MS });
-    if (/** @type {any} */ (walk.error)?.fatal) throw walk.error;
     if (walk.error) console.warn(`taleobe: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
     return reportWalks(walk.items, 'taleobe', entry?.name, [walk.truncated]);
   },

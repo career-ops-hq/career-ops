@@ -14,7 +14,7 @@
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { boardTruncation, markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, entryForNextWalk } from './_paginate.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
 // stopped. Each is read off the providers/_paginate.mjs walk (see runQuery):
@@ -1288,8 +1288,12 @@ export default {
      *
      * Returns the facets alongside the jobs because the caller needs them to
      * decide whether this query was clamped and, if so, what to split it on.
+     *
+     * A board read in several queries samples `max_jobs` once: `walkEntry` is
+     * the entry with what is left of it (entryForNextWalk), and `isKept` names
+     * the postings an earlier query already kept, so they do not use it up.
      */
-    const runQuery = async (appliedFacets, searchText = '', label = '') => {
+    const runQuery = async (appliedFacets, searchText = '', label = '', { walkEntry = entry, isKept = () => false } = {}) => {
       // Page 0's total and facets: the caller decides from them whether this
       // query hit the offset clamp and, if so, what to split it on.
       let total = null;
@@ -1356,7 +1360,7 @@ export default {
           // Every row the backend returned, so a row parsing drops still
           // counts as progress (never read as "no new ids").
           rows: raw,
-          items: pageJobs,
+          items: pageJobs.filter((job) => !isKept(job)),
           next: raw && raw.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
           total: pageTotal,
           ...(end ? { end } : {}),
@@ -1365,7 +1369,7 @@ export default {
 
       // A first-page failure throws to the caller (dead-tenant check, slice
       // accounting); a later one keeps the pages already read.
-      const walk = await paginate(ctx, entry, {
+      const walk = await paginate(ctx, walkEntry, {
         start: 0, fetchPage, idOf: (job) => job.url, rowId: (p) => p?.externalPath, delayMs: INTER_PAGE_DELAY_MS,
       });
       const jobs = walk.items;
@@ -1455,6 +1459,11 @@ export default {
     // reportWalks: the root query's, or every keyword query's.
     /** @type {Array<{ reason: string, fetched: number, total?: number } | null>} */
     const walkCuts = [];
+    // A failed read that nothing recovered (the root query's later page, or a
+    // facet slice). Beside walkCuts, never in it: a cut is a fixed bound a
+    // repeat run reaches again, while a failed read is worth the sequential
+    // retry (WORKDAY_TRUNCATED_REASON.TRANSIENT).
+    let failedRead = false;
 
     if (terms.length > 1) {
       // Several keywords: each is its own paginated query, merged on the
@@ -1467,9 +1476,14 @@ export default {
           budgetExhausted = true;
           break;
         }
+        const walkEntry = entryForNextWalk(entry, seen.size);
+        if (walkEntry === null) {
+          walkCuts.push({ reason: STOP_REASON.ENTRY_LIMIT, fetched: seen.size });
+          break;
+        }
         let result;
         try {
-          result = await runQuery({}, term, `keyword "${term}" `);
+          result = await runQuery({}, term, `keyword "${term}" `, { walkEntry, isKept: (job) => seen.has(job.url) });
         } catch (err) {
           if (keywordScope.length === 0 && CONFIRMED_DEAD_API_STATUSES.has(err.status)
             && await confirmDeadViaCareersPage(ep, ctx)) {
@@ -1534,14 +1548,18 @@ export default {
       // structural exhaustion just re-runs the same slices into the same wall —
       // only a transient one is worth scan-ats-full.mjs's sequential retry pass.
       jobs = root.jobs;
+      if (root.stopReason === STOP_REASON.FETCH_ERROR) failedRead = true;
 
-      if (root.clamped) {
+      // A root query that already filled the entry's max_jobs leaves nothing to
+      // split for: root.cut below reports the sample.
+      if (root.clamped && entryForNextWalk(entry, root.jobs.length) !== null) {
         // Slices overlap wherever a posting carries several values of the split
         // facet, and every slice re-includes what the unfaceted page 0 already
         // returned, so the union is deduped on the posting URL (each walk is
         // already deduped within itself by paginate()).
         const seen = new Set();
         const out = [];
+        let sampleFull = false;
         const absorb = (pageJobs) => {
           for (const job of pageJobs) {
             if (seen.has(job.url)) continue;
@@ -1572,6 +1590,7 @@ export default {
           // every clamped board and say nothing. An entry limit counts always.
           if (result.stopReason === STOP_REASON.FETCH_ERROR) {
             splitIncomplete = true; // transient — worth a retry
+            failedRead = true;
           } else if (result.cut) {
             splitIncomplete = true;
             splitStructural = true; // a fixed bound (offset window, entry limit): retrying reaches it again
@@ -1626,6 +1645,14 @@ export default {
             if (boardAborted()) { splitIncomplete = true; break; }
             if (slicesSpent >= MAX_SPLIT_SLICES) { splitIncomplete = true; splitStructural = true; break; }
             if (overTimeBudget()) { splitIncomplete = true; splitStructural = true; break; }
+            const walkEntry = entryForNextWalk(entry, out.length);
+            if (walkEntry === null) {
+              splitIncomplete = true;
+              splitStructural = true;
+              if (!sampleFull) walkCuts.push({ reason: STOP_REASON.ENTRY_LIMIT, fetched: out.length });
+              sampleFull = true;
+              break;
+            }
             slicesSpent++;
             await sleep(INTER_PAGE_DELAY_MS, ctx);
             const nextApplied = { ...applied, [facet.facetParameter]: [value.id] };
@@ -1638,11 +1665,12 @@ export default {
             // tried. Same accounting as a slice that died mid-pagination.
             let sliceResult;
             try {
-              sliceResult = await runQuery(nextApplied, searchText, queryLabel);
+              sliceResult = await runQuery(nextApplied, searchText, queryLabel, { walkEntry, isKept: (job) => seen.has(job.url) });
             } catch (err) {
               splitIncomplete = true;
               if (boardAborted()) break;
               if (err?.deadlineExceeded) { timeBudgetHit = true; splitStructural = true; break; }
+              failedRead = true;
               const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
               console.error(`⚠️  workday: ${entry.name} slice ${facet.facetParameter}=${value.id} failed on its first page after ${attempts} attempts: ${err.message}`);
               splitIncomplete = true;
@@ -1671,7 +1699,8 @@ export default {
       // The root walk's own partial read: an entry max_pages/max_jobs sample,
       // or an offset window the facets do not prove is a clamp (root.cut is
       // null for a clamped window, which the split above routes around).
-      if (root.cut) walkCuts.push(root.cut);
+      walkCuts.push(root.cut);
+      if (slicesSpent > 0) walkCuts.push(null); // the jobs are a merge: no one query's total describes them
     }
 
     // Resolve `"53 Locations"` placeholders into the real places (#3860). Runs
@@ -1868,8 +1897,11 @@ export default {
     // Multi-keyword: a fetch error leaves later keywords unqueried, which is
     // the partial read that matters most, so it wins the canonical marker.
     if (!probe) {
-      if (!useSplitPath && anyKeywordFetchError) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-      else if (walkCuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, walkCuts);
+      // On the split path a failed slice is marked first: a sample never
+      // replaces it (markTruncated), so max_pages is not blamed for it.
+      const readFailed = useSplitPath ? failedRead : anyKeywordFetchError;
+      if (readFailed) markTruncated(jobs, STOP_REASON.FETCH_ERROR, { fetched: jobs.length });
+      if ((useSplitPath || !readFailed) && walkCuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, walkCuts);
       // A time-budget stop before the posting list was complete. Only such a
       // stop sets budgetExhausted, so a time stop during detail enrichment
       // (every posting in hand) stays untagged. On the split path an earlier

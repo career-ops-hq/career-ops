@@ -28,7 +28,7 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, parsePage } from './_paginate.mjs';
 
 const PAYCOM_HOST = 'www.paycomonline.net';
 const PAYCOM_ORIGIN = `https://${PAYCOM_HOST}`;
@@ -129,13 +129,9 @@ export default {
         body: JSON.stringify(searchBody(skip)),
         redirect: 'error',
       }, probing ? { retries: 0 } : {});
-      let items;
-      try {
-        items = parsePaycom(payload, key, entry.name);
-      } catch (err) {
-        // A reshaped response fails the scan on any page, as it always did.
-        throw Object.assign(/** @type {Error} */ (err), { paycomShape: true });
-      }
+      // A reshaped response fails the board on page one and is a reported
+      // 'malformed-page' partial read later.
+      const items = parsePage(() => parsePaycom(payload, key, entry.name));
       const previews = payload.jobPostingPreviews;
       const total = payload.jobPostingPreviewsCount;
       return {
@@ -152,7 +148,6 @@ export default {
     // A probe wants a failure back at once; a scan keeps the pages it read
     // and reports the board partial (lib/board-truncation.mjs).
     const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (j) => j.url, rowId: (/** @type {any} */ p) => p?.jobId });
-    if (/** @type {any} */ (walk.error)?.paycomShape) throw walk.error;
     const jobs = walk.items;
     if (walk.error) {
       console.error(`⚠️  paycom: ${entry.name} stopped at page ${walk.pages + 1} (${jobs.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);

@@ -52,7 +52,7 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks, scalarId } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId, contentlessPage } from './_paginate.mjs';
 
 const DEFAULT_API = 'https://www.kalibrr.com/kjs/job_board/search';
 const SITE_ORIGIN = 'https://www.kalibrr.com';
@@ -227,15 +227,16 @@ export default {
       // The guide's empty-body branch: `null`, `{}`, `[]` and `{ jobs: null }`
       // all mean "the endpoint answered, nothing matched", which is an empty
       // board rather than a broken one. Only a body carrying unexpected keys is
-      // a shape change worth failing on.
-      if (json == null || Object.keys(json).length === 0) return { rows: [], items: [], next: null };
+      // a shape change worth failing on. After a page of rows, a body with no
+      // list is a failed page instead (contentlessPage).
+      if (json == null || Object.keys(json).length === 0) return contentlessPage(index);
       if (!Object.hasOwn(json, 'jobs')) {
         throw new Error(
           `kalibrr: unexpected API response at offset ${offset} — expected { jobs: [...] }, got keys: [${Object.keys(json).join(', ')}]`,
         );
       }
       const rows = json.jobs;
-      if (rows == null) return { rows: [], items: [], next: null };
+      if (rows == null) return contentlessPage(index);
       if (!Array.isArray(rows)) {
         throw new Error(`kalibrr: \`jobs\` is not an array at offset ${offset}`);
       }

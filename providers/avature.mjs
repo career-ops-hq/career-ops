@@ -3,7 +3,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { replaceScriptStyleBlocks, stripHtmlComments } from './_html-to-text.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, parsePage } from './_paginate.mjs';
 
 // Avature provider — parses the public Avature career-site job list.
 // Auto-detects from a careers_url on `*.avature.net`; a branded custom domain
@@ -194,9 +194,8 @@ function parseLocation(block) {
  * parser broke"). Throws when the raw HTML still carries posting-shaped
  * `JobDetail/` or `FolderDetail/` links (the page has rows; the selector just isn't finding
  * them); returns silently for a page carrying neither — a genuinely empty
- * board. Mirrors `providers/itviec.mjs`'s `assertParsedSomething`; called on
- * the first page only (a later empty/short page is just the end of a real
- * board, not a parser regression).
+ * board, or the page past the end of one. Mirrors `providers/itviec.mjs`'s
+ * `assertParsedSomething`.
  * @param {string} html
  * @param {string} url
  */
@@ -437,10 +436,13 @@ export default {
         }
       }
 
-      // Empty vs broken, first page only (see assertParsedSomething doc
-      // comment) — a later empty/short page is just the end of a real board.
+      // Empty vs broken (see assertParsedSomething): on page one no posting
+      // could be read, later no card was even found. Either way posting links
+      // are still there, so the page is broken, not the end of the board.
       // Cards whose link was rejected are bad rows, not a broken selector.
-      if (page === 0 && result.articles.length === 0 && result.rejected === 0) assertParsedSomething(result.html, result.url);
+      if (page === 0 ? result.articles.length === 0 && result.rejected === 0 : result.cards.length === 0) {
+        parsePage(() => assertParsedSomething(result.html, result.url));
+      }
 
       // Progress is read from every raw card on the page (cardKey), not only the
       // accepted ones. A short page (raw card count) is the last one.

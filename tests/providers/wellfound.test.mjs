@@ -691,6 +691,16 @@ try {
       `companyCalls=${ctx.calls.filter((c) => c.url.includes('/company/')).length} n=${out.length} trunc=${JSON.stringify(out.truncated)} lines=${lines}`);
   }
   {
+    // A failure anywhere outranks a sample anywhere, whichever came first.
+    const route = (url) => {
+      if (url.includes('/company/')) return httpError(500);
+      return boardPage({ total: 1000, pageCount: 9, companies: [{ slug: 'acme', name: 'Acme', jobs: [result(1), result(2), result(3)] }, ...fullBoardCompanies(100).slice(1)] });
+    };
+    const { value: out } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'] }, { max_pages: 1 }), makeCtx(route)));
+    check(out?.length > 3 && out.truncated?.reason === 'fetch-error',
+      'board: a failed company read is reported before the max_pages sample that came first', `n=${out?.length} trunc=${JSON.stringify(out?.truncated)}`);
+  }
+  {
     // A company read that fails keeps the board rows and marks the result partial.
     const ctx = makeCtx((url) => (url.includes('/company/')
       ? httpError(500)

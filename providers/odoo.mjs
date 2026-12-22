@@ -31,7 +31,7 @@
 
 import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, pageRepeats } from './_paginate.mjs';
 
 const TENANT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.odoo\.com$/;
 const INTER_PAGE_DELAY_MS = 250;
@@ -131,6 +131,7 @@ export default {
       throw new Error(`odoo: careers_url must be a public named https host (no credentials, port, IP address or local name) for ${entry?.name ?? 'entry'}`);
     }
     const company = String(entry?.name ?? '');
+    const repeats = pageRepeats();
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
@@ -147,7 +148,12 @@ export default {
         if (links > 0 && parsed.length === 0) {
           throw new Error(`odoo: ${url} links to postings but no card could be parsed — the listing markup changed`);
         }
-        // Odoo's own pager decides whether there is a next page.
+        // Odoo's own pager decides whether there is a next page. A second copy in
+        // a row of pages already served, while the pager still leads on, is a server
+        // looping, so the rest cannot be paged to: a partial read, not the end.
+        if (repeats(paths) >= 2 && hasPage(page + 1)) {
+          throw Object.assign(new Error(`odoo: ${url} repeats pages already read`), { walkReason: 'repeated-page' });
+        }
         return { rows: paths.map((path) => ({ page, path })), items: parsed, next: hasPage(page + 1) ? page + 1 : null };
       },
     });

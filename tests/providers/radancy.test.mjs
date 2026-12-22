@@ -190,7 +190,7 @@ try {
         },
       });
     } finally { console.error = origError; }
-    if (drift.length === 15 && boardTruncation(drift)?.reason === 'fetch-error' && lines.some((l) => /partly read/.test(l))) pass('radancy.fetch() reports a later page of unparseable cards as a partial read, not an empty page');
+    if (drift.length === 15 && boardTruncation(drift)?.reason === 'malformed-page' && lines.some((l) => /partly read/.test(l))) pass('radancy.fetch() reports a later page of unparseable cards as a partial read, not an empty page');
     else fail(`radancy.fetch() unparseable later page: ${drift.length} jobs, truncated = ${JSON.stringify(boardTruncation(drift))}`);
   }
   // The documented result window: an empty fragment page exactly at offset

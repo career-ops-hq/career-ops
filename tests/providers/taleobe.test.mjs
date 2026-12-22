@@ -126,9 +126,11 @@ await check('the maintenance page and a non-Taleo page throw; a Taleo page with 
   assert.deepEqual(await taleobe.fetch(entry, stubCtx(() => page([]))), []);
 });
 
-await check('a maintenance page on page two still fails the scan loud (not a partial read)', async () => {
+await check('a maintenance page on page two keeps page one and is reported malformed-page', async () => {
   const ctx = stubCtx((url, n) => (n === 1 ? page(rowsFrom(1000)) : '<html><head><title>Come Back Soon | Taleo Business Edition</title></head></html>'));
-  await assert.rejects(() => taleobe.fetch(entry, ctx), /maintenance/);
+  const jobs = await taleobe.fetch(entry, ctx);
+  assert.ok(jobs.length > 0);
+  assert.equal(jobs.truncated?.reason, 'malformed-page');
 });
 
 await check('an untrusted host throws before any request', async () => {

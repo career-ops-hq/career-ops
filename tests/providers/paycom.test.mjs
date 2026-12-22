@@ -220,17 +220,14 @@ else fail(`paycom.id is ${JSON.stringify(paycom.id)}`);
   if (part.length === 400 && boardTruncation(part)?.reason === 'fetch-error' && partErrors.some((e) => /stopped at page 3/.test(e))) pass('a failed search mid-walk keeps 400 rows and reports fetch-error');
   else fail(`mid-walk error: ${part.length} jobs, t=${JSON.stringify(boardTruncation(part))}`);
 
-  // A reshaped response on a later page still throws.
+  // A reshaped response on a later page keeps what was read, reported malformed-page.
   let n = 0;
-  let threw = false;
-  try {
-    await paycom.fetch(entry, {
+  const { result: reshaped } = await quiet(() => paycom.fetch(entry, {
       async fetchText() { return pageHtml(); },
       async fetchJson() { n++; return n === 1 ? { jobPostingPreviews: Array.from({ length: 200 }, (_, i) => row(i + 1, `R${i}`)) } : { oops: true }; },
-    });
-  } catch (err) { threw = /expected jobPostingPreviews/.test(err.message); }
-  if (threw) pass('a reshaped response on page 2 throws, never reads as partial');
-  else fail('reshaped page 2 did not throw');
+    }));
+  if (reshaped.length === 200 && boardTruncation(reshaped)?.reason === 'malformed-page') pass('a reshaped response on page 2 keeps page 1 and is reported malformed-page');
+  else fail(`reshaped page 2: ${reshaped.length} jobs, t=${JSON.stringify(boardTruncation(reshaped))}`);
 
   // A page whose rows were all dropped (no title) is not the end.
   let dn = 0;

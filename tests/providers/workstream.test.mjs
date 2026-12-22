@@ -168,11 +168,10 @@ try {
     const stuck = await quietAll(() => p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => { n++; return page([card(7, 'Same')], 9999); } }));
     check(n === 2 && stuck.value.length === 1 && !boardTruncation(stuck.value), 'a server ignoring ?page= ends on the repeated page');
 
-    // A later page that is not Workstream markup still fails the scan.
+    // A later page that is not Workstream markup keeps what was read, named for what it is.
     n = 0;
-    let reshaped = null;
-    try { await p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => (++n === 1 ? page([card(1, 'Cook')], 3) : '<html></html>') }); } catch (e) { reshaped = e; }
-    check(reshaped && /no position cards/.test(reshaped.message), 'a reshaped later page throws (not a partial read)');
+    const reshaped = await quietAll(() => p.fetch(ENTRY, { sleep: async () => {}, fetchText: async () => (++n === 1 ? page([card(1, 'Cook')], 3) : '<html></html>') }));
+    check(reshaped.value.length === 1 && boardTruncation(reshaped.value)?.reason === 'malformed-page', 'a reshaped later page keeps the pages read, reported malformed-page');
 
     n = 0;
     const probe = await quiet(() => p.fetch(ENTRY, { ...many, maxPages: 1 }));

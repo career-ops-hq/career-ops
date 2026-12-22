@@ -132,6 +132,22 @@ export function withAbortScope(signal, fn, { deadlineAt, paceMeter } = {}) {
 }
 
 /**
+ * Run `fn` inside the unit of work already running (its pool, deadline and pace
+ * meter unchanged), also cancelled by `signal`. For work that belongs to the
+ * board but may stop earlier, such as pages prefetched by a walk that has ended:
+ * aborting `signal` cancels only what `fn` started, never the board.
+ *
+ * @template T
+ * @param {AbortSignal} signal
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withLinkedAbort(signal, fn) {
+  const store = storage.getStore();
+  return storage.run({ ...store, signal: store?.signal ? AbortSignal.any([store.signal, signal]) : signal }, fn);
+}
+
+/**
  * The board-level abort signal for the unit of work currently running, if any.
  * @returns {AbortSignal | null}
  */

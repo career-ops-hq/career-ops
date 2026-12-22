@@ -11,7 +11,7 @@
 // search bigger than it. An entry `max_pages` / `max_jobs` is an explicit sample,
 // reported as a partial read.
 
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 const ALLOWED_HOSTS = new Set(['nofluffjobs.com']);
 const API_URL = 'https://nofluffjobs.com/api/search/posting';
@@ -213,7 +213,7 @@ export default {
       // url slug), so a page of new place rows for known postings still
       // advances, and a page whose rows the parser drops neither ends the walk
       // early nor reads as empty.
-      rowId: (/** @type {any} */ posting) => posting?.url ?? posting?.id,
+      rowId: (/** @type {any} */ posting) => fieldId(posting, 'url', 'id'),
     });
 
     // walk.items holds each posting once, in first-seen order; byKey holds its kept row.

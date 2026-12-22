@@ -24,7 +24,7 @@ try {
     fail(`local-parser safe/company coercion unexpected: ${JSON.stringify(objCompany)}`);
   }
 
-  // 2. consider: rejects non-http(s) URLs and non-string title/company objects
+  // 2. consider: rejects non-http(s) URLs and non-string titles; ignores non-string companies
   const consider = (await load('consider.mjs')).default;
   const considerEntry = { name: 'Acme VC', consider_board: 'acme', careers_url: 'https://jobs.acmevc.example/jobs' };
   const considerJobs = await consider.fetch(considerEntry, {
@@ -33,13 +33,15 @@ try {
       jobs: [
         { title: 'XSS Role', url: 'javascript:alert(1)', companyName: 'Bad' },
         { title: 'File Role', applyUrl: 'file:///etc/passwd', companyName: 'Bad' },
-        { title: { bad: true }, url: '/valid', companyName: { bad: true } },
+        { title: { bad: true }, url: '/untitled', companyName: 'Bad' },
+        { title: 'Valid Role', url: '/valid', companyName: { bad: true } },
         { title: 'Real Role', url: '/jobs/42', companyName: 'Good Co' },
       ],
     }),
   });
-  if (considerJobs.length === 2 && considerJobs.every((j) => j.url.startsWith('https://jobs.acmevc.example/'))) {
-    pass('consider drops javascript:/file: links and sanitizes non-string fields');
+  if (considerJobs.map((j) => j.url).join() === 'https://jobs.acmevc.example/valid,https://jobs.acmevc.example/jobs/42'
+      && considerJobs.every((j) => typeof j.company === 'string')) {
+    pass('consider drops javascript:/file: links and untitled jobs, and sanitizes a non-string company');
   } else {
     fail(`consider returned unexpected rows: ${JSON.stringify(considerJobs)}`);
   }

@@ -25,7 +25,7 @@ import { cellText } from './_cell-text.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, parsePage } from './_paginate.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantstack\.com$/;
 const NON_BOARD_LABELS = new Set(['www', 'app', 'api', 'static', 'cdn', 'help', 'support']);
@@ -85,13 +85,7 @@ export function parseOpeningsPage(html, host, companyName) {
     if (cells.length === 0) continue; // header row
     rawRows += 1;
     rows.push(m[1]);
-    const href = cells[0].match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
-    let id = '';
-    try {
-      const u = new URL(decodeEntities(href || ''), `https://${host}/`);
-      const hit = u.hostname.toLowerCase() === host && u.pathname.match(/^\/x\/detail\/([^/]+)\/?$/);
-      if (hit && DETAIL_ID_RE.test(hit[1])) id = hit[1];
-    } catch { /* unusable href */ }
+    const id = postingId(cells[0], host);
     const title = cellText(cells[0]);
     if (!id || !title || seen.has(id)) continue;
     seen.add(id);
@@ -107,6 +101,24 @@ export function parseOpeningsPage(html, host, companyName) {
     throw new Error(`applicantstack: ${companyName} listed ${rawRows} rows but none had a /x/detail/<id> link — markup changed?`);
   }
   return { jobs, rawRows, rows, total: Number.isFinite(total) ? total : undefined };
+}
+
+/**
+ * The posting id in a row's own detail link, decoded, or '' when it has none.
+ * The one reading of it: the kept job and the walk's progress use the same id.
+ * @param {string} rowHtml
+ * @param {string} host
+ * @returns {string}
+ */
+function postingId(rowHtml, host) {
+  const href = rowHtml.match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
+  try {
+    const u = new URL(decodeEntities(href || ''), `https://${host}/`);
+    const hit = u.hostname.toLowerCase() === host && u.pathname.match(/^\/x\/detail\/([^/]+)\/?$/);
+    return hit && DETAIL_ID_RE.test(hit[1]) ? hit[1] : '';
+  } catch {
+    return ''; // unusable href
+  }
 }
 
 /** @type {Provider} */
@@ -129,16 +141,11 @@ export default {
     const walk = await paginate(ctx, entry, {
       start: 1,
       idOf: (job) => job.url,
-      rowId: (/** @type {string} */ row) => row.match(/\/x\/detail\/([^/"'?#]+)/i)?.[1],
+      rowId: (/** @type {string} */ row) => postingId(row, host),
       delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
         const html = await fetchTextWithRetry(ctx, `https://${host}/x/openings${page > 1 ? `?pge=${page}` : ''}`, { redirect: 'error' });
-        let parsed;
-        try {
-          parsed = parseOpeningsPage(html, host, name);
-        } catch (err) {
-          throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
-        }
+        const parsed = parsePage(() => parseOpeningsPage(html, host, name));
         return { rows: parsed.rows, items: parsed.jobs, next: page + 1, ...(parsed.total !== undefined ? { total: parsed.total } : {}) };
       },
     });

@@ -56,7 +56,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
-import { paginate, reportWalks, scalarId } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId, fieldId } from './_paginate.mjs';
 
 const ORIGIN = 'https://remotli.ch';
 const API_PATH = '/api/v1/jobs';
@@ -274,7 +274,7 @@ export default {
     // ('fetch-error'), never returned as the whole board. A health probe
     // (verify-portals, ctx.maxPages) reads its pages only.
     /** A row's source identity: the posting id, else its slug. @param {any} row */
-    const sourceKey = (row) => scalarId(row?.jobs?.id) ?? scalarId(row?.jobs?.slug);
+    const sourceKey = (row) => fieldId(row?.jobs, 'id', 'slug');
     const walk = await paginate(ctx, entry, {
       start: 1,
       // Output dedup by the source posting, not the application URL: two

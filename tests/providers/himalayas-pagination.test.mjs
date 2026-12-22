@@ -128,12 +128,12 @@ await check('Himalayas reports an entry max_pages as a partial read (entry-limit
 // A later page that fails keeps the pages already read, marked partial
 // (fetch-error), and says so on stderr; it is never a silent whole board and
 // never a lost board.
-async function partialRead(ctx) {
+async function partialRead(ctx, config = entry) {
   const originalError = console.error;
   const warnings = [];
   console.error = (message) => { warnings.push(message); };
   try {
-    const jobs = await himalayas.fetch(entry, ctx);
+    const jobs = await himalayas.fetch(config, ctx);
     return { jobs, warnings };
   } finally {
     console.error = originalError;
@@ -211,16 +211,19 @@ for (const [status, attempts] of [[404, 1], [503, 3]]) {
 }
 
 await check('Himalayas search keeps the pages already read when a later page fails, reported partial', async () => {
-  let calls = 0;
-  const { jobs } = await partialRead.call(null, {
+  const urls = [];
+  const { jobs, warnings } = await partialRead({
     sleep: async () => {},
-    fetchJson: async () => {
-      if (++calls === 1) return { jobs: [job(1)] };
+    fetchJson: async (url) => {
+      urls.push(new URL(url));
+      if (urls.length === 1) return { jobs: Array.from({ length: 20 }, (_, i) => job(i + 1)), totalCount: 60 };
       throw Object.assign(new Error('page unavailable'), { status: 404 });
     },
-  });
-  // (the browse feed here; the search branch shares the same walk policy)
-  assert.equal(jobs.length, 1);
+  }, { ...entry, q: 'engineer' });
+  assert.deepEqual(urls.map((u) => [u.pathname, u.searchParams.get('page')]), [['/jobs/api/search', null], ['/jobs/api/search', '2']]);
+  assert.equal(jobs.length, 20);
+  assert.equal(jobs.truncated?.reason, 'fetch-error');
+  assert.match(warnings.join('\n'), /Fixture partly read \(fetch-error/);
 });
 
 await check('Himalayas follows a nextCursor carried by an empty page instead of ending the feed there', async () => {

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 import { postedAtFromJsonLd } from './_jsonld-posted.mjs';
 
 // Radancy (TalentBrew) provider — the career sites Radancy hosts for large
@@ -323,6 +323,9 @@ export function parseLegacyResults(html, origin) {
   return out;
 }
 
+/** A modern card's posting link: its href and its content. */
+const MODERN_LINK_RE = /search-results-list__job-link[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/;
+
 /**
  * How many result cards a results page carries as the source sent it, before
  * parseResults drops malformed or repeated ones: the modern list items, or the
@@ -346,7 +349,15 @@ export function countResultCards(html) {
 export function resultCards(html) {
   if (typeof html !== 'string') return [];
   const modern = html.split(/<li class="search-results-list__item/).slice(1)
-    .map((card) => ({ id: card.match(/data-job-id="([^"]+)"/i)?.[1] ?? card.match(/href="([^"]+)"/i)?.[1] ?? null, html: card }));
+    .map((raw) => {
+      // The item's own markup only: the split leaves everything after it in its block.
+      const open = raw.indexOf('>') + 1;
+      const card = raw.slice(0, open) + elementContent(raw, 'li', open);
+      // Never "the first href": a link every card carries (saved jobs, share)
+      // would give all of them one id. No posting link = no id, and the walk
+      // keys the card by its content.
+      return { id: card.match(/data-job-id="([^"]+)"/i)?.[1] ?? card.match(MODERN_LINK_RE)?.[1] ?? null, html: card };
+    });
   const legacy = [...new Set([...html.matchAll(/data-job-id="([^"]+)"/gi)].map((m) => m[1]))].map((id) => ({ id, html: '' }));
   return modern.length >= legacy.length ? modern : legacy;
 }
@@ -376,7 +387,7 @@ export function parseModernResults(html, origin) {
     // The split leaves everything after this item in its block, so cut it at the
     // item's own </li>: the location fallback below must not read the next markup.
     const block = elementContent(raw, 'li', raw.indexOf('>') + 1);
-    const link = block.match(/search-results-list__job-link[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    const link = block.match(MODERN_LINK_RE);
     if (!link) continue;
     const href = decodeEntities(link[1]);
     const dataIdM = block.match(/data-job-id="([^"]+)"/);
@@ -461,7 +472,7 @@ export default {
       const cards = resultCards(html);
       const rows = cards.length ? parseResults(html, origin) : [];
       if (cards.length > 0 && rows.length === 0) {
-        throw new Error(`radancy: page ${page} of ${entry.name} carries ${cards.length} result cards but none could be parsed — the results markup changed`);
+        throw malformedPage(`radancy: page ${page} of ${entry.name} carries ${cards.length} result cards but none could be parsed — the results markup changed`);
       }
       if (cards.length === 0 && page > 1 && (page - 1) * learned.size === RESULT_WINDOW) {
         const claimed = readFragmentTotals(html).totalResults ?? learned.claimed;
@@ -507,15 +518,16 @@ export default {
             // leaves succeededOnce false, so a failing HTML fallback still
             // surfaces it instead of returning [].
             if (typeof json?.results !== 'string') {
-              throw new Error(`radancy: unexpected fragment response shape at page ${page} (results is not a string)`);
+              throw malformedPage(`radancy: unexpected fragment response shape at page ${page} (results is not a string)`);
             }
-            succeededOnce = true;
             // A clean, structured empty page is the natural end even when it
             // lands well short of the reported totals, except at the result
             // window (RESULT_WINDOW): there it is the source's refusal, and
             // TalentBrew's fragment API exposes no documented facet split to
             // route around it, so it is reported as 'source-window'.
-            return toPage(json.results, page, learned);
+            const read = toPage(json.results, page, learned);
+            succeededOnce = true; // only once the page could be read
+            return read;
           },
         });
       } catch (err) {
@@ -545,10 +557,11 @@ export default {
         delayMs: PAGE_DELAY_MS,
         fetchPage: async (page) => {
           const html = await fetchTextWithRetry(ctx, `${listUrl}?p=${page}`, { redirect: 'error', headers: { accept: 'text/html' } });
-          succeededOnce = true;
           // Past the last page the site returns no rows; a server that clamps
           // ?p= to the last page repeats ids already seen. Both end the walk.
-          return toPage(html, page, learned);
+          const read = toPage(html, page, learned);
+          succeededOnce = true;
+          return read;
         },
       });
     } catch (err) {

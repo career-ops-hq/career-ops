@@ -22,7 +22,7 @@ import { fetchJsonWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 const BOARD_HOSTS = new Set(['careers-page.com', 'www.careers-page.com']);
 const API_BASE = 'https://api.manatal.com/open/v3/career-page';
@@ -129,7 +129,7 @@ export default {
       idOf: (job) => job.url,
       // Progress is every raw row's id (hash, else numeric id), so a dropped
       // (title-less) row is not "nothing new".
-      rowId: (/** @type {any} */ r) => r?.hash ?? r?.id,
+      rowId: (/** @type {any} */ r) => fieldId(r, 'hash', 'id'),
       delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
         const json = await fetchJsonWithRetry(ctx, pageUrl(slug, page), { redirect: 'error' });

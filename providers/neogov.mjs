@@ -3,7 +3,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, contentlessPage } from './_paginate.mjs';
 
 // NEOGOV provider — public-sector and education careers sites on
 // `www.schooljobs.com` and `www.governmentjobs.com` (community colleges, school
@@ -88,11 +88,12 @@ export default {
     if (!t) throw new Error(`neogov: cannot derive agency for ${entry.name} (need an https://www.schooljobs.com/careers/<agency>[/<folder>] or governmentjobs.com careers_url)`);
 
     /** @param {number} page */
-    const fetchPage = async (page) => {
+    const fetchPage = async (page, index) => {
       const html = await fetchTextWithRetry(ctx, pageUrl(t, page), {
         redirect: 'error',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       });
+      if (typeof html !== 'string' || !html.trim()) return contentlessPage(index);
       // parseNeogovPage throws on a page that is not a NEOGOV list, so an
       // empty card list here is the page's own "no jobs" container.
       const items = parseNeogovPage(html, entry.name, t.origin);

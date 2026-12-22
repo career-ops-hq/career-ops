@@ -545,6 +545,22 @@ pages nor its own partial-on-error handling. It reads `ctx.maxPages` (the
 health probe) and `entry.max_pages` itself, so a provider never does; a legacy
 alias goes through `aliasLimits(entry, { pages: entry.old_alias })`.
 
+A page that answered but cannot be read (changed markup, a missing envelope)
+is thrown with `malformedPage(message)`, or by wrapping your parser in
+`parsePage(() => parse(body))`: page one fails the board, a later page is a
+`malformed-page` partial read. Never rethrow `walk.error`: it discards the
+pages already read. For a source that answers an empty board with no content at
+all (`{}`, a blank body), return `contentlessPage(index)`: an empty board as the
+first page, a failed page after rows. If posting links are present but no card
+parses, that is a malformed page on every page, not an empty one.
+
+An empty page that still hands out a next cursor returns `continues: true`, so
+the walk follows and counts it; never loop inside `fetchPage`. A source whose
+progress is its pager position, not its postings, checks each page with
+`pageRepeats()`, or a server that loops over pages is walked forever. Rows
+identified by more than one field use `fieldId(row, 'id', 'slug')`: bare
+fallbacks (`row.id ?? row.slug`) share one key space and can collide.
+
 Progress is judged on `rows`, never on the postings you keep: a page of rows
 your parser drops is still a page with rows, and `rowId` keys each one (a row
 with no usable id is keyed by a stable fingerprint, so a re-served page reads

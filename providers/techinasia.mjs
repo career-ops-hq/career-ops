@@ -63,7 +63,7 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { aliasLimits, paginate, reportWalks } from './_paginate.mjs';
+import { aliasLimits, paginate, reportWalks, contentlessPage } from './_paginate.mjs';
 
 const SITE_ORIGIN = 'https://www.techinasia.com';
 const SEARCH_PAGE_URL = `${SITE_ORIGIN}/jobs/search`;
@@ -348,7 +348,7 @@ export default {
       idOf: (/** @type {any} */ hit) => hitId(hit) ?? `#${JSON.stringify(hit)}`,
       rowId: hitId,
       delayMs: INTER_PAGE_DELAY_MS,
-      fetchPage: async (page) => {
+      fetchPage: async (page, index) => {
 
         const body = JSON.stringify({
           requests: [{ indexName: INDEX, params: `query=&hitsPerPage=${HITS_PER_PAGE}&page=${page}` }],
@@ -370,14 +370,15 @@ export default {
 
         // The guide's empty-body branch: a contentless answer is an empty board,
         // while an envelope carrying unexpected keys is a shape change.
-        if (json == null || Object.keys(json).length === 0) return { items: [], rows: [], next: null };
+        // Only as the first answer: after a page of hits it is a failed page.
+        if (json == null || Object.keys(json).length === 0) return contentlessPage(index);
         if (!Object.hasOwn(json, 'results')) {
           throw new Error(
             `techinasia: unexpected Algolia response on page ${page} — got keys: [${Object.keys(json).join(', ')}]`,
           );
         }
         const result = Array.isArray(json.results) ? json.results[0] : null;
-        if (!result) return { items: [], rows: [], next: null }; // `results: []` means the index answered with nothing
+        if (!result) return contentlessPage(index); // `results: []` means the index answered with nothing
         if (!Array.isArray(result.hits)) {
           throw new Error(
             `techinasia: unexpected Algolia response on page ${page} — expected results[0].hits, got keys: [${Object.keys(result).join(', ')}]`,

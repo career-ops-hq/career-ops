@@ -18,6 +18,10 @@
 // markTruncated(jobs, 'page-cap') call, a `truncated = { reason: 'job-cap' }`
 // literal, or a variable later passed to markTruncated.
 //
+// A last check fails a provider that rethrows walk.error: paginate() already
+// throws a failure with nothing read, so a rethrow only discards the pages a
+// later failure left behind.
+//
 // What it does not catch: a cap under another name (`for (let i = 0; i < 40;
 // i++)`, `LIMIT`, `while (offset < 5000)`) that is either silent or labelled
 // with a reason outside CAP_REASON_RE (e.g. joinup's 'first-page-only': it
@@ -102,3 +106,22 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_
 if (rowsDefaults.length === 0) pass('no paginated provider defaults a missing row list to [] (a malformed page is a failed page, not an empty board)');
 else fail(`providers default a missing row list to [], hiding a malformed page as the board's end:\n  ${rowsDefaults.join('\n  ')}`);
 
+
+// paginate() rethrows a first-page or probe failure itself; what it returns
+// beside walk.error are pages already read. Throwing them away for one bad
+// later page is the defect; malformedPage()/parsePage() name such a page instead.
+const RETHROWS_WALK_ERROR = new Map([
+  // Only under a health probe.
+  ['google.mjs', /if \(probing\) throw walk\.error/],
+  // Still fail the whole board on a later page whose markup changed.
+  ['deutschebahn.mjs', /markupChanged\) throw walk\.error/],
+  ['jobscz.mjs', /jobsczMarkup\) throw walk\.error/],
+  ['pracecz.mjs', /pracecFatal\) throw walk\.error/],
+]);
+const rethrows = [];
+for (const file of readdirSync(dir).filter((f) => f.endsWith('.mjs') && f !== '_paginate.mjs').sort()) {
+  const lines = readFileSync(join(dir, file), 'utf8').split('\n').filter((l) => /\bthrow walk\.error\b/.test(l));
+  for (const l of lines) if (!RETHROWS_WALK_ERROR.get(file)?.test(l)) rethrows.push(`${file}: ${l.trim()}`);
+}
+if (rethrows.length === 0) pass('no provider discards the pages it read by rethrowing walk.error');
+else fail(`providers rethrow walk.error, discarding the pages already read; use malformedPage()/parsePage():\n    ${rethrows.join('\n    ')}`);

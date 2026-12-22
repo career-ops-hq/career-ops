@@ -3,7 +3,8 @@ import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
-const { paginate: paginateRaw, reportWalks, SAFETY_CEILING_PAGES, rowFingerprint } = await import(pathToFileURL(join(ROOT, 'providers/_paginate.mjs')).href);
+const { paginate: paginateRaw, reportWalks, SAFETY_CEILING_PAGES, rowFingerprint, parsePage } = await import(pathToFileURL(join(ROOT, 'providers/_paginate.mjs')).href);
+const { withAbortScope, withConnectionScope, currentConnectionScope, currentAbortSignal } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
 const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
 const idOf = (j) => j.id;
@@ -281,7 +282,6 @@ try {
   }
   // 19. The board's watchdog deadline: stop with what was read, reported partial.
   {
-    const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
     const ac = new AbortController();
     const w = await withAbortScope(ac.signal, () => paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => {
       await new Promise((r) => setTimeout(r, 20));
@@ -311,6 +311,64 @@ try {
     if (rep.truncated?.reason === 'repeated-page' && rep.items.length === 5 && ok.truncated === null && ok.end === 'no-new-ids')
       pass('paginate: a re-served page while the source reports more is a repeated-page partial; at the total it is the board\'s end');
     else fail(`paginate repeated page: ${JSON.stringify(rep.truncated)} / ${ok.end}`);
+  }
+  // 22. max_jobs holds on every way out of the walk, a failed page with siblings in flight included.
+  {
+    const fetchPage = async (o) => {
+      if (o === 2) throw new Error('page 2 failed');
+      return { items: [{ id: `s${o}` }, { id: `s${o + 1}` }], next: o + 2, total: 20 };
+    };
+    const w = await paginate({}, { max_jobs: 3 }, { start: 0, idOf, fetchPage, parallel: { width: 4, step: (o) => o + 2 } });
+    if (w.items.length === 3 && w.truncated?.reason === 'fetch-error' && w.truncated.fetched === 3) pass('paginate: max_jobs also bounds the postings kept from pages in flight when one fails');
+    else fail(`paginate sibling max_jobs: ${w.items.length}, ${JSON.stringify(w.truncated)}`);
+  }
+  // 23. A walk that ends cancels its prefetched pages through the scope's signal, and only those.
+  {
+    const parent = new AbortController();
+    const seen = [];
+    let agent;
+    const w = await withConnectionScope(() => { agent = currentConnectionScope()?.agent; return paginate({}, {}, { start: 0, idOf, fetchPage: (o) => {
+      if (o === 0) return Promise.resolve({ items: Array.from({ length: 10 }, (_, i) => ({ id: `c${i}` })), next: 10, total: 100 });
+      if (o === 10) return Promise.resolve({ items: [{ id: 'c10' }], next: null });
+      const signal = currentAbortSignal();
+      seen.push({ signal, agent: currentConnectionScope()?.agent });
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+    }, parallel: { width: 4, step: (o) => o + 10 } }); }, { signal: parent.signal });
+    if (w.end === 'last-page' && w.items.length === 11 && seen.length === 3 && seen.every((s) => s.signal.aborted && s.agent === agent) && !parent.signal.aborted)
+      pass('paginate: a finished walk cancels the pages it prefetched, in the board\'s own pool, without aborting the board');
+    else fail(`paginate prefetch cancel: ${w.end}, ${w.items.length}, ${seen.map((s) => s.signal?.aborted)}`);
+  }
+  // 24. A prefetched page that ignores the cancel cannot hold the walk past the board's deadline.
+  {
+    const ac = new AbortController();
+    const deadlineAt = Date.now() + 400;
+    const timers = [];
+    const w = await withAbortScope(ac.signal, () => paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => {
+      if (o === 0) return { items: Array.from({ length: 10 }, (_, i) => ({ id: `h${i}` })), next: 10, total: 100 };
+      if (o === 10) return { items: [{ id: 'h10' }], next: null };
+      return new Promise((resolve) => { timers.push(setTimeout(() => resolve({ items: [], next: null }), 3000)); });
+    }, parallel: { width: 4, step: (o) => o + 10 } }), { deadlineAt });
+    const inTime = Date.now() < deadlineAt;
+    timers.forEach(clearTimeout);
+    if (inTime && w.items.length === 11) pass('paginate: a prefetched page that never settles does not hold the walk past the board\'s deadline');
+    else fail(`paginate hung prefetch: inTime=${inTime}, ${w.items.length}`);
+  }
+  // 25. An empty page that leads on is a counted request: limits and the ceiling hold, and the feed is still followed.
+  {
+    const feed = (/** @type {{ n: number }} */ calls) => async (o) => { calls.n++; return o < 3 ? { items: [], next: o + 1, continues: true } : { items: [{ id: 'far' }], next: null }; };
+    const a = { n: 0 }; const b = { n: 0 }; const c = { n: 0 };
+    const whole = await paginate({}, {}, { start: 0, idOf, fetchPage: feed(a) });
+    const sample = await paginate({}, { max_pages: 1 }, { start: 0, idOf, fetchPage: feed(b) });
+    const endless = await paginate({}, {}, { start: 0, idOf, ceiling: 5, fetchPage: async (o) => { c.n++; return { items: [], next: o + 1, continues: true }; } });
+    if (whole.items.length === 1 && whole.pages === 4 && whole.truncated === null && b.n === 1 && sample.truncated?.reason === 'entry-limit' && c.n === 5 && endless.truncated?.reason === 'safety-ceiling')
+      pass('paginate: an empty page that leads on is followed, and each one counts toward max_pages and the ceiling');
+    else fail(`paginate continues: ${whole.items.length}/${whole.pages}, ${b.n} ${JSON.stringify(sample.truncated)}, ${c.n} ${JSON.stringify(endless.truncated)}`);
+  }
+  // 26. parsePage(): a page the provider's parser refuses is named for what it is.
+  {
+    const w = await paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => (o === 0 ? { items: [{ id: 'm0' }], next: 1 } : parsePage(() => { throw new Error('markup changed'); })) });
+    if (w.items.length === 1 && w.truncated?.reason === 'malformed-page' && w.truncated.detail === 'markup changed') pass('paginate: a later page parsePage() could not read keeps the walk and is reported malformed-page');
+    else fail(`paginate parsePage: ${JSON.stringify(w.truncated)}`);
   }
 } finally {
   console.error = origErr;

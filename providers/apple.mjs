@@ -5,7 +5,7 @@
 import { fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks, scalarId } from './_paginate.mjs';
+import { paginate, reportWalks, scalarId, malformedPage } from './_paginate.mjs';
 
 // Apple provider — jobs.apple.com is a React Router SSR app with NO usable JSON API.
 //
@@ -257,7 +257,7 @@ export default {
     /** @type {unknown} */
     let firstPageError;
     let firstPageFailures = 0;
-    /** @type {unknown} a changed page shape: thrown on any page, never kept as a partial read */
+    /** @type {unknown} a changed page shape: thrown when it is a search's first page, a 'malformed-page' partial read later */
     let shapeError;
 
     for (const base of axes) {
@@ -275,10 +275,12 @@ export default {
           parsed = parseSearchPage(html, url, entry.name);
         } catch (err) {
           shapeError = err;
-          throw err;
+          throw malformedPage(err);
         }
-        const { jobs, rows, rowCount } = parsed;
-        return { rows, items: jobs, next: rowCount < PAGE_SIZE ? null : page + 1 };
+        const { jobs, rows, rowCount, total } = parsed;
+        // The total is never an end rule; it tells a re-served page (Apple still
+        // reports more) from the end of the results.
+        return { rows, items: jobs, total: total > 0 ? total : null, next: rowCount < PAGE_SIZE ? null : page + 1 };
       };
       let walk;
       try {
@@ -296,7 +298,6 @@ export default {
         walks.push({ reason: 'fetch-error', fetched: byUrl.size });
         continue;
       }
-      if (walk.error !== undefined && walk.error === shapeError) throw walk.error;
       if (walk.error !== undefined) {
         const e = walk.error;
         console.error(`⚠️  apple: ${entry.name} stopped ${base.team ? `team ${base.team}` : `"${base.search}"`} at page ${walk.pages + 1}: ${e instanceof Error ? e.message : String(e)}`);

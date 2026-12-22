@@ -35,7 +35,7 @@
 
 import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, pageRepeats } from './_paginate.mjs';
 
 const INRECRUITING_HOST_RE = /^[a-z0-9][a-z0-9-]*\.intervieweb\.it$/;
 
@@ -233,6 +233,7 @@ export default {
     // site overlaps pages). That cannot run away: the pager is followed only
     // strictly forward (below), so the page numbers are a finite, rising chain.
     // Output is still deduplicated by posting URL.
+    const repeats = pageRepeats();
     /** @param {number} page @param {Array<{url: string}>} rows */
     const pageRows = (page, rows) => rows.map((row) => ({ page, url: row.url }));
 
@@ -252,6 +253,7 @@ export default {
           return { rows: [], items: [] };
         }
         const next = parseNextPage(html);
+        repeats(rows.map((row) => row.url));
         paging = next ? parsePagingConfig(html, tenant.host) : null;
         return { rows: pageRows(1, rows), items: toJobs(rows), next };
       }
@@ -284,6 +286,11 @@ export default {
       // parses none is a broken page (reported fetch-error), not the end.
       if (rows.length === 0) assertParsedSomething(pageHtml, paging.announcesUrl);
       const following = parseNextPage(pageHtml);
+      // A second copy in a row of pages already served, with the pager still leading on, is a
+      // server looping: the rest cannot be paged to (a partial read, not the end).
+      if (repeats(rows.map((row) => row.url)) >= 2 && following && following.page > cursor.page) {
+        throw Object.assign(new Error(`page ${cursor.page} repeats pages already read`), { walkReason: 'repeated-page' });
+      }
       // A pager pointing backwards or at itself would loop forever.
       return { rows: pageRows(cursor.page, rows), items: toJobs(rows), next: following && following.page > cursor.page ? following : null };
     };

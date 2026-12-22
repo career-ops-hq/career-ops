@@ -254,6 +254,7 @@ test('lever reads a board bigger than the old 64 MiB aggregate bound whole', asy
 test('lever shrink retries are part of one page: a 2-page probe reads two shrunk pages, silently', async () => {
   const warns = [];
   const warn = console.warn; console.warn = (m) => warns.push(String(m));
+  const error = console.error; console.error = (m) => warns.push(String(m)); // reportWalks() writes here
   try {
     // Every page of 100 or 50 is too large; pages of 25 succeed full, so the
     // board never ends on its own and only the probe bound stops it.
@@ -271,8 +272,8 @@ test('lever shrink retries are part of one page: a 2-page probe reads two shrunk
     const out = await lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, ctx);
     assert.equal(out.length, 50);
     assert.equal(out.truncated, undefined);
-    assert.equal(warns.length, 0);
-  } finally { console.warn = warn; }
+    assert.deepEqual(warns, []);
+  } finally { console.warn = warn; console.error = error; }
 });
 
 test('lever probe that exhausts shrink retries with nothing read throws, quietly otherwise', async () => {

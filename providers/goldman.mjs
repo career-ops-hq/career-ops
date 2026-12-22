@@ -5,7 +5,7 @@
 import { fetchJsonWithRetry } from './_http.mjs';
 import { identityId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 // Goldman Sachs provider. Goldman's careers site (higher.gs.com) is a Next.js
 // app whose role search calls a public, logged-out GraphQL endpoint:
@@ -197,7 +197,7 @@ export default {
 
     const walk = await paginate(ctx, entry, {
       start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
-      rowId: (/** @type {any} */ it) => it?.externalSource?.sourceId ?? it?.roleId,
+      rowId: (/** @type {any} */ it) => fieldId(it?.externalSource, 'sourceId') ?? fieldId(it, 'roleId'),
     });
     const jobs = reportWalks(walk.items, 'goldman', entry.name, [walk.truncated]);
     return jobs;

@@ -31,7 +31,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 
 const API = 'https://api.uhigher.com/api/v1';
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.uhigher\.com$/;
@@ -143,7 +143,7 @@ export default {
         const json = await fetchJsonWithRetry(ctx, `${API}/jobs_and_alternative_jobs?company=${companyId}&publishOnHigher=1&status=active&limit=${PAGE_SIZE}&page=${page}`, opts);
         const rows = json && typeof json === 'object' && Array.isArray(json.data) ? json.data : null;
         if (!rows) {
-          throw new Error(`candidateportal: unexpected jobs response — expected data[], got: [${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}]`);
+          throw malformedPage(`candidateportal: unexpected jobs response — expected data[], got: [${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}]`);
         }
         /** @type {import('./_types.js').Job[]} */
         const items = [];

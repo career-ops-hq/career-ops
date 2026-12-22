@@ -3,7 +3,7 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { paginate, reportWalks, contentlessPage } from './_paginate.mjs';
 
 // SchoolSpring provider — K-12 districts hosted at `<district>.schoolspring.com`.
 // tracked_companies: (one entry = one district). Auto-detects from careers_url.
@@ -95,11 +95,12 @@ export default {
       idOf: (job) => job.url,
       rowId: (row) => row?.jobId,
       delayMs: INTER_PAGE_DELAY_MS,
-      fetchPage: async (page) => {
+      fetchPage: async (page, index) => {
         // No catch: a first-page or probe rejection (including the probe's
         // ProbePageBudgetReached) propagates unwrapped; a later-page failure
         // keeps what was read, reported partial (providers/_paginate.mjs).
         const json = await fetchJsonWithRetry(ctx, pageUrl(host, page), { redirect: 'error' });
+        if (json == null || (typeof json === 'object' && Object.keys(json).length === 0)) return contentlessPage(index);
         const list = parseSchoolSpringPage(json, entry.name, `https://${host}`);
         return { items: list.jobs, rows: list.rows, next: list.rawCount < PAGE_SIZE ? null : page + 1 };
       },
