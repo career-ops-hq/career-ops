@@ -1066,7 +1066,7 @@ var trackerHeaderAliases = map[string]string{
 	"pontuacao": "score", "bewertung": "score",
 	"status": "status", "statut": "status", "stato": "status", "durum": "status",
 	"estado": "status",
-	"pdf": "pdf", "materials": "pdf", "report": "report", "rapor": "report",
+	"pdf":    "pdf", "materials": "pdf", "report": "report", "rapor": "report",
 	"informe": "report", "bericht": "report", "rapport": "report",
 	"relatório": "report", "relatorio": "report",
 	"apply link": "applylink", "apply": "applylink",
