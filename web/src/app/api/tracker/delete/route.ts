@@ -4,7 +4,7 @@ import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
 import { readJsonObject } from "@/lib/json-body";
-import { isDisplayedJob, numberMoved } from "@/lib/displayed-job.mjs";
+import { findDisplayedJob, isDisplayedJob } from "@/lib/displayed-job.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,8 +59,14 @@ export async function POST(req: Request) {
   // A deleted row's number can go to the next merged job, so a page left open
   // may name another application by now. Checked on the preview and again on
   // the delete, right before the script starts.
-  if (job !== undefined && numberMoved(readApplications(), num, job)) {
-    return Response.json({ error: "The tracker row changed. Reload and choose again.", code: "row-changed" }, { status: 409 });
+  if (job !== undefined) {
+    const found = findDisplayedJob(readApplications(), num, job);
+    if (found === "moved") {
+      return Response.json({ error: "The tracker row changed. Reload and choose again.", code: "row-changed" }, { status: 409 });
+    }
+    if (found === "gone") {
+      return Response.json({ error: `No application numbered ${num} in your tracker. Reload and choose again.` }, { status: 404 });
+    }
   }
   if (!dryRun) deleting = true;
 

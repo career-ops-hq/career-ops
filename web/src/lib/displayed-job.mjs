@@ -18,11 +18,14 @@ export function isDisplayedJob(value) {
 }
 
 /**
- * True when no row numbered `n` is the displayed one any more. False when no row
- * carries the number at all (tracker.mjs reports that itself), and when one of
- * several rows with the number is the displayed one.
+ * Where the displayed job is now: "here" when a row numbered `n` still is that
+ * job (one of several is enough), "moved" when the number belongs to another
+ * row, "gone" when no row the app can read carries it. "gone" is a refusal too:
+ * tracker.mjs matches the number cell alone, so it would still delete a row that
+ * is too short to be read here, and nobody has seen which job that is.
  */
-export function numberMoved(applications, n, job) {
+export function findDisplayedJob(applications, n, job) {
   const rows = applications.filter((app) => Number(app.n) === Number(n));
-  return rows.length > 0 && !rows.some((app) => CELLS.every((cell) => (app[cell] ?? "") === job[cell]));
+  if (!rows.length) return "gone";
+  return rows.some((app) => CELLS.every((cell) => (app[cell] ?? "") === job[cell])) ? "here" : "moved";
 }

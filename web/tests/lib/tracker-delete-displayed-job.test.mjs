@@ -109,6 +109,20 @@ test("a row that is already gone is still the 404 it was", async () => {
   assert.equal((await post({ n: "2", expectJob })).status, 404);
 });
 
+test("a row too short for the page to read is not deleted in place of the displayed job", async () => {
+  const expectJob = await shown("2");
+  // A hand edit left #2 with too few cells: the web app doesn't list it, but
+  // tracker.mjs, which looks at the number cell alone, would delete it.
+  const beta = "| 2 | 2026-02-02 | Fixture Beta | Designer | N/A | Evaluated | ❌ | - | |";
+  writeFileSync(tracker, readFileSync(tracker, "utf8").replace(beta, "| 2 | 2026-03-01 | Fixture Gamma | Analyst |"));
+  for (const dryRun of [true, false]) {
+    const { status, body } = await post({ n: "2", dryRun, expectJob });
+    assert.equal(status, 404, JSON.stringify(body));
+    assert.match(body.error, /Reload/);
+  }
+  assert.deepEqual(companies(), ["Fixture Alpha", "Fixture Gamma"]);
+});
+
 test("an unusable expectJob is a 400, never a silently dropped guard", async () => {
   for (const expectJob of [null, "Fixture Beta", 2, [], {}, { company: "Fixture Beta" }]) {
     const { status, body } = await post({ n: "2", expectJob });
