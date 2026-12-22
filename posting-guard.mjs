@@ -1982,7 +1982,7 @@ const BLOCK_HEADING = String.raw`#{1,4}[ \t]*(?:(?:Block[ \t]+)?[A-H](?![A-Za-z0
 // "clean" has to stand alone or lead into its reason, so "Integrity: clean energy
 // is what we stand for" and "Integrity: flagged by two reviews" stay.
 const EMOJI = String.raw`[\p{Extended_Pictographic}\p{Regional_Indicator}][\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200D\uFE0F]*`;
-const TIER_LABEL = String.raw`(?:posting[ \t]+)?legitimacy[*_\x60 \t]*(?:[:|=—–]|-[ \t])`;
+const TIER_LABEL = String.raw`(?:posting[ \t]+)?legitimacy(?:[*_\x60]|[^\S\r\n])*(?:[:|=—–]|-[ \t])`;
 const INTEGRITY_LABEL_LINE = new RegExp(
   String.raw`^[ \t>*+#|_\[\x60•-]*(?:(?:[ x]\]|\d+[.)])[ \t][*_\x60|\[ \t]*)?(?:${EMOJI}[*_\x60 \t]*)?`
     + String.raw`(?:posting[ \t]+)?(?:guard[ \t]+)?integrity(?:[ \t]+(?:verdict|check|status))?(?:[*_\x60 \t]*\([^()\n]{0,40}\))?`
