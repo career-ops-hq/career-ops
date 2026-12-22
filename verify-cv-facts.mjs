@@ -4808,7 +4808,8 @@ function sourceSpellsFact(sourceText, value) {
 /**
  * @param {string} targetText generated candidate-facing HTML/Markdown/text
  * @param {{ sourcePaths?: string[], requiredSourcePaths?: string[], planTexts?: string[], configPath?: string, cwd?: string }} options
- *   requiredSourcePaths: sources that must be included, readable and non-empty.
+ *   requiredSourcePaths: sources that must be included, readable and non-empty
+ *   after extracting the LaTeX body (other source formats are unchanged).
  *   Their required check and claim extraction use the same single file read.
  *   planTexts: what the candidate wrote for one document, such as the answers
  *   for a cover letter. They support only a number the document states as a
@@ -5270,7 +5271,11 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
-
+  // The LaTeX body can still be empty: a required .tex holding only a
+  // preamble, comments or a macro body is no evidence for anything.
+  for (const [index, body] of sourceTexts.entries()) {
+    if (required.has(paths[index]) && !body.trim()) throw new Error(`Required fact source is empty: ${paths[index]}`);
+  }
   const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
