@@ -16,8 +16,7 @@ import { readFileSync, existsSync, readdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { chromium } from './lib/hardened-chromium.mjs';
-import { execFileSync, execFile } from 'child_process';
-import { promisify } from 'util';
+import { execFileSync } from 'child_process';
 import { rejectPrivateOrInvalid, checkUrlLiveness, LIVENESS_CONTEXT_OPTIONS } from './liveness-browser.mjs';
 import { isClosureEvidence } from './liveness-core.mjs';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
@@ -33,7 +32,6 @@ import {
   normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
 } from './lib/tracker-addition.mjs';
 import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
-const execFileAsync = promisify(execFile);
 const BROWSER_PROCESS_ENV = snapshotBrowserProcessEnv();
 try {
   const { config } = await import('dotenv');
@@ -47,6 +45,9 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { writeEvaluationArtifactPair } from './persist-evaluation-report.mjs';
+import {
+  formatReportNumber, releaseReportNumbers, reserveReportNumbers,
+} from './reserve-report-num.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
@@ -245,11 +246,6 @@ function readFile(path, label) {
     process.exit(1);
   }
   return readFileSync(path, 'utf-8').trim();
-}
-
-async function nextReportNumber() {
-  const { stdout } = await execFileAsync(process.execPath, [join(ROOT, 'reserve-report-num.mjs')], { encoding: 'utf-8' });
-  return stdout.trim();
 }
 
 let systemPromptTemplate;
@@ -491,6 +487,7 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     return { line: newLine, processed: true, outcome: 'dead-posting' };
   }
 
+  let reservedNumbers = [];
   try {
     let jdText;
     try {
@@ -536,7 +533,11 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
     const archetype = summary.archetype || 'unknown';
     const legitimacy = parseLegitimacy(summary.legitimacy || 'unknown');
 
-    const num = await nextReportNumber();
+    // In-process, so the sentinel is released below. The CLI held it after it
+    // exited: each success left NNN-RESERVED.md beside its report, and a failed
+    // save left the number taken with no report.
+    reservedNumbers = await reserveReportNumbers(1, { rootDir: DATA_ROOT, reportsDir: PATHS.reports });
+    const num = formatReportNumber(reservedNumbers[0]);
     // LOCAL calendar day (#3070). This one value becomes three things that have to
     // agree with each other and with the user's calendar: the report FILENAME
     // ({num}-{slug}-{today}.md), the report's own `**Date:**` header, and the date
@@ -588,6 +589,14 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
   } catch (err) {
     console.error(`❌ Failed processing ${url}: ${err.message}`);
     return { line, processed: false }; // Leave unchecked
+  } finally {
+    if (reservedNumbers.length > 0) {
+      try {
+        await releaseReportNumbers(reservedNumbers, { rootDir: DATA_ROOT, reportsDir: PATHS.reports });
+      } catch (err) {
+        console.warn(`⚠️ Could not release report reservation: ${err.message}`);
+      }
+    }
   }
 }
 
