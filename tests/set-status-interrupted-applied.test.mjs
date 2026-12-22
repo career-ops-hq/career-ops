@@ -94,10 +94,28 @@ test('a hand-written ledger spelling counts as Applied', (t) => {
   assert.equal(sandbox(t, { ledger, followups: PIN }).run('Applied').stderr, '');
 });
 
-test('the commands name the role when two rows share a number', (t) => {
-  const sb = sandbox(t, { extraRow: '| 1 | 2026-06-01 | Globex | Analyst | 4.0/5 | Evaluated | ❌ | — | — |\n' });
-  const { stderr } = sb.run('Applied', '--role', 'Engineer');
-  assert.match(stderr, /--row 1 --role "Engineer" Applied --repair-status-log/);
+test('the printed day is --on, then the notes, then the history', (t) => {
+  const ledger = LEDGER_ROW.replace('2026-06-02', '2026-06-20');
+  const day = (options, ...args) => sandbox(t, { ledger, ...options }).run('Applied', ...args)
+    .stderr.match(/--repair-followup --on (\S+)$/m)?.[1];
+  assert.equal(day({}), '2026-06-20');
+  // A move recorded late: the notes hold the day the application was sent.
+  assert.equal(day({ notes: 'Applied 2026-06-05' }), '2026-06-05');
+  assert.equal(day({ notes: 'Applied 2026-06-05' }, '--on', '2026-06-03'), '2026-06-03');
+  assert.equal(day({ notes: 'Applied 2026-02-31' }), '2026-06-20');
+});
+
+test('nothing is claimed about a row whose number another row shares', (t) => {
+  // The history and follow-up below could belong to either row, and so could
+  // their absence. No command is printed: the repairs go by number too.
+  const other = '| 1 | 2026-06-01 | Globex | Analyst | 4.0/5 | Evaluated | ❌ | — | — |\n';
+  for (const written of [{}, { ledger: LEDGER_ROW, followups: PIN }]) {
+    const { json, stderr } = sandbox(t, { extraRow: other, ...written }).run('Applied', '--role', 'Engineer');
+    assert.equal(json.statusLogMissing, undefined);
+    assert.equal(json.followupMissing, undefined);
+    assert.match(stderr, /Several rows are #1, .* not checked/);
+    assert.doesNotMatch(stderr, /--repair-/);
+  }
 });
 
 test('a complete row is retried silently', (t) => {

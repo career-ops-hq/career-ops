@@ -869,6 +869,7 @@ let statusLogged = false;
 let statusLogRepaired = false;
 let statusLogRepair = null;
 let retriedApplied = false;
+let numberShared = false;
 let statusLogMissing = false;
 let loggedAppliedDate = null;
 const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null;
@@ -1099,7 +1100,10 @@ try {
   // row that gets a new note here is an ordinary edit, not a retry.
   retriedApplied = !undone && !flags.keepStatus && !flags.dryRun
     && newStatus === 'Applied' && !statusChanged && !noteChanged;
-  if (retriedApplied) {
+  // The ledger and the follow-ups know a row by its number only. When two rows
+  // share it, neither can show which of them is missing something.
+  numberShared = rows.filter(row => row.num === target.num).length > 1;
+  if (retriedApplied && !numberShared) {
     try {
       const last = readLedgerTimeline(target.num).at(-1);
       if (last?.to === 'Applied') loggedAppliedDate = last.date;
@@ -1155,7 +1159,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
 // Seeding runs after the status is saved, so a run killed while it waited for
 // the follow-ups lock leaves none. It is reported, not seeded: the user may
 // have removed the follow-up on purpose.
-const followupMissing = retriedApplied && !flags.repairFollowup
+const followupMissing = retriedApplied && !numberShared && !flags.repairFollowup
   && await isFollowupMissing(target.num, { trackerPath: APPS_FILE });
 
 // An undo that takes the row back out of Applied takes back the pin that move
@@ -1227,13 +1231,21 @@ if (!undone && statusChanged && !flags.dryRun && oldLabel !== newStatus && state
   console.warn(`⚠ #${target.num} was ${oldLabel}, a terminal state. Reopened as ${newStatus}.`);
 }
 
+if (retriedApplied && numberShared) {
+  console.warn(`⚠ Several rows are #${target.num}, so its status log and follow-up were not checked. node verify-pipeline.mjs lists the rows and how to renumber one.`);
+}
+
 // Both commands carry the day of the application. Without it the follow-up is
 // counted from the row's own date, which is often the day it was evaluated.
+// The order is the seeder's: --on, the notes, the status cell. The ledger is
+// last, because a move recorded late is logged on the day it was recorded.
 if (statusLogMissing || followupMissing) {
-  const sharedNumber = rows.filter(row => row.num === target.num).length > 1;
-  const command = `node set-status.mjs --row ${target.num}${sharedNumber ? ` --role "${target.role}"` : ''} Applied`;
-  const day = loggedAppliedDate ?? 'YYYY-MM-DD';
-  const dayHint = loggedAppliedDate ? '' : ' (the day you applied)';
+  const { parseAppliedDate } = await import('./followup-cadence.mjs');
+  const notesDate = parseAppliedDate(await notesForRepair(target.num, authoredNotes), { requireValidCalendarDate: true });
+  const appliedDay = flags.on || notesDate || cellAppliedDate || loggedAppliedDate;
+  const command = `node set-status.mjs --row ${target.num} Applied`;
+  const day = appliedDay || 'YYYY-MM-DD';
+  const dayHint = appliedDay ? '' : ' (the day you applied)';
   if (statusLogMissing) {
     console.warn(`⚠ #${target.num} is Applied, but the status log does not show that move. To record it: ${command} --repair-status-log --on ${day}${dayHint}`);
   }
