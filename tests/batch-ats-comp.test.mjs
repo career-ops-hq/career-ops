@@ -14,7 +14,8 @@ import { tmpdir } from 'node:os';
 import { ROOT, getBash, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { lineCompensation, parsePending } from '../sync-batch-input.mjs';
-import { applyAtsComp, readMachineSummary } from '../lib/comp-fields.mjs';
+import { applyAtsComp } from '../lib/comp-fields.mjs';
+import { loadMachineSummary } from '../lib/machine-summary.mjs';
 
 const SRC = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf-8').replace(/\r\n/g, '\n');
 const FN = SRC.match(/^apply_ats_comp\(\) \{\n[\s\S]*?\n\}\n/m);
@@ -46,7 +47,7 @@ test('parsePending carries the compensation cell into notes after the labels', (
 test('applyAtsComp fills a report that states no pay', () => {
   const next = applyAtsComp(report('score: 4.1\nadvertised_comp: null'), '120000-160000 USD');
   assert.ok(next);
-  const ms = readMachineSummary(next);
+  const ms = loadMachineSummary(next);
   assert.equal(ms.comp_min, 120000);
   assert.equal(ms.comp_max, 160000);
   assert.equal(ms.comp_currency, 'USD');
@@ -93,7 +94,7 @@ test('apply_ats_comp writes the notes figure into the numbered report only', { s
   const blank = report('advertised_comp: null');
   const out = runApply({ '042-example-co-2026-01-01.md': blank, '042-RESERVED.md': '', '043-other-2026-01-01.md': blank },
     'note: curated | ats_comp=120000-160000 USD');
-  assert.equal(readMachineSummary(out['042-example-co-2026-01-01.md']).comp_min, 120000);
+  assert.equal(loadMachineSummary(out['042-example-co-2026-01-01.md']).comp_min, 120000);
   assert.equal(out['042-RESERVED.md'], '');
   assert.equal(out['043-other-2026-01-01.md'], blank);
 });
@@ -108,7 +109,7 @@ test('apply_ats_comp reads the appended cell, not ats_comp= text inside a note',
   const blank = report('advertised_comp: null');
   const out = runApply({ '042-example-co-2026-01-01.md': blank },
     'note: previous ats_comp=90000 USD | ats_comp=120000-160000 USD');
-  assert.equal(readMachineSummary(out['042-example-co-2026-01-01.md']).comp_min, 120000);
+  assert.equal(loadMachineSummary(out['042-example-co-2026-01-01.md']).comp_min, 120000);
 });
 
 test('apply_ats_comp ignores ats_comp= that appears only inside a note', { skip: !FN }, () => {

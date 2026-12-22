@@ -16,6 +16,7 @@
  *   - a target path that did not materialize makes apply exit 1 with
  *     "Update incomplete", not "Update complete" (#1998)
  *   - a kept local edit to a system file stays out of the update commit (#2337)
+ *   - `--force` does not overwrite a file a template pack installed (#5951)
  *
  * Same harness as updater-expect-sha-e2e.test.mjs: the installation is a copy
  * of this tree, the upstream is a local bare repository reached through
@@ -173,8 +174,9 @@ cp.execSync = function (command) {
 
   // ── #3052: a target older than the installed version is refused ──────────
   {
-    if (min === 0) throw new Error(`installed VERSION ${installedVersion} has no older minor to publish — pick another older version`);
-    publish(`${maj}.${min - 1}.0`);
+    // X.0.0 has no older minor: the previous major is older too.
+    if (min === 0 && maj === 0) throw new Error(`installed VERSION ${installedVersion} has no older version to publish`);
+    publish(min > 0 ? `${maj}.${min - 1}.0` : `${maj - 1}.99.0`);
     const r = apply(inst);
     if (r.status !== 0 && /is older than installed .*refusing/.test(r.stdout + r.stderr) && !/Update complete/.test(r.stdout) && state(inst) === before) {
       pass('a target older than the installed version is refused and no tracked file changed (#3052)');
@@ -259,6 +261,59 @@ cp.execSync = function (command) {
     }
     reset(inst);
     rmSync(join(inst, `${DIR_SYSTEM_FILE}.bak`), { force: true });
+  }
+
+  // ── #5951: a release that ships a path an installed template pack holds ────
+  {
+    const PACK_FILE = 'templates/e2e-pack/cv-template.e2e.html';
+    const mine = '<h1>the pack\'s file</h1>\n';
+    const lock = (key) => JSON.stringify({ lockfileVersion: 1, checkouts: { [key]: { 'e2e-pack': { files: { [PACK_FILE]: 'sha256-x' } } } } });
+    git(work, 'checkout', '-q', '--detach', installedSha);
+    writeFileSync(join(work, 'VERSION'), `${next}\n`);
+    mkdirSync(join(work, dirname(PACK_FILE)), { recursive: true });
+    writeFileSync(join(work, PACK_FILE), '<h1>upstream\'s file</h1>\n');
+    // templates/*/ is gitignored, so a plain add would ship no collision.
+    git(work, 'add', '-f', 'VERSION', PACK_FILE);
+    git(work, 'commit', '-q', '-m', `release ${next}`);
+    const target = git(work, 'rev-parse', 'HEAD');
+    git(work, 'push', '-q', '--force', 'origin', `${target}:refs/heads/main`);
+    git(bare, 'cat-file', '-e', `${target}:${PACK_FILE}`);
+
+    const dataRoot = join(base, 'pack-data-root');
+    mkdirSync(dataRoot);
+    // The suite pins CAREER_OPS_ROOT at a sandbox, so each run names its data root.
+    const forceApply = (root) => run(inst, ['apply', '--force', '--confirm', '--channel', 'main'], { CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' });
+    for (const [label, lockDir, key] of [
+      ['in the checkout', inst, '.'],
+      ['in a separate data root', dataRoot, '../inst'],
+    ]) {
+      mkdirSync(join(inst, dirname(PACK_FILE)), { recursive: true });
+      writeFileSync(join(inst, PACK_FILE), mine);
+      writeFileSync(join(lockDir, 'templates.lock'), lock(key));
+      const r = forceApply(lockDir);
+      const out = r.stdout + r.stderr;
+      const kept = existsSync(join(inst, PACK_FILE)) ? readFileSync(join(inst, PACK_FILE), 'utf-8') : null;
+      if (r.status === 0 && kept === mine && versionOf(inst) === next
+        && !existsSync(join(inst, `${PACK_FILE}.bak`)) && out.includes(`Keeping installed template pack file(s): ${PACK_FILE}`)) {
+        pass(`--force keeps an installed pack file a release also ships, with templates.lock ${label} (#5951)`);
+      } else {
+        fail(`--force did not keep the installed pack file, templates.lock ${label} (status ${r.status}, file ${JSON.stringify(kept)}) ${tail(r)}`);
+      }
+      rmSync(join(lockDir, 'templates.lock'), { force: true });
+      rmSync(join(inst, dirname(PACK_FILE)), { recursive: true, force: true });
+      reset(inst);
+    }
+
+    // A lock that cannot be read could be hiding pack files: nothing is written.
+    writeFileSync(join(inst, 'templates.lock'), '{ not json');
+    const r = forceApply(inst);
+    if (r.status !== 0 && /templates\.lock .*Refusing to update/.test(r.stdout + r.stderr) && state(inst) === before) {
+      pass('an unreadable templates.lock stops the update and no tracked file changed (#5951)');
+    } else {
+      fail(`an unreadable templates.lock did not stop the update cleanly (status ${r.status}) ${tail(r)}`);
+    }
+    rmSync(join(inst, 'templates.lock'), { force: true });
+    reset(inst);
   }
 
   // ── #1998: a target path that did not materialize fails the update ───────

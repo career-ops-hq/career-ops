@@ -19,6 +19,8 @@
  *                                     # Apply update after explicit confirmation.
  *                                     # Default channel: the newest published
  *                                     # release tag, not main's current tip.
+ *   node update-system.mjs apply --confirm --expect-ref career-ops-v2.0.0
+ *                                     # Stop if the offered target changed.
  *   node update-system.mjs apply --force --confirm
  *                                     # …and overwrite system files this
  *                                     # install edited locally (#2337). Without
@@ -416,6 +418,7 @@ export const USER_PATHS = [
   '.env',
   'cv.md',
   'config/profile.yml',
+  'config/privacy.yml',
   'modes/_profile.md',
   'modes/_custom.md',
   'modes/_brief.md',
@@ -3033,6 +3036,49 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
   return merged;
 }
 
+/**
+ * The template pack files `templates.mjs` installed in the checkout `root`, as
+ * templates.lock in the data root records them (#5951). They are the user's
+ * (DATA_CONTRACT.md), but they sit under `templates/`, a SYSTEM_PATHS entry, so
+ * no USER_PATHS prefix can name them. The lock is read here and not through
+ * lib/templates-install.mjs: mid-update, a module the target just replaced can
+ * import one that is not checked out yet. A path outside its own
+ * `templates/<id>/` is ignored, so a lock cannot hold back a system file.
+ *
+ * @param {{root?: string, dataRoot?: string}} [ctx]
+ * @returns {string[]} repo-relative paths, whether or not each is on disk
+ * @throws when the lock exists but cannot be read: it could name any file
+ */
+export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
+  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const refuse = (reason, cause) => new Error(
+    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack; fix the lock or move it aside.`,
+    { cause },
+  );
+  let lock;
+  try {
+    lock = JSON.parse(readFileSync(join(dataRoot, 'templates.lock'), 'utf8'));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return [];
+    throw refuse(`could not be read (${err.message})`, err);
+  }
+  if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
+  const found = [];
+  for (const [key, packs] of Object.entries(lock.checkouts)) {
+    // Records are grouped by the checkout's path from the data root.
+    let here = false;
+    try { here = realpathSync(resolve(realpathSync(dataRoot), key)) === realpathSync(root); } catch { /* that checkout is gone */ }
+    if (!here) continue;
+    for (const [id, record] of Object.entries(packs)) {
+      if (!isObject(record?.files)) throw refuse(`has an invalid record for pack "${id}"`);
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) continue;
+      found.push(...Object.keys(record.files).filter((file) =>
+        file.startsWith(`templates/${id}/`) && pathPosix.normalize(file) === file));
+    }
+  }
+  return [...new Set(found)].sort();
+}
+
 export function staleSystemFiles(localFiles, remoteFiles, systemPaths, userPaths = USER_PATHS, configuredVariants = {}) {
   const remote = new Set([...remoteFiles].map(normalizeRepoPath));
   if (remote.size === 0) return [];
@@ -5520,9 +5566,27 @@ export function newerThanTarget(local, targetRef) {
  *   tag verbatim (e.g. `career-ops-v1.32.0`) or the literal `main`.
  */
 export async function resolveTargetRef(argv, env, ctx = {}) {
+  // A session offer can go stale before confirmation. Compare it with the
+  // normal channel resolution so the flag can never select a tag to install.
+  const expected = argvFlagValue(argv, '--expect-ref');
+  if (expected !== undefined) {
+    if (argv.filter(arg => arg === '--expect-ref' || arg.startsWith('--expect-ref=')).length > 1) {
+      throw new Error('Supply --expect-ref only once.');
+    }
+    if (expected !== 'main' && !RELEASE_TAG_RE.test(expected)) {
+      throw new Error('--expect-ref needs main or a career-ops-vX.Y.Z release tag.');
+    }
+  }
+  const checkOffer = (resolved) => {
+    if (expected !== undefined && expected !== resolved) {
+      throw new Error(`Update target changed from ${expected} to ${resolved}. Check again and confirm the new target.`);
+    }
+    return resolved;
+  };
+
   const runCurlGet = ctx.curlGet || curlGet;
   if (resolveChannel(argv, env) === 'main') {
-    return 'main';
+    return checkOffer('main');
   }
 
   const releaseRaw = await runCurlGet(RELEASES_API, [
@@ -5564,7 +5628,7 @@ export async function resolveTargetRef(argv, env, ctx = {}) {
       'Retry, or run with --channel main to update from the latest commit on main instead.',
     );
   }
-  return tagName;
+  return checkOffer(tagName);
 }
 
 // ── DISMISS MARKER ──────────────────────────────────────────────
@@ -5782,6 +5846,8 @@ async function latestRelease(runCurlGet) {
  * Whenever a target was resolved (up-to-date, dismissed, update-available),
  * the answer also carries `web`: webComponentStatus() for the same target
  * (#3269). `status` stays about the core; `web` says whether web/ is behind.
+ * An offer names its own target_ref even without web/. On main the latest
+ * release notes can describe a different target entirely.
  *
  * @param {string[]} argv
  * @param {NodeJS.ProcessEnv} env
@@ -5801,7 +5867,10 @@ export async function checkStatus(argv, env, ctx = {}) {
   const web = await webComponentStatus(latest.tagName, webCtx);
   if (compareVersions(local, remote) >= 0) return { status: 'up-to-date', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
   if (dismissalCovers(marker, remote, latest.publishedAt)) return { status: 'dismissed', local, remote, ...(localSha ? { local_sha: localSha } : {}), web };
-  return { status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}), reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web };
+  return {
+    status: 'update-available', local, remote, ...(localSha ? { local_sha: localSha } : {}),
+    target_ref: latest.tagName, reason: 'version-changed', changelog: latest.changelog.slice(0, 500), web,
+  };
 }
 
 /**
@@ -5965,6 +6034,7 @@ async function checkMainChannel(local, marker, runCurlGet, localSha, runGitProbe
     status: 'update-available',
     local,
     remote,
+    target_ref: 'main',
     reason: systemTreeDrift
       ? 'system-files-changed'
       : (compareVersions(local, remote) < 0 ? 'version-changed' : 'main-commit-unresolved'),
@@ -6945,6 +7015,12 @@ async function apply() {
     for (const warning of configuredSnapshot.warnings) console.log(`Warning: ${warning}`);
     const configuredReferencePaths = configuredSnapshot.localFiles;
     const configuredAtRisk = configuredSnapshot.preservedPaths;
+    // Installed template pack files are the user's, so not even --force takes a
+    // release's version of one. One that is not on disk has nothing to keep.
+    const packFiles = installedPackFiles({ dataRoot });
+    const shippedTemplates = new Set(configuredVariantRemoteFiles);
+    const packAtRisk = packFiles.filter((file) =>
+      shippedTemplates.has(file) && lstatSync(join(ROOT, ...file.split('/')), { throwIfNoEntry: false }));
 
     // 3b. Local edits to system files (#2337). The checkout is a raw overwrite,
     // so anything this install fixed locally and upstream has not adopted is
@@ -7050,7 +7126,7 @@ async function apply() {
     const atRisk = mergePathLists(
       locallyModifiedSystemFiles(updatePaths, targetCommit).filter((file) => !overlayHandled.has(file)),
       overlayKept.map((r) => r.file),
-    );
+    ).filter((file) => !packAtRisk.includes(file));
     if (atRisk.length > 0) {
       console.log('');
       console.log(`${atRisk.length} system file(s) differ from upstream because THIS install changed them:`);
@@ -7077,6 +7153,10 @@ async function apply() {
     if (configuredAtRisk.length > 0) {
       preservedPaths.push(...configuredAtRisk.filter((file) => !preservedPaths.includes(file)));
       console.log(`Keeping configured template variant(s) with local content: ${configuredAtRisk.join(', ')}`);
+    }
+    if (packAtRisk.length > 0) {
+      preservedPaths.push(...packAtRisk.filter((file) => !preservedPaths.includes(file)));
+      console.log(`Keeping installed template pack file(s): ${packAtRisk.join(', ')}`);
     }
     // A preserved file is not checked out or staged, so a merge written into
     // it would be left uncommitted; it keeps its local version instead.
@@ -7295,7 +7375,7 @@ async function apply() {
         // so a preserved file with no upstream counterpart was backed up to
         // .bak by the block above and then unlinked by this one in the same run.
         const staleCandidates = staleSystemFiles(
-          localFiles, remoteFiles, updatePaths, mergePathLists(manifestUserPaths, preservedPaths), configuredVariants,
+          localFiles, remoteFiles, updatePaths, mergePathLists(manifestUserPaths, preservedPaths, packFiles), configuredVariants,
         );
         for (const f of staleCandidates) {
           if (isReferencedByPreservedFile(
@@ -8425,7 +8505,7 @@ if (isCli) {
       case 'rollback': rollback(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch]|rollback [--force]|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

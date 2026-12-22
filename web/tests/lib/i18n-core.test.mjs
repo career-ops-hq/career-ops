@@ -53,3 +53,20 @@ test("translate() and intlLocale() agree with makeT", () => {
   assert.equal(translate("en", "Save"), makeT("en")("Save"));
   assert.equal(intlLocale("en"), "en-US");
 });
+
+test("Norwegian Bokmål (nb) locale normalises nb_NO.UTF-8, translates strings, plurals, and contexts", () => {
+  assert.equal(isLocale("nb"), true);
+  assert.equal(normalizeLocale("nb"), "nb");
+  assert.equal(normalizeLocale("nb-NO"), "nb");
+  assert.equal(normalizeLocale("nb_NO.UTF-8"), "nb");
+  assert.equal(normalizeLocale("no"), "nb");
+  assert.equal(intlLocale("nb"), "nb-NO");
+
+  const nb = makeT("nb");
+  assert.equal(nb("Today"), "I dag");
+  assert.equal(nb("Applied"), "Søkt");
+  assert.equal(nb.ctx("star", "Action"), "Handling");
+  assert.equal(nb.n(1, "{n} day ago", "{n} days ago"), "1 dag siden");
+  assert.equal(nb.n(3, "{n} day ago", "{n} days ago"), "3 dager siden");
+  assert.equal(nb("Untranslated future string"), "Untranslated future string");
+});

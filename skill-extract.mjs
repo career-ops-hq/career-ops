@@ -51,7 +51,7 @@ export const SKILL_TOKENS = [
   'Ansible', 'Helm', 'Jenkins', 'GitHub Actions', 'GitLab CI', 'Git', 'CI/CD', 'CICD',
   'Prometheus', 'Grafana', 'Datadog', 'Supabase', 'Inngest', 'Linux',
   // Data / ML / AI
-  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark',
+  'PyTorch', 'TensorFlow', 'scikit-learn', 'Scikit Learn', 'Pandas', 'NumPy', 'Spark', 'PySpark',
   'Airflow', 'dbt', 'MLOps', 'MLflow', 'LangChain', 'LlamaIndex',
   'Hugging Face', 'RAG', 'LLMs?', 'Prompt Engineering',
   'Machine Learning', 'Computer Vision', 'NLP',
@@ -433,6 +433,9 @@ export const CANONICAL = {
   'react js': 'React', 'vue': 'Vue.js', 'vue js': 'Vue.js',
   'next js': 'Next.js', 'node js': 'Node.js',
   'sklearn': 'scikit-learn',
+  // PySpark is Spark's Python API, not a separate engine: a CV that lists it
+  // knows Spark, so without this alias upskill reported Spark as a gap for it.
+  'pyspark': 'Spark',
   'large language model': 'LLMs', 'large language models': 'LLMs',
   'retrieval-augmented generation': 'RAG', 'retrieval augmented generation': 'RAG',
   'natural language processing': 'NLP',
