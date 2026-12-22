@@ -2833,11 +2833,16 @@ export async function mergeTracker(options = {}) {
             );
           }
           // Only a URL match proves a different report is this posting's
-          // history. A report-file match is the same report file under another
-          // number, so there is no other report to record. Any other match is a
+          // history, and only when it links a different file. A report-file
+          // match is the same report file under another number, so there is no
+          // other report to record. Any other match is a
           // guess, so the report is not attested on the row: verify-pipeline
           // then lists it as an orphan, where it can be reviewed.
-          const writeNote = recordsReport && !recorded && dupReason === 'url';
+          // A URL match is found before the report-file tier runs, so the same
+          // file under another number is checked here too.
+          const additionTarget = resolveReportTarget(addition.report);
+          const sameReportFile = Boolean(additionTarget) && additionTarget === resolveReportTarget(duplicate.report);
+          const writeNote = recordsReport && !recorded && dupReason === 'url' && !sameReportFile;
           if (recordsReport && !recorded && !provenMatch) {
             console.warn(
               `⚠️  ${file}: report ${reportNum} was not linked to #${duplicate.num}: the match is not by its URL `

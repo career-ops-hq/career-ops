@@ -474,7 +474,7 @@ ok('an older evaluation of the row\'s own report fills an empty URL cell and kee
     const row = cells(all[0]);
     assert.equal(row.date, '2026-12-09');
     assert.equal(row.score, '4.2/5');
-    assert.ok(all[0].includes(URL), `the URL cell was not filled:\n${all[0]}`);
+    assert.equal(row.url, URL, `the URL cell was not filled:\n${all[0]}`);
     assert.doesNotMatch(row.notes, /Re-eval/);
     assert.match(run.output, /filled #9's empty URL cell/);
   } finally { cleanup(env); }
@@ -489,7 +489,7 @@ ok('an older evaluation with an aggregator URL does not make it the key, and say
     const run = runMerge(env);
     assert.equal(run.status, 0, run.output);
     const line = rows(env)[0];
-    assert.ok(!line.includes('linkedin.com'), `the aggregator URL became the key:\n${line}`);
+    assert.equal(line.split('|').map((c) => c.trim())[10], '—', `the aggregator URL became the key:\n${line}`);
     assert.equal(cells(line).score, '4.2/5');
     assert.match(run.output, /its URL https:\/\/www\.linkedin\.com\/jobs\/view\/4000002 was not applied to #9/);
   } finally { cleanup(env); }
@@ -521,7 +521,7 @@ ok('an older evaluation of the row\'s own report replaces an aggregator URL with
     assert.equal(run.status, 0, run.output);
     const line = rows(env)[0];
     assert.equal(cells(line).url, URL, `the employer URL is not the key:\n${line}`);
-    assert.ok(!line.includes('linkedin.com'), `the aggregator URL is still on the row:\n${line}`);
+    assert.doesNotMatch(cells(line).notes, /linkedin/, `the aggregator URL went into Notes:\n${line}`);
     assert.equal(cells(line).score, '4.2/5');
     assert.equal(cells(line).date, '2026-12-09');
   } finally { cleanup(env); }
@@ -706,5 +706,20 @@ ok('an older evaluation that links the row\'s own report file under another numb
     assert.equal(row.score, '4.2/5');
     assert.doesNotMatch(row.notes, /Superseded report \[15\]/);
     assert.doesNotMatch(run.output, /report 15 was not linked/);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation matched by URL that links the row\'s own report file under another number records no superseded report', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(12, '2026-12-09', '4.2/5', 12).replace('reports/012-fixture-co-2026-12-09.md', 'reports/012-fixture-co.md')]);
+    writeFileSync(join(env.base, 'reports', '012-fixture-co.md'), '# Fixture Co — Platform Lead\n');
+    writeFileSync(join(env.addDir, '15-fixture-co.tsv'), `${TSV_HEADER}\n${[15, '2026-12-05', 'Fixture Co', 'Platform Lead', 'Evaluated', '3.0/5', '❌',
+      '[15](reports/012-fixture-co.md)', 'fixture note', URL].join('\t')}\n`);
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.score, '4.2/5');
+    assert.doesNotMatch(row.notes, /Superseded report \[15\]/);
   } finally { cleanup(env); }
 });
