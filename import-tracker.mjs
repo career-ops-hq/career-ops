@@ -26,7 +26,7 @@ import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { parseCsv } from './linkedin-join.mjs';
-import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, normalizeTextKey, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
 import { normalizeUrl } from './url-key.mjs';
 import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
@@ -329,15 +329,12 @@ function printPreview(plan, { source, confirm, urlColumn, trackerExists, blocked
   if (!confirm && !blocked && toImport.length) console.log(`\nRun again with --confirm to add ${toImport.length} row(s).`);
 }
 
-const TRACKER_HEADER = ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'PDF', 'Report', 'Notes'];
-
-function createTracker(trackerPath, withUrl) {
+function createTracker(trackerPath) {
   const existing = inspectTrackerPath(trackerPath);
   if (existing?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${trackerPath}`);
   if (existing) throw new Error(`Tracker path already exists: ${trackerPath}`);
-  const cols = withUrl ? [...TRACKER_HEADER, 'URL'] : TRACKER_HEADER;
   mkdirSync(dirname(trackerPath), { recursive: true });
-  writeFileSync(trackerPath, `# Applications Tracker\n\n| ${cols.join(' | ')} |\n|${cols.map(() => '---').join('|')}|\n`, { flag: 'wx' });
+  writeFileSync(trackerPath, NEW_TRACKER_CONTENT, { flag: 'wx' });
 }
 
 // The re-run must reach the same tracker and batch state as this import, from any
@@ -458,7 +455,8 @@ if (isMainModule(import.meta.url)) {
   }
   const toImport = plan.entries.filter((e) => e.outcome === 'import');
   const withUrl = toImport.some((e) => e.url);
-  const urlColumn = tracker.exists ? tracker.colmap?.url != null : withUrl;
+  // A tracker this run creates always has the URL column (NEW_TRACKER_CONTENT).
+  const urlColumn = tracker.exists ? tracker.colmap?.url != null : true;
   // Without a URL column, two postings for the same company and role differ
   // only by the link the TSV cannot carry, and merge's company-and-role tier
   // would fold the second into the first. Refuse instead of losing a row.
@@ -469,7 +467,7 @@ if (isMainModule(import.meta.url)) {
 
   if (!tracker.exists) {
     try {
-      createTracker(trackerPath, withUrl);
+      createTracker(trackerPath);
       tracker = readTracker(trackerPath);
     } catch (err) {
       fail(err.message);

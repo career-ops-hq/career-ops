@@ -66,7 +66,7 @@ import { localToday } from './lib/local-today.mjs';
 import { validateFlags, hasFlag, flagValue } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parseFileInput, collectInteractive } from './paste-reply.mjs';
-import { matchCandidates, classifyReply } from './reply-matcher.mjs';
+import { matchCandidates, classifyReply, parseFromHeader } from './reply-matcher.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { parseFollowups } from './followup-cadence.mjs';
 import { escapeFormulaCell, unescapeFormulaCell } from './lib/tsv-formula-escape.mjs';
@@ -92,34 +92,7 @@ const USAGE = `Usage:
   node contact-extract.mjs --file <path> --type interviewer   override the inferred contact type
   node contact-extract.mjs --help`;
 
-/**
- * Parse an email "From:" header into {name, email}. Handles the three shapes
- * real mail clients produce: `"Name" <email>`, `Name <email>`, and a bare
- * address with no display name. A value that is neither is treated as a bare
- * name with no email (still useful — a contact can be saved without one, just
- * not looked up for a follow-up draft later).
- *
- * With decodeQuotedPairs disabled, the result is the identity older imports saved.
- */
-export function parseFromHeader(from, { decodeQuotedPairs = true } = {}) {
-  if (!from || !from.trim()) return { name: '', email: null };
-  // RFC 5322 quoted-pairs are part of the display name, including an escaped quote.
-  const quoted = decodeQuotedPairs ? from.match(/^\s*"((?:[^"\\\r\n]|\\[\t\x20-\x7e])*)"\s*<([^<>]+)>\s*$/) : null;
-  const angleMatch = quoted ?? from.match(/^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/);
-  if (angleMatch) {
-    const name = quoted ? quoted[1].replace(/\\(.)/g, '$1') : angleMatch[1];
-    const email = angleMatch[2].trim();
-    return {
-      name: name.trim(),
-      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
-    };
-  }
-  const trimmed = from.trim();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    return { name: '', email: trimmed.toLowerCase() };
-  }
-  return { name: trimmed, email: null };
-}
+export { parseFromHeader };
 
 /**
  * Infer a contacts.tsv `type` value from the reply text. Defaults to
@@ -153,31 +126,44 @@ function contactRowIndex(lines, contact, legacySender) {
   const legacyKey = legacySender && key(legacySender.name, contact.company);
   // The most recent canonical row wins. A legacy spelling must be unique
   // within the company and its address must agree with the incoming header.
-  let conflictingIndex = -1;
+  let canonicalAddressConflict = false;
+  let legacyAddressConflict = false;
+  let legacyNeedsAddress = false;
   let legacyCount = 0;
   let legacyIndex = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].trim() || lines[i].trimStart().startsWith('#')) continue;
-    const [name, company, , , , email] = lines[i].split('\t');
+    const [name, company, type, , , email, , tracker] = lines[i].split('\t');
     const rowKey = key(name, company, true);
     if (rowKey !== canonicalKey && rowKey !== legacyKey) continue;
     const savedEmail = unescapeFormulaCell(email).trim().toLowerCase();
     if (rowKey === canonicalKey) {
-      if (conflictingIndex >= 0) continue;
-      if (!legacyKey || !savedEmail || savedEmail === contact.email) return i;
-      conflictingIndex = i;
+      if (canonicalAddressConflict) continue;
+      if (legacyKey && !contact.email) {
+        if ((contact.type && sanitizeCell(contact.type) !== type)
+          || (contact.tracker && sanitizeCell(contact.tracker) !== tracker)) {
+          throw new Error('A contact with the same name and company already exists. A valid sender email is required to change its application or type. Nothing was saved.');
+        }
+        return { index: i, unchanged: true };
+      }
+      if (!legacyKey || !savedEmail || savedEmail === contact.email) return { index: i };
+      canonicalAddressConflict = true;
     } else {
       legacyCount++;
-      // The old parser sometimes put the entire From (including its address)
-      // in the name field. Only that form can corroborate an empty email cell.
+      // The old parser could save a previous spelling without an address.
+      // An empty saved address is eligible only when that parser found none.
       if (savedEmail === contact.email || (!savedEmail && !legacySender.email)) legacyIndex = i;
+      if (savedEmail && contact.email && savedEmail !== contact.email) legacyAddressConflict = true;
+      if (savedEmail && !contact.email) legacyNeedsAddress = true;
     }
   }
-  if (conflictingIndex >= 0) {
+  if (canonicalAddressConflict) {
     if (legacyIndex >= 0) throw new Error('The decoded and previous sender names match contacts with conflicting email addresses. Review data/contacts.tsv before reimporting. Nothing was saved.');
-    return conflictingIndex;
+    throw new Error('A contact with the same name and company has a different email address. Resolve the contact in data/contacts.tsv before reimporting. Nothing was saved.');
   }
-  return legacyCount === 1 ? legacyIndex : -1;
+  if (legacyAddressConflict) throw new Error('A contact saved under the previous sender name has a different email address. Resolve the contact in data/contacts.tsv before reimporting. Nothing was saved.');
+  if (legacyNeedsAddress) throw new Error('The previous sender name matches a saved contact. A valid sender email is required to reimport it. Nothing was saved.');
+  return { index: legacyCount === 1 ? legacyIndex : -1 };
 }
 
 /**
@@ -201,7 +187,8 @@ export async function appendContact(contact, contactsPath = CONTACTS_PATH, legac
       fs.mkdirSync(path.dirname(contactsPath), { recursive: true });
     }
 
-    const existingIndex = contactRowIndex(lines, contact, legacySender);
+    const { index: existingIndex, unchanged } = contactRowIndex(lines, contact, legacySender);
+    if (unchanged) return lines.filter((line) => line.trim() && !line.trim().startsWith('#')).length;
     const previous = existingIndex >= 0
       ? lines[existingIndex].split('\t').map(unescapeFormulaCell)
       : [];
@@ -311,6 +298,7 @@ async function main() {
 
   const companyOverride = flagValue(args, '--company');
   const trackerOverride = flagValue(args, '--tracker');
+  const skipConfirm = hasFlag(args, '--yes');
   const apps = loadTrackerApps();
 
   let company;
@@ -364,8 +352,13 @@ async function main() {
 
   if (!company || !trackerNum) {
     const followups = loadFollowups();
-    const [match] = matchCandidates([candidate], candidateApps, followups);
+    const [match] = matchCandidates([candidate], candidateApps, followups, { includeContactConfirmation: skipConfirm });
     if (match && match.application_num != null) {
+      if (!companyOverride && match.contact_needs_confirmation) {
+        console.log('The company match depended on inferred spacing or an attached suffix. Nothing was written.');
+        console.log('Re-run without --yes to confirm the match, or specify an existing --tracker row.');
+        return;
+      }
       company = company || match.company_hint;
       trackerNum = trackerNum || String(match.application_num);
     }
@@ -410,7 +403,6 @@ async function main() {
     return;
   }
 
-  const skipConfirm = hasFlag(args, '--yes');
   if (!skipConfirm) {
     const proceed = await askYesNo('\nSave this contact to data/contacts.tsv? [y/N] ');
     if (!proceed) {
@@ -420,9 +412,9 @@ async function main() {
   }
 
   const oldSender = parseFromHeader(input.from, { decodeQuotedPairs: false });
-  const legacySender = email && oldSender.name && oldSender.name !== name ? oldSender : null;
+  const legacySender = oldSender.name && oldSender.name !== name ? oldSender : null;
   const total = await appendContact(contact, CONTACTS_PATH, legacySender);
-  console.log(`\nSaved. data/contacts.tsv now has ${total} contact row(s).`);
+  console.log(`\ndata/contacts.tsv has ${total} contact row(s) after import.`);
 }
 
 if (isMainModule(import.meta.url)) {

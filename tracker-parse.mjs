@@ -22,6 +22,22 @@ export const LEGACY_COLMAP = {
 };
 
 /**
+ * The content of a tracker created from nothing, the one skeleton every
+ * creator writes (doctor --init-templates, merge-tracker.mjs,
+ * import-tracker.mjs, and the web's application-kit route by copy). It carries
+ * the URL column so posting-URL dedup works from the first merge; a tracker
+ * created without it fell back to fuzzy company+role matching until someone
+ * ran `merge-tracker.mjs --backfill-urls`.
+ */
+export const NEW_TRACKER_CONTENT = [
+  '# Applications Tracker',
+  '',
+  '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+  '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
+  '',
+].join('\n');
+
+/**
  * Header text (lowercased) → canonical field name. Includes ES aliases.
  * Loaded from tracker-aliases.json — the ONE shared alias table, which the web
  * read path (web/src/lib/tracker-table.mjs) also loads at runtime, so the two
@@ -310,11 +326,26 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
 /**
  * Convenience: detect the header layout, falling back to the legacy fixed one.
  * @param {string[]} lines
- * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean, allowLegacyHeader?: boolean}} [options]
  * @returns {Object<string,number>}
  */
 export function resolveColumns(lines, options) {
-  return detectColumns(lines, options) || LEGACY_COLMAP;
+  const map = detectColumns(lines, options);
+  if (map) return map;
+  if (options?.allowLegacyHeader) {
+    // Prefer a normal header. Only trust an indented or tab-separated
+    // alternative directly above the separator and first writable pipe row.
+    // A sample elsewhere in a headerless file must not reorder its columns.
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('|')) continue;
+      if (i >= 2 && isSeparatorRow(splitTrackerCells(lines[i - 1]).join('|').trimStart())) {
+        const header = detectColumns([lines[i - 2]], { allowIndentation: true, allowTabs: true });
+        if (header && parseTrackerRow(lines[i], header)?.num > 0) return header;
+      }
+      if (parseTrackerRow(lines[i])?.num > 0) break;
+    }
+  }
+  return LEGACY_COLMAP;
 }
 
 /**
@@ -567,6 +598,53 @@ function scanMarkdownLinks(value) {
     cursor = linkEnd + 1;
   }
   return links;
+}
+
+// A semicolon in a Markdown link title belongs to the link, not the list.
+export function splitNoteSegments(notes) {
+  if (!notes.includes('; ') || !notes.includes('](')) return notes.split('; ');
+  const parts = [];
+  const links = scanMarkdownLinks(notes);
+  let start = 0, i = 0;
+  for (const { index } of notes.matchAll(/; /g)) {
+    while (i < links.length && links[i].end <= index) i++;
+    if (links[i]?.start < index) continue;
+    parts.push(notes.slice(start, index));
+    start = index + 2;
+  }
+  parts.push(notes.slice(start));
+  return parts;
+}
+
+// Spans of merge-tracker's "Report: <link>." fields inside free-form Notes.
+// Keep the original Markdown, including escaped or balanced parentheses.
+export function markedNotesReportLinks(notes) {
+  const fields = [];
+  const markers = [...notes.matchAll(/(?:^|\s)(Report:\s*)(?=\[)/gi)];
+  if (!markers.length) return fields;
+  const links = scanMarkdownLinks(notes);
+  let i = 0;
+  for (const marker of markers) {
+    const from = marker.index + marker[0].length;
+    while (i < links.length && links[i].end <= from) i++;
+    const link = links[i];
+    if (!link) break;
+    // An unmatched '[' in earlier prose can make the scanned label start
+    // before the marker. Never take a marker from the destination or title.
+    if (from < link.start || from > link.start + link.label.length) continue;
+    // Consume the complete link once, including any "Report: [" in its label.
+    i++;
+    const end = link.end;
+    // Only the last field in the cell can omit the writer's period.
+    if (end !== notes.length && !/^\.(?=;?(?:\s|$))/.test(notes.slice(end))) continue;
+    fields.push({
+      start: from - marker[1].length,
+      end: end < notes.length ? end + 1 : end,
+      link: notes.slice(from, end),
+      reportNumber: reportNumberFromTarget(link.target),
+    });
+  }
+  return fields;
 }
 
 /**
@@ -889,4 +967,56 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
     if (accept(url)) return url;
   }
   return null;
+}
+
+// A date in a Status cell and whatever joins it to the state: `Applied 2026-01-02`,
+// `Applied - 2026-01-02`, `Applied: 2026-01-02`, `Applied (2026-01-02)`,
+// `Applied on 2026-01-02`. Group 1 is the text after it.
+const STATUS_DATE_RE = /\s*(?:[-–—,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?(.*)$/i;
+// The same date written ahead of the state: `2026-01-02 Applied`.
+const LEADING_STATUS_DATE_RE = /^\d{4}-\d{2}-\d{2}\b[\s,:–—-]*/;
+
+/** A Status cell without its bold or a leading date. */
+function withoutBoldOrLeadingDate(input) {
+  return String(input ?? '').replace(/\*\*/g, '').trim().replace(LEADING_STATUS_DATE_RE, '');
+}
+
+/**
+ * A raw Status cell without the decoration legacy trackers carry: markdown
+ * bold and a date (`**Applied**`, `Applied 2026-01-02`, `Applied (2026-01-02)`).
+ * What is left is the spelling states.yml resolves, a label or an alias,
+ * unchanged.
+ *
+ * The read side resolves a cell through this (resolveCanonicalStateId()), so a
+ * writer that copies a cell must strip it the same way. Otherwise it writes a
+ * value its own readers ranked as a known state but that
+ * resolveCanonicalState() reads as unknown.
+ *
+ * @param {*} input - Raw status cell from applications.md.
+ * @returns {string}
+ */
+export function stripStatusDecoration(input) {
+  return withoutBoldOrLeadingDate(input).replace(STATUS_DATE_RE, '').trim();
+}
+
+/**
+ * What a Status cell says after its date (`Applied 2026-01-02 via referral`).
+ * It is no part of any state, so a writer that strips the date has to put it
+ * somewhere else. Empty when the cell has no date, or nothing after one.
+ *
+ * @param {*} input - Raw status cell from applications.md.
+ * @returns {string}
+ */
+export function statusTextAfterDate(input) {
+  return withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE)?.[1].trim() ?? '';
+}
+
+/** Not checked as a real calendar day. That is the caller's job. */
+export function statusDateInCell(input) {
+  const raw = String(input ?? '').replace(/\*\*/g, '').trim();
+  const leading = raw.match(LEADING_STATUS_DATE_RE);
+  if (leading) return leading[0].slice(0, 10);
+  const matched = withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE);
+  const date = matched?.[0].match(/\d{4}-\d{2}-\d{2}/);
+  return date ? date[0] : '';
 }

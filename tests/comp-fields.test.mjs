@@ -97,6 +97,17 @@ check(writeCompFields('# no summary here\n', reread) === null, 'writeCompFields 
     'writeCompFields fills an empty fence and leaves it closed');
 }
 
+// An indented fence keeps its indent on every line: the comp_* keys take it too.
+{
+  const indented = '# R\n\n## Machine Summary\n\n  ```yaml\n  company: Acme\n  advertised_comp: >-\n    $100K to\n    $120K\n  comp_source: none\n  ```\n';
+  const out = writeCompFields(indented, { comp_min: 100000, comp_max: 120000, comp_source: 'jd_stated' });
+  const ms = out === null ? null : loadMachineSummary(out);
+  check(ms?.company === 'Acme' && ms.comp_min === 100000 && ms.comp_source === 'jd_stated' && ms.advertised_comp === '$100K to $120K',
+    'writeCompFields writes an indented mapping at its own indent');
+  check(out !== null && (out.match(/comp_source:/g) || []).length === 1 && out.includes('    $120K\n  comp_min: 100000\n'),
+    'writeCompFields replaces an indented comp_* key and writes after an indented value');
+}
+
 // ── 2. Backfill parser on real-shaped snippets ──────────────────────
 
 const cases = [
