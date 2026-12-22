@@ -15,6 +15,23 @@ const COMMON_SKILLS = [
 const COMMON_HEADING_PATTERN =
   /^(professional\s+summary|career\s+summary|executive\s+summary|summary(\s+of\s+qualifications)?|profile|technical\s+profile|about\s+me|objective|work\s+experience|professional\s+experience|experience|employment(\s+history)?|skills(\s+(&|and)\s+technologies)?|technical\s+skills|core\s+stack|(?:core|key)\s+(?:skills|competencies)|competencies|areas\s+of\s+expertise|education|projects|selected\s+projects|certifications?|qualifications?|highlights|achievements?|awards?|publications?|languages?|volunteer(ing)?|open\s+source|patents?|interests?|references?)$/i;
 
+const NAME_PARTICLES = new Set([
+  "de", "da", "do", "dos", "das", "del", "della", "di", "du", "des",
+  "la", "le", "les", "el", "los", "las", "van", "von", "der", "den",
+  "ter", "ten", "af", "av", "y", "i", "e",
+]);
+
+function isLikelyPersonName(text) {
+  if (!text || /\d/.test(text)) return false;
+  const words = text.split(" ");
+  if (words.length === 0 || words.length > 6) return false;
+  return words.every((word, idx) => {
+    if (idx > 0 && NAME_PARTICLES.has(word)) return true;
+    const segments = word.split("-");
+    return segments.every((seg) => /^\p{Lu}[\p{L}'’.]*$/u.test(seg));
+  });
+}
+
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -102,7 +119,7 @@ export function parseCvTextToMarkdown(rawText) {
     .filter((l) => l.length > 0);
 
   const emailMatch = rawText.match(
-    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,6}[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/,
+    /(?<![A-Za-z0-9._%+-])(?=[A-Za-z0-9._%+\-@]{3,254}(?![A-Za-z0-9_@%+-]|\.[A-Za-z0-9]))[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/,
   );
   const phoneMatch = rawText.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/);
   const linkedinMatch = rawText.match(/linkedin\.com\/in\/([a-zA-Z0-9_-]{1,100})/i);
@@ -157,6 +174,7 @@ export function parseCvTextToMarkdown(rawText) {
       !/^\*\*[^*]+:\*\*/.test(l) &&
       !/\.\s*$/.test(l) &&
       withoutTitle.length > 0 &&
+      isLikelyPersonName(cleanedSingleSpaced) &&
       (!location || cleaned !== location) &&
       l.length < 60 &&
       !/^https?:\/\//i.test(l)

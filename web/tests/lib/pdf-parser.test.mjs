@@ -169,7 +169,27 @@ test("parseCvTextToMarkdown skips uppercase headings like CORE COMPETENCIES and 
   const longParsed = parseCvTextToMarkdown(`Jane Doe\n${longDomainEmail}`);
   assert.equal(longParsed.candidate.email, longDomainEmail);
 
-  const overLimitEmail = `jane@a.b.c.d.e.f.abc-def.com`;
+  const deepDomainEmail = "jane@a.b.c.d.e.f.example.com";
+  const deepParsed = parseCvTextToMarkdown(`Jane Doe\n${deepDomainEmail}`);
+  assert.equal(deepParsed.candidate.email, deepDomainEmail);
+
+  const overLimitEmail = `jane@${"a.".repeat(130)}example.com`;
   const overParsed = parseCvTextToMarkdown(`Jane Doe\n${overLimitEmail}`);
   assert.equal(overParsed.candidate.email, undefined);
+});
+
+test("parseCvTextToMarkdown rejects phone and prose headers while keeping names with lowercase particles", () => {
+  const phoneHeader = parseCvTextToMarkdown("+1 555 123 4567\njane@example.com\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(phoneHeader.candidate.fullName, undefined);
+  assert.equal(phoneHeader.candidate.phone, "+1 555 123 4567");
+  assert.ok(phoneHeader.markdown.startsWith("# CV\n"));
+
+  const proseHeader = parseCvTextToMarkdown("Looking for work\nExperienced in TypeScript and Go.\n\nEXPERIENCE\n- Built APIs");
+  assert.equal(proseHeader.candidate.fullName, undefined);
+  assert.ok(proseHeader.markdown.startsWith("# CV\n"));
+  assert.ok(proseHeader.markdown.includes("Looking for work"));
+
+  const particleName = parseCvTextToMarkdown("Maria de la Cruz\nmaria@example.com\nMadrid, Spain");
+  assert.equal(particleName.candidate.fullName, "Maria de la Cruz");
+  assert.ok(particleName.markdown.includes("# CV -- Maria de la Cruz"));
 });
