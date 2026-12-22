@@ -329,7 +329,42 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
 }
 
 /**
+ * The labels of a table's own header row that the alias table cannot read.
+ *
+ * Only a row the file itself marks as a header counts: a pipe row whose next
+ * line is the `|---|` separator row. A headerless legacy tracker has no
+ * separator, so it is never mistaken for one.
+ *
+ * @param {string[]} lines - All lines of applications.md.
+ * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options]
+ * @returns {string[]|null} Unreadable labels, or null when the file has no header row.
+ */
+function unreadableHeaderLabels(lines, { allowTabs = false, allowIndentation = false } = {}) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (typeof line !== 'string') continue;
+    if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
+    const next = lines[i + 1];
+    if (typeof next !== 'string' || !isSeparatorRow(next.trim())) continue;
+    const cells = (allowTabs ? splitTrackerCells(line) : line.split('|'))
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    const unknown = cells.filter(c => HEADER_ALIASES[c] == null);
+    return unknown.length > 0 ? unknown : null;
+  }
+  return null;
+}
+
+/**
  * Convenience: detect the header layout, falling back to the legacy fixed one.
+ *
+ * The fallback is a POSITIONAL guess: it assumes the file is laid out num …
+ * notes at fixed indices. That is right for a headerless tracker and wrong for
+ * any table whose own header row says something else, where reading on would
+ * take Score from Location and Status from Score (#2274's failure mode). So a
+ * header row the alias table cannot read is refused by name instead of being
+ * silently replaced by that guess; the message names the labels to add.
+ *
  * @param {string[]} lines
  * @param {{allowTabs?: boolean, allowIndentation?: boolean, allowLegacyHeader?: boolean}} [options]
  * @returns {Object<string,number>}
@@ -349,6 +384,15 @@ export function resolveColumns(lines, options) {
       }
       if (parseTrackerRow(lines[i])?.num > 0) break;
     }
+  }
+  const unreadable = unreadableHeaderLabels(lines, options);
+  if (unreadable) {
+    const names = unreadable.map(l => `"${l}"`).join(', ');
+    throw new Error(
+      `tracker header: the column label${unreadable.length > 1 ? 's' : ''} ${names} `
+      + `${unreadable.length > 1 ? 'are' : 'is'} not recognised, so the columns cannot be aligned. `
+      + 'Add the label to tracker-aliases.json or rename the column to one it knows.',
+    );
   }
   return LEGACY_COLMAP;
 }
