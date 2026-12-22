@@ -142,6 +142,24 @@ describe('tracker.mjs: a duplicate row keeps its observed history when its id mo
     }
   });
 
+  for (const [what, from, to, company] of [
+    ['date', '| 2026-09-02 | Beta |', '| 2026-09-06 | Beta |', 'Beta'],
+    ['company', '| Beta |', '| Beta Labs |', 'Beta Labs'],
+  ]) {
+    test(`correcting the ${what} right after export --out keeps Beta's history`, () => {
+      // No sync in between: export itself has to record the number it wrote.
+      const sb = betaInterviewByHand([ACME, BETA, GAMMA]);
+      try {
+        run(sb, 'tracker.mjs', ['export', '--out', sb.tracker]);
+        edit(sb, from, to);
+        sync(sb);
+        assert.deepEqual(history(sb, 45), { company, events: ['Applied', 'Interview*'] });
+      } finally {
+        rmSync(sb.dir, { recursive: true, force: true, maxRetries: 10 });
+      }
+    });
+  }
+
   // #01 and #1 for one company and role, each with its own hand edit. Both
   // parse as 1; only the date tells them apart once a # cell changes.
   const PADDED = '| 01 | 2026-09-01 | Acme | Backend Engineer | 4.2/5 | Discarded | ❌ | — | first |';

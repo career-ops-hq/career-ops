@@ -1448,7 +1448,8 @@ async function exportMd(args, ctx) {
   try {
     const DatabaseSync = await loadSqlite(ctx);
     const db = ctx.openDb(DatabaseSync);
-    ensureFresh(db, loadStates(ctx), ctx);
+    const states = loadStates(ctx);
+    ensureFresh(db, states, ctx);
     const rows = db.prepare('SELECT * FROM applications ORDER BY pos').all();
     const meta = db.prepare('SELECT key, value FROM meta').all()
       .reduce((acc, m) => Object.assign(acc, { [m.key]: m.value }), {});
@@ -1502,6 +1503,10 @@ async function exportMd(args, ctx) {
     if (trackerTransaction) trackerTransaction.replace(out);
     else writeFileAtomic(outPath, out);
     ctx.error(`Exported ${body.length} applications to ${outPath}`);
+    // Index the numbers just written, still under the tracker lock. Left to the
+    // next sync, a date or company corrected before it would leave a renumbered
+    // row matching neither its old number nor its old cells (#9101).
+    if (writesTracker) syncIndex(db, states, ctx);
   } finally {
     trackerTransaction?.close();
   }
