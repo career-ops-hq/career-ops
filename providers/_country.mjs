@@ -583,6 +583,18 @@ export function homeCountryCodes(keywords, usStateNames = new Set()) {
 }
 
 /**
+ * A Workday URL hint is "austin tx": the state code loses the comma that
+ * marks it as a US place. Put it back, only for codes that are not also a
+ * country ("IN", "CA", "DE"), so "bangalore in" stays India.
+ * @param {string} hint folded URL location hint
+ * @returns {string}
+ */
+export function withUsStateComma(hint) {
+  return hint.replace(/^(.*\S)\s([a-z]{2})$/, (whole, head, code) =>
+    USPS_STATE_CODES.has(code) && !isAssignedCountryCode(code.toUpperCase()) ? `${head}, ${code}` : whole);
+}
+
+/**
  * @param {unknown} location
  * @param {Set<string>} home ISO codes from homeCountryCodes
  * @param {boolean | ((segment: string) => boolean)} namesUsState whether the
@@ -603,6 +615,11 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     // After a foreign region, "aus" in lower case is a country code too.
     if (ownRegions !== part) named.push(...trailingCountryCodes(part.toUpperCase()).map(code => [code]));
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
+    // "Remote (FR)": a lone ISO code next to the work mode names that country.
+    // "Remote (CA)" is California or Canada, so a USPS code also counts as the US.
+    const lone = stripWorkMode(part).replace(/[()[\],:|/\u2013\u2014-]+/g, ' ').trim();
+    const loneCode = /^[a-z]{2}$/.test(lone) && isAssignedCountryCode(lone.toUpperCase()) ? isoCountryCode(lone) : '';
+    if (loneCode) named.push(USPS_STATE_CODES.has(lone) ? [loneCode, 'US'] : [loneCode]);
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
     const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
       && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(ownRegions, code)));
