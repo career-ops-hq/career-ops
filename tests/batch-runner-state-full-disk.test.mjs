@@ -21,7 +21,7 @@ const done = (id) => `${id}\thttp://localhost/jobs/${id}\tcompleted\t-\t-\t00${i
 const BEFORE = [HEADER, done(7), done(8), done(9)].join('\n');
 
 /** One pending offer next to three finished ones. `fault` is bash that can define functions. */
-function run(fault, before, verify, files = {}) {
+function run(fault, before, verify, args = []) {
   const root = mkdtempSync(join(tmpdir(), 'batch-state-full-'));
   try {
     const batch = join(root, 'batch');
@@ -31,8 +31,7 @@ function run(fault, before, verify, files = {}) {
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     // localhost is refused by the JD prefetch guard, so nothing touches the network.
     writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\t-\n');
-    writeFileSync(join(batch, 'batch-state.tsv'), before);
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+    if (before !== null) writeFileSync(join(batch, 'batch-state.tsv'), before);
     writeFileSync(join(root, 'reserve-report-num.mjs'), [
       "import fs from 'node:fs';",
       "const log = new URL('./reserve.log', import.meta.url);",
@@ -46,7 +45,7 @@ function run(fault, before, verify, files = {}) {
     // so that limit is off.
     writeFileSync(join(root, 'fault.sh'), `sleep() { :; }\n${fault}\n`);
     const posix = (path) => path.replaceAll('\\', '/');
-    const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model', '--worker-timeout', '0'], {
+    const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model', '--worker-timeout', '0', ...args], {
       encoding: 'utf8', timeout: 60_000,
       env: ownRootEnv({ PATH: bin + delimiter + process.env.PATH, BASH_ENV: posix(join(root, 'fault.sh')), FAULT_DIR: posix(root) }),
     });
@@ -55,6 +54,7 @@ function run(fault, before, verify, files = {}) {
     verify({
       result: r,
       state: read('batch/batch-state.tsv'),
+      exists: existsSync(join(batch, 'batch-state.tsv')),
       leftovers: readdirSync(batch).filter((name) => name.includes('.tmp')),
       workerRan: existsSync(join(root, 'worker-ran')),
       reservations: read('reserve.log').split('\n').filter(Boolean),
@@ -118,14 +118,18 @@ test('a header that is cut off does not stay behind', () => {
   });
 });
 
-test('a header that fails does not remove rows another run saved meanwhile', () => {
-  const rows = `${BEFORE}\n`;
-  // A dry run starts without the run lock, so a real run can save rows here.
-  const fault = `printf() {
-  if [[ "$1" == 'id\\turl'* ]]; then command cp "$FAULT_DIR/other-run.tsv" "$FAULT_DIR/batch/batch-state.tsv"; return 1; fi
-  builtin printf "$@"
-}`;
-  run(fault, '', ({ result, state }) => {
-    assert.equal(state, rows, describeSpawn(result));
-  }, { 'other-run.tsv': rows });
-});
+for (const [what, before] of [['no', null], ['an empty', '']]) {
+  test(`a dry run with ${what} state file lists the offer and writes nothing`, () => {
+    // Every rename and temporary file for the state fails, as on a full disk.
+    const fault = `mktemp() { echo 'mktemp: No space left on device' >&2; return 1; }
+mv() { touch "$FAULT_DIR/moved"; return 1; }`;
+    run(fault, before, ({ result, state, exists, leftovers, workerRan }) => {
+      assert.equal(result.status, 0, describeSpawn(result));
+      assert.match(result.stdout, /#1: http:\/\/localhost\/jobs\/1/);
+      assert.equal(exists, before !== null, 'the preview created the state file');
+      assert.equal(state, '');
+      assert.deepEqual(leftovers, []);
+      assert.equal(workerRan, false);
+    }, ['--dry-run']);
+  });
+}

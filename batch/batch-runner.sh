@@ -488,16 +488,12 @@ init_state() {
   # -s, not -f: a full disk can leave the file without its header.
   [[ ! -s "$STATE_FILE" ]] || return 0
   # Half a header would pass for a whole one in the next run, so write it beside
-  # the file. A dry run gets here without the run lock: look again before the
-  # rename, as another run may have saved rows by now.
+  # the file.
   local head_tmp
   head_tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
   if ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$head_tmp" ); then
     chmod "${STATE_FILE_MODE:-644}" "$head_tmp" 2>/dev/null || true
-    if [[ -s "$STATE_FILE" ]] || mv -f "$head_tmp" "$STATE_FILE"; then
-      rm -f "$head_tmp"
-      return 0
-    fi
+    if mv -f "$head_tmp" "$STATE_FILE"; then return 0; fi
   fi
   rm -f "$head_tmp"
   return 1
@@ -2703,11 +2699,8 @@ main() {
     acquire_lock
     rm -f "$PAUSE_FILE" "$THROTTLE_FILE"
     select_state_lock
-  fi
-
-  init_state
-
-  if [[ "$DRY_RUN" == "false" ]]; then
+    # Not in a dry run: that one holds no lock, so it must not touch the file.
+    init_state
     run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
   fi
