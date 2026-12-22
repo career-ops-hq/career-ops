@@ -846,12 +846,45 @@ func main() {
 // block of config/profile.yml.
 var profileLanguageRe = regexp.MustCompile(`(?m)^language:\s*\n(?:[ \t]+.*\n|[ \t]*\n)*?[ \t]+output:[ \t]*["']?([A-Za-z_-]+)`)
 
-// profileOutputLanguage returns language.output from the candidate's
-// config/profile.yml, or "" when the file or the key is missing. The dashboard
+// profilePath mirrors path-resolver.mjs getProfilePath(): a non-blank
+// CAREER_OPS_PROFILE wins over <root>/config/profile.yml. Reading the data-root
+// profile while the .mjs report writers use the override would label the dashboard
+// in one language and the reports in another. getProfilePath() resolves a
+// relative value against the working directory. The checkout stands in for it
+// here: npm run serve:dashboard starts the dashboard in dashboard/, while the
+// .mjs scripts and the dashboard's node children run from the checkout. With no
+// checkout above the working directory or the binary, the working directory is
+// what getProfilePath() uses, so this does not go through resolveEnvPath, whose
+// warning is about the tracker and suggests --path, which does not move this file.
+func profilePath(root string) string {
+	override := strings.TrimSpace(os.Getenv("CAREER_OPS_PROFILE"))
+	if override == "" {
+		return filepath.Join(root, "config", "profile.yml")
+	}
+	if filepath.IsAbs(override) {
+		return filepath.Clean(override)
+	}
+	checkout, err := data.FindRepoRoot()
+	if err != nil {
+		// The checkout could not be examined, which is not the same as not
+		// being there, so the working-directory fallback below may be wrong.
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+	}
+	if checkout != "" {
+		return filepath.Join(checkout, override)
+	}
+	if abs, err := filepath.Abs(override); err == nil {
+		return abs
+	}
+	return filepath.Clean(override)
+}
+
+// profileOutputLanguage returns language.output from the candidate's profile
+// (see profilePath), or "" when the file or the key is missing. The dashboard
 // then shows its labels in the same language as the reports. A light regex is
 // enough here: only one scalar is read, and any parse miss falls back to $LANG.
 func profileOutputLanguage(root string) string {
-	raw, err := os.ReadFile(filepath.Join(root, "config", "profile.yml"))
+	raw, err := os.ReadFile(profilePath(root))
 	if err != nil {
 		return ""
 	}
