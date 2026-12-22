@@ -74,3 +74,22 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.equal(r.score, '4.2/5');
   });
 });
+
+describe('a stray pipe in Notes when Notes is left of the number', () => {
+  // The column map comes from the header, so a layout that puts Notes before
+  // the number is legal. There the fold rewrites cells on BOTH sides of the
+  // number: the note's tail is joined into Notes, and the number that used to
+  // sit at the note-tail's index moves back one place. Reading `num` from the
+  // pre-fold split therefore read the note's tail ("C++") as the number and
+  // dropped the row entirely.
+  const REORDERED = '| Notes | # | Date | Company | Role | Score | Status | PDF | Report | URL |';
+  const row = '| asked about C|C++ | 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | https://acme.test/jobs/1 |';
+
+  test('reads the number from the folded row, not the note tail', () => {
+    const r = parse([REORDERED, row], row);
+    assert.ok(r, 'the row is read at all');
+    assert.equal(r.num, 1, 'the number comes from the folded cells');
+    assert.equal(r.notes, 'asked about C | C++');
+    assert.equal(r.url, 'https://acme.test/jobs/1');
+  });
+});
