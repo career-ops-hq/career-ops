@@ -114,7 +114,9 @@ Versioned history, works across machines, and you already have Git.
 ```bash
 cd ~/career-data
 git init -b main
-echo .env >> .gitignore   # your API keys live here; keep them out of the repository
+# Keep your API keys out of Git: they live in this folder's .env.
+printf '\n.env\n' >> .gitignore
+git check-ignore -q -- .env || exit 1
 # Keep referee details out of Git, including private remote history.
 printf '\n/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
 git check-ignore -q -- data/references.md || exit 1
@@ -257,6 +259,10 @@ restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 
 `restore` recreates the folder's full original path inside the target directory, so
 find `career-data` under `~/restore` and move it into place afterwards.
+
+Snapshots include the folder's `.env`, encrypted with the rest, so a restore brings back
+the API keys you had on that day. If you have rotated a key since, keep your current `.env`
+when you move the restored folder into place.
 
 If you already run a restic command from an earlier version of this guide, replace it with the command above before you create `data/references.md`; snapshots already written keep any earlier copy. The default example uses the same broad, case-insensitive `references` substring pattern to exclude the list, hidden copies, editor wrappers and backup suffixes. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
 
