@@ -126,6 +126,9 @@ const FILLED_WITH_TOKEN = /\S+/g;
 const FILLED_WITH_DASH = /[\u2014\u2013]/;
 const FILLED_WITH_PARENTHETICAL_PLURAL = /\(s\)/gi;
 const FILLED_WITH_BOUNDARY = /[.!?;:\u2026]/;
+// A sentence stop glued to the next word (".Candidates", which a page writes when
+// the stop sits in its own element) ends the phrase before that word.
+const FILLED_WITH_LEADING_BOUNDARY = /^[.!?;:\u2026]/;
 const FILLED_WITH_COMMA = /,$/;
 const FILLED_WITH_MATCH = /\bfilled\b/gi;
 // A token's punctuation is trimmed from both ends by walking in from each side.
@@ -199,6 +202,9 @@ function filledWithDescribesWork(text, start) {
       continue;
     }
     first = false;
+    // A stop at the front of the token closed the sentence it belongs to, so the
+    // word after it opens a new one, whatever it is.
+    if (FILLED_WITH_LEADING_BOUNDARY.test(raw)) return true;
     if (FILLED_WITH_PERSON.test(word)) return false;
     // The dash opens a new clause, so a person noun after it is not the filler.
     if (dash) return true;

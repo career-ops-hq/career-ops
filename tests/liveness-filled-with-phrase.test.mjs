@@ -62,6 +62,9 @@ test('the description is still read when the phrase ends before a person noun', 
     // A page writes the stop in its own element, so the text arrives with a
     // space in front of it (review on #9738).
     'This role is filled with challenges . Candidates should apply.',
+    // The stop can also be glued to the next word.
+    'This role is filled with challenges .Candidates should apply.',
+    'The role is filled with challenges .Candidates should apply.',
   ]) {
     assert.equal(classify(body), 'active', body);
   }
