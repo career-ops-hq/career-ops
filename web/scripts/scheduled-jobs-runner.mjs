@@ -129,7 +129,6 @@ function claimQueueItem(store, item, job, nowMs) {
   const run = store.runs.find((candidate) => candidate.id === item.runId);
   if (run) {
     run.state = "running";
-    run.at = new Date(nowMs).toISOString();
     run.attempt = (run.attempt || 0) + 1;
   } else {
     store.runs.unshift({ id: item.runId, jobId: job.id, at: new Date(nowMs).toISOString(), state: "running", attempt: 1, engine: job.engine || "full" });

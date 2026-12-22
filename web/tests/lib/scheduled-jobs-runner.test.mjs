@@ -639,6 +639,7 @@ test("a job that keeps taking the runner down gives way after three tries", () =
   const run = store.runs.find((item) => item.jobId === store.jobs[0].id);
   assert.equal(run.state, "failed");
   assert.match(run.message, /3 times in a row/);
+  assert.equal(run.at, "2026-08-08T12:00:00.000Z", "a retry keeps the time the run started");
   assert.equal(store.jobs[0].lastError, run.message);
 });
 
