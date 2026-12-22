@@ -233,6 +233,8 @@ for (const [label, text, expected] of [
 for (const [text, expected] of [
   ['We cannot invite you to our office and would like to cancel your phone screen.', 'unknown'],
   ['We cannot invite you to our office and would like to extend our apologies for cancelling your phone screen.', 'unknown'],
+  ['We cannot invite you to our office and would like to have your phone screen cancelled.', 'unknown'],
+  ['We cannot invite you to our office and would like to offer you detailed phone screen feedback.', 'unknown'],
   ['We cannot invite you to interview until we have reviewed your phone screen.', 'unknown'],
   ['Subject: Re: Interview invitation\n\nWe cannot invite you to interview until after our internal meeting on 12 January 2027 at 10:00.', 'unknown'],
   ['We cannot invite you to our office and would like to invite you to a video interview.', 'invite'],
