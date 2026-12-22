@@ -49,6 +49,7 @@ for (const text of [
   "We'd hoped to invite you to interview later in the year.",
   'We have decided not to invite you to schedule a call.',
   'We are not going to invite you to book a time with the team.',
+  'After checking whether your experience fits, we have decided not to invite you to interview.',
 ]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
 
 // An invite deferred to a future role.
@@ -85,6 +86,10 @@ for (const [text, strength] of [
   ['If you are in the US and unable to schedule your interview online, please call us.', 'strong'],
   ['We would like to invite you to interview for our current opening; if another role opens, we can discuss that too.', 'strong'],
   ['Unfortunately we cannot invite you to our office, so we would like to invite you to interview by video.', 'strong'],
+  ['We cannot invite you to our office but would like to invite you to interview by video.', 'strong'],
+  ['We cannot invite you to our office, but would like to invite you to interview by video.', 'strong'],
+  ['You may schedule your interview now, and we will keep you in mind for future roles too.', 'strong'],
+  ['If you are in the U.S., unable to schedule your interview online, please call us.', 'strong'],
 ]) {
   const r = classifyEmail(text);
   if (r.classification === 'invite' && r.phraseStrength === strength) pass(`invite kept (${strength}): ${text}`);
@@ -155,4 +160,15 @@ for (const [subject, body] of [
   const r = analyzeInvite('From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nUnfortunately we cannot invite you to our office, so please pick a time for a video interview.', [], { clarificationDraft: false });
   if (r.classification === 'invite') pass('analyzeInvite: declining one format and offering another stays an invite');
   else fail(`analyzeInvite: declining one format and offering another: ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+// A condition in a German invite that a line break splits still counts, and a
+// booking link stays an invitation when the email refuses something else.
+for (const [label, subject, body, expected] of [
+  ['a conditional German invite split by a line break', 'Interview', 'Wir würden Sie gerne\nzu einem Gespräch einladen, falls Ihr Profil passt.', 'unknown'],
+  ['an office refusal next to a booking link', 'Video interview', 'Thank you for applying. We cannot invite you to our office. Book your video interview here: https://calendly.com/fabrikam/interview', 'invite'],
+  ['a refusal for another role next to a booking link', 'Invitation to interview', 'There is no invitation for the Staff Engineer role. For the Backend Engineer role, pick a slot here: https://calendly.com/fabrikam/interview', 'invite'],
+]) {
+  const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: ${subject}\n\n${body}`, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
+  else fail(`analyzeInvite: ${label}: expected ${expected}, got ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
 }

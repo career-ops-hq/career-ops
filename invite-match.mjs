@@ -1366,7 +1366,8 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // A body that refuses the interview and invites nowhere else stays a refusal,
   // whatever the subject or calendar markers promote: "Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round".
-  const refusedOnly = classification === 'unknown' && !evidence.direct && bodyRefusesInvite(String(text || ''));
+  const refusedOnly = classification === 'unknown' && !evidence.direct && !evidence.bookingLink && !evidence.meetingLink
+    && bodyRefusesInvite(String(text || ''));
   if (classification !== 'rejection') {
     if (evidence.invite && !refusedOnly) classification = 'invite';
     else if (classification === 'invite' && evidence.receipt) classification = 'unknown';
