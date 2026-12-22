@@ -366,7 +366,7 @@ export function buildFollowupCountsByAppNum(followupRows) {
 // Notes rank above the ledger, as in followup-cadence.mjs: a transition logged
 // without --on carries the day it was logged, not the day it was sent.
 export function resolveAppliedDate(row, statusLogAppliedByNum) {
-  const fromNotes = parseAppliedDate(row.notes);
+  const fromNotes = parseAppliedDate(row.notes, { requireValidCalendarDate: true });
   if (fromNotes) return { dateStr: fromNotes, dateBasis: 'notes' };
 
   const fromLog = statusLogAppliedByNum instanceof Map ? statusLogAppliedByNum.get(row.num) : undefined;

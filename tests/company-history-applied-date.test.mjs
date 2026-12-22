@@ -66,6 +66,11 @@ test('an applied date in the notes still wins over the day the change was logged
   assert.deepEqual([fact.silentDays, fact.dateBasis], [55, 'notes']);
 });
 
+test('an impossible applied date in the notes does not hide the status-log date', () => {
+  const { fact } = card('Applied 2026-02-30', [applied(daysAgo(45))]);
+  assert.deepEqual([fact?.silentDays, fact?.dateBasis], [45, 'status-log']);
+});
+
 test('control: with no status log the evaluation date is used and labelled', () => {
   const { fact, statusLog } = card('', null);
   assert.equal(statusLog, false);
