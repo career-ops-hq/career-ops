@@ -603,7 +603,7 @@ test("plannerSecretDeny: a dir its deny cannot name literally is not granted", (
     ["/srv/co[1]/code", "linux"],
     ["/srv/{co}/code", "linux"],
     ["/srv/!co/code", "linux"],
-    ["\\\\\\\\server\\\\share\\\\career-ops", "win32"],
+    ["\\\\server\\share\\career-ops", "win32"],
   ]) {
     assert.deepEqual(plannerSecretDeny(dir, platform), { deny: SECRET_READ_DENY }, dir);
   }
