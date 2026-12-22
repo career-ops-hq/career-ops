@@ -186,8 +186,6 @@ Ask for **all commands** to see every workflow. A pasted JD or job URL still sta
 
 Show the full command catalog only when the user asks:
 
-If `$mode` is `help`, `menu`, or `all`, or the user asks for help, the menu, all commands, or more workflows, show the full catalog and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command.
-
 ```
 career-ops -- AI Job Search Agent
 
@@ -279,7 +277,7 @@ Read `modes/{mode}.md` only. Do not preload `_shared.md`, `_profile.md` or `_cus
 Applies to: `triage`, `capture`
 
 `capture` is deliberately in this group: it records a posting and stops, so
-loading the evaluation context (`oferta.md` alone is ~80 KB) would cost more than
+loading the evaluation context (`oferta.md` alone is ~100 KB) would cost more than
 the whole capture and buy nothing.
 
 ### Modes delegated to subagent
