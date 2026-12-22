@@ -175,3 +175,23 @@ test('--expect-status refuses a stale retry that would rewrite "Evaluated <date>
   assert.match(r.stdout, /status-changed/);
   assert.equal(statusCell(f), 'Evaluated 2026-12-01, Interview');
 });
+
+// The ledger's `from` is what --undo restores, so it has to be the state the
+// cell means, not the one it leads with.
+test('a move from "Evaluated <date>, Rejected" is logged from Rejected, and --undo restores it', t => {
+  const f = fixture(t, 'Evaluated 2026-12-01, Rejected');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--json']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const undo = setStatus(f, ['--row', '42', '--undo', '--json']);
+  assert.equal(undo.status, 0, describeSpawn(undo));
+  assert.equal(statusCell(f), 'Rejected');
+});
+
+test('an undated cell has no later state, and is logged as the state it names', t => {
+  const f = fixture(t, 'Rejected');
+  const r = setStatus(f, ['--row', '42', 'Interview', '--json']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const undo = setStatus(f, ['--row', '42', '--undo', '--json']);
+  assert.equal(undo.status, 0, describeSpawn(undo));
+  assert.equal(statusCell(f), 'Rejected');
+});

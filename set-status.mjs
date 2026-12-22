@@ -725,8 +725,11 @@ const statusKey = value => resolveCanonicalState(stripStatusDecoration(value), s
 // The ledger takes a canonical state or "-", and a row with anything else is
 // dropped by its readers. A legacy cell (`Applied 2026-01-02`) is a known state
 // once its date is off; copied raw, the change was lost to the funnel and to
-// --undo. dedup-tracker.mjs logs its promotions the same way.
-const ledgerState = value => resolveCanonicalState(stripStatusDecoration(value), states) ?? '-';
+// --undo. dedup-tracker.mjs logs its promotions the same way. A second state
+// behind the date (`Evaluated 2026-12-01, Rejected`) is the one the row was in,
+// so that is what --undo must restore.
+const ledgerState = value => resolveCanonicalState(stateTextAfterDate(value), states)
+  ?? resolveCanonicalState(stripStatusDecoration(value), states) ?? '-';
 
 // The status log records text this command moved into Notes. A later
 // --repair-followup reads it back and leaves that entry out of the pin date.
