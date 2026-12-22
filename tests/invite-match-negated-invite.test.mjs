@@ -218,6 +218,7 @@ for (const [label, text, expected] of [
   const want = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}T11:00`;
   for (const [label, text] of [
     ['a confirmed Date: label beside a refusal', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to our office.\nWe would like to invite you to interview by video.\nYour interview has been confirmed\nDate: ${LATER} at 11:00`],
+    ['a confirmed Date: label beside a refusal, not the subject time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to our office.\nWe would like to invite you to interview by video.\nYour interview has been confirmed\nDate: ${LATER} at 11:00`],
     ['a body time after a refusal, not the subject time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview ${SOON} at 10:00\n\nThere is no invitation for the Staff Engineer role.\nYour interview for the Backend Engineer role is on ${LATER} at 11:00.`],
   ]) {
     const r = analyzeInvite(text, [], { clarificationDraft: false });
