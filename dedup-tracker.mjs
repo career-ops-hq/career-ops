@@ -297,15 +297,15 @@ function roleMatch(a, b) {
   // Exact-title duplicates that have entered the real application pipeline are
   // kept separate. A user may already have applied to one row; deleting it
   // because a higher-scored exact-title sibling exists would lose status,
-  // report, and notes. Keep both unless the rows point to the exact same
-  // report identity.
+  // report, and notes. Keep both unless the rows are the same report through
+  // the same channel.
   if (isAdvancedStatus(a.status) || isAdvancedStatus(b.status) || isRejectedStatus(a.status) || isRejectedStatus(b.status)) {
     const key = pairKey(a, b);
     if (!protectedTitlePairs.has(key)) {
       protectedTitlePairs.add(key);
       const why = isRejectedStatus(a.status) || isRejectedStatus(b.status)
-        ? 'a rejection is kept unless the report is the same'
-        : 'advanced status requires exact report identity';
+        ? 'a rejection is kept unless the report and channel are the same'
+        : 'advanced status requires the same report through the same channel';
       console.warn(`⚠️  Keep #${a.num} and #${b.num}: exact-title match but ${why}`);
     }
     return false;

@@ -1,0 +1,96 @@
+// tests/tracker-identity-callers.test.mjs — dedup-tracker and verify-pipeline
+// run end to end on row pairs whose identity turns on a pasted JD, a report
+// link's #section, or the Via channel (#9195).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ROOT } from './helpers.mjs';
+
+const COLUMNS = ['#', 'Date', 'Company', 'Via', 'Role', 'Score', 'Status', 'PDF', 'Report', 'Notes', 'URL'];
+const DEFAULTS = { Date: '2026-10-01', Company: 'Fernhollow Labs', Via: '—', Role: 'Analytics Engineer',
+  Score: '4.0/5', Status: 'Evaluated', PDF: '❌', Report: '—', Notes: '—', URL: '—' };
+
+function workspace(t, rows, omit = []) {
+  const root = mkdtempSync(join(tmpdir(), 'tracker-identity-callers-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'reports'));
+  const columns = COLUMNS.filter(c => !omit.includes(c));
+  const line = (cells) => `| ${cells.join(' | ')} |`;
+  const tracker = join(root, 'applications.md');
+  writeFileSync(tracker, [
+    '# Applications Tracker', '', line(columns), line(columns.map(() => '---')),
+    ...rows.map((r, i) => line(columns.map(c => (c === '#' ? i + 1 : r[c] ?? DEFAULTS[c])))), '',
+  ].join('\n'));
+  return { root, tracker };
+}
+
+/** The tracker numbers dedup-tracker leaves. */
+function dedup(t, rows, omit) {
+  const { root, tracker } = workspace(t, rows, omit);
+  execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], {
+    cwd: root, encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker },
+  });
+  return [...readFileSync(tracker, 'utf8').matchAll(/^\| (\d+) \|/gm)].map(m => Number(m[1]));
+}
+
+/** verify-pipeline's output, required to have reached its summary. */
+function verify(t, rows) {
+  const { root, tracker } = workspace(t, rows);
+  const { stdout } = spawnSync(process.execPath, [join(ROOT, 'verify-pipeline.mjs')], {
+    cwd: ROOT, encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_REPORTS: join(root, 'reports') },
+  });
+  assert.match(stdout, /Pipeline Health:/);
+  return stdout;
+}
+
+const jd = (file) => ({ Notes: `Pasted; JD: local:jds/${file}.md` });
+
+test('two different pasted JDs stay two rows in dedup and unflagged in verify', t => {
+  const rows = [jd('fernhollow-a'), jd('fernhollow-b')];
+  assert.deepEqual(dedup(t, rows), [1, 2]);
+  assert.match(verify(t, rows), /No exact duplicates found/);
+});
+
+test('one pasted JD, or a JD on one row only, still reads as a duplicate', t => {
+  for (const rows of [[jd('fernhollow-a'), jd('fernhollow-a')], [jd('fernhollow-a'), {}]]) {
+    assert.equal(dedup(t, rows).length, 1);
+    assert.match(verify(t, rows), /Possible duplicates: #1, #2/);
+  }
+});
+
+test('one posting URL outranks two captures of its JD', t => {
+  const URL = 'https://jobs.example.com/openings/41';
+  assert.equal(dedup(t, [{ ...jd('fernhollow-a'), URL }, { ...jd('fernhollow-b'), URL }]).length, 1);
+});
+
+test('a #section on a report link names the same report', t => {
+  const applied = (Report) => ({ Status: 'Applied', Report });
+  assert.equal(dedup(t, [applied('[42](reports/042-fernhollow.md)'), applied('[42](reports/042-fernhollow.md#evaluation)')]).length, 1);
+  assert.deepEqual(dedup(t, [applied('[42](reports/042-data.md#evaluation)'), applied('[42](reports/042-platform.md#evaluation)')]), [1, 2]);
+});
+
+test('one report sent through two channels keeps both submissions', t => {
+  const pair = (viaA, viaB, cell) => [
+    { Status: 'Applied', Via: viaA, ...cell }, { Status: 'Rejected', Via: viaB, ...cell },
+  ];
+  const inNotes = { Notes: 'Report: [42](../reports/042-fernhollow.md).' };
+  const inColumn = { Report: '[42](reports/042-fernhollow.md)' };
+  assert.deepEqual(dedup(t, pair('Hays', 'Randstad', inNotes), ['Report']), [1, 2]);
+  assert.deepEqual(dedup(t, pair('Hays', 'Randstad', inColumn)), [1, 2]);
+  assert.deepEqual(dedup(t, pair('—', 'Hays', inColumn)), [1, 2]);
+  assert.equal(dedup(t, pair('Hays', 'HAYS', inColumn)).length, 1);
+});
+
+test('Check 11 warns on a direct listing and an agency repost with another URL', t => {
+  const direct = { URL: 'https://jobs.example.com/openings/41' };
+  const agency = { Via: 'Hays', URL: 'https://agency.example.net/roles/9' };
+  assert.match(verify(t, [direct, agency]), /Cross-channel duplicate — #1 .* via — AND #2 .* via Hays/);
+  const ids = [{ ...direct, Notes: 'Req# A100' }, { ...agency, Notes: 'Req# B200' }];
+  assert.match(verify(t, ids), /Via channels consistent/);
+});

@@ -43,7 +43,7 @@ import {
   CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
 import { normalizeUrl } from './url-key.mjs';
-import { createTrackerIdentity, isBlindRow, roleKey } from './lib/tracker-identity.mjs';
+import { createTrackerIdentity, isBlindRow, reqNumsConflict, roleKey } from './lib/tracker-identity.mjs';
 import { checkTrackerSync } from './tracker-sync-check.mjs';
 import { normalizeStatus } from './followup-cadence.mjs';
 import { checkFollowupsSchema } from './stats.mjs';
@@ -208,8 +208,8 @@ if (badStatuses === 0) ok('All statuses are canonical');
 // Row identity is lib/tracker-identity.mjs, shared with merge-tracker.mjs and
 // dedup-tracker.mjs. This check only warns, so it groups at role tolerance
 // `folded`, which also ignores punctuation, and flags a pair unless it is
-// proven to be two openings: distinct requisition IDs, or two posting URLs
-// that name different postings. A missing ID or URL proves nothing. An
+// proven to be two openings: distinct requisition IDs, two posting URLs that
+// name different postings, or two different pasted JDs. A missing one proves nothing. An
 // unreadable report reads as "no URL", so the pair still warns.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
 const identity = createTrackerIdentity({ reportsRoot: REPORTS_ROOT, unreadableReportIsUnknown: true })
@@ -581,9 +581,9 @@ for (const e of entries) {
 const isNeverSubmitted = (status) => normalizeStatus(String(status || '')) === 'skip';
 const normalizeChannel = (v) => normalizeVia(v ?? '') || 'direct';
 // Company and role group through the same opening key Check 2 uses. Within a
-// group, only rows that could be the same opening as a row reached through
-// another channel count: two job IDs at one company are two submissions, not
-// a double one.
+// group, two different job IDs are two jobs, not a double submission. Two
+// different URLs or pasted JDs are not that proof: an agency's repost of a
+// direct listing has its own, and that pair is what this check exists for.
 const rowsByRole = new Map();
 for (const e of entries) {
   const company = String(e.company || '').trim();
@@ -597,7 +597,7 @@ for (const rows of rowsByRole.values()) {
   const channels = new Map();
   for (const a of rows) {
     const norm = normalizeChannel(a.via);
-    const doubled = rows.some(b => normalizeChannel(b.via) !== norm && !identity.distinctOpenings(a, b));
+    const doubled = rows.some(b => normalizeChannel(b.via) !== norm && !reqNumsConflict(a, b));
     if (doubled && !channels.has(norm)) {
       channels.set(norm, { raw: String(a.via || '').trim() || '—', num: a.num, label: `${String(a.company).trim()} / ${String(a.role || '').trim()}` });
     }
