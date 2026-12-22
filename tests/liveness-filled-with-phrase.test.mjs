@@ -100,6 +100,10 @@ test('a conjunction inside the noun phrase coordinates its modifiers', () => {
   // has no word-class rule to tell "qualified" from "benefits"; reading it as a
   // description keeps a live posting in the scan, which is the cheaper error.
   assert.equal(classify('The position has been filled with highly qualified and experienced candidates.'), 'active');
+  // A third coordinated adjective is the same ambiguity: allowing the second
+  // conjunction through would also let "an exciting and varied workload and
+  // candidates will learn" expire.
+  assert.equal(classify('The vacancy was filled with an experienced and qualified and motivated candidate.'), 'active');
 });
 
 test('the predicate the pattern matched is the one read, not an earlier filled', () => {
@@ -125,6 +129,20 @@ test('a dash that opens a new clause ends the phrase', () => {
   ]) {
     assert.equal(classify(body), 'active', body);
   }
+});
+
+test('a token that ends in a long punctuation run is trimmed in linear time', () => {
+  // Review on #9738: the suffix regex retried the run from every position inside
+  // it, so the work grew with the square of the token.
+  const time = (run) => {
+    const body = `The role is filled with x${'-'.repeat(run)}x.`;
+    const started = performance.now();
+    classify(body);
+    return performance.now() - started;
+  };
+  const small = Math.max(time(4000), 1);
+  const large = time(16000);
+  assert.ok(large / small < 10, `punctuation trim scaled superlinearly: ${Math.round(small)} ms for 4000, ${Math.round(large)} ms for 16000`);
 });
 
 test('a page full of descriptions is read in linear time', () => {

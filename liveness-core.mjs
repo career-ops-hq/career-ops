@@ -128,7 +128,23 @@ const FILLED_WITH_PARENTHETICAL_PLURAL = /\(s\)/gi;
 const FILLED_WITH_BOUNDARY = /[.!?;:\u2026]/;
 const FILLED_WITH_COMMA = /,$/;
 const FILLED_WITH_MATCH = /\bfilled\b/gi;
-const FILLED_WORD_EDGES = [/^[^\p{L}\p{N}]+/u, /[^\p{L}\p{N}]+$/u];
+// A token's punctuation is trimmed from both ends by walking in from each side.
+// A suffix regex retries the punctuation run from every position inside it, so a
+// token that ends in a long run of it costs the square of its length (#9738
+// review).
+const FILLED_WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/**
+ * @param {string} raw
+ * @returns {string} The token without its leading and trailing punctuation.
+ */
+function trimWordEdges(raw) {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && !FILLED_WORD_CHAR.test(raw[start])) start += 1;
+  while (end > start && !FILLED_WORD_CHAR.test(raw[end - 1])) end -= 1;
+  return raw.slice(start, end);
+}
 // A determiner, four modifiers, the person noun and room for stray punctuation
 // tokens. The scan stops there, so a page full of descriptions is read in
 // linear time instead of tokenizing the rest of the page at every match.
@@ -167,11 +183,9 @@ function filledWithDescribesWork(text, start) {
     const raw = token[0];
     const dash = FILLED_WITH_DASH.exec(raw);
     const head = dash ? raw.slice(0, dash.index) : raw;
-    const word = head
-      .replace(FILLED_WITH_PARENTHETICAL_PLURAL, '')
-      .replace(FILLED_WORD_EDGES[0], '')
-      .replace(FILLED_WORD_EDGES[1], '')
-      .toLowerCase();
+    const word = trimWordEdges(
+      head.replace(FILLED_WITH_PARENTHETICAL_PLURAL, ''),
+    ).toLowerCase();
     // A token that is only punctuation ends the phrase when it can end a
     // sentence ("challenges . Candidates", which a page writes when the stop
     // sits in its own element).
