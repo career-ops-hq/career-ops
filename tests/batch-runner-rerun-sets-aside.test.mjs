@@ -1,0 +1,69 @@
+// tests/batch-runner-rerun-sets-aside.test.mjs — a rerun moves what the offer's
+// last attempt left out of the way before it starts.
+//
+// merge-tracker.mjs refuses the row of a report number batch-state.tsv marks
+// failed. A rerun puts a new number in that state row, so the refused attempt's
+// row, still waiting in tracker-additions/, was merged at the end of the rerun.
+//
+// Run:  node --test tests/batch-runner-rerun-sets-aside.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
+// localhost is refused by the JD prefetch guard, so nothing touches the network.
+const row = (id, status) => `${id}\thttp://localhost/${id}\t${status}\t-\t-\t00${id}\t4.2\t-\t0`;
+
+// The fixture has no allocator, so the rerun stops at the report number: what is
+// checked is that the old attempt is out of the way before a new one starts.
+function rerun(status, { leftovers, report, others = [] }, verify) {
+  const root = mkdtempSync(join(tmpdir(), 'batch-rerun-aside-'));
+  try {
+    const batch = join(root, 'batch');
+    const bin = join(root, 'bin');
+    const additions = join(batch, 'tracker-additions');
+    for (const dir of [additions, bin, join(root, 'reports')]) mkdirSync(dir, { recursive: true });
+    copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
+    writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
+    writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/1\ttest\t-\n');
+    writeFileSync(join(batch, 'batch-state.tsv'), [HEADER, row('1', status), ...others, ''].join('\n'));
+    for (const id of leftovers) writeFileSync(join(additions, `${id}.tsv`), 'row\n');
+    if (report) writeFileSync(join(root, 'reports', '001-acme-2026-01-31.md'), '# Fictional report\n');
+    for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(join(root, `${name}.mjs`), '');
+    writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho unexpected-worker >&2\nexit 99\n', { mode: 0o755 });
+    const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], {
+      encoding: 'utf8', timeout: 60_000, env: ownRootEnv({ PATH: bin + delimiter + process.env.PATH }),
+    });
+    assert.ifError(r.error);
+    assert.match(r.stdout + r.stderr, /Report-number reservation failed/, describeSpawn(r));
+    const list = (dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)).sort() : []);
+    verify({ additions: list('batch/tracker-additions'), reports: list('reports'), quarantine: list('batch/logs/quarantine') });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+for (const status of ['failed', 'processing']) {
+  test(`rerunning a ${status} offer moves the old attempt's row and report aside first`, () => {
+    rerun(status, { leftovers: ['1'], report: true }, (now) => {
+      assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-acme-2026-01-31.md', '1-rerun-1.tsv'] });
+    });
+  });
+}
+
+test('a cut-off offer whose row was already merged keeps its report', () => {
+  rerun('processing', { leftovers: [], report: true }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: [] });
+  });
+});
+
+test('a report number another offer also holds keeps its report', () => {
+  // batch-state.tsv from a runner that reused the number of a failed offer.
+  const others = [row('2', 'completed').replace('\t002\t', '\t001\t')];
+  rerun('failed', { leftovers: ['1'], report: true, others }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-1.tsv'] });
+  });
+});

@@ -1478,7 +1478,21 @@ process_offer() {
     return 0
   fi
 
+  # The same for an ordinary rerun: the new number replaces the old one in the
+  # state row, and merge-tracker.mjs would then accept the refused attempt's
+  # row. An attempt cut off with its runner is run again too, so its unmerged
+  # row goes with it. A report whose row was already merged stays where it is,
+  # and so does one another offer holds: older runners reused a failed number.
   local report_num
+  report_num=$(awk -F'\t' -v id="$id" '
+    { holders[$6]++ } $1 == id { num = $6 }
+    END { print (holders[num] > 1 && num != "-" ? "none" : num) }
+  ' "$STATE_FILE" 2>/dev/null) || report_num=""
+  if [[ -n "$report_num" && "$report_num" != "-" ]] \
+    && [[ "$(get_status "$id")" == "failed" || -f "$TRACKER_DIR/$id.tsv" ]]; then
+    quarantine_attempt_artifacts rerun
+  fi
+
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
   fi
