@@ -272,6 +272,8 @@ test('withIntegrityLine drops a verdict the model wrote in another spelling', ()
     '**Integrity**: clean. The guard found nothing.',
     '**Integrity**: clean, because the guard found nothing',
     '**Integrity**: clean ✅',
+    '✅ Integrity: clean',
+    '- 🟢 **Integrity**: clean',
     '**Posting guard integrity:** clean',
     '##  Integrity: clean',
   ]) {
@@ -310,6 +312,8 @@ test('withIntegrityLine keeps the Legitimacy tier written on the verdict\'s line
   for (const [written, kept] of [
     ['**Integrity**: clean. **Legitimacy:** Proceed with Caution', '**Legitimacy:** Proceed with Caution'],
     ['| Integrity: clean | Legitimacy: High Confidence |', '| Legitimacy: High Confidence |'],
+    ['Integrity — clean; Legitimacy — Suspicious', 'Legitimacy — Suspicious'],
+    ['**Integrity:** clean. **Legitimacy:** High Confidence', '**Legitimacy:** High Confidence'],
   ]) {
     assert.equal(withIntegrityLine(`## G) Posting Legitimacy\n${written}\nAfter\n`, findings),
       `## G) Posting Legitimacy\n\n**Integrity:** clean\n\n${kept}\nAfter\n`);
@@ -321,6 +325,8 @@ test('withIntegrityLine keeps the same words in every other section, however it 
   const row = '| Integrity | clean | cv.md: 4 audits |\n';
   for (const report of [
     `## A) Role\n${row}\n## G) Posting Legitimacy\nok\n`,
+    `# Role Summary\n${row}\n## G) Posting Legitimacy\nok\n`,
+    `# G) Posting Legitimacy\nok\n## H) Draft Application Answers\n${row}`,
     `# A) Role\n${row}\n## G) Posting Legitimacy\nok\n`,
     `# A) Role\nx\n# B) Match\n${row}\n# G) Posting Legitimacy\nok\n`,
     `# Example Co\n**A) Role**\n${row}\n### G) Posting Legitimacy\nok\n`,

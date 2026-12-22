@@ -1971,13 +1971,18 @@ export function guardPosting(raw, mode = null) {
 // The Block G headings the evaluators accept (openrouter-runner.mjs validateEvaluation).
 const BLOCK_G_HEADING = /^#{1,4}[ \t]*(?:G(?![A-Za-z0-9])[).:-]?|Block G\b|Posting Legitimacy\b|Legitimacy\b)[^\n]*\n/im;
 
+// A heading that opens one of the report's blocks, at any level: the letters and
+// section names validateEvaluation accepts, and Block H (the draft answers).
+const BLOCK_HEADING = String.raw`#{1,4}[ \t]*(?:(?:Block[ \t]+)?[A-H](?![A-Za-z0-9])|(?:Role Summary|Match with CV|CV Match`
+  + String.raw`|Level and Strategy|Comp and Demand|(?:Customization|Personalization|Tailoring|Interview) Plan|Draft Application Answers)\b)`;
+
 // A line a reader takes for the guard's verdict, in another spelling than
 // `**Integrity:**`: `__Integrity:__ clean`, `**Integrity**: clean`, `Posting
 // integrity: flagged`, `Integrity — clean`, a bullet, a quote or a table row.
 // "clean" has to stand alone or lead into its reason, so "Integrity: clean energy
 // is what we stand for" and "Integrity: flagged by two reviews" stay.
 const INTEGRITY_LABEL_LINE = new RegExp(
-  String.raw`^[ \t>*+#|_\[\x60•-]*(?:(?:[ x]\]|\d+[.)])[ \t][*_\x60|\[ \t]*)?`
+  String.raw`^[ \t>*+#|_\[\x60•-]*(?:(?:[ x]\]|\d+[.)])[ \t][*_\x60|\[ \t]*)?(?:\p{Extended_Pictographic}\uFE0F?[*_\x60 \t]*)?`
     + String.raw`(?:posting[ \t]+)?(?:guard[ \t]+)?integrity(?:[ \t]+(?:verdict|check|status))?(?:[*_\x60 \t]*\([^()\n]{0,40}\))?`
     + String.raw`[*_\x60\] \t]*[:|=—–-][*_\x60:|"'“ \t]*(?:\p{Extended_Pictographic}\uFE0F?[*_\x60 \t]*)?`
     + String.raw`(?:clean[*_\x60"'”\]]*(?:[.!,;:][*_\x60]*)?[ \t]*`
@@ -1988,12 +1993,13 @@ const INTEGRITY_LABEL_LINE = new RegExp(
 );
 // The Legitimacy tier on the same line is not the guard's to drop: only the
 // verdict in front of it goes.
-const dropVerdictLines = (text) => text.replace(INTEGRITY_LABEL_LINE, (line) => {
-  let tier = line.search(/(?:posting[ \t]+)?legitimacy[*_`\s]*[:|]/i);
+const dropVerdict = (line) => {
+  let tier = line.search(/(?:posting[ \t]+)?legitimacy[*_`\s]*(?:[:|—–]|-[ \t])/i);
   if (tier < 0) return '';
   while (/[*_`]/.test(line[tier - 1])) tier -= 1;
   return (line.trimStart().startsWith('|') ? '| ' : '') + line.slice(tier);
-});
+};
+const dropVerdictLines = (text) => text.replace(INTEGRITY_LABEL_LINE, dropVerdict);
 
 /**
  * Drop those lines where a report states the verdict: ahead of its first section
@@ -2001,7 +2007,7 @@ const dropVerdictLines = (text) => text.replace(INTEGRITY_LABEL_LINE, (line) => 
  */
 function withoutVerdictLines(report) {
   // An H1 at the top is the report's title, unless it already heads a block ("# A) Role").
-  const title = /^\s*#(?!#|[ \t]*(?:Block[ \t]+)?[A-H](?![A-Za-z0-9]))[^\n]*/i.exec(report)?.[0].length ?? 0;
+  const title = new RegExp(String.raw`^\s*(?!${BLOCK_HEADING})#(?!#)[^\n]*`, 'i').exec(report)?.[0].length ?? 0;
   const first = /^(?:#{1,6}[^\n]|\*\*[A-Z]\))/m.exec(report.slice(title));
   const g = BLOCK_G_HEADING.exec(report);
   const headerEnd = Math.min(first ? title + first.index : report.length, g?.index ?? report.length);
@@ -2011,7 +2017,7 @@ function withoutVerdictLines(report) {
   const level = /^#+/.exec(g[0])[0].length;
   const isVerdict = (line) => line.search(INTEGRITY_LABEL_LINE) === 0;
   let end = report.length;
-  for (const m of report.slice(start).matchAll(new RegExp(String.raw`^(?:#{1,${level}}(?!#)|\*\*[A-Z]\))[^\n]*`, 'gm'))) {
+  for (const m of report.slice(start).matchAll(new RegExp(String.raw`^(?:#{1,${level}}(?!#)|${BLOCK_HEADING}|\*\*[A-Z]\))[^\n]*`, 'gim'))) {
     if (isVerdict(m[0])) continue;
     end = start + m.index;
     break;
@@ -2027,7 +2033,7 @@ function withoutVerdictLines(report) {
  */
 export function withIntegrityLine(report, findings) {
   const line = integrityLine(findings);
-  const stripped = withoutVerdictLines(report.replace(/^[ \t>*-]*\*\*Integrity:\*\*[^\n]*(?:\n|$)/gm, ''));
+  const stripped = withoutVerdictLines(report.replace(/^[ \t>*-]*\*\*Integrity:\*\*[^\n]*(?:\n|$)/gm, dropVerdict));
   if (BLOCK_G_HEADING.test(stripped)) return stripped.replace(BLOCK_G_HEADING, (h) => `${h}\n${line}\n\n`);
   // No Block G heading: put the line ahead of a JD section, which
   // withJdArchiveSection replaces up to the next report section.
