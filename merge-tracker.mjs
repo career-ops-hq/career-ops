@@ -2287,15 +2287,20 @@ export async function mergeTracker(options = {}) {
         }
       }
 
-      // Imports already classified distinct applications by exact identity.
-      // Recheck that key under the tracker lock and leave any existing row intact.
+      // Imports already told distinct applications apart (planImport in
+      // import-tracker.mjs): the same company and role are one application when
+      // either side has no URL or postingUrlRelation() reads the two links as
+      // one posting. Recheck that under the tracker lock, for a row merged since
+      // the import was planned, and leave any existing row intact. A row whose
+      // link is this posting is named before a row with no link, as the planner
+      // does.
       if (csvImport) {
-        const alreadyTracked = duplicate || existingApps.find((app) => {
-          const appUrl = normalizeUrl(postingUrl(app));
-          return !(addUrl && appUrl)
-            && normalizeTextKey(app.company) === normalizeTextKey(addition.company)
-            && normalizeTextKey(app.role) === normalizeTextKey(addition.role);
-        });
+        const sameRole = existingApps.filter((app) => normalizeTextKey(app.company) === normalizeTextKey(addition.company)
+          && normalizeTextKey(app.role) === normalizeTextKey(addition.role));
+        const bothLinked = (app) => Boolean(addUrl && normalizeUrl(postingUrl(app)));
+        const alreadyTracked = duplicate
+          || sameRole.find((app) => bothLinked(app) && postingUrlRelation(postingUrl(app), addition.url) === 'same')
+          || sameRole.find((app) => !bothLinked(app));
         if (alreadyTracked) {
           console.log(`⏭️  Skipping ${file}: application already tracked as #${alreadyTracked.num}`);
           skipped++;
