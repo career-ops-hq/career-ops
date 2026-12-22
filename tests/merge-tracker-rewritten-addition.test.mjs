@@ -161,6 +161,7 @@ test('an applied version that cannot be written to merged/ does not stop the mer
     assert.match(r.out, /has the new version of 1\.tsv, not the one that was applied/);
     assert.match(r.out, /📊 Summary/);
     assert.equal(existsSync(other), false);
+    assert.equal(existsSync(join(ws.archived, '..', '2.tsv')), true);
     assert.match(r.out, /Moved 1 TSVs to merged/);
     // Both names are one file now, which the next merge has to archive all the same.
     const again = ws.merge();
