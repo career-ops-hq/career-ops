@@ -23,12 +23,13 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { readFileSync, readdirSync, mkdirSync, renameSync, existsSync, writeFileSync } from 'fs';
+import { readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
 import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
@@ -2897,7 +2898,7 @@ export async function mergeTracker(options = {}) {
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
         const archived = join(MERGED_DIR, file);
-        renameSync(pending, archived);
+        renameSyncWithRetry(pending, archived);
         // Writers take no lock on this directory, so a worker can rewrite its
         // TSV after the read above. That version is not in the tracker, and in
         // merged/ no re-run would see it. Compared after the move, when a new
@@ -2905,7 +2906,7 @@ export async function mergeTracker(options = {}) {
         // merged/ then gets the version that was applied.
         if (readFileSync(archived, 'utf-8') === readContents.get(file)) continue;
         rewrittenAdditions.push(file);
-        if (!existsSync(pending)) renameSync(archived, pending);
+        if (!existsSync(pending)) renameSyncWithRetry(archived, pending);
         writeFileSync(archived, readContents.get(file));
       }
       console.log(`\n✅ Moved ${archivable.length - rewrittenAdditions.length} TSVs to merged/`);
