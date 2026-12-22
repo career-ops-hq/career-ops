@@ -510,7 +510,10 @@ async function pruneScanHistory(retainDays, { dryRun = false, path = SCAN_HISTOR
       return;
     }
     const backupPath = `${path}.bak`;
-    writeFileSync(backupPath, bytes);
+    // Staged and renamed, from the bytes read inside the lock: a write straight
+    // onto .bak truncates the previous backup first, so a failure part-way
+    // through would leave neither copy.
+    writeFileAtomic(backupPath, bytes);
     writeFileAtomic(path, rebuildScanHistoryBytes(bytes, plan.keepIndexes));
     console.error(`${summary} (backup: ${backupPath})`);
   });
