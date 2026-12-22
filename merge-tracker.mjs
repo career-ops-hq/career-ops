@@ -23,12 +23,13 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { readFileSync, readdirSync, mkdirSync, renameSync, existsSync } from 'fs';
+import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
 import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
@@ -149,6 +150,29 @@ function writeTrackerReplacing(file, nextText) {
   }
   writeFileAtomic(file, nextText);
   return backedUp;
+}
+
+function fileIdentity(file) {
+  const stats = lstatSync(file, { bigint: true });
+  return { dev: stats.dev, ino: stats.ino, isLink: stats.isSymbolicLink() };
+}
+
+// Give `from` the name `to` as well, never replacing a file that is already there.
+// False when there was one.
+function putBackUnlessNewer(from, to) {
+  try {
+    try {
+      linkSync(from, to);
+    } catch (err) {
+      if (err.code === 'EEXIST') throw err;
+      // No hard links here (exFAT, some network drives).
+      copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
+    }
+    return true;
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    return false;
+  }
 }
 
 // Executable hooks live beside this script even when user data is redirected
@@ -2098,6 +2122,8 @@ export async function mergeTracker(options = {}) {
     // They still count as skipped and do not fail the run, as before; they are
     // only no longer archived into merged/, where a re-run never looks.
     const refusedAdditions = [];
+    // What each addition said when it was read, checked again as it is archived.
+    const readContents = new Map();
 
     /**
      * Replace one tracker row line wherever it currently lives.
@@ -2129,6 +2155,7 @@ export async function mergeTracker(options = {}) {
       // NOT trimmed here: a trailing tab is the row's final empty cell, and
       // parseTsvContent needs to see it. It trims internally for the legacy path.
       const content = readFileSync(join(ADDITIONS_DIR, file), 'utf-8');
+      readContents.set(file, content);
       const addition = parseTsvContent(content, file);
       if (!addition) { skipped++; refusedAdditions.push(file); continue; }
 
@@ -2890,10 +2917,56 @@ export async function mergeTracker(options = {}) {
       // file, so it does not contain that row either.
       if (!existsSync(MERGED_DIR)) mkdirSync(MERGED_DIR, { recursive: true });
       const archivable = tsvFiles.filter(f => !failedAdditions.includes(f) && !refusedAdditions.includes(f));
+      const rewrittenAdditions = [];
+      let strandedAdditions = 0;
       for (const file of archivable) {
-        renameSync(join(ADDITIONS_DIR, file), join(MERGED_DIR, file));
+        const pending = join(ADDITIONS_DIR, file);
+        const archived = join(MERGED_DIR, file);
+        const { dev, ino, isLink } = fileIdentity(pending);
+        // After a merge that put a version back and stopped, both names can be
+        // the same file. A rename then does nothing, and leaves it pending.
+        const earlier = existsSync(archived) ? fileIdentity(archived) : null;
+        if (earlier && earlier.ino === ino && earlier.dev === dev) unlinkSync(archived);
+        renameSyncWithRetry(pending, archived);
+        // A link may point elsewhere from merged/, so it is archived unread.
+        if (isLink) continue;
+        // Writers take no lock on this directory, so a worker can rewrite its
+        // TSV after the read above. That version is not in the tracker, and in
+        // merged/ no re-run would see it. Compared after the move, when a new
+        // write lands on a new pending file; one already there is newer still,
+        // and this version then stays in merged/. Otherwise merged/ gets the
+        // version that was applied.
+        let changed = false;
+        let putBack = false;
+        try {
+          changed = readFileSync(archived, 'utf-8') !== readContents.get(file);
+          if (!changed) continue;
+          putBack = putBackUnlessNewer(archived, pending);
+        } catch (err) {
+          console.warn(`⚠️  ${file} ${changed ? 'changed' : 'may have changed'} while this merge ran, and the new version could not go back to ${ADDITIONS_DIR} (${err.message}). It is at ${archived}: move it back, then run merge-tracker again`);
+          strandedAdditions += 1;
+          continue;
+        }
+        if (!putBack) {
+          console.warn(`⚠️  ${file} changed twice while this merge ran. The last version is in ${ADDITIONS_DIR}. The one before it is at ${archived}, where the next merge replaces it`);
+          strandedAdditions += 1;
+          continue;
+        }
+        rewrittenAdditions.push(file);
+        try {
+          // A rename, not a write in place: both names are the same file here.
+          writeFileAtomic(archived, readContents.get(file));
+        } catch (err) {
+          console.warn(`⚠️  ${archived} has the new version of ${file}, not the one that was applied (${err.message})`);
+        }
       }
-      console.log(`\n✅ Moved ${archivable.length} TSVs to merged/`);
+      console.log(`\n✅ Moved ${archivable.length - rewrittenAdditions.length - strandedAdditions} TSVs to merged/`);
+      if (rewrittenAdditions.length > 0) {
+        console.warn(
+          `⚠️  ${rewrittenAdditions.length} addition(s) changed while this merge ran: ${rewrittenAdditions.join(', ')}. `
+          + `The tracker has the earlier version; the new one is still in ${ADDITIONS_DIR}. Run merge-tracker again to apply it`,
+        );
+      }
     }
 
     console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}`);
