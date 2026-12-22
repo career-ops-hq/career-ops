@@ -9,7 +9,7 @@ import { useT } from "@/components/i18n-provider";
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →
 // tracker.mjs delete), behind a confirm. The soft option (status → Discarded) lives
 // in StatusSelect and stays for real-but-passed applications.
-export function DeleteFromTracker({ n }: { n: string }) {
+export function DeleteFromTracker({ n, job }: { n: string; job: Record<string, string> }) {
   const router = useRouter();
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -25,7 +25,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n, dryRun: true }),
+        body: JSON.stringify({ n, dryRun: true, expectJob: job }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -45,7 +45,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n }),
+        body: JSON.stringify({ n, expectJob: job }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -76,6 +76,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
   return (
     <div className="rounded-lg border border-red-400/30 bg-red-500/[0.06] p-3 text-xs">
       <p className="font-medium text-foreground">{t("Permanently remove application #{n} from your tracker?", { n })}</p>
+      <p className="mt-1 text-foreground">{job.company} · {job.role}</p>
       <p className="mt-1 text-muted">
         {t("This can’t be undone.")}{orphan ? ` ${t("Its report file ({file}) is left on disk.", { file: orphan })}` : ""}
       </p>

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { companySlug } from "@/lib/company-slug.mjs";
+import { displayedJob } from "@/lib/displayed-job.mjs";
 import { ArrowLeft, FileText, ExternalLink, ChevronDown } from "lucide-react";
 import type { Application } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
@@ -236,7 +237,7 @@ export async function ReportView({
                   {actions}
                   {app && canDelete && (
                     <div className="mt-8 border-t border-border pt-4 print:hidden">
-                      <DeleteFromTracker n={id} />
+                      <DeleteFromTracker n={id} job={displayedJob(app)} />
                     </div>
                   )}
                   <ScoreLevers report={report} />
@@ -252,7 +253,7 @@ export async function ReportView({
                 {actions}
                 {app && canDelete && (
                   <div className="mt-8 border-t border-border pt-4 print:hidden">
-                    <DeleteFromTracker n={id} />
+                    <DeleteFromTracker n={id} job={displayedJob(app)} />
                   </div>
                 )}
                 <ScoreLevers report={report} />
@@ -336,7 +337,7 @@ export async function ReportView({
           )}
           {app && canDelete && (
             <div className="mt-8 border-t border-border pt-4 print:hidden">
-              <DeleteFromTracker n={id} />
+              <DeleteFromTracker n={id} job={displayedJob(app)} />
             </div>
           )}
         </div>

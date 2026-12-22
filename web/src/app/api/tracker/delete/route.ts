@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { rootScript, trackerCanDelete } from "@/lib/career-ops";
+import { readApplications, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
 import { readJsonObject } from "@/lib/json-body";
+import { isDisplayedJob, numberMoved } from "@/lib/displayed-job.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,13 +21,19 @@ export const dynamic = "force-dynamic";
 let deleting = false;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean }>(req);
+  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; expectJob?: unknown }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = String(body.n ?? "").trim();
   if (!/^\d+$/.test(num)) {
     return Response.json({ error: "a numeric application number is required" }, { status: 400 });
   }
   const dryRun = !!body.dryRun;
+  // The job the page DISPLAYS. Optional, so an existing caller keeps working,
+  // but an unusable value is a 400 rather than a silently dropped guard.
+  const job = body.expectJob;
+  if (job !== undefined && !isDisplayedJob(job)) {
+    return Response.json({ error: "expectJob must be the displayed job" }, { status: 400 });
+  }
 
   if (!trackerCanDelete()) {
     return Response.json(
@@ -48,6 +55,12 @@ export async function POST(req: Request) {
   }
   if (!dryRun && deleting) {
     return Response.json({ error: "Another delete is already in progress — try again in a moment." }, { status: 409 });
+  }
+  // A deleted row's number can go to the next merged job, so a page left open
+  // may name another application by now. Checked on the preview and again on
+  // the delete, right before the script starts.
+  if (job !== undefined && numberMoved(readApplications(), num, job)) {
+    return Response.json({ error: "The tracker row changed. Reload and choose again.", code: "row-changed" }, { status: 409 });
   }
   if (!dryRun) deleting = true;
 
