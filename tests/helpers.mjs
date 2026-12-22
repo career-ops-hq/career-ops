@@ -214,6 +214,7 @@ export function installHeadlessLaunch(checkout) {
     cpSync(join(ROOT, 'lib', file), join(checkout, 'lib', file));
   }
 }
+
 /**
  * A merge-tracker fixture must not consult the install's batch history.
  * Keep the default state path beside the fixture additions directory; tests
