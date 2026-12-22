@@ -179,8 +179,10 @@ test('a slot rules out only the city it ends, and only when it names a country',
   assert.equal(namesPlaceOutsideHome('London, ON, CA', uk), true);
   assert.equal(namesPlaceOutsideHome('London, ON - Canada, CA', uk), true, 'a country name after the dash is no second place');
   assert.equal(namesPlaceOutsideHome('London, ON - CA, CA', uk), true);
-  assert.equal(namesPlaceOutsideHome('London, ON - Canada, Ontario, CA', uk), true, 'a country after a full address restates it');
+  assert.equal(namesPlaceOutsideHome('London, ON - Canada, Ontario, CA', uk), true, 'a country after a region code restates the address');
   assert.equal(namesPlaceOutsideHome('London - Singapore, Central Region, SG', uk), false, 'a city-state after the dash leaves London');
+  assert.equal(namesPlaceOutsideHome('London, Greater London - Singapore, Central Region, SG', uk), false, 'a full London address before the dash is its own place');
+  assert.equal(buildLocationFilter({ allow: ['Remote', 'United Kingdom'] })('London, Greater London - Singapore, Central Region, SG', undefined, 'Engineer - Remote'), true);
   assert.equal(namesPlaceOutsideHome('London, Middlesex County, ON, CA', uk), true, 'parts before the slot are one address');
   assert.equal(buildLocationFilter({ allow: ['Remote', 'United Kingdom'] })('London, Middlesex County, ON, CA', undefined, 'Engineer - Remote'), false);
   assert.equal(namesPlaceOutsideHome('Madrid, MD - Remote, ES', us), true);
