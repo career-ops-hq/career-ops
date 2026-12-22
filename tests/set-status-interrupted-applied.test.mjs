@@ -126,9 +126,14 @@ test('nothing is claimed about a row whose number another row shares', (t) => {
     assert.match(stderr, /Several rows are #1, .* not checked/);
     assert.doesNotMatch(stderr, /--repair-/);
   }
-  const sb = sandbox(t, { extraRow: other });
-  sb.run('Applied', '--role', 'Engineer', '--repair-status-log', '--on', '2026-06-02');
-  assert.equal(sb.ledger(), '', 'a first entry could be read as the other row\'s');
+  // An explicit repair writes nothing either: --undo would read the entry back
+  // as the history of whichever row it is asked about.
+  for (const ledger of ['', `${LEDGER_ROW}1\t2026-06-03\tApplied\tEvaluated\tset-status\t\n`]) {
+    const sb = sandbox(t, { extraRow: other, ledger });
+    const { json } = sb.run('Applied', '--role', 'Engineer', '--repair-status-log', '--on', '2026-06-10');
+    assert.equal(json.statusLogRepair.reason, 'shared-number');
+    assert.equal(sb.ledger(), ledger);
+  }
 });
 
 test('a complete row is retried silently', (t) => {

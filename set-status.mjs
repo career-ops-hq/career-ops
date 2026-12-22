@@ -1059,17 +1059,20 @@ try {
     } catch (err) {
       inspectionError = err;
     }
-    if (inspectionError) {
+    if (numberShared) {
+      // The history may be the other row's, and so could the new entry be:
+      // --undo would read it back as this row's.
+      statusLogRepair = { attempted: true, repaired: false, reason: 'shared-number' };
+    } else if (inspectionError) {
       const error = `status-log inspection failed: ${inspectionError.message}`;
       statusLogRepair = { attempted: true, repaired: false, error };
       console.error(`⚠ ${error}`);
     } else if (timeline.at(-1)?.to === 'Applied') {
       statusLogRepair = { attempted: true, repaired: false, reason: 'already-present' };
-    } else if (timeline.length === 0 && (!flags.on || numberShared)) {
+    } else if (timeline.length === 0 && !flags.on) {
       // No earlier ledger entry for this row: nothing proves a transition was
       // lost, so do not invent history from the tracker date alone. With --on
-      // the user states the day, so there is nothing to invent, unless the
-      // entry could be read as another row's.
+      // the user states the day, so there is nothing to invent.
       statusLogRepair = { attempted: true, repaired: false, reason: 'no-history' };
     } else {
       // Prefer an explicit event date, then the latest effective ledger date,
