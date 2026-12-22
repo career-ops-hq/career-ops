@@ -129,7 +129,7 @@ import {
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
-  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
+  claimStatusActivity, appendStatusTransition, statusLogPath, isFollowupMissing, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 
@@ -187,7 +187,8 @@ const USAGE = `Usage: node set-status.mjs <tracker#|company> <state> [--note "..
   --force            Allow a numeric selector despite a report-link mismatch, or despite a
                      report-less row whose number another row claims as its report link
   --dry-run          Resolve and validate, but write nothing
-  --repair-status-log  On an idempotent Applied retry, repair a missing ledger observation
+  --repair-status-log  On an idempotent Applied retry, repair a missing ledger observation.
+                     A row with no earlier entry needs --on DATE
   --repair-followup  On an idempotent Applied retry, repair a missing follow-up pin
   --detach-jd-archive  On a transition into Interview, start the JD archive in the
                      background instead of waiting for it (used by the web UI
@@ -730,6 +731,19 @@ const ledgerState = value => resolveCanonicalState(stripStatusDecoration(value),
 // --repair-followup reads it back and leaves that entry out of the pin date.
 const MOVED_STATUS_NOTE = 'moved-status:';
 
+// The states the ledger records for one row, oldest first, read by the ledger's
+// own rules: aliases resolved, retractions and corrections applied. A missing
+// ledger is an empty history. Any other read error is thrown.
+function readLedgerTimeline(num) {
+  let ledger = '';
+  try {
+    ledger = readFileSync(statusLogPath(APPS_FILE), 'utf-8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  return replayObservations(parseStatusLog(ledger, states).observations).get(num) ?? [];
+}
+
 function dropLeadingNote(notes, entry) {
   const kept = String(notes ?? '').trim();
   const target = String(entry ?? '').trim();
@@ -854,6 +868,9 @@ let authoredNotes = '';
 let statusLogged = false;
 let statusLogRepaired = false;
 let statusLogRepair = null;
+let retriedApplied = false;
+let statusLogMissing = false;
+let loggedAppliedDate = null;
 const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null;
 try {
   // Rebuild only the matched line: change the Status cell, append the note, keep
@@ -1026,31 +1043,18 @@ try {
   // --repair-status-log is for a tracker that is already Applied while the
   // ledger does not end at Applied. A failed append above puts the row back,
   // so the retry is an ordinary transition and does not reach this branch.
-  // The correction is append-only and idempotent, and funnel-velocity.mjs
-  // folds that source onto the repaired stage.
+  // The repair is append-only and idempotent. An earlier move into Applied
+  // makes the missing one a second move, logged as an ordinary transition: a
+  // correction would replace the first one's date and leave the ledger ending
+  // where it did.
   if (flags.repairStatusLog && !statusChanged && newStatus === 'Applied' && !flags.dryRun) {
     const logPath = statusLogPath(APPS_FILE);
-    const timeline = [];
+    let timeline = [];
     let inspectionError = null;
     try {
-      const log = readFileSync(logPath, 'utf-8');
-      for (const line of log.split(/\r?\n/)) {
-        const cells = line.trimEnd().split('\t');
-        if (cells[0] !== String(target.num) || cells.length < 5) continue;
-        const to = cells[3];
-        const source = cells[4];
-        if (to === '-') {
-          timeline.pop();
-        } else if (source === 'correction') {
-          const index = timeline.map(entry => entry.to).lastIndexOf(to);
-          if (index >= 0) timeline[index] = { to, date: cells[1] };
-          else timeline.push({ to, date: cells[1] });
-        } else {
-          timeline.push({ to, date: cells[1] });
-        }
-      }
+      timeline = readLedgerTimeline(target.num);
     } catch (err) {
-      if (err.code !== 'ENOENT') inspectionError = err;
+      inspectionError = err;
     }
     if (inspectionError) {
       const error = `status-log inspection failed: ${inspectionError.message}`;
@@ -1058,9 +1062,10 @@ try {
       console.error(`⚠ ${error}`);
     } else if (timeline.at(-1)?.to === 'Applied') {
       statusLogRepair = { attempted: true, repaired: false, reason: 'already-present' };
-    } else if (timeline.length === 0) {
+    } else if (timeline.length === 0 && !flags.on) {
       // No earlier ledger entry for this row: nothing proves a transition was
-      // lost, so do not invent history from the tracker date alone.
+      // lost, so do not invent history from the tracker date alone. With --on
+      // the user states the day, so there is nothing to invent.
       statusLogRepair = { attempted: true, repaired: false, reason: 'no-history' };
     } else {
       // Prefer an explicit event date, then the latest effective ledger date,
@@ -1073,7 +1078,10 @@ try {
         console.error(`⚠ ${error}`);
       } else {
         try {
-          appendLedgerRows(logPath, `${target.num}\t${eventDate}\t-\tApplied\tcorrection\t\n`);
+          const reapplied = timeline.some(entry => entry.to === 'Applied');
+          const from = reapplied ? timeline.at(-1).to : '-';
+          const source = reapplied ? 'set-status' : 'correction';
+          appendLedgerRows(logPath, `${target.num}\t${eventDate}\t${from}\tApplied\t${source}\t\n`);
           statusLogged = true;
           statusLogRepaired = true;
           statusLogRepair = { attempted: true, repaired: true };
@@ -1084,6 +1092,19 @@ try {
         }
       }
     }
+  }
+  // Setting Applied on a row that already is Applied changes nothing. That is
+  // also what a retry looks like after a run was killed between the tracker
+  // write and the ledger append, so say when the ledger has no such move. A
+  // row that gets a new note here is an ordinary edit, not a retry.
+  retriedApplied = !undone && !flags.keepStatus && !flags.dryRun
+    && newStatus === 'Applied' && !statusChanged && !noteChanged;
+  if (retriedApplied) {
+    try {
+      const last = readLedgerTimeline(target.num).at(-1);
+      if (last?.to === 'Applied') loggedAppliedDate = last.date;
+      else statusLogMissing = true;
+    } catch { /* an unreadable ledger is not proof that the move is missing */ }
   }
 } finally {
   lock?.release();
@@ -1130,6 +1151,12 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
     quiet: flags.json,
   });
 }
+
+// Seeding runs after the status is saved, so a run killed while it waited for
+// the follow-ups lock leaves none. It is reported, not seeded: the user may
+// have removed the follow-up on purpose.
+const followupMissing = retriedApplied && !flags.repairFollowup
+  && await isFollowupMissing(target.num, { trackerPath: APPS_FILE });
 
 // An undo that takes the row back out of Applied takes back the pin that move
 // seeded. Left in place, the next move into Applied finds it, reports
@@ -1188,6 +1215,8 @@ const result = {
   ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),
   ...(statusLogRepair ? { statusLogRepair } : {}),
+  ...(statusLogMissing ? { statusLogMissing } : {}),
+  ...(followupMissing ? { followupMissing } : {}),
   tracker: APPS_FILE,
 };
 
@@ -1196,6 +1225,21 @@ const oldLabel = resolveCanonicalState(stripStatusDecoration(oldStatus), states)
 // by setting Rejected again rewrites the cell but leaves the state where it was.
 if (!undone && statusChanged && !flags.dryRun && oldLabel !== newStatus && states.find(s => s.label === oldLabel)?.terminal) {
   console.warn(`⚠ #${target.num} was ${oldLabel}, a terminal state. Reopened as ${newStatus}.`);
+}
+
+// Both commands carry the day of the application. Without it the follow-up is
+// counted from the row's own date, which is often the day it was evaluated.
+if (statusLogMissing || followupMissing) {
+  const sharedNumber = rows.filter(row => row.num === target.num).length > 1;
+  const command = `node set-status.mjs --row ${target.num}${sharedNumber ? ` --role "${target.role}"` : ''} Applied`;
+  const day = loggedAppliedDate ?? 'YYYY-MM-DD';
+  const dayHint = loggedAppliedDate ? '' : ' (the day you applied)';
+  if (statusLogMissing) {
+    console.warn(`⚠ #${target.num} is Applied, but the status log does not show that move. To record it: ${command} --repair-status-log --on ${day}${dayHint}`);
+  }
+  if (followupMissing) {
+    console.warn(`⚠ #${target.num} has no follow-up. To schedule one: ${command} --repair-followup --on ${day}${dayHint}`);
+  }
 }
 
 if (flags.json) {
