@@ -53,10 +53,14 @@ function sandbox(t, files) {
   return dir;
 }
 
-/** Runs a repo script with `dir` as its data root; fails the test on a non-zero exit. */
+/**
+ * Runs a repo script with `dir` as its data root; fails the test on a non-zero
+ * exit. Every CAREER_OPS_ variable from the developer's shell is dropped, since
+ * any of them can point a script at another file; a row sets the ones it needs.
+ */
 function runScript(dir, script, args = [], env = {}) {
-  const base = { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '' };
-  for (const key of ['CAREER_OPS_HEADLESS', 'CAREER_OPS_BATCH_STATE', 'CAREER_OPS_INBOX']) delete base[key];
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
+  const base = { ...inherited, CAREER_OPS_ROOT: dir };
   const r = spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: dir, env: { ...base, ...env }, encoding: 'utf-8', timeout: 60_000 });
   assert.equal(r.status, 0, describeSpawn(r, `${script} ${args.join(' ')} exited ${r.status}\n\n`));
   return r.stdout;
