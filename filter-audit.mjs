@@ -71,8 +71,12 @@ by definition they match no positive keyword.`;
  * known to have written that layout (#6707), but read by the current column
  * order its title would land in `portal`, so a three-cell row takes its title
  * from there and has no company or status.
+ *
+ * `stats.titleRejected` counts the `skipped_title` rows, so a caller can tell a
+ * scan whose title filter rejected every title from no scan at all.
  */
-export function readHistory(tsv) {
+export function readHistory(tsv, stats = {}) {
+  stats.titleRejected = 0;
   const lines = String(tsv ?? '').replace(/^\uFEFF/, '').split('\n');
   if (lines[0]?.startsWith('url\t')) lines.shift();
   const seen = new Set();
@@ -85,7 +89,8 @@ export function readHistory(tsv) {
     const title = legacy ? parsed.portal : parsed.title;
     const company = legacy ? '' : parsed.company;
     const status = legacy ? '' : parsed.status;
-    if (!title || status === 'skipped_title') continue;
+    if (status === 'skipped_title') { stats.titleRejected++; continue; }
+    if (!title) continue;
     const key = url ? seenJobKey(url) : `title:${title}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -175,7 +180,7 @@ export function companyTitleFilters(cfg) {
   return byCompany;
 }
 
-export function audit(titleFilter, history, scoresByUrl, companyFilters = new Map()) {
+export function audit(titleFilter, history, scoresByUrl, companyFilters = new Map(), { titleRejected = 0 } = {}) {
   const { positives, duplicates } = dedupePositives(titleFilter?.positive);
   const filter = { ...titleFilter, positive: positives };
 
@@ -242,10 +247,15 @@ export function audit(titleFilter, history, scoresByUrl, companyFilters = new Ma
 
   return {
     offers: history.length,
+    titleRejected,
     keywords: positives.length,
     duplicates,
     unmatchedRows: unmatched,
-    dead: rows.filter((r) => r.hits === 0).map((r) => r.keyword),
+    // With no scan data at all there is no evidence either way: every keyword
+    // has zero hits because nothing was scanned yet, not because it is too
+    // narrow. A history of only skipped_title rows is evidence: every scanned
+    // title was checked and none matched, so those keywords stay dead.
+    dead: (history.length || titleRejected) ? rows.filter((r) => r.hits === 0).map((r) => r.keyword) : [],
     // Carries its weight only through other keywords: deleting it loses nothing.
     redundant: rows.filter((r) => r.hits > 0 && r.unique === 0).map((r) => r.keyword),
     // Admits a lot, and what it admits scores badly. The cost is real: every one
@@ -266,6 +276,13 @@ function printSummary(result) {
   if (result.duplicates.length) {
     console.log(`  DUPLICATE (${result.duplicates.length}) — the same keyword listed again; audited once:`);
     console.log(`    ${result.duplicates.join(', ')}\n`);
+  }
+  if (result.offers === 0 && result.titleRejected) {
+    console.log(`  The title filter rejected all ${result.titleRejected} titles in the scan history.\n`);
+  } else if (result.offers === 0) {
+    console.log('  No offer in the scan history has passed the title filter yet, so no keyword can be judged.');
+    console.log('  Run a scan first, then audit again.');
+    return;
   }
   if (result.dead.length) {
     console.log(`  NEVER MATCHED (${result.dead.length}) — too narrow, misspelled, or the market does not use the word:`);
@@ -308,13 +325,14 @@ function main() {
     process.exit(1);
   }
   const cfg = loadYaml(readFileSync(PORTALS_PATH, 'utf-8')) || {};
-  const history = existsSync(SCAN_HISTORY_PATH) ? readHistory(readFileSync(SCAN_HISTORY_PATH, 'utf-8')) : [];
+  const historyStats = { titleRejected: 0 };
+  const history = existsSync(SCAN_HISTORY_PATH) ? readHistory(readFileSync(SCAN_HISTORY_PATH, 'utf-8'), historyStats) : [];
   const reports = existsSync(REPORTS_DIR)
     ? readdirSync(REPORTS_DIR)
       .filter((f) => f.endsWith('.md') && !f.includes('RESERVED'))
       .map((name) => ({ name, text: readFileSync(join(REPORTS_DIR, name), 'utf-8') }))
     : [];
-  const result = audit(cfg.title_filter, history, readScoresByUrl(reports), companyTitleFilters(cfg));
+  const result = audit(cfg.title_filter, history, readScoresByUrl(reports), companyTitleFilters(cfg), historyStats);
 
   if (args.includes('--summary')) printSummary(result);
   else console.log(JSON.stringify(result, null, 2));
