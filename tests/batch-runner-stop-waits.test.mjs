@@ -25,7 +25,7 @@ async function until(what, ready) {
 }
 
 // Start the runner on two offers with a fake CLI, wait until `ready`, then stop it.
-async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SIGTERM', tee = false, mkdir = '' }, verify) {
+async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SIGTERM', tee = false, mkdir = '', head = '' }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-stop-waits-'));
   const marks = join(root, 'marks');
   const seen = (kind) => readdirSync(marks).filter((name) => name.startsWith(`${kind}-`));
@@ -41,6 +41,7 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
     // Without a flock that works, the runner locks the state file with mkdir.
     if (mkdir) writeFileSync(join(root, 'bin/flock'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
     if (mkdir) writeFileSync(join(root, 'bin/mkdir'), `#!/usr/bin/env bash\nmarks='${marks}'\n${mkdir}\n`, { mode: 0o755 });
+    if (head) writeFileSync(join(root, 'bin/head'), `#!/usr/bin/env bash\nmarks='${marks}'\n${head}\n`, { mode: 0o755 });
     const args = [join(root, 'batch/batch-runner.sh'), '--model', 'test-model', '--parallel', String(parallel), '--rate-limit-sleep', '60'];
     if (tee) args.unshift('-c', 'bash "$@" 2>&1 | tee "$0"; exit "${PIPESTATUS[0]}"', join(root, 'tee.log'));
     // A group of its own, as a terminal gives it: Ctrl+C and a closed terminal
@@ -109,6 +110,21 @@ test('a stop while a worker takes the state lock leaves no lock behind', { skip 
     assert.equal(end.locked, false, `exit ${end.code} after ${end.ms} ms: ${end.out}`);
   });
 });
+
+for (const signal of ['SIGINT', 'SIGHUP']) {
+  test(`${signal} during an update of the state file keeps its header`, { skip }, async () => {
+    // The signal reaches the head that copies the header as well.
+    const head = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/copying-1"; sleep 1; }\ncommand -p head "$@"';
+    const worker = 'touch "$marks/started-$$"\nexit 1';
+    await stopRun({ parallel: 1, signal, head, worker, ready: ({ seen, out }) => seen('copying').length > 0 || /Summary/.test(out) }, (end) => {
+      const lines = end.state.trimEnd().split('\n');
+      assert.match(lines[0], /^id\turl\t/, end.state);
+      assert.equal(lines.length, 2, end.state);
+      assert.equal(end.code, 130, end.out);
+      assert.equal(end.locked, false);
+    });
+  });
+}
 
 for (const parallel of [1, 2]) {
   test(`a run that waits to retry stops at once, with --parallel ${parallel}`, { skip }, async () => {

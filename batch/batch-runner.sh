@@ -1059,8 +1059,12 @@ update_state_unlocked() {
   chmod "$STATE_FILE_MODE" "$tmp" 2>/dev/null || true
   local found=false
 
-  # Write header
-  head -1 "$STATE_FILE" > "$tmp"
+  # Write header. Ctrl+C reaches head too: without its line the file would be
+  # saved with no header.
+  if ! head -1 "$STATE_FILE" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
 
   # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
   # whitespace, so the two tabs around an empty cell (an empty error from a
