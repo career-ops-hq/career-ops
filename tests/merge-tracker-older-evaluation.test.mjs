@@ -33,14 +33,14 @@ function makeEnv() {
 function writeTracker(env, rows) {
   writeFileSync(env.tracker, ['# Applications Tracker', '', HEADER, SEP, ...rows, ''].join('\n'));
 }
-function addTsv(env, name, { num, date, score, report, notes = 'fixture note', status = 'Evaluated', location }) {
+function addTsv(env, name, { num, date, score, report, notes = 'fixture note', status = 'Evaluated', location, url = URL }) {
   const reportCell = report == null ? '—' : `[${report}](reports/${String(report).padStart(3, '0')}-fixture-co-${date}.md)`;
   const header = location ? `${TSV_HEADER}\tlocation` : TSV_HEADER;
-  const values = [num, date, 'Fixture Co', 'Platform Lead', status, score, '❌', reportCell, notes, URL];
+  const values = [num, date, 'Fixture Co', 'Platform Lead', status, score, '❌', reportCell, notes, url];
   if (location) values.push(location);
   writeFileSync(join(env.addDir, name), `${header}\n${values.join('\t')}\n`);
 }
-function runMerge(env, { killAfterTrackerWrite = false } = {}) {
+function runMerge(env, { killAfterTrackerWrite = false, args = [] } = {}) {
   const childEnv = {
     ...process.env,
     CAREER_OPS_ROOT: env.base,
@@ -62,7 +62,7 @@ require('module').syncBuiltinESMExports();
 `);
     pre.push('--require', stop);
   }
-  const r = spawnSync(process.execPath, [...pre, MERGE], { encoding: 'utf-8', env: childEnv, timeout: 60000 });
+  const r = spawnSync(process.execPath, [...pre, MERGE, ...args], { encoding: 'utf-8', env: childEnv, timeout: 60000 });
   return { ...r, output: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 function runSetStatus(env, args) {
@@ -421,5 +421,75 @@ ok('a re-evaluation whose note appears only after a colon in ordinary text still
     const run = runMerge(env);
     assert.equal(run.status, 0, run.output);
     assert.match(cells(rows(env)[0]).notes, /Re-eval 2026-12-09 \(4→4\.2\): Remote$/);
+  } finally { cleanup(env); }
+});
+
+ok('a replay of a headerless TSV whose date has spaces around it adds no second Re-eval marker', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(7, '2026-12-05', '3.0/5', 7)]);
+    // A legacy TSV with no header row keeps the spaces around its Date cell,
+    // and mergeNotes() writes them into the marker.
+    writeFileSync(join(env.addDir, '7-fixture-co.tsv'), `${[7, ' 2026-12-07 ', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
+      '[7](reports/007-fixture-co-2026-12-07.md)', 'new note', URL].join('\t')}\n`);
+    const first = runMerge(env, { args: ['--allow-headerless'] });
+    assert.equal(first.status, 0, first.output);
+    assert.match(cells(rows(env)[0]).notes, /Re-eval\s+2026-12-07\s+\(3→4\): new note$/);
+    const once = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env, { args: ['--allow-headerless'] });
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('a replay whose own notes carry a Location label leaves the tracker unchanged', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7, notes: 'Remote; Location: Berlin' });
+    assert.equal(runMerge(env).status, 0);
+    assert.equal(cells(rows(env)[0]).notes, 'Remote; Location: Berlin');
+    const once = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+const noUrlRow = (num, date, score, report) =>
+  `| ${num} | ${date} | Fixture Co | Platform Lead | ${score} | Evaluated | ❌ | [${report}](reports/${String(report).padStart(3, '0')}-fixture-co-${date}.md) | fixture note | — |`;
+
+ok('an older evaluation of the row\'s own report fills an empty URL cell and keeps the evaluation', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-05', score: '3.0/5', report: 9 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const all = rows(env);
+    assert.equal(all.length, 1, all.join('\n'));
+    const row = cells(all[0]);
+    assert.equal(row.date, '2026-12-09');
+    assert.equal(row.score, '4.2/5');
+    assert.ok(all[0].includes(URL), `the URL cell was not filled:\n${all[0]}`);
+    assert.doesNotMatch(row.notes, /Re-eval/);
+    assert.match(run.output, /filled #9's empty URL cell/);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation with an aggregator URL does not make it the key, and says so', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9)]);
+    const linkedin = 'https://www.linkedin.com/jobs/view/4000002';
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-05', score: '3.0/5', report: 9, url: linkedin });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const line = rows(env)[0];
+    assert.ok(!line.includes('linkedin.com'), `the aggregator URL became the key:\n${line}`);
+    assert.equal(cells(line).score, '4.2/5');
+    assert.match(run.output, /its URL https:\/\/www\.linkedin\.com\/jobs\/view\/4000002 was not applied to #9/);
   } finally { cleanup(env); }
 });

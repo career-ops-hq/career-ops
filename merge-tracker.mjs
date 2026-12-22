@@ -207,8 +207,11 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 // The end of the marker mergeNotes() writes in front of an addition's notes:
 // `Re-eval {date} ({old}→{new})`, with the downgrade's superseded-report clause
-// when there is one, then `: `.
-const REEVAL_MARKER_END_RE = /Re-eval \d{4}-\d{2}-\d{2} \([^)]*\)(?: — Superseded report \[\d+\] \(was [^)]*\))?:\s+$/;
+// when there is one, then `: `. The date is the addition's Date cell as it
+// arrived, which a headerless TSV passes through untrimmed and need not be
+// ISO, so any text without parentheses or a semicolon is accepted there; the
+// `(old→new)` score clause is what makes it a marker.
+const REEVAL_MARKER_END_RE = /Re-eval\s[^();]*\([^()→]*→[^()]*\)(?: — Superseded report \[\d+\] \(was [^)]*\))?:\s+$/;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -890,8 +893,10 @@ export async function mergeTracker(options = {}) {
    * other text is not a boundary). The match is anchored at clause
    * boundaries, `. ` or the `; ` set-status joins its notes with, so "Remote" is
    * not found inside "Remote OK". On a layout with no Report or Location column,
-   * buildRow() adds those values to Notes; they are dropped before the
-   * comparison so they do not hide the notes beside them.
+   * buildRow() adds those values to Notes; when the Notes as they stand do not
+   * match, they are compared again with those labels dropped, so the labels do
+   * not hide the notes beside them. The first comparison keeps a `Location:`
+   * or `Report:` that the addition's own notes carry.
    * Empty incoming notes are always held.
    *
    * @param {string} existingNotes - Notes cell on the tracker row.
@@ -901,18 +906,21 @@ export async function mergeTracker(options = {}) {
   function notesAlreadyHold(existingNotes, incomingNotes) {
     const incoming = cell(String(incomingNotes ?? '')).trim().replace(/\.+$/, '').trim();
     if (!incoming || ['—', '-', 'N/A'].includes(incoming)) return true;
-    const prev = String(existingNotes ?? '')
+    // A plain substring search, so the notes text never becomes a pattern.
+    const holds = (prev) => {
+      for (let at = prev.indexOf(incoming); at !== -1; at = prev.indexOf(incoming, at + 1)) {
+        const before = prev.slice(0, at);
+        const startsClause = at === 0 || /[.;]\s+$/.test(before) || REEVAL_MARKER_END_RE.test(before);
+        const rest = prev.slice(at + incoming.length);
+        if (startsClause && (/^\.*$/.test(rest) || /^[.;]\s/.test(rest))) return true;
+      }
+      return false;
+    };
+    const asStored = String(existingNotes ?? '').trim();
+    return holds(asStored) || holds(asStored
       .replace(/;\s*Location:[^;]*/gi, '')
       .replace(/\s*Report:\s*\[\d+\]\([^)]*\)/gi, '')
-      .trim();
-    // A plain substring search, so the notes text never becomes a pattern.
-    for (let at = prev.indexOf(incoming); at !== -1; at = prev.indexOf(incoming, at + 1)) {
-      const before = prev.slice(0, at);
-      const startsClause = at === 0 || /[.;]\s+$/.test(before) || REEVAL_MARKER_END_RE.test(before);
-      const rest = prev.slice(at + incoming.length);
-      if (startsClause && (/^\.*$/.test(rest) || /^[.;]\s/.test(rest))) return true;
-    }
-    return false;
+      .trim());
   }
 
   /**
@@ -2727,6 +2735,13 @@ export async function mergeTracker(options = {}) {
         // from the Date column, so those keep the write-through below. An earlier
         // date under the row's own report number is older too; there the report
         // is already on the row, so nothing is recorded.
+        //
+        // The posting URL is identity, not part of the evaluation. When the
+        // addition matched by its report or URL and the row's URL cell is empty,
+        // its URL fills the cell, so a later evaluation of a different opening
+        // with the same title is not paired with this row by the fuzzy tiers. An
+        // aggregator URL is not used as the key, as in the update below. Any other
+        // URL the row does not already key on is named in a warning.
         const additionDay = String(addition.date).trim();
         const rowDay = String(duplicate.date).trim();
         if (oldReportNum != null
@@ -2740,6 +2755,18 @@ export async function mergeTracker(options = {}) {
             + `than this one (${reportNum != null ? `report ${reportNum}, ` : ''}${additionDay}); kept the row's evaluation`,
           );
           const recordsReport = reportNum != null && reportNum !== oldReportNum;
+          const fillUrl = COLMAP.url != null && (reportNumMatched || dupReason === 'url')
+            && isUnsetUrlCell(duplicate.url)
+            && Boolean(normalizeUrl(addition.url)) && !isAggregatorUrl(addition.url);
+          if (fillUrl) {
+            console.log(`   ↳ filled #${duplicate.num}'s empty URL cell with ${addition.url}`);
+          } else if (normalizeUrl(addition.url)
+              && normalizeUrl(addition.url) !== normalizeUrl(postingUrl(duplicate))) {
+            console.warn(
+              `⚠️  ${file}: its URL ${addition.url} was not applied to #${duplicate.num}, `
+              + `which keeps ${normalizeUrl(postingUrl(duplicate)) ? postingUrl(duplicate) : 'no URL'}`,
+            );
+          }
           if (!recordsReport && !notesAlreadyHold(duplicate.notes, addition.notes)) {
             console.warn(
               `⚠️  ${file}: its notes were not written to #${duplicate.num} (an older evaluation `
@@ -2747,14 +2774,18 @@ export async function mergeTracker(options = {}) {
               + 'add them with set-status --note if they still apply',
             );
           }
-          if (recordsReport && !recorded) {
-            const prevNotes = String(duplicate.notes ?? '').trim();
-            const base = ['—', '-', 'N/A'].includes(prevNotes) ? '' : prevNotes.replace(/\s*\.\s*$/, '');
-            const lateNote = `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`;
-            const notes = !base ? lateNote
-              : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${lateNote}` : `${base}. ${lateNote}`);
-            warnNoteUnwritten(file, addition, notes);
-            const keptLine = buildRow({ ...duplicate, notes });
+          const writeNote = recordsReport && !recorded;
+          if (writeNote || fillUrl) {
+            let notes = duplicate.notes;
+            if (writeNote) {
+              const prevNotes = String(duplicate.notes ?? '').trim();
+              const base = ['—', '-', 'N/A'].includes(prevNotes) ? '' : prevNotes.replace(/\s*\.\s*$/, '');
+              const lateNote = `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`;
+              notes = !base ? lateNote
+                : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${lateNote}` : `${base}. ${lateNote}`);
+              warnNoteUnwritten(file, addition, notes);
+            }
+            const keptLine = buildRow({ ...duplicate, notes, ...(fillUrl ? { url: addition.url } : {}) });
             if (replaceTrackerLine(duplicate.raw, keptLine)) {
               const refreshed = parseAppLine(keptLine);
               if (refreshed) Object.assign(duplicate, refreshed);
@@ -2762,7 +2793,8 @@ export async function mergeTracker(options = {}) {
             } else {
               console.error(
                 `❌ ${file}: could not locate tracker row #${duplicate.num} `
-                + `(${duplicate.company} — ${duplicate.role}) to record report ${reportNum}; this addition was NOT merged.`,
+                + `(${duplicate.company} — ${duplicate.role}) to record `
+                + `${writeNote ? `report ${reportNum}` : 'its URL'}; this addition was NOT merged.`,
               );
               failedAdditions.push(file);
               continue;
