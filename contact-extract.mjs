@@ -208,7 +208,7 @@ export async function appendContact(contact, contactsPath = CONTACTS_PATH, legac
 
     // Write through a symlink instead of replacing it, and keep the mode the
     // linked file had: contacts.tsv holds recruiters' phone numbers (#9765).
-    replaceUserFile(contactsPath, `${lines.join('\n')}\n`);
+    replaceUserFile(contactsPath, `${lines.join('\n')}\n`, { requireWritable: false });
     return lines.filter((line) => line.trim() && !line.trim().startsWith('#')).length;
   });
 }

@@ -78,7 +78,9 @@ describe('a symlinked contacts.tsv', () => {
 
     const link = join(root, 'data', 'contacts.tsv');
     assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
-    assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    }
     assert.match(readFileSync(linked, "utf8"), /\t7\tsaved/, 'the contact follows the row that kept its place');
   });
 
@@ -105,7 +107,9 @@ describe('a symlinked contacts.tsv', () => {
 
     const link = join(root, 'data', 'contacts.tsv');
     assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
-    assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    }
     assert.match(readFileSync(linked, 'utf8'), /ana@acme\.test/, 'the contact landed in the linked file');
   });
 
@@ -117,7 +121,9 @@ describe('a symlinked contacts.tsv', () => {
 
     assert.equal(moved, 1, 'the count it reports is the rows it rewrote');
     assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
-    assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    }
     assert.match(readFileSync(linked, 'utf8'), /\t7\tsaved/, 'and it is the linked file that changed');
   });
 
@@ -129,7 +135,9 @@ describe('a symlinked contacts.tsv', () => {
 
     assert.equal(total, 2, 'both contacts are counted');
     assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
-    assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(linked).mode & 0o777, 0o600, 'the linked file keeps its private mode');
+    }
     assert.match(readFileSync(linked, 'utf8'), /bo@beta\.test/, 'the new contact is in the linked file');
   });
 
@@ -144,5 +152,20 @@ describe('a symlinked contacts.tsv', () => {
     assert.equal(total, 1, 'one contact written');
     assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
     assert.match(readFileSync(linked, 'utf8'), /bo@beta\.test/, 'the referent was created and holds the contact');
+  });
+
+  test('a read-only referent is still written, so dedup is not left half done', async () => {
+    // contacts.tsv is machine-written. Refusing a read-only referent would throw
+    // after dedup-tracker has already removed the row, and the contact would be
+    // left pointing at the number that went away (#9778 review).
+    linkContacts(`${CONTACT}\n`);
+    if (process.platform !== 'win32') chmodSync(linked, 0o400);
+    const link = join(root, 'data', 'contacts.tsv');
+
+    const { moved } = await rekeyContacts(link, [{ from: 9, to: 7 }]);
+
+    assert.equal(moved, 1, 'the move is reported, not thrown');
+    assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
+    assert.match(readFileSync(linked, 'utf8'), /\t7\tsaved/, 'and the linked file is the one updated');
   });
 });
