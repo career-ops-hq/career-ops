@@ -545,7 +545,13 @@ const NON_INTERVIEWER_WORDS = new Set([
 
 // Scripts written without spaces between words, where a company name has no
 // word boundary to test and a substring is the only usable signal.
-const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const UNSPACED_SCRIPTS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
+const UNSPACED_SCRIPT_RE = new RegExp(`[${UNSPACED_SCRIPTS}]`, 'u');
+
+// A letter, mark or digit that continues a word. A letter of an unspaced
+// script is a word edge, not a continuation, so "Acme" still stands alone in
+// "Acme採用チーム" (the same rule as WORD_CHAR in title-keywords.mjs).
+const WORD_CHAR = String.raw`(?:(?![${UNSPACED_SCRIPTS}])[\p{L}\p{M}\p{N}])`;
 
 // Whether an interviewer candidate is (or contains) the company name. The name
 // must stand as whole words: a plain substring test read "Robert Chen" as the
@@ -554,7 +560,7 @@ function candidateNamesCompany(lower, compNorm) {
   if (lower === compNorm) return true;
   if (UNSPACED_SCRIPT_RE.test(compNorm)) return lower.includes(compNorm);
   const escaped = compNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u').test(lower);
+  return new RegExp(`(?<!${WORD_CHAR})${escaped}(?!${WORD_CHAR})`, 'u').test(lower);
 }
 
 /**

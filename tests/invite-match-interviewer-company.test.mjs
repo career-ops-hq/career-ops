@@ -42,6 +42,17 @@ check('a CJK company inside the candidate is still refused', () => {
   assert.equal(extractInterviewer('Interviewer: アクメ採用チーム', 'アクメ'), null);
 });
 
+// A Latin company glued to an unspaced-script word: the next character is a
+// letter, but in those scripts it starts a new word.
+check('a Latin company followed by CJK text is still refused', () => {
+  assert.equal(extractInterviewer('Interviewer: Acme採用チーム', 'Acme'), null);
+  assert.equal(extractInterviewer('Interviewer: 株式会社Acme', 'Acme'), null);
+});
+
+check('a Latin company followed by Thai text is still refused', () => {
+  assert.equal(extractInterviewer('Interviewer: Acmeทีมสรรหา', 'Acme'), null);
+});
+
 // The real path: a pasted invite from "Ro" records the interviewer in the note.
 check('analyzeInvite keeps the interviewer for a short company name', () => {
   const text = 'Company: Ro\nWe would like to invite you to interview for the Senior Backend Engineer role. '
