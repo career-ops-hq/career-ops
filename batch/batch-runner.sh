@@ -369,16 +369,37 @@ if ! is_decimal_number "$MIN_SCORE"; then
 fi
 
 # Lock file to prevent double execution
-# noclobber makes the create atomic, so two runners started together cannot
-# both own the lock (and both stop the shared PDF painter on exit). Replacing a
-# stale lock is remove-then-create, which is not atomic: without a guard, the
-# second of two runners removes the lock the first one has just created. mkdir
-# is atomic, so only the runner that makes LOCK_GUARD_DIR may replace a lock.
+# The PID is written to a per-run file, which is then hard-linked to the lock
+# name. ln fails when the target exists, so two runners started together cannot
+# both own the lock (and both stop the shared PDF painter on exit), and the lock
+# never appears without its PID. Replacing a stale lock is remove-then-create,
+# which is not atomic: without a guard, the second of two runners removes the
+# lock the first one has just created. mkdir is atomic, so only the runner that
+# makes LOCK_GUARD_DIR may replace a lock.
+LOCK_TEMP_FILE="$LOCK_FILE.$MAIN_PID"
 LOCK_GUARD_DIR="$LOCK_FILE.recover"
 LOCK_GUARD_OWNED=0
 
+# Returns 1 when the lock already exists. Exits when it cannot be created at all.
 create_lock() {
-  (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null
+  # A leftover temp file may be a second name for a lock: unlink, don't rewrite.
+  rm -f "$LOCK_TEMP_FILE"
+  printf '%s\n' "$MAIN_PID" > "$LOCK_TEMP_FILE"
+  local result=0
+  if ! ln "$LOCK_TEMP_FILE" "$LOCK_FILE" 2>/dev/null; then
+    result=1
+    # The holder may have just released the lock, so test ln on an unused name.
+    if [[ ! -e "$LOCK_FILE" ]]; then
+      if ! ln "$LOCK_TEMP_FILE" "$LOCK_TEMP_FILE.probe" 2>/dev/null; then
+        rm -f "$LOCK_TEMP_FILE"
+        echo "ERROR: Cannot create $LOCK_FILE: hard links do not work in its directory"
+        exit 1
+      fi
+      rm -f "$LOCK_TEMP_FILE.probe"
+    fi
+  fi
+  rm -f "$LOCK_TEMP_FILE"
+  return "$result"
 }
 
 # Sets LOCK_HOLDER_PID. Exits when that process is still running.
@@ -404,12 +425,6 @@ acquire_lock() {
 
   # Read again under the guard: another runner may have replaced the lock since.
   refuse_if_lock_held
-  # An empty lock may belong to a runner that has created it and not yet written
-  # its PID, so give that write time to land.
-  if [[ -z "$LOCK_HOLDER_PID" ]]; then
-    sleep 1
-    refuse_if_lock_held
-  fi
 
   echo "WARN: Stale lock file found (PID $LOCK_HOLDER_PID not running). Removing."
   rm -f "$LOCK_FILE"
@@ -433,6 +448,7 @@ release_lock() {
   fi
   # A run that exits while replacing a stale lock must not leave its guard.
   release_lock_guard
+  rm -f "$LOCK_TEMP_FILE"
   # Stop the painter this run started. A copied runner in a fixture has no
   # lib/pdf-server.mjs, and a run that never painted has no pid file. Either
   # miss must not fail the batch.
