@@ -597,7 +597,12 @@ function samePosting(a, b) {
 export function urlAlreadyPresent(text, url) {
   return pipelineEntries(text, { failed: true }).some((entry) => {
     const posting = entryPostingRef(entry);
-    return posting !== null && samePosting(posting, url);
+    if (posting === null) return false;
+    // A failed row written as `- [!] {url} — JD unavailable; …` waits for the
+    // user to paste the text (modes/_offer-verification.md), so it must not turn
+    // that capture away. It counts only when the URL is the whole cell.
+    if (entry.failed && !entry.cells.includes(posting)) return false;
+    return samePosting(posting, url);
   });
 }
 

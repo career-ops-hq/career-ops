@@ -69,6 +69,14 @@ test('a URL in a later cell of a local-ref row is not that row\'s posting', () =
   assert.equal(urlAlreadyPresent(row, 'https://example.com/jobs/9'), false);
 });
 
+test('a failed row with a reason after the URL does not turn the pasted text away', () => {
+  const url = 'https://example.com/jobs/1';
+  assert.equal(urlAlreadyPresent(`- [!] ${url} — JD unavailable; paste text or provide employer URL\n`, url), false);
+  assert.equal(urlAlreadyPresent(`- [!] ${url} — Error: login required\n`, url), false);
+  assert.equal(urlAlreadyPresent(`- [!] ${url}\n`, url), true);
+  assert.equal(urlAlreadyPresent(`- [!] ${url} | Acme | Eng\n`, url), true);
+});
+
 test('a stored URL with an upper-case scheme is the same posting', () => {
   assert.equal(urlAlreadyPresent('- [ ] HTTPS://example.com/jobs/1 | Acme | Engineer\n', 'HTTPS://example.com/jobs/1'), true);
 });
