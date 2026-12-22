@@ -383,10 +383,8 @@ test('a syntax error blocks the commit by file name without quoting the source',
     [
       "import { spawnSync } from 'node:child_process';",
       "const r = spawnSync(process.execPath, ['--check', 'src/dup.mjs'], { encoding: 'utf-8' });",
-      'if (r.status === 0) process.exit(0);',
-      "console.error('✗ src/dup.mjs');",
-      'console.error(r.stderr.trim());',
-      'process.exit(1);',
+      "if (r.status !== 0) console.error(`✗ src/dup.mjs\\n${r.stderr.trim()}`);",
+      'process.exitCode = r.status;',
     ].join('\n'),
   );
   const key = FAKES['AWS access key ID'];
