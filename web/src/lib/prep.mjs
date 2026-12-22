@@ -33,13 +33,15 @@ export function hasOversizedTask(raw) {
 
 const MAX_TASKS = 200;
 const MAX_COMPANIES = 500;
+const hasTasks = (list) => Array.isArray(list) && list.length > 0;
 
 /** Why these task lists can't be kept whole, or "". Refused for the same
  *  reason: dropping the last one would lose a task the page shows as saved. */
 export function taskLimitError(raw) {
   const tasks = raw && typeof raw === "object" && raw.tasks && typeof raw.tasks === "object" ? Object.values(raw.tasks) : [];
   if (tasks.some((list) => Array.isArray(list) && list.length > MAX_TASKS)) return `A company can have at most ${MAX_TASKS} tasks. Remove one first.`;
-  return tasks.length > MAX_COMPANIES ? `Tasks can be kept for at most ${MAX_COMPANIES} companies.` : "";
+  // A company whose last task was removed keeps an empty list, which must not take a place from one with tasks.
+  return tasks.filter(hasTasks).length > MAX_COMPANIES ? `Tasks can be kept for at most ${MAX_COMPANIES} companies.` : "";
 }
 
 /** Coerce untrusted JSON into { ticks, tasks }. Never throws. */
@@ -50,7 +52,10 @@ export function normalizeProgress(raw) {
     for (const [k, v] of Object.entries(raw.ticks).slice(0, 5000)) if (typeof v === "boolean" && k !== "__proto__") out.ticks[k] = v;
   }
   if (raw.tasks && typeof raw.tasks === "object" && !Array.isArray(raw.tasks)) {
-    for (const [company, list] of Object.entries(raw.tasks).slice(0, MAX_COMPANIES)) {
+    const lists = Object.entries(raw.tasks);
+    // Empty lists last, so only they are dropped when taskLimitError() finds nothing to refuse.
+    const kept = [...lists.filter(([, list]) => hasTasks(list)), ...lists.filter(([, list]) => !hasTasks(list))].slice(0, MAX_COMPANIES);
+    for (const [company, list] of kept) {
       if (!Array.isArray(list) || company === "__proto__") continue; // never let a key reach the prototype
       out.tasks[company] = list
         .filter((t) => t && typeof t.id === "string" && typeof t.text === "string")

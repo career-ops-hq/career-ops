@@ -191,13 +191,36 @@ test("a full list from before another tab removed a task doesn't block a new one
 test("tasks for one company too many are refused, not dropped", async (t) => {
   const { file, saved } = useRoot(t);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: Object.fromEntries(Array.from({ length: 499 }, (_, i) => [`co-${i}`, []])) }));
+  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: Object.fromEntries(Array.from({ length: 499 }, (_, i) => [`co-${i}`, [task("0")]])) }));
   const a = await openPage();
   const b = await openPage();
   assert.equal(await a.mutate(addTask("from-a", task("1"))), true);
   assert.equal(await b.mutate(addTask("from-b", task("2"))), false);
   assert.match(b.error, /at most 500 companies/);
   assert.equal(saved().tasks["from-a"].length, 1);
+});
+
+test("companies whose tasks were all removed leave room for a new one", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`co-${i}`, i ? [task("0")] : []])) }));
+  const page = await openPage();
+  assert.equal(await page.mutate(editTasks("co-1", (list) => list.filter((x) => x.id !== "0"))), true);
+  assert.equal(await page.mutate(addTask("new-a", task("1"))), true);
+  assert.equal(await page.mutate(addTask("new-b", task("2"))), true);
+  assert.deepEqual([saved().tasks["new-a"].length, saved().tasks["new-b"].length], [1, 1]);
+});
+
+test("when a save's reply can't be read, the page still shows only what was kept", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`item ${i}`, true])), tasks: {} }));
+  const page = await openPage(async (url, init) => {
+    const res = await route(url, init);
+    return init ? new Response("{", { status: res.status }) : res;
+  });
+  assert.equal(await page.mutate(tick("one too many")), true);
+  assert.deepEqual(page.view, saved());
 });
 
 test("a save shows what the server kept, not what was sent", async (t) => {
