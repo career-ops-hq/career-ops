@@ -11,7 +11,9 @@
  * - Pipe-delimited (markdown table row): | col | col | ... |
  *
  * Dedup: company normalized + role fuzzy match + report number match
- * If duplicate with higher score → update in-place, update report link
+ * A duplicate is updated in place by a re-evaluation, higher or lower score.
+ * An addition the row already holds, or one older than the row's evaluation,
+ * leaves the row's score, date and report as they are.
  * Validates status against states.yml (rejects non-canonical, logs warning)
  *
  * Run: node merge-tracker.mjs [--dry-run] [--verify]
@@ -200,6 +202,9 @@ function loadFailedReportNumbers(paths) {
  * @param {number} ms - Milliseconds to wait before resolving.
  * @returns {Promise<void>} Resolves after the requested delay.
  */
+// A Date cell the update path can order: the tracker writes YYYY-MM-DD.
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -869,6 +874,36 @@ export async function mergeTracker(options = {}) {
     // Preserve the entire place name, including punctuation such as "D.C.".
     if (/\blocation:[^;]*$/i.test(prevRaw)) return `${prevRaw}; ${tail}`;
     return prev ? `${prev}. ${tail}` : tail;
+  }
+
+  /**
+   * True when a row's Notes already carry an addition's notes, as a whole run of
+   * clauses: bare (the add path writes them as they are) or after a `{marker}: `
+   * (mergeNotes() writes them that way). The match is anchored at clause
+   * boundaries, `. ` or the `; ` set-status joins its notes with, so "Remote" is
+   * not found inside "Remote OK". On a layout with no Report or Location column,
+   * buildRow() adds those values to Notes; they are dropped before the
+   * comparison so they do not hide the notes beside them.
+   * Empty incoming notes are always held.
+   *
+   * @param {string} existingNotes - Notes cell on the tracker row.
+   * @param {string} incomingNotes - The addition's notes.
+   * @returns {boolean}
+   */
+  function notesAlreadyHold(existingNotes, incomingNotes) {
+    const incoming = cell(String(incomingNotes ?? '')).trim().replace(/\.+$/, '').trim();
+    if (!incoming || ['—', '-', 'N/A'].includes(incoming)) return true;
+    const prev = String(existingNotes ?? '')
+      .replace(/;\s*Location:[^;]*/gi, '')
+      .replace(/\s*Report:\s*\[\d+\]\([^)]*\)/gi, '')
+      .trim();
+    // A plain substring search, so the notes text never becomes a pattern.
+    for (let at = prev.indexOf(incoming); at !== -1; at = prev.indexOf(incoming, at + 1)) {
+      const startsClause = at === 0 || /[.;:]\s+$/.test(prev.slice(0, at));
+      const rest = prev.slice(at + incoming.length);
+      if (startsClause && (/^\.*$/.test(rest) || /^[.;]\s/.test(rest))) return true;
+    }
+    return false;
   }
 
   /**
@@ -2652,6 +2687,76 @@ export async function mergeTracker(options = {}) {
         }
         const newScore = parseScore(addition.score);
         const oldScore = parseScore(duplicate.score);
+        const oldReportNum = extractReportNum(duplicate.report, duplicate.notes);
+
+        // The row already holds this evaluation: same report, date and score, and
+        // the addition's notes are already on the row. That is the same TSV
+        // arriving a second time: a run killed after the tracker write and before
+        // the TSVs moved to merged/, or a merged/ that could not be created. No
+        // re-evaluation happened, so the row gets no `Re-eval {date} (x→x)` marker
+        // (reeval-candidates.mjs reads one as a real re-evaluation) and keeps its
+        // Notes as they stand, including anything set-status added since. The rest
+        // of the update still runs, so a pure replay writes the same row again
+        // while a corrected URL, title or location in the TSV still lands. An
+        // addition for the same report that brings a new note (a concurrent
+        // session's re-run, #4506) is a re-evaluation as before.
+        const replay = reportNum != null && reportNum === oldReportNum
+          && String(addition.date).trim() === String(duplicate.date).trim()
+          && newScore === oldScore
+          && notesAlreadyHold(duplicate.notes, addition.notes);
+
+        // The row holds a newer evaluation of this posting than the addition.
+        // Files merge in filename order, which mixes batch offer ids with report
+        // numbers, and a stranded or late TSV can arrive after its successor. Writing
+        // it through would put the older score, date and report back on the row.
+        // The row keeps its evaluation; the late report is recorded the way a
+        // replaced one is (`Superseded report [N]`), so verify-pipeline still
+        // counts it as referenced and the row says where it went. Only a row that
+        // carries a scored, dated evaluation with its own report is protected: an
+        // unscored row has nothing to lose, and the same day cannot be ordered
+        // from the Date column, so those keep the write-through below.
+        const additionDay = String(addition.date).trim();
+        const rowDay = String(duplicate.date).trim();
+        if (oldReportNum != null && reportNum !== oldReportNum
+            && !isUnscoreable(duplicate.score)
+            && ISO_DAY_RE.test(additionDay) && ISO_DAY_RE.test(rowDay) && additionDay < rowDay) {
+          const recorded = reportNum != null
+            && [...String(duplicate.notes ?? '').matchAll(/Superseded report \[(\d+)\]/gi)]
+              .some((m) => parseInt(m[1], 10) === reportNum);
+          console.log(
+            `⏭️  ${file}: #${duplicate.num} holds a newer evaluation (report ${oldReportNum}, ${rowDay}) `
+            + `than this one (${reportNum != null ? `report ${reportNum}, ` : ''}${additionDay}); kept the row's evaluation`,
+          );
+          if (reportNum == null && !notesAlreadyHold(duplicate.notes, addition.notes)) {
+            console.warn(
+              `⚠️  ${file}: its notes were not written to #${duplicate.num} (an older evaluation with no report link); `
+              + 'add them with set-status --note if they still apply',
+            );
+          }
+          if (reportNum != null && !recorded) {
+            const prevNotes = String(duplicate.notes ?? '').trim();
+            const base = ['—', '-', 'N/A'].includes(prevNotes) ? '' : prevNotes.replace(/\s*\.\s*$/, '');
+            const lateNote = `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`;
+            const notes = !base ? lateNote
+              : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${lateNote}` : `${base}. ${lateNote}`);
+            warnNoteUnwritten(file, addition, notes);
+            const keptLine = buildRow({ ...duplicate, notes });
+            if (replaceTrackerLine(duplicate.raw, keptLine)) {
+              const refreshed = parseAppLine(keptLine);
+              if (refreshed) Object.assign(duplicate, refreshed);
+              else duplicate.raw = keptLine;
+            } else {
+              console.error(
+                `❌ ${file}: could not locate tracker row #${duplicate.num} `
+                + `(${duplicate.company} — ${duplicate.role}) to record report ${reportNum}; this addition was NOT merged.`,
+              );
+              failedAdditions.push(file);
+              continue;
+            }
+          }
+          skipped++;
+          continue;
+        }
 
         // A re-evaluation writes through in BOTH directions. A lower score is not
         // noise to discard — it is newer information, and often the most valuable
@@ -2670,15 +2775,21 @@ export async function mergeTracker(options = {}) {
         // verbatim and first, so a second downgrade preserves the earlier marker
         // rather than overwriting it.
         const downgrade = newScore < oldScore;
-        const oldReportNum = extractReportNum(duplicate.report, duplicate.notes);
         const supersededNote = downgrade && oldReportNum && oldReportNum !== reportNum
           ? `Superseded report [${oldReportNum}] (was ${oldScore}/5)`
           : '';
 
-        console.log(
-          `${downgrade ? '🔽' : '🔄'} Update: #${duplicate.num} ${addition.company} — ${addition.role} (${oldScore}→${newScore})`
-          + (downgrade ? ' — DOWNGRADE, re-eval scored lower' : ''),
-        );
+        if (replay) {
+          console.log(
+            `🔄 Update: #${duplicate.num} ${addition.company} — ${addition.role}: already holds this evaluation `
+            + `(report ${reportNum}, ${String(addition.date).trim()}); no re-evaluation recorded`,
+          );
+        } else {
+          console.log(
+            `${downgrade ? '🔽' : '🔄'} Update: #${duplicate.num} ${addition.company} — ${addition.role} (${oldScore}→${newScore})`
+            + (downgrade ? ' — DOWNGRADE, re-eval scored lower' : ''),
+          );
+        }
         // The PDF flag describes the row's report, and this branch replaces that
         // report link. Inheriting duplicate.pdf across a report change carried the
         // superseded report's check onto the new one: the row claimed a tailored
@@ -2717,7 +2828,9 @@ export async function mergeTracker(options = {}) {
         if (keepRowUrl) {
           console.log(`   ↳ kept employer URL ${rowUrl}; aggregator URL ${addition.url} not used as the key`);
         }
-        const mergedNotes = mergeNotes(duplicate.notes, addition, oldScore, newScore, supersededNote);
+        const mergedNotes = replay
+          ? String(duplicate.notes ?? '')
+          : mergeNotes(duplicate.notes, addition, oldScore, newScore, supersededNote);
         // Checked against the merged Notes, so a sighting the addition's own Notes
         // already state in this update is not written a second time.
         const sightingNote = keepRowUrl ? aggregatorSightingNote(mergedNotes, addition.url) : '';

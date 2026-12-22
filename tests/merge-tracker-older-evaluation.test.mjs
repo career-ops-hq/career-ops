@@ -1,0 +1,360 @@
+// An addition that arrives after a newer evaluation of the same posting does
+// not put its older score, date and report back on the row. An addition the
+// row already holds (a run killed after the tracker write, before the TSVs
+// moved to merged/) leaves the row unchanged instead of adding a false
+// `Re-eval` marker.
+import { pass, fail, isolatedBatchStatePath } from './helpers.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+import assert from 'node:assert';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, renameSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MERGE = join(HERE, '..', 'merge-tracker.mjs');
+const ok = (name, fn) => { try { fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
+
+const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
+const SEP = '|---|---|---|---|---|---|---|---|---|---|';
+const TSV_HEADER = ['num', 'date', 'company', 'role', 'status', 'score', 'pdf', 'report', 'notes', 'url'].join('\t');
+const URL = 'https://jobs.lever.co/fixture-co/0a1b2c3d-1111-2222-3333-444455556666';
+
+function makeEnv() {
+  const base = mkdtempSync(join(tmpdir(), 'merge-older-eval-'));
+  const dataDir = join(base, 'data');
+  const addDir = join(base, 'additions');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(addDir, { recursive: true });
+  mkdirSync(join(base, 'reports'), { recursive: true });
+  return { base, addDir, tracker: join(dataDir, 'applications.md') };
+}
+function writeTracker(env, rows) {
+  writeFileSync(env.tracker, ['# Applications Tracker', '', HEADER, SEP, ...rows, ''].join('\n'));
+}
+function addTsv(env, name, { num, date, score, report, notes = 'fixture note', status = 'Evaluated', location }) {
+  const reportCell = report == null ? '—' : `[${report}](reports/${String(report).padStart(3, '0')}-fixture-co-${date}.md)`;
+  const header = location ? `${TSV_HEADER}\tlocation` : TSV_HEADER;
+  const values = [num, date, 'Fixture Co', 'Platform Lead', status, score, '❌', reportCell, notes, URL];
+  if (location) values.push(location);
+  writeFileSync(join(env.addDir, name), `${header}\n${values.join('\t')}\n`);
+}
+function runMerge(env, { killAfterTrackerWrite = false } = {}) {
+  const childEnv = {
+    ...process.env,
+    CAREER_OPS_ROOT: env.base,
+    CAREER_OPS_TRACKER: env.tracker,
+    CAREER_OPS_ADDITIONS: env.addDir,
+    CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(env.addDir),
+  };
+  delete childEnv.CAREER_OPS_DATA_DIR;
+  delete childEnv.CAREER_OPS_CODE_ROOT;
+  // Kill the process the moment the tracker's replacing rename lands, before
+  // any TSV moves to merged/: the window a crash or a closed laptop leaves.
+  const pre = [];
+  if (killAfterTrackerWrite) {
+    const stop = join(env.base, 'stop.cjs');
+    writeFileSync(stop, `const fs = require('fs'); const rename = fs.renameSync;
+fs.renameSync = (from, to) => { rename(from, to); if (/applications\\.md$/.test(String(to))) process.kill(process.pid, 'SIGKILL'); };
+require('module').syncBuiltinESMExports();
+`);
+    pre.push('--require', stop);
+  }
+  const r = spawnSync(process.execPath, [...pre, MERGE], { encoding: 'utf-8', env: childEnv, timeout: 60000 });
+  return { ...r, output: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+}
+function runSetStatus(env, args) {
+  const childEnv = { ...process.env, CAREER_OPS_ROOT: env.base, CAREER_OPS_TRACKER: env.tracker };
+  delete childEnv.CAREER_OPS_DATA_DIR;
+  delete childEnv.CAREER_OPS_CODE_ROOT;
+  const r = spawnSync(process.execPath, [join(HERE, '..', 'set-status.mjs'), ...args], { encoding: 'utf-8', env: childEnv, timeout: 60000 });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+}
+function rows(env) {
+  return readFileSync(env.tracker, 'utf-8').split('\n').filter((l) => /^\|\s*\d+\s*\|/.test(l));
+}
+function cells(row) {
+  const c = row.split('|').map((s) => s.trim());
+  return { num: c[1], date: c[2], score: c[5], status: c[6], report: c[8], notes: c[9] };
+}
+function archived(env) {
+  const dir = join(env.addDir, 'merged');
+  return existsSync(dir) ? readdirSync(dir) : [];
+}
+/** Put a TSV that a previous run archived back where a merge looks, as a killed run leaves it. */
+function unarchive(env, name) {
+  renameSync(join(env.addDir, 'merged', name), join(env.addDir, name));
+}
+const cleanup = (env) => rmSync(env.base, { recursive: true, force: true });
+const reportRow = (num, date, score, report, notes = 'fixture note', status = 'Evaluated') =>
+  `| ${num} | ${date} | Fixture Co | Platform Lead | ${score} | ${status} | ❌ | [${report}](reports/${String(report).padStart(3, '0')}-fixture-co-${date}.md) | ${notes} | ${URL} |`;
+
+console.log('\nmerge-tracker — an older evaluation does not replace a newer one');
+
+ok('an older evaluation merged after a newer one keeps the newer score, date and report', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: 5 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const all = rows(env);
+    assert.equal(all.length, 1, `one row expected:\n${all.join('\n')}`);
+    const row = cells(all[0]);
+    assert.equal(row.date, '2026-12-09');
+    assert.equal(row.score, '4.2/5');
+    assert.match(row.report, /^\[9\]/);
+    assert.match(row.notes, /Superseded report \[5\] \(older evaluation, 2026-12-05, 3\/5\)/);
+    assert.doesNotMatch(row.notes, /Re-eval/);
+    assert.deepEqual(archived(env), ['5-fixture-co.tsv']);
+  } finally { cleanup(env); }
+});
+
+ok('two evaluations in one run: the newer one stays on the row whichever file sorts first', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    // A batch offer id sorts before a report number, so the newer evaluation's
+    // file (3) is merged before the older one's (412).
+    addTsv(env, '3.tsv', { num: 9, date: '2026-12-09', score: '4.2/5', report: 9 });
+    addTsv(env, '412-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: 5 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const all = rows(env);
+    assert.equal(all.length, 1, `one row expected:\n${all.join('\n')}`);
+    const row = cells(all[0]);
+    assert.equal(row.date, '2026-12-09');
+    assert.equal(row.score, '4.2/5');
+    assert.match(row.report, /^\[9\]/);
+    assert.match(row.notes, /Superseded report \[5\]/);
+  } finally { cleanup(env); }
+});
+
+ok('a newer evaluation still writes through, including a lower score', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(5, '2026-12-05', '4.2/5', 5)]);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-09', score: '3.0/5', report: 9 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.date, '2026-12-09');
+    assert.equal(row.score, '3.0/5');
+    assert.match(row.report, /^\[9\]/);
+    assert.match(row.notes, /Re-eval 2026-12-09 \(4\.2→3\) — Superseded report \[5\] \(was 4\.2\/5\)/);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation still fills a row that has no score yet', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [`| 4 | 2026-12-10 | Fixture Co | Platform Lead | N/A | Evaluated | ❌ | — | added by hand | ${URL} |`]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: 5 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.score, '3.0/5');
+    assert.match(row.report, /^\[5\]/);
+  } finally { cleanup(env); }
+});
+
+ok('an evaluation from the same day still writes through (the Date column cannot order it)', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-09', score: '3.0/5', report: 5 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.score, '3.0/5');
+    assert.match(row.report, /^\[5\]/);
+  } finally { cleanup(env); }
+});
+
+ok('a second arrival of the same older evaluation records it once', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: 5 });
+    assert.equal(runMerge(env).status, 0);
+    const first = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '5-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), first);
+    assert.equal((cells(rows(env)[0]).notes.match(/Superseded report \[5\]/g) ?? []).length, 1);
+  } finally { cleanup(env); }
+});
+
+console.log('\nmerge-tracker — an addition the row already holds changes nothing');
+
+ok('replaying an added row (killed before the TSV moved to merged/) leaves the tracker unchanged', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7 });
+    assert.equal(runMerge(env).status, 0);
+    const first = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.match(again.output, /already holds this evaluation/);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), first);
+    assert.doesNotMatch(cells(rows(env)[0]).notes, /Re-eval/);
+    assert.deepEqual(archived(env), ['7-fixture-co.tsv']);
+  } finally { cleanup(env); }
+});
+
+ok('replaying an update keeps the row, including a status and note set-status wrote in between', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(5, '2026-12-05', '4.2/5', 5)]);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-09', score: '3.0/5', report: 9 });
+    assert.equal(runMerge(env).status, 0);
+    // The user applies before the replay; set-status joins its note with "; ".
+    runSetStatus(env, ['--report', '9', 'Applied', '--note', 'Applied 2026-12-10']);
+    const applied = readFileSync(env.tracker, 'utf-8');
+    assert.match(cells(rows(env)[0]).notes, /; Applied 2026-12-10/);
+    unarchive(env, '9-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), applied);
+    assert.equal(cells(rows(env)[0]).status, 'Applied');
+  } finally { cleanup(env); }
+});
+
+ok('a replay that corrects the posting URL still updates it, with no Re-eval marker', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    const linkedin = 'https://www.linkedin.com/jobs/view/4000001';
+    writeFileSync(join(env.addDir, '7-fixture-co.tsv'), `${TSV_HEADER}\n${[7, '2026-12-07', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
+      '[7](reports/007-fixture-co-2026-12-07.md)', 'fixture note', linkedin].join('\t')}\n`);
+    assert.equal(runMerge(env).status, 0);
+    addTsv(env, '7-fixture-co-fixed.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7 });
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    const all = rows(env);
+    assert.equal(all.length, 1, all.join('\n'));
+    assert.match(all[0], /jobs\.lever\.co\/fixture-co/);
+    assert.doesNotMatch(cells(all[0]).notes, /Re-eval/);
+  } finally { cleanup(env); }
+});
+
+ok('a replay after an older evaluation was recorded behind a location adds no Re-eval marker', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-09', score: '4.2/5', report: 9, location: 'Remote (US)' });
+    assert.equal(runMerge(env).status, 0);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: 5 });
+    assert.equal(runMerge(env).status, 0);
+    const before = readFileSync(env.tracker, 'utf-8');
+    assert.match(cells(rows(env)[0]).notes, /Location: Remote \(US\); Superseded report \[5\]/);
+    unarchive(env, '9-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), before);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation with no report link warns that its notes were not written', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: null, notes: 'important hand note' });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    assert.match(run.output, /5-fixture-co\.tsv: its notes were not written to #9/);
+    assert.equal(cells(rows(env)[0]).score, '4.2/5');
+  } finally { cleanup(env); }
+});
+
+ok('when merged/ cannot be created, the next run does not add a false Re-eval marker', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7 });
+    // A plain file where the archive directory goes: the tracker is written,
+    // then creating merged/ fails and the TSV stays pending.
+    writeFileSync(join(env.addDir, 'merged'), 'not a directory');
+    const first = runMerge(env);
+    assert.ok(exitedNonZero(first), describeSpawn(first, 'the run should fail when merged/ cannot be created'));
+    const afterFirst = readFileSync(env.tracker, 'utf-8');
+    assert.equal(rows(env).length, 1);
+    const second = runMerge(env);
+    assert.ok(exitedNonZero(second), describeSpawn(second, 'the rerun should fail the same way'));
+    assert.equal(readFileSync(env.tracker, 'utf-8'), afterFirst);
+    assert.doesNotMatch(cells(rows(env)[0]).notes, /Re-eval/);
+  } finally { cleanup(env); }
+});
+
+ok('the same report with a different score is still applied (not mistaken for a replay)', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(7, '2026-12-07', '4.0/5', 7)]);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '3.5/5', report: 7 });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    assert.equal(cells(rows(env)[0]).score, '3.5/5');
+  } finally { cleanup(env); }
+});
+
+ok('a replay with a multi-sentence note and a location (no Location column) leaves the tracker unchanged', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7,
+      notes: 'Strong platform fit. Comp not listed.', location: 'Remote (US)' });
+    assert.equal(runMerge(env).status, 0);
+    const first = readFileSync(env.tracker, 'utf-8');
+    assert.match(cells(rows(env)[0]).notes, /Location: Remote \(US\)/);
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), first);
+  } finally { cleanup(env); }
+});
+
+ok('the same report, date and score with a new note still merges the note', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(7, '2026-12-07', '4.0/5', 7, 'Remote OK')]);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7, notes: 'Remote' });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    assert.doesNotMatch(run.output, /already holds this evaluation/);
+    assert.match(cells(rows(env)[0]).notes, /Re-eval 2026-12-07 \(4→4\): Remote$/);
+  } finally { cleanup(env); }
+});
+
+console.log('\nmerge-tracker — a merge killed after the tracker write is finished by the next run');
+
+const EARLIER = reportRow(1, '2026-11-20', '4.2/5', 1, 'Applied 2026-11-22', 'Interview');
+const crashCases = {
+  'a new row': [[], {}],
+  'notes of several sentences': [[], { notes: 'Strong fit. Gap: no Go. Remote.' }],
+  'no notes': [[], { notes: '' }],
+  'notes with a pipe': [[], { notes: 'Remote | EU only' }],
+  'a higher score for an earlier row': [[EARLIER], {}],
+  'a lower score for an earlier row': [[EARLIER], { score: '3.1/5', notes: 'Old posting. Gap: no Go.' }],
+};
+for (const [name, [seed, change]] of Object.entries(crashCases)) {
+  ok(`killed after the tracker write, the rerun changes nothing: ${name}`, () => {
+    const env = makeEnv();
+    try {
+      writeTracker(env, seed);
+      addTsv(env, '2.tsv', { num: 2, date: '2026-12-01', score: '4.4/5', report: 2, notes: 'Remote', ...change });
+      const killed = runMerge(env, { killAfterTrackerWrite: true });
+      assert.equal(killed.signal, 'SIGKILL', describeSpawn(killed, 'the merge should be killed after the tracker write'));
+      assert.ok(existsSync(join(env.addDir, '2.tsv')), 'the TSV should still be pending');
+      const written = readFileSync(env.tracker, 'utf-8');
+      assert.match(written, /\[2\]\(/);
+      const again = runMerge(env);
+      assert.equal(again.status, 0, again.output);
+      assert.equal(readFileSync(env.tracker, 'utf-8'), written);
+      assert.deepEqual(archived(env), ['2.tsv']);
+    } finally { cleanup(env); }
+  });
+}
