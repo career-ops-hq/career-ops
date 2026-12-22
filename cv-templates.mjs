@@ -1194,7 +1194,11 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
   let base = inheritedBase;
   const baseTag = doc.tags.find((t) => t.name === 'base' && attrValue(t.raw, 'href') !== null);
   if (baseTag) {
-    try { base = new URL(urlValue(baseTag.raw, 'href'), inheritedBase); } catch { /* an unparsable base is ignored */ }
+    try {
+      const declared = new URL(urlValue(baseTag.raw, 'href'), inheritedBase);
+      // The browser ignores a data: or javascript: base and keeps the document's own (probed).
+      if (declared.protocol !== 'data:' && declared.protocol !== 'javascript:') base = declared;
+    } catch { /* an unparsable base is ignored */ }
   }
   // Classify the resolved URL rather than pattern-match the text, so every
   // spelling the URL parser accepts counts: `https:example.com`, `https:/x`,
