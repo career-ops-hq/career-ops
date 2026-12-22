@@ -311,6 +311,16 @@ test('workday: the printed line names the failed slice, never the sample, and is
   }
 });
 
+test('workday: a sample filled part-way through the last slice is reported as a sample', async () => {
+  const workday = await load('workday');
+  const ctx = ctxOf({ fetchJson: clamped((key, offset) => ({ total: 100, facets: [], jobPostings: offset < 100 ? wdRows(key, offset) : [] })) });
+  const { jobs, lines } = await quiet(() => workday.fetch(wdEntry({ max_jobs: 2150 }), ctx));
+  assert.equal(jobs.length, 2150);
+  assert.equal(reasonOf(jobs), 'entry-limit');
+  assert.equal(jobs.boardRead, undefined);
+  assert.equal(lines.filter((l) => /partly read \(entry-limit/.test(l)).length, 1, lines.join('\n'));
+});
+
 // ── 2b. keys and repeats ──
 
 const byId = (r) => r?.id;
@@ -389,7 +399,7 @@ test('a page that stalls after a fast one costs only itself', async () => {
 });
 
 test('a pause longer than the time left costs only the page after it', async () => {
-  const walk = await watched(inScope(1000, () => paginate({}, {}, {
+  const walk = await watched(inScope(1000, () => paginate({ sleep: never }, {}, {
     start: 0, idOf: byId, rowId: byId, delayMs: 60_000, fetchPage: async (o) => page([{ id: `p${o}` }], o + 1),
   })), 1000);
   assert.equal(walk.items.length, 1);

@@ -1594,6 +1594,9 @@ export default {
           } else if (result.cut) {
             splitIncomplete = true;
             splitStructural = true; // a fixed bound (offset window, entry limit): retrying reaches it again
+            // A slice's cut is reported like the root's (pushed below, once): it
+            // is the only record of why this part of the board went unread.
+            if (depth > 0) walkCuts.push(result.cut);
           }
           if (!result.clamped) return;
 
