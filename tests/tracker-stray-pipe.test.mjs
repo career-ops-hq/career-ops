@@ -153,6 +153,20 @@ describe('a stray pipe in a Notes cell', () => {
     assert.doesNotMatch(stderr, /stray pipe/i);
   });
 
+  test('a layout with no Notes column reports the row instead of calling it clean', async () => {
+    // Nothing can be folded when the header has no free-text column, so the row
+    // must reach the diagnostics: every column after the pipe is shifted, and
+    // silence is what made this defect invisible in the first place.
+    const sb = sandbox(
+      'no-notes',
+      ['| # | Date | Company | Role | Score | Status | PDF | Report | URL |', '|---|---|---|---|---|---|---|---|---|'].join('\n'),
+      '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | https://acme.test/a|b |',
+    );
+    const { stderr } = await sync(sb);
+    assert.match(stderr, /more cells than the header/i, 'sync reports the shifted row');
+    assert.doesNotMatch(stderr, /No corruption detected/i, 'the file is not called clean');
+  });
+
   test('a row with no stray pipe is still reported clean', async () => {
     const sb = sandbox(
       'clean',
@@ -163,5 +177,6 @@ describe('a stray pipe in a Notes cell', () => {
     const [row] = await queryCsv(sb);
     assert.equal(row.notes, 'asked about C++');
     assert.doesNotMatch(stderr, /stray pipe/i, 'a clean row is not reported as a stray pipe');
+    assert.doesNotMatch(stderr, /more cells than the header/i, 'a clean row is not reported as ragged');
   });
 });
