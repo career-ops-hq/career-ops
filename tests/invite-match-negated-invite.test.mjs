@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { classifyEmail, analyzeInvite } from '../invite-match.mjs';
-import { outsideSpans } from '../lib/invite-evidence.mjs';
+import { inviteEvidence, outsideSpans } from '../lib/invite-evidence.mjs';
 import { pass, fail, rmSync } from './helpers.mjs';
 
 console.log('\ninvite-match.mjs — negated and future invite phrases');
@@ -54,6 +54,13 @@ for (const text of [
   'We cannot invite you to interview although your phone screen went well.',
   'We cannot invite you to a phone screen and a video interview.',
   'We have decided not to invite you to interview and the reason is budget.',
+  // A refused scheduling refuses the rest of its clause, as "invite you" does.
+  'We cannot schedule an interview with you at this time.',
+  'We cannot schedule an interview until you complete the assessment for the phone screen.',
+  "We're not able to set up a phone screen with you at this time.",
+  'We will not be arranging a video interview with you.',
+  'We cannot book you in for an interview with the team.',
+  'We are not able to schedule a further phone screen with you.',
 ]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
 
 // An invite deferred to a future role.
@@ -95,10 +102,32 @@ for (const [text, strength] of [
   ['You may schedule your interview now, and we will keep you in mind for future roles too.', 'strong'],
   ['If you are in the U.S., unable to schedule your interview online, please call us.', 'strong'],
   ['We cannot invite you to our Staff Engineer role and the hiring team would like to set up a call.', 'weak'],
+  ["We can't wait to schedule an interview with you.", 'weak'],
+  ['Please schedule an interview with our recruiter using the link below.', 'weak'],
+  ['If you cannot schedule an interview online, please book a time with our recruiter.', 'weak'],
+  ['We cannot schedule an interview on Friday, but would like to set up a call on Monday.', 'weak'],
+  ['We were unable to schedule your interview automatically, so please book a time here.', 'weak'],
+  // A scheduling the email puts off, asks about or replaces is not refused.
+  ['We cannot schedule an interview on Monday and would like to set up a call on Tuesday at 10:00 instead.', 'weak'],
+  ["We haven't yet been able to schedule an interview with you, please reply with your availability.", 'weak'],
+  ["We still haven't been able to set up a phone screen with you. Could you share your availability?", 'weak'],
+  ['Why not set up a phone screen on Tuesday at 3pm?', 'weak'],
+  ['You may book a call with me to discuss suitable opportunities and an interview with the team.', 'weak'],
 ]) {
   const r = classifyEmail(text);
   if (r.classification === 'invite' && r.phraseStrength === strength) pass(`invite kept (${strength}): ${text}`);
   else fail(`invite kept (${strength}): ${text}: got ${r.classification}/${r.phraseStrength}`);
+}
+
+// A rescheduling keeps its proposed time: the scheduling it calls off is not
+// a refusal of the call it proposes.
+for (const text of [
+  'We could not set up the call on Monday so we propose a call on 12.01.2027 at 10:00.',
+  'We were unable to arrange the interview on Monday as the panel was out and would like to hold the interview on 12.01.2027 at 10:00.',
+]) {
+  const e = inviteEvidence({ subject: 'Interview', from: 'Jordan Reyes <jordan@acme.example>', text, date: new Date('2027-01-05T09:00:00Z') });
+  if (e.invite && e.when === '2027-01-12T10:00') pass(`rescheduling keeps its time: ${text}`);
+  else fail(`rescheduling keeps its time: ${text}: got invite=${e.invite} when=${e.when}`);
 }
 
 // End to end: --apply on a refusal must refuse to write and leave the Applied
