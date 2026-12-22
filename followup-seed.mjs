@@ -67,7 +67,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // mode preserved) shared by every user-layer writer. A local mirror here
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
-import { makeCliFailWith, replaceUserFile } from './tracker-utils.mjs';
+import { makeCliFailWith, replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
 import { tmpdir } from 'os';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -276,10 +276,27 @@ function resolveFollowupsLockDir(envValue, lockKey) {
   return candidate;
 }
 
+/**
+ * The lock identity for a follow-ups path: the file the write lands on, with a
+ * canonicalized parent. Exported so a test can hold a link and its target up
+ * against each other (#9790 review).
+ *
+ * @param {string} followupsPath
+ * @returns {string}
+ */
+export function followupsLockKey(followupsPath) {
+  const target = userFileWriteTarget(followupsPath);
+  return join(canonicalizeTrackerPath(dirname(target)), basename(target));
+}
+
 function resolveLockDir(explicitLockDir, followupsPath) {
   if (explicitLockDir) return explicitLockDir;
-  // Canonicalize the parent so the key stays stable when the file is first created.
-  const lockPath = join(canonicalizeTrackerPath(dirname(followupsPath)), basename(followupsPath));
+  // Key on the file the write lands on, not the name it arrived under: the
+  // write goes through a symlink's target, so a process holding the link and one
+  // holding the real path must contend for the same lock or the last write drops
+  // the other's pin (#9790 review). The parent is still canonicalized, so the
+  // key does not change when the file is first created.
+  const lockPath = followupsLockKey(followupsPath);
   const lockKey = createHash('sha256').update(lockPath).digest('hex').slice(0, 16);
   return resolveFollowupsLockDir(process.env.CAREER_OPS_FOLLOWUPS_LOCK, lockKey);
 }
