@@ -46,7 +46,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -944,8 +944,7 @@ function invitePhrasesIn(text) {
   const refused = refusedInviteSpans(text, hits);
   const subject = subjectSpan(text);
   const bodyRefuses = refused.some(r => !within(subject, r));
-  return new Set(hits
-    .filter(h => !refused.some(r => h.start < r.end && h.end > r.start))
+  return new Set(outsideSpans(hits, refused)
     .filter(h => !(bodyRefuses && within(subject, h)))
     .map(h => h.phrase));
 }

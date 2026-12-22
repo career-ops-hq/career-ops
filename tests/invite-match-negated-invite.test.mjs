@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { classifyEmail, analyzeInvite } from '../invite-match.mjs';
+import { outsideSpans } from '../lib/invite-evidence.mjs';
 import { pass, fail, rmSync } from './helpers.mjs';
 
 console.log('\ninvite-match.mjs — negated and future invite phrases');
@@ -181,4 +182,40 @@ for (const [label, subject, body, expected] of [
   const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: ${subject}\n\n${body}`, [], { clarificationDraft: false });
   if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
   else fail(`analyzeInvite: ${label}: expected ${expected}, got ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+// A time counts as a live invitation only outside every refusal and only when
+// tied to the interview; the subject's time, a header line and a date before
+// the refusal in its own sentence do not. A refusal past the evidence pass's
+// 20,000-character slice still counts, and so does one of this module's own
+// phrases next to a direct one.
+const later = new Date(Date.now() + 6 * 864e5);
+const LATER = `${String(later.getDate()).padStart(2, '0')}.${String(later.getMonth() + 1).padStart(2, '0')}.${later.getFullYear()}`;
+for (const [label, text, expected] of [
+  ['a refusal after 20,000 characters', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nCompany: Fabrikam\n${'x '.repeat(10000)}\nWe cannot invite you to interview.`, 'unknown'],
+  ['a refused phone screen joined to a direct phrase', 'From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Interview\n\nWe have decided not to offer a phone screen and please book a time for an interview.', 'unknown'],
+  ['a Betreff header that carries the time', `Betreff: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to interview.`, 'unknown'],
+  ['an indented Subject header that carries the time', `  Subject: Invitation to interview ${SOON} at 10:00\n\nWe cannot invite you to interview.`, 'unknown'],
+  ['a date before the refusal in its sentence', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nOn ${SOON} at 10:00, we cannot invite you to interview.`, 'unknown'],
+  ['a refused time next to an office-closure time', `From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to interview on ${SOON} at 10:00. Our office is closed on ${LATER} at 11:00.`, 'unknown'],
+]) {
+  const r = analyzeInvite(text, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`analyzeInvite: ${label} is ${expected}`);
+  else fail(`analyzeInvite: ${label}: expected ${expected}, got ${r.classification} ${JSON.stringify(r.inviteEvidence?.reasons)}`);
+}
+{
+  const r = analyzeInvite(`From: Fabrikam Talent <talent@fabrikam.example>\nSubject: Invitation to interview\n\nWe cannot invite you to interview on ${SOON} at 10:00. Your interview for the Backend Engineer role is on ${LATER} at 11:00.`, [], { clarificationDraft: false });
+  const want = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}T11:00`;
+  if (r.classification === 'invite' && r.inviteEvidence?.when === want) pass('analyzeInvite: the time returned is the live one, not the refused one');
+  else fail(`analyzeInvite: returned time: ${r.classification} ${r.inviteEvidence?.when} (want ${want})`);
+}
+// outsideSpans keeps exactly the hits no span overlaps; touching is not overlap.
+{
+  const spans = [{ start: 30, end: 40 }, { start: 5, end: 10 }, { start: 8, end: 15 }];
+  const hits = [[0, 5], [4, 6], [15, 20], [14, 16], [25, 30], [39, 50], [40, 45]].map(([start, end]) => ({ start, end }));
+  const kept = outsideSpans(hits, spans).map((h) => `${h.start}-${h.end}`).join(',');
+  const brute = hits.filter((h) => !spans.some((r) => h.start < r.end && h.end > r.start)).map((h) => `${h.start}-${h.end}`).join(',');
+  if (kept === brute && kept === '0-5,15-20,25-30,40-45') pass('outsideSpans keeps the hits no span overlaps');
+  else fail(`outsideSpans: ${kept} (brute force ${brute})`);
+  if (outsideSpans(hits, []).length === hits.length) pass('outsideSpans with no spans keeps every hit');
+  else fail('outsideSpans with no spans dropped a hit');
 }
