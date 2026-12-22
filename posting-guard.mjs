@@ -1775,7 +1775,9 @@ function scanText(text, findings) {
       if (!line.includes(COMMENT_GAP)) continue;
       const joined = stripInvisibleForScoring(line.replaceAll(COMMENT_GAP, ''));
       if (instructionLabel(joined)) continue;
-      const label = instructionLabel(stripInvisibleForScoring(line.replaceAll(COMMENT_GAP, ' ')));
+      // Adjacent comments make one gap, as the cleaned text's spacing does.
+      const spaced = line.replace(/[ \t]*\uFDD0[\uFDD0 \t]*/g, ' ');
+      const label = instructionLabel(stripInvisibleForScoring(spaced));
       if (label) instruction_shaped.push({ label, excerpt: joined.trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
     }
   };
@@ -1871,10 +1873,12 @@ function cleanHtml(markup, findings) {
   // tag it becomes a space: a browser reads "<scr<!-- -->ipt>" as an unknown
   // element whose text shows, and joining it into "<script>" would hide that text.
   markup = markup.replace(/<!--[\s\S]*?-->/g, COMMENT_GAP);
+  // A comment before a closing tag's ">" ("</script<!---->>") is a space there,
+  // as it was before comments became COMMENT_GAP.
   for (const tag of SKIP_TAGS) {
-    const re = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi');
+    const re = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}[\\s${COMMENT_GAP}]*>`, 'gi');
     markup = markup.replace(re, (m) => {
-      const inner = m.replace(new RegExp(`<${tag}\\b[^>]*>|<\\/${tag}\\s*>`, 'gi'), ' ');
+      const inner = m.replace(new RegExp(`<${tag}\\b[^>]*>|<\\/${tag}[\\s${COMMENT_GAP}]*>`, 'gi'), ' ');
       pushHidden(inner.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 2000));
       return ' ';
     });
