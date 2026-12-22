@@ -703,6 +703,52 @@ try {
     'https://acme.avature.net');
   if (locRows[0]?.location === 'Madrid, Spain') pass('parseArticles prefers list-item-location over an earlier subtitle--location');
   else fail(`parseArticles location = ${JSON.stringify(locRows[0]?.location)}`);
+
+  // FolderDetail tenants: the title anchor has no class and the cities sit in a bare subtitle span.
+  const folderRows = parseArticles(
+    '<article class="article article--result"><h3 class="article__header__text__title"><a href="https://careers.acme.example.com/jobs/FolderDetail/AI-Lead/111330">AI Lead</a></h3><div class="article__header__text__subtitle"> <span> Boston, London </span></div></article>' +
+    '<article class="article article--result"><h3 class="article__header__text__title"><a href="/jobs/FolderDetail?folderId=42">Analyst</a></h3></article>',
+    'https://careers.acme.example.com');
+  if (folderRows.map((r) => r.id).join() === '111330,42' && folderRows[0].location === 'Boston, London') pass('parseArticles reads FolderDetail links, ids and subtitle cities');
+  else fail(`parseArticles FolderDetail rows = ${JSON.stringify(folderRows)}`);
+
+  const bareSpan = parseArticles(
+    '<article class="article article--result"><h3 class="title"><a class="link" href="/careers/JobDetail/Role/51">Role</a></h3><div class="article__header__text__subtitle"><span>Full-time</span></div></article>',
+    'https://acme.avature.net');
+  if (bareSpan[0]?.location === '') pass('parseArticles leaves a JobDetail card\'s bare subtitle span out of the location');
+  else fail(`parseArticles JobDetail location = ${JSON.stringify(bareSpan[0]?.location)}`);
+
+  let folderThrew = false;
+  try { assertParsedSomething('<a href="/jobs/FolderDetail/Role/1">Role</a>', 'https://acme.example.com'); } catch { folderThrew = true; }
+  if (folderThrew) pass('assertParsedSomething throws on unparsed FolderDetail links');
+  else fail('assertParsedSomething should throw on unparsed FolderDetail links');
+
+  // A FolderDetail board: 10 rows a page, 21 postings, only folderOffset advances.
+  const folderWalk = async (extra, api = 'https://careers.acme.example.com/jobs/SearchJobs', inertPage = '') => {
+    const offsets = [];
+    const ctx = { sleep: async () => {}, fetchText: async (url) => {
+      const at = Number(new URL(url).searchParams.get('folderOffset') ?? 0);
+      offsets.push(at);
+      // With inertPage set, any other offset key gets that page instead of page 0.
+      if (inertPage && /[?&](jobOffset|offset)=[1-9]/.test(url)) return inertPage;
+      return Array.from({ length: Math.max(0, Math.min(10, 21 - at)) }, (_, i) =>
+        `<article class="article article--result"><h3 class="article__header__text__title"><a href="/jobs/FolderDetail/Role/${at + i + 1}">Role</a></h3></article>`).join('');
+    } };
+    const jobs = await avature.fetch({ name: 'X', api, ...extra }, ctx);
+    return { count: jobs.length, offsets };
+  };
+  const autoWalk = await folderWalk({});
+  if (autoWalk.count === 21) pass('avature.fetch() switches to folderOffset on a FolderDetail board without offset_param');
+  else fail(`avature.fetch() FolderDetail walk = ${JSON.stringify(autoWalk)}`);
+  const emptyWalk = await folderWalk({}, undefined, '<div class="list-controls"></div>');
+  if (emptyWalk.count === 21) pass('avature.fetch() still tries folderOffset when jobOffset returns an empty page');
+  else fail(`avature.fetch() empty-page FolderDetail walk = ${JSON.stringify(emptyWalk)}`);
+  const pinnedWalk = await folderWalk({ offset_param: 'folderOffset' });
+  if (pinnedWalk.count === 21 && pinnedWalk.offsets.join() === '0,10,20') pass('avature.fetch() steps a FolderDetail board by its first page\'s row count');
+  else fail(`avature.fetch() pinned FolderDetail walk = ${JSON.stringify(pinnedWalk)}`);
+  const copiedWalk = await folderWalk({}, 'https://careers.acme.example.com/jobs/SearchJobs?folderOffset=10');
+  if (copiedWalk.count === 21) pass('avature.fetch() ignores a folderOffset copied into api:');
+  else fail(`avature.fetch() copied-offset walk = ${JSON.stringify(copiedWalk)}`);
 } catch (e) {
   fail(`avature provider tests crashed: ${e.message}`);
 }

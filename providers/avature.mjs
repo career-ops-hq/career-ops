@@ -33,6 +33,11 @@ import { paginate, reportWalks } from './_paginate.mjs';
 // So a new branded tenant needs no configuration. An entry can still pin the key
 // explicitly via `offset_param` (disables the auto-switch) as an escape hatch.
 //
+// Some branded tenants (e.g. careers.bain.com) name the posting page
+// `FolderDetail` in place of `JobDetail`, page by `folderOffset` and can serve
+// more than 6 rows. On such a board the same retry tries `folderOffset` first,
+// and the walk steps by the first page's row count.
+//
 // Location isn't rendered in every tenant's list (the subtitle is Job ID /
 // hire-type / posted-date); we extract it when a marker is present and leave it
 // empty otherwise. postedAt comes from the "Posted DD-Mon-YYYY" subtitle.
@@ -41,7 +46,7 @@ import { paginate, reportWalks } from './_paginate.mjs';
 // the tenant's search UI — country, field of work, experience level, …); they
 // are preserved on every paginated request, not just the first, narrowing a
 // huge global board to a cheap-to-walk one. A first page with posting-shaped
-// `JobDetail/` links but zero parsed articles throws (a markup change), never
+// `JobDetail/` or `FolderDetail/` links but zero parsed articles throws (a markup change), never
 // silently reads as an empty board — see `assertParsedSomething`.
 //
 // A page with no posting rows is read as an empty board or as the end of the
@@ -66,13 +71,18 @@ const INTER_PAGE_DELAY_MS = 250;
 const PRIMARY_OFFSET_PARAM = 'jobOffset';
 // The bare key we self-heal to when the primary proves inert.
 const FALLBACK_OFFSET_PARAM = 'offset';
+// The key FolderDetail tenants page by.
+const FOLDER_OFFSET_PARAM = 'folderOffset';
+const FOLDER_LINK = /\/FolderDetail[/?]/i;
 
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
 // Reserved keys the provider itself controls per page request. Stripped out
 // of any facet query string on the entry so a stray same-named facet can
 // never collide with (or be silently overwritten by) our own pagination key.
-const RESERVED_PAGINATION_KEYS = new Set([PRIMARY_OFFSET_PARAM.toLowerCase(), FALLBACK_OFFSET_PARAM.toLowerCase()]);
+const RESERVED_PAGINATION_KEYS = new Set(
+  [PRIMARY_OFFSET_PARAM, FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM].map((key) => key.toLowerCase()),
+);
 
 /** @param {import('./_types.js').PortalEntry} entry */
 function resolveConfig(entry) {
@@ -139,8 +149,8 @@ function parsePosted(block) {
 }
 
 /**
- * Posting id of an absolute JobDetail URL: `/JobDetail/<slug>/<id>` or
- * `/JobDetail/<id>` read from the path only, `?jobId=<id>` from the query only,
+ * Posting id of an absolute JobDetail or FolderDetail URL: `/JobDetail/<slug>/<id>`
+ * or `/JobDetail/<id>` read from the path only, `?jobId=<id>` / `?folderId=<id>` from the query only,
  * so an id inside another parameter (`returnUrl=/JobDetail/123`) is never taken.
  * @param {string} url
  * @returns {string|null}
@@ -152,10 +162,10 @@ function postingId(url) {
   } catch {
     return null;
   }
-  const pathM = u.pathname.match(/\/JobDetail\/[^/]*\/(\d+)/) || u.pathname.match(/\/JobDetail\/(\d+)\/?$/);
+  const pathM = u.pathname.match(/\/(?:Job|Folder)Detail\/[^/]*\/(\d+)/) || u.pathname.match(/\/(?:Job|Folder)Detail\/(\d+)\/?$/);
   if (pathM) return pathM[1];
-  const q = u.searchParams.get('jobId');
-  return /\/JobDetail\/?$/.test(u.pathname) && q && /^\d+$/.test(q) ? q : null;
+  const q = u.searchParams.get('jobId') ?? u.searchParams.get('folderId');
+  return /\/(?:Job|Folder)Detail\/?$/.test(u.pathname) && q && /^\d+$/.test(q) ? q : null;
 }
 
 // Best-effort location: some tenants tag it with a list-item-location span or a
@@ -168,7 +178,12 @@ function parseLocation(block) {
     block.match(/class="[^"]*\blocation\b[^"]*"[^>]*>([\s\S]*?)<\/(?:span|div|li)>/i) ||
     block.match(/glyphicon-map-marker[\s\S]{0,80}?>([^<]{2,60})</i) ||
     block.match(/icon-address[^>]*><\/span>([^<]{2,80})</i);
-  return m ? clean(m[1]) : '';
+  if (m) return clean(m[1]);
+  // FolderDetail tenants put the cities in a bare span under the title. Scoped to
+  // those cards: elsewhere the same subtitle holds job ids and dates.
+  if (!FOLDER_LINK.test(block)) return '';
+  const sub = block.match(/article__header__text__subtitle[^>]*>\s*<span>([^<]*)<\/span>/);
+  return sub ? clean(sub[1]) : '';
 }
 
 /**
@@ -177,7 +192,7 @@ function parseLocation(block) {
  * selector — those must not look the same to a caller (the whole risk of
  * scraping is a silent-zero failure reading as "no jobs" instead of "the
  * parser broke"). Throws when the raw HTML still carries posting-shaped
- * `JobDetail/` links (the page has rows; the selector just isn't finding
+ * `JobDetail/` or `FolderDetail/` links (the page has rows; the selector just isn't finding
  * them); returns silently for a page carrying neither — a genuinely empty
  * board. Mirrors `providers/itviec.mjs`'s `assertParsedSomething`; called on
  * the first page only (a later empty/short page is just the end of a real
@@ -186,9 +201,9 @@ function parseLocation(block) {
  * @param {string} url
  */
 export function assertParsedSomething(html, url) {
-  if (!/\/JobDetail[/?][^"'\s]+/i.test(String(html ?? ''))) return;
+  if (!/\/(?:Job|Folder)Detail[/?][^"'\s]+/i.test(String(html ?? ''))) return;
   throw new Error(
-    `avature: ${url} still contains JobDetail links but no article could be parsed — the listing markup changed`,
+    `avature: ${url} still contains posting links but no article could be parsed — the listing markup changed`,
   );
 }
 
@@ -234,7 +249,7 @@ function splitCards(htmlText) {
 
 /**
  * Number of result cards on a page, before `parseArticles` drops any (no
- * JobDetail link, empty title). The short-page stop compares this count, not
+ * posting link, empty title). The short-page stop compares this count, not
  * the parsed one. Shares `ARTICLE_PATTERN` with `parseArticles`.
  * @param {string} htmlText
  */
@@ -243,7 +258,7 @@ export function countArticles(htmlText) {
 }
 
 /**
- * Like parseArticles, and also counts the cards whose JobDetail link was
+ * Like parseArticles, and also counts the cards whose posting link was
  * rejected (credentials, other scheme, unparseable), which are bad rows and not
  * a sign that the selector stopped matching.
  * @param {string} htmlText @param {string} origin
@@ -254,8 +269,8 @@ export function parseArticlesDetailed(htmlText, origin) {
   /** Raw link of every rejected card: its identity for repeat detection. An accepted card is identified by its posting id instead. */
   const rejectedKeys = [];
   for (const block of splitCards(htmlText)) {
-    // JobDetail path may or may not sit under /careers/ (branded tenants vary),
-    // so anchor on JobDetail itself rather than a fixed prefix. Prefer the
+    // The posting path may or may not sit under /careers/ (branded tenants vary),
+    // so anchor on JobDetail / FolderDetail itself rather than a fixed prefix. Prefer the
     // `class="link"` title anchor (most tenants); fall back to any JobDetail
     // anchor for tenants (e.g. Rohde & Schwarz) whose title link carries no
     // class. Links are path-style `/JobDetail/<slug>/<id>` or query-style
@@ -264,9 +279,9 @@ export function parseArticlesDetailed(htmlText, origin) {
     // mistaken for the title. An `article--jobs` card's class="link" anchor is a
     // "View more" button, so its h3 header title anchor is tried first.
     const urlM =
-      block.match(/article__header__text__title[^>]*>\s*<a[^>]*href="([^"]*\/JobDetail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
-      block.match(/<a[^>]*class="link"[^>]*href="([^"]*\/JobDetail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
-      block.match(/<a[^>]*href="([^"]*\/JobDetail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+      block.match(/article__header__text__title[^>]*>\s*<a[^>]*href="([^"]*\/(?:Job|Folder)Detail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
+      block.match(/<a[^>]*class="link"[^>]*href="([^"]*\/(?:Job|Folder)Detail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
+      block.match(/<a[^>]*href="([^"]*\/(?:Job|Folder)Detail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/);
     if (!urlM) continue;
     const title = clean(urlM[2]);
     if (!title) continue;
@@ -339,9 +354,15 @@ export default {
     // Avature listing page is 'malformed-page'), so one bad response does not
     // drop the whole listing. Page 0 and a verify-portals probe (ctx.maxPages,
     // whose request-budget error must stay unwrapped) throw unchanged.
+
+    // Rows per page: 6, or what a FolderDetail board's first page holds.
+    let pageSize = PAGE_SIZE;
+    // Read from the first page: a later page fetched with an inert key can be empty.
+    let folderBoard = false;
+
     const getPage = async (param, page) => {
       const usp = new URLSearchParams(cfg.extraParams);
-      usp.set(param, String(page * PAGE_SIZE));
+      usp.set(param, String(page * pageSize));
       const url = `${cfg.searchUrl}?${usp.toString()}`;
       const htmlText = await fetchTextWithRetry(ctx, url, {
         redirect: 'error',
@@ -389,20 +410,30 @@ export default {
     const fetchPage = async (page) => {
       let result = await getPage(offsetParam, page);
       const fresh = absorb(result.cards);
+      if (page === 0 && FOLDER_LINK.test(result.html)) {
+        folderBoard = true;
+        pageSize = Math.max(PAGE_SIZE, result.cards.length);
+      }
 
       // Self-heal: the first paginated page didn't advance — either it repeated
       // page 0 (no new card) or came back empty because the primary key is inert
       // (some tenants echo page 0 for an unknown param, others return nothing).
-      // Retry this page once with the fallback key; if it advances, adopt it for
+      // Retry this page with each fallback key; if one advances, adopt it for
       // the remainder. Only on page 1 — inert pagination manifests immediately,
       // so a later non-advancing page is a genuine end-of-board, not a mismatch.
       if ((result.cards.length === 0 || fresh === 0) && canHeal && page === 1) {
         canHeal = false;
-        await sleep(INTER_PAGE_DELAY_MS, ctx);
-        const altResult = await getPage(FALLBACK_OFFSET_PARAM, page);
-        if (absorb(altResult.cards) > 0) {
-          offsetParam = FALLBACK_OFFSET_PARAM;
-          result = altResult;
+        const fallbacks = folderBoard
+          ? [FOLDER_OFFSET_PARAM, FALLBACK_OFFSET_PARAM]
+          : [FALLBACK_OFFSET_PARAM];
+        for (const fallback of fallbacks) {
+          await sleep(INTER_PAGE_DELAY_MS, ctx);
+          const altResult = await getPage(fallback, page);
+          if (absorb(altResult.cards) > 0) {
+            offsetParam = fallback;
+            result = altResult;
+            break;
+          }
         }
       }
 
@@ -413,7 +444,7 @@ export default {
 
       // Progress is read from every raw card on the page (cardKey), not only the
       // accepted ones. A short page (raw card count) is the last one.
-      return { rows: result.cards, items: result.articles, next: result.cards.length < PAGE_SIZE ? null : page + 1 };
+      return { rows: result.cards, items: result.articles, next: result.cards.length < pageSize ? null : page + 1 };
     };
 
     const walk = await paginate(ctx, entry, {

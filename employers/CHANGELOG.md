@@ -204,6 +204,7 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-11-28 `2026-11-28-santifer.3` (16 boards, source `web-index:commoncrawl@2026-11-24`): Hosts from the Common Crawl web graph, cc-main-2026-aug-sep-oct (Common Crawl terms of use)
 - 2026-11-28 `2026-11-28-santifer.5` (51 boards, source `web-index:commoncrawl@2026-11-23`): Sites from the Common Crawl URL index, CC-MAIN-2026-43 (Common Crawl terms of use)
 - 2026-11-28 `2026-11-28-santifer.6` (38 boards, source `web-index:commoncrawl@2026-11-23`): Sites from the Common Crawl URL index, CC-MAIN-2026-43 (Common Crawl terms of use)
+- 2026-11-29 `2026-11-29-salvadorcorreia` (7 boards, source `community`): Boards contributed by @salvadorcorreia
 - 2026-11-29 `2026-11-29-santifer` (1954 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-11-29 `2026-11-29-santifer.2` (59 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
 - 2026-11-29 `2026-11-29-santifer.3` (21 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
@@ -218,6 +219,7 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-11-30 `2026-11-30-santifer.16` (7 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
 - 2026-11-30 `2026-11-30-santifer.21` (4 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-11-30 `2026-11-30-santifer.22` (4 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
+- 2026-12-01 `2026-12-01-okkyjay` (10 boards, source `community`): Boards contributed by @okkyjay
 - 2026-12-01 `2026-12-01-santifer.3` (27 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-01 `2026-12-01-santifer.4` (26 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com
 - 2026-12-04 `2026-12-04-santifer` (275 boards, source `web-index:commoncrawl@2026-12-03`): Hosts from the Common Crawl web graph, cc-main-2026-sep-oct-nov (Common Crawl terms of use)
@@ -393,3 +395,10 @@ contribution does not edit this file: maintainers regenerate it on main with
 - 2026-12-14 `2026-12-14-santifer.94` (15 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
 - 2026-12-14 `2026-12-14-santifer.95` (15 boards, source `web-index:wayback@2026-11-14`): Found by the project's discoverer in a public web index
 - 2026-12-14 `2026-12-14-santifer.96` (40 boards, source `ats-directory`): ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-19 `2026-12-19-santifer.3` (1 board, source `ats-directory`): open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs; ats-scrapers company lists, MIT License, Copyright (c) 2026 Kalil Bouzigues: https://github.com/kalil0321/ats-scrapers
+- 2026-12-20 `2026-12-20-santifer` (4 boards, source `user-submissions@2026-12-20`): Sent by users of career-ops
+- 2026-12-20 `2026-12-20-santifer.2` (11 boards, source `ats-directory`): open-jobs, repository elliottdehn/open-jobs, CC0-1.0: https://github.com/elliottdehn/open-jobs
+- 2026-12-20 `2026-12-20-santifer.3` (2 boards, source `web-index:commoncrawl@2026-11-22`): Sites from the Common Crawl URL index, CC-MAIN-2026-34, -39 and -43 (Common Crawl terms of use)
+- 2026-12-20 `2026-12-20-santifer.4` (4 boards, source `web-index:web-search@2026-12-19`): Found with an assistant's web search
+- 2026-12-20 `2026-12-20-santifer.10` (77 boards, source `user-submissions@2026-12-20`): Sent by users of career-ops
+- 2026-12-20 `2026-12-20-santifer.11` (7 boards, source `ats-directory`): ATS Career Page URLs by Latmay, CC BY 4.0: https://latmay.com

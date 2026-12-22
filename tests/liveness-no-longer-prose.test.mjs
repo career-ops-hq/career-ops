@@ -37,9 +37,18 @@ test('live copy that says "no longer" about the work is not expired', () => {
     'This position is no longer accepting expense reports on paper.',
     'This role is no longer accepting applications from staffing agencies; apply directly.',
     'This role is no longer available in London; it remains available in Manchester.',
+    'This posting is no longer available in your region.',
+    'This role is no longer taking applications from staffing agencies.',
+    'This role is no longer taking applications from recruitment agencies; apply directly.',
+    'This posting is no longer available to external candidates.',
+    'This posting is no longer available in this country.',
+    'This job is no longer available in your location.',
     'This role is no longer taking applications via email; apply online.',
     'This role is no longer advertised on LinkedIn; apply on our website.',
     'This role is no longer available remotely; onsite applications are open.',
+    'This job is no longer available remotely; onsite applications are open.',
+    'This role is no longer available in this country.',
+    'This opening is closed to external candidates.',
   ]) {
     assert.equal(classify(text).result, 'active', text);
   }

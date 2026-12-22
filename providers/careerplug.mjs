@@ -17,8 +17,7 @@
 // through providers/_paginate.mjs, and a `max_pages` / `max_jobs` on the entry
 // is an explicit sample reported as a partial read.
 
-import { decodeEntities } from './_html-entities.mjs';
-import { HTML_TAG_RE } from './_html-to-text.mjs';
+import { cellText } from './_cell-text.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -44,9 +43,6 @@ function resolveHost(entry) {
   }
   return null;
 }
-
-/** @param {string} html */
-const cellText = (html) => decodeEntities(html.replace(HTML_TAG_RE, ' ')).replace(/\s+/g, ' ').trim();
 
 /**
  * Parse one `/jobs` page. Exported for unit tests.

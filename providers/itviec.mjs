@@ -31,28 +31,26 @@ import { citySlug } from './_city-slug.mjs';
 // broken parser must look like a broken board, not like a market with no jobs.
 // That silent-zero failure is the whole risk of scraping and the reason for
 // `assertParsedSomething` below.
+//
+// RETIRED (#8434): since late November 2026 itviec.com answers every HTML page
+// with a Cloudflare 403, a `cf-mitigated: challenge` from US networks and a
+// firewall block from a network in Vietnam, so the measurement above no longer
+// holds. CONTRIBUTING's zero-auth rule rules out getting past it. fetch() now
+// throws an explanation without making a request. detect() still matches
+// `provider: itviec` so an old entry gets that message, and the parsing
+// helpers below stay as they were in case the site opens up again.
 
-import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { relativeAgeMs } from '../lib/relative-age.mjs';
 
 export { visibleText } from './_html-to-text.mjs';
 
-const TRUSTED_HOST = 'itviec.com';
 const LIST_URL = 'https://itviec.com/it-jobs';
-
-/* The listing is read to its proven end (providers/_paginate.mjs): a page that
- * parses to no cards, or a page of only already-seen postings. No page count
- * ends the walk; `max_pages` on the entry is an explicit, reported sample. */
-
-/**
- * Pacing between pages of the SAME board. Unlike senjob.com, throttling here
- * was OBSERVED while probing: three back-to-back full sweeps returned HTTP 429
- * on the second run's later pages, so this is measured politeness, not a guess.
- */
-const INTER_PAGE_DELAY_MS = 750;
+const RETIRED_MESSAGE =
+  'itviec: itviec.com answers every page with a Cloudflare block (HTTP 403, #8434), ' +
+  'so the board cannot be read without getting past it. Remove `provider: itviec` from ' +
+  'portals.yml, or set `enabled: false`. See docs/SUPPORTED_JOB_BOARDS.md.';
 
 /** A card window opens at its slug attribute; everything up to the next one belongs to it. */
 const CARD_SPLIT_RE = /data-search--job-selection-job-slug-value=['"]([^'"]+)['"]/gi;
@@ -70,21 +68,6 @@ const LOCATION_RE = /#map-pin"?><\/use><\/svg>\s*<div[^>]*title=["']([^"']*)["']
 /** Relative publication label: English "Posted … ago" or Vietnamese "Đăng … trước". */
 const POSTED_LABEL_RE =
   /(?:Posted|Đăng)\s*:?\s*(?:<\/\w+>\s*)?([^.<]{0,40}?(?:ago|trước)|today|yesterday|just now|hôm nay|hôm qua|vừa xong)/i;
-
-/** @param {string} url */
-function assertItviecUrl(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`itviec: invalid URL: ${url}`);
-  }
-  if (parsed.protocol !== 'https:') throw new Error(`itviec: URL must use HTTPS: ${url}`);
-  if (parsed.hostname !== TRUSTED_HOST) {
-    throw new Error(`itviec: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
-  }
-  return url;
-}
 
 const CITY_SLUGS = /** @type {const} */ ({
   hcm: 'ho-chi-minh-hcm',
@@ -199,19 +182,6 @@ export function parseListingPage(html) {
 }
 
 /**
- * The slug of every job card the page served, parsed or not, in page order:
- * the walk's progress rows, so a page of cards the parser drops is still
- * progress and a re-served page still repeats.
- * @param {string} html
- * @returns {string[]}
- */
-export function cardSlugs(html) {
-  const source = String(html ?? '');
-  const re = new RegExp(CARD_SPLIT_RE.source, CARD_SPLIT_RE.flags);
-  return [...source.matchAll(re)].map((m) => m[1]);
-}
-
-/**
  * A listing page that parses to nothing is either a markup change or a block —
  * both are failures, and both must be reported. Returning [] would show up as a
  * board with no openings, which is indistinguishable from a healthy quiet board
@@ -241,26 +211,9 @@ export default {
     return entry?.provider === 'itviec' ? { url: buildListUrl(entry, 1) } : null;
   },
 
-  async fetch(entry, ctx) {
-    // `ctx.maxPages` is verify-portals' health probe (it passes 1): paginate()
-    // bounds it silently. `max_pages` on the entry is a reported sample.
-    /** @param {number} page @param {number} index */
-    const fetchPage = async (page) => {
-      const url = assertItviecUrl(buildListUrl(entry, page));
-      const html = await fetchTextWithRetry(ctx, url, {
-        headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
-        redirect: 'error',
-      });
-
-      const parsed = parseListingPage(html);
-      // A page that parses to nothing while it still links job cards is markup
-      // drift, on any page: page 1 throws (a broken board), a later page is a
-      // failed page that keeps what was read, reported partial. A page with no
-      // card links at all is the board's real end.
-      if (parsed.length === 0) assertParsedSomething(html, url);
-      return { rows: cardSlugs(html), items: parsed, next: page + 1 };
-    };
-    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (slug) => slug, delayMs: INTER_PAGE_DELAY_MS });
-    return reportWalks(walk.items, 'itviec', entry?.name, [walk.truncated]);
+  async fetch() {
+    // No request on purpose: every page answers a Cloudflare 403, so a call can
+    // only come back as that block.
+    throw new Error(RETIRED_MESSAGE);
   },
 };

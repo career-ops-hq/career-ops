@@ -309,9 +309,9 @@ function companyKey(cvMarkdown, name) {
 /**
  * cv.md's experience blocks grouped by role, keyed by company. The roles come
  * from the core's cv-markdown, the same reader parseBaseCv uses. Each role's
- * lines then go through sourceBlocks rather than parseBaseCv, because
- * parseBaseCv keeps only the first line of a bullet: a bullet soft-wrapped in
- * cv.md (Pandoc wraps at 72 columns by default) would be restored cut short.
+ * lines then go through sourceBlocks rather than parseBaseCv, because the
+ * gate's anchor sentence can sit in a paragraph as well as a bullet, and
+ * parseBaseCv only returns bullets.
  */
 function cvBlocksByRole(cvMarkdown, cvMd) {
   const roles = new Map();

@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, stripStatusDecoration, statusTextAfterDate } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -19,12 +19,49 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
     .replace(/[‘’ʼ′´`]/g, "'")
     .replace(/[“”″]/g, '"')
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    // U+0300-U+036F are the Latin diacritics; ゙ (U+3099) and ゚ (U+309A) are
+    // the kana dakuten/handakuten NFD splits off a voiced kana, and the
+    // Japanese closure patterns are spelled in the unvoiced base kana.
+    .replace(/[̀-゙゚ͯ]/g, '')
     .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
 }
 
+// What follows a present-tense French closure word when it announces a
+// deadline rather than a closure: a date ("le 15 janvier", ": 15/01/2027", "en
+// mars 2027", "demain", "à partir du 31") or a condition ("dès que", "lorsque",
+// "une fois", "si"), after an optional comma, colon or semicolon. Spelled as
+// normalizeForMatch() leaves the text: accent-free, with an ASCII apostrophe.
+const FRENCH_DEADLINE_WORDS = 'le|au|a|des|en|dans|avant|jusqu|lorsqu|lorsque|quand|apres|si|demain|apres-demain|ce soir|d\'ici|fin|debut|mi'
+  + '|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche'
+  + '|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre';
+const FRENCH_NOT_DEADLINE = String.raw`(?!\s*[,:;]?\s*(?:\d|(?:${FRENCH_DEADLINE_WORDS})\b|une fois))`;
+
+// Every year from 2000 up to the one before the current year, for the Japanese
+// earlier-cycle guard below.
+const JA_EARLIER_YEARS = Array.from({ length: Math.max(0, new Date().getFullYear() - 2000) }, (_, k) => 2000 + k).join('|');
+
+// A Japanese closure notice can name its cycle by year. The current year is a
+// closure; any other year is an earlier cycle, however far back it sits, so the
+// guard below rejects every four-digit year and the current one is matched
+// separately (#8339).
+const JA_CURRENT_YEAR = new Date().getFullYear();
+// A notice about an earlier cycle is history, not this posting's closure, so a
+// year in front of it rules the notice out. Only years before this one are
+// earlier: "2027年の募集は終了しました" states that the cycle this page
+// advertises has ended, so it stays a closure (#8339).
+const JA_PAST_YEARS = (() => {
+  const years = [];
+  for (let year = 1900; year < JA_CURRENT_YEAR; year++) years.push(String(year));
+  return years.join('|');
+})();
+// The notice itself, shared by the earlier-cycle guard and the current-year
+// pattern: not a question (しましたか？), not a conditional (しましたら), and
+// しましたから… / しましたが… stay closures, since normalizeForMatch() turns が
+// into か and a bare か cannot be told from が.
+const JA_CLOSURE_BODY = '(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら|か[?？]|[?？])';
+
 const HARD_EXPIRED_PATTERNS = [
-  /job (is )?no longer available/i,
+  /(?<!\bthis\s+)job (?:is )?no longer available(?!\s+(?:in\b|on\b|via\b|through\b|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|at\s+(?!this\s+time\b)|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b)))/i,
   // "is no longer open" must stay on one sentence of the job copy. "no longer
   // open to relocation only" is prose about who may apply, not a closed posting,
   // but "no longer open to applicants" is a closure unless a qualifier narrows it
@@ -35,10 +72,11 @@ const HARD_EXPIRED_PATTERNS = [
   // "the job you are trying to apply for has been filled" — so those pages
   // returned HTTP 200 with a generic Apply control and were classified active.
   // A job noun within 60 chars, then "has been filled" — but NOT when the thing
-  // filled is an application/form (the lookbehind) or "filled out" (the
-  // lookahead). Both guards avoid the worse error: reading a LIVE posting whose
+  // filled is an application/form (the lookbehind), "filled out" (the
+  // lookahead), or a channel-qualified fill ("filled through another channel",
+  // which leaves THIS posting open). Both guards avoid the worse error: reading a LIVE posting whose
   // copy says "once the application form has been filled…" as expired.
-  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)/i,
+  /\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing)\b[\s\S]{0,60}?(?<!\b(?:application|form)\s)has been filled\b(?!\s+out)(?!\s+(?:from|via|through)\b)(?!\s+on\s+(?!(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|(?:mon|tues?|wednes|thurs?|fri|satur|sun)day\b)))/i,
   /this job has expired/i,
   /job posting has expired/i,
   // "no longer accepting applications from staffing agencies / via email" is
@@ -46,7 +84,7 @@ const HARD_EXPIRED_PATTERNS = [
   /no longer accepting applications?\b(?!\s+(?:from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)|via\b|through\b|by\b|using\b|outside\b))/i,
   // Closure wording only. The bare /this role no longer/ also read live copy
   // such as "This role no longer requires on-call" as expired.
-  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\b|the\s+role\b|you\b|your\b|our\b|a\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b)|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b))|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
+  /this (?:position|role|job) (?:is )?no longer (?:available(?!\s+(?:in\s+(?!this\s+(?:role|job|position)\b)(?:(?!(?:this\b|the\s+role\b|our\b|a\b))|\s*this\s+(?:country|region|state|city|area|market|location)\b)|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b))|\s+at\s+(?!this\s+time\b))|open(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|everyone|anyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))|active|accepting\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|taking\s+(?:new\s+)?(?:applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b))\b)|being (?:accepted|considered|advertised)|exists?|offered(?![ \t]+in[ \t]+(?!the\b|this\b)[a-z])(?!\s+(?:remotely|on[- ]?site|hybrid|full|part|at this|in this)\b)|posted|listed|advertised(?!\s+(?:on|via|through|by)\b)|vacant|hiring)\b/i,
   // Widened from /this job (listing )?is closed/i: agentic-engineering-jobs.com
   // writes "This role is closed" (111 of 111 uncertain postings measured in
   // one run, #4175), and other boards use "position". The three nouns are
@@ -106,12 +144,11 @@ const HARD_EXPIRED_PATTERNS = [
   // Phenom career sites (Truist) put "Applications closed? Don't see what you're
   // looking for?" on every search page, so the question form is boilerplate.
   /applications?\s+(?:(?:have|are|is)\s+)?closed(?!\s*\?)/i,
-  // "Was closed on 15 December" is a closure. "Will be closed on", "is to be
-  // closed on" and "may be closed on" give a date still ahead, on a posting
-  // that is open until then.
-  /(?<!\bbe\s)closed on \d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i,
-  /(?<!\bbe\s)closed on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}/i,
-  /diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
+  // "Was closed on 15 December" is a closure; standalone/metadata lines and
+  // posting-subjected closures are checked via CLOSED_ON_DATE_PATTERNS on
+  // line-preserving text so unrelated sentences ("Our Series B funding round
+  // closed on May 15", "Our warehouse was closed on Nov 26") never false-expire.
+  /(?<!\b(?:ist|sind|ob|falls|wenn|sollte|sobald)\s+)diese stelle (ist )?(nicht mehr|bereits) besetzt/i,
   // VDAB keeps a closed vacancy's page, "Solliciteer nu" button and all, under
   // this banner.
   /deze vacature is niet meer gepubliceerd/i,
@@ -129,6 +166,24 @@ const HARD_EXPIRED_PATTERNS = [
   /ce poste n'est plus (disponible|a pourvoir|ouvert)/i,
   /recrutement (termine|cloture)/i,
   /candidatures (closes|cloturees)/i,
+  // The same notices written as sentences, verb included: "Cette offre a
+  // expiré", "Le poste a été pourvu", "Les candidatures sont closes". A past
+  // tense states a closure, its date included ("Le recrutement a été clôturé le
+  // 15 novembre"). A present tense followed by a date or a condition announces
+  // a deadline instead ("sont closes le 15 janvier", "est pourvu dès que le
+  // candidat signe"), so FRENCH_NOT_DEADLINE rules those out. "Le poste est à
+  // pourvoir" (still to fill) and "L'offre expire le 31 janvier" never match. A
+  // condition in front ("Si le poste est pourvu, ...") is FRENCH_CONDITION_CLAUSE.
+  /\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? a expire\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce)(?: d'emploi)? (?:est expiree|n'est plus (?:disponible|en ligne|active|accessible|visible))\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:ce |le |cette |l')(?:poste|offre|annonce) a (?:deja )?ete pourvue?\b/i,
+  new RegExp(String.raw`\b(?:ce |le |cette |l')(?:poste|offre|annonce) est(?: deja)? pourvue?\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\b(?:cette |l')(?:offre|annonce) a ete (?:cloturee|fermee|desactivee|retiree)\b/i,
+  new RegExp(String.raw`\b(?:cette |l')(?:offre|annonce) est (?:cloturee|fermee|desactivee|retiree)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\bles candidatures ont ete (?:closes|cloturees|fermees)\b/i,
+  new RegExp(String.raw`\bles candidatures sont (?:desormais |maintenant |deja )?(?:closes|cloturees|fermees)\b${FRENCH_NOT_DEADLINE}`, 'i'),
+  /\ble recrutement a ete (?:termine|cloture|clos)\b/i,
+  new RegExp(String.raw`\ble recrutement est (?:termine|cloture|clos)\b${FRENCH_NOT_DEADLINE}`, 'i'),
   // Polish (pracuj.pl and boards on the same layout keep an archived offer
   // online, "Aplikuj" button included, and say it is closed only in a banner).
   // Spelled in the normalized alphabet: normalizeForMatch() folds ą/ń/ż but
@@ -152,6 +207,42 @@ const HARD_EXPIRED_PATTERNS = [
   // read no_apply_control (uncertain), so scan --verify never dropped it.
   // Spelled in the normalized alphabet (ú -> u).
   /\bo anuncio que procura expirou\b/i,
+  // English nouns the job/role/position patterns above leave out. "This posting
+  // is closed" is the wording Workable, Teamtailor and many career sites use.
+  // The closure words carry a channel guard: "This posting was removed from
+  // Indeed; applications remain open here" is a channel notice, not a closed
+  // posting. "closed/expired on <date>" keep matching: the guard's "on" applies
+  // to closed|filled|removed only, so a date reading is never excluded.
+  /\bthis (?:posting|opening|vacancy|requisition|listing|advert(?:isement)?) (?:is|has been|was) (?:now )?(?:(?:closed|filled|removed)(?!\s+(?:from|on|via|through)\b)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b))|expired(?!\s+(?:from|via|through)\b)|no longer (?:(?:available|active)(?!\s+(?:on|via|through|in|to)\b)|accepting applications?(?!\s+(?:from|via|through|by|using|outside)\b)))\b(?!-)/i,
+  // The notices below are statements about THIS posting: a demonstrative or
+  // definite noun, then a past-tense or "no longer" closure. Bare words such as
+  // "Vaga encerrada" or "Oferta cerrada" are left out because they are also
+  // filter chips and card badges on a live search page. They are spelled in the
+  // normalized alphabet (no diacritics, "è" is "e", "ü" is "u"); "ß" and the
+  // Nordic and Polish letters NFD does not fold are not used here.
+  // German.
+  // A question or a conditional ("Ist diese Stelle bereits besetzt?", "Falls diese
+  // Stelle besetzt ist") is not a closure, so a leading ist/ob/falls/wenn/sollte rules it out.
+  /(?<!\b(?:ist|sind|ob|falls|wenn|sollte|sobald)\s+)\b(?:diese|die|dieses|das) (?:stellen)?(?:anzeige|ausschreibung|angebot|stelle|position|vakanz) (?:ist |wurde )?(?:leider |bereits |schon )*(?:nicht mehr (?:verfugbar|aktuell|online|aktiv|ausgeschrieben)|abgelaufen|besetzt|vergeben|geschlossen|deaktiviert)\b/i,
+  /\bdie bewerbungsfrist (?:ist |war )?(?:bereits |leider )?abgelaufen\b/i,
+  // Spanish. Require a verb before "cubierta" so prose like "para la vacante cubierta el mes pasado" does not fire.
+  /\b(?:esta|la) (?:oferta(?: de (?:empleo|trabajo))?|vacante|convocatoria|publicacion|posicion) (?:ya |ha sido )?(?:no esta (?:disponible|activa|vigente|abierta)|(?:ha )?(?:caducado|finalizado|expirado)|esta (?:cerrada|caducada|finalizada)|(?:fue|ha sido) cubierta|ha sido (?:cerrada|eliminada))\b/i,
+  // Portuguese.
+  /\b(?:esta|a) (?:vaga|oferta de emprego|oferta) (?:ja )?(?:nao esta mais (?:disponivel|ativa|aberta)|(?:foi|esta) (?:encerrada|preenchida|fechada|expirada)|expirou|encerrou)\b/i,
+  // Italian. "l'" and "quest'" arrive with an ASCII apostrophe.
+  /\b(?:questa|questo|quest'|l'|la|il) ?(?:offerta(?: di lavoro)?|posizione|inserzione|annuncio|ricerca) (?:di lavoro )?(?:non e piu (?:disponibile|online|attiv[ao]|valid[ao]|visibile)|e (?:scadut[ao]|chius[ao]|stat[ao] (?:chius[ao]|rimoss[ao]))|risulta (?:scadut[ao]|chius[ao]))\b/i,
+  // Dutch (VDAB is covered above).
+  /\bdeze vacature (?:is )?(?:niet meer (?:beschikbaar|online|actief|open)|vervuld|gesloten|verlopen|(?:reeds|al|inmiddels) (?:ingevuld|vervuld|gesloten))\b/i,
+  // Russian. "й" arrives as "и" and the lookarounds stand in for \b.
+  /(?<![\p{L}\p{N}])(?:данная|эта|указанная) вакансия (?:уже )?(?:закрыта|в архиве|больше не актуальна|неактуальна|снята с публикации|не актуальна)(?![\p{L}\p{N}])/iu,
+  // Japanese. Only kana without a dakuten: NFD splits a voiced kana into the
+  // base and a combining mark that normalizeForMatch() strips ("すでに" → "すてに").
+  // Not a notice about an earlier cycle: 昨年の募集は… and any explicit year in
+  // front of the notice is history, whether it is 2025 or 1999 (#8339).
+  new RegExp(`(?<!昨年度?の|去年の|前年度?の|前回の|前期の|過去の|以前の|(?:${JA_PAST_YEARS})年度?の)${JA_CLOSURE_BODY}`, 'u'),
+  // Chinese, simplified and traditional.
+  /(?<!如果|若是|若|假如|倘若|一旦|如)(?:该|此|本)(?:职位|岗位|职缺|招聘信息)(?:已|已经)(?:下线|关闭|过期|结束|招满|停止招聘|失效)/u,
+  /(?:該|此|本)(?:職位|職缺|職務|招聘信息)(?:已|已經)(?:下架|關閉|過期|結束|額滿|失效)/u,
 ];
 
 const LISTING_PAGE_PATTERNS = [
@@ -302,8 +393,10 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // True when the posting's stated deadline is before today. The deadline day
 // itself is still open, and an impossible date (31/02) says nothing, so it is
 // not read as a closure: a false `expired` costs the posting every later scan.
-function deadlinePassed(bodyText, now) {
-  const match = DEADLINE_PATTERN.exec(bodyText);
+function deadlinePassed(bodyText, now, bodyLines = bodyText) {
+  const railFreeLines = cutAtRelatedRail(bodyLines);
+  const railFreeText = railFreeLines.replace(/\n/g, ' ');
+  const match = DEADLINE_PATTERN.exec(railFreeText);
   if (!match) return null;
   const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const deadline = new Date(Date.UTC(year, month - 1, day));
@@ -317,6 +410,95 @@ function deadlinePassed(bodyText, now) {
   const today = `${part('year')}-${part('month')}-${part('day')}`;
   const isoDeadline = deadline.toISOString().slice(0, 10);
   return isoDeadline < today ? match[0] : null;
+}
+
+// A labelled closing date in the posting's own words: "Closing date: 10 June
+// 2026", "Application deadline: 10.06.2026", "Apply by 2026-06-10". Only a label
+// directly before the date counts, so "deadline for relocation" prose and a bare
+// date never match. The label list is spelled in the normalized alphabet.
+const DEADLINE_LABEL = String.raw`(?:closing date|application deadline|applications? close(?:s|d)?(?: on)?|apply by|(?<!(?:project|thesis|submission|deliverable|milestone|relocation|completion|payment|tender|bid|proposal)\s)deadline|bewerbungsfrist|date limite(?: de candidature)?|fecha limite(?: de inscripcion)?)`;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const DATE_BODY = String.raw`(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4})|(\d{1,2})(?:st|nd|rd|th)?\s+(${MONTH_NAME})\.?,?\s+(\d{4})|(${MONTH_NAME})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}))`;
+const LABELLED_DEADLINE = new RegExp(String.raw`\b${DEADLINE_LABEL}\s*[:\-–]?\s*` + DATE_BODY + String.raw`(?!\d)`, 'gi');
+// A deadline the page says it moved: "Closing date: 30 November 2026 (extended
+// to 31 December 2026)" or ", extended to ...". The posting stays open until the
+// new date, so the extension date replaces the captured one (and an unreadable
+// replacement date leaves the verdict open rather than falling back to the
+// original date).
+const EXT_LEAD = String.raw`^[ \t]*(?:\(|,|[-–—])?[ \t]*(?:(?:deadline|date)[ \t]+)?(?:(?:has[ \t]+)?(?:been[ \t]+)?(?:now[ \t]+)?|now[ \t]+)?(?:extended|postponed|pushed(?:[ \t]+back)?|prolong(?:ee?|ed)|verlangert|prorogad[oa]|ampliad[oa])\b`;
+const EXTENDED_DEADLINE = new RegExp(EXT_LEAD + String.raw`[ \t]*(?:to|until|through|til|till|au|jusqu[' ]?au|bis|hasta|al)[ \t]+` + DATE_BODY + String.raw`(?!\d)`, 'i');
+const EXTENDED_UNRESOLVED = new RegExp(EXT_LEAD, 'i');
+
+function validDay(year, month, day) {
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d : null;
+}
+
+// The latest day a labelled date can mean. "06/10/2026" is June 10 in the US and
+// 6 October elsewhere, so a slash or dotted date with both fields up to 12 is
+// read as the later of the two: the posting is only closed when both are past.
+function latestDeadline(match) {
+  if (match[1]) return validDay(Number(match[1]), Number(match[2]), Number(match[3]));
+  if (match[4]) {
+    const [a, b, year] = [Number(match[4]), Number(match[5]), Number(match[6])];
+    const dayFirst = validDay(year, b, a);
+    const monthFirst = validDay(year, a, b);
+    return [dayFirst, monthFirst].filter(Boolean).sort((x, y) => y - x)[0] ?? null;
+  }
+  if (match[7]) return validDay(Number(match[9]), MONTHS.indexOf(match[8].slice(0, 3).toLowerCase()) + 1, Number(match[7]));
+  return validDay(Number(match[12]), MONTHS.indexOf(match[10].slice(0, 3).toLowerCase()) + 1, Number(match[11]));
+}
+
+// More than one distinct labelled date means a listing page or a posting with
+// several rounds, and the first one may belong to another job's card: say
+// nothing. The day after the date is the first day it reads as passed (the
+// posting is live on its closing date, in any time zone: `now` is read in UTC).
+// Headings that start a related-jobs rail; a labelled date under one belongs
+// to another job's card, not to this posting. Spelled in the normalized
+// alphabet. The phrase must sit on its own line: "Unlike similar jobs, this
+// role closes on ..." is prose about THIS posting, and cutting the scan there
+// would hide the posting's own deadline (CodeRabbit on #8339). Matched on the
+// line-preserving form, which aligns index for index with bodyText.
+const RELATED_JOBS_HEADING = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+)?(?:similar (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|to)\b[^\n]{0,40})?|jobs similar to this(?: one)?|related (?:jobs|roles|positions|openings|vacancies|listings)|other (?:jobs|roles|positions|openings|vacancies|listings)(?: (?:at|from|in|you|like)\b[^\n]{0,40})?|you (?:might|may) also (?:like|be interested in)|more (?:jobs|roles|positions|openings|vacancies) (?:like this|(?:at|from|in)\b[^\n]{0,40})|jobs you (?:might|may) (?:also )?(?:like|be interested in)|open (?:jobs|roles|positions|vacancies) at\b[^\n]{0,40}|recommended(?: (?:jobs|roles|positions|openings|for you))?|recently viewed(?: jobs)?|people also viewed|explore (?:more|other) (?:jobs|roles|openings)|viec lam tuong tu|(?:ahnliche|andere|weitere) (?:jobs|stellen|stellenangebote|positionen)|emplois? similaires?|autres offres(?: d'emploi)?|ofertas (?:similares|relacionadas)|empleos (?:similares|relacionados)|(?:vacantes|puestos|posiciones) similares|otr(?:as ofertas|os empleos)|vagas semelhantes|offerte simili|vergelijkbare vacatures|похожие вакансии|関連(?:する)?求人|類似求人|似た求人|おすすめ(?:の)?求人)[ \t]*(?:\(\d+\))?(?:[ \t]*:[ \t]*[^\n]*)?[ \t]*(?:\n|$)/i;
+
+// A labelled date or a closure notice under a related-jobs rail belongs to
+// another job's card, so both scans stop at the rail (CodeRabbit on #8339).
+function cutAtRelatedRail(text) {
+  const relatedAt = text.search(RELATED_JOBS_HEADING);
+  return relatedAt === -1 ? text : text.slice(0, relatedAt);
+}
+
+// The historical phrase must sit directly on the label (at most two modifier
+// words between them): earlier "last year" prose elsewhere on the line does not count.
+const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?(?:\s+[a-z-]+){0,2}\s*[:,-]?\s*$/i;
+
+function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
+  const scan = cutAtRelatedRail(bodyLines);
+  const found = [];
+  for (const match of scan.matchAll(LABELLED_DEADLINE)) {
+    // "Last year's application deadline: ..." names a past window, not this
+    // posting's own deadline.
+    const lineStart = scan.lastIndexOf('\n', match.index) + 1;
+    if (HISTORICAL_DEADLINE_PREFIX.test(scan.slice(lineStart, match.index))) continue;
+    let date = latestDeadline(match);
+    const rest = scan.slice(match.index + match[0].length, match.index + match[0].length + 80);
+    const ext = EXTENDED_DEADLINE.exec(rest);
+    if (ext) {
+      date = latestDeadline(ext);
+    } else if (EXTENDED_UNRESOLVED.test(rest)) {
+      // The page says the deadline moved but the new date is unreadable: the
+      // old date no longer closes the posting, so say nothing.
+      return null;
+    }
+    if (!date) return null;
+    found.push({ date, text: match[0] });
+  }
+  if (!found.length) return null;
+  const distinct = new Set(found.map((f) => f.date.toISOString().slice(0, 10)));
+  if (distinct.size !== 1) return null;
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return found[0].date.getTime() < today.getTime() ? found[0].text : null;
 }
 
 const MIN_CONTENT_CHARS = 300;
@@ -408,10 +590,26 @@ function firstMatch(patterns, text = '') {
 // are left out because they are also prepositions in both languages. So is
 // "etter" ("Søk etter stillinger"); see ETTER_BEFORE_MATCH for the one place a
 // bare "etter" opens the clause.
-const CONDITION_MARKER = /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart)|(?<![\p{L}\p{N}])før)/iu;
+const CONDITION_MARKER =
+  /(?:\b(?:until|till|once|when|whenever|after|before|unless|if|whether|as soon as|nar|etter at|inntil|hvis|dersom|sa snart|wenn|sobald|nachdem|falls|bevor|cuando|hasta que|una vez|en caso de que|en caso de|en caso|quando|fino a quando|una volta|depois|wanneer|zodra|nadat|voordat)|(?<![\p{L}\p{N}])(?:før|когда|пока|если|после))/iu;
 const TIME_OR_CONDITION_CLAUSE = new RegExp(
   String.raw`${CONDITION_MARKER.source} (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
 );
+// French openers of a condition or time clause: "Si le poste est pourvu, cette
+// annonce sera retirée" describes what happens once the posting closes. They
+// apply only to a French closure match: "si" is also an Italian pronoun ("si è
+// chiusa") and Spanish "sí", so the shared marker above leaves it out.
+// Spanish openers of a condition or time clause. "si" is left out of the shared
+// marker above for the reason the French block gives, so it lives here and
+// applies only to a Spanish closure match.
+const SPANISH_CONDITION_CLAUSE = new RegExp(
+  String.raw`\b(?:si|en caso de que|en caso de|en caso) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+);
+const SPANISH_MATCH_START = /^(?:(?:esta|la) )?(?:oferta|vacante|convocatoria|publicacion|posicion)\b/i;
+const FRENCH_CONDITION_CLAUSE = new RegExp(
+  String.raw`\b(?:si|s'il|lorsque|lorsqu'\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+);
+const FRENCH_MATCH_START = /^(?:(?:cette|ce|le|les) |l')?(?:offre|poste|annonce|candidatures|recrutement)\b/i;
 const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the |this )?$`, 'iu');
 
 // A bare "etter" opens the clause only when the match itself starts at the
@@ -423,17 +621,44 @@ const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the
 const ETTER_BEFORE_MATCH = /(?<![\p{L}\p{N}])etter $/iu;
 const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 
+// The one line break a closure pattern accepts is the one between "closed on"
+// and its date, in any of the spellings the closed-on patterns take.
+const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
+
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
-  if (TIME_OR_CONDITION_CLAUSE.test(lines.slice(0, end))) return true;
+  // The closure patterns accept one break: the one between "closed on" and its
+  // date. The clause test stops at a line break, so that break is read as a space
+  // here. Every other break inside a match stays a clause boundary, which keeps a
+  // banner on its own line a closure even when the match starts in the line above
+  // it: the filled-role pattern begins at the "job" of "Sign in if you want this
+  // job" and runs into "This position has been filled." (CodeRabbit on #8339).
+  const before = lines.slice(0, match.index);
+  const raw = lines.slice(match.index, end);
+  const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
+  const clauseText = before + within;
+  if (TIME_OR_CONDITION_CLAUSE.test(clauseText)) return true;
+  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText)) return true;
+  if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(clauseText)) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
   if (/^(?:job|position|role|posting|opening|vacancy|requisition|req|listing) has been filled$/iu.test(match[0])) {
-    const prefix = lines.slice(0, match.index).replace(/\n/g, ' ');
+    const prefix = before.replace(/\n/g, ' ');
     if (DIRECT_CONDITION.test(prefix)) return true;
   }
   return DEADLINE_NOUN_START.test(match[0]) && ETTER_BEFORE_MATCH.test(lines.slice(0, match.index));
 }
+
+// The date may start on the next line: extracted text keeps the line break
+// between "closed on" and its date ("This posting was closed on\n15 December
+// 2020"), and requiring a literal space made a wrapped banner read as active
+// where main expired it (CodeRabbit on #8339). One break, nothing more, so the
+// date still has to sit in the notice's own clause.
+const CLOSED_ON_DATE_PART = String.raw`(?:\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}|\d{4}-\d{1,2}-\d{1,2}\b)`;
+const CLOSED_ON_DATE_RE = new RegExp(
+  String.raw`(?:^[ \t]*(?:[^\n]{0,30}\bposted\b[ \t]+(?:(?:\d[\w./,-]*|${MONTH_NAME}\.?,?|ago|days?|weeks?|hours?|today|yesterday|on)[ \t]+){1,6})?|\b(?:job|jobs|position|role|posting|opening|vacancy|requisition|req|listing|advert(?:isement)?|applications?)\b[^.!?\n]{0,40}?\b)(?<!\b(?:will|to|may|might|could|should|would)\s+(?:be|remain|stay)(?:\s+(?:\w+ly|kept|held))?\s+)closed on[ \t]*(?:\n[ \t]*)?${CLOSED_ON_DATE_PART}(?![^\n]{0,20}\bfor\s+(?:the\s+)?(?:holidays?|maintenance|renovations?|christmas|new\s+year))`,
+  'img',
+);
 
 // `lines` keeps its line breaks (normalizeForMatch with keepLineBreaks). The
 // patterns match on the joined text, as every other check here does, so a
@@ -441,12 +666,17 @@ function opensTimeOrConditionClause(lines, match) {
 // breaks.
 function firstStatedMatch(patterns, lines = '') {
   const text = lines.replace(/\n/g, ' ');
-  return patterns.find((pattern) => {
+  const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
       if (!opensTimeOrConditionClause(lines, match)) return true;
     }
     return false;
   });
+  if (hard) return hard;
+  for (const match of lines.matchAll(CLOSED_ON_DATE_RE)) {
+    if (!opensTimeOrConditionClause(lines, match)) return CLOSED_ON_DATE_RE;
+  }
+  return undefined;
 }
 
 // Labels that mean Apply on one host only. Elsewhere "Submit Resume" can be a
@@ -520,9 +750,15 @@ const SIGN_IN_BODY_PATTERNS = [
   /\bforgot (?:your )?password\b/i,
 ];
 
-export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = [], expectedTitle = '', now = new Date() } = {}) {
+export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = null, expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
   const bodyText = bodyLines.replace(/\n/g, ' ');
+  // An omitted `applyControls` means the caller never read the page's controls
+  // (a text-only fetch such as lib/jd-page-fetch.mjs:771), which is a different
+  // claim from `[]`: a page that was read and offered none. Only a confirmed
+  // absence may close a posting on its closing date — a live page closed on a
+  // guess is dropped from every later scan (CodeRabbit on #8339).
+  const controlsKnown = rawApplyControls !== null && rawApplyControls !== undefined;
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
 
   if (status === 404 || status === 410) {
@@ -570,7 +806,36 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'expired', code: 'expired_url', reason: `redirect to ${finalUrl}` };
   }
 
-  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, bodyLines);
+  // A dead permalink that 301s to a sign-in wall lost its jobId on redirect
+  // because the request hit authentication, not a closure notice. The closure
+  // patterns are read first, so a page that states the posting closed keeps that
+  // verdict; the sign-in checks sit in the redirect guard below, where main
+  // (#9186) reads a reissued id for sign-in text but not for a sign-in URL
+  // (#8427).
+  const jobId = jobIdToken(requestedUrl);
+  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
+  const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
+  // A redirect that left the posting for a sign-in wall lost the id to
+  // authentication, not to a closure, so the copy on that page is not this
+  // posting's: a sign-in URL wins over the closure patterns (#8427). Sign-in
+  // copy alone does not: a landing page that states the posting closed keeps
+  // that verdict. A reissued id is read the same way through reissuedPostingId,
+  // which answers false for a sign-in path or hash route and true when only a
+  // query names one.
+  const signInUrl = firstMatch(SIGN_IN_URL_PATTERNS, finalUrl);
+  const signInCopy = firstMatch(SIGN_IN_BODY_PATTERNS, bodyText);
+  if (lostJobId && !reissued && (signInUrl
+    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
+    return {
+      result: 'uncertain',
+      code: 'sign_in_required',
+      reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
+    };
+  }
+
+  // A closure line under a related-jobs rail describes another job's card, not
+  // this posting: the scan stops at the rail the way the deadline scan does.
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines));
   if (expiredBody) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }
@@ -582,21 +847,11 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // not the posting, so apply controls are not evidence of liveness. Uncertain,
   // not expired: a portal migration can 301 live postings too, and a false
   // "expired" permanently filters a real job out of scans.
-  const jobId = jobIdToken(requestedUrl);
-  const leftPostingId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
-  const reissued = leftPostingId && reissuedPostingId(requestedUrl, finalUrl, jobId);
-  if (leftPostingId && !reissued) {
+  if (lostJobId && !reissued) {
     // With the role title in hand the landing page can be judged: a generic
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
     // posting keeps its title, so a page that shows the title stays uncertain.
-    if (firstMatch(SIGN_IN_URL_PATTERNS, finalUrl) || firstMatch(SIGN_IN_BODY_PATTERNS, bodyText)) {
-      return {
-        result: 'uncertain',
-        code: 'sign_in_required',
-        reason: `redirected to ${finalUrl} — a sign-in page, not evidence the posting closed`,
-      };
-    }
     if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
       return {
         result: 'expired',
@@ -622,16 +877,29 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     };
   }
 
-  // A stated deadline in the past closes the posting even though the page and
-  // its Apply button are intact (CareerViet, #4832). Read after the redirect
-  // guard: on a listing page the date belongs to some other job's card.
-  const pastDeadline = deadlinePassed(bodyText, now);
-  if (pastDeadline) {
-    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${pastDeadline}` };
+  // CareerViet prints its deadline in the posting's own info block and shows
+  // nothing else once it has passed (#4832), so that one read stays above the
+  // apply-control check, where it has always been.
+  const vietnamDeadline = deadlinePassed(bodyText, now, bodyLines);
+  if (vietnamDeadline) {
+    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${vietnamDeadline}` };
   }
 
   if (hasApplyControl(applyControls, finalUrl)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
+  }
+
+  // A labelled closing date ("Closing date: 10 June 2026") closes the posting
+  // only where the page offers nothing actionable. Read below the apply-control
+  // check on purpose: a page that still offers an Apply control is a live
+  // posting whose date label can belong to a related job, a re-advertisement or
+  // a passed round, and expiring it there drops a live posting from every later
+  // scan. The banner-free UK public-sector fixtures in
+  // tests/liveness-uk-gov-closed.test.mjs keep a past closing date on a page
+  // that still offers Apply and are read active (#8339, #8730).
+  const labelledDeadline = controlsKnown ? genericDeadlinePassed(bodyText, now, bodyLines) : null;
+  if (labelledDeadline) {
+    return { result: 'expired', code: 'deadline_passed', reason: `application deadline passed: ${labelledDeadline}` };
   }
 
   // Weak expiry signals — see SOFT_EXPIRED_PATTERNS above for why these
@@ -659,7 +927,9 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     return { result: 'uncertain', code: 'insufficient_content', reason: 'insufficient content — likely nav/footer only, or not rendered yet' };
   }
 
-  return { result: 'uncertain', code: 'no_apply_control', reason: 'content present but no visible apply control found' };
+  // An unread control set ends here too: nothing actionable was observed, and
+  // that is the same "could not tell" answer as a page read that showed none.
+  return { result: 'uncertain', code: 'no_apply_control', reason: controlsKnown ? 'content present but no visible apply control found' : 'apply controls were not read (text-only fetch) and no closure notice was found' };
 }
 
 // A scan-history status that already carries a death certificate for its row:
@@ -814,6 +1084,38 @@ export function planExpiredHistoryRows(scanHistoryText = '', verdicts = [], norm
 
 export const DEFAULT_TRACKER_STATUSES = ['evaluated', 'applied'];
 
+/**
+ * Whether a Status cell names a canonical state behind its date.
+ *
+ * `stripStatusDecoration` keeps the state in front of the date, which is what
+ * every writer wants, so it cannot also drop a second one a hand edit put
+ * behind it: `Evaluated 2026-12-01, Rejected` reduces to `Evaluated`, and a
+ * sweep that believed it would check a row whose real state is terminal and
+ * could plan a discard for it. Only a caller that holds the canonical states
+ * can tell `Rejected` from `via referral`, so the states come in as an option
+ * and liveness-core keeps its node-builtin-only import closure.
+ *
+ * @param {string} cell - Raw Status cell from applications.md.
+ * @param {{id: string, label: string, aliases?: string[]}[]} [states] - loadCanonicalStates() output.
+ * @returns {boolean}
+ */
+function afterDateNamesState(cell, states) {
+  if (!Array.isArray(states) || states.length === 0) return false;
+  const text = statusTextAfterDate(cell)
+    .replace(/\*\*/g, '')
+    // Whatever separates the date from the state is no part of it: `, Rejected`,
+    // `→ Discarded`, `- Rejected`. The state can also carry a date of its own
+    // (`Rejected (2026-12-02)`).
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .replace(/\s*\(?\s*\d{4}-\d{2}-\d{2}\s*\)?\s*$/, '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim()
+    .toLowerCase();
+  if (!text) return false;
+  return states.some((s) => [s.id, s.label, ...(s.aliases ?? [])]
+    .some((name) => String(name ?? '').trim().toLowerCase() === text));
+}
+
 const isWebUrl = (url) => /^https?:\/\//i.test(url);
 
 const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
@@ -824,26 +1126,37 @@ const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
  * row's own URL cell, else the **URL:** of its report.
  *
  * @param {string} trackerText applications.md contents
- * @param {{statuses?: string[], reportsRoot?: string}} options
- * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[]}}
+ * @param {{statuses?: string[], reportsRoot?: string, states?: {id: string, label: string, aliases?: string[]}[]}} options
+ *   `states` (loadCanonicalStates() output) makes the sweep read a state a cell
+ *   names behind its date, and skip such a row.
+ * @returns {{targets: {num: number, company: string, role: string, status: string, url: string}[], noUrl: number[], superseded: number[]}}
  */
-export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot } = {}) {
+export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER_STATUSES, reportsRoot, states } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const lines = String(trackerText ?? '').split(/\r?\n/);
   const colmap = resolveColumns(lines);
   const targets = [];
   const noUrl = [];
+  const superseded = [];
   const seen = new Set();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    if (!row) continue;
+    // Bold and a date (`**Evaluated** 2026-12-01`) are no part of the state:
+    // closing-soon and close-stale strip them, and a sweep that compared the
+    // raw cell silently skipped every row a user or an older writer decorated.
+    const status = stripStatusDecoration(row.status);
+    if (!wanted.has(status.trim().toLowerCase())) continue;
+    // A second state behind the date is the row's real state, and it is not the
+    // one this sweep checks for.
+    if (afterDateNamesState(row.status, states)) { superseded.push(row.num); continue; }
     const url = rowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
     if (seen.has(url)) continue;
     seen.add(url);
-    targets.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    targets.push({ num: row.num, company: row.company, role: row.role, status, url });
   }
-  return { targets, noUrl };
+  return { targets, noUrl, superseded };
 }
 
 /**
@@ -897,10 +1210,10 @@ export function postingClosedNote(day) {
  *
  * @param {string} trackerText
  * @param {Iterable<string>} expiredUrls
- * @param {{statuses?: string[], reportsRoot?: string}} [options]
+ * @param {{statuses?: string[], reportsRoot?: string, states?: {id: string, label: string, aliases?: string[]}[]}} [options]
  * @returns {{num: number, company: string, role: string, status: string, url: string}[]}
  */
-export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAULT_DISCARD_STATUSES, reportsRoot } = {}) {
+export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAULT_DISCARD_STATUSES, reportsRoot, states } = {}) {
   const wanted = new Set(statuses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const expired = new Set([...expiredUrls].filter(Boolean));
   if (expired.size === 0 || wanted.size === 0) return [];
@@ -909,10 +1222,15 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
   const rows = [];
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (!row || !wanted.has(row.status.trim().toLowerCase())) continue;
+    if (!row) continue;
+    const status = stripStatusDecoration(row.status);
+    if (!wanted.has(status.trim().toLowerCase())) continue;
+    // `Evaluated 2026-12-01, Rejected` is a terminal row, not an Evaluated one
+    // to discard.
+    if (afterDateNamesState(row.status, states)) continue;
     const url = rowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
-    rows.push({ num: row.num, company: row.company, role: row.role, status: row.status, url });
+    rows.push({ num: row.num, company: row.company, role: row.role, status, url });
   }
   return rows;
 }

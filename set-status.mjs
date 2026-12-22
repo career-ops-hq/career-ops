@@ -62,7 +62,9 @@
  * prior status and appends a retraction line ("-" to-state) to the ledger, so
  * every ledger reader drops the change as if it never happened. It refuses
  * when the tracker no longer shows that change's status (someone edited the
- * row since) and when the change has no known prior status.
+ * row since) and when the change has no known prior status. Undoing a move
+ * into Applied also removes the follow-up pin that move seeded; the JSON
+ * output reports it as `followupRetracted`.
  *
  * When the new status is Applied, the JSON output carries
  * `"followupSeedCandidate": true` — the hook point for seeding
@@ -127,7 +129,7 @@ import {
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
-  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, archiveJdOnInterview,
+  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 
@@ -180,7 +182,8 @@ const USAGE = `Usage: node set-status.mjs <tracker#|company> <state> [--note "..
                      is already <state>; checked under the writer lock
   --undo             Take back the row's last logged status change: restore the
                      prior status and retract the change from status-log.tsv.
-                     Replaces <state>
+                     Undoing a move into Applied also removes the follow-up
+                     pin it seeded. Replaces <state>
   --force            Allow a numeric selector despite a report-link mismatch, or despite a
                      report-less row whose number another row claims as its report link
   --dry-run          Resolve and validate, but write nothing
@@ -714,7 +717,9 @@ const oldStatus = target.status;
 // A status outside states.yml (a hand-typed legacy value) is compared as
 // written rather than refused, so the caller still gets "status changed" and
 // not a usage error for a row it was right to show.
-const statusKey = value => resolveCanonicalState(value, states) ?? String(value ?? '').trim();
+// A dated cell (`Interview 2026-09-05`) is the state it names: --undo and
+// --expect-status compare states, not the spelling of the cell (#9263).
+const statusKey = value => resolveCanonicalState(stripStatusDecoration(value), states) ?? String(value ?? '').trim();
 // The ledger takes a canonical state or "-", and a row with anything else is
 // dropped by its readers. A legacy cell (`Applied 2026-01-02`) is a known state
 // once its date is off; copied raw, the change was lost to the funnel and to
@@ -794,7 +799,7 @@ const newStatus = flags.keepStatus ? oldStatus : undone ? undone.from : requeste
 if (flags.keepStatus && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
-if (flags.reportLink !== null && !resolveCanonicalState(oldStatus, states)) {
+if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
 // A caller that asked a human first (reply-watch) holds a snapshot of the row
@@ -1126,6 +1131,21 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
   });
 }
 
+// An undo that takes the row back out of Applied takes back the pin that move
+// seeded. Left in place, the next move into Applied finds it, reports
+// already-seeded and keeps the old date. Same lock order and failure policy as
+// the seeding above.
+let followupRetracted = null;
+if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
+  followupRetracted = await retractFollowupOnUndo(target.num, {
+    trackerPath: APPS_FILE,
+    since: undone.date,
+    authoredNotes,
+    dryRun: flags.dryRun,
+    quiet: flags.json,
+  });
+}
+
 // ── JD archive trigger on Interview (#4506-direction-2) ─────────────
 //
 // The last reliable moment the posting is still likely live
@@ -1163,6 +1183,7 @@ const result = {
   ...(undone ? { undone: { from: undone.from, to: undone.to, date: undone.date } } : {}),
   ...(!undone && statusChanged && newStatus === 'Applied' ? { followupSeedCandidate: true } : {}),
   ...(followupSeeded ? { followupSeeded } : {}),
+  ...(followupRetracted ? { followupRetracted } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
   ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),
@@ -1170,8 +1191,10 @@ const result = {
   tracker: APPS_FILE,
 };
 
-const oldLabel = resolveCanonicalState(oldStatus, states);
-if (!undone && statusChanged && !flags.dryRun && states.find(s => s.label === oldLabel)?.terminal) {
+const oldLabel = resolveCanonicalState(stripStatusDecoration(oldStatus), states);
+// Only a change of state reopens: dropping the date from `Rejected 2026-09-01`
+// by setting Rejected again rewrites the cell but leaves the state where it was.
+if (!undone && statusChanged && !flags.dryRun && oldLabel !== newStatus && states.find(s => s.label === oldLabel)?.terminal) {
   console.warn(`⚠ #${target.num} was ${oldLabel}, a terminal state. Reopened as ${newStatus}.`);
 }
 

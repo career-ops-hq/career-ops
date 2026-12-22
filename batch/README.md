@@ -140,5 +140,5 @@ A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a 
 ## Prerequisites
 
 - Your CLI in PATH (see the headless command table in `modes/_headless.md`)
-- Node.js >= 22.13, Playwright chromium installed (`npm run doctor` to verify)
+- Node.js >= 22.19, Playwright chromium installed (`npm run doctor` to verify)
 - `batch-input.tsv` with at least one offer

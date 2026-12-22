@@ -355,6 +355,16 @@ if (budgetReport.compressed) {
   console.log(`📊  Token budget: ${budgetReport.totalTokens} tokens (within ${budgetReport.budget} limit)`);
 }
 
+// An over-budget prompt is a request Ollama truncates: the report comes back
+// short or missing blocks, and it reads as a bad model rather than a bad
+// setting. Stop before the chat request and name the setting that would fit.
+// numCtx is also options.num_ctx below, so the window printed is the one sent.
+if (budgetReport.overBudget) {
+  console.error(`❌  The prompt is ${budgetReport.afterTokens} tokens after compression, ${budgetReport.afterTokens - budgetReport.budget} over the ${budgetReport.budget}-token budget.`);
+  console.error(`    OLLAMA_NUM_CTX is ${numCtx}; set it to at least ${budgetReport.neededMaxTokens}, or shorten the CV, the JD, or the mode files.`);
+  process.exit(1);
+}
+
 const systemPrompt = `You are career-ops, an AI-powered job search assistant.
 You evaluate job offers against the user's CV using a structured A-G scoring system.
 

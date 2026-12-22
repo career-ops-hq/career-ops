@@ -19,7 +19,11 @@
 // `totalItems` are not trusted as the end (a posting fans out into one row per
 // location, so the row count is not a posting count).
 
-import { fetchJsonWithRetry } from './_http.mjs';
+// Cloudflare in front of ats.rippling.com challenges Node's default TLS
+// ClientHello, so _tls-connect.mjs gives this host a browser-like one, and
+// requestOptionsForSlug() sends the browser-like headers that go with it.
+
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 import { ripplingBoardSlug } from './_rippling-board.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -66,6 +70,24 @@ function apiUrlForSlug(slug, page) {
   apiUrl.searchParams.set('page', String(page));
   apiUrl.searchParams.set('pageSize', String(PAGE_SIZE));
   return apiUrl.href;
+}
+
+/**
+ * Request options for one board API call: the same headers as the detail GET
+ * in workday.mjs. `referer` is the public board page, as a browser sends it.
+ * There is no `origin`, because a browser omits it on a same-origin GET.
+ * @param {string} slug
+ */
+function requestOptionsForSlug(slug) {
+  return {
+    redirect: 'error',
+    headers: {
+      accept: 'application/json',
+      'user-agent': BROWSER_LIKE_USER_AGENT,
+      'accept-language': 'en-US,en;q=0.9',
+      referer: `https://${CAREERS_HOST}/${encodeURIComponent(slug)}/jobs`,
+    },
+  };
 }
 
 /** @param {string} url */
@@ -238,7 +260,7 @@ export default {
       // reads one page) propagates unwrapped from paginate(): there is no
       // partial board to keep, and verify-portals identifies
       // ProbePageBudgetReached by instanceof.
-      const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' }, RETRY_POLICY);
+      const json = await fetchJsonWithRetry(ctx, url, requestOptionsForSlug(slug), RETRY_POLICY);
       /** @type {string[]} */
       const urls = [];
       const rawCount = parseRipplingPageInto(json, entry.name, slug, byUrl, urls);

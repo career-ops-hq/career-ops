@@ -20,19 +20,26 @@
 // `.stellenlink` title; the list carries no place or date (the place only exists as
 // a filter), so `location` is empty and no date is invented. The posting URL must be
 // on the board's own host. The number of pages is read from the pager's `page`
-// select (a board with no pager is one page) and always bounded by the provider's
-// own page ceiling.
+// select (a board with no pager is one page).
+//
+// A board embedded in the employer's own site answers its list page with a redirect
+// to that site. The embed form of the same page (`?v=1&jsinclude=1`, the query the
+// employer's site loads it with) answers directly, with the same postings and pager.
+// So when the first page is a refused redirect, the read repeats it in the embed form
+// and reads every later page in that form too. Posting URLs stay as the board lists
+// them.
 //
 // A page without the `cJobboard` script marker throws; a marked page with no postings
 // is an empty board; postings that cannot be parsed throw (markup change).
 
-import { fetchTextWithRetry } from './_http.mjs';
+import { fetchTextWithRetry, isRefusedRedirectError } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
 const INTER_PAGE_DELAY_MS = 250;
 const LIST_PATH_RE = /^\/prj\/lst\/[0-9a-f]{32}\/[\w.-]{1,120}\.htm$/i;
+const EMBED_QUERY = 'v=1&jsinclude=1';
 
 /**
  * Board host and list path of an entry, validated before any request.
@@ -105,6 +112,14 @@ export default {
     const { host, path } = resolveBoard(entry);
     const company = String(entry?.name ?? '');
 
+    // Set when the first page is a refused redirect (see the header): every page
+    // is then read in the embed form.
+    let embed = false;
+    /** @param {number} page */
+    const pageUrl = (page) => {
+      const query = [embed ? EMBED_QUERY : '', page > 1 ? `page=${page}` : ''].filter(Boolean).join('&');
+      return `https://${host}${path}${query ? `?${query}` : ''}`;
+    };
     // One walk to the board's proven end. A health probe (ctx.maxPages) is a
     // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
     const walk = await paginate(ctx, entry, {
@@ -117,8 +132,16 @@ export default {
       rowId: (row) => row.key,
       delayMs: INTER_PAGE_DELAY_MS,
       fetchPage: async (page) => {
-        const url = `https://${host}${path}${page > 1 ? `?page=${page}` : ''}`;
-        const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        let url = pageUrl(page);
+        let html;
+        try {
+          html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        } catch (err) {
+          if (page > 1 || embed || !isRefusedRedirectError(err)) throw err;
+          embed = true;
+          url = pageUrl(page);
+          html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        }
         const { jobs: parsed, rows, links, pages } = parseListPage(html, host, company);
         if (rows > 0 && parsed.length === 0) {
           throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);

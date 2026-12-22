@@ -2,7 +2,8 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
 import { isClassicCareerUrl } from './successfactors-classic.mjs';
-import { paginate, reportWalks } from './_paginate.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
+import { entryForNextWalk, paginate, reportWalks } from './_paginate.mjs';
 import { boardTruncation } from '../lib/board-truncation.mjs';
 
 // SAP SuccessFactors provider — Recruiting Marketing (RMK, ex-jobs2web) career
@@ -22,9 +23,13 @@ import { boardTruncation } from '../lib/board-truncation.mjs';
 // each loop advances startrow by the number of tiles actually returned, and a
 // per-id dedup set guards against overlap or a server that ignores the offset.
 //
+// Without a `locale` param the endpoint lists only the tenant's default-locale
+// postings, so every locale the site advertises is read as well (see fetchRmk).
+//
 // Detection: branded RMK hosts (jobs.zf.com) contain no "successfactors" string,
 // so detect() only auto-claims literal *.successfactors.eu/.com and jobs2web
-// URLs. The branded portals are wired up with an explicit `provider:
+// URLs, plus <tenant>.jobs.hr.cloud.sap, the host of SAP-hosted RMK sites.
+// The branded portals are wired up with an explicit `provider:
 // successfactors` in portals.yml (which bypasses detect()); `api:` may override
 // careers_url when the public careers_url isn't the RMK origin.
 //
@@ -61,8 +66,7 @@ import { boardTruncation } from '../lib/board-truncation.mjs';
 // (the empty-shell signature), we fall back to CSB automatically.
 
 // Pagination ends only on proof the board is done (providers/_paginate.mjs):
-// there is no page or job cap. Celestica was stopped at a 40-page cap while
-// still returning new postings (2026-12-14).
+// there is no page or job cap.
 
 // CSB knobs.
 const CSB_PAGE_SIZE = 10; // fixed by the /services/recruiting/v1/jobs API
@@ -131,7 +135,12 @@ export function resolveConfig(entry) {
   // tiles, which reads as a healthy empty board. Strip it so the tile endpoint
   // resolves to the tenant root; a brand segment in FRONT of /go/ survives
   // (/Bluebeam/go/X/123/ -> /Bluebeam).
+  //
+  // A posting page, /job/<Title>/<id>/ (RMK) or /job/<Title>/<id>-<locale>
+  // (CSB), is no prefix either: copied as careers_url it read as an empty
+  // board. Strip it the same way, keeping a brand segment in front of it.
   const path = u.pathname
+    .replace(/\/job\/[^/]+\/\d+(?:-[a-z]{2}_[a-z]{2})?\/?$/i, '')
     .replace(/\/go\/[^/]+\/\d+(?:\/\d+)?\/?$/i, '')
     .replace(/\/(?:search|tile-search-results|services\/recruiting\/v1\/jobs)\/?$/i, '')
     .replace(/\/+$/, '');
@@ -254,12 +263,15 @@ export function parseTiles(htmlText, jobBase) {
 
 // ── CSB helpers ──────────────────────────────────────────────────────────────
 
-// Pull the tenant's advertised locales from the {origin}/search/ page. The CSB
-// language switcher renders them as `/search/?q=&startrow=0&locale=xx_XX` links
+// Pull the tenant's advertised locales from the {origin}/search/ page (read by
+// both strategies). The language switcher renders them as
+// `/search/?q=&startrow=0&locale=xx_XX` links
 // (HTML-escaped, so `&amp;` — the regex just anchors on `locale=`). Returns a
-// de-duped, priority-ordered list; empty when the markup carries none.
+// de-duped, priority-ordered list of at most CSB_MAX_LOCALES; empty when the
+// markup carries none. listLocales returns the whole list, so a caller can tell
+// which locales the limit left out.
 /** @param {string} html */
-export function extractLocales(html) {
+export function listLocales(html) {
   const found = new Set();
   const re = /locale=([a-z]{2}_[A-Z]{2})\b/g;
   let m;
@@ -270,7 +282,12 @@ export function extractLocales(html) {
     return i === -1 ? CSB_LOCALE_PRIORITY.length : i;
   };
   all.sort((a, b) => prio(a) - prio(b) || a.localeCompare(b));
-  return all.slice(0, CSB_MAX_LOCALES);
+  return all;
+}
+
+/** @param {string} html */
+export function extractLocales(html) {
+  return listLocales(html).slice(0, CSB_MAX_LOCALES);
 }
 
 // CSB posting dates are rendered in the query locale's short format: en_US
@@ -397,6 +414,12 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
   let firstErr = null;
 
   for (const locale of locales) {
+    const walkEntry = entryForNextWalk(entry, jobs.length);
+    if (walkEntry === null) {
+      walks.push({ reason: 'entry-limit', fetched: jobs.length });
+      break;
+    }
+    const localeIds = new Set();
     /** @param {number} pageNumber */
     const fetchPage = async (pageNumber) => {
       const json = await ctx.fetchJson(cfg.jobsApi, {
@@ -411,18 +434,19 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
       // "no new ids" or a short page. A reply without the record list is a
       // failed page (providers/_paginate.mjs), never an empty locale.
       const raw = Array.isArray(json?.jobSearchResult) ? json.jobSearchResult : null;
+      const parsed = raw ? parseCsbJobs(json, cfg, locale) : [];
+      for (const row of parsed) localeIds.add(row.id);
       return {
-        items: raw ? parseCsbJobs(json, cfg, locale) : [],
+        items: parsed.filter((row) => !seen.has(row.id)),
         rows: raw,
         total: Number.isFinite(json?.totalJobs) && json.totalJobs >= 0 ? json.totalJobs : null,
         next: raw && raw.length < CSB_PAGE_SIZE ? null : pageNumber + 1,
       };
     };
-    const localeIds = new Set();
     let walk = null;
     for (let sweep = 0; sweep < CSB_SWEEPS; sweep++) {
       try {
-        walk = await paginate(ctx, entry, {
+        walk = await paginate(ctx, entryForNextWalk(entry, jobs.length) ?? walkEntry, {
           start: 0, fetchPage, idOf: (row) => row.id, rowId: (record) => record?.response?.id,
           parallel: { width: CSB_PAGE_CONCURRENCY, step: (p) => p + 1 },
         });
@@ -437,7 +461,6 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
       }
       if (walk.error) firstErr ??= walk.error;
       for (const row of walk.items) {
-        localeIds.add(row.id);
         if (seen.has(row.id)) continue;
         seen.add(row.id);
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
@@ -463,28 +486,100 @@ async function fetchCsb(entry, cfg, ctx, { probe = false } = {}) {
 }
 
 // RMK strategy: the original /tile-search-results/ HTML-fragment scraper.
+//
+// Locale gating applies here too: without a `locale` param the tile endpoint
+// returns only the tenant's default-locale set. On some tenants every locale
+// lists the same postings (one id, one URL); on others each locale lists
+// different postings, and the default set is only one of them. So after the
+// default read, every locale the /search/ language switcher advertises is read
+// with `&locale=xx_XX`, and postings are deduped by id. A posting URL carries
+// no locale, and the site opens it in its own locale, so the URL and the dedup
+// key do not depend on the read that found the posting. A `max_pages` on the entry
+// samples each read and a `max_jobs` the whole board, as on CSB.
+//
+// The locale reads are skipped for a bounded probe (ctx.maxPages) and for an
+// empty default read (the CSB empty-shell signature). Every request goes through
+// fetchTextWithRetry. When the result may miss a locale (max_jobs reached before
+// it, no time left, the /search/ page failed, a locale read failed, or the page lists more
+// locales than CSB_MAX_LOCALES), the provider warns and marks the result.
 /** @param {import('./_types.js').PortalEntry} entry @param {any} cfg @param {import('./_types.js').Context} ctx */
 async function fetchRmk(entry, cfg, ctx) {
-  /** @param {number} startrow */
-  const fetchPage = async (startrow) => {
-    // sortColumn=id is a total order. The fragment's default order is not: its
-    // pages overlap from one request to the next, so a walk by offset saw only
-    // 1,028 of Celestica's 1,116 postings (2026-12-15). By id: 1,116 of 1,116,
-    // no overlap; Supermicro 633 of 633.
-    const htmlText = await ctx.fetchText(`${cfg.tileApi}?startrow=${startrow}&sortColumn=id&sortDirection=asc`, {
-      redirect: 'error',
-      headers: { accept: 'text/html' },
-    });
-    // Pagination follows the rows the source returned, not the ones parseTiles
-    // kept: a title-less tile must not end the walk or leave the next offset
-    // overlapping. The fragment carries no total, so the walk ends on an empty
-    // page or a page of ids already seen.
-    const tiles = [...htmlText.matchAll(/<li class="job-tile job-id-(\d+)/g)].map((m) => m[1]);
-    return { items: parseTiles(htmlText, cfg.jobBase), rows: tiles, next: startrow + tiles.length };
+  const healthProbe = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+  const jobs = [];
+  const seen = new Set();
+  /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+  const walks = [];
+  /** Locales that were not read, or not to their end, and why. @type {string[]} */
+  const unread = [];
+
+  /** One read of the tile endpoint: one locale, or (null) the default set. @param {any} walkEntry @param {string | null} locale */
+  const readSet = async (walkEntry, locale) => {
+    const localeParam = locale ? `&locale=${encodeURIComponent(locale)}` : '';
+    /** @param {number} startrow */
+    const fetchPage = async (startrow) => {
+      // sortColumn=id is a total order. The fragment's default order is not: its
+      // pages overlap from one request to the next, so a walk by offset missed
+      // about 8% of a 1,116-posting board (2026-12-15). By id: all, no overlap.
+      const htmlText = await fetchTextWithRetry(ctx, `${cfg.tileApi}?startrow=${startrow}&sortColumn=id&sortDirection=asc${localeParam}`, {
+        redirect: 'error',
+        headers: { accept: 'text/html' },
+      });
+      // Pagination follows the rows the source returned, not the ones parseTiles
+      // kept: a title-less tile must not end the walk or leave the next offset
+      // overlapping. The fragment carries no total, so the walk ends on an empty
+      // page or a page of ids this read has already seen.
+      const tiles = [...htmlText.matchAll(/<li class="job-tile job-id-(\d+)/g)].map((m) => m[1]);
+      return {
+        items: parseTiles(htmlText, cfg.jobBase).filter((tile) => !seen.has(tile.id)),
+        rows: tiles,
+        next: startrow + tiles.length,
+      };
+    };
+    const walk = await paginate(ctx, walkEntry, { start: 0, fetchPage, idOf: (tile) => tile.id, rowId: (tileId) => tileId });
+    for (const tile of walk.items) {
+      seen.add(tile.id);
+      jobs.push({ title: tile.title, url: tile.url, company: entry.name, location: tile.location });
+    }
+    walks.push(walk.truncated);
+    return walk;
   };
-  const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (tile) => tile.id, rowId: (tileId) => tileId });
-  const jobs = walk.items.map((tile) => ({ title: tile.title, url: tile.url, company: entry.name, location: tile.location }));
-  return reportWalks(jobs, 'successfactors', entry.name, [walk.truncated]);
+
+  // A failed default read fails the board; a failed locale read only marks the
+  // result as partial.
+  let last = await readSet(entry, null);
+  if (!healthProbe && jobs.length > 0) {
+    /** @type {string[]} */
+    let locales = [];
+    try {
+      const all = listLocales(await fetchTextWithRetry(ctx, cfg.searchPage, { redirect: 'error', headers: { accept: 'text/html' } }));
+      locales = all.slice(0, CSB_MAX_LOCALES);
+      if (all.length > locales.length) unread.push(`over the ${CSB_MAX_LOCALES}-locale limit: ${all.slice(locales.length).join(', ')}`);
+    } catch (err) {
+      unread.push(`locale list not read: ${/** @type {any} */ (err)?.message || err}`);
+    }
+    for (let i = 0; i < locales.length; i++) {
+      const rest = locales.slice(i).join(', ');
+      if (last.end === 'deadline') {
+        unread.push(`out of time before: ${rest}`);
+        break;
+      }
+      const walkEntry = entryForNextWalk(entry, jobs.length);
+      if (walkEntry === null) {
+        walks.unshift({ reason: 'entry-limit', fetched: jobs.length, detail: `stopped at the limit set on this entry; locales not read: ${rest}` });
+        break;
+      }
+      try {
+        last = await readSet(walkEntry, locales[i]);
+      } catch (err) {
+        unread.push(`${locales[i]} failed: ${/** @type {any} */ (err)?.message || err}`);
+      }
+    }
+  }
+  // Named first: which locales are missing says more than a generic reason.
+  if (unread.length) {
+    walks.unshift({ reason: 'fetch-error', fetched: jobs.length, detail: `read only part of its locales (${unread.join('; ')})` });
+  }
+  return reportWalks(jobs, 'successfactors', entry.name, walks);
 }
 
 /** @type {Provider} */
@@ -507,6 +602,9 @@ export default {
     if (!isAllowedHost(parsed)) return null;
     const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
     if (/^(?:[^.]+\.)*(?:successfactors\.(?:eu|com)|jobs2web\.com)$/.test(host)) return { url };
+    // One tenant label only, stricter than the rule above on purpose: every
+    // registry board on this host has one, and a nested name is not a tenant site.
+    if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.jobs\.hr\.cloud\.sap$/.test(host)) return { url };
     return null;
   },
 

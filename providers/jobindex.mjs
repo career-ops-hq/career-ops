@@ -16,6 +16,12 @@
 // filters in the path (`/jobsoegning/it/storkoebenhavn`) have no RSS twin
 // (measured: 404), so the provider refuses them with a message saying so.
 //
+// SEARCH WORDS (measured 2026-12-14, search-page hit counts, collected
+// postings included). `q` matches postings with any of its words, not the
+// phrase: `q=penetration+tester` found 925, about as many as `q=tester`
+// alone (921). Double quotes make it a phrase: `q=%22penetration+tester%22`
+// found 2, on the search page and in the RSS twin alike.
+//
 // FEED SHAPE (measured 2026-11-23). 20 items per page, `page=N` walks the
 // results; a short page ends them. The walk ends only on proof the result set is
 // done (providers/_paginate.mjs): a short or empty page, or a page of items
@@ -41,8 +47,27 @@
 // `locations`.
 // Every non-ASCII character in the feed is an entity, and the card HTML is
 // entity-escaped once more inside the XML.
+//
+// EMPLOYER URL (opt-in, `jobindex: { fetchDetails: true, detailLimit: 25 }`,
+// the shape greenhouse.mjs uses). Many placed ads are the employer's own
+// posting, linked from the Jobindex page's "Se jobbet" / "View job" button
+// (`a.seejobdesktop`); the others are hosted on Jobindex (`/jobannonce/...`).
+// Measured 2026-12-14 on the first 20 placed ads for `subid=1&geoareaid=15182`:
+// 9 buttons led to the employer's posting (Teamtailor, HR Manager, Rippling or
+// the employer's own careers site), 11 to Jobindex's own page. With the
+// opt-in, the provider reads the Jobindex page of each posting this scan keeps
+// (ctx.titleWanted), up to detailLimit, never during a health probe
+// (ctx.maxPages), and replaces `url` with the button's link when that is an
+// https page off jobindex.dk (Source Indexing Policy rule 2), as
+// a16z-speedrun-talent.mjs does with `apply.url`. A Jobindex `promotion`
+// tracking value (`?promotion=<n>-jobindex`) is removed. Otherwise, and when a
+// read fails, the Jobindex page stays. Click redirects (`/c?t=...`) are never
+// followed. A scan that does not filter on title (filter_on without "title")
+// passes no ctx.titleWanted, so none are made. With no title_filter set,
+// every title passes and the first detailLimit postings are read.
 
-import { fetchTextWithRetry } from './_http.mjs';
+import { fetchTextWithRetry, sleep, providerInfo } from './_http.mjs';
+import { intInRange } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { paginate, reportWalks } from './_paginate.mjs';
 
@@ -57,6 +82,9 @@ const PAGE_SIZE = 20;
 
 /** No Crawl-delay is stated; the usual spacing between pages. */
 const INTER_PAGE_DELAY_MS = 250;
+
+/** ADDING_A_PROVIDER.md: 150-250 ms between sequential requests. */
+const DETAIL_DELAY_MS = 200;
 
 const ITEM_RE = /<item\b[^>]*>[\s\S]*?<\/item>/gi;
 
@@ -220,6 +248,49 @@ export function parseJobindexFeed(xml) {
   return { jobs, rawCount: items.length, rawItems: items, collected, noEmployer, unrecognised };
 }
 
+/** @param {any} entry */
+function parseDetailConfig(entry) {
+  const cfg = entry?.jobindex || {};
+  return {
+    fetchDetails: cfg.fetchDetails === true,
+    detailLimit: intInRange(cfg.detailLimit, 25, 1, 100),
+  };
+}
+
+/**
+ * The employer's own posting linked from a Jobindex posting page: the href of
+ * its "Se jobbet" / "View job" button (`a.seejobdesktop`) when that is an
+ * https URL off jobindex.dk, without credentials, with a Jobindex `promotion`
+ * tracking value removed. Null otherwise (an ad hosted on Jobindex, a click
+ * redirect, no button). Exported for unit tests.
+ * @param {unknown} html
+ * @returns {string | null}
+ */
+export function employerUrlOf(html) {
+  const tag = String(html ?? '').match(/<a\b[^>]*\bclass="(?:[^"]*\s)?seejobdesktop(?:\s[^"]*)?"[^>]*>/i)?.[0];
+  const href = tag?.match(/\bhref="([^"]*)"/i)?.[1];
+  if (!href) return null;
+  let url;
+  try {
+    // Decoded once, as a browser reads the attribute: the link stays the one
+    // the button follows.
+    url = new URL(decodeEntities(href).trim());
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/\.$/, '');
+  const onJobindex = host === 'jobindex.dk' || host.endsWith('.jobindex.dk');
+  if (url.protocol !== 'https:' || onJobindex || url.username || url.password) return null;
+  const promotions = url.searchParams.getAll('promotion');
+  if (promotions.some((v) => /-jobindex$/i.test(v))) {
+    // Only the Jobindex values go: any other promotion value is the employer's.
+    url.searchParams.delete('promotion');
+    for (const v of promotions) if (!/-jobindex$/i.test(v)) url.searchParams.append('promotion', v);
+    if (!url.searchParams.size) url.search = '';
+  }
+  return url.href;
+}
+
 /** @type {Provider} */
 export default {
   id: 'jobindex',
@@ -258,6 +329,35 @@ export default {
     });
 
     const jobs = walk.items;
+    const probing = walk.end === 'probe' || (Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0);
+    const { fetchDetails, detailLimit } = parseDetailConfig(entry);
+    const titleWanted = typeof ctx?.titleWanted === 'function' ? ctx.titleWanted : null;
+    if (fetchDetails && !probing && !titleWanted) {
+      providerInfo(ctx, `ℹ️  jobindex: ${entry?.name || 'entry'} has jobindex.fetchDetails but this scan does not filter on title, so no posting pages were read`);
+    } else if (fetchDetails && !probing) {
+      const wanted = jobs.filter((j) => titleWanted(j.title));
+      let attempted = 0;
+      let linked = 0;
+      let failed = 0;
+      for (const job of wanted.slice(0, detailLimit)) {
+        // Paced on attempts, not successes, so a run of failures is no burst.
+        if (attempted > 0) await sleep(DETAIL_DELAY_MS, ctx);
+        attempted++;
+        try {
+          const employerUrl = employerUrlOf(await fetchTextWithRetry(ctx, job.url, { redirect: 'error' }));
+          if (employerUrl) { job.url = employerUrl; linked++; }
+        } catch {
+          // The employer link is enrichment: keep the Jobindex page, never lose the posting.
+          failed++;
+        }
+      }
+      providerInfo(ctx, `ℹ️  jobindex: ${entry?.name || 'entry'} read ${attempted} posting page(s) of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}; ${linked} link the employer's own posting${failed ? `, ${failed} failed` : ''}`);
+      // Two ads can link the same employer posting: keep the first.
+      const seenUrls = new Set();
+      const firsts = jobs.filter((j) => !seenUrls.has(j.url) && seenUrls.add(j.url));
+      jobs.splice(0, jobs.length, ...firsts);
+    }
+
     // Read by scan.mjs for the per-source summary; not part of the job list.
     Object.defineProperty(jobs, 'providerStats', { value: stats, enumerable: false });
     return reportWalks(jobs, 'jobindex', entry?.name || 'entry', [walk.truncated]);

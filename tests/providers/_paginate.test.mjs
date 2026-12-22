@@ -286,7 +286,7 @@ try {
     const w = await withAbortScope(ac.signal, () => paginate({}, {}, { start: 0, idOf, fetchPage: async (o) => {
       await new Promise((r) => setTimeout(r, 20));
       return { items: [{ id: `dl${o}` }], next: o + 1 };
-    } }), Date.now() + 300);
+    } }), { deadlineAt: Date.now() + 300 });
     if (w.truncated?.reason === 'deadline' && w.items.length > 0 && w.items.length < 15)
       pass(`paginate: near the board's watchdog deadline the walk stops and returns ${w.items.length} postings as a deadline partial`);
     else fail(`paginate deadline: ${w.items.length}, ${JSON.stringify(w.truncated)}`);

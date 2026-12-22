@@ -5,7 +5,7 @@
 // Why this exists. Providers each ran their own loop, and each loop ended on
 // `page === MAX_PAGES - 1` or `jobs.length >= MAX_JOBS` as well as on the
 // board's own end. On a board bigger than the constant, the constant was the
-// real termination rule: SuccessFactors stopped Celestica at 40 pages while
+// real termination rule: SuccessFactors stopped a board at 40 pages while
 // the board was still returning new postings, IBM stopped at 20 pages, and the
 // cure on offer was a per-entry `max_pages` raise, which only moves the cliff.
 // A count cannot know how big a board is; only the board can say so.
@@ -142,6 +142,22 @@ export function aliasLimits(entry, { pages, jobs } = {}) {
   if (posInt(e.max_pages) === null && posInt(pages) !== null) out.max_pages = posInt(pages);
   if (posInt(e.max_jobs) === null && posInt(jobs) !== null) out.max_jobs = posInt(jobs);
   return /** @type {E} */ (out);
+}
+
+/**
+ * The entry for the next walk of a provider that reads one board in several
+ * walks (one per locale), so `max_jobs` samples the board and not each walk.
+ * Returns the entry with the postings already kept taken off its max_jobs, or
+ * null when nothing is left: read no further walk, and report 'entry-limit'.
+ * @template E
+ * @param {E} entry
+ * @param {number} taken - postings kept by the walks so far.
+ * @returns {E | null}
+ */
+export function entryForNextWalk(entry, taken) {
+  const limit = posInt(/** @type {any} */ (entry)?.max_jobs);
+  if (limit === null) return entry;
+  return limit > taken ? /** @type {E} */ ({ ...entry, max_jobs: limit - taken }) : null;
 }
 
 /** A page whose rows could not be read: a failed page, not an empty board. */

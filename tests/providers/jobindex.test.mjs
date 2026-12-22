@@ -46,7 +46,7 @@ function page(n, offset = 0) {
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/jobindex.mjs')).href);
   const jobindex = mod.default;
-  const { parseJobindexFeed, buildFeedUrl } = mod;
+  const { parseJobindexFeed, buildFeedUrl, employerUrlOf } = mod;
 
   if (jobindex.id === 'jobindex') pass('jobindex.id is "jobindex"');
   else fail(`jobindex.id is ${JSON.stringify(jobindex.id)}`);
@@ -95,6 +95,14 @@ try {
   }
   if (new URL(buildFeedUrl('https://jobindex.dk/jobsoegning.rss?q=a', 3)).searchParams.get('page') === '3') pass('buildFeedUrl sets page for pages after the first');
   else fail('buildFeedUrl should set page=3');
+  // A quoted q is Jobindex's phrase search: the quotes must reach the feed, typed or encoded.
+  const quoted = ['https://www.jobindex.dk/jobsoegning?q="penetration tester"', 'https://www.jobindex.dk/jobsoegning?q=%22penetration+tester%22']
+    .map((u) => buildFeedUrl(u, 1));
+  if (quoted.every((u) => new URL(u).searchParams.get('q') === '"penetration tester"' && u.includes('q=%22penetration+tester%22'))) {
+    pass('buildFeedUrl keeps the quotes of a phrase search');
+  } else {
+    fail(`buildFeedUrl lost the quotes: ${quoted.join(' | ')}`);
+  }
   try {
     buildFeedUrl('https://www.jobindex.dk/jobsoegning/it/storkoebenhavn?q=python', 1);
     fail('buildFeedUrl should refuse a path-style search URL');
@@ -406,6 +414,104 @@ try {
     } catch {
       if (n === 0) pass(`fetch() refuses careers_url ${careers_url} before any request`);
       else fail(`fetch() made ${n} request(s) before refusing ${careers_url}`);
+    }
+  }
+
+  // ── employer URL (opt-in detail read) ──
+  // A posting page's buttons, in the shape measured on 2026-12-14 (names fictional).
+  const postingPage = (href) => '<html><body><span class="btn-list__element d-none d-md-inline">'
+    + `<a class="btn btn-sm btn-primary seejobdesktop" data-click="/c?t=h1&amp;ctx=w" href="${href}" rel="noopener" target="_blank">Se jobbet</a>`
+    + '</span><a href="https://acme.example/">Acme</a></body></html>';
+  const urlCases = [
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=123-jobindex', 'https://acme.teamtailor.com/jobs/1-engineer'],
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=123-jobindex&amp;lang=da', 'https://acme.teamtailor.com/jobs/1-engineer?lang=da'],
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=summer', 'https://acme.teamtailor.com/jobs/1-engineer?promotion=summer'],
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=9-jobindex&amp;promotion=summer&amp;lang=da', 'https://acme.teamtailor.com/jobs/1-engineer?lang=da&promotion=summer'],
+    ['https://acme.teamtailor.com/jobs/1-engineer?promotion=summer&amp;promotion=9-jobindex', 'https://acme.teamtailor.com/jobs/1-engineer?promotion=summer'],
+    ['https://candidate.hr-manager.net/ApplicationInit.aspx?cid=1&amp;ProjectId=2', 'https://candidate.hr-manager.net/ApplicationInit.aspx?cid=1&ProjectId=2'],
+    ['https://www.jobindex.dk/jobannonce/h1/engineer', null],
+    ['https://jobindex.dk/c?t=e1', null],
+    ['/c?t=e1&amp;ctx=w', null],
+    ['http://acme.example/jobs/1', null],
+    ['https://user:pw@acme.example/jobs/1', null],
+    ['not a url', null],
+    ['https://www.jobindex.dk./jobannonce/h1/engineer', null],
+    ['javascript:alert(1)', null],
+    ['https://job.example/job/Engineer-at-Acme&amp;apos;s-team/1', 'https://job.example/job/Engineer-at-Acme&apos;s-team/1'],
+  ];
+  const urlBad = urlCases.filter(([href, want]) => employerUrlOf(postingPage(href)) !== want);
+  if (!urlBad.length && employerUrlOf('<html><a href="https://acme.example/jobs/1">Apply</a></html>') === null && employerUrlOf(undefined) === null) {
+    pass('employerUrlOf takes the button\'s https link off jobindex.dk, drops a Jobindex promotion value, and refuses the rest');
+  } else {
+    fail(`employerUrlOf: ${JSON.stringify(urlBad.map(([href]) => [href, employerUrlOf(postingPage(href))]))}`);
+  }
+
+  {
+    const list = feed([
+      item({ title: 'Engineer, Acme', link: 'https://www.jobindex.dk/vis-job/h1', description: card({ href: 'https://www.jobindex.dk/vis-job/h1', title: 'Engineer', area: 'Aarhus', alt: 'Acme' }) }),
+      item({ title: 'Hosted Engineer, BigCo', link: 'https://www.jobindex.dk/vis-job/h2', description: card({ href: 'https://www.jobindex.dk/vis-job/h2', title: 'Hosted Engineer', area: 'Aarhus', alt: 'BigCo' }) }),
+      item({ title: 'Broken Engineer, Acme', link: 'https://www.jobindex.dk/vis-job/h3', description: card({ href: 'https://www.jobindex.dk/vis-job/h3', title: 'Broken Engineer', area: 'Aarhus', alt: 'Acme' }) }),
+      item({ title: 'Accountant, Acme', link: 'https://www.jobindex.dk/vis-job/h4', description: card({ href: 'https://www.jobindex.dk/vis-job/h4', title: 'Accountant', area: 'Aarhus', alt: 'Acme' }) }),
+    ]);
+    const pages = {
+      'https://www.jobindex.dk/vis-job/h1': postingPage('https://acme.teamtailor.com/jobs/1-engineer?promotion=9-jobindex'),
+      'https://www.jobindex.dk/vis-job/h2': postingPage('https://www.jobindex.dk/jobannonce/h2/hosted-engineer'),
+    };
+    const run = async (extra, ctxExtra = {}) => {
+      const calls = [];
+      const info = [];
+      const out = await jobindex.fetch({ name: 'details', careers_url: 'https://www.jobindex.dk/jobsoegning?q=x', ...extra }, {
+        sleep: noSleep,
+        info: (m) => info.push(m),
+        titleWanted: (t) => /engineer/i.test(t),
+        fetchText: async (url, opts) => {
+          calls.push({ url, opts });
+          if (url.includes('.rss')) return list;
+          if (pages[url]) return pages[url];
+          throw Object.assign(new Error('HTTP 404'), { status: 404 });
+        },
+        ...ctxExtra,
+      });
+      return { out, calls, info };
+    };
+    const urls = (out) => out.map((j) => j.url);
+
+    const on = await run({ jobindex: { fetchDetails: true } });
+    const detailCalls = on.calls.filter((c) => c.url.includes('/vis-job/'));
+    if (JSON.stringify(urls(on.out)) === JSON.stringify(['https://acme.teamtailor.com/jobs/1-engineer', 'https://www.jobindex.dk/vis-job/h2', 'https://www.jobindex.dk/vis-job/h3', 'https://www.jobindex.dk/vis-job/h4'])
+      && detailCalls.length === 3 && detailCalls.every((c) => c.opts?.redirect === 'error')) {
+      pass('fetch() with jobindex.fetchDetails reads title-matched posting pages only, takes the employer link, and keeps the Jobindex page for a hosted ad or a failed read');
+    } else {
+      fail(`fetch() fetchDetails: ${JSON.stringify(urls(on.out))}, detail calls ${detailCalls.map((c) => c.url).join(' ')}`);
+    }
+    if (on.info.some((m) => /read 3 posting page\(s\) of 3 title-matched; 1 link/.test(m))) pass('fetch() reports how many posting pages it read and how many linked the employer');
+    else fail(`fetch() fetchDetails info: ${JSON.stringify(on.info)}`);
+
+    if (on.info.some((m) => /, 1 failed$/.test(m))) pass('fetch() counts failed posting-page reads in its report');
+    else fail(`fetch() failed count: ${JSON.stringify(on.info)}`);
+
+    {
+      // Two ads linking the same employer posting become one row, the first.
+      pages['https://www.jobindex.dk/vis-job/h2'] = pages['https://www.jobindex.dk/vis-job/h1'];
+      const twice = await run({ jobindex: { fetchDetails: true } });
+      delete pages['https://www.jobindex.dk/vis-job/h2'];
+      pages['https://www.jobindex.dk/vis-job/h2'] = postingPage('https://www.jobindex.dk/jobannonce/h2/hosted-engineer');
+      if (JSON.stringify(twice.out.map((j) => j.title)) === JSON.stringify(['Engineer', 'Broken Engineer', 'Accountant'])) pass('fetch() keeps the first of two ads that link the same employer posting');
+      else fail(`fetch() duplicate employer URL: ${JSON.stringify(twice.out.map((j) => [j.title, j.url]))}`);
+    }
+
+    const capped = await run({ jobindex: { fetchDetails: true, detailLimit: 1 } });
+    if (capped.calls.filter((c) => c.url.includes('/vis-job/')).length === 1 && capped.info.some((m) => /capped at detailLimit 1/.test(m))) pass('fetch() stops at jobindex.detailLimit and says so');
+    else fail(`fetch() detailLimit: ${capped.calls.length} calls, ${JSON.stringify(capped.info)}`);
+
+    for (const [label, extra, ctxExtra] of [
+      ['without the opt-in', {}, {}],
+      ['under a health probe', { jobindex: { fetchDetails: true } }, { maxPages: 1 }],
+      ['without a title filter', { jobindex: { fetchDetails: true } }, { titleWanted: undefined }],
+    ]) {
+      const r = await run(extra, ctxExtra);
+      if (!r.calls.some((c) => c.url.includes('/vis-job/')) && r.out.every((j) => j.url.startsWith('https://www.jobindex.dk/vis-job/'))) pass(`fetch() reads no posting page ${label}`);
+      else fail(`fetch() ${label}: ${r.calls.map((c) => c.url).join(' ')}`);
     }
   }
 } catch (err) {

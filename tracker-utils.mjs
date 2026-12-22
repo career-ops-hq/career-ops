@@ -20,7 +20,8 @@ import { acquireDirLock } from './lib/dir-lock.mjs';
 // plugins/_lock.mjs can use it without loading js-yaml through this file.
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 export { RENAME_RETRY_DELAYS_MS, isRenameContention, renameSyncWithRetry } from './lib/rename-retry.mjs';
-import { normalizeTextKey, firstLinkTarget, unwrapReportUrlToken } from './tracker-parse.mjs';
+import { normalizeTextKey, firstLinkTarget, unwrapReportUrlToken, stripStatusDecoration } from './tracker-parse.mjs';
+
 
 /**
  * Minimum age before directory age alone may condemn an ownerless lock or
@@ -301,7 +302,9 @@ export const LEGAL_SUFFIXES = [
   // DE / AT / CH
   'gmbh', 'ag', 'kgaa', 'mbh', 'ug',
   // FR / BE / CH / LU
-  'sas', 'sarl', 'eurl', 'snc', 'scs', 'sca', 'sa',
+  'sas', 'sasu', 'sarl', 'eurl', 'snc', 'scs', 'sca', 'sa',
+  // OHADA (West and Central Africa): the single-member SARL.
+  'suarl',
   // IT / ES / PT / LATAM
   'spa', 'srl', 'ltda', 'saa', 'sl', 'sll', 'slu',
   // NL / BE
@@ -931,6 +934,17 @@ export function userFileWriteTarget(path) {
 }
 
 /**
+ * The transition ledger sits beside the tracker file, so CAREER_OPS_TRACKER
+ * redirects (tests, custom layouts) keep it next to the tracker it describes.
+ *
+ * @param {string} trackerPath
+ * @returns {string}
+ */
+export function statusLogPath(trackerPath) {
+  return join(dirname(trackerPath), 'status-log.tsv');
+}
+
+/**
  * Append whole rows to a line-oriented user file (status-log.tsv, scan-history.tsv,
  * scan-runs.tsv, portal-health.tsv), first closing an unterminated last row.
  *
@@ -946,9 +960,12 @@ export function userFileWriteTarget(path) {
  *
  * @param {string} path - Ledger file.
  * @param {string} text - One or more complete rows, each ending in a newline.
+ * @param {{rollback?: boolean}} [options] - `rollback: false` leaves the file as
+ *   a failed append left it. For a file whose writers share no lock: cutting it
+ *   back could remove a row another writer added meanwhile.
  * @returns {void}
  */
-export function appendLedgerRows(path, text) {
+export function appendLedgerRows(path, text, { rollback = true } = {}) {
   let lead = '';
   let before = 0;
   let existed = false;
@@ -984,6 +1001,7 @@ export function appendLedgerRows(path, text) {
   try {
     appendFileSync(path, lead + text, 'utf-8');
   } catch (err) {
+    if (!rollback) throw err;
     try {
       truncateSync(path, before);
     } catch (undoErr) {
@@ -1085,57 +1103,9 @@ export function resolveCanonicalState(input, states) {
   return null;
 }
 
-// A date in a Status cell and whatever joins it to the state: `Applied 2026-01-02`,
-// `Applied - 2026-01-02`, `Applied: 2026-01-02`, `Applied (2026-01-02)`,
-// `Applied on 2026-01-02`. Group 1 is the text after it.
-const STATUS_DATE_RE = /\s*(?:[-–—,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?(.*)$/i;
-// The same date written ahead of the state: `2026-01-02 Applied`.
-const LEADING_STATUS_DATE_RE = /^\d{4}-\d{2}-\d{2}\b[\s,:–—-]*/;
-
-/** A Status cell without its bold or a leading date. */
-function withoutBoldOrLeadingDate(input) {
-  return String(input ?? '').replace(/\*\*/g, '').trim().replace(LEADING_STATUS_DATE_RE, '');
-}
-
-/**
- * A raw Status cell without the decoration legacy trackers carry: markdown
- * bold and a date (`**Applied**`, `Applied 2026-01-02`, `Applied (2026-01-02)`).
- * What is left is the spelling states.yml resolves, a label or an alias,
- * unchanged.
- *
- * The read side resolves a cell through this (resolveCanonicalStateId()), so a
- * writer that copies a cell must strip it the same way. Otherwise it writes a
- * value its own readers ranked as a known state but that
- * resolveCanonicalState() reads as unknown.
- *
- * @param {*} input - Raw status cell from applications.md.
- * @returns {string}
- */
-export function stripStatusDecoration(input) {
-  return withoutBoldOrLeadingDate(input).replace(STATUS_DATE_RE, '').trim();
-}
-
-/**
- * What a Status cell says after its date (`Applied 2026-01-02 via referral`).
- * It is no part of any state, so a writer that strips the date has to put it
- * somewhere else. Empty when the cell has no date, or nothing after one.
- *
- * @param {*} input - Raw status cell from applications.md.
- * @returns {string}
- */
-export function statusTextAfterDate(input) {
-  return withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE)?.[1].trim() ?? '';
-}
-
-/** Not checked as a real calendar day. That is the caller's job. */
-export function statusDateInCell(input) {
-  const raw = String(input ?? '').replace(/\*\*/g, '').trim();
-  const leading = raw.match(LEADING_STATUS_DATE_RE);
-  if (leading) return leading[0].slice(0, 10);
-  const matched = withoutBoldOrLeadingDate(input).match(STATUS_DATE_RE);
-  const date = matched?.[0].match(/\d{4}-\d{2}-\d{2}/);
-  return date ? date[0] : '';
-}
+// The bold and date a Status cell carries live in their own module: liveness-core
+// reads the same cells and the web app loads it without an npm install (#5177).
+export { stripStatusDecoration, statusTextAfterDate, statusDateInCell } from './tracker-parse.mjs';
 
 /**
  * A Notes cell with `entry` put first, as its own entry. set-status.mjs reads

@@ -1,7 +1,7 @@
 // Guard: no provider ends pagination on a fixed count.
 //
 // A page or job cap (MAX_PAGES, MAX_JOBS, a `max_pages` default) silently cut
-// every board bigger than the constant: SuccessFactors stopped Celestica at 40
+// every board bigger than the constant: SuccessFactors stopped a board at 40
 // pages while it was still returning new postings. providers/_paginate.mjs is
 // the one loop that ends a walk on proof of the board's end; a provider that
 // paginates must use it.

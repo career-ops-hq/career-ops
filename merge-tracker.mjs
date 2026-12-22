@@ -31,7 +31,7 @@ import { normalizeReportLink as normalizeLink } from './tracker-links.mjs';
 import { getCareerOpsRoot, resolveBatchStatePaths, resolveTrackerPathForWrite, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch, senioritiesAgree } from './role-matcher.mjs';
 import { parsePdfIndex, livePdfIndex, normNum } from './find.mjs';
-import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
+import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnsetUrlCell, resolveScoreStatus, looksLikeTsvHeaderRow, resolveTsvColumns, looksLikeScoreCell, parseScore, normalizeVia, normalizeTextKey, SEPARATOR_ROW_RE, extractReqNumber, extractCellUrl, parseMarkdownLinks, soleMarkdownLink, unwrapReportUrlToken, extractTrackerReportLinks, NEW_TRACKER_CONTENT, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
@@ -104,6 +104,37 @@ function matchTrackerEol(file, nextText) {
   const had = new Set(prev.endsWith('\n') ? prevLines : prevLines.slice(0, -1));
   const lines = nextText.split('\n');
   return lines.map((l, i) => (i === lines.length - 1 || had.has(l) ? l : `${l.replace(/\r$/, '')}\r`)).join('\n');
+}
+
+// set-status, close-stale, followup-cadence and reserve-report-num read an
+// indented row, or a row whose cells are tab-separated inside the outer pipes,
+// as a live application. Every pass in this file reads a row only when the line
+// starts with `|` and splits on `|`, so such a row was invisible here: a
+// re-evaluation of it was added as a second row, and the sort stopped at it
+// (#9269). Rewrite those rows as plain pipe rows before any pass runs, so the
+// merge sees them and anything it writes back is in the canonical shape. The
+// header and separator rows get the same treatment, so later passes, which
+// detect columns without the legacy options, still find a custom header. Rows
+// that are already plain are returned untouched, byte for byte.
+function canonicalizeLegacyTrackerRows(lines) {
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = detectColumns(lines, options) || LEGACY_COLMAP;
+  const isHeader = (line) => !!line && !!detectColumns([line.replace(/\r$/, '')], options);
+  return lines.map((line, i) => {
+    const eol = line.endsWith('\r') ? '\r' : '';
+    const body = eol ? line.slice(0, -1) : line;
+    if (body.startsWith('|') && trackerRowSeparator(body) === '|') return line;
+    const row = body.trimStart();
+    const closed = row.trimEnd().endsWith('|');
+    const cells = splitTrackerCells(row).map(c => c.trim());
+    const inner = cells.slice(1, closed ? -1 : undefined);
+    // Only the separator under a tracker header: an indented separator of some
+    // other table stays as it is, so the sort still finds the tracker's own.
+    const isSeparator = row.startsWith('|') && inner.length > 0 && inner.every(c => /^:?-+:?$/.test(c))
+      && isHeader(lines[i - 1]);
+    if (!parseTrackerRow(body, colmap, options) && !detectColumns([body], options) && !isSeparator) return line;
+    return `|${inner.map(c => (c ? ` ${c} ` : ' ')).join('|')}${closed ? '|' : ''}${eol}`;
+  });
 }
 
 function writeTrackerReplacing(file, nextText) {
@@ -1839,7 +1870,7 @@ export async function mergeTracker(options = {}) {
       return moved;
     }
 
-    const appLines = appContent.split('\n');
+    const appLines = canonicalizeLegacyTrackerRows(appContent.split('\n'));
     let urlColumnAdded = false;
     if (BACKFILL_URLS) {
       const migration = addMissingUrlColumn(appLines);

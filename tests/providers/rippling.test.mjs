@@ -7,6 +7,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { BROWSER_LIKE_USER_AGENT } from '../../user-agent.mjs';
 
 console.log('\nProvider — rippling');
 
@@ -193,6 +194,17 @@ try {
     pass('rippling.fetch() passes redirect:"error" to fetchJson (SSRF guard)');
   } else {
     fail(`rippling.fetch() should pass redirect:"error", got: ${JSON.stringify(capturedOpts)}`);
+  }
+
+  const sentHeaders = new Headers(capturedOpts?.headers);
+  if (sentHeaders.get('user-agent') === BROWSER_LIKE_USER_AGENT
+      && sentHeaders.get('accept') === 'application/json'
+      && sentHeaders.get('accept-language') === 'en-US,en;q=0.9'
+      && sentHeaders.get('referer') === 'https://ats.rippling.com/acme-corp/jobs'
+      && !sentHeaders.has('origin')) {
+    pass('rippling.fetch() sends the browser-like headers with the board page as referer and no origin');
+  } else {
+    fail(`rippling.fetch() headers = ${JSON.stringify([...sentHeaders])}`);
   }
 
   if (fetched.length === 4 && fetched[0]?.company === 'Acme') {
