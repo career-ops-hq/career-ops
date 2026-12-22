@@ -524,8 +524,10 @@ export function withoutCityCountryCode(location, code) {
  * @returns {string[]}
  */
 // Per country code, its well-known cities anywhere in a place: "chennai, tn" for IN.
+// In every spelling boards print: "Muenchen" and "Munchen" are Munich too.
 const CITIES_OF_COUNTRY = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
-  const cities = PLACE_ALIASES.filter(([c]) => c === code).map(([, name]) => escape(name)).join('|');
+  const names = PLACE_ALIASES.filter(([c]) => c === code).flatMap(([, name]) => locationNameVariants(name));
+  const cities = [...new Set(names.map(name => escape(fold(name))))].join('|');
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(?:${cities})(?![\\p{L}\\p{N}])`, 'u')];
 }));
 // Region codes that boards print before a slot that is also a US state code, and
@@ -556,13 +558,6 @@ function foreignSlotEvidence(slot, code) {
   // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
   return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
 }
-// The well-known cities of the countries above in every spelling boards print
-// ("Muenchen", "Cologne"), to tell a city's own region from a country.
-const CITY_SPELLINGS = new Map([...SLOT_REGIONS.keys()].map((country) => {
-  const names = PLACE_ALIASES.filter(([code]) => code === country)
-    .flatMap(([, name]) => locationNameVariants(name)).map(name => escape(fold(name)));
-  return [country, new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...new Set(names)].join('|')})(?![\\p{L}\\p{N}])`, 'u')];
-}));
 // The country of a place that is only a city and a code: "Paris, FR", "Dublin, IE",
 // "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
 // that is also a region is read only when it is clearly the country. "St. John's, NL"
@@ -584,7 +579,7 @@ function cityCountryCode(segment, afterDash) {
   if (workModeOnly) return code === 'US' ? '' : code;
   const city = fold(parts[0]);
   for (const [country, regions] of SLOT_REGIONS) {
-    if (regions.has(token) && (CITY_SPELLINGS.get(country).test(city)
+    if (regions.has(token) && (CITIES_OF_COUNTRY.get(country).test(city)
       || AMBIGUOUS_CITIES.some(c => c.codes.includes(country) && c.match.test(city)))) return '';
   }
   return code;
