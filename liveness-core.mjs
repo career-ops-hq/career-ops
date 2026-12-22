@@ -119,10 +119,11 @@ const FILLED_WITH_PERSON = /^(?:candidates?|applicants?|hires?)$/i;
 // and the person noun.
 const FILLED_WITH_MODIFIER_LIMIT = 4;
 const FILLED_WITH_LEAD = /\s+with\b\s*/iy;
-// A token runs to the next space, and a dash is a boundary of its own so a
-// person noun written against one still reads ("candidate—thank you for your
-// interest").
-const FILLED_WITH_TOKEN = /[^\s\u2014\u2013]+/g;
+// A token runs to the next space. A dash inside it is read separately: the
+// phrase ends there, unless the word against it is the person who filled the
+// role ("candidate—thank you for your interest").
+const FILLED_WITH_TOKEN = /\S+/g;
+const FILLED_WITH_DASH = /[\u2014\u2013]/;
 const FILLED_WITH_PARENTHETICAL_PLURAL = /\(s\)/gi;
 const FILLED_WITH_BOUNDARY = /[.!?;:\u2026]/;
 const FILLED_WORD_EDGES = [/^[^\p{L}\p{N}]+/u, /[^\p{L}\p{N}]+$/u];
@@ -152,7 +153,9 @@ function filledWithDescribesWork(text, start) {
     const token = FILLED_WITH_TOKEN.exec(text);
     if (!token) break;
     const raw = token[0];
-    const word = raw
+    const dash = FILLED_WITH_DASH.exec(raw);
+    const head = dash ? raw.slice(0, dash.index) : raw;
+    const word = head
       .replace(FILLED_WITH_PARENTHETICAL_PLURAL, '')
       .replace(FILLED_WORD_EDGES[0], '')
       .replace(FILLED_WORD_EDGES[1], '')
@@ -161,7 +164,7 @@ function filledWithDescribesWork(text, start) {
     // sentence ("challenges . Candidates", which a page writes when the stop
     // sits in its own element).
     if (!word) {
-      if (FILLED_WITH_BOUNDARY.test(raw)) return true;
+      if (dash || FILLED_WITH_BOUNDARY.test(raw)) return true;
       continue;
     }
     if (first && FILLED_WITH_DETERMINERS.has(word)) {
@@ -170,6 +173,8 @@ function filledWithDescribesWork(text, start) {
     }
     first = false;
     if (FILLED_WITH_PERSON.test(word)) return false;
+    // The dash opens a new clause, so a person noun after it is not the filler.
+    if (dash) return true;
     if (FILLED_WITH_PHRASE_STOPS.has(word)) return true;
     // A sentence or clause ends the phrase: the next sentence's person noun is
     // not what filled this role.

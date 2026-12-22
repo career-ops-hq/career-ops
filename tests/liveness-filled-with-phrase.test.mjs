@@ -74,8 +74,19 @@ test('a person noun written against punctuation is still the person who filled i
     'The vacancy was filled with candidate(s) from the internal pool.',
     // A dash against the noun does not move it into another clause.
     'The position was filled with an internal candidate—thank you for your interest.',
+    'The position was filled with an internal candidate—and we thank you for applying.',
   ]) {
     assert.equal(classify(body), 'expired', body);
+  }
+});
+
+test('a dash that opens a new clause ends the phrase', () => {
+  for (const body of [
+    'The role is filled with opportunities—candidates will learn from mentors.',
+    'The role is filled with opportunities, and candidates will learn from mentors—apply now.',
+    'This role is filled with real ownership—applicants hear back within a week.',
+  ]) {
+    assert.equal(classify(body), 'active', body);
   }
 });
 
