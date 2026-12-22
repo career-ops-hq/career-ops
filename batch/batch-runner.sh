@@ -1380,7 +1380,8 @@ apply_ats_comp() {
 # report number. A retry that writes nothing would pass the report-file check
 # on the stale report, and a retry with another slug would leave two reports
 # on one number. The reservation sentinel stays. report_num and id come from
-# the worker that calls this.
+# the worker that calls this, and so does keep_report, for a report that is
+# in use while the tracker file beside it is not.
 quarantine_attempt_artifacts() {
   local reason="$1"
   local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact
@@ -1390,20 +1391,33 @@ quarantine_attempt_artifacts() {
   for retry_artifact in "${REPORTS_DIR:-}/$report_num-"*.md "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv"; do
     [[ -e "$retry_artifact" ]] || continue
     [[ "$retry_artifact" == *-RESERVED.md ]] && continue
+    [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
     mkdir -p "$retry_quarantine"
     mv "$retry_artifact" "$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
   done
   shopt -u nullglob
 }
 
-# True when the tracker links to a report with this number, or more than one
-# state row holds the number.
-report_in_use() {
-  local num="$1" report
-  awk -F'\t' -v num="$num" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE" && return 0
+# True when more than one state row holds this report number.
+report_num_shared() {
+  awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE"
+}
+
+# True when the tracker links to a report with this number, or cannot be asked.
+# path-resolver.mjs owns which file that is, as for the data root above.
+report_in_tracker() {
+  local num="$1" report tracker="$DATA_ROOT/data/applications.md"
+  if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
+    tracker="$(node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const { getCareerOpsRoot, rawTrackerPath } = await import(pathToFileURL(process.argv[1]).href);
+      const tracker = rawTrackerPath(getCareerOpsRoot());
+      process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
+    ' "$PROJECT_DIR/path-resolver.mjs")" || return 0
+  fi
   for report in "$REPORTS_DIR/$num-"*.md; do
     [[ -e "$report" ]] || continue
-    grep -qsF -- "${report##*/}" "${CAREER_OPS_TRACKER:-/dev/null}" "$DATA_ROOT/data/applications.md" "$DATA_ROOT/applications.md" && return 0
+    grep -qsF -- "${report##*/}" "$tracker" && return 0
   done
   return 1
 }
@@ -1495,12 +1509,17 @@ process_offer() {
   # row. An attempt cut off with its runner is run again too, so what it left
   # unmerged goes with it. A report the tracker links to stays where it is, and
   # so does one another offer holds: older runners reused a failed number.
-  local report_num last_num
+  local report_num last_num keep_report=false
   last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
   if [[ -n "$last_num" && "$last_num" != "-" ]]; then
     report_num="$last_num"
-    if report_in_use "$last_num"; then report_num="none"; fi
+    if report_num_shared "$last_num"; then
+      report_num="none"
+    elif report_in_tracker "$last_num"; then
+      keep_report=true
+    fi
     quarantine_attempt_artifacts "rerun-$last_num"
+    keep_report=false
   fi
 
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then

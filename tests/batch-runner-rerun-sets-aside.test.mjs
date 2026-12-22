@@ -15,13 +15,14 @@ import { tmpdir } from 'node:os';
 import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
+const DEFAULT_TRACKER = 'data/applications.md';
 const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 // localhost is refused by the JD prefetch guard, so nothing touches the network.
 const row = (id, status) => `${id}\thttp://localhost/${id}\t${status}\t-\t-\t00${id}\t4.2\t-\t0`;
 
 // The fixture has no allocator, so the rerun stops at the report number: what is
 // checked is that the old attempt is out of the way before a new one starts.
-function rerun(status, { leftovers, report, linked = false, others = [] }, verify) {
+function rerun(status, { leftovers, report, linked = '', others = [] }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-rerun-aside-'));
   try {
     const batch = join(root, 'batch');
@@ -35,13 +36,17 @@ function rerun(status, { leftovers, report, linked = false, others = [] }, verif
     for (const id of leftovers) writeFileSync(join(additions, `${id}.tsv`), 'row\n');
     if (report) writeFileSync(join(root, 'reports', '001-acme-2026-01-31.md'), '# Fictional report\n');
     if (linked) {
-      mkdirSync(join(root, 'data'));
-      writeFileSync(join(root, 'data', 'applications.md'), '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n');
+      copyFileSync(join(ROOT, 'path-resolver.mjs'), join(root, 'path-resolver.mjs'));
+      mkdirSync(join(root, linked, '..'), { recursive: true });
+      writeFileSync(join(root, linked), '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n');
     }
     for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(join(root, `${name}.mjs`), '');
     writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho unexpected-worker >&2\nexit 99\n', { mode: 0o755 });
     const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], {
-      encoding: 'utf8', timeout: 60_000, env: ownRootEnv({ PATH: bin + delimiter + process.env.PATH }),
+      encoding: 'utf8', timeout: 60_000, env: ownRootEnv({
+        PATH: bin + delimiter + process.env.PATH,
+        ...(linked && linked !== DEFAULT_TRACKER ? { CAREER_OPS_TRACKER: ` ${linked} ` } : {}),
+      }),
     });
     assert.ifError(r.error);
     assert.match(r.stdout + r.stderr, /Report-number reservation failed/, describeSpawn(r));
@@ -58,11 +63,23 @@ for (const status of ['failed', 'processing']) {
   });
 
   test(`a ${status} offer whose row was already merged keeps its report`, () => {
-    rerun(status, { leftovers: [], report: true, linked: true }, (now) => {
+    rerun(status, { leftovers: [], report: true, linked: DEFAULT_TRACKER }, (now) => {
       assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: [] });
     });
   });
 }
+
+test('a relative CAREER_OPS_TRACKER is read from the checkout, not the working directory', () => {
+  rerun('failed', { leftovers: [], report: true, linked: 'private/applications.md' }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: [] });
+  });
+});
+
+test('a row still waiting beside a report in the tracker is set aside without it', () => {
+  rerun('failed', { leftovers: ['1', '001-acme'], report: true, linked: DEFAULT_TRACKER }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-001-acme.tsv', '1-rerun-001-1.tsv'] });
+  });
+});
 
 test('a report number another offer also holds keeps its report', () => {
   // batch-state.tsv from a runner that reused the number of a failed offer.
