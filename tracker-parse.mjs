@@ -1036,7 +1036,7 @@ export function stateTextAfterDate(input) {
     .trim();
 }
 
-const LEADING_EXTRA_DATE_RE = /^\s*(?:[-–—,:/(]\s*)?(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?/i;
+const LEADING_EXTRA_DATE_RE = /^\s*(?:[-–—,:/(]\s*)*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?/i;
 const TRAILING_STATE_DATE_RE = /\s*\(?\s*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?\s*$/i;
 
 /** Not checked as a real calendar day. That is the caller's job. */

@@ -14,7 +14,7 @@ Check, on demand, every posting career-ops is still holding: the open entries un
 ## Step 0 — Inputs
 
 1. Resolve the inbox file the way `modes/pipeline.md` → **Which inbox** does, and use that file (`{INBOX}`) for every search and edit below.
-2. `/career-ops liveness --apply` means the user approved the writes in Step 4 in advance: skip the question in Step 3, but still show the plan. When the request also names inbox URLs or tracker row numbers (the closing line of an earlier unattended run lists them), the approval covers only those items, and only the ones this run's plan still contains. Anything else the plan shows is left as it is.
+2. `/career-ops liveness --apply` means the user approved the writes in Step 4 in advance: skip the question in Step 3, but still show the plan. When the request also names inbox URLs or tracker row numbers (the closing line of an earlier unattended run lists them), the approval covers only those items, and only the ones this run's plan still contains. When it names inbox URLs, it also names the inbox file they were listed from: use that file as `{INBOX}`, and if it names none or that file is missing, close no inbox entry. Anything else the plan shows is left as it is.
 
 ## Step 1 — Pending inbox entries
 
@@ -42,7 +42,7 @@ node check-liveness.mjs --tracker --status=Evaluated,Applied,Responded,Assessmen
 
 ## Step 3 — Plan
 
-Before showing the plan, check that it looks real. When more than half of the checked postings read `expired`, or most of the expired ones share one host, the likelier cause is a network problem, a block, or an ATS change, not a wave of closures. Say so, and do not apply anything in this run: suggest re-running later, or checking one of them by hand with `node check-liveness.mjs '<url>'`.
+Before showing the plan, check that it looks real. When more than half of the checked postings read `expired`, or most of the expired ones share one host, the likelier cause is a network problem, a block, or an ATS change, not a wave of closures. Say so, and do not apply anything in this run: suggest re-running later, or checking one of them by hand with `node check-liveness.mjs '<url>'` (quoted as in Step 4).
 
 Show the plan in this order:
 
@@ -56,14 +56,14 @@ If nothing is planned in items 1 and 2, stop after the plan. Otherwise ask once:
 
 ## Step 4 — Apply (after the user says yes)
 
-1. **Inbox:** write the URLs of plan item 1 to a temp file and run `node check-liveness.mjs --file <tmpfile> --throttle`, this time without `--no-record`. It re-checks only those postings. For each one that reads `expired` it records the `skipped_expired` row in `data/scan-history.tsv` that keeps `scan.mjs` from queueing the posting again once `scan_history.recheck_after_days` passes, the same record `pipeline`'s Liveness sweep leaves. Then, for each URL it still reports `expired` (never `insufficient_content`), run `node inbox-skip.mjs --url "<url>" --pipeline "{INBOX}"`. It flips that entry's `- [ ]` to `- [x]` in place, under the pipeline lock `scan.mjs` takes, so a scan running at the same time cannot overwrite the change. The entry keeps its line, every field and its position; it is no longer open. Exit status 3 (already closed) and 4 (no longer an open Pending entry) change nothing: report them. A URL that no longer reads `expired` stays open: say so. Leave tracker rows to the next step even when the entry has one.
+1. **Inbox:** write the URLs of plan item 1 to a temp file and run `node check-liveness.mjs --file <tmpfile> --throttle`, this time without `--no-record`. It re-checks only those postings. For each one that reads `expired` it records the `skipped_expired` row in `data/scan-history.tsv` that keeps `scan.mjs` from queueing the posting again once `scan_history.recheck_after_days` passes, the same record `pipeline`'s Liveness sweep leaves. Then, for each URL it still reports `expired` (never `insufficient_content`), run `node inbox-skip.mjs --url '<url>' --pending-only --pipeline "{INBOX}"`. The URL came from a scanned page, so pass it in single quotes as shown, never double quotes, and write each `'` inside it as `'\''`: the shell must not expand anything in it. It flips that entry's `- [ ]` to `- [x]` in place, under the pipeline lock `scan.mjs` takes, so a scan running at the same time cannot overwrite the change. The entry keeps its line, every field and its position; it is no longer open. Exit status 3 (already closed) and 4 (no longer an open Pending entry) change nothing: report them. A URL that no longer reads `expired` stays open: say so. Leave tracker rows to the next step even when the entry has one.
 2. **Tracker:** for each row in plan item 2, and only those, run
 
    ```bash
    node set-status.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated --expect-row <hash>
    ```
 
-   with today's date, the note `check-liveness.mjs --discard-expired --apply` writes. Do not re-run the tracker sweep with `--apply`: it checks every `Evaluated` row again and would also discard a row that closed after the user saw the plan, which they never approved. `<hash>` is the row's `[expect-row …]` tag from Step 2. Under the tracker lock, `set-status.mjs` refuses the write when that row's status is neither `Evaluated` nor already `Discarded`, or any other cell changed since Step 2, so a tracker edit cannot redirect the discard to a different posting. A row that something else already moved to `Discarded` keeps that status and can still gain the closing note. Report a refused row and leave it. A row with no URL cell has its posting in its report, and the hash covers only the report cell, not the report: before writing such a row, read the report's `**URL:**` header again (`grep -m1 -o '\*\*URL:\*\*[[:space:]]*[^[:space:]]*' <report>`; the header can follow other text on its line, as in `**Score:** 4.1/5 | **URL:** https://…`) and skip the row, reporting it, when its URL is not the one the verdict line named in Step 2. Read the token the way the planner does: drop a trailing `,`, `.` or `;`, and a closing `)` with no opening one.
+   with today's date, the note `check-liveness.mjs --discard-expired --apply` writes. Do not re-run the tracker sweep with `--apply`: it checks every `Evaluated` row again and would also discard a row that closed after the user saw the plan, which they never approved. `<hash>` is the row's `[expect-row …]` tag from Step 2. Under the tracker lock, `set-status.mjs` refuses the write when that row's status is neither `Evaluated` nor already `Discarded` (a later state written after a date counts as the row's status), or any other cell changed since Step 2, so a tracker edit cannot redirect the discard to a different posting. A row that something else already moved to `Discarded` keeps that status and can still gain the closing note. Report a refused row and leave it. A row with no URL cell has its posting in its report, and the hash covers only the report cell, not the report: before writing such a row, read the report's `**URL:**` header again (`grep -m1 -o '\*\*URL:\*\*[[:space:]]*[^[:space:]]*' <report>`; the header can follow other text on its line, as in `**Score:** 4.1/5 | **URL:** https://…`) and skip the row, reporting it, when its URL is not the one the verdict line named in Step 2. Read the token the way the planner does: drop a trailing `,`, `.` or `;`, and a closing `)` with no opening one, then an autolink wrapper (a leading `<` and a trailing `>`).
 3. Report what changed: entries moved, rows discarded, rows refused and why.
 
 ## Unattended runs
@@ -71,7 +71,7 @@ If nothing is planned in items 1 and 2, stop after the plan. Otherwise ask once:
 In an unattended run (`modes/_shared.md` → **Unattended runs**), run Steps 0 to 3 and write nothing, unless the request carried `--apply`. Then end with:
 
 ```
-needs_confirmation: liveness inbox {url} {url}; rows #{num} #{num} read as closed - rerun with --apply, naming these
+needs_confirmation: liveness inbox {url} {url} in {INBOX}; rows #{num} #{num} read as closed - rerun with --apply, naming these
 ```
 
 With `--apply` in the request, the default is to apply Step 4, except when the Step 3 check found the plan suspect. Then write nothing and end with `needs_confirmation: liveness {k} of {total} postings read as closed, likely a block or network problem - check by hand, then rerun with --apply`.

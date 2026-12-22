@@ -12,6 +12,7 @@ for (const [cell, expected] of [
   ['Evaluated 2026-12-01, Rejected on 2026-12-02', 'Rejected'],
   ['Evaluated 2026-12-01, Rejected (on 2026-12-02)', 'Rejected'],
   ['Evaluated 2026-12-01 on 2026-12-02, Rejected', 'Rejected'],
+  ['Evaluated 2026-12-01, (on 2026-12-02), Rejected', 'Rejected'],
   ['**Evaluated** 2026-12-01 via referral', 'via referral'],
   ['Evaluated 2026-12-01', ''],
   ['Evaluated', ''],

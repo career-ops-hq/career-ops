@@ -812,27 +812,21 @@ if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(ol
 if (flags.expectRow !== null && trackerRowIdentity(target) !== flags.expectRow) {
   failWith(EXIT_AMBIGUOUS, 'row-changed', `Tracker #${target.num} changed since review; review it again before retrying`);
 }
+// A hand edit can put a second state behind the date: `Evaluated 2026-12-01,
+// Rejected` strips to `Evaluated`, while the row's real state is the later one.
+// So a cell's effective state is what follows its date, when that names a state.
+// Both sides are read the same way, so the dashboard, which sends the displayed
+// cell, passes for an unchanged row.
+const effectiveState = value => resolveCanonicalState(stateTextAfterDate(value), states) ?? statusKey(value);
+// A retry is exempt only when the row is already in effect what was asked for:
+// `Discarded 2026-12-01, Applied` is Applied, and a stale discard must not land.
 if (flags.expectStatus !== null
-    && (flags.keepStatus || statusKey(oldStatus) !== newStatus)
-    && statusKey(oldStatus) !== statusKey(flags.expectStatus)) {
+    && (flags.keepStatus || effectiveState(oldStatus) !== newStatus)
+    && (statusKey(oldStatus) !== statusKey(flags.expectStatus)
+      || effectiveState(oldStatus) !== effectiveState(flags.expectStatus))) {
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
     { currentStatus: oldStatus });
-}
-// A hand edit can put a second state behind the date: `Evaluated 2026-12-01,
-// Rejected` strips to `Evaluated`, so the comparison above would let a write
-// through over a row whose real state is terminal. Both sides are read the same
-// way, so the dashboard, which sends the displayed cell, passes for an
-// unchanged row and a plain `Evaluated` expectation does not.
-const effectiveState = value => resolveCanonicalState(stateTextAfterDate(value), states) ?? statusKey(value);
-if (flags.expectStatus !== null
-    && (flags.keepStatus || statusKey(oldStatus) !== newStatus)) {
-  const later = resolveCanonicalState(stateTextAfterDate(oldStatus), states);
-  if (later && later !== effectiveState(flags.expectStatus)) {
-    failWith(EXIT_AMBIGUOUS, 'status-changed',
-      `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
-      { currentStatus: oldStatus });
-  }
 }
 const rawLine = lines[target.lineIdx];
 const separator = trackerRowSeparator(rawLine);

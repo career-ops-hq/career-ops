@@ -19,7 +19,7 @@
  *   1  any other error: a --url that is not an http(s) posting URL, the
  *      pipeline lock held past its timeout, a read or write failure
  *
- * Run: node inbox-skip.mjs --url <url> [--undo] [--pipeline <path>]
+ * Run: node inbox-skip.mjs --url <url> [--undo] [--pending-only] [--pipeline <path>]
  * The default pipeline is data/pipeline.md under the data root, the file the
  * web inbox and the dashboard's Inbox read.
  */
@@ -45,24 +45,26 @@ export const SKIP_EXIT = Object.freeze({ UNCHANGED: 3, NOT_PENDING: 4 });
  * @param {boolean} done
  * @param {{ timeoutMs?: number, retryMs?: number, maxWaitMs?: number }} [lockOptions]
  *   passed to withPipelineLock; the defaults and their env overrides are its own
+ * @param {{ pendingOnly?: boolean }} [options] see applyInboxSkip
  */
-export function setInboxSkip(pipelinePath, url, done, lockOptions = {}) {
-  return setInboxSkipWithLock(pipelinePath, url, done, withPipelineLock, lockOptions);
+export function setInboxSkip(pipelinePath, url, done, lockOptions = {}, options = {}) {
+  return setInboxSkipWithLock(pipelinePath, url, done, withPipelineLock, lockOptions, options);
 }
 
 // ── CLI entry point ────────────────────────────────────────────────────────
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
-  const USAGE = 'Usage: node inbox-skip.mjs --url <url> [--undo] [--pipeline <path>]\n'
+  const USAGE = 'Usage: node inbox-skip.mjs --url <url> [--undo] [--pending-only] [--pipeline <path>]\n'
     + '  Skips the Pending row of data/pipeline.md whose first cell is <url> ("- [ ]" becomes "- [x]").\n'
     + '  --undo      flip it back to "- [ ]"\n'
+    + '  --pending-only  change only rows under a Pending heading; a file with none changes nothing\n'
     + '  --pipeline  the pipeline file (default: data/pipeline.md under the data root)\n'
     + '  Exit status: 0 changed, 3 nothing to change, 4 no Pending row with that URL first\n'
     + '  (or no pipeline.md), 1 other errors.';
   const VALUE_FLAGS = ['--url', '--pipeline'];
   // A mistyped --undo must not fall through to a Skip.
-  validateFlags(args, ['--undo', ...VALUE_FLAGS, '--help', '-h'], USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, ['--undo', '--pending-only', ...VALUE_FLAGS, '--help', '-h'], USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   const url = hasFlag(args, '--url') ? flagValue(args, '--url') : undefined;
   if (!url) {
@@ -76,7 +78,7 @@ if (isMainModule(import.meta.url)) {
 
   let result;
   try {
-    result = await setInboxSkip(pipeline, url, !undo);
+    result = await setInboxSkip(pipeline, url, !undo, {}, { pendingOnly: hasFlag(args, '--pending-only') });
   } catch (err) {
     console.error(`Could not ${undo ? 'undo the skip' : 'skip the row'}: ${err?.message ?? err}`);
     process.exit(1);

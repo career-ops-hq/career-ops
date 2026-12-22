@@ -53,7 +53,7 @@ test('only an expired verdict closes anything, and only Evaluated rows change st
 });
 
 test('liveness mode closes inbox entries under the pipeline lock and never hand-edits the tracker', () => {
-  assert.match(MODE, /node inbox-skip\.mjs --url "<url>" --pipeline "\{INBOX\}"/, 'the inbox write goes through the locked writer');
+  assert.match(MODE, /node inbox-skip\.mjs --url '<url>' --pending-only --pipeline "\{INBOX\}"/, 'the inbox write goes through the locked writer');
   assert.match(MODE, /under the pipeline lock `scan\.mjs` takes/);
   assert.match(MODE, /node check-liveness\.mjs --file <tmpfile> --throttle`, this time without `--no-record`/, 'an applied closure records skipped_expired, as the pipeline sweep does');
   assert.match(MODE, /Hand-edit `applications\.md`, or discard a row that was not in the plan/);
@@ -63,7 +63,7 @@ test('liveness mode closes inbox entries under the pipeline lock and never hand-
 
 test('the inbox writer and the history record the mode relies on still exist', () => {
   const skip = read('inbox-skip.mjs');
-  for (const flag of ['--url', '--pipeline']) assert.ok(skip.includes(`'${flag}'`), `inbox-skip.mjs no longer knows ${flag}`);
+  for (const flag of ['--url', '--pending-only', '--pipeline']) assert.ok(skip.includes(`'${flag}'`), `inbox-skip.mjs no longer knows ${flag}`);
   assert.ok(CHECKER.includes('skipped_expired'), 'check-liveness.mjs no longer records skipped_expired');
 });
 
@@ -72,7 +72,7 @@ test('a report-backed row is re-read before its discard, and an unattended appro
   assert.ok(MODE.includes("grep -m1 -o '\\*\\*URL:\\*\\*[[:space:]]*[^[:space:]]*'"), 'the recheck is not anchored to the start of the line');
   assert.doesNotMatch(MODE, /grep -m1 '\^/, 'an anchored grep misses `**Score:** 4.1/5 | **URL:** …`');
   assert.match(MODE, /the approval covers only those items/);
-  assert.match(MODE, /^needs_confirmation: liveness inbox \{url\} \{url\}; rows #\{num\} #\{num\} read as closed/m);
+  assert.match(MODE, /^needs_confirmation: liveness inbox \{url\} \{url\} in \{INBOX\}; rows #\{num\} #\{num\} read as closed/m);
 });
 
 test('liveness mode holds a suspect mass expiry and names its unattended default', () => {

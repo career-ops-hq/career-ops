@@ -142,3 +142,21 @@ for (const cell of [
     assert.match(r.stdout, /status-changed/);
   });
 }
+
+// The retry exemption reads the same effective state: a row whose cell starts
+// with the requested status but names a later one has not been written yet.
+test('--expect-status refuses a stale discard over "Discarded <date>, Applied"', t => {
+  const f = fixture(t, 'Discarded 2026-12-01, Applied');
+  const r = setStatus(f, ['--row', '42', 'Discarded', '--json', '--expect-status', 'Evaluated']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /status-changed/);
+  assert.equal(statusCell(f), 'Discarded 2026-12-01, Applied');
+});
+
+test('--expect-status refuses a plain row when the expected cell named a later state', t => {
+  const f = fixture(t, 'Evaluated');
+  const r = setStatus(f, ['--row', '42', 'Discarded', '--json', '--expect-status', 'Evaluated 2026-12-01, Rejected']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /status-changed/);
+  assert.equal(statusCell(f), 'Evaluated');
+});
