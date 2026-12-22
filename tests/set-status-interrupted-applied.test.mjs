@@ -94,15 +94,25 @@ test('a hand-written ledger spelling counts as Applied', (t) => {
   assert.equal(sandbox(t, { ledger, followups: PIN }).run('Applied').stderr, '');
 });
 
-test('the printed day is --on, then the notes, then the history', (t) => {
+test('a day is filled in only when the records agree on it', (t) => {
   const ledger = LEDGER_ROW.replace('2026-06-02', '2026-06-20');
   const day = (options, ...args) => sandbox(t, { ledger, ...options }).run('Applied', ...args)
-    .stderr.match(/--repair-followup --on (\S+)$/m)?.[1];
+    .stderr.match(/--repair-followup --on (.*)$/m)?.[1];
+  const notes = 'Applied 2026-06-05';
   assert.equal(day({}), '2026-06-20');
-  // A move recorded late: the notes hold the day the application was sent.
-  assert.equal(day({ notes: 'Applied 2026-06-05' }), '2026-06-05');
-  assert.equal(day({ notes: 'Applied 2026-06-05' }, '--on', '2026-06-03'), '2026-06-03');
+  assert.equal(day({ ledger: '', notes }), '2026-06-05');
+  assert.equal(day({ notes: 'Applied 2026-06-20' }), '2026-06-20');
   assert.equal(day({ notes: 'Applied 2026-02-31' }), '2026-06-20');
+  assert.equal(day({ notes }, '--on', '2026-06-03'), '2026-06-03');
+  // The log holds either the --on of the killed run or the day of the edit.
+  assert.match(day({ notes }), /^YYYY-MM-DD .*2026-06-05.*2026-06-20/);
+});
+
+test('the history command does not take its day from the notes', (t) => {
+  // They may still hold the day of an earlier application.
+  const line = (...args) => sandbox(t, { notes: 'Applied 2026-06-05', followups: PIN }).run('Applied', ...args).stderr;
+  assert.match(line(), /--repair-status-log --on YYYY-MM-DD/);
+  assert.match(line('--on', '2026-06-10'), /--repair-status-log --on 2026-06-10$/m);
 });
 
 test('nothing is claimed about a row whose number another row shares', (t) => {
@@ -116,6 +126,9 @@ test('nothing is claimed about a row whose number another row shares', (t) => {
     assert.match(stderr, /Several rows are #1, .* not checked/);
     assert.doesNotMatch(stderr, /--repair-/);
   }
+  const sb = sandbox(t, { extraRow: other });
+  sb.run('Applied', '--role', 'Engineer', '--repair-status-log', '--on', '2026-06-02');
+  assert.equal(sb.ledger(), '', 'a first entry could be read as the other row\'s');
 });
 
 test('a complete row is retried silently', (t) => {

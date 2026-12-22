@@ -869,7 +869,9 @@ let statusLogged = false;
 let statusLogRepaired = false;
 let statusLogRepair = null;
 let retriedApplied = false;
-let numberShared = false;
+// The ledger and the follow-ups know a row by its number only. When two rows
+// share it, neither can show which of them is missing something.
+const numberShared = rows.filter(row => row.num === target.num).length > 1;
 let statusLogMissing = false;
 let loggedAppliedDate = null;
 const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null;
@@ -1063,10 +1065,11 @@ try {
       console.error(`⚠ ${error}`);
     } else if (timeline.at(-1)?.to === 'Applied') {
       statusLogRepair = { attempted: true, repaired: false, reason: 'already-present' };
-    } else if (timeline.length === 0 && !flags.on) {
+    } else if (timeline.length === 0 && (!flags.on || numberShared)) {
       // No earlier ledger entry for this row: nothing proves a transition was
       // lost, so do not invent history from the tracker date alone. With --on
-      // the user states the day, so there is nothing to invent.
+      // the user states the day, so there is nothing to invent, unless the
+      // entry could be read as another row's.
       statusLogRepair = { attempted: true, repaired: false, reason: 'no-history' };
     } else {
       // Prefer an explicit event date, then the latest effective ledger date,
@@ -1100,9 +1103,6 @@ try {
   // row that gets a new note here is an ordinary edit, not a retry.
   retriedApplied = !undone && !flags.keepStatus && !flags.dryRun
     && newStatus === 'Applied' && !statusChanged && !noteChanged;
-  // The ledger and the follow-ups know a row by its number only. When two rows
-  // share it, neither can show which of them is missing something.
-  numberShared = rows.filter(row => row.num === target.num).length > 1;
   if (retriedApplied && !numberShared) {
     try {
       const last = readLedgerTimeline(target.num).at(-1);
@@ -1235,23 +1235,24 @@ if (retriedApplied && numberShared) {
   console.warn(`⚠ Several rows are #${target.num}, so its status log and follow-up were not checked. node verify-pipeline.mjs lists the rows and how to renumber one.`);
 }
 
-// Both commands carry the day of the application. Without it the follow-up is
-// counted from the row's own date, which is often the day it was evaluated.
-// The order is the seeder's: --on, the notes, the status cell. The ledger is
-// last, because a move recorded late is logged on the day it was recorded.
-if (statusLogMissing || followupMissing) {
+const retryCommand = `node set-status.mjs --row ${target.num} Applied`;
+const askDay = 'YYYY-MM-DD (the day you applied';
+if (statusLogMissing) {
+  // Only --on fills in the day. An Applied date in the notes may belong to an
+  // earlier application, and would put this move before the states in between.
+  console.warn(`⚠ #${target.num} is Applied, but the status log does not show that move. To record it: ${retryCommand} --repair-status-log --on ${flags.on || `${askDay})`}`);
+}
+if (followupMissing) {
+  // Without a day the follow-up is counted from the row's own date, which is
+  // often the day it was evaluated. The ledger may hold the --on of the killed
+  // run or just the day of the edit, so when the row says another day, ask.
   const { parseAppliedDate } = await import('./followup-cadence.mjs');
-  const notesDate = parseAppliedDate(await notesForRepair(target.num, authoredNotes), { requireValidCalendarDate: true });
-  const appliedDay = flags.on || notesDate || cellAppliedDate || loggedAppliedDate;
-  const command = `node set-status.mjs --row ${target.num} Applied`;
-  const day = appliedDay || 'YYYY-MM-DD';
-  const dayHint = appliedDay ? '' : ' (the day you applied)';
-  if (statusLogMissing) {
-    console.warn(`⚠ #${target.num} is Applied, but the status log does not show that move. To record it: ${command} --repair-status-log --on ${day}${dayHint}`);
-  }
-  if (followupMissing) {
-    console.warn(`⚠ #${target.num} has no follow-up. To schedule one: ${command} --repair-followup --on ${day}${dayHint}`);
-  }
+  const rowDay = parseAppliedDate(await notesForRepair(target.num, authoredNotes), { requireValidCalendarDate: true }) || cellAppliedDate;
+  const conflict = !flags.on && rowDay && loggedAppliedDate && rowDay !== loggedAppliedDate;
+  const day = conflict
+    ? `${askDay}: the tracker says ${rowDay}, the status log ${loggedAppliedDate})`
+    : flags.on || rowDay || loggedAppliedDate || `${askDay})`;
+  console.warn(`⚠ #${target.num} has no follow-up. To schedule one: ${retryCommand} --repair-followup --on ${day}`);
 }
 
 if (flags.json) {
