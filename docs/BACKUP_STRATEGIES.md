@@ -168,7 +168,7 @@ git clone https://github.com/career-ops-hq/career-ops.git ~/career-ops
 gh repo clone career-data ~/career-data
 cd ~/career-ops && npm install && npx playwright install chromium
 echo "$HOME/career-data" > .career-ops-data
-cp .env.example ~/career-data/.env   # the backup leaves .env out; fill in your keys again
+cp -n .env.example ~/career-data/.env   # the backup leaves .env out; -n keeps one you already filled in
 node doctor.mjs
 ```
 
