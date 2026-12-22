@@ -251,12 +251,14 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
       #f { background-image: \\75 rl(photo.png); }
       #g { background-image: url(photo\\20 image.png); }
       #h { color: red; } \\
+      #nbsp { background-image: url("\\a0 photo.png"); }
       @\\69mport "theme.css";
       @import "theme.css";
     </style></head><body>
       <p id="a">a</p><p id="b">b</p>
       <div id="d" style="background-image: url(photo.png); content: 'url(photo.png)'"></div>
       <div id="crlf" style="background-image: u\\72&#13;&#10;l(photo2.png)"></div>
+      <img id="nbspimg" src="&#160;photo.png" width="1" height="1">
       <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
         <image id="img" xlink:href="photo.svg" width="1" height="1"/>
         <filter><feImage id="fei" xlink:href="photo.svg"/></filter>
@@ -283,6 +285,8 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
       }),
     });
     const href = (name) => pathToFileURL(join(inputDir, name)).href;
+    assert.ok(scratch.includes(`#nbsp { background-image: url("${href('\u00a0photo.png')}"); }`), 'a leading NBSP is part of the CSS url(), not trimmed away');
+    assert.ok(scratch.includes(`<img id="nbspimg" src="${href('\u00a0photo.png')}"`), 'a leading NBSP in src is part of the path');
     assert.ok(scratch.includes(`#a { background-image: url("${href('photo.png')}"); }`), 'a relative url() is rewritten');
     assert.ok(scratch.includes('#b { content: "see url(photo.png)"; }'), 'a url( inside a string is not a URL token');
     assert.ok(scratch.includes('/* url(photo.png) in a comment */'), 'a url( inside a comment is not a URL token');

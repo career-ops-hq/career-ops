@@ -3001,7 +3001,8 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           base.remove();
         }
         const absolute = (value) => {
-          const trimmed = String(value || '').trim();
+          // Browser URL parsing strips only ASCII whitespace; a leading NBSP is part of the path.
+          const trimmed = String(value || '').replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
           if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
           try { return new URL(trimmed, resolvedBase).href; }
           catch { return null; }
