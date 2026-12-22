@@ -221,6 +221,41 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
   return key;
 }
 
+// Each dotted initialism as written ("s.a.", "n.a.s.a.", "g.m.b.h."), its
+// letters joined. The dots say which letters belong together, and the key
+// loses them: by the strip loop every dot is a space.
+const DOTTED_GROUP_RE = /(?<![\p{L}\p{N}])(?:\p{L}\.)+\p{L}?(?![\p{L}\p{N}])/gu;
+
+function dottedGroups(text) {
+  return [...text.matchAll(DOTTED_GROUP_RE)].map((match) => match[0].replace(/\./g, ''));
+}
+
+// The key without a dotted legal form at its end, or the key itself. A dotted
+// form reaches the strip loop as single letters ("acme s a"). It is stripped
+// only as whole groups from the end, the longest first: "Plan B S.A." keeps its
+// undotted "b", "Acme S.A.S." strips "sas" rather than "as", and "Acme
+// N.A.S.A." keeps every letter, since "nasa" spells no form and "S.A." is only
+// part of its group. A name made only of initials ("S.A.S.", "G.m.b.H.") is a
+// name, not a form, and stays.
+function stripDottedForm(key, groups) {
+  const tokens = key.split(' ');
+  if (tokens.every((token) => [...token].length === 1)) return key;
+  let run = 0;
+  while (run < tokens.length && [...tokens[tokens.length - 1 - run]].length === 1) run++;
+  const letters = tokens.slice(tokens.length - run).join('');
+  const tails = [];
+  let tail = '';
+  for (let i = groups.length - 1; i >= 0; i--) {
+    tail = groups[i] + tail;
+    if (!letters.endsWith(tail)) break;
+    tails.push(tail);
+  }
+  for (const form of tails.reverse()) {
+    if ([...form].length >= 2 && LEGAL_SUFFIXES.includes(form)) return tokens.slice(0, -[...form].length).join(' ');
+  }
+  return key;
+}
+
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
   const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(foldLatin1Accents(name));
@@ -241,7 +276,9 @@ function stripEdgeFormsAndCollect(name) {
     if (pre.startsWith(abbr) || pre.endsWith(abbr)) cjkForms.push(full);
   }
 
-  let key = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '))
+  const unparenthesized = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '));
+  const groups = dottedGroups(unparenthesized);
+  let key = unparenthesized
     .replace(/&/g, ' and ')
     // Letters and digits of ANY script, not just [a-z0-9]: the Latin-only
     // class DELETED every non-Latin name, so アクメ株式会社 and Яндекс both
@@ -262,6 +299,7 @@ function stripEdgeFormsAndCollect(name) {
   // one loop, so a mixed name ("Acme 株式会社 Inc", "株式会社ABC Co") strips
   // whichever end form is exposed next until none is left.
   let changed = true;
+  let dottedStripped = false;
   while (changed) {
     changed = false;
     const afterCjk = stripCjkEdgeForms(key, cjkForms);
@@ -276,6 +314,16 @@ function stripEdgeFormsAndCollect(name) {
         key = key.replace(re, '').trim();
         changed = true;
       }
+    }
+    // The dotted spelling of a form, once per name. companiesMatchIgnoringCorporateForm()
+    // joins the whole dotted tail into one word through collapseInitialisms(),
+    // so "Acme S.A. S.A." ("sasa") is no form there, and it is not stripped
+    // down to "acme" here either.
+    const undotted = dottedStripped ? key : stripDottedForm(key, groups);
+    if (undotted !== key) {
+      key = undotted;
+      dottedStripped = true;
+      changed = true;
     }
     // A legal form can expose "N.A." (already punctuation-folded to "n a").
     const afterNa = key.replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
