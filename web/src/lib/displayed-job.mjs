@@ -22,10 +22,11 @@ export function isDisplayedJob(value) {
  * job (one of several is enough), "moved" when the number belongs to another
  * row, "gone" when no row the app can read carries it. "gone" is a refusal too:
  * tracker.mjs matches the number cell alone, so it would still delete a row that
- * is too short to be read here, and nobody has seen which job that is.
+ * is too short to be read here, and nobody has seen which job that is. The
+ * number is compared as text, as tracker.mjs does: "05" is not row "5".
  */
 export function findDisplayedJob(applications, n, job) {
-  const rows = applications.filter((app) => Number(app.n) === Number(n));
+  const rows = applications.filter((app) => app.n === n);
   if (!rows.length) return "gone";
   return rows.some((app) => CELLS.every((cell) => (app[cell] ?? "") === job[cell])) ? "here" : "moved";
 }

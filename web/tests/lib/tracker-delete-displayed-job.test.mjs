@@ -123,6 +123,17 @@ test("a row too short for the page to read is not deleted in place of the displa
   assert.deepEqual(companies(), ["Fixture Alpha", "Fixture Gamma"]);
 });
 
+test("the row checked is the row tracker.mjs deletes: 05 is not 5", async () => {
+  const expectJob = await shown("2");
+  // Beta's number was padded by hand, and another job has the plain one.
+  writeFileSync(tracker, readFileSync(tracker, "utf8").replace("| 2 | 2026-02-02 |", "| 02 | 2026-02-02 |")
+    + "| 2 | 2026-03-01 | Fixture Gamma | Analyst | N/A | Evaluated | ❌ | - | |\n");
+  assert.equal((await post({ n: "2", expectJob })).status, 409);
+  assert.deepEqual(companies(), ["Fixture Alpha", "Fixture Beta", "Fixture Gamma"]);
+  assert.equal((await post({ n: "02", expectJob })).status, 200);
+  assert.deepEqual(companies(), ["Fixture Alpha", "Fixture Gamma"]);
+});
+
 test("an unusable expectJob is a 400, never a silently dropped guard", async () => {
   for (const expectJob of [null, "Fixture Beta", 2, [], {}, { company: "Fixture Beta" }]) {
     const { status, body } = await post({ n: "2", expectJob });
@@ -145,7 +156,8 @@ test("every delete button is given the job its page shows, and sends it both tim
   const src = (f) => readFileSync(new URL(`../../src/components/${f}`, import.meta.url), "utf8");
   const buttons = src("report-view.tsx").match(/<DeleteFromTracker\b[^>]*>/g);
   assert.ok(buttons.length > 0);
-  for (const b of buttons) assert.match(b, /job=\{displayedJob\(app\)\}/, b);
+  // app.n, not the number in the address: /pipeline/7 also opens a row numbered 007.
+  for (const b of buttons) assert.match(b, /n=\{app\.n\} job=\{displayedJob\(app\)\}/, b);
   const bodies = src("delete-from-tracker.tsx").match(/JSON\.stringify\([^)]*\)/g);
   assert.equal(bodies.length, 2);
   for (const b of bodies) assert.match(b, /expectJob: job/, b);

@@ -237,7 +237,7 @@ export async function ReportView({
                   {actions}
                   {app && canDelete && (
                     <div className="mt-8 border-t border-border pt-4 print:hidden">
-                      <DeleteFromTracker n={id} job={displayedJob(app)} />
+                      <DeleteFromTracker n={app.n} job={displayedJob(app)} />
                     </div>
                   )}
                   <ScoreLevers report={report} />
@@ -253,7 +253,7 @@ export async function ReportView({
                 {actions}
                 {app && canDelete && (
                   <div className="mt-8 border-t border-border pt-4 print:hidden">
-                    <DeleteFromTracker n={id} job={displayedJob(app)} />
+                    <DeleteFromTracker n={app.n} job={displayedJob(app)} />
                   </div>
                 )}
                 <ScoreLevers report={report} />
@@ -337,7 +337,7 @@ export async function ReportView({
           )}
           {app && canDelete && (
             <div className="mt-8 border-t border-border pt-4 print:hidden">
-              <DeleteFromTracker n={id} job={displayedJob(app)} />
+              <DeleteFromTracker n={app.n} job={displayedJob(app)} />
             </div>
           )}
         </div>
