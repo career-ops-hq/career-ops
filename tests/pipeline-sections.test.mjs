@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +138,7 @@ test('reconcile writes through a symlinked CAREER_OPS_PIPELINE to its target', {
   t.after(() => rmSync(lane, { recursive: true, force: true }));
   const target = join(lane, 'pipeline.md');
   writeFileSync(target, pipelineIn('Pending', 'Processed'));
+  chmodSync(target, 0o600);
   const link = join(root, 'lane-link.md');
   symlinkSync(target, link);
   const state = join(root, 'batch', 'batch-state.tsv');
@@ -146,6 +147,7 @@ test('reconcile writes through a symlinked CAREER_OPS_PIPELINE to its target', {
   const result = runTool('reconcile-pipeline.mjs', root, ['--state', state], { CAREER_OPS_PIPELINE: link });
   assert.equal(result.status, 0, describeSpawn(result));
   assert.ok(lstatSync(link).isSymbolicLink(), 'the link is still a link');
+  assert.equal(statSync(target).mode & 0o777, 0o600, 'the target keeps its mode');
   const out = readFileSync(target, 'utf8');
   assert.deepEqual(section(out, '## Pending'), [`- [ ] ${OPEN} | Initech | Analyst`]);
   const report = section(out, '## Processed')[0].match(/\]\(([^)]+)\)/)[1];

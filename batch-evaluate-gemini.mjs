@@ -594,16 +594,19 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
 
 // Applies the processed results to the CURRENT text of pipeline.md. A run takes
 // minutes and scan.mjs, plugins.mjs or agent-inbox.mjs may append to the file
-// meanwhile, so each result replaces the first line that still equals the
-// pending line it came from (`originals` is the start-of-run snapshot, indexed
-// like `results`). Every other line is kept as it is; a pending line that was
-// edited or removed during the run is reported in `unmatched`, not rewritten.
+// meanwhile, so each result replaces the first open Pending line that still
+// equals the pending line it came from (`originals` is the start-of-run
+// snapshot, indexed like `results`). An identical open row under Processed is
+// never a match: pendingOfferIndices did not select it. Every other line is
+// kept as it is; a pending line that was edited or removed during the run is
+// reported in `unmatched`, not rewritten.
 export function mergeProcessedLines(currentText, originals, results) {
   const lines = currentText.split('\n');
+  const open = new Set(pendingOfferIndices(lines, 0));
   const unmatched = [];
   for (const [lineIdx, res] of results.entries()) {
     if (!res.processed) continue;
-    const at = lines.indexOf(originals[lineIdx]);
+    const at = lines.findIndex((line, i) => open.has(i) && line === originals[lineIdx]);
     if (at === -1) {
       unmatched.push(originals[lineIdx].match(/https?:\/\/\S+/)?.[0] ?? originals[lineIdx].trim());
       continue;

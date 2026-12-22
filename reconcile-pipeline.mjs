@@ -119,9 +119,16 @@ if (!existsSync(PIPELINE_FILE)) {
 // A symlinked inbox (a lane file linked in) is written at its target: renaming
 // over the link would swap it for a copy and leave the inbox stale. Report links
 // are relative to that target, with the data root resolved the same way.
-const INBOX_IS_LINK = lstatSync(PIPELINE_FILE).isSymbolicLink();
-const PIPELINE_TARGET = INBOX_IS_LINK ? realpathSync(PIPELINE_FILE) : PIPELINE_FILE;
-const LINK_ROOT = INBOX_IS_LINK ? realpathSync(CAREER_OPS) : CAREER_OPS;
+// reconcile() calls this under the lock, so the read, the backup and the write
+// all use the target the link names at that moment, even if it was retargeted
+// after startup.
+function inboxTarget() {
+  const isLink = lstatSync(PIPELINE_FILE).isSymbolicLink();
+  return {
+    target: isLink ? realpathSync(PIPELINE_FILE) : PIPELINE_FILE,
+    linkRoot: isLink ? realpathSync(CAREER_OPS) : CAREER_OPS,
+  };
+}
 
 // Loaded only on --refilter: it pulls in scan.mjs and reads portals.yml.
 let refilter = null;
@@ -239,7 +246,8 @@ function pendingRows(text, section) {
 // appended in between — and the .pre-reconcile.bak, copied before they
 // landed, did not have them either.
 function reconcile() {
-  const source = readFileSync(PIPELINE_FILE, 'utf-8');
+  const { target, linkRoot } = inboxTarget();
+  const source = readFileSync(target, 'utf-8');
   const eol = source.includes('\r\n') ? '\r\n' : '\n';
   const lines = source.split(/\r?\n/);
 
@@ -316,7 +324,7 @@ function reconcile() {
     const pdf = resolvePdf(reportFile);
     const num = parseInt(done.reportNum, 10);
 
-    const reportLink = normalizeReportLink(`[${num}](reports/${reportFile})`, dirname(PIPELINE_TARGET), LINK_ROOT);
+    const reportLink = normalizeReportLink(`[${num}](reports/${reportFile})`, dirname(target), linkRoot);
     movedProcLines.push(formatPipelineRow([reportLink, url, company, role, score, `PDF ${pdf}`], { checked: true }));
     moved.push({ url, company, role, num, score });
     procUrls.add(key);
@@ -390,8 +398,10 @@ function reconcile() {
       return;
     }
   }
-  copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
-  writeFileAtomic(PIPELINE_TARGET, newContent);
+  copyFileSync(target, `${PIPELINE_FILE}.pre-reconcile.bak`);
+  // The rename would otherwise give the inbox the writer's default mode, which
+  // can open a private lane file to other local users.
+  writeFileAtomic(target, newContent, { mode: statSync(target).mode & 0o777 });
   console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
   if (refiltered.length) console.log(`🗒️  ${refiltered.length} removal${refiltered.length === 1 ? '' : 's'} logged to ${DISCARD_LOG}`);
 }
