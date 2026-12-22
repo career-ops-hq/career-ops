@@ -106,7 +106,7 @@ export function BetaBanner() {
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
         <button onClick={openReport} disabled={opening} aria-busy={opening || undefined} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 disabled:opacity-60 max-sm:min-h-[44px]">
-          {opening ? <Loader2 className="size-3 animate-spin" /> : <Bug className="size-3" />} {t("Report a bug")}
+          {opening ? <Loader2 className="size-3 motion-safe:animate-spin" /> : <Bug className="size-3" />} {t("Report a bug")}
         </button>
       </aside>
 

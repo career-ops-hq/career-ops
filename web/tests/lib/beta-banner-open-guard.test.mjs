@@ -24,8 +24,9 @@ test("only one Report a bug open is in flight at a time", () => {
   assert.ok(guardAt >= 0, "the pending guard is checked");
   assert.ok(collectAt > guardAt, "the guard runs before collect()");
   assert.match(openReport, /openingRef\.current = true;/);
-  // Released in a finally, so a failed collect() cannot leave the pill dead.
-  assert.match(openReport, /finally\s*\{[\s\S]*openingRef\.current = false;/);
+  // Released in a finally, so a failed collect() cannot leave the pill dead —
+  // the ref AND the busy state the pill reads.
+  assert.match(openReport, /finally\s*\{[\s\S]*openingRef\.current = false;[\s\S]*setOpening\(false\);/);
   assert.equal(openReport.split("setOpen(true)").length - 1, 1, "one open path, one setOpen(true)");
 });
 
@@ -35,4 +36,6 @@ test("the pill shows the pending open instead of looking inert", () => {
   assert.match(button, /disabled=\{opening\}/);
   assert.match(button, /aria-busy=\{opening \|\| undefined\}/);
   assert.match(button, /opening \? <Loader2/);
+  // Spinner respects prefers-reduced-motion, as the other spinners do.
+  assert.match(button, /motion-safe:animate-spin/);
 });
