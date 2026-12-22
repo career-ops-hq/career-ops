@@ -919,11 +919,34 @@ export async function mergeTracker(options = {}) {
       return false;
     };
     const asStored = String(existingNotes ?? '').trim();
-    return holds(asStored) || holds(asStored
-      .replace(/;\s*Location:[^;]*/gi, '')
-      // A report file name may hold one level of parentheses: `(senior)`.
-      .replace(/\s*Report:\s*\[\d+\]\((?:[^()]|\([^()]*\))*\)/gi, '')
-      .trim());
+    return holds(asStored) || holds(withoutReportLinks(asStored.replace(/;\s*Location:[^;]*/gi, '')).trim());
+  }
+
+  /**
+   * Notes with every `Report: [N](…)` link buildRow() adds removed. The link's
+   * destination is scanned for balanced parentheses (a report file name may
+   * hold them, at any depth) and `\` escapes; an unbalanced link is left as is.
+   *
+   * @param {string} notes
+   * @returns {string}
+   */
+  function withoutReportLinks(notes) {
+    let kept = '';
+    let rest = String(notes ?? '');
+    for (;;) {
+      const m = rest.match(/\s*Report:\s*\[\d+\]\(/i);
+      if (!m) return kept + rest;
+      let depth = 1;
+      let i = m.index + m[0].length;
+      for (; i < rest.length && depth > 0; i++) {
+        if (rest[i] === '\\') i++;
+        else if (rest[i] === '(') depth++;
+        else if (rest[i] === ')') depth--;
+      }
+      if (depth > 0) return kept + rest;
+      kept += rest.slice(0, m.index);
+      rest = rest.slice(i);
+    }
   }
 
   /**
@@ -2770,16 +2793,20 @@ export async function mergeTracker(options = {}) {
           const fillUrl = COLMAP.url != null && provenMatch
             && (isUnsetUrlCell(duplicate.url) || isAggregatorUrl(duplicate.url))
             && urlRoundTrips && !isAggregatorUrl(addition.url);
-          const identityNotes = [];
+          // The req reader takes the first req-like token in Notes, and a JD file
+          // name such as `acme-job-1234.md` reads as one. Both sides are read
+          // with their JD references removed, and the req number is written
+          // ahead of any JD reference, so the row reads the real one back.
+          const withoutJdRefs = (text) => String(text ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, '');
+          let reqClause = '';
+          let jdClause = '';
           if (provenMatch) {
-            // The req number goes first: the reader takes the first req-like
-            // token in Notes, and a JD file name such as `acme-job-1234.md` reads
-            // as one. It is read here with the JD clause removed for that reason.
-            const req = String(addition.notes ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, '').match(REQ_NUMBER_RE);
-            if (req && !extractReqNumber(duplicate.notes)) identityNotes.push(req[0].trim());
+            const req = withoutJdRefs(addition.notes).match(REQ_NUMBER_RE);
+            if (req && !extractReqNumber(withoutJdRefs(duplicate.notes))) reqClause = req[0].trim();
             const jdRef = jdReferenceNote(addition.notes);
-            if (jdRef && !jdReferenceNote(duplicate.notes)) identityNotes.push(`JD: ${jdRef}`);
+            if (jdRef && !jdReferenceNote(duplicate.notes)) jdClause = `JD: ${jdRef}`;
           }
+          const keepsIdentity = Boolean(reqClause || jdClause);
           if (fillUrl) {
             console.log(`   ↳ ${isUnsetUrlCell(duplicate.url) ? 'filled' : 'replaced'} #${duplicate.num}'s `
               + `${isUnsetUrlCell(duplicate.url) ? 'empty' : 'aggregator'} URL cell with ${addition.url}`);
@@ -2792,7 +2819,7 @@ export async function mergeTracker(options = {}) {
           }
           if (!recordsReport && !notesAlreadyHold(duplicate.notes, addition.notes)) {
             console.warn(
-              `⚠️  ${file}: its notes${identityNotes.length ? ', other than what identifies the posting,' : ''} `
+              `⚠️  ${file}: its notes${keepsIdentity ? ', other than what identifies the posting,' : ''} `
               + `were not written to #${duplicate.num} (an older evaluation `
               + `${reportNum == null ? 'with no report link' : 'of the report already on the row'}); `
               + 'add them with set-status --note if they still apply',
@@ -2810,7 +2837,7 @@ export async function mergeTracker(options = {}) {
               + '(the TSV is kept in merged/)',
             );
           }
-          if (writeNote || fillUrl || identityNotes.length) {
+          if (writeNote || fillUrl || keepsIdentity) {
             // A clause after a trailing Location label is joined with `; `, as
             // mergeNotes() does: the dashboard reads the label to the next `;`.
             const appendClause = (notes, clause) => {
@@ -2820,11 +2847,16 @@ export async function mergeTracker(options = {}) {
                 : (/\blocation:[^;]*$/i.test(prevNotes) ? `${prevNotes}; ${clause}` : `${base}. ${clause}`);
             };
             let notes = duplicate.notes;
-            for (const clause of identityNotes) notes = appendClause(notes, clause);
+            if (reqClause) {
+              const jdAt = String(notes ?? '').search(/(?:^|(?<=[;\s]))JD:\s*local:jds\//);
+              notes = jdAt === -1 ? appendClause(notes, reqClause)
+                : `${notes.slice(0, jdAt)}${reqClause}; ${notes.slice(jdAt)}`;
+            }
+            if (jdClause) notes = appendClause(notes, jdClause);
             if (writeNote) {
               notes = appendClause(notes, `Superseded report [${reportNum}] (older evaluation, ${additionDay}, ${newScore}/5)`);
             }
-            if (writeNote || identityNotes.length) warnNoteUnwritten(file, addition, notes);
+            if (writeNote || keepsIdentity) warnNoteUnwritten(file, addition, notes);
             const keptLine = buildRow({ ...duplicate, notes, ...(fillUrl ? { url: addition.url } : {}) });
             if (replaceTrackerLine(duplicate.raw, keptLine)) {
               const refreshed = parseAppLine(keptLine);

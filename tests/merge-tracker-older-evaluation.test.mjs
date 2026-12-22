@@ -617,3 +617,37 @@ ok('an older evaluation matched only by company and title keeps the row and does
     assert.match(run.output, /report 5 was not linked to #9: the match is not by its URL or report/);
   } finally { cleanup(env); }
 });
+
+ok('a replay with nested parentheses in the report file name and no Report column leaves the tracker unchanged', () => {
+  const env = makeEnv();
+  try {
+    writeFileSync(env.tracker, ['# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Notes | URL |', '|---|---|---|---|---|---|---|---|---|', ''].join('\n'));
+    writeFileSync(join(env.addDir, '7-fixture-co.tsv'), `${TSV_HEADER}\n${[7, '2026-12-07', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
+      '[7](reports/007-fixture-co-(lead-(platform)).md)', 'Remote', URL].join('\t')}\n`);
+    assert.equal(runMerge(env).status, 0);
+    const once = readFileSync(env.tracker, 'utf-8');
+    assert.match(once, /\(lead-\(platform\)\)\.md\)/);
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation keeps its req number on a row whose only req-like text is a JD file name', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9).replace('| fixture note |', '| fixture note; JD: local:jds/fixture-co-req-12345.md |')]);
+    addTsv(env, '9-fixture-co.tsv', {
+      num: 9, date: '2026-12-05', score: '3.0/5', report: 9, url: '',
+      notes: 'Req #R4455; JD: local:jds/fixture-co-req-12345.md',
+    });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(extractReqNumber(row.notes), 'R4455', `the row reads another req number: ${row.notes}`);
+    assert.equal((row.notes.match(/JD: local:jds\//g) || []).length, 1, row.notes);
+    assert.equal(row.score, '4.2/5');
+  } finally { cleanup(env); }
+});
