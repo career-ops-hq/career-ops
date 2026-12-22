@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { captureJd } from '../capture-jd.mjs';
+import { captureJd, captureName } from '../capture-jd.mjs';
 import { findCaptureForUrl } from '../jd-capture.mjs';
 
 // Isolate every Git subprocess, including production calls inheriting process.env.
@@ -110,6 +110,12 @@ test('a company or role that reads "note: url only" keeps its cell', async () =>
   const root = scratch({ pipeline: before });
   assert.equal((await captureJd({ url, text: 'JD', dataRoot: root })).archived, true);
   assert.equal(readPipeline(root), before);
+
+  // A report number shifts the cells by one.
+  const numbered = `## Pending\n\n- [ ] #7 | ${url} | Acme | note: url only\n`;
+  const other = scratch({ pipeline: numbered });
+  assert.equal((await captureJd({ url, text: 'JD', dataRoot: other })).archived, true);
+  assert.equal(readPipeline(other), numbered);
 });
 
 test('a retry after the row write failed drops the note and keeps the archive', async () => {
@@ -126,6 +132,20 @@ test('a retry after the row write failed drops the note and keeps the archive', 
   assert.deepEqual(rowLines(root), [`- [ ] ${url} | Acme | Engineer`]);
   assert.ok(readFileSync(first.capture, 'utf-8').includes('original'));
   assert.equal(readdirSync(path.join(root, 'jds')).length, 1);
+});
+
+test('a stored PDF is no reason to drop the note: archive-posting may still be writing it', async () => {
+  const root = scratch();
+  const url = 'https://acme.test/jobs/pdf';
+  await captureJd({ url, company: 'Acme', role: 'Engineer', dataRoot: root });
+  const before = readPipeline(root);
+  mkdirSync(path.join(root, 'jds'));
+  const pdf = captureName({ company: 'Acme', role: 'Engineer', url, date: '2026-11-12', ext: 'pdf' });
+  writeFileSync(path.join(root, 'jds', pdf), '');
+  const result = await captureJd({ url, text: 'JD', dataRoot: root });
+  assert.equal(result.archived, false);
+  assert.equal(readPipeline(root), before);
+  assert.deepEqual(readdirSync(path.join(root, 'jds')), [pdf]);
 });
 
 test('text with a NUL is refused before any write, for a new row and a queued one', async () => {

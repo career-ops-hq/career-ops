@@ -654,6 +654,9 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
   mkdirSync(jdsDir, { recursive: true });
   readdirSync(jdsDir);
   const stored = findCaptureForUrl(jdsDir, queuedUrl)?.path;
+  // A PDF is archive-posting's, which names the file before it is complete and
+  // removes it on failure, so it is no proof that the note is untrue.
+  if (stored && !stored.endsWith('.md')) return none;
   const capture = stored ? null : path.join(jdsDir, captureName({ company, role, url: queuedUrl, date }));
   if (capture) {
     atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false });
@@ -661,7 +664,8 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
 
   // Past URL, company and role only: a company or role can read the same.
   const cells = lines[at].split('|');
-  const note = cells.findIndex((cell, i) => i >= 3 && cell.trim() === 'note: url only');
+  const optional = /\]\s*#\d+\s*$/.test(cells[0]) ? 4 : 3; // a report number comes first
+  const note = cells.findIndex((cell, i) => i >= optional && cell.trim() === 'note: url only');
   if (note < 0) return { capture, files: capture ? [capture] : [] };
   const [removed] = cells.splice(note, 1);
   if (note === cells.length) cells[note - 1] = cells[note - 1].trimEnd() + (removed.endsWith('\r') ? '\r' : '');
