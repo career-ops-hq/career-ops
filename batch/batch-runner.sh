@@ -485,8 +485,12 @@ check_status_prerequisites() {
 
 # Initialize state file if it doesn't exist
 init_state() {
-  if [[ ! -f "$STATE_FILE" ]]; then
-    printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+  # -s, not -f: a full disk can leave the file without its header.
+  if [[ ! -s "$STATE_FILE" ]]; then
+    ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE" ) && return 0
+    # Half a header would pass for a whole one in the next run.
+    rm -f "$STATE_FILE"
+    return 1
   fi
 }
 
@@ -972,6 +976,9 @@ STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
 
 # Update or insert state for an offer.
 # Caller must hold the state lock (run_with_state_lock) while this runs.
+# Every write is checked: on a full disk an unchecked one renamed a cut-off
+# copy over the state file, and the offers behind the cut were forgotten. Set -e
+# does not help, as callers run this in an `if`.
 update_state_unlocked() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
 
@@ -985,9 +992,7 @@ update_state_unlocked() {
   error=${error//$'\n'/ }
   error=${error//$'\t'/ }
 
-  if [[ ! -f "$STATE_FILE" ]]; then
-    init_state
-  fi
+  init_state || return 1
 
   # A tmp file of its own per rewrite, beside the state file so mv stays a
   # rename. With one shared $STATE_FILE.tmp, two rewrites that overlapped
@@ -995,37 +1000,41 @@ update_state_unlocked() {
   local tmp
   tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
   chmod "$STATE_FILE_MODE" "$tmp" 2>/dev/null || true
-  local found=false
+  # In a subshell: after a failed write, bash 3.2 (macOS) keeps the text and
+  # puts it in front of the next thing it prints, which would be the first row
+  # of the retry.
+  if ! (
+    found=false
 
-  # Write header
-  head -1 "$STATE_FILE" > "$tmp"
+    # Write header
+    head -1 "$STATE_FILE" || exit 1
 
-  # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
-  # whitespace, so the two tabs around an empty cell (an empty error from a
-  # worker that died without output, or an empty completed_at/score written by
-  # reconcile_recovery_records) collapse into one and every later cell shifts
-  # left -- `retries` became the error text and the retry counter was lost.
-  # Read the line raw and split on \x1f after translating the tabs, as
-  # reconcile_recovery_records does.
-  while IFS= read -r sline; do
-    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
-    [[ "$sid" == "id" ]] && continue  # skip header
-    if [[ "$sid" == "$id" ]]; then
+    # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
+    # whitespace, so the two tabs around an empty cell (an empty error from a
+    # worker that died without output, or an empty completed_at/score written by
+    # reconcile_recovery_records) collapse into one and every later cell shifts
+    # left -- `retries` became the error text and the retry counter was lost.
+    # Read the line raw and split on \x1f after translating the tabs, as
+    # reconcile_recovery_records does. A last line with no newline counts too.
+    # The <<< needs a temp file, so a full disk can fail it as well.
+    while IFS= read -r sline || [[ -n "$sline" ]]; do
+      IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
+      [[ "$sid" == "id" ]] && continue  # skip header
+      if [[ "$sid" == "$id" ]]; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
+        found=true
+      else
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" || exit 1
+      fi
+    done < "$STATE_FILE"
+
+    if [[ "$found" == "false" ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
-      found=true
-    else
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" >> "$tmp"
+        "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
     fi
-  done < "$STATE_FILE"
-
-  if [[ "$found" == "false" ]]; then
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
-  fi
-
-  if ! mv -f "$tmp" "$STATE_FILE"; then
+  ) > "$tmp" || ! mv -f "$tmp" "$STATE_FILE"; then
     rm -f "$tmp"
     return 1
   fi
@@ -1067,8 +1076,12 @@ append_recovery_record() {
   mkdir -p "$RECOVERY_DIR" || return 1
   local rec
   rec=$(mktemp "$RECOVERY_DIR/rec-XXXXXX") || return 1
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" > "$rec"
+  # In a subshell for the reason update_state_unlocked gives.
+  ( printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" > "$rec" ) && return 0
+  # A cut-off record would be read back as another offer, or another status.
+  rm -f "$rec"
+  return 1
 }
 
 # A recovery record is ALWAYS older than whatever $STATE_FILE holds for the
@@ -1305,7 +1318,12 @@ reserve_report_num_unlocked() {
     echo "    ❌ reserve-report-num.mjs returned no report number for offer id=$id" >&2
     return 1
   fi
-  update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"
+  # A worker whose number is not in the state file is not found again if the
+  # run stops, so do not start one.
+  if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
+    release_report_num "$report_num"
+    return 1
+  fi
 
   printf '%s\n' "$report_num"
 }
