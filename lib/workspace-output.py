@@ -48,7 +48,7 @@ def open_parent(relative_path):
         raise
 
 
-def write_output(parent, name, content, mode, replace=False):
+def write_output(parent, name, content, mode, replace=False, exact_mode=False):
     temporary = None
     descriptor = None
     try:
@@ -56,6 +56,10 @@ def write_output(parent, name, content, mode, replace=False):
         descriptor = os.open(temporary_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              mode, dir_fd=parent)
         temporary = temporary_name
+        if exact_mode:
+            # Creation honours the umask, so it can only narrow the mode; a
+            # replaced file keeps the mode it had, as writeFileAtomic does.
+            os.fchmod(descriptor, mode)
         content = memoryview(content)
         while content:
             written = os.write(descriptor, content)
@@ -155,12 +159,18 @@ def update_manifest(relative_path, row):
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         except FileNotFoundError:
             existing = ""
+            mode, exact_mode = 0o666, False
         else:
             with os.fdopen(fd, "r", encoding="utf8") as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode):
                     raise ValueError("PDF manifest must be a regular file.")
                 existing = source.read()
-        write_output(parent, name, manifest_lines(existing, row).encode("utf8"), 0o666, replace=True)
+                # The rename replaces the file, so keep the mode the owner
+                # gave it: a narrowed data/pdf-index.tsv must not widen.
+                mode, exact_mode = stat.S_IMODE(info.st_mode), True
+        write_output(parent, name, manifest_lines(existing, row).encode("utf8"), mode,
+                     replace=True, exact_mode=exact_mode)
     finally:
         try:
             if lock is not None:

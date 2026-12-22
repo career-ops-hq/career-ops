@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pass, fail, rmSync, ROOT, NODE } from './helpers.mjs';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import { prepareCvSelection, selectionDigest } from '../lib/profile-cv-selection.mjs';
 
 const fixture = JSON.parse(readFileSync(join(ROOT, 'tests/fixtures/profile-cv-selection.json'), 'utf8'));
@@ -422,7 +422,7 @@ check('a PDF published under a swapped data ancestor cannot redirect its later m
     // The PDF itself is published and kept for recovery, but the row could not
     // be recorded: a protected generation reports that instead of exiting 0
     // with only a warning, so the caller never takes the CV for registered.
-    assert.notEqual(result.status, 0, describeSpawn(result));
+    assert.ok(exitedNonZero(result), describeSpawn(result, 'a protected manifest row that cannot be written must fail the run'));
     assert.match(result.stderr + result.stdout, /data\/pdf-index\.tsv row could not be written/);
     assert.equal(readFileSync(join(f.root, 'pdf-data-parent-swapped'), 'utf8'), 'yes');
     assert.equal(readFileSync(join(f.root, 'data-original/cv-v1.pdf'), 'utf8'), PDF);

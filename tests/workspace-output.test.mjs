@@ -1,7 +1,7 @@
 /** Descriptor-relative publication must survive races after path validation. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -223,6 +223,19 @@ if (process.platform !== 'win32') {
     updateWorkspaceManifest(manifest, manifestRow, f.root);
     assert.deepEqual(manifestLines(manifest), applyManifestRow([], manifestRow));
     assert.deepEqual(readdirSync(join(f.root, 'data')), ['pdf-index.tsv']);
+    assertOutsideUnchanged(f.outside);
+  }));
+
+  check('a manifest the owner narrowed keeps its mode when the row is rewritten', () => withFixture(f => {
+    const manifest = join(f.root, 'data/pdf-index.tsv');
+    updateWorkspaceManifest(manifest, manifestRow, f.root);
+    // 0640 differs from what a fresh 0666 creation leaves under a 022 or a 077
+    // umask, so the check fails when the replaced file's mode is dropped.
+    chmodSync(manifest, 0o640);
+    const next = { ...manifestRow, reportNum: '9' };
+    updateWorkspaceManifest(manifest, next, f.root);
+    assert.equal(statSync(manifest).mode & 0o777, 0o640, 'the replaced manifest keeps its mode');
+    assert.deepEqual(manifestLines(manifest), applyManifestRow(applyManifestRow([], manifestRow), next));
     assertOutsideUnchanged(f.outside);
   }));
 

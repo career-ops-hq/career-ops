@@ -3084,7 +3084,12 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
             let k = start + 1;
             while (k < text.length) {
               const ch = text[k];
-              if (ch === '\\') { k += 2; continue; }
+              if (ch === '\\') {
+                // A line continuation: backslash + LF, or the CRLF pair as one
+                // line break (CSS treats CR LF as a single newline).
+                k += text[k + 1] === '\r' && text[k + 2] === '\n' ? 3 : 2;
+                continue;
+              }
               if (ch === quote) return k + 1;
               if (ch === '\n' || ch === '\r' || ch === '\f') return k;
               k++;

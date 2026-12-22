@@ -258,6 +258,7 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
       <p id="a">a</p><p id="b">b</p>
       <div id="d" style="background-image: url(photo.png); content: 'url(photo.png)'"></div>
       <div id="crlf" style="background-image: u\\72&#13;&#10;l(photo2.png)"></div>
+      <div id="crlfstr" style="background-image: url(&quot;photo\\&#13;&#10;.png&quot;)"></div>
       <img id="nbspimg" src="&#160;photo.png" width="1" height="1">
       <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
         <image id="img" xlink:href="photo.svg" width="1" height="1"/>
@@ -298,6 +299,8 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
     assert.ok(scratch.includes(`^ url("${href('photo image.png')}")`) || scratch.includes(`url("${href('photo image.png')}")`), 'a hex escape in an unquoted url() keeps the space in the name');
     assert.ok(scratch.includes('#h { color: red; } \\\n'), 'a backslash before a newline does not stall the scanner');
     assert.ok(scratch.includes('u\\72') && scratch.includes(`(&quot;${href('photo2.png')}&quot;)`), 'a CRLF after a hex escape is consumed as one whitespace');
+    assert.ok(scratch.includes(`<div id="crlfstr" style="background-image: url(&quot;${href('photo.png')}&quot;)"></div>`),
+      'a backslash-CRLF line continuation inside a quoted url() is part of the string');
     assert.ok(scratch.includes(`style="background-image: url(&quot;${href('photo.png')}&quot;); content: 'url(photo.png)'"`), 'an inline style rewrites its url() and leaves the string alone');
     assert.ok(scratch.includes(`<image id="img" xlink:href="${href('photo.svg')}"`), 'an SVG <image> xlink:href is rewritten');
     assert.ok(scratch.includes(`<feImage id="fei" xlink:href="${href('photo.svg')}"`), 'an SVG <feImage> xlink:href is rewritten');
