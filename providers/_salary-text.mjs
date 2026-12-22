@@ -347,7 +347,7 @@ export function withoutReviewTiming(raw) {
 // Lakh and crore express magnitude. LPA already specifies an annual period.
 const PCM_MAGNITUDE = String.raw`(?:\s?[kK]|[^\S\r\n]*(?:lakhs?|lacs?|crores?|cr)\b)`;
 // "£10 000" and "£10'000" group thousands with a space or an apostrophe.
-const PCM_NUMBER = String.raw`(?:\d{1,3}(?:[ \u00a0\u202f'\u2019\u02bc]\d{3})+(?!\d)|\d[\d,.]*)`;
+const PCM_NUMBER = String.raw`(?:\d{1,3}(?:[ \u00a0\u2009\u202f'\u2019\u02bc]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d[\d,.]*)`;
 const PCM_FIGURE = String.raw`${PCM_NUMBER}(?:${PCM_MAGNITUDE})?`;
 // A three-letter "lac" is a magnitude suffix, even after a signed amount, and "pcm" is the
 // marker of the lower bound in "£2,000 pcm - £2,500 pcm".
