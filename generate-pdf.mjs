@@ -3000,9 +3000,21 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           catch { /* An invalid base falls back to the original document URL. */ }
           base.remove();
         }
+        // Browser URL parsing strips only ASCII whitespace, and only from the
+        // two ends: a leading NBSP is part of the path. Scanned inward from
+        // both ends in one pass each — a regex that backtracks over a long run
+        // of spaces is quadratic on an attribute like src="a   …   b".
+        const trimAscii = (value) => {
+          const text = String(value || '');
+          const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+          let start = 0;
+          let end = text.length;
+          while (start < end && isSpace(text[start])) start += 1;
+          while (end > start && isSpace(text[end - 1])) end -= 1;
+          return text.slice(start, end);
+        };
         const absolute = (value) => {
-          // Browser URL parsing strips only ASCII whitespace; a leading NBSP is part of the path.
-          const trimmed = String(value || '').replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '');
+          const trimmed = trimAscii(value);
           if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
           try { return new URL(trimmed, resolvedBase).href; }
           catch { return null; }
