@@ -506,7 +506,8 @@ export function withoutCityCountryCode(location, code) {
 /**
  * Two-letter codes of the countries the places in a location end in: a
  * three-letter code ("Ottawa, ON, CAN"), a country slot ("Bengaluru, KA, IN",
- * see countrySlot) or a well-known city's own code ("Pune, IN"). A location
+ * see countrySlot), a city's country code ("Paris, FR", see cityCountryCode) or
+ * a well-known city's own code ("Pune, IN"). A location
  * names a country this way without writing its name, so a location_filter
  * entry that names the country ("India") is read against these. A US state
  * code is no country here: "Dublin, OH", "Indianapolis, IN" and "Austin TX,
@@ -546,10 +547,33 @@ function foreignSlotEvidence(slot, code) {
   });
   const region = withoutWorkModeWords(head.at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
+  // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA",
+  // unless the slot's country has that region too: "Chennai, TN, IN" is Tamil Nadu.
+  if (USPS_STATE_CODES.has(region) && !REGIONS_LIKE_US_STATES.get(code)?.has(region)) return false;
   // Only the address the slot ends: the city and its region, the two parts
   // before the code once a postcode is set aside. "Vancouver, WA, San
   // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
   return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
+}
+// The country of a place that is only a city and a code: "Paris, FR", "Dublin, IE",
+// "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
+// that is also a region is read only when it is clearly the country. "St. John's, NL"
+// and "Adelaide, SA" are how Canadian and Australian places are written, so NL, PE,
+// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium. A
+// known city's own code ("Amsterdam, NL") is read by CITY_BEFORE_OWN_CODE.
+function cityCountryCode(segment) {
+  const parts = segment.split(',').filter((part) => withoutWorkModeWords(part));
+  if (parts.length !== 2) return '';
+  const token = withoutWorkModeWords(parts[1]);
+  if (!/^[a-z]{2}$/.test(token) || USPS_STATE_CODES.has(token)) return '';
+  const code = token === 'uk' ? 'GB' : token.toUpperCase();
+  if (!isAssignedCountryCode(code) || SLOT_REGIONS.get('CA').has(token) || token === 'sa') return '';
+  const city = fold(parts[0]);
+  for (const [country, regions] of SLOT_REGIONS) {
+    if (regions.has(token) && (CITIES_OF_COUNTRY.get(country)?.test(city)
+      || AMBIGUOUS_CITIES.some(c => c.codes.includes(country) && c.match.test(city)))) return '';
+  }
+  return code;
 }
 export function placeCountryCodes(location) {
   if (typeof location !== 'string') return [];
@@ -559,8 +583,12 @@ export function placeCountryCodes(location) {
   // keeps its slot in the first.
   for (const segment of location.split(/[;·|/]|\s(?:or|and|&)\s|\s[–—-]\s/)) {
     const slot = countrySlot(segment);
-    if (!slot) continue;
-    const code = slot.code.toUpperCase();
+    if (!slot) {
+      const code = cityCountryCode(segment);
+      if (code) codes.add(code);
+      continue;
+    }
+    const code = slot.code === 'uk' ? 'GB' : slot.code.toUpperCase();
     if (!isAssignedCountryCode(code)) continue;
     if (USPS_STATE_CODES.has(slot.code) && !foreignSlotEvidence(slot, code)) continue;
     codes.add(code);

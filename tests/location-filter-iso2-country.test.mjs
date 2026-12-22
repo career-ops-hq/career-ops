@@ -30,6 +30,29 @@ const PLACES = [
   ['Chennai, TN, 600001, IN', 'India'],
   ['Chennai, TN, 600001 (Hybrid), IN', 'India'],
   ['Toronto, ON, M5V 2T6, CA', 'Canada'],
+  // A city and its country code, with no region between them.
+  ['Paris, FR', 'France'],
+  ['Paris (Hybrid), FR', 'France'],
+  ['Paris, FR, Remote', 'France'],
+  ['Dublin, IE', 'Ireland'],
+  ['Basel, CH', 'Switzerland'],
+  ['Ghent, BE', 'Belgium'],
+  ['London, UK', 'United Kingdom'],
+  ['London, ENG, UK', 'United Kingdom'],
+  ['Dallas, US', 'United States'],
+  ['Vancouver, US', 'United States'],
+  ['Amsterdam, NL', 'Netherlands'],
+];
+
+// The code is the region of another country, not the country it also names.
+const REGION_PLACES = [
+  ["St. John's, NL", 'Netherlands'],
+  ['Saskatoon, SK', 'Slovakia'],
+  ['Charlottetown, PE', 'Peru'],
+  ['Adelaide, SA', 'Saudi Arabia'],
+  ['Berlin, BE', 'Belgium'],
+  ['München, BY', 'Belarus'],
+  ['Toronto, ON', 'Canada'],
 ];
 
 // Each of these names a US place, so a foreign country's entry leaves it alone.
@@ -57,6 +80,10 @@ const US_PLACES = [
   // A known foreign city in an earlier US address is not the slot's city.
   ['Vancouver, WA, San Francisco, CA', 'Canada'],
   ['Vancouver, WA - San Francisco, CA', 'Canada'],
+  // Nor is a city right before its own US state, with or without a ZIP code.
+  ['Vancouver, WA, CA', 'Canada'],
+  ['Vancouver, WA, 98660, CA', 'Canada'],
+  ['Vancouver, WA, 98660 (Hybrid), CA', 'Canada'],
   // DC, US and SF before the code are US too, not a foreign region.
   ['Remote - NY, DC, CA', 'Canada'],
   ['Remote (TX, DC, DE)', 'Germany'],
@@ -74,6 +101,13 @@ test('placeCountryCodes: the country a place ends in, never a US state', () => {
   assert.deepEqual(placeCountryCodes('Austin TX, US'), ['US']);
   for (const [place] of US_PLACES) assert.deepEqual(placeCountryCodes(place), [], place);
   for (const none of ['', 'Remote', null, undefined, 42]) assert.deepEqual(placeCountryCodes(none), [], String(none));
+});
+
+test('a region code of one country is not the country that shares it', () => {
+  for (const [place, country] of REGION_PLACES) {
+    assert.deepEqual(placeCountryCodes(place), [], place);
+    assert.equal(buildLocationFilter({ block: [country] })(place, undefined, 'Engineer'), true, `block ${country}: ${place}`);
+  }
 });
 
 test('allow, always_allow and block by country name read the two-letter code', () => {
