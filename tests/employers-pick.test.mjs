@@ -1,0 +1,285 @@
+// tests/employers-pick.test.mjs: employers-pick.mjs picks boards from the
+// employer registry into portals.yml: filters (AND), retired boards and
+// excluded systems left out, dedupe against portals.yml, preview by default, --write with a
+// backup, the --max cap, and a file whose comments survive.
+//
+// Every test works on a registry and a portals.yml in a temporary directory.
+//
+// Run:  node --test tests/employers-pick.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadYaml } from '../lib/yaml-document.mjs';
+import { run, nameMatches, parseArgs, backupStamp, EXCLUDED_ATS, USAGE } from '../employers-pick.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../employers-pick.mjs', import.meta.url));
+
+const row = (ats, board, careersUrl, name, extra = {}) => ({ ats, board, careers_url: careersUrl, name, ...extra, source: 'community', contribution: '2026-11-08-test', added: '2026-11-08' });
+const gh = (board, name, extra) => row('greenhouse', board, `https://job-boards.greenhouse.io/${board}`, name, { region: 'us', ...extra });
+const lever = (board, name, extra) => row('lever', board, `https://jobs.lever.co/${board}`, name, { region: 'us', ...extra });
+const ashby = (board, name, extra) => row('ashby', board, `https://jobs.ashbyhq.com/${board}`, name, extra);
+
+const ROWS = [
+  gh('vercel', 'Vercel', { website: 'vercel.com' }),
+  gh('acmerobotics', 'Acme Robotics', { website: 'acme-robotics.com', countries: ['US'] }),
+  gh('acmegone', 'Acme Gone', { retired: true, retired_reason: 'gone' }),
+  gh('twinco', 'Twin Co'),
+  gh('telefonica', 'Telefónica', { website: 'telefonica.com', countries: ['ES', 'BR'] }),
+  lever('acmelabs', 'Acme Labs', { website: 'acmelabs.io', countries: ['ES'] }),
+  lever('twinco', 'Twin Co'),
+  row('rippling', 'acmerip', 'https://ats.rippling.com/acmerip/jobs', 'Acme Payroll'),
+  row('phenom', 'careers.bigcorp.com', 'https://careers.bigcorp.com', 'Big Corp', { own_domain_mark: { mark: 'phenompeople-assets', checked_on: '2026-12-04' } }),
+  ...Array.from({ length: 30 }, (_, i) => ashby(`bulk${String(i + 1).padStart(2, '0')}`, `Bulk ${String(i + 1).padStart(2, '0')}`)),
+];
+
+const PORTALS = `# My portals: a comment that must survive.
+title_filter:
+  positive: ["Engineer"]  # keep this comment too
+
+tracked_companies:
+  # Vercel, written on the legacy host under another name.
+  - name: Vercel Inc
+    careers_url: https://boards.greenhouse.io/vercel
+    enabled: true
+
+  - name: Acme Labs
+    careers_url: https://example.com/careers
+    enabled: true
+
+# Trailing comment after the block.
+search_queries: []
+`;
+
+/** A registry and a portals.yml in a fresh temporary directory. */
+function fixture({ portals = PORTALS, rows = ROWS } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'employers-pick-'));
+  const boardsDir = join(dir, 'boards');
+  const byFile = new Map();
+  for (const r of rows) {
+    const f = join(boardsDir, r.ats, `${r.board[0].toLowerCase()}.ndjson`);
+    byFile.set(f, [...(byFile.get(f) ?? []), JSON.stringify(r)]);
+  }
+  for (const [f, lines] of byFile) { mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, lines.join('\n') + '\n'); }
+  const portalsPath = join(dir, 'portals.yml');
+  if (portals !== null) writeFileSync(portalsPath, portals);
+  const deps = { boardsDir, portalsPath, blacklistPath: join(dir, 'blacklist.md'), now: () => new Date('2026-12-11T10:20:30.456Z') };
+  return { dir, deps, portalsPath, go: (...args) => run(args, deps), done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+const json = async (fx, ...args) => {
+  const r = await fx.go(...args, '--json');
+  assert.equal(r.code, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+const urls = (list) => list.map((e) => e.careers_url);
+
+test('names match at the start of a word, ignoring case and accents', () => {
+  assert.ok(nameMatches('Telefónica', 'telefonica'));
+  assert.ok(nameMatches('Grupo Telefónica', 'TELEFÓNICA'));
+  assert.ok(nameMatches('Mistral AI', 'ai'));
+  assert.ok(nameMatches('Mistral AI', 'mistral ai'));
+  assert.ok(!nameMatches('Retail Co', 'ai'));
+  assert.ok(nameMatches('株式会社メルカリ', 'メルカリ'));
+});
+
+test('each filter selects, and several filters must all match', async () => {
+  const fx = fixture();
+  try {
+    assert.deepEqual(urls((await json(fx, '--name', 'acme')).new), ['https://job-boards.greenhouse.io/acmerobotics']);
+    assert.deepEqual(urls((await json(fx, '--website', 'https://www.telefonica.com/es')).new), ['https://job-boards.greenhouse.io/telefonica']);
+    assert.deepEqual(urls((await json(fx, '--ats', 'lever')).new), ['https://jobs.lever.co/twinco']);
+    // AND: acme + greenhouse is only Acme Robotics; acme + lever is only Acme Labs, which portals.yml has.
+    assert.deepEqual(urls((await json(fx, '--name', 'acme', '--ats', 'greenhouse')).new), ['https://job-boards.greenhouse.io/acmerobotics']);
+    const acmeLever = await json(fx, '--name=acme', '--ats=lever');
+    assert.deepEqual(urls(acmeLever.new), []);
+    assert.deepEqual(urls(acmeLever.already_in_portals), ['https://jobs.lever.co/acmelabs']);
+    assert.deepEqual(urls((await json(fx, 'telefonica', '--ats', 'lever')).new), []);
+    // Positional names: any of them.
+    assert.deepEqual(urls((await json(fx, 'telefonica', 'big corp')).new), ['https://careers.bigcorp.com', 'https://job-boards.greenhouse.io/telefonica']);
+  } finally { fx.done(); }
+});
+
+test('retired boards and boards on an excluded system are left out, and the output says so', async () => {
+  assert.deepEqual(Object.keys(EXCLUDED_ATS).sort(), ['bamboohr', 'icims', 'rippling', 'ukg', 'ultipro']);
+  const fx = fixture();
+  try {
+    const j = await json(fx, '--name', 'acme');
+    assert.equal(j.left_out.retired, 1);
+    assert.equal(j.left_out.terms, 1);
+    assert.deepEqual(j.left_out.terms_ats, ['rippling']);
+    const all = [...j.new, ...j.already_in_portals].map((e) => e.careers_url);
+    for (const left of ['https://job-boards.greenhouse.io/acmegone', 'https://ats.rippling.com/acmerip/jobs']) {
+      assert.equal(all.filter((u) => u === left).length, 0, `${left} is left out`);
+    }
+    const text = await fx.go('--name', 'acme');
+    assert.match(text.stdout, /Left out 1 board on Rippling: its terms of use do not allow automated access\./);
+    const ripOnly = await fx.go('--ats', 'rippling');
+    assert.equal(ripOnly.code, 0);
+    assert.match(ripOnly.stdout, /Nothing to add\./);
+  } finally { fx.done(); }
+});
+
+test('--country is not an option: no text names it, and the command refuses it', () => {
+  assert.doesNotMatch(USAGE, /country|countries|[Pp]rohibit|Retired rows|on rippling/);
+  assert.match(USAGE, /Rippling, iCIMS, UKG\nor BambooHR/);
+  const r = spawnSync(process.execPath, [SCRIPT, '--country', 'es'], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /--country/);
+});
+
+test('boards already in portals.yml are skipped by canonical board and by name; one board per name', async () => {
+  const fx = fixture();
+  try {
+    const v = await json(fx, 'vercel');
+    assert.deepEqual(urls(v.already_in_portals), ['https://job-boards.greenhouse.io/vercel'], 'legacy boards.greenhouse.io URL is the same board');
+    const twins = await json(fx, 'twin co');
+    assert.deepEqual(urls(twins.new), ['https://job-boards.greenhouse.io/twinco'], 'stable order: name, then careers_url');
+    assert.deepEqual(urls(twins.left_out.same_name), ['https://jobs.lever.co/twinco']);
+    assert.deepEqual(twins.already_in_portals, []);
+  } finally { fx.done(); }
+});
+
+test('an own-domain board gets its provider, so the scanner reads it with the right one', async () => {
+  const fx = fixture();
+  try {
+    const j = await json(fx, 'big corp');
+    assert.deepEqual(j.new, [{ name: 'Big Corp', ats: 'phenom', careers_url: 'https://careers.bigcorp.com', provider: 'phenom' }]);
+    const plain = await json(fx, 'telefonica');
+    assert.equal(plain.new[0].provider, undefined);
+  } finally { fx.done(); }
+});
+
+test('a row whose careers_url is not its canonical board URL, or that no provider reads, is never picked', async () => {
+  const fx = fixture({ rows: [
+    ...ROWS,
+    row('greenhouse', 'probemeta', 'http://169.254.169.254/latest/meta-data/', 'Probe Meta', { region: 'us' }),
+    row('phenom', 'careers.probelocal.com', 'http://127.0.0.1:8080/', 'Probe Local'),
+  ] });
+  try {
+    const j = await json(fx, 'probe');
+    assert.deepEqual(j.new, []);
+    assert.deepEqual(urls(j.left_out.no_reader).sort(), ['http://127.0.0.1:8080/', 'http://169.254.169.254/latest/meta-data/']);
+    assert.ok(j.left_out.no_reader.every((e) => e.provider === undefined));
+  } finally { fx.done(); }
+});
+
+test('preview is the default and writes nothing', async () => {
+  const fx = fixture();
+  try {
+    const r = await fx.go('acme', 'telefonica');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^4 boards match\. 1 is already in portals\.yml\. 2 would be added \(run again with --write\)\.$/m);
+    assert.match(r.stdout, /^Left out 1 board on Rippling: its terms of use do not allow automated access\.$/m);
+    assert.match(r.stdout, /\+ Acme Robotics {2}greenhouse {2}https:\/\/job-boards\.greenhouse\.io\/acmerobotics/);
+    assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
+    assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml']);
+  } finally { fx.done(); }
+});
+
+test('--write adds the entries, keeps every comment, leaves a backup, and a second run adds nothing', async () => {
+  const fx = fixture();
+  try {
+    const r = await fx.go('acme', 'telefonica', 'big corp', '--write');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /3 added to portals\.yml\./);
+    const text = readFileSync(fx.portalsPath, 'utf8');
+    for (const c of ['# My portals: a comment that must survive.', '# keep this comment too', '# Vercel, written on the legacy host under another name.', '# Trailing comment after the block.']) assert.ok(text.includes(c), c);
+    const doc = loadYaml(text);
+    assert.deepEqual(doc.tracked_companies.map((e) => e.name), ['Vercel Inc', 'Acme Labs', 'Acme Robotics', 'Big Corp', 'Telefónica']);
+    assert.deepEqual(doc.tracked_companies[3], { name: 'Big Corp', careers_url: 'https://careers.bigcorp.com', provider: 'phenom', enabled: true });
+    assert.deepEqual(doc.search_queries, []);
+    const bak = join(fx.dir, `portals.yml.bak-${backupStamp(new Date('2026-12-11T10:20:30.456Z'))}`);
+    assert.equal(backupStamp(new Date('2026-12-11T10:20:30.456Z')), '2026-12-11T102030456Z');
+    assert.equal(readFileSync(bak, 'utf8'), PORTALS);
+    assert.ok(!readdirSync(fx.dir).some((f) => f.includes('.tmp-')), 'no temp file left behind');
+
+    const again = await fx.go('acme', 'telefonica', 'big corp', '--write', '--json');
+    assert.equal(again.code, 0, again.stderr);
+    const j = JSON.parse(again.stdout);
+    assert.equal(j.new.length, 0);
+    assert.equal(j.written, false);
+    assert.equal(readFileSync(fx.portalsPath, 'utf8'), text);
+  } finally { fx.done(); }
+});
+
+test('--write refuses, without truncating, when the new boards pass --max', async () => {
+  const fx = fixture();
+  try {
+    const r = await fx.go('--ats', 'ashby', '--write');
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /Not written: 30 boards would be added, more than --max 25\. Narrow the filter, or raise --max \(100 at most\)\. portals\.yml is unchanged\./);
+    assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
+    assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml'], 'no backup either');
+    const preview = await fx.go('--ats', 'ashby');
+    assert.equal(preview.code, 0);
+    assert.match(preview.stdout, /30 would be added: more than --max 25\./);
+    assert.match(preview.stdout, /\.\.\.and 5 more/);
+    const raised = await fx.go('--ats', 'ashby', '--max', '30', '--write');
+    assert.equal(raised.code, 0, raised.stderr);
+    assert.equal(loadYaml(readFileSync(fx.portalsPath, 'utf8')).tracked_companies.length, 32);
+  } finally { fx.done(); }
+});
+
+test('--max above 100, or not a whole number, is rejected; no filter is a usage error', async () => {
+  for (const bad of ['101', '0', '2.5', 'ten']) {
+    const p = parseArgs(['--name', 'acme', '--max', bad]);
+    assert.ok('error' in p, bad);
+    assert.match(p.error, /--max must be a whole number from 1 to 100/);
+  }
+  assert.equal(/** @type {any} */ (parseArgs(['--name', 'acme', '--max', '100'])).max, 100);
+  const fx = fixture();
+  try {
+    const none = await fx.go('--write');
+    assert.equal(none.code, 1);
+    assert.match(none.stderr, /Give at least one filter/);
+    assert.match(none.stderr, /Usage: node employers-pick\.mjs/);
+    const over = await fx.go('acme', '--max', '101', '--write');
+    assert.equal(over.code, 1);
+    assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
+  } finally { fx.done(); }
+});
+
+test('a missing portals.yml is an error and is not created', async () => {
+  const fx = fixture({ portals: null });
+  try {
+    const r = await fx.go('acme', '--write');
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /portals\.yml not found at .*Run onboarding first/);
+    assert.ok(!existsSync(fx.portalsPath));
+  } finally { fx.done(); }
+});
+
+test('a company on the blacklist is left out', async () => {
+  const fx = fixture();
+  try {
+    writeFileSync(fx.deps.blacklistPath, '| Company | Reason |\n|---|---|\n| Acme Robotics | no |\n');
+    const j = await json(fx, 'acme');
+    assert.deepEqual(j.new, []);
+    assert.deepEqual(j.left_out.blacklisted, ['Acme Robotics']);
+  } finally { fx.done(); }
+});
+
+test('the CLI: --help exits 0, an unknown flag and no filter exit 1, a missing portals.yml is reported', () => {
+  const base = mkdtempSync(join(tmpdir(), 'employers-pick-cli-'));
+  try {
+    const env = { ...process.env, CAREER_OPS_ROOT: base, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' };
+    const go = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: base, env, encoding: 'utf8', timeout: 60_000 });
+    const help = go('--help');
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage: node employers-pick\.mjs/);
+    const bad = go('--nmae', 'x');
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /unrecognized flag\(s\): --nmae/);
+    const none = go();
+    assert.equal(none.status, 1);
+    assert.match(none.stderr, /Give at least one filter/);
+    const missing = go('vercel', '--write');
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /portals\.yml not found at /);
+    assert.ok(!existsSync(join(base, 'portals.yml')));
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

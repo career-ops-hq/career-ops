@@ -214,6 +214,18 @@ test('a fresh install with no tracker gets one holding the imported rows', () =>
   });
 });
 
+test('a fresh install importing rows with no links still gets a URL column', () => {
+  // The tracker outlives the import: later evaluations dedup on the URL column.
+  const csv = 'Company,Title,Date Applied\nAcme Example,Analyst,2026-04-03\n';
+  withRoot({ tracker: null, csv }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(fx.trackerPath, 'utf-8');
+    assert.ok(text.split('\n').includes(HEADER), text);
+    assert.equal(rowsOf(text).length, 1);
+  });
+});
+
 test('slash dates read day first when the file proves it', () => {
   const csv = 'Company,Title,Date Applied\nAcme Example,Analyst,03/04/2026\nGlobex Example,Engineer,25/04/2026\n';
   withRoot({ csv }, (fx) => {

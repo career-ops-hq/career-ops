@@ -86,7 +86,7 @@ export async function fromKnownApi(url, fetchJd) {
     // JSON-LD description with a partial one, so it is a miss.
     if (result.text.length === 20_001 && result.text.endsWith('\u2026')) return null;
     const text = result.title ? `${result.title}\n\n${result.text}` : result.text;
-    return { text, method: `ats-api:${result.ats}` };
+    return { text, locationSource: result.text, method: `ats-api:${result.ats}` };
   } catch {
     return null;
   }
@@ -141,11 +141,38 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   const pageUsable = !offDocument && !ambiguous;
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
+  let ld = null;
+  const fromPage = () => {
+    ld = pageUsable ? fromLdJson(html) : null;
+    return ld;
+  };
   const chain = await runRescueChain(
-    [() => (pageUsable ? fromLdJson(html) : null), () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
+    [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  return { ...chain, pageUnusable: !pageUsable };
+  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]) };
+}
+
+/**
+ * Every `Location:` line a structured source carries in its header block (the ATS API's
+ * `Location: x` or JSON-LD's `**Location:** x`), as `Location: x`, in source order. Only the
+ * header (the text before the first blank line) counts: a `Location:` line in the description
+ * body is prose, not the posting's location.
+ * @param {Array<{ text?: string, locationSource?: string } | null | undefined>} candidates
+ * @returns {string[]}
+ */
+export function structuredLocationLines(candidates) {
+  const lines = [];
+  for (const c of candidates) {
+    // A titled API result prepends the title block to its text; its own header is the untitled text.
+    const source = typeof c?.locationSource === 'string' ? c.locationSource : c?.text;
+    if (typeof source !== 'string') continue;
+    const header = source.split(/\r?\n[ \t]*\r?\n/, 1)[0];
+    const m = /^(?:\*\*Location:\*\*|Location:)[ \t]*(\S.*)$/m.exec(header);
+    const line = m ? `Location: ${m[1].trim()}` : null;
+    if (line && !lines.includes(line)) lines.push(line);
+  }
+  return lines;
 }
 
 async function main() {
@@ -189,6 +216,33 @@ Options:
     // Off-document or ambiguous page and no JD from the API: the runner must not keep the page's text.
     process.stdout.write('0\tpage-unusable\n');
     process.exit(4);
+  }
+
+  if (!found && !thin && chain.locationLines.length) {
+    // The page's own text is kept, but a server-rendered page can hold its address only in
+    // attributes or structured data the strip drops (SmartRecruiters' header). Put the
+    // structured Location line on top so the worker can check the commute.
+    let kept = '';
+    try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
+    // The first source whose place the kept text does not already show, preferring the one
+    // that spells out the others (a street address over its city).
+    const place = (line) => line.slice('Location: '.length);
+    const shown = (line) => new RegExp(`(?<![\\p{L}\\p{N}])${place(line).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
+    const eligible = chain.locationLines.filter((line) => !shown(line));
+    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
+    if (kept.trim() && locationLine) {
+      const text = `${locationLine}\n\n${kept}`;
+      const tmp = `${outFile}.rescue-${process.pid}`;
+      try {
+        fs.writeFileSync(tmp, text);
+        renameSyncWithRetry(tmp, outFile);
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
+        throw err;
+      }
+      process.stdout.write(`${wordCount(text)}\tlocation\n`);
+      return;
+    }
   }
 
   if (!found) {

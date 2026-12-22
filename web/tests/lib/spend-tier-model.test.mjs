@@ -24,6 +24,7 @@ test("spendTierFrom follows the documented resolution", () => {
   assert.equal(spendTierFrom("spend_tier: turbo\n"), "standard", "invalid value");
   assert.equal(spendTierFrom("spend_tier: [economy]\n"), "standard", "non-string value");
   assert.equal(spendTierFrom(null), "standard", "no profile");
+  assert.equal(spendTierFrom("# spend_tier: economy\n"), "standard", "comment-only profile");
 });
 
 test("claude runs get the tier's model through ANTHROPIC_MODEL", () => {

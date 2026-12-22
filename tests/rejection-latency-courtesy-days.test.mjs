@@ -31,7 +31,7 @@ function scratch(profileYaml) {
 test('a --courtesy-days that is not a positive integer is refused', () => {
   const { root, run } = scratch();
   try {
-    for (const value of ['abc', '2.5', '-5', '0', '10x']) {
+    for (const value of ['abc', '2.5', '-5', '0', '10x', '9007199254740993', '9'.repeat(400)]) {
       const r = run('--courtesy-days', value);
       assert.equal(r.status, 2, `--courtesy-days ${value}: exit ${r.status}\n${r.stdout}${r.stderr}`);
       assert.match(r.stderr, /--courtesy-days must be a positive integer/, r.stderr);
