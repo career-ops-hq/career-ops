@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+
 import {
   computeAllIn, matchGap, resolvePackageConstants, readPackageConstants, currentPackage, buildResult,
 } from '../all-in-comp.mjs';
@@ -159,4 +161,45 @@ test('a zero current total keeps the dollar delta and reports no percentage', ()
   assert.equal(r.delta.dollars, r.allIn);
   assert.equal(r.delta.percent, null);
   assert.equal(r.verdict, null);
+});
+
+test('profile figures written as money or a percent are read, not dropped', () => {
+  const c = resolvePackageConstants({
+    current: { base: '$140,000', bonus_pct: '10%', match_pct: '4 %', pto_days: '20', commute_days: 2 },
+    match_baseline_pct: '3%',
+  });
+  assert.deepEqual(c.current, { base: 140000, bonusPct: 10, matchPct: 4, ptoDays: 20, commuteDays: 2 });
+  assert.equal(c.matchBaselinePct, 3);
+  assert.equal(resolvePackageConstants({ current: { base: '140K', match_pct: '6%' } }).matchBaselinePct, 6);
+  assert.equal(resolvePackageConstants({ current: { base: '', bonus_pct: '  ' } }).current.base, null);
+});
+
+test('a profile figure that does not read as one number throws instead of reading as missing', () => {
+  for (const current of [{ base: '$11,000/month' }, { base: '$140K-160K' }, { base: 'TBD' }, { base: 140000, bonus_pct: 'ten' }, { base: 140000, bonus_pct: '%' }]) {
+    assert.throws(() => resolvePackageConstants({ current }), /compensation\.current\.(base|bonus_pct) value/, JSON.stringify(current));
+  }
+  assert.throws(() => resolvePackageConstants({ current: { match_pct: 6 }, match_baseline_pct: '%' }), /compensation\.match_baseline_pct value/);
+});
+
+test('the CLI compares against a current package written as money and percent strings', () => {
+  const profile = ['compensation:', '  current:', '    base: "$140,000"', '    bonus_pct: "10%"', ''].join('\n');
+  withProfile(profile, (root) => {
+    const r = run(['--base', '150000', '--bonus', '10', '--json'], root);
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.current.components.base, 140000);
+    assert.equal(out.current.components.bonusPct, 10);
+    assert.equal(out.current.allIn, 154000);
+    assert.equal(out.delta.dollars, 11000);
+  });
+});
+
+test('the CLI reports an unreadable current base as an error, not as no current package', () => {
+  const profile = ['compensation:', '  current:', '    base: "$11,000/month"', ''].join('\n');
+  withProfile(profile, (root) => {
+    const r = run(['--base', '150000', '--summary'], root);
+    assert.ok(exitedNonZero(r), describeSpawn(r, 'expected the unreadable base to be refused'));
+    assert.match(r.stderr, /compensation\.current\.base value "\$11,000\/month" is not a single annual amount/);
+    assert.doesNotMatch(r.stdout, /No current package/);
+  });
 });
