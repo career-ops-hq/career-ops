@@ -54,6 +54,17 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.equal(r.url, 'https://acme.test/jobs/1');
   });
 
+  test('a trailing column no field claims is not folded into Notes', () => {
+    // A user's own `| Contact |` column is a real column even though no field
+    // maps to it, so a row is not "too wide" just because the map stops at
+    // Notes. Folding on the map's highest index swallowed that column (the
+    // merge-tracker Via-migration cases caught it in CI).
+    const header = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | Contact |';
+    const row = '| 7 | 2026-10-12 | Acme | Engineer | 4.0/5 | Applied | ❌ | — | Recruiter promised an interview | recruiter@example.test |';
+    const r = parse([header, row], row);
+    assert.equal(r.notes, 'Recruiter promised an interview', 'Notes keeps its own value');
+  });
+
   test('a row with no stray pipe is untouched', () => {
     const row = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) | asked about C++ | https://acme.test/jobs/1 |';
     const r = parse([HEADER, row], row);
