@@ -282,6 +282,31 @@ test('a local period written before a "pcm" figure keeps the band', () => {
   }
 });
 
+test('a local period that belongs to a figure keeps the band over a later English word', () => {
+  assert.deepEqual(range('€45.000 – 60.000 por año, £2,500 per month'), [45000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('€60.000 - €70.000 brutto pro Jahr (€5.000 monthly)'), [60000, 70000, 'EUR', 'year']);
+  assert.deepEqual(range('45.000 - 50.000 € brut/an, paid monthly'), [45000, 50000, 'EUR', 'year']);
+  assert.deepEqual(range('EUR 45.000 - 50.000 al año, paid biweekly'), [45000, 50000, 'EUR', 'year']);
+  assert.deepEqual(range('€2.500 - €3.000 al mes, 14 payments per year'), [30000, 36000, 'EUR', 'year']);
+  assert.deepEqual(range('€20 - €25 pro Stunde, €3.500 per month'), [20, 25, 'EUR', 'hour']);
+  // The label in front of a figure names its period too.
+  assert.deepEqual(range('Salario anual: €45.000 – 60.000, £2,500 per month'), [45000, 60000, 'EUR', 'year']);
+  assert.deepEqual(range('Monatsgehalt €3.000 - €3.500, reviewed per year'), [36000, 42000, 'EUR', 'year']);
+  // Payroll wording counts only when nothing else names a period.
+  assert.deepEqual(range('Paid monthly: €60.000 al año'), [60000, 60000, 'EUR', 'year']);
+});
+
+test('a local period that counts something else leaves the English word in charge', () => {
+  for (const lead of ['30 días al año, ', '30 Tage Urlaub pro Jahr, ', 'Salario: 14 pagas al año, ', 'Bonus jährlich, ']) {
+    for (const period of ['per month', 'pcm']) {
+      const text = `${lead}€3.000 ${period}`;
+      assert.deepEqual(range(text), [36000, 36000, 'EUR', 'year'], text);
+    }
+  }
+  // The period of a bonus is not the period of the pay beside it.
+  assert.deepEqual(range('€3.000 - €3.500 plus bonus jährlich, per month'), [36000, 42000, 'EUR', 'year']);
+});
+
 test('an English cadence before a "pcm" figure is judged as before "per month"', () => {
   // Payroll wording, a yearly bonus and yearly leave do not name the figure's period.
   for (const lead of ['Paid biweekly: ', 'Annual bonus and ', '25 days holiday a year, ', 'Bonus p.a. ', 'Reviewed twice a year: ']) {
