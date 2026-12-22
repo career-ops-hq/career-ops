@@ -351,9 +351,12 @@ function unreadableHeaderLabels(lines, { allowTabs = false, allowIndentation = f
     .map(s => s.replace(/\*\*/g, '').trim().toLowerCase())
     .filter(Boolean);
   const unknown = cells.filter(c => HEADER_ALIASES[c] == null);
-  const present = new Set(cells.map(c => HEADER_ALIASES[c]).filter(Boolean));
-  const missing = REQUIRED_HEADER_FIELDS.filter(f => !present.has(f));
-  return unknown.length > 0 || missing.length > 0 ? { unknown, missing } : null;
+  // Only labels we cannot read at all are refused. A header that names fewer
+  // fields than the tracker needs (a subset header such as `| # | Date |
+  // Company | Role | URL |`) still has a positional reading that callers have
+  // always used, and refusing it would break trackers and pipelines that work
+  // today; an unreadable label has no positional reading to fall back on.
+  return unknown.length > 0 ? { unknown } : null;
 }
 
 /**
@@ -388,17 +391,10 @@ export function resolveColumns(lines, options) {
   }
   const unreadable = unreadableHeaderLabels(lines, options);
   if (unreadable) {
-    const parts = [];
-    if (unreadable.unknown.length > 0) {
-      const names = unreadable.unknown.map(l => `"${l}"`).join(', ');
-      parts.push(`the column label${unreadable.unknown.length > 1 ? 's' : ''} ${names} `
-        + `${unreadable.unknown.length > 1 ? 'are' : 'is'} not recognised`);
-    }
-    if (unreadable.missing.length > 0) {
-      parts.push(`the header has no ${unreadable.missing.map(f => `"${f}"`).join(', ')} column`);
-    }
+    const names = unreadable.unknown.map(l => `"${l}"`).join(', ');
     throw new Error(
-      `tracker header: ${parts.join(' and ')}, so the columns cannot be aligned. `
+      `tracker header: the column label${unreadable.unknown.length > 1 ? 's' : ''} ${names} `
+      + `${unreadable.unknown.length > 1 ? 'are' : 'is'} not recognised, so the columns cannot be aligned. `
       + 'Add the label to tracker-aliases.json or rename the column to one it knows.',
     );
   }

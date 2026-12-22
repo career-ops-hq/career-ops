@@ -112,16 +112,17 @@ test('a summary table under a headerless tracker is not read as the tracker head
   assert.deepEqual(resolveColumns(lines), LEGACY_COLMAP);
 });
 
-test('a marked header missing a required column is refused, naming it', () => {
+test('a marked header that names only some fields still falls back to the legacy order', () => {
+  // A subset header (here: no Score, no Status) has a positional reading that
+  // readers have always used, and pipelines and trackers depend on it. Refusing
+  // it would break them; only a label the alias table cannot read at all is
+  // refused, because that has no positional reading to fall back on.
   const lines = [
     '| # | Date | Company | Role | Status | PDF | Report | Notes |',
     '|---|---|---|---|---|---|---|---|',
     '| 1 | 2026-12-01 | Acme | Eng | Applied | yes | r | note |',
   ];
-  assert.throws(() => resolveColumns(lines), (err) => {
-    assert.match(err.message, /no "score" column/);
-    return true;
-  });
+  assert.deepEqual(resolveColumns(lines), LEGACY_COLMAP);
 });
 
 test('a bold header label reads as its plain label', () => {
