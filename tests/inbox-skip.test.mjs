@@ -147,6 +147,39 @@ try {
     scope.length === FIXTURE.split('\n').length && scope[4] === true && scope[5] === true
       && scope[2] === false && scope[10] === false);
 
+  // A plain checklist file (no Pending heading) gets its first `## Pending`
+  // when a Skip appends a row for a posting with none — appendToPipeline adds
+  // the heading, it does not move the rows the file already had. Those rows
+  // stay in the writer's scope, or the Inbox would list rows it can no longer
+  // toggle the moment one Skip lands.
+  const PLAIN_THEN_PENDING = ['# Pipeline', '', `- [ ] ${ACME} | Acme | Staff`, '', '## Pending', '', `- [x] ${BETA} | Beta | Platform`, ''].join('\n');
+  const plainScope = skipScope(PLAIN_THEN_PENDING);
+  check('the rows a plain checklist had above the Pending heading stay in scope (not the heading)',
+    plainScope[2] === true && plainScope[6] === true && plainScope[4] === false);
+  const plainToggle = applyInboxSkip(PLAIN_THEN_PENDING, ACME, true);
+  check('and the Inbox can still toggle them',
+    plainToggle.ok && plainToggle.changed === 1
+      && plainToggle.text.split('\n')[2] === `- [x] ${ACME} | Acme | Staff`);
+  const plainBeyond = ['# Pipeline', '', `- [ ] ${ACME} | Acme | Staff`, '', '## Pending', '', `- [ ] ${BETA} | Beta | Platform`, '', '## Watching', '', `- [ ] ${DONE} | DoneCo | PM`, ''].join('\n');
+  check('a row under a section after Pending is still out of scope',
+    skipScope(plainBeyond)[10] === false
+      && skipScope(plainBeyond)[2] === true
+      && applyInboxSkip(plainBeyond, DONE, true).error === 'unmatched');
+
+  // A Skip that appended a row and then could not close it takes that row back
+  // out: `removeRows` drops the lines named, once each, with their own ending.
+  const { removeRows } = await import(pathToFileURL(join(ROOT, 'lib', 'inbox-skip.mjs')).href);
+  const appended = ['# Pipeline', '', '## Pending', '', `- [ ] ${ACME} | Acme | Staff`, `- [x] ${BETA} | Beta | Platform`, ''].join('\n');
+  const dropped = removeRows(appended, [`- [ ] ${ACME} | Acme | Staff`]);
+  check('removeRows drops the appended row and leaves every other line byte-identical',
+    dropped.removed === 1 && dropped.text === ['# Pipeline', '', '## Pending', '', `- [x] ${BETA} | Beta | Platform`, ''].join('\n'));
+  const droppedNone = removeRows(appended, [`- [ ] ${DONE} | DoneCo | PM`, `${ACME}`]);
+  check('a line that is not in the file removes nothing and is not counted',
+    droppedNone.removed === 0 && droppedNone.text === appended);
+  const crlfDropped = removeRows(`# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] ${ACME} | Acme | Staff\r\n- [x] ${BETA} | Beta | Platform\r\n`, [`- [ ] ${ACME} | Acme | Staff`]);
+  check('a row removed from a CRLF file takes its own CRLF with it',
+    crlfDropped.removed === 1 && crlfDropped.text === `# Pipeline\r\n\r\n## Pending\r\n\r\n- [x] ${BETA} | Beta | Platform\r\n`);
+
   // #8959: the file is rebuilt byte for byte. Choosing one terminator for the
   // whole file rewrote every LF line of a CRLF file on a one-character change.
   const MIXED = `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] ${ACME} | Acme | Staff\r\n- [ ] ${BETA} | Beta | Platform\n`;
@@ -269,6 +302,31 @@ try {
         busy.ok === false && busy.error === 'busy' && readFileSync(file, 'utf8') === FIXTURE);
     } finally {
       lock.release();
+    }
+
+    // The rename can land and the directory sync still fail. The row is closed
+    // on disk then, so the result carries the row it changed together with the
+    // error — a plain throw would lose the undo handle, and a retry would find
+    // the row already closed (matched 1, changed 0). Needs a directory that
+    // refuses to be opened for reading; root and Windows bypass that.
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const tightDir = join(TMP, 'unsynced');
+      mkdirSync(tightDir);
+      const tightFile = join(tightDir, 'pipeline.md');
+      writeFileSync(tightFile, FIXTURE);
+      chmodSync(tightDir, 0o300);
+      try {
+        const unsynced = await setInboxSkip(tightFile, BETA, true);
+        check('a directory that cannot be synced still returns the row it closed, with the error',
+          unsynced.ok === true && unsynced.changed === 1 && unsynced.rows.length === 1
+            && typeof unsynced.durabilityError === 'string' && unsynced.durabilityError !== ''
+            && readFileSync(tightFile, 'utf8') === SKIPPED);
+      } finally {
+        chmodSync(tightDir, 0o700);
+        rmSync(tightDir, { recursive: true, force: true });
+      }
+    } else {
+      pass('the directory can be opened for reading here; the durability check is skipped');
     }
 
     // ── the CLI the dashboard runs ──

@@ -76,6 +76,25 @@ test('a posting whose URL carries brackets is appended and closed: the row store
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/\\\[7\\\] \| Acme \| Data Analyst 7$/m);
 }));
 
+test('a posting in a plain checklist keeps the rows it had in the writer scope when Skip adds the first Pending heading', () => withRoot((root) => {
+  // A plain checklist (no `## Pending`) is a supported pipeline file. Skip of a
+  // new posting appends a row, and appendToPipeline writes the rows under a new
+  // `## Pending` heading without moving the rows the file already had — those
+  // stay Pending rows the Inbox can still toggle.
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, ['# Pipeline', '', '- [ ] https://boards.greenhouse.io/acme/jobs/1 | Acme | Data Analyst 1', ''].join('\n'));
+  const result = call(root, { offers: [offer('2')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip writes the Pending heading and closes its row'));
+  assertSkipped(result, 1, ['https://boards.greenhouse.io/acme/jobs/2']);
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^## Pending$/m);
+  assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/2 \| Acme \| Data Analyst 2$/m);
+  const toggled = applyInboxSkip(text, 'https://boards.greenhouse.io/acme/jobs/1', true);
+  assert.equal(toggled.ok, true, 'the row the plain checklist already had is still in the writer scope');
+  assert.equal(toggled.changed, 1);
+}));
+
 test('a posting with no pipeline row is written closed, and no scan-history row is recorded', () => withRoot((root) => {
   const result = call(root, { offers: [offer('1')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip writes a closed row'));

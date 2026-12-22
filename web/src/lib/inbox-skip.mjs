@@ -29,8 +29,10 @@ const unlocked = (_pipelinePath, run) => run();
  *   at: which of identical rows it is (0-based); of: how many identical rows
  *   there were when the handle was written
  * @returns {Promise<{ ok: true, text: string, matched: number, changed: number,
- *   rows: { row: string, at: number, of: number }[] }
+ *   rows: { row: string, at: number, of: number }[], durabilityError?: string }
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" | "stale" }>}
+ *   durabilityError: the rows changed in the file but the directory sync after
+ *   the rename failed — the handles come back with the error.
  */
 export async function setInboxSkip(pipelinePath, url, done, options = {}) {
   // A posting URL or a `local:jds/` reference (a pasted JD's row, #7854).

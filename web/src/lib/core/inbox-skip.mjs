@@ -109,6 +109,12 @@ const SECTION_HEADING = /^##\s/;
  * the next `##` heading. A file with no Pending heading is a plain checklist,
  * so every line is a candidate except those under a Processed heading.
  *
+ * Rows above the Pending heading stay candidates too (unless a Processed
+ * heading above already put them out of scope): a plain checklist file keeps
+ * its Pending rows there, and appendToPipeline adds `## Pending` to such a
+ * file without moving them, so a Skip that appends a row must not take the
+ * rows the file already had out of the Inbox's hands.
+ *
  * @param {string[]} lines
  * @returns {boolean[]}
  */
@@ -118,6 +124,11 @@ function candidateLines(lines) {
   const ok = new Array(lines.length).fill(false);
   if (pending !== -1) {
     for (let i = pending + 1; i < lines.length && !SECTION_HEADING.test(heads[i]); i++) ok[i] = true;
+    let underProcessed = false;
+    for (let i = 0; i < pending; i++) {
+      if (SECTION_HEADING.test(heads[i])) underProcessed = sectionKind(heads[i]) === "processed";
+      else ok[i] = !underProcessed;
+    }
     return ok;
   }
   let underProcessed = false;
@@ -249,6 +260,37 @@ export function applyInboxSkip(text, url, done, options = {}) {
   };
 }
 
+/**
+ * Take rows back out of a pipeline.md text, byte for byte otherwise.
+ *
+ * A Skip that appended a row for a posting with no row, then failed to close
+ * it, removes that row again: Skip lands whole or writes nothing. Only the
+ * lines named (as formatPipelineOffer wrote them) are dropped, each one once,
+ * and each with its own line terminator, so rows an earlier target closed keep
+ * their state and every other line its ending.
+ *
+ * @param {string} text pipeline.md contents
+ * @param {string[]} rows the lines to remove
+ * @returns {{ text: string, removed: number }}
+ */
+export function removeRows(text, rows) {
+  const wanted = Array.isArray(rows) ? rows.map((row) => String(row)) : [];
+  if (wanted.length === 0) return { text: String(text ?? ""), removed: 0 };
+  const parts = String(text ?? "").split(/(\r?\n)/);
+  const keep = [];
+  let removed = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    const at = wanted.indexOf(parts[i]);
+    if (at !== -1) {
+      wanted.splice(at, 1);
+      removed += 1;
+      continue;
+    }
+    keep.push(parts[i], parts[i + 1] ?? "");
+  }
+  return { text: keep.join(""), removed };
+}
+
 function isIgnorableDirectoryFsyncError(err) {
   return ["EINVAL", "ENOTSUP", "ENOSYS"].includes(err?.code)
     || (process.platform === "win32" && ["EACCES", "EPERM"].includes(err?.code));
@@ -258,12 +300,18 @@ function isIgnorableDirectoryFsyncError(err) {
 // symlink is followed, so the link stays a link and its target is what
 // changes; the temp file sits beside that target, keeps its mode, and is
 // fsynced before the rename, then the directory is fsynced.
+//
+// A throw after the rename has landed (the directory sync failed) is marked
+// `committed`: the new content IS the file, so the caller must hand back the
+// rows that changed instead of treating the write as lost — a retry would find
+// them already closed and answer changed 0 with no undo handle.
 function atomicWrite(file, content) {
   const fileStat = lstatSync(file, { throwIfNoEntry: false });
   const target = fileStat?.isSymbolicLink() ? realpathSync(file) : file;
   const tmp = `${target}.tmp-${process.pid}-${randomUUID()}`;
   let fd = null;
   let dirFd = null;
+  let renamed = false;
   try {
     const mode = existsSync(target) ? statSync(target).mode & 0o7777 : null;
     fd = openSync(tmp, "wx", 0o600);
@@ -273,6 +321,7 @@ function atomicWrite(file, content) {
     closeSync(fd);
     fd = null;
     renameSync(tmp, target);
+    renamed = true;
     try {
       dirFd = openSync(dirname(target), "r");
       fsyncSync(dirFd);
@@ -286,6 +335,7 @@ function atomicWrite(file, content) {
     if (fd !== null) closeSync(fd);
     if (dirFd !== null) closeSync(dirFd);
     try { unlinkSync(tmp); } catch { /* best effort */ }
+    if (renamed && err && typeof err === "object") err.committed = true;
     throw err;
   }
 }
@@ -303,8 +353,12 @@ function atomicWrite(file, content) {
  * @param {{ row?: string, at?: number, of?: number }} [rowOptions] passed to
  *   applyInboxSkip: flip only the row a Skip closed (its line, ordinal and
  *   identical-row count)
- * @returns {Promise<{ ok: true, text: string, matched: number, changed: number }
+ * @returns {Promise<{ ok: true, text: string, matched: number, changed: number,
+ *   rows: { row: string, at: number, of: number }[], durabilityError?: string }
  *   | { ok: false, error: "invalid-url" | "unmatched" | "not-found" | "busy" | "stale" }>}
+ *   durabilityError: the rows changed in the file (its rename landed) but the
+ *   directory could not be synced, so the write may not survive a crash —
+ *   the rows and their undo handles are still returned with it.
  */
 export async function setInboxSkip(pipelinePath, url, done, withLock, lockOptions = {}, rowOptions = {}) {
   const parsed = inboxRowTarget(url);
@@ -320,7 +374,17 @@ export async function setInboxSkip(pipelinePath, url, done, withLock, lockOption
     }
     const result = applyInboxSkip(md, parsed, done, rowOptions);
     if (!result.ok) return result;
-    if (result.changed > 0) atomicWrite(pipelinePath, result.text);
+    if (result.changed > 0) {
+      try {
+        atomicWrite(pipelinePath, result.text);
+      } catch (err) {
+        // The rename landed before the failure: the rows are closed on disk.
+        if (err && err.committed === true) {
+          return { ...result, durabilityError: String(err.message || err) };
+        }
+        throw err;
+      }
+    }
     return result;
   };
 

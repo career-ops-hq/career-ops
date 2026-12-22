@@ -189,10 +189,10 @@ export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipRes
   const lockUrl = pathToFileURL(path.join(codeRoot, "pipeline-lock.mjs")).href;
   const urlKeyUrl = pathToFileURL(path.join(codeRoot, "url-key.mjs")).href;
   const code = `
-import { appendToPipeline, PIPELINE_PATH, localJdPostingUrl, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
+import { appendToPipeline, atomicWriteFile, formatPipelineOffer, PIPELINE_PATH, localJdPostingUrl, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
 import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
 import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
-import { inboxRowTarget, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
+import { inboxRowTarget, removeRows, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
 import { withPipelineLock } from ${JSON.stringify(lockUrl)};
 import { existsSync, readFileSync } from "node:fs";
 let input = "";
@@ -253,43 +253,80 @@ process.stdin.on("end", async () => {
     }
     if (append.length) await appendToPipeline(append, { alreadyLocked: true });
 
-    // Re-read: an appended row carries the writer's own spelling of the URL.
-    const after = read();
-    const scopeAfter = skipScope(after);
-    const targets = new Set();
-    for (const offer of offers) {
-      for (const row of openRows(rowsFor(after, keyOf(offer.url)), scopeAfter)) {
-        const target = rowTarget(row);
-        if (target) targets.add(target);
+    // The lines this Skip appended (formatPipelineOffer is the formatter
+    // appendToPipeline writes every row with). A Skip that cannot close what
+    // it queued takes those rows out again: it lands whole or writes nothing.
+    // Only those rows go — a row an earlier target closed keeps its state and
+    // its undo handle.
+    let appendedRows = append.length ? append.map(formatPipelineOffer).filter(Boolean) : [];
+    const dropAppended = () => {
+      if (appendedRows.length === 0) return;
+      const mine = appendedRows;
+      appendedRows = [];
+      try {
+        const gone = removeRows(read(), mine);
+        if (gone.removed > 0) atomicWriteFile(PIPELINE_PATH, gone.text);
+      } catch {
+        // Best effort: the failure that brought us here is the one reported,
+        // and a row left open is still closable from the Inbox.
       }
-    }
-    for (const target of targets) {
-      const out = await setInboxSkip(PIPELINE_PATH, target, true, unlocked);
-      if (!out.ok) {
-        const error = out.error === "busy"
-          ? "Your pipeline file is being updated. Try Skip again in a moment."
-          : "could not close " + target + ": " + out.error;
-        // Rows an earlier target closed stay undoable: they travel with the
-        // error, so the notice can offer "Move to Inbox" for them.
-        process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed, error, code: out.error }));
-        return;
-      }
-      // The writer hands back the lines it changed — read and flipped under the
-      // lock this child already holds — so the handle names the row it really
-      // closed (its text, its ordinal among identical rows and how many there
-      // are), and rows closed before a later failure keep their undo handle.
-      if (out.changed > 0) {
-        closed += out.changed;
-        for (const row of out.rows) {
-          rowsClosed.push({ url: target, row: row.row, at: row.at, ...(row.of === undefined ? {} : { of: row.of }) });
+    };
+
+    try {
+      // Re-read: an appended row carries the writer's own spelling of the URL.
+      const after = read();
+      const scopeAfter = skipScope(after);
+      const targets = new Set();
+      for (const offer of offers) {
+        for (const row of openRows(rowsFor(after, keyOf(offer.url)), scopeAfter)) {
+          const target = rowTarget(row);
+          if (target) targets.add(target);
         }
       }
+      for (const target of targets) {
+        const out = await setInboxSkip(PIPELINE_PATH, target, true, unlocked);
+        if (!out.ok) {
+          dropAppended();
+          const error = out.error === "busy"
+            ? "Your pipeline file is being updated. Try Skip again in a moment."
+            : "could not close " + target + ": " + out.error;
+          // Rows an earlier target closed stay undoable: they travel with the
+          // error, so the notice can offer "Move to Inbox" for them.
+          process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed, error, code: out.error }));
+          return;
+        }
+        // The writer hands back the lines it changed — read and flipped under the
+        // lock this child already holds — so the handle names the row it really
+        // closed (its text, its ordinal among identical rows and how many there
+        // are), and rows closed before a later failure keep their undo handle.
+        if (out.changed > 0) {
+          closed += out.changed;
+          for (const row of out.rows) {
+            rowsClosed.push({ url: target, row: row.row, at: row.at, ...(row.of === undefined ? {} : { of: row.of }) });
+          }
+        }
+        // Closed in the file — the handles are real — but the rename could not
+        // be synced to the directory: an error, not a success, and the handles
+        // travel with it.
+        if (out.durabilityError) {
+          process.stdout.write(JSON.stringify({
+            skipped: skipped + closed,
+            rows: rowsClosed,
+            error: "closed " + target + " but the pipeline file could not be synced to disk: " + out.durabilityError,
+          }));
+          return;
+        }
+      }
+      if (closed === 0 && skipped === 0) {
+        dropAppended();
+        process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "could not close " + offers[0].url + ": no Pending pipeline row to close" }));
+        return;
+      }
+      process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
+    } catch (e) {
+      dropAppended();
+      throw e;
     }
-    if (closed === 0 && skipped === 0) {
-      process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "could not close " + offers[0].url + ": no Pending pipeline row to close" }));
-      return;
-    }
-    process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
   };
   try {
     await withPipelineLock(PIPELINE_PATH, run);

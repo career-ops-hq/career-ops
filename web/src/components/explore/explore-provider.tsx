@@ -530,12 +530,26 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     if (skipped.has(offer.url) || skipping.has(offer.url)) return false;
     setSkipping((s) => new Set([...s, offer.url]));
     try {
-      const r = await fetch("/api/explore/skip", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ offers: [offer] }),
+      // Queued on the posting's own chain, the one undoSkip writes through
+      // (queueInboxSkip): a Skip clicked while a "Move to Inbox" retry for the
+      // same posting is still in flight waits for it, so the row and the
+      // hidden card end up agreeing on whichever came last instead of racing.
+      const queued = (skipChains.current.get(offer.url) ?? Promise.resolve()).then(async () => {
+        const response = await fetch("/api/explore/skip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ offers: [offer] }),
+        });
+        const body = (await response.json().catch(() => null)) as
+          { skipped?: number; rows?: unknown; error?: string; code?: string } | null;
+        return { response, body };
       });
-      const d = (await r.json().catch(() => null)) as { skipped?: number; rows?: unknown; error?: string; code?: string } | null;
+      // The chain holds a settled tail so one failure does not poison the next
+      // write for this posting; the caller still awaits the original result.
+      const tail = queued.then(() => {}, () => {});
+      skipChains.current.set(offer.url, tail);
+      void tail.then(() => { if (skipChains.current.get(offer.url) === tail) skipChains.current.delete(offer.url); });
+      const { response: r, body: d } = await queued;
       // Every row the skip changed, so Move to Inbox reopens all of them —
       // each by its URL and the line the skip wrote, so an already checked row
       // with the same URL is left alone. A failed skip can still carry rows:

@@ -83,6 +83,11 @@ if (isMainModule(import.meta.url)) {
   }
 
   if (result.ok && result.changed > 0) {
+    // The row changed in the file, but the write could not be synced to the
+    // directory: still a change (exit 0), said out loud rather than swallowed.
+    if (result.durabilityError) {
+      console.error(`${pipeline} changed but could not be synced to disk: ${result.durabilityError}`);
+    }
     console.log(undo ? `Back in Pending: ${url}` : `Skipped: ${url}`);
     process.exit(0);
   }
