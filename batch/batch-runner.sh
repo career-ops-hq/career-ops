@@ -1381,20 +1381,64 @@ apply_ats_comp() {
 # report number. A retry that writes nothing would pass the report-file check
 # on the stale report, and a retry with another slug would leave two reports
 # on one number. The reservation sentinel stays. report_num and id come from
-# the worker that calls this.
+# the worker that calls this, and so does keep_report, for a report that is
+# in use while the tracker file beside it is not.
 quarantine_attempt_artifacts() {
   local reason="$1"
-  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact
+  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside n
   shopt -s nullglob
   # The tracker path is not a glob, so a missing file would still be a loop
   # item. A rate-limit failure often has no report yet. Move only what exists.
-  for retry_artifact in "${REPORTS_DIR:-}/$report_num-"*.md "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv"; do
+  # The tracker files go first: stopped in between, a row without its report
+  # would merge as a dead link, and a report without its row is only a leftover.
+  for retry_artifact in "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv" "${REPORTS_DIR:-}/$report_num-"*.md; do
     [[ -e "$retry_artifact" ]] || continue
     [[ "$retry_artifact" == *-RESERVED.md ]] && continue
+    [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
     mkdir -p "$retry_quarantine"
-    mv "$retry_artifact" "$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+    aside="$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+    n=1
+    while [[ -e "$aside" ]]; do n=$((n + 1)); aside="$retry_quarantine/$id-${reason}-$n-${retry_artifact##*/}"; done
+    mv "$retry_artifact" "$aside"
   done
   shopt -u nullglob
+}
+
+# True when more than one state row holds this report number.
+report_num_shared() {
+  awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE"
+}
+
+# True when the tracker links to a report with this number, or cannot be read.
+# path-resolver.mjs owns which file that is, as for the data root above.
+report_in_tracker() {
+  local num="$1" report rc tracker="$DATA_ROOT/data/applications.md"
+  if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
+    tracker="$(node --input-type=module -e '
+      import { statSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const { getCareerOpsRoot, rawTrackerPath } = await import(pathToFileURL(process.argv[1]).href);
+      const root = getCareerOpsRoot();
+      const tracker = rawTrackerPath(root);
+      // Only a file that is certainly not there counts as missing. The default
+      // one too, when it is in use: rawTrackerPath passes it over when data/
+      // cannot be read.
+      const inUse = process.env.CAREER_OPS_TRACKER?.trim() ? [tracker] : [tracker, `${root}/data/applications.md`];
+      for (const file of inUse) {
+        try { statSync(file); } catch (err) { if (err.code !== "ENOENT") throw err; }
+      }
+      process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
+    ' "$PROJECT_DIR/path-resolver.mjs" 2>/dev/null)" || return 0
+  fi
+  [[ -e "$tracker" ]] || return 1
+  for report in "$REPORTS_DIR/$num-"*.md; do
+    [[ -e "$report" ]] || continue
+    # grep: 0 is a match, 1 is none, more is a file it could not read.
+    rc=0
+    grep -qF -- "${report##*/}" "$tracker" 2>/dev/null || rc=$?
+    (( rc == 1 )) || return 0
+  done
+  return 1
 }
 
 # Retry wrapper — same rationale as update_state_retrying above. A bare
@@ -1479,7 +1523,24 @@ process_offer() {
     return 0
   fi
 
-  local report_num
+  # The same for an ordinary rerun: the new number replaces the old one in the
+  # state row, and merge-tracker.mjs would then accept the refused attempt's
+  # row. An attempt cut off with its runner is run again too, so what it left
+  # unmerged goes with it. A report the tracker links to stays where it is, and
+  # so does one another offer holds: older runners reused a failed number.
+  local report_num last_num keep_report=false
+  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
+    report_num="$last_num"
+    if report_num_shared "$last_num"; then
+      report_num="none"
+    elif report_in_tracker "$last_num"; then
+      keep_report=true
+    fi
+    quarantine_attempt_artifacts "rerun-$last_num"
+    keep_report=false
+  fi
+
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
   fi

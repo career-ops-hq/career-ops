@@ -135,6 +135,8 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 ./batch/batch-runner.sh --resume-paused
 ```
 
+Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
+
 A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a previous run crashed, the stale lock is detected and removed automatically.
 
 ## Prerequisites
