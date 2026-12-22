@@ -1257,6 +1257,12 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
     const urls = fetchedUrls(tagInfo);
     if (urls.some((u) => isRemote(u))) remote.push(excerpt(raw));
     local.push(...urls.filter((u) => isLocal(u)).map((u) => excerpt(u)));
+    // Chromium never fetches an external <use> from a file: page, so it is no request, but the
+    // graphic it names is missing from every render (probed).
+    if (tagInfo.svg && name === 'use') {
+      const target = urlValue(raw, attrValue(raw, 'href') !== null ? 'href' : 'xlink:href') ?? '';
+      if (isLocal(target, { sameDocFragment: true })) local.push(excerpt(target));
+    }
   }
   // Only CSS-bearing content: <style> bodies and style="" values. A title or
   // visible text that happens to contain url(...) is prose, not a request.
@@ -1335,7 +1341,7 @@ function documentsIn(doc, depth = 0) {
 
 /**
  * The local files a template asks the renderer to load: stylesheets, images,
- * fonts and the rest, except the fonts career-ops ships. Not a renderLint rule,
+ * fonts, svg <use> targets and the rest, except the fonts career-ops ships. Not a renderLint rule,
  * because a user's own template may sit beside its files; a template pack
  * installs only the HTML it declares (#5953).
  *

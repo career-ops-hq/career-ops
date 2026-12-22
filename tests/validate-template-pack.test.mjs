@@ -277,6 +277,27 @@ test('a #fragment is a local file when a local <base> points it at one', () => {
   }
 });
 
+// Chromium never requests an external <use> from a file: page, so renderLint has
+// no request to report, but the graphic is missing from every render.
+test('an svg <use> of another file is refused, and one of the same page is not', () => {
+  for (const body of [
+    '<svg><use href="theme.svg#mark"/></svg>',
+    '<svg><use xlink:href="theme.svg#mark"/></svg>',
+    '<svg><use href="theme.svg#mark" xlink:href="#mark"/></svg>',
+    '<iframe srcdoc="<svg><use href=theme.svg#mark /></svg>"></iframe>',
+  ]) {
+    has(validatePack(styled(`</head><body>${body}`)), /cv-template\.plain\.html: local-file: theme\.svg#mark/);
+  }
+  for (const head of [
+    '</head><body><svg><use href="#mark"/></svg>',
+    '<base href="theme.svg"></head><body><svg><use href="#mark"/></svg>',
+    '</head><body><svg><use href="#mark" xlink:href="theme.svg#mark"/></svg>',
+    '</head><body><use href="theme.svg#mark"></use>',
+  ]) {
+    assert.deepEqual(validatePack(styled(head)).filter((p) => /local-file/.test(p)), [], head);
+  }
+});
+
 // Only the declared HTML is installed, so section partials never arrive: a
 // template that declares them cannot be resolved, and one that merely ships
 // them renders with the built-in sections instead.
