@@ -674,21 +674,16 @@ function compileUsStateAbbrev(abbr) {
     && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
-// "City, Region, CC" ends in an ISO country code, and several of those are
-// also USPS codes: "Bengaluru, Karnataka, IN" read as Indiana and "Toronto,
-// ON, CA" as California, so always_allow beat the user's own block entry.
-// A two-letter last part after two or more parts is the country slot. So is
-// the last part of "Austin TX, US" or "Perth WA, AU", where a state code ends
-// the city part. "Santa Fe, NM" and "Dublin, OH" keep their state. "LA, CA"
-// is two state codes, so the last part is the state, not a country. So is
-// a state code written twice, as in "Brooklyn, NY, NY". A place
-// with a country slot other than US has no US state at all, so "Perth WA, AU"
-// does not read as Washington. Providers join several places with "; "
-// (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
-// "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/" and
-// "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one a code
-// counts only after a comma. Without it the code can be a country or a foreign region:
-// "DE/FR", "Perth WA / Australia". So the TX in "Austin TX / Toronto, Canada" does not count.
+// A place that ends in a country code other than US has no US state at all
+// (countrySlot in providers/_country.mjs): "Bengaluru, Karnataka, IN" is not
+// Indiana and "Perth WA, AU" is not Washington, so always_allow cannot beat
+// the user's own block entry with them. Providers join several places with
+// "; " (Lever) or " · " (Jobvite), and each place gets its own check, so the TX
+// in "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/"
+// and "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one
+// a code counts only after a comma. Without it the code can be a country or a
+// foreign region: "DE/FR", "Perth WA / Australia". So the TX in "Austin TX /
+// Toronto, Canada" does not count.
 // The country slot can also hold a country name ("Perth, WA, Australia") and
 // can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
 // skipped only when the part before it is a country name, "US", a code that is
@@ -756,15 +751,9 @@ function splitPlacesWithoutCountryCode(lower) {
       if (name === 'United States') return [parts.slice(0, -1).join(',')];
       return US_IN_PLACE_RE.test(place) ? [place] : [];
     }
-    if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
-    if (parts.length === 2) {
-      const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
-      if (!cityTail || !USPS_CODES.has(cityTail[1])) return [place];
-      if (USPS_CODES.has(code)) return [place];
-    } else if (USPS_CODES.has(code) && parts.at(-2).trim() === code) {
-      return [place];
-    }
-    if (code === 'us') return [parts.slice(0, -1).join(',')];
+    const slot = countrySlot(parts.join(','));
+    if (!slot) return [place];
+    if (slot.code === 'us') return [slot.head];
     return US_IN_PLACE_RE.test(place) ? [place] : [];
   });
 }
