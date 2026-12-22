@@ -1008,6 +1008,9 @@ update_state_unlocked() {
 
     # Write header
     head -1 "$STATE_FILE" || exit 1
+    # Read it all first: `read` ends the same way on a read error as at the end
+    # of the file, and the rows behind the error would be dropped.
+    rows=$(cat "$STATE_FILE") || exit 1
 
     # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
     # whitespace, so the two tabs around an empty cell (an empty error from a
@@ -1015,9 +1018,9 @@ update_state_unlocked() {
     # reconcile_recovery_records) collapse into one and every later cell shifts
     # left -- `retries` became the error text and the retry counter was lost.
     # Read the line raw and split on \x1f after translating the tabs, as
-    # reconcile_recovery_records does. A last line with no newline counts too.
-    # The <<< needs a temp file, so a full disk can fail it as well.
-    while IFS= read -r sline || [[ -n "$sline" ]]; do
+    # reconcile_recovery_records does. The <<< needs a temp file, so a full disk
+    # can fail it as well.
+    while IFS= read -r sline; do
       IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
       [[ "$sid" == "id" ]] && continue  # skip header
       if [[ "$sid" == "$id" ]]; then
@@ -1028,7 +1031,7 @@ update_state_unlocked() {
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
           "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" || exit 1
       fi
-    done < "$STATE_FILE"
+    done <<< "$rows" || exit 1
 
     if [[ "$found" == "false" ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \

@@ -41,9 +41,11 @@ function run(fault, before, verify) {
     for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(join(root, `${name}.mjs`), '');
     writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\ntouch "$FAULT_DIR/worker-ran"\nexit 1\n', { mode: 0o755 });
     // Bash reads this file before the runner, and a function wins over a builtin.
+    // A sleep that does not wait would run out the worker's time limit at once,
+    // so that limit is off.
     writeFileSync(join(root, 'fault.sh'), `sleep() { :; }\n${fault}\n`);
     const posix = (path) => path.replaceAll('\\', '/');
-    const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], {
+    const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model', '--worker-timeout', '0'], {
       encoding: 'utf8', timeout: 60_000,
       env: ownRootEnv({ PATH: bin + delimiter + process.env.PATH, BASH_ENV: posix(join(root, 'fault.sh')), FAULT_DIR: posix(root) }),
     });
@@ -74,13 +76,25 @@ test('a full disk leaves the state file as it was, and no worker starts', () => 
   });
 });
 
+test('a state file that cannot be read to its end is left as it was', () => {
+  const fault = `cat() {
+  if [[ "$1" == *batch-state.tsv ]]; then head -2 "$1"; echo 'cat: Input/output error' >&2; return 1; fi
+  command cat "$@"
+}`;
+  run(fault, `${BEFORE}\n`, ({ result, state, leftovers, workerRan }) => {
+    assert.equal(state, `${BEFORE}\n`, describeSpawn(result));
+    assert.deepEqual(leftovers, []);
+    assert.equal(workerRan, false);
+  });
+});
+
 test('an update that fails once is written whole by its retry', () => {
   run(failRow8('mkdir "$FAULT_DIR/failed-once" 2>/dev/null'), `${BEFORE}\n`, ({ result, state, workerRan }) => {
     const lines = state.trimEnd().split('\n');
     assert.deepEqual(lines.slice(0, 4), BEFORE.split('\n'), describeSpawn(result));
     assert.equal(lines.length, 5);
     assert.match(lines[4], /^1\t.*\tfailed\t/);
-    assert.equal(workerRan, true);
+    assert.equal(workerRan, true, describeSpawn(result));
   });
 });
 
