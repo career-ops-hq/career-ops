@@ -356,9 +356,9 @@ function cleanCompanyName(raw) {
 // ("Lovable just" next to "Lovable"), whose sources and score were not added to the first.
 const LEAD_ADVERB = String.raw`(?:just|recently|reportedly|quietly|officially|finally)`;
 const LEAD_AUX = String.raw`(?:has|have|had|is|are|was|were)(?:\s+(?:${LEAD_ADVERB}|now|also|already|still))*`;
-const RAISE_TALKS = String.raw`(?:in\s+(?:\w+\s+)?talks|near(?:s|ing)\s+(?:an?\s+)?deal|(?:wrapping|finali[sz]ing)(?:\s+up)?\s+(?:talks|(?:an?\s+)?deal))\s+to`;
+const RAISE_TALKS = String.raw`(?:in\s+(?:(?:early|advanced|active|final|late(?:-stage)?|preliminary|exploratory|funding)\s+)?talks|near(?:s|ing)\s+(?:an?\s+)?deal|(?:wrapping|finali[sz]ing)(?:\s+up)?\s+(?:talks|(?:an?\s+)?deal))\s+to`;
 const RAISE_PLAN = String.raw`(?:trying|looking|planning|aiming|seeking|preparing|hoping|expected|poised|set|about|ready|plans|aims|seeks|looks|wants|hopes|expects|prepares)\s+to`;
-const NAME_TO_VERB_RE = new RegExp(String.raw`\s+(?:(?:${LEAD_AUX}|${LEAD_ADVERB})\s+(?=(?:raised|landed|secured|closed|nabbed|bagged|announced|got|received|hit|reached|valued)\b)|(?:${LEAD_AUX}\s+)?(?:${LEAD_ADVERB}\s+)?(?:${RAISE_TALKS}|${RAISE_PLAN})\s+(?=(?:raise|hit|reach)\b)|as\s+it\s+(?=(?:raises|lands|secures|closes|nabs|bags|announces|gets|receives|hits|reaches)\b))`, 'i');
+const NAME_TO_VERB_RE = new RegExp(String.raw`\s+(?:(?:${LEAD_AUX}|${LEAD_ADVERB}(?:\s+${LEAD_ADVERB})*)\s+(?=(?:raised|landed|secured|closed|nabbed|bagged|announced|got|received|hit|reached|valued)\b)|(?:${LEAD_AUX}\s+)?(?:${LEAD_ADVERB}\s+)?(?:${RAISE_TALKS}|${RAISE_PLAN})\s+(?=(?:raise|hit|reach)\b)|as\s+it\s+(?=(?:raises|lands|secures|closes|nabs|bags|announces|gets|receives|hits|reaches)\b))`, 'i');
 const IN_TALKS_RE = new RegExp(String.raw`^(.+?)(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+${RAISE_TALKS}\s+raise\b`, 'i');
 
 function dropLeadIn(title) {

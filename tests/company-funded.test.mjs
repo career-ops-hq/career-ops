@@ -34,6 +34,8 @@ try {
     ['Lovable just raised $200M at a $1.8B valuation led by Accel', 'Lovable'],
     ['Shield AI Just Raised $2B and Doubled Its Valuation in a Year', 'Shield AI'],
     ['Acme has raised $40M', 'Acme'],
+    ['Acme just reportedly raised $40M', 'Acme'],
+    ['Acme in advanced talks to raise money', 'Acme'],
     ['AI startup Acme has just closed a $10M Series A', 'Acme'],
     ['Acme is now valued at $5B', 'Acme'],
     ['Anthropic nears deal to raise funding at $170B valuation', 'Anthropic'],
@@ -48,6 +50,7 @@ try {
     ['Rent Now raised $5M', 'Rent Now'],
     // A plan to raise something else is not a funding round.
     ['Netflix plans to raise prices', ''],
+    ['Acme in union talks to raise wages', ''],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);
