@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 import { readbackIssues, showPrefilledBanner, withoutReadbackIssues } from "../../src/lib/apply/prefilled-banner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -161,7 +162,7 @@ test("a failed read-back with no fields is still unverified", async () => {
   assert.equal(showPrefilledBanner("done", issues), false);
 });
 
-test("a wrong radio and an unread combobox are not a successful read-back", { skip: !process.env.APPLY_UPLOAD_BROWSER_TEST }, async (t) => {
+test("a wrong radio and an unread combobox are not a successful read-back", async (t) => {
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(fixtureHtml);
@@ -175,7 +176,14 @@ test("a wrong radio and an unread combobox are not a successful read-back", { sk
 
   const { chromium } = await import("playwright-core");
   const { verifyFill } = await import("../../src/lib/apply/diagnose.ts");
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  } catch (err) {
+    if (toolRequired("browser")) throw err;
+    t.skip(`system Chrome did not launch (${err instanceof Error ? err.message : err})`);
+    return;
+  }
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${port}/apply-readback.html`);
