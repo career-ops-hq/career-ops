@@ -2321,9 +2321,15 @@ async function generatePDF() {
   if (upload.invalid) console.warn(`⚠️  ${upload.invalid}; no upload copy from config/profile.yml. Pass --upload-copy for this render.`);
   if ((uploadCopyFlag || upload.uploadCopy) && !result.draftPath) {
     if (resolveArtifactKind(kindFlag, outputPath).kind === 'cv') {
-      const role = uploadRole || trackerRoleForReport(reportNum, trackerPath);
-      const copy = await writeUploadCopyOrWarn(result.outputPath || outputPath, { fullName: upload.fullName, role, html });
-      if (copy) result.uploadCopyPath = copy;
+      if (noClobber) {
+        // The PDF is protected, the upload copy is not: it is a plain
+        // copyFileSync that would replace an earlier upload of the same name.
+        console.warn('⚠️  --no-clobber: no upload copy written (it would replace an existing file).');
+      } else {
+        const role = uploadRole || trackerRoleForReport(reportNum, trackerPath);
+        const copy = await writeUploadCopyOrWarn(result.outputPath || outputPath, { fullName: upload.fullName, role, html });
+        if (copy) result.uploadCopyPath = copy;
+      }
     } else if (uploadCopyFlag) {
       console.warn('⚠️  --upload-copy applies to a CV only; no copy written for this document.');
     }
@@ -2681,7 +2687,11 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
+  // A protected (no-clobber) render stays in this process: the shared painter's
+  // option allowlist (lib/pdf-server.mjs) drops noClobber, so its writer would
+  // replace an existing PDF and lose the output anchor.
   if (!opts.launchBrowser
+    && !opts.noClobber
     && process.env.CAREER_OPS_PDF_SHARED === '1'
     && process.env.CAREER_OPS_PDF_SERVER_PROCESS !== '1') {
     try {

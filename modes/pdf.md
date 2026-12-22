@@ -251,8 +251,12 @@ Optional passes must preserve this preparation boundary:
   bundle immediately before building its `prepared.payload` with the ATS
   template, then run the fact gate as in Step 21a. If a PDF is requested, use
   `generate-cv` with the ATS template and new paths, without `--report`, to
-  preserve the styled pair's report linkage. Never patch either HTML file or
-  reuse the styled bundle's mapping for a transformed payload.
+  preserve the styled pair's report linkage. Keep an `ats` token in both new
+  file names (`{cv-stem}-ats.html`, `{cv-stem}.ats.pdf`): without `--report`
+  the CLI infers a report number from a `-NNN-` run in the names, and only an
+  `ats` name is exempt, so any other name would replace the styled CV's index
+  row. Never patch either HTML file or reuse the styled bundle's mapping for a
+  transformed payload.
 
 Without this opt-in request, use the normal pipeline above; its default
 generation behavior and source files are unchanged.

@@ -12,6 +12,11 @@ Kontrol panelindeki bir PDF çalıştırması, modelden `<<cv-json>>` zarfı iç
 
 **Kilitli Bölümler (Locked Sections):** `profile.yml` içinde `cv.locked_sections` tanımlıysa, CV üretimi veya uyarlaması sırasında bu bölümleri ASLA kaldırma, kısaltma veya başka sözcüklerle yeniden yazma. Birebir yer almalıdırlar.
 
+Kullanıcının açıkça seçtiği Master Career Profile bilgilerinden üretilen bir CV
+istersen, işleme bölümü için aşağıdaki **Seçilmiş Profil bilgileriyle üretim
+(isteğe bağlı)** kısmını kullan. Bu ardışık düzendeki kaynak bulma, JD incelemesi
+ve kullanıcı kararları yine geçerlidir.
+
 ## Başvuruya bağlı çıktılar (Application-scoped artifacts)
 
 Bir CV mevcut bir başvuru için yeniden kullanılıyor veya hafifçe uyarlanıyorsa, `npm run application:init -- --report {report-number} --company "{company}" --role "{role}" --version 1` ile bir paket (bundle) başlat. Yazdırılan paket kökü altında güncel JD'yi `jd/current.md`, karşılaştırma JD'sini `jd/previous.md`, kaynak CV'yi `cv/source/original.html`, uyarlanmış CV'yi `cv/tailored/v001/cv.html`, PDF'i `cv/tailored/v001/cv.pdf`, değişiklik notlarını `cv/tailored/v001/changes.md` ve yeniden kullanım kararını `decision/reuse.json` konumunda tut. Paketin belirsiz bir takipçi satırını değil rapor numarasını kullanması için önce başvuruyu/raporu `node find.mjs {report-or-tracker-number}` ile çözümle.
@@ -260,7 +265,11 @@ akışla devam et.
   HTML oluşturmadan hemen önce paketi doğrula, ardından 21a adımındaki gibi
   bilgi doğrulama kapısını çalıştır. PDF isteniyorsa, biçimlendirilmiş dosya
   çiftinin rapor bağlantısını korumak için `generate-cv` komutunu ATS şablonu
-  ve yeni yollarla, `--report` olmadan kullan. HTML dosyalarını doğrudan
+  ve yeni yollarla, `--report` olmadan kullan. İki yeni dosya adında da bir
+  `ats` belirteci bırak (`{cv-stem}-ats.html`, `{cv-stem}.ats.pdf`): `--report`
+  verilmezse CLI adlardaki `-NNN-` dizisinden rapor numarası çıkarır ve
+  yalnızca `ats` içeren adlar bundan muaftır; başka bir ad biçimlendirilmiş
+  CV'nin dizin satırının üzerine yazardı. HTML dosyalarını doğrudan
   düzeltme veya dönüşmüş bir yük için biçimlendirilmiş paketin eşlemesini
   yeniden kullanma.
 
