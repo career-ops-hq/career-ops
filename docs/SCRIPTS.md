@@ -1008,7 +1008,7 @@ Columns are matched by header name, so their order does not matter. The file nee
 | Outcome | Meaning |
 |---------|---------|
 | to import | a new application, added with the `N/A` score, `—` report and `❌` PDF that a hand-added row carries |
-| already in the tracker | same posting URL as a row, or the same company and role when either side has no URL. The tracked row is never changed. Use `set-status.mjs` to move it |
+| already in the tracker | same posting URL as a row, or the same company and role when either side has no URL or the two links are one posting (a Lever link with `?source=LinkedIn` is the link without it). The tracked row is never changed. Use `set-status.mjs` to move it |
 | repeated in this file | the same posting appears on an earlier row |
 | not applied yet | `Bookmarked`, `Wishlist`, `Saved`, `Applying` and similar. In career-ops these postings go in the pipeline, where they get evaluated |
 | unknown stage | a stage neither table knows. Rename it in the file to a tracker state and run again |
