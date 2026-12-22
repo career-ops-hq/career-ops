@@ -170,6 +170,16 @@ test('redactConfiguredText covers a wrapped name inside an overlapping longer va
   assert.equal(out, '[X] applied');
 });
 
+test('redactConfiguredText finds an occurrence that starts inside an earlier one', () => {
+  const guard = guardFor(['Alex Kim Alex']);
+  for (const text of ['Alex Kim Alex Kim Alex', 'Alex  Kim Alex Kim Alex', 'Alex Kim Alex\nKim Alex']) {
+    assert.equal(redactConfiguredText(`${text} applied`, guard, () => '[X]'), '[X] applied', JSON.stringify(text));
+  }
+  // In a JSON body each string is redacted the same way.
+  const body = JSON.stringify({ text: 'Alex  Kim Alex Kim Alex applied' });
+  assert.equal(JSON.parse(redactConfiguredText(body, guard, () => '[X]')).text, '[X] applied');
+});
+
 test('pii-workspace scrub tokenizes a wrapped name and restore puts the file back byte for byte', () => {
   const guard = guardFor();
   const text = `# CV\n\n${spelled('\n')} — ${spelled('\u00a0')} — ${NAME}\n`;
