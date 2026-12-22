@@ -104,6 +104,19 @@ try {
         ? pass('the fallbacks sit in the preamble, ahead of \\begin{document}')
         : fail('the fallbacks are missing or land after \\begin{document}');
 
+      // The boundary is the one TeX runs: masking it must leave
+      // \begin{document} itself intact, or the fallbacks land at the top of
+      // the file (above \documentclass) and a preamble \input that defines
+      // the same names fails with "already defined".
+      const outLines = tex.split('\n');
+      const boundaryLine = outLines.findIndex((l) => l.trim() === '\\begin{document}');
+      const preambleFallbacks = boundaryLine >= 3
+        ? outLines.slice(boundaryLine - 3, boundaryLine)
+        : [];
+      preambleFallbacks.length === 3 && preambleFallbacks.every((l) => l.startsWith('\\providecommand{\\resumeAward'))
+        ? pass('the fallbacks are inserted immediately before the active \\begin{document}, not at the top of the file')
+        : fail(`expected the three fallbacks directly above \\begin{document}, found ${JSON.stringify(preambleFallbacks)}`);
+
       const firstUse = tex.indexOf('\\resumeAwardHeading\n');
       firstUse === -1 || (headAt !== -1 && headAt < firstUse)
         ? pass('the fallback is defined before the first award uses it')
@@ -184,6 +197,36 @@ try {
         tex.includes('\\providecommand{\\resumeAwardHeading}')
           ? pass(`a ${name} definition of \\resumeAwardHeading still gets the fallback`)
           : fail(`a ${name} definition was read as live, so no fallback was injected`);
+        const { issues } = validateLatexContent(tex, false, null);
+        issues.length === 0
+          ? pass(`the ${name}-template .tex validates clean`)
+          : fail(`the ${name}-template .tex validates with issues: ${JSON.stringify(issues)}`);
+      }
+    }
+
+    // TeX does run a definition in the \else arm of an \iffalse, and a
+    // \gdef inside an ordinary group is a global definition like any other;
+    // neither may get a fallback on top (\providecommand would be harmless
+    // there, but the template's own definition is what should render).
+    const liveDefinitions = [
+      ['elsearm', '\\iffalse\\else\n\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\fi\n'],
+      ['gdefgroup', '{\\gdef\\resumeAwardHeading#1#2{\\resumeProjectHeading{#1}{#2}}}\n'],
+    ];
+    for (const [name, snippet] of liveDefinitions) {
+      const variant = legacy.replace('\\begin{document}', `${snippet}\\begin{document}`);
+      writeFileSync(join(templates, `cv-template.${name}.tex`), variant);
+      const variantOut = join(dir, `${name}.tex`);
+      const variantStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, variantOut, `--template=${name}`], {
+        env: { ...process.env, CAREER_OPS_ROOT: dir },
+      });
+      if (variantStatus === null || !existsSync(variantOut)) {
+        const f = lastRunFailure();
+        fail(`build-cv-latex.mjs produced no .tex for the ${name} template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+      } else {
+        const tex = readFileSync(variantOut, 'utf-8');
+        !tex.includes('\\providecommand{\\resumeAwardHeading}')
+          ? pass(`a ${name} definition of \\resumeAwardHeading is read as live and kept`)
+          : fail(`a ${name} definition was read as dormant, so a fallback was injected over it`);
         const { issues } = validateLatexContent(tex, false, null);
         issues.length === 0
           ? pass(`the ${name}-template .tex validates clean`)
@@ -277,4 +320,44 @@ function minimalTex(body) {
   verbStar.issues.length === 0
     ? pass('a \\verb* with the * delimiter is verbatim, not a call')
     : fail(`a \\verb**\\resumeAwardHeading* was read as a call: ${JSON.stringify(verbStar.issues)}`);
+
+  // Definition detection and call detection have to agree on what "dormant"
+  // means. A document whose only mention is a definition inside \iffalse (or
+  // inside a macro nobody invokes) is neither a call nor a definition, so
+  // there is nothing to report.
+  const dormantOnly = [
+    ['iffalse', '\\iffalse\n\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\fi'],
+    ['unusedbody', '\\newcommand{\\unusedBody}{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}'],
+  ];
+  for (const [name, body] of dormantOnly) {
+    const res = validateLatexContent(minimalTex(body), false, null);
+    res.issues.length === 0
+      ? pass(`a ${name} definition is neither a call nor a definition`)
+      : fail(`a ${name} definition was reported: ${JSON.stringify(res.issues)}`);
+  }
+
+  // \iffalse\else<definition>i and {\gdef...} are executed by TeX.
+  const liveDefs = [
+    ['elsearm', '\\iffalse\\else\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\fi\n\\resumeAwardHeading{x}{y}'],
+    ['gdefgroup', '{\\gdef\\resumeAwardHeading#1#2{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}'],
+  ];
+  for (const [name, body] of liveDefs) {
+    const res = validateLatexContent(minimalTex(body), false, null);
+    !res.issues.some((i) => /resumeAwardHeading/.test(i))
+      ? pass(`a ${name} definition counts as a live definition`)
+      : fail(`a ${name} definition was not counted: ${JSON.stringify(res.issues)}`);
+  }
+
+  // A call held in a macro body is only a call when the macro is invoked.
+  const invokedCall = validateLatexContent(
+    minimalTex('\\newcommand{\\awardRow}{\\resumeAwardHeading{x}{y}}\n\\awardRow'), false, null);
+  invokedCall.issues.some((i) => /resumeAwardHeading/.test(i))
+    ? pass('a call inside an invoked macro is still flagged as undefined')
+    : fail(`an invoked macro calling \\resumeAwardHeading went unreported: ${JSON.stringify(invokedCall.issues)}`);
+
+  const unusedCall = validateLatexContent(
+    minimalTex('\\newcommand{\\awardRow}{\\resumeAwardHeading{x}{y}}'), false, null);
+  unusedCall.issues.length === 0
+    ? pass('a call inside a macro nobody invokes is not a call')
+    : fail(`an unused macro body was read as a call: ${JSON.stringify(unusedCall.issues)}`);
 }

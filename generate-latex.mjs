@@ -30,7 +30,7 @@ import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { texCode, definesTexCommand } from './lib/tex-macros.mjs';
+import { callsTexCommand, definesTexCommand } from './lib/tex-macros.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -165,8 +165,10 @@ export function validateLatexContent(content, compileOnly, engine = null) {
   }
 
   // Comments and \verb are not code: `% \resumeAwardHeading is unavailable`
-  // neither calls the command nor defines it.
-  if (new RegExp(`\\\\${AWARD_HEADING_COMMAND}(?![A-Za-z@])`).test(texCode(content))
+  // neither calls the command nor defines it. A name that only sits inside a
+  // \iffalse branch or an unused macro body is not a call either — and a call
+  // an invoked macro makes still counts.
+  if (callsTexCommand(content, AWARD_HEADING_COMMAND)
       && !definesTexCommand(content, AWARD_HEADING_COMMAND)) {
     issues.push(`Missing command definition: \\${AWARD_HEADING_COMMAND}`);
   }
