@@ -348,6 +348,20 @@ test('a lane inbox outside the data repo is left out of the commit, not a reason
   assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['jds/capture.md']);
 });
 
+test('a capture commit keeps an inbox reached through an aliased data root, or named ..lane.md', { skip: process.platform === 'win32' && 'directory symlinks need a privilege on Windows' }, () => {
+  const root = scratch();
+  const git = initRepo(root);
+  const alias = path.join(mkdtempSync(path.join(sandbox, 'alias-')), 'root');
+  symlinkSync(root, alias);
+  const inbox = path.join(root, '..lane.md');
+  writeFileSync(inbox, '- [ ] https://acme.test/jobs/alias | Acme | Engineer\n');
+
+  const result = commitCapture({ dataRoot: alias, files: [inbox], message: 'capture', push: false });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['..lane.md']);
+});
+
 test('a capture commit contains only its own two files, leaving the rest dirty', async () => {
   const root = scratch();
   const git = initRepo(root);

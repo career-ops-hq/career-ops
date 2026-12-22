@@ -124,9 +124,11 @@ test('reconcile and sync-batch-input read a CAREER_OPS_PIPELINE lane outside the
   const pipeline = join(lane, 'pipeline.md');
   writeFileSync(pipeline, pipelineIn('Pending', 'Processed'));
   const state = join(root, 'batch', 'batch-state.tsv');
-  writeFileSync(state, 'id\turl\tstatus\n');
+  writeFileSync(state, `id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n1\t${DONE}\tcompleted\t2026-10-01\t2026-10-01\t7\t4.1\t-\t0\n`);
+  writeFileSync(join(root, 'reports', '007-acme-2026-10-01.md'), '**Score:** 4.1/5\n**PDF:** not generated\n');
   const reconciled = runTool('reconcile-pipeline.mjs', root, ['--state', state, '--dry-run'], { CAREER_OPS_PIPELINE: pipeline });
   assert.equal(reconciled.status, 0, describeSpawn(reconciled));
+  assert.match(reconciled.stdout, /1 processed entry moved[\s\S]*#7 Acme — Engineer/, 'the dry run reports the lane row it would move');
   const synced = runTool('sync-batch-input.mjs', root, ['--dry-run', '--input', join(root, 'batch', 'batch-input.tsv'), '--state', state], { CAREER_OPS_PIPELINE: pipeline });
   assert.equal(synced.status, 0, describeSpawn(synced));
   assert.match(synced.stdout, /jobs\.example\.com\/open/);
@@ -163,7 +165,9 @@ test('reconcile does not copy a local-ref row that Processed already holds', (t)
   writeFileSync(join(root, 'reports', '007-acme-2026-10-01.md'), '**Score:** 4.1/5\n**PDF:** not generated\n');
   const result = runTool('reconcile-pipeline.mjs', root, ['--pipeline', pipeline, '--state', state]);
   assert.equal(result.status, 0, describeSpawn(result));
-  assert.equal(section(readFileSync(pipeline, 'utf8'), '## Processed').length, 1);
+  const out = readFileSync(pipeline, 'utf8');
+  assert.equal(section(out, '## Processed').length, 1);
+  assert.deepEqual(section(out, '## Pending'), []);
 });
 
 test('sync-batch-input reads a Dutch pending section', () => {
