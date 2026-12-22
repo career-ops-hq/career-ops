@@ -185,6 +185,18 @@ test('an undo stopped after any of its writes is finished by running it again', 
   }
 });
 
+test('a row already back at the prior status keeps its reminder, whatever else its cell holds', () => {
+  const pin = '- next #7 2026-02-10 (set 2026-02-03)\n';
+  for (const status of ['Evaluated', 'Evaluated 2026-02-01']) {
+    const s = sandbox({ status, ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n', followups: pin });
+    try {
+      const r = s.run(['--row', '7', '--undo', '--json']);
+      assert.equal(r.status, 0, describeSpawn(r));
+      assert.equal(s.followupsText(), pin, status);
+    } finally { s.cleanup(); }
+  }
+});
+
 test('a reminder set after an undo is not taken for one the undo left', () => {
   const s = applied();
   try {
@@ -210,6 +222,38 @@ test('an undo that cannot write the tracker leaves the row with its follow-up', 
     assert.equal(r.status, 1, describeSpawn(r));
     assert.equal(JSON.parse(r.stdout).code, 'write-failure');
     assert.deepEqual(s.state(), before);
+  } finally { s.cleanup(); }
+});
+
+test('a reminder set while a failing undo runs stays the only one', () => {
+  const s = applied();
+  try {
+    const chosen = '- next #7 2026-03-20 (set 2026-02-04) — call back\n';
+    const followups = join(s.dir, 'data', 'follow-ups.md').replaceAll('\\', '/');
+    const r = s.runPatched(`fs.renameSync = (from, to) => {
+      if (String(to).endsWith('applications.md')) {
+        fs.writeFileSync('${followups}', ${JSON.stringify(chosen)});
+        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      }
+      rename(from, to);
+    };`, ['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.equal(s.followupsText(), chosen);
+  } finally { s.cleanup(); }
+});
+
+test('a failed second pin removal is in the JSON result', () => {
+  const s = applied();
+  try {
+    const r = s.runPatched(`const read = fs.readFileSync; let written = false;
+    fs.readFileSync = (file, ...rest) => {
+      if (written && String(file).endsWith('follow-ups.md')) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return read(file, ...rest);
+    };
+    fs.renameSync = (from, to) => { rename(from, to); if (String(to).endsWith('applications.md')) written = true; };`, ['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const { retracted, reason, pins } = JSON.parse(r.stdout).followupRetracted;
+    assert.deepEqual({ retracted, reason, pins: pins.length }, { retracted: true, reason: 'error', pins: 1 });
   } finally { s.cleanup(); }
 });
 

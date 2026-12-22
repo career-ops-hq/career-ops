@@ -632,18 +632,19 @@ export async function retractSeededPin(appNum, options = {}) {
 }
 
 /**
- * Add back pin lines retractSeededPin removed, exactly as they were.
+ * Add back pin lines retractSeededPin removed, exactly as they were. A pin set
+ * for the row since then is newer, and stays the only one.
  *
+ * @param {number} appNum
  * @param {string[]} pins
  * @param {object} [options] - followupsPath, lockTimeoutMs, lockDir.
  */
-export async function restorePins(pins, options = {}) {
+export async function restorePins(appNum, pins, options = {}) {
   const followupsPath = resolveFollowupsPath(options.followupsPath);
   await withFollowupsLock(followupsPath, () => {
     const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf8') : null;
-    const lines = content?.split(/\r?\n/) ?? [];
-    const missing = pins.filter((pin) => !lines.includes(pin));
-    if (missing.length) writeFileAtomic(followupsPath, appendPins(content, missing), { mode: existingMode(followupsPath) });
+    if (lastPin(content, appNum)) return;
+    writeFileAtomic(followupsPath, appendPins(content, [...new Set(pins)]), { mode: existingMode(followupsPath) });
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 

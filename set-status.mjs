@@ -953,14 +953,14 @@ try {
   // retraction last, so a run stopped part-way still has the change in the
   // ledger, and repeating it finishes the rest. A repeat that finds the status
   // already back leaves pins alone: the run that wrote it has seen to them.
-  const takesPin = undone && statusChanged && undone.to === 'Applied' && newStatus !== 'Applied';
+  const takesPin = undone?.to === 'Applied' && statusKey(oldStatus) === 'Applied' && newStatus !== 'Applied';
   const retractPin = (options) => retractFollowupOnUndo(target.num, {
     trackerPath: APPS_FILE, since: undone.date, authoredNotes, quiet: flags.json, ...options,
   });
   if (takesPin) followupRetracted = await retractPin({ beforeWrite: true, dryRun: flags.dryRun });
   // For an undo that fails after that and leaves the row Applied.
   const putPinBack = async () => {
-    if (followupRetracted?.retracted) await restoreFollowupPins(followupRetracted.pins, { trackerPath: APPS_FILE });
+    if (followupRetracted?.retracted) await restoreFollowupPins(target.num, followupRetracted.pins, { trackerPath: APPS_FILE });
   };
 
   if ((statusChanged || noteChanged) && !flags.dryRun) {
@@ -986,6 +986,7 @@ try {
   if (takesPin && !flags.dryRun && !followupRetracted.reason) {
     const late = await retractPin({});
     if (late.retracted) followupRetracted = { ...late, pins: [...followupRetracted.pins, ...late.pins] };
+    else if (late.reason) followupRetracted = { ...late, ...followupRetracted };
   }
 
   // ── status-log append (transition ledger, read by funnel-velocity.mjs) ──
