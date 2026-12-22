@@ -18,6 +18,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { fetchJdViaKnownApi } from '../browser-extract.mjs';
+import { fromKnownApi } from '../batch/jd-rescue.mjs';
+import { classifyLiveness } from '../liveness-core.mjs';
 import { gateUrlJdResult } from '../keyword-match.mjs';
 import { fetchJdText } from '../jd-years.mjs';
 
@@ -65,6 +67,15 @@ const CASES = [
     type: 'application/json',
     body: JSON.stringify({ id: 4000123, title: 'Planning Lead', content: '<p>This role is closed.</p>' }),
   },
+  // `jobAd` is optional in SmartRecruiters' PostingDetails: the flag alone closes it.
+  {
+    flag: 'SmartRecruiters active: false',
+    noText: true,
+    url: 'https://jobs.smartrecruiters.com/Acme/744000012345679-planning-lead',
+    api: 'api.smartrecruiters.com',
+    type: 'application/json',
+    body: JSON.stringify({ name: 'Planning Lead', active: false }),
+  },
 ];
 
 // Serve the case's answer for its API request and fail anything else, so a
@@ -100,7 +111,11 @@ for (const c of CASES) {
     assert.equal(result?.closed, true, JSON.stringify(result));
     assert.equal(result.evidence, c.flag);
     assert.equal(result.text, '');
-    assert.ok(result.closedPostingText.length > 0, 'the served JD is kept for the archive');
+    assert.equal(result.closedPostingText.length > 0, !c.noText, 'the served JD, if any, is kept for the archive');
+  });
+
+  test(`${c.flag}: jd-rescue stops on the closure instead of rescuing another text`, async () => {
+    assert.deepEqual(await withFetch(stub(c), () => fromKnownApi(c.url)), { closed: true, evidence: c.flag });
   });
 
   test(`${c.flag}: fetch-jd.mjs exits 3 with CLOSED_POSTING`, () => {
@@ -120,6 +135,25 @@ for (const c of CASES) {
     await withFetch(stub(c), () => assert.rejects(fetchJdText(c.url), new RegExp(`says the posting is closed \\(${c.flag}\\)`)));
   });
 }
+
+// A live description can match liveness-core's weaker `expired` verdicts, which
+// are about page layout, not this posting. It stays a JD for every reader.
+test('a live API description that matches the listing-page heuristic is still a JD', async () => {
+  const c = {
+    url: 'https://job-boards.greenhouse.io/acme/jobs/4000124',
+    api: 'boards-api.greenhouse.io',
+    type: 'application/json',
+    body: JSON.stringify({ id: 4000124, title: 'Search Engineer', content: `<p>Build the search UI that displays 3 jobs found. ${'You will own ranking and relevance. '.repeat(20)}</p>` }),
+  };
+  const result = await withFetch(stub(c), () => fetchJdViaKnownApi(c.url));
+  assert.equal(classifyLiveness({ status: 200, requestedUrl: c.url, finalUrl: c.url, bodyText: result.text || result.closedPostingText }).code, 'listing_page', 'the case must hit the heuristic');
+  assert.equal(result.closed, undefined, result.evidence);
+  assert.match(result.text, /3 jobs found/);
+  assert.match(await withFetch(stub(c), () => fetchJdText(c.url)), /3 jobs found/);
+  const run = runCli(c, 'fetch-jd.mjs', [c.url]);
+  assert.equal(run.status, 0, describeSpawn(run));
+  assert.match(run.stdout, /3 jobs found/);
+});
 
 test('keyword-match reports an API closure as unavailable, not as thin text', () => {
   const gated = gateUrlJdResult(CASES[0].url, { url: CASES[0].url, title: 'X', text: '', closed: true, evidence: CASES[0].flag, ats: 'workday' });

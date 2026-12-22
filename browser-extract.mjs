@@ -692,8 +692,10 @@ async function fetchGreenhouseEmbeddedJd(resolved, postingUrl, textCap, timeoutM
  * @param {number} [textCap]
  */
 export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_CAP) {
-  const sections = json?.jobAd?.sections;
-  if (!sections || typeof sections !== 'object') return null;
+  // `jobAd` is optional in the API's PostingDetails, so a posting without one
+  // still reaches the `active` check below.
+  const rawSections = json?.jobAd?.sections;
+  const sections = rawSections && typeof rawSections === 'object' ? rawSections : {};
 
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
   const title = compactText(str(json?.name), 300);
@@ -1229,7 +1231,9 @@ export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs =
  * with no flag set. Every reader of a JD normalizer's result passes it through
  * here (fetchJdViaKnownApi, and jd-years.mjs's direct JSON path), so that text
  * reads as a closure exactly as a flag does: `closed: true` with no text,
- * never a JD to score. Pure — exported for jd-years.mjs and tests.
+ * never a JD to score. Only isClosedPostingVerdict() counts: a live description
+ * can match a page-layout heuristic ("the search UI displays 3 jobs found").
+ * Pure — exported for jd-years.mjs and tests.
  * @template {{text?: string, title?: string, closed?: true}} R
  * @param {R|null} result a normalizer's result
  * @param {string} url the posting URL
@@ -1239,7 +1243,7 @@ export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs =
 export function withApiTextClosure(result, url, ats) {
   if (!result || result.closed || !result.text) return result;
   const verdict = classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText: result.text });
-  if (verdict.result !== 'expired') return result;
+  if (!isClosedPostingVerdict(verdict)) return result;
   return { ...result, ...closedPosting(url, result.title ?? '', `closure text in the ${ats} API description: ${verdict.code}`, result.text) };
 }
 
@@ -1357,6 +1361,10 @@ function emitJd(result, maxChars, status = 0) {
 // first, and where it does not, they are too weak to make a terminal verdict.
 const CLOSED_POSTING_CODES = new Set(['http_gone', 'expired_url', 'expired_body']);
 
+// Shared by the API-text and landed-page checks, so neither ends a posting on
+// a bare `expired` with a weaker code.
+const isClosedPostingVerdict = (verdict) => verdict.result === 'expired' && CLOSED_POSTING_CODES.has(verdict.code);
+
 /**
  * Two URLs name the same document when they differ at most in the fragment.
  * Pure — exported for tests.
@@ -1433,7 +1441,7 @@ export function landedPageFailure(postingUrl, result, status = 0, documentUrl = 
     finalUrl: documentUrl,
     bodyText: `${result.text}\n${result.bodyText || ''}`,
   });
-  if (verdict.result === 'expired' && CLOSED_POSTING_CODES.has(verdict.code)) {
+  if (isClosedPostingVerdict(verdict)) {
     return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
   }
   return null;
