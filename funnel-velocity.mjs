@@ -417,10 +417,14 @@ export function computeWaiting(rows, timelines, benchmarks, todayStr) {
 // --- Tracker rows ---
 export function parseTrackerRows(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines);
+  // Same options verify-pipeline and close-stale read the tracker with: an
+  // indented or tab-separated row is a live application (#9269), and skipping
+  // them made velocity report an empty funnel for a tracker laid out that way.
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const rows = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (row) rows.push(row);
   }
   return rows;
