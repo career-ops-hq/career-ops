@@ -34,6 +34,8 @@ const nowIso = () => new Date().toISOString();
 export const nextFutureRun = nextScheduledRun;
 
 export function enqueueDueJobs(store, nowMs = Date.now()) {
+  // First, or a dead run still in the queue would stand in for the run now due.
+  endAbandonedRuns(store, nowMs);
   let queued = 0;
   for (const job of store.jobs) {
     if (job.status !== "active") continue;
@@ -70,10 +72,11 @@ function claimIsStale(item, nowMs) {
  * next claim, but that never comes when the job was paused or deleted meanwhile,
  * and a job that takes the runner down each time was retried for ever, first in
  * the queue, so the jobs behind it never ran.
- * Called at claim time: main() holds the runner lock, so no worker is alive.
+ * Called only just before a claim: main() holds the runner lock then, so no
+ * worker is alive. A run keeps the time it started.
  */
 function endAbandonedRuns(store, nowMs) {
-  const end = (run, state, message) => Object.assign(run, { at: new Date(nowMs).toISOString(), state, message });
+  const end = (run, state, message) => Object.assign(run, { state, message });
   store.queue = store.queue.filter((item) => {
     if (!claimIsStale(item, nowMs)) return true;
     const job = store.jobs.find((candidate) => candidate.id === item.jobId);
@@ -90,7 +93,9 @@ function endAbandonedRuns(store, nowMs) {
   for (const run of store.runs) {
     if (run.state !== "running" && run.state !== "queued") continue;
     if (store.queue.some((item) => item.runId === run.id)) continue;
-    end(run, "cancelled", "The job was deleted before the scan finished.");
+    const kept = store.jobs.some((job) => job.id === run.jobId && job.status !== "deleted");
+    if (kept) end(run, "failed", "The scan stopped before it finished.");
+    else end(run, "cancelled", "The job was deleted before the scan finished.");
   }
 }
 
@@ -119,7 +124,6 @@ function claimQueueItem(store, item, job, nowMs) {
 }
 
 export function claimDueJob(store, nowMs = Date.now()) {
-  endAbandonedRuns(store, nowMs);
   for (const item of store.queue) {
     const job = store.jobs.find((candidate) => candidate.id === item.jobId && candidate.status === "active");
     if (!job) continue;

@@ -625,26 +625,44 @@ function twoDueJobs() {
 }
 const OK_RESULT = { state: "success", attempt: 1, rolesFound: 2, durationMs: 1, message: "ok" };
 const TICK_MS = 15 * 60_000;
+// What the runner does with the store on every check.
+const tick = (store, now) => {
+  enqueueDueJobs(store, now);
+  return claimDueJob(store, now);
+};
 
 test("a job that keeps taking the runner down gives way after three tries", () => {
   const store = twoDueJobs();
   let now = Date.parse("2026-08-08T12:00:00.000Z");
-  for (let i = 0; i < MAX_ATTEMPTS; i += 1, now += TICK_MS) assert.equal(claimDueJob(store, now).job.id, store.jobs[0].id);
-  assert.equal(claimDueJob(store, now).job.id, store.jobs[1].id);
+  for (let i = 0; i < MAX_ATTEMPTS; i += 1, now += TICK_MS) assert.equal(tick(store, now).job.id, store.jobs[0].id);
+  assert.equal(tick(store, now).job.id, store.jobs[1].id);
   const run = store.runs.find((item) => item.jobId === store.jobs[0].id);
   assert.equal(run.state, "failed");
   assert.match(run.message, /3 times in a row/);
   assert.equal(store.jobs[0].lastError, run.message);
 });
 
+test("ending a dead run does not cost the job the run that is due now", () => {
+  const store = twoDueJobs();
+  store.jobs = [{ ...store.jobs[0], unit: "days" }];
+  store.queue = [store.queue[0]];
+  const day = (n) => Date.parse(`2026-08-${n}T08:05:00.000Z`);
+  const dead = tick(store, day("08"));
+  for (const n of ["09", "10"]) assert.equal(tick(store, day(n)).runId, dead.runId);
+  const next = tick(store, day("11"));
+  assert.ok(next, "the run due on the 11th was dropped");
+  assert.notEqual(next.runId, dead.runId);
+  assert.equal(store.runs.find((run) => run.id === dead.runId).state, "failed");
+});
+
 test("a run whose worker died while its job was paused ends as failed", () => {
   const store = twoDueJobs();
   const now = Date.parse("2026-08-08T12:00:00.000Z");
-  const claim = claimDueJob(store, now);
+  const claim = tick(store, now);
   store.jobs[0].status = "paused";
-  assert.equal(claimDueJob(store, now + 1_000).job.id, store.jobs[1].id);
+  assert.equal(tick(store, now + 1_000).job.id, store.jobs[1].id);
   assert.equal(store.runs.find((run) => run.id === claim.runId).state, "running", "a fresh claim may still have a worker");
-  claimDueJob(store, now + TICK_MS);
+  tick(store, now + TICK_MS);
   assert.equal(store.runs.find((run) => run.id === claim.runId).state, "failed");
   assert.equal(store.queue.some((item) => item.jobId === claim.job.id), false);
   // Run now on the paused job starts a new run.
@@ -654,7 +672,7 @@ test("a run whose worker died while its job was paused ends as failed", () => {
 test("a run of a job deleted meanwhile still reaches an end state", async () => {
   const now = Date.parse("2026-08-08T12:00:00.000Z");
   const deleteFirst = (store) => {
-    const claim = claimDueJob(store, now);
+    const claim = tick(store, now);
     store.jobs[0].status = "deleted";
     store.queue = store.queue.filter((item) => item.jobId !== store.jobs[0].id);
     return { claim, run: () => store.runs.find((item) => item.id === claim.runId) };
@@ -667,7 +685,7 @@ test("a run of a job deleted meanwhile still reaches an end state", async () => 
 
   const died = twoDueJobs();
   const dead = deleteFirst(died);
-  claimDueJob(died, now + TICK_MS);
+  tick(died, now + TICK_MS);
   assert.equal(dead.run().state, "cancelled");
   await recordCompletion("unused", dead.claim, OK_RESULT, died);
   assert.equal(dead.run().state, "cancelled");
