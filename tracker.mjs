@@ -1546,12 +1546,11 @@ function reportNoRemoval({ matches, selected }, num, expectRow, ctx) {
     ctx.error(`No application numbered ${num} in ${ctx.mdPath}.`);
     return CLI_EXIT.USAGE;
   }
-  if (expectRow === null) {
-    ctx.error(`Application #${num} is on ${matches.length} rows in ${ctx.mdPath}; nothing was removed.`);
-  } else if (selected === 0) {
+  if (expectRow !== null && selected === 0) {
     ctx.error(`No row numbered ${num} in ${ctx.mdPath} matches --expect-row; the row changed since review or the hash is wrong. Nothing was removed.`);
   } else {
-    ctx.error(`${selected} rows numbered ${num} in ${ctx.mdPath} match --expect-row (they differ only in Status); nothing was removed.`);
+    ctx.error(`Application #${num} is on ${matches.length} rows in ${ctx.mdPath}; nothing was removed.`);
+    if (expectRow !== null) ctx.error(`${selected} of them match --expect-row (they differ only in Status).`);
   }
   ctx.error('Rows carrying that number:');
   for (const m of matches) {

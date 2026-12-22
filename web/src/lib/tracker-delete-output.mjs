@@ -39,20 +39,12 @@ export function parseOrphanReport(stderr) {
  *
  *   Application #42 is on 2 rows in /home/u/career-ops/data/applications.md; nothing was removed.
  *
- * With --expect-row, rows that differ only in Status share the hash, and the
- * line reads instead:
- *
- *   2 rows numbered 42 in /home/u/career-ops/data/applications.md match --expect-row (they differ only in Status); nothing was removed.
- *
  * @param {string | undefined | null} stderr - Everything the script wrote to stderr.
  * @returns {{ matches: number, tracker: string } | null} The row count and the
  *   tracker path, or null when the run was not refused for that.
  */
 export function parseAmbiguousMatches(stderr) {
-  const text = String(stderr ?? "");
-  const m =
-    text.match(/^Application #\d+ is on (\d+) rows in (.+); nothing was removed\.\s*$/m) ??
-    text.match(/^(\d+) rows numbered \d+ in (.+) match --expect-row \(they differ only in Status\); nothing was removed\.\s*$/m);
+  const m = String(stderr ?? "").match(/^Application #\d+ is on (\d+) rows in (.+); nothing was removed\.\s*$/m);
   return m ? { matches: Number(m[1]), tracker: m[2] } : null;
 }
 

@@ -104,11 +104,13 @@ ok('--expect-row on a unique # still refuses a row that changed since review', (
 
 ok('two rows that differ only in Status are still ambiguous under --expect-row', () => sandbox(({ tracker, cli }) => {
   const twin = ACME.replace('| Evaluated |', '| Applied |');
-  const content = [...HEADER, ACME, twin, ''].join('\n');
+  // BETA carries #42 too, so the total (3) is not the count the hash matches (2).
+  const content = [...HEADER, ACME, twin, BETA, ''].join('\n');
   writeFileSync(tracker, content);
   const r = cli('--num', '42', '--expect-row', identityOf(ACME));
   assert.equal(r.status, 3, describeSpawn(r));
-  assert.match(r.all, /2 rows numbered 42 .* match --expect-row \(they differ only in Status\)/);
+  assert.match(r.all, /Application #42 is on 3 rows in .*; nothing was removed\./);
+  assert.match(r.all, /2 of them match --expect-row \(they differ only in Status\)/);
   assert.equal(readFileSync(tracker, 'utf-8'), content);
 }));
 
