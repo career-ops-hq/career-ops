@@ -83,6 +83,20 @@ export function CommandPalette({ followupsEnabled }: { followupsEnabled: boolean
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // The browser closes the palette on Escape by itself. The keydown must not
+  // reach a Modal open underneath, which would close on the same press (#9775).
+  // A native listener on the dialog: React's handlers sit at the document,
+  // where the Modal listens too, so stopping the event there is too late.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return; // Not mounted yet: canPortal turning true runs this again.
+    const keepEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.stopPropagation();
+    };
+    dialog.addEventListener("keydown", keepEscape);
+    return () => dialog.removeEventListener("keydown", keepEscape);
+  }, [canPortal]);
+
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [active, results]);
