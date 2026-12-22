@@ -83,9 +83,9 @@ test('finds the scheduled workflows', () => {
   assert.ok(guarded.some(({ file }) => file === 'ci-approve.yml'), 'ci-approve.yml must be in scope');
 });
 
-test('every maintainer-only workflow exists', () => {
+test('every listed workflow exists', () => {
   const files = new Set(workflows.map(({ file }) => file));
-  for (const file of MAINTAINER_ONLY) assert.ok(files.has(file), `${file} is listed but not in .github/workflows`);
+  for (const file of [...ALWAYS_GUARDED, ...MAINTAINER_ONLY]) assert.ok(files.has(file), `${file} is listed but not in .github/workflows`);
 });
 
 test('codeql.yml: the weekly scan runs only in the upstream repository', () => {
