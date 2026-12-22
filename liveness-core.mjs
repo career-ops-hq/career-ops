@@ -97,12 +97,77 @@ const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUAR
 // A completed hire can say who filled the role ("filled with an internal
 // candidate", "filled with a highly experienced internal candidate"), and that
 // closes the posting. Live copy describes the work instead ("filled with
-// opportunities for candidates to learn"), so the person noun has to be the head
-// of a phrase that starts with a determiner or a hire adjective, not a noun
-// buried a few words later (CodeRabbit on #9675).
-const FILLED_WORD = String.raw`(?!(?:for|of|to|in|on|with|at|from|by|who|which|that|about)\b)(?![^\s]*[.!?;:\u2026])\S+\s+`;
-const FILLED_WITH_GUARD = String.raw`(?!\s+with\b(?!\s+(?:(?:a|an|the|another|one|our|their|his|her|this)\s+)?(?:${FILLED_WORD}){0,4}(?:candidates?|applicants?|hires?)\b))`;
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// opportunities for candidates to learn", "filled with opportunities, and
+// candidates will learn from mentors"), so the head of the phrase is what
+// settles it. Reading the words after "filled with" as one short noun phrase,
+// instead of counting a window of lookaheads, keeps a comma-and-conjunction
+// list from reaching a person noun that opens the next clause (#9675
+// follow-up, santifer's ask).
+const FILLED_WITH_DETERMINERS = new Set([
+  'a', 'an', 'the', 'another', 'one', 'our', 'their', 'his', 'her', 'this', 'its',
+  'my', 'your', 'these', 'those', 'some', 'any',
+]);
+// A word that ends the noun phrase: a preposition, a relative, a conjunction or
+// a clause opener never sits between a modifier and the noun it modifies.
+const FILLED_WITH_PHRASE_STOPS = new Set([
+  'for', 'of', 'to', 'in', 'on', 'with', 'at', 'from', 'by', 'who', 'which', 'that',
+  'about', 'and', 'or', 'but', 'nor', 'so', 'yet', 'as', 'per', 'via', 'through',
+  'where', 'whose', 'whom', 'when', 'while', 'if', 'because',
+]);
+const FILLED_WITH_PERSON = /^(?:candidates?|applicants?|hires?)$/i;
+// The same reach the lookahead window had: four modifiers between the determiner
+// and the person noun.
+const FILLED_WITH_MODIFIER_LIMIT = 4;
+const FILLED_WITH_LEAD = /^\s+with\b\s*/i;
+const FILLED_WITH_BOUNDARY = /[.!?;:\u2026]/;
+const FILLED_WORD_EDGES = [/^[^\p{L}\p{N}]+/u, /[^\p{L}\p{N}]+$/u];
+
+/**
+ * Whether "filled" opens a description of what the role holds rather than the
+ * person who took it.
+ *
+ * @param {string} after - The text starting immediately after "filled".
+ * @returns {boolean}
+ */
+function filledWithDescribesWork(after) {
+  const lead = FILLED_WITH_LEAD.exec(after);
+  // "has been filled." states the closure itself; only "filled with ..." can be
+  // a description of the work.
+  if (!lead) return false;
+  const words = after.slice(lead[0].length).split(/\s+/);
+  let modifiers = 0;
+  for (let index = 0; index < words.length; index += 1) {
+    const raw = words[index];
+    const word = raw.replace(FILLED_WORD_EDGES[0], '').replace(FILLED_WORD_EDGES[1], '').toLowerCase();
+    if (!word) continue;
+    if (index === 0 && FILLED_WITH_DETERMINERS.has(word)) continue;
+    if (FILLED_WITH_PERSON.test(word)) return false;
+    if (FILLED_WITH_PHRASE_STOPS.has(word)) return true;
+    // A sentence or clause ends the phrase: the next sentence's person noun is
+    // not what filled this role.
+    if (FILLED_WITH_BOUNDARY.test(raw)) return true;
+    modifiers += 1;
+    if (modifiers > FILLED_WITH_MODIFIER_LIMIT) return true;
+  }
+  return true;
+}
+
+/**
+ * Whether a closure match reads as a description of the role's contents rather
+ * than a statement that the role was filled.
+ *
+ * @param {string} text - The text the pattern ran over.
+ * @param {RegExpExecArray} match - A match from that text.
+ * @returns {boolean}
+ */
+function readsFilledWithDescription(text, match) {
+  const filled = /\bfilled\b/i.exec(match[0]);
+  if (!filled) return false;
+  const after = match[0].slice(filled.index + filled[0].length) + text.slice(match.index + match[0].length);
+  return filledWithDescribesWork(after);
+}
+
+const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
@@ -180,6 +245,7 @@ function firstStandaloneLineNotice(text) {
   let match;
   while ((match = re.exec(text)) !== null) {
     if (match.index === re.lastIndex) re.lastIndex += 1;
+    if (readsFilledWithDescription(text, match)) continue;
     if (!continuesPreviousLine(text, match.index)) return match;
   }
   return null;
@@ -848,6 +914,7 @@ function firstStatedMatch(patterns, lines = '', { datedClosure = true } = {}) {
   const text = lines.replace(/\n/g, ' ');
   const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
+      if (readsFilledWithDescription(text, match)) continue;
       if (!opensTimeOrConditionClause(lines, match)) return true;
     }
     return false;
