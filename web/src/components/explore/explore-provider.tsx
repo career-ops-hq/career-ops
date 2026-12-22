@@ -24,7 +24,7 @@ import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
-import { holdSkipChain, queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
+import { durabilityNotice, holdSkipChain, queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
 import { intlLocale, type T, type Vars } from "@/lib/i18n";
 
 export type ExploreMsg =
@@ -105,6 +105,9 @@ export type SkipNotice = {
   rows: SkipRow[];
   busy?: boolean;
   error?: string;
+  /** The row reopened but the pipeline file could not be synced to disk: the
+   *  undo stands, and this sentence says what to check. */
+  warning?: string;
 };
 
 type ExploreCtx = {
@@ -624,7 +627,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // instead of closing a row this undo would then reopen. The requests go
     // through a map of their own: one queued on the held chain would wait for
     // the undo that is issuing it.
-    const release = holdSkipChain(skipChains.current, notice.url);
+    const { release, ready } = holdSkipChain(skipChains.current, notice.url);
     const inner = new Map<string, Promise<void>>();
     const refresh = () => {
       router.refresh();
@@ -643,23 +646,37 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     };
+    // A row that reopened in the file but could not be synced to disk is still
+    // reopened: the undo stands, and the sentence travels with the notice
+    // instead of the notice claiming a clean success.
+    let warning = "";
     try {
+      // A Skip queued for this posting before the hold finishes first: it may
+      // close a row this undo is about to reopen.
+      await ready;
       while (pending.length > 0) {
-        await queueInboxSkip(inner, pending[0].url, false, undefined, {
+        const unsynced = await queueInboxSkip(inner, pending[0].url, false, undefined, {
           row: pending[0].row,
           at: pending[0].at,
           of: pending[0].of,
         });
+        if (!warning && unsynced) warning = durabilityNotice(unsynced);
         pending.shift();
         reopened += 1;
       }
       showCard();
-      setSkipNotice((current) => (current && current.id === notice.id ? null : current));
+      // Every row is back, so the button has nothing left to ask; the warning,
+      // when there is one, keeps the notice on screen.
+      const kept = warning;
+      setSkipNotice((current) => {
+        if (!current || current.id !== notice.id) return current;
+        return kept ? { ...notice, rows: [], busy: false, warning: kept } : null;
+      });
       refresh();
     } catch (e) {
       const error = e instanceof Error ? e.message : "Could not undo this skip. Please try again.";
       setSkipNotice((current) => (current && current.id === notice.id
-        ? { ...notice, rows: pending, busy: false, error }
+        ? { ...notice, rows: pending, busy: false, error, warning: undefined }
         : current));
       // Rows before the failure did reopen: the posting is back, so its card
       // returns to the list, and the Inbox and pipeline counts hear about the

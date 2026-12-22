@@ -118,9 +118,10 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
     };
   }, [sortOpen]);
 
-  // The skip notice fades on its own, unless an undo is running or failed.
+  // The skip notice fades on its own, unless an undo is running, failed, or
+  // left a warning to read.
   useEffect(() => {
-    if (!skipNotice || skipNotice.busy || skipNotice.error) return;
+    if (!skipNotice || skipNotice.busy || skipNotice.error || skipNotice.warning) return;
     const timer = setTimeout(() => dismissSkipNotice(), 8000);
     return () => clearTimeout(timer);
   }, [skipNotice, dismissSkipNotice]);
@@ -279,6 +280,7 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
             </button>
           )}
           {skipNotice.error && <span className="text-amber-800 dark:text-amber-300">{skipNotice.error}</span>}
+          {skipNotice.warning && <span className="text-amber-800 dark:text-amber-300">{skipNotice.warning}</span>}
           <button
             type="button"
             aria-label={t("Dismiss")}

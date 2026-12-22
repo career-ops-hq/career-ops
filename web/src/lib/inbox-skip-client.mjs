@@ -105,6 +105,19 @@ export function queueInboxSkip(chains, url, done, request = fetch, options = {})
 }
 
 /**
+ * The sentence shown beside a change that committed but could not be synced to
+ * disk (queueInboxSkip's durability warning). The row did change in the file,
+ * so callers apply the change and show this with it — never as a failure that
+ * would hide what already landed.
+ * @param {string | undefined} warning the writer's durabilityError
+ * @returns {string} the sentence, or "" when there is no warning
+ */
+export function durabilityNotice(warning) {
+  const detail = typeof warning === "string" ? warning.trim() : "";
+  return detail ? `The row changed, but the pipeline file could not be synced to disk: ${detail}` : "";
+}
+
+/**
  * Hold one posting's write chain for a whole operation.
  *
  * undoSkip of an Explore Skip can send several row requests and then update
@@ -115,9 +128,15 @@ export function queueInboxSkip(chains, url, done, request = fetch, options = {})
  * the requests the operation sends itself must not queue on the held chain
  * (they would wait for the hold). Call the returned release() once at the end.
  *
+ * The hold only blocks what comes after it, so the queue the posting already
+ * had is returned with it: a Skip sent before the hold still has to finish, or
+ * its close can land after the undo reopened the row. Await `ready` before the
+ * operation's first request.
+ *
  * @param {Map<string, Promise<void>>} chains
  * @param {string} key the posting's chain key (its notice URL)
- * @returns {() => void} release the hold
+ * @returns {{ release: () => void, ready: Promise<void> }} release the hold;
+ *   ready: the chain as it stood when the hold was taken
  */
 export function holdSkipChain(chains, key) {
   let release;
@@ -126,5 +145,5 @@ export function holdSkipChain(chains, key) {
   const tail = previous.then(() => held);
   chains.set(key, tail);
   void tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
-  return () => release();
+  return { release: () => release(), ready: previous };
 }

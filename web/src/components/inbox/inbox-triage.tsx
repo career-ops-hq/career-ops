@@ -18,7 +18,7 @@ import { TriageRow, type RowScore } from "./triage-row";
 import { ShortlistTray, type ShortItem } from "./shortlist-tray";
 import { cn } from "@/lib/cn";
 import { estimateRunCost } from "@/lib/run-cost-estimate.mjs";
-import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "@/lib/inbox-skip-client.mjs";
+import { createInboxSkipActions, durabilityNotice, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "@/lib/inbox-skip-client.mjs";
 import { useEvaluationOptions } from "@/components/evaluation-options";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 import { DEFAULT_INBOX_SORT, INBOX_SORT_STORAGE_KEY, readInboxSort, writeInboxSort } from "@/lib/inbox-sort-pref.mjs";
@@ -84,6 +84,9 @@ export function InboxTriage({
   const [cursor, setCursor] = useState(-1);
   const [undo, setUndo] = useState<UndoNotice | null>(null);
   const [writeError, setWriteError] = useState("");
+  // A row that changed in the file but could not be synced to disk: the change
+  // stands (the row stays skipped/restored) and this sentence says what to check.
+  const [writeWarning, setWriteWarning] = useState("");
   const [restoring, setRestoring] = useState(false);
   const [hasCli, setHasCli] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -250,7 +253,10 @@ export function InboxTriage({
   const isShortlisted = (url: string) => shortlist.some((s) => s.url === url);
 
   const persistSkip = async (url: string, done: boolean) => {
-    await queueInboxSkip(skipChain.current, url, done);
+    const unsynced = await queueInboxSkip(skipChain.current, url, done);
+    // The change committed: the caller's state moves on, and the warning from
+    // a write that could not be synced to disk is shown beside it.
+    setWriteWarning(durabilityNotice(unsynced));
     router.refresh();
   };
   const handleUndo = async (notice: UndoNotice) => {
@@ -274,6 +280,7 @@ export function InboxTriage({
   };
   const skip = (job: InboxJob) => {
     setWriteError("");
+    setWriteWarning("");
     setSelected((current) => selectionWithout(current, job.url));
     setHidden((h) => (h.includes(job.url) ? h : [...h, job.url]));
     const actions = createInboxSkipActions((done) => persistSkip(job.url, done), () => {
@@ -297,6 +304,7 @@ export function InboxTriage({
     setRestoring(true);
     const urls = hidden;
     setWriteError("");
+    setWriteWarning("");
     try {
       await Promise.all(urls.map((url) => persistSkip(url, false).then(() => {
         setHidden((h) => h.filter((u) => u !== url));
@@ -324,6 +332,7 @@ export function InboxTriage({
     const urls = [...new Set(jobs.map((job) => job.url))];
     if (urls.length === 0) return;
     setWriteError("");
+    setWriteWarning("");
     setHidden((h) => [...h, ...urls.filter((url) => !h.includes(url))]);
     setSelected(new Set());
     const notice: UndoNotice = {
@@ -338,8 +347,18 @@ export function InboxTriage({
     // Each failure shows as soon as that request rejects. A hung request must
     // not hide it. The page still refreshes once, after the whole batch settles.
     const alreadyHidden = new Set(hidden);
+    const tasks = urls.map((url) => queueInboxSkip(skipChain.current, url, true));
+    // A row that changed in the file but could not be synced to disk still
+    // changed: the batch keeps its skips, and the sentence is shown as soon as
+    // that request answers.
+    for (const task of tasks) {
+      void task.then((unsynced) => {
+        const warning = durabilityNotice(unsynced);
+        if (warning) setWriteWarning(warning);
+      }, () => {});
+    }
     void reportSkipRejections(
-      urls.map((url) => queueInboxSkip(skipChain.current, url, true)),
+      tasks,
       (index) => {
         const url = urls[index];
         if (!alreadyHidden.has(url)) setHidden((h) => h.filter((item) => item !== url));
@@ -443,6 +462,7 @@ export function InboxTriage({
   return (
     <div className={cn("mx-auto mt-4 max-w-3xl", shortlist.length > 0 && "pb-28 sm:pb-24")}>
       {writeError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{writeError}</p>}
+      {writeWarning && <p role="status" className="mb-3 text-sm text-amber-800 dark:text-amber-300">{writeWarning}</p>}
       {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
       <div hidden={inbox.length === 0}>
       {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}

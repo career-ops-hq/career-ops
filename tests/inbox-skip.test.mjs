@@ -175,6 +175,11 @@ try {
   const bracketSkip = applyInboxSkip(['## Pending', '', BRACKET_ROW, ''].join('\n'), BRACKET_URL, true);
   check('a row whose stored URL cell is markdown-escaped matches the plain URL',
     bracketSkip.ok && bracketSkip.changed === 1 && jobUrlFromRest(bracketSkip.rows[0].row.replace(/^\s*-\s*\[x\]/, '')) === BRACKET_URL);
+  // The Inbox toggle sends the URL it reads from the row, which is the stored
+  // spelling: the request is not rewritten, and the row matches it too.
+  const inboxSkip = applyInboxSkip(['## Pending', '', BRACKET_ROW, ''].join('\n'), 'https://example.com/jobs/\\[7\\]', true);
+  check('the stored spelling the Inbox sends matches the row it came from',
+    inboxSkip.ok && inboxSkip.changed === 1);
   const LONG_URL = 'https://example.com/[' + 'a'.repeat(2026) + ']';
   const LONG_ROW = `- [ ] https://example.com/\\[${'a'.repeat(2026)}\\] | Acme | Staff`;
   check('a 2048-character URL with brackets matches its escaped stored row (2050-character cell)',

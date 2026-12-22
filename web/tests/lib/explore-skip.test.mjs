@@ -78,18 +78,41 @@ test('a posting whose URL carries brackets is appended and closed: the row store
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/\\\[7\\\] \| Acme \| Data Analyst 7$/m);
 }));
 
-test('a URL at the 2048-character limit whose stored row is longer (escaped brackets) is still appended and closed', () => withRoot((root) => {
-  // sanitizePipelineUrl escapes the brackets, so the stored cell is 2 chars
-  // longer than the 2048-character URL the gate accepts. The length cap and
-  // the writer's match apply to the URL, not to the escaped cell.
-  const url = 'https://example.com/[' + 'a'.repeat(2026) + ']';
-  assert.equal(url.length, 2048);
-  const result = call(root, { offers: [offer('8', { url, title: 'Data Analyst 8' })] });
-  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the row of a 2048-character URL with brackets'));
+test('a URL whose stored row would pass the 2048-character cap is refused before any write', () => withRoot((root) => {
+  // sanitizePipelineUrl escapes a bracket (two more characters: 2050) and
+  // percent-encodes a backtick or `<`, `>` or `|` (three characters for one:
+  // 2050). The writer reads a cell back under the same 2048-character cap, so a
+  // row over it could never be matched again to its offer: the offer is
+  // refused with a clear error and nothing is written.
+  for (const [name, url] of [
+    ['brackets', 'https://example.com/[' + 'a'.repeat(2026) + ']'],
+    ['backtick', 'https://example.com/' + 'a'.repeat(2027) + '`'],
+  ]) {
+    assert.equal(url.length, 2048, name);
+    const result = call(root, { offers: [offer('8', { url, title: 'Data Analyst 8' })] });
+    assert.equal(result.status, 0, describeSpawn(result, `Skip refuses a 2048-character URL with ${name}`));
+    const out = JSON.parse(result.stdout);
+    assert.equal(out.skipped, 0, name);
+    assert.deepEqual(out.rows, [], name);
+    assert.equal(out.code, 'url-too-long', name);
+    assert.match(out.error, /too long to store in pipeline\.md/, name);
+    assert.match(out.error, /2050 characters, the limit is 2048/, name);
+    assert.equal(fs.existsSync(path.join(root, 'data/pipeline.md')), false, `${name}: nothing is written`);
+  }
+}));
+
+test('a URL whose stored row fits the cap is still appended and closed', () => withRoot((root) => {
+  // Two characters under the limit: the escaped cell is exactly 2048.
+  const url = 'https://example.com/[' + 'a'.repeat(2024) + ']';
+  assert.equal(url.length, 2046);
+  const result = call(root, { offers: [offer('9', { url, title: 'Data Analyst 9' })] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the row of a 2046-character URL with brackets'));
   const out = assertSkipped(result, 1, [url]);
-  assert.equal(out.rows[0].row.startsWith('- [x] https://example.com/\\['), true);
+  const BS = String.fromCharCode(92);
+  const stored = '- [x] ' + url.replace(/[[\]]/g, (c) => BS + c) + ' | Acme | Data Analyst 9';
+  assert.equal(out.rows[0].row, stored);
   const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
-  assert.match(text, /^- \[x\] https:\/\/example\.com\/\\\[a+\\\] \| Acme \| Data Analyst 8$/m);
+  assert.ok(text.includes(stored), text.slice(0, 200));
 }));
 
 test('a posting in a plain checklist keeps the rows it had in the writer scope when Skip adds the first Pending heading', () => withRoot((root) => {

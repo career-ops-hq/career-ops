@@ -189,10 +189,10 @@ export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipRes
   const lockUrl = pathToFileURL(path.join(codeRoot, "pipeline-lock.mjs")).href;
   const urlKeyUrl = pathToFileURL(path.join(codeRoot, "url-key.mjs")).href;
   const code = `
-import { appendToPipeline, atomicWriteFile, formatPipelineOffer, PIPELINE_PATH, localJdPostingUrl, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
+import { appendToPipeline, atomicWriteFile, formatPipelineOffer, PIPELINE_PATH, localJdPostingUrl, pipelineUrlCellLength, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
 import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
 import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
-import { inboxRowTarget, removeRows, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
+import { inboxRowTarget, MAX_URL_LEN, removeRows, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
 import { withPipelineLock } from ${JSON.stringify(lockUrl)};
 import { existsSync, readFileSync } from "node:fs";
 let input = "";
@@ -213,6 +213,24 @@ process.stdin.on("end", async () => {
   const unlocked = (_path, run) => run();
   const run = async () => {
     const offers = JSON.parse(input);
+    // A row's URL cell is the stored spelling (scan.mjs sanitizePipelineUrl):
+    // a bracket gains a backslash and the characters a row cannot hold (a
+    // backtick, less-than, greater-than, pipe) are percent-encoded, so the cell
+    // is longer than the offer's URL. The writer reads a cell back through its
+    // own 2048-character cap, so a cell over it could never be matched to the
+    // offer that wrote it. Refused here, before any read or write: the skip
+    // lands whole or writes nothing.
+    const tooLong = offers.find((o) => pipelineUrlCellLength(o.url) > MAX_URL_LEN);
+    if (tooLong) {
+      process.stdout.write(JSON.stringify({
+        skipped: 0,
+        rows: [],
+        error: "This posting's link is too long to store in pipeline.md: its row would hold "
+          + pipelineUrlCellLength(tooLong.url) + " characters, the limit is " + MAX_URL_LEN + ".",
+        code: "url-too-long",
+      }));
+      return;
+    }
     const read = () => (existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, "utf8") : "");
     const keyOf = (url) => canonicalJobKey(url || "");
     // A row names its posting either by its http(s) URL or, for a cached-JD
@@ -262,16 +280,19 @@ process.stdin.on("end", async () => {
     // again: it lands whole or writes nothing. Only the rows still open go —
     // a row an earlier target closed keeps its state and its undo handle.
     let appendedRows = append.map(formatPipelineOffer).filter(Boolean);
+    // true when those rows could not be taken back out: they may be left open
+    // in the file, and the caller says so. The failure that brought us here is
+    // still the one reported; a row left open is closable by skipping again.
     const dropAppended = () => {
-      if (appendedRows.length === 0) return;
+      if (appendedRows.length === 0) return false;
       const mine = appendedRows;
       appendedRows = [];
       try {
         const gone = removeRows(read(), mine);
         if (gone.removed > 0) atomicWriteFile(PIPELINE_PATH, gone.text);
+        return false;
       } catch {
-        // Best effort: the failure that brought us here is the one reported,
-        // and a row left open is still closable from the Inbox.
+        return true;
       }
     };
 
@@ -290,10 +311,13 @@ process.stdin.on("end", async () => {
       for (const target of targets) {
         const out = await setInboxSkip(PIPELINE_PATH, target, true, unlocked);
         if (!out.ok) {
-          dropAppended();
-          const error = out.error === "busy"
+          const stranded = dropAppended();
+          const notice = stranded
+            ? " A new row for this posting may remain open in the Inbox. Skip again to close it."
+            : "";
+          const error = (out.error === "busy"
             ? "Your pipeline file is being updated. Try Skip again in a moment."
-            : "could not close " + target + ": " + out.error;
+            : "could not close " + target + ": " + out.error) + notice;
           // Rows an earlier target closed stay undoable: they travel with the
           // error, so the notice can offer "Move to Inbox" for them.
           process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed, error, code: out.error }));
@@ -325,8 +349,13 @@ process.stdin.on("end", async () => {
         }
       }
       if (closed === 0 && skipped === 0) {
-        dropAppended();
-        process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "could not close " + offers[0].url + ": no Pending pipeline row to close" }));
+        const stranded = dropAppended();
+        process.stdout.write(JSON.stringify({
+          skipped: 0,
+          rows: [],
+          error: "could not close " + offers[0].url + ": no Pending pipeline row to close"
+            + (stranded ? " A new row for this posting may remain open in the Inbox. Skip again to close it." : ""),
+        }));
         return;
       }
       process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));

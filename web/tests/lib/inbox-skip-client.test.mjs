@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxSkipActions, holdSkipChain, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
+import { createInboxSkipActions, durabilityNotice, holdSkipChain, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
 
 test("a failed skip is reported before the rest of the batch settles", async () => {
   let release;
@@ -162,7 +162,8 @@ test("a durability warning is a committed change, not a failure", async () => {
 test("holding a posting's chain waits every later write for the whole operation", async () => {
   const chains = new Map();
   const writes = [];
-  const release = holdSkipChain(chains, url);
+  const { release, ready } = holdSkipChain(chains, url);
+  await ready;
   const skip = queueInboxSkip(chains, url, true, async (endpoint, options) => {
     const body = JSON.parse(options.body);
     writes.push(body.done);
@@ -182,7 +183,7 @@ test("holding a posting's chain waits every later write for the whole operation"
 test("a write held behind a hold still runs after the hold is released, and the chain stays usable", async () => {
   const chains = new Map();
   const seen = [];
-  const release = holdSkipChain(chains, url);
+  const { release } = holdSkipChain(chains, url);
   const first = queueInboxSkip(chains, url, true, async () => { seen.push(1); return ok(true); });
   const second = queueInboxSkip(chains, url, false, async () => { seen.push(2); return ok(false); });
   assert.deepEqual(seen, []);
@@ -191,4 +192,36 @@ test("a write held behind a hold still runs after the hold is released, and the 
   assert.deepEqual(seen, [1, 2]);
   await Promise.resolve();
   assert.equal(chains.size, 0);
+});
+
+test("the hold hands back the queue the posting already had, taken before the hold", async () => {
+  const chains = new Map();
+  const order = [];
+  let finishSkip;
+  // A Skip already in flight for this posting when the undo takes the chain.
+  const earlier = queueInboxSkip(chains, url, true, () => new Promise((resolve) => {
+    finishSkip = () => { order.push("skip"); resolve(ok(true)); };
+  }));
+  const { release, ready } = holdSkipChain(chains, url);
+  let undoStarted = false;
+  const undo = ready.then(() => { undoStarted = true; order.push("undo"); });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(undoStarted, false, "the undo waits for the Skip queued before it");
+  finishSkip();
+  await earlier;
+  await undo;
+  assert.deepEqual(order, ["skip", "undo"], "the earlier Skip closes its row first");
+  release();
+  for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  assert.equal(chains.size, 0);
+});
+
+test("a durability warning becomes one sentence the callers show beside the committed change", () => {
+  assert.equal(durabilityNotice(undefined), "");
+  assert.equal(durabilityNotice(""), "");
+  assert.equal(
+    durabilityNotice("EIO: i/o error, fsync"),
+    "The row changed, but the pipeline file could not be synced to disk: EIO: i/o error, fsync",
+  );
 });

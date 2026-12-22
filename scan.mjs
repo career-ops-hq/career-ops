@@ -3961,6 +3961,15 @@ export function unescapeMarkdownField(value) {
   return String(value ?? '').replace(/\\([\\[\]])/g, '$1');
 }
 
+// The length of the URL cell a pipeline row stores for this URL. The cell is
+// the stored spelling below: a bracket gains a backslash and a backtick, `<`,
+// `>` or `|` becomes %60/%3C/%3E/%7C, so it can be longer than the URL. A Skip
+// refuses a posting whose cell would pass the writer's limit, because a row
+// over it can never be matched back to the offer that wrote it.
+export function pipelineUrlCellLength(value) {
+  return sanitizePipelineUrl(value).length;
+}
+
 function sanitizePipelineUrl(value) {
   // Percent-encode the three characters that can break the row's markdown cell:
   // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
