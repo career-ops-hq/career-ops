@@ -45,6 +45,9 @@
  * A JD in Chinese states the same bar as "5年以上工作经验", "3-5年" or
  * "至少三年". Those are read by the same steps with their own patterns (see
  * "Chinese" below); the figure counts only when experience is named with it.
+ * French, German and Spanish ("au moins 5 ans d'expérience", "3-5 Jahre
+ * Berufserfahrung", "al menos 3 años de experiencia") are read by
+ * lib/jd-years-european.mjs, under the same rule.
  */
 
 import {
@@ -60,6 +63,7 @@ import {
 } from './browser-extract.mjs';
 import { JD_TEXT_API_ATS, throttleProviderRequest } from './liveness-api.mjs';
 import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
+import { europeanHeadingKind, europeanMentionsIn, statesEuropeanYears } from './lib/jd-years-european.mjs';
 
 /**
  * @typedef {Object} YearsMention
@@ -361,7 +365,7 @@ function headingKind(line, item) {
 function hasFigure(text) {
   // A form value ("Years of experience: five") is a figure with the unit left off.
   return /\d/.test(text) || text.search(MENTION_RE) !== -1 || YEARS_LABEL_RE.test(text)
-    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1;
+    || text.search(SINGLE_YEAR_RE) !== -1 || text.search(DECADE_RE) !== -1 || statesEuropeanYears(text);
 }
 
 /**
@@ -393,7 +397,7 @@ function latinHeadingKind(line, item) {
   // makes a list item a heading, but "Experience in fintech:" introduces the
   // items after it, not a section.
   if (known === 'required' && ((item && !/:$/.test(bare)) || /^experience (?:in|with|of)\b/i.test(bare))) return null;
-  return known ?? 'other';
+  return known ?? europeanHeadingKind(bare) ?? 'other';
 }
 
 /**
@@ -633,7 +637,7 @@ function mentionsIn(sentence, sectionKind) {
   }
 
   const zh = sentence.includes('年') && ZH_EXPERIENCE.test(sentence) ? zhMentionsIn(sentence, sectionKind) : [];
-  found.push(...zh);
+  found.push(...zh, ...europeanMentionsIn(sentence, sectionKind));
 
   // Degree-conditional alternatives: two or more overall bars in one sentence,
   // each with a degree named beside it.
