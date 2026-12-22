@@ -37,6 +37,10 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // more than 6 rows. On such a board the same retry tries `folderOffset` first,
 // and the walk steps by the first page's row count.
 //
+// Others (e.g. maximus.avature.net, seen 2026-12-21) name it `Job-Description`
+// (`/careers/Job-Description/<slug>/<id>`) and page by `offset` or
+// `folderOffset`, never `jobOffset`; the self-heal above finds `offset`.
+//
 // Location isn't rendered in every tenant's list (the subtitle is Job ID /
 // hire-type / posted-date); we extract it when a marker is present and leave it
 // empty otherwise. postedAt comes from the "Posted DD-Mon-YYYY" subtitle.
@@ -45,7 +49,7 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // the tenant's search UI — country, field of work, experience level, …); they
 // are preserved on every paginated request, not just the first, narrowing a
 // huge global board to a cheap-to-walk one. A first page with posting-shaped
-// `JobDetail/` or `FolderDetail/` links but zero parsed articles throws (a markup change), never
+// `JobDetail/`, `FolderDetail/` or `Job-Description/` links but zero parsed articles throws (a markup change), never
 // silently reads as an empty board — see `assertParsedSomething`.
 //
 // A page with no posting rows is read as an empty board or as the end of the
@@ -75,6 +79,19 @@ const FALLBACK_OFFSET_PARAM = 'offset';
 // The key FolderDetail tenants page by.
 const FOLDER_OFFSET_PARAM = 'folderOffset';
 const FOLDER_LINK = /\/FolderDetail[/?]/i;
+// The posting page's name in a link: `JobDetail`, `FolderDetail` or `Job-Description`.
+const DETAIL_PAGE = String.raw`(?:(?:Job|Folder)Detail|Job-Description)`;
+// A posting link's path, `/<detail page>/` or `/<detail page>?`, as an href attribute value.
+const DETAIL_HREF = String.raw`[^"]*\/${DETAIL_PAGE}[/?][^"]+`;
+const DETAIL_PATH_SLUG_ID = new RegExp(String.raw`\/${DETAIL_PAGE}\/[^/]*\/(\d+)`);
+const DETAIL_PATH_ID = new RegExp(String.raw`\/${DETAIL_PAGE}\/(\d+)\/?$`);
+const DETAIL_PATH_END = new RegExp(String.raw`\/${DETAIL_PAGE}\/?$`);
+const DETAIL_LINK_IN_HTML = new RegExp(String.raw`\/${DETAIL_PAGE}[/?][^"'\s]+`, 'i');
+const TITLE_LINK = [
+  new RegExp(String.raw`article__header__text__title[^>]*>\s*<a[^>]*href="(${DETAIL_HREF})"[^>]*>([\s\S]*?)<\/a>`),
+  new RegExp(String.raw`<a[^>]*class="link"[^>]*href="(${DETAIL_HREF})"[^>]*>([\s\S]*?)<\/a>`),
+  new RegExp(String.raw`<a[^>]*href="(${DETAIL_HREF})"[^>]*>([\s\S]*?)<\/a>`),
+];
 
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
@@ -150,7 +167,7 @@ function parsePosted(block) {
 }
 
 /**
- * Posting id of an absolute JobDetail or FolderDetail URL: `/JobDetail/<slug>/<id>`
+ * Posting id of an absolute JobDetail, FolderDetail or Job-Description URL: `/JobDetail/<slug>/<id>`
  * or `/JobDetail/<id>` read from the path only, `?jobId=<id>` / `?folderId=<id>` from the query only,
  * so an id inside another parameter (`returnUrl=/JobDetail/123`) is never taken.
  * @param {string} url
@@ -163,10 +180,10 @@ function postingId(url) {
   } catch {
     return null;
   }
-  const pathM = u.pathname.match(/\/(?:Job|Folder)Detail\/[^/]*\/(\d+)/) || u.pathname.match(/\/(?:Job|Folder)Detail\/(\d+)\/?$/);
+  const pathM = u.pathname.match(DETAIL_PATH_SLUG_ID) || u.pathname.match(DETAIL_PATH_ID);
   if (pathM) return pathM[1];
   const q = u.searchParams.get('jobId') ?? u.searchParams.get('folderId');
-  return /\/(?:Job|Folder)Detail\/?$/.test(u.pathname) && q && /^\d+$/.test(q) ? q : null;
+  return DETAIL_PATH_END.test(u.pathname) && q && /^\d+$/.test(q) ? q : null;
 }
 
 // Best-effort location: some tenants tag it with a list-item-location span or a
@@ -193,7 +210,7 @@ function parseLocation(block) {
  * selector — those must not look the same to a caller (the whole risk of
  * scraping is a silent-zero failure reading as "no jobs" instead of "the
  * parser broke"). Throws when the raw HTML still carries posting-shaped
- * `JobDetail/` or `FolderDetail/` links (the page has rows; the selector just isn't finding
+ * `JobDetail/`, `FolderDetail/` or `Job-Description/` links (the page has rows; the selector just isn't finding
  * them); returns silently for a page carrying neither — a genuinely empty
  * board. Mirrors `providers/itviec.mjs`'s `assertParsedSomething`; called on
  * the first page only (a later empty/short page is just the end of a real
@@ -202,7 +219,7 @@ function parseLocation(block) {
  * @param {string} url
  */
 export function assertParsedSomething(html, url) {
-  if (!/\/(?:Job|Folder)Detail[/?][^"'\s]+/i.test(String(html ?? ''))) return;
+  if (!DETAIL_LINK_IN_HTML.test(String(html ?? ''))) return;
   throw new Error(
     `avature: ${url} still contains posting links but no article could be parsed — the listing markup changed`,
   );
@@ -278,11 +295,9 @@ export function parseArticlesDetailed(htmlText, origin) {
     // `/JobDetail?jobId=<id>` (e.g. Macquarie). Share/mailto buttons url-encode
     // the path (%2FJobDetail%2F / %3F) so they never match and can't be
     // mistaken for the title. An `article--jobs` card's class="link" anchor is a
-    // "View more" button, so its h3 header title anchor is tried first.
-    const urlM =
-      block.match(/article__header__text__title[^>]*>\s*<a[^>]*href="([^"]*\/(?:Job|Folder)Detail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
-      block.match(/<a[^>]*class="link"[^>]*href="([^"]*\/(?:Job|Folder)Detail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/) ||
-      block.match(/<a[^>]*href="([^"]*\/(?:Job|Folder)Detail[/?][^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    // "View more" button, so its h3 header title anchor is tried first. The same
+    // holds for a `Job-Description` page in place of `JobDetail`.
+    const urlM = TITLE_LINK.reduce((m, re) => m || block.match(re), /** @type {RegExpMatchArray | null} */ (null));
     if (!urlM) continue;
     const title = clean(urlM[2]);
     if (!title) continue;
