@@ -117,12 +117,28 @@ function levelLabelledSkill(label, payload) {
   return `${name} (${value})`;
 }
 
-// A skill list: every item is a short name (at most four words outside
-// brackets) and none is a duration or a level word.
-function isSkillList(payload) {
-  const parts = splitSkills(payload.replace(/(?<!\.)\.\s*$/, ''));
-  return parts.length > 0 && parts.every((p) => !LEVEL_DETAIL.test(p)
-    && p.replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, ' ').trim().split(/\s+/).length <= 4);
+// A skill list follows a plain label when no item is a duration, a level word,
+// a first-person clause (`I use Python`) or a `Name: value` pair of its own. A
+// single item counts only under a category word (`Cloud: AWS`), so `Rust: 3
+// Jahre` keeps its skill name. Each item is a short name (at most four words
+// outside brackets), except in a list under a category word.
+const FIRST_PERSON = /^(?:i|i'm|i've|my|we|our)\b/i;
+function isSkillList(label, payload) {
+  const parts = splitSkills(payload);
+  const category = CATEGORY_LABEL.test(label.trim());
+  if (parts.length === 0 || (parts.length === 1 && !category)) return false;
+  return parts.every((p) => {
+    if (LEVEL_DETAIL.test(p) || FIRST_PERSON.test(p)) return false;
+    let depth = 0;
+    let outside = '';
+    for (const ch of p) {
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      else if (depth === 0) outside += ch;
+    }
+    if (/:\s/.test(outside)) return false;
+    return (category && parts.length > 1) || outside.trim().split(/\s+/).length <= 4;
+  });
 }
 
 function parseCv(text, source) {
@@ -213,10 +229,11 @@ function parseCv(text, source) {
       // A plain `Category: a, b` label is a label too: a label holds no
       // separator or bracket, and a colon with no space after it (`C++:20`,
       // a URL) is not one. A plain label counts only when a skill list follows
-      // it: a level (`Rust: advanced`) or a list of short items, so `Rust: 3
-      // years` and a sentence (`Tools: I mostly use Python`) keep their words.
+      // it: a level (`Rust: advanced`) or a skill list (isSkillList), so `Rust:
+      // 3 years` and a sentence (`Tools: I use Python`) keep their words.
       const plain = unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
-      const plainLabelled = plain && (levelLabelledSkill(plain[1], plain[2]) || isSkillList(plain[2])) ? plain : null;
+      const plainPayload = plain?.[2].replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
+      const plainLabelled = plain && (levelLabelledSkill(plain[1], plainPayload) || isSkillList(plain[1], plainPayload)) ? plain : null;
       const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/) ?? plainLabelled;
       // Bold markers come off the chosen payload, labelled or not, before it is
       // split, and so does a period that ends the line (`AWS, GCP.`).
