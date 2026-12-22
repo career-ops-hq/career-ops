@@ -415,9 +415,7 @@ Run the career-ops tracker mode and summarize the current statuses.
 ### वन-शॉट Codex (`codex exec`)
 
 ```bash
-codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"
 codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops scan mode in this repo and summarize new matches."
-codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops pipeline mode for data/pipeline.md."
 codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."
 ```
 

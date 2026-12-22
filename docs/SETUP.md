@@ -74,13 +74,13 @@ Run the career-ops email mode for the latest evaluated role. Draft only; never s
 Run the career-ops tracker mode.
 ```
 
-For one-shot workers or batch tasks in Codex, use `codex exec`. Its default sandbox is read-only, so a mode that writes files needs `--sandbox workspace-write`, and one that fetches postings also needs `-c sandbox_workspace_write.network_access=true`:
+For one-shot workers in Codex, use `codex exec`. Its default sandbox is read-only, so a mode that writes files needs `--sandbox workspace-write`, and one that reads job boards also needs `-c sandbox_workspace_write.network_access=true`:
 
 ```bash
-codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"
+codex exec --sandbox workspace-write -c sandbox_workspace_write.network_access=true "Run career-ops scan mode in this repo and summarize new matches."
 ```
 
-[docs/CODEX.md](CODEX.md#one-shot-workers) has the command for each mode.
+[docs/CODEX.md](CODEX.md#one-shot-workers) has the command for each mode, and the modes that never run under `codex exec` because they render a CV PDF.
 
 ### Advanced — clone manually
 
@@ -150,7 +150,7 @@ The browser that the scanners, liveness checks and the dashboard's apply session
 | Process pending URLs | `/career-ops pipeline` or ask the agent to run `pipeline` |
 | Generate a PDF | `/career-ops pdf` or ask the agent to run `pdf` |
 | Draft application email | `/career-ops email` or ask the agent to run `email`; draft-only, never sends, submits, or clicks |
-| Batch evaluate | `/career-ops batch`, or headless with `codex exec` and the write and network flags in [docs/CODEX.md](CODEX.md#one-shot-workers) |
+| Batch evaluate | `/career-ops batch` or ask the agent to run `batch` |
 | Check tracker status | `/career-ops tracker` or ask the agent to run `tracker` |
 | Fill application form | `/career-ops apply` or ask the agent to run `apply` |
 
