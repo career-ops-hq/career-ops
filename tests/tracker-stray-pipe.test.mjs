@@ -151,6 +151,7 @@ describe('a stray pipe in a Notes cell', () => {
     assert.equal(row.notes, 'asked about C++');
     assert.equal(row.report, 'reports/1-acme.md');
     assert.doesNotMatch(stderr, /stray pipe/i);
+    assert.match(stderr, /No corruption detected/i, 'a clean file is called clean, not merely not-stray');
   });
 
   test('a layout with no Notes column reports the row instead of calling it clean', async () => {
@@ -178,5 +179,7 @@ describe('a stray pipe in a Notes cell', () => {
     assert.equal(row.notes, 'asked about C++');
     assert.doesNotMatch(stderr, /stray pipe/i, 'a clean row is not reported as a stray pipe');
     assert.doesNotMatch(stderr, /more cells than the header/i, 'a clean row is not reported as ragged');
+    assert.match(stderr, /No corruption detected/i, 'the clean file is reported clean');
+    assert.doesNotMatch(stderr, /Corruption detected in/i, 'and not as corrupt');
   });
 });
