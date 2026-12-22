@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { rootScript, trackerCanDelete } from "@/lib/career-ops";
+import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
+import { removeReportFile } from "@/lib/orphan-report.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -20,7 +21,7 @@ export const dynamic = "force-dynamic";
 let deleting = false;
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean }>(req);
+  const body = await readJsonObject<{ n?: string | number; dryRun?: boolean; deleteReport?: boolean }>(req);
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
   const num = String(body.n ?? "").trim();
   if (!/^\d+$/.test(num)) {
@@ -125,7 +126,19 @@ export async function POST(req: Request) {
         { status: notFound ? 404 : 400 },
       );
     }
-    return Response.json({ ok: true, dryRun, orphanReport: parseOrphanReport(result.err) });
+    // #9760: the delete keeps the report on purpose, and verify-pipeline then
+    // warns about it on every run with only CLI fixes to offer. The confirm
+    // dialog can ask for the file to go too, off by default, so a web-only user
+    // can leave the tracker clean without touching the CLI.
+    const orphan = parseOrphanReport(result.err);
+    const removed = !dryRun && body.deleteReport && orphan ? removeReportFile(careerOpsRoot(), orphan) : null;
+    return Response.json({
+      ok: true,
+      dryRun,
+      orphanReport: orphan,
+      reportRemoved: removed?.removed ?? false,
+      reportRemoveReason: removed?.reason,
+    });
   } finally {
     if (!dryRun) deleting = false;
   }

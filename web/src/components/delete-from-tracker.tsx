@@ -14,6 +14,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [orphan, setOrphan] = useState<string | null>(null);
+  const [removeReport, setRemoveReport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -21,6 +22,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
     setOpen(true);
     setErr("");
     setOrphan(null);
+    setRemoveReport(false);
     try {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
@@ -45,7 +47,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n }),
+        body: JSON.stringify({ n, deleteReport: removeReport }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -77,8 +79,22 @@ export function DeleteFromTracker({ n }: { n: string }) {
     <div className="rounded-lg border border-red-400/30 bg-red-500/[0.06] p-3 text-xs">
       <p className="font-medium text-foreground">{t("Permanently remove application #{n} from your tracker?", { n })}</p>
       <p className="mt-1 text-muted">
-        {t("This can’t be undone.")}{orphan ? ` ${t("Its report file ({file}) is left on disk.", { file: orphan })}` : ""}
+        {t("This can’t be undone.")}
+        {orphan
+          ? ` ${removeReport ? t("Its report file ({file}) is deleted too.", { file: orphan }) : t("Its report file ({file}) is left on disk.", { file: orphan })}`
+          : ""}
       </p>
+      {orphan && (
+        <label className="mt-2 flex items-start gap-2 text-muted">
+          <input
+            type="checkbox"
+            checked={removeReport}
+            onChange={(event) => setRemoveReport(event.target.checked)}
+            className="mt-0.5 size-3.5"
+          />
+          <span>{t("Also delete the report file")}</span>
+        </label>
+      )}
       {err && <p className="mt-1.5 text-red-500">{err}</p>}
       <div className="mt-2.5 flex gap-2">
         <button
