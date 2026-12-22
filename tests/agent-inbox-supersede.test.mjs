@@ -192,17 +192,19 @@ console.log('10. a full disk never loses the alert');
   const superseding = (name, patch) => {
     const inbox = newInbox();
     run(inbox, ['add', 'follow-up alert: 1 overdue']);
+    const before = readFileSync(inbox, 'utf8');
     const hook = join(inbox, '..', `${name}.cjs`);
     writeFileSync(hook, `const fs = require('fs'); const write = fs.writeFileSync;\n${patch}\nrequire('module').syncBuiltinESMExports();\n`);
     const r = spawnSync(NODE, ['--require', hook, CLI, 'add', 'follow-up alert: 2 overdue', '--supersede', 'follow-up alert:'],
       { cwd: ROOT, encoding: 'utf8', env: { ...process.env, CAREER_OPS_INBOX: inbox } });
-    return { ...r, open: pending(readFileSync(inbox, 'utf8')) };
+    return { ...r, kept: readFileSync(inbox, 'utf8') === before, leftovers: readdirSync(join(inbox, '..')).filter((f) => f.endsWith('.tmp')), open: pending(readFileSync(inbox, 'utf8')) };
   };
   // Nothing is appended any more, so this one goes through.
   const append = superseding('append', `fs.appendFileSync = ${full};`);
   check('no second write is needed for the new item', append.status === 0, append.stderr);
   check('the new alert is the one pending', append.open.length === 1 && /2 overdue/.test(append.open[0]), JSON.stringify(append.open));
-  const rewrite = superseding('rewrite', `fs.writeFileSync = (file, ...rest) => { if (String(file).endsWith('.tmp')) throw Object.assign(new Error('ENOSPC on ' + file), { code: 'ENOSPC' }); return write(file, ...rest); };`);
+  const rewrite = superseding('rewrite', `fs.writeFileSync = (file, data, ...rest) => { const temp = String(file).endsWith('.tmp'); write(file, temp ? String(data).slice(0, 5) : data, ...rest); if (temp) throw Object.assign(new Error('ENOSPC on ' + file), { code: 'ENOSPC' }); };`);
   check('a failed write is reported', rewrite.status !== 0 && /ENOSPC on .*agent-inbox.*\.tmp/.test(rewrite.stderr), `${rewrite.status} ${rewrite.stderr}`);
+  check('the inbox is as it was, with no temp file left', rewrite.kept && rewrite.leftovers.length === 0, JSON.stringify(rewrite.leftovers));
   check('the old alert stays pending', rewrite.open.length === 1 && /1 overdue/.test(rewrite.open[0]), JSON.stringify(rewrite.open));
 }
