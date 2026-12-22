@@ -9,7 +9,7 @@
  * @property {string | null} inflight
  * @property {string | null} error
  * @property {boolean} exists
- * @property {boolean} snapshotPrior
+ * @property {boolean} snapshotPrior the next save must back up the file first: set by a load or an import, cleared by the save that did it
  * @property {boolean} conflict
  */
 
@@ -76,7 +76,6 @@ export function editorReducer(state, action) {
         ...state,
         content: action.content,
         error: state.conflict ? state.error : null,
-        snapshotPrior: state.content === state.saved ? true : state.snapshotPrior,
       };
     case "save-start":
       if (state.phase !== "ready") return state;
