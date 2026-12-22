@@ -1830,8 +1830,8 @@ node detect-reposts.mjs --retain-days 365            # drop them, then report
 ```
 
 `--retain-days N` removes old rows from `data/scan-history.tsv`, which no scan does.
-It drops rows whose `first_seen` is more than N days ago, saves the previous file as
-`data/scan-history.tsv.bak` (replacing an earlier `.bak`), and then runs the repost
+It drops rows whose `first_seen` is more than N days ago, saves the previous file beside
+it with `.bak` added to the name (replacing an earlier `.bak`), and then runs the repost
 report on what is left. Rows with status `skipped_invalid_url`, `skipped_blocked_host`
 or `cooldown:*`, and rows it cannot read or date, stay whatever their age. The counts go
 to stderr, so the JSON on stdout still parses.
@@ -1840,13 +1840,14 @@ The scanners use this file to know which postings you have already seen. **A pos
 whose row is dropped can come back as new** if its board still lists it and neither
 `data/pipeline.md` nor the tracker has it. Repost detection loses those rows too: at any
 N, a prune can drop the older half of a repost pair, and with N below `--window` (90 days
-by default) no pair can span the whole window. In `stats.mjs --prune`, a board whose
-matches were all dropped moves from "quiet" to "never produced".
+by default) no pair can span the whole window. `stats.mjs --prune` can list a board as
+never produced when its matches were only dropped.
 
 To let old postings return without deleting anything, set
-`scan_history.recheck_after_days` in `portals.yml` instead. It releases only `added`,
-`skipped_expired` and `skipped_dup` rows, and a URL still in `data/pipeline.md` or the
-tracker stays seen. The [scan](#scan) section has the full rule.
+`scan_history.recheck_after_days` in `portals.yml` instead: it lets a finished
+(checked-off or processed) `data/pipeline.md` entry come back too, while a pending entry or
+a tracker row still keeps its posting out. The [scan](#scan) section lists the statuses it
+covers.
 
 ---
 
