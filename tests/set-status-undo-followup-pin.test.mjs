@@ -179,7 +179,11 @@ test('an undo stopped after any of its writes is finished by running it again', 
             assert.equal(s.followupsText(), pins);
             continue;
           }
+          assert.ifError(stopped.error);
           assert.match(stopped.stdout, /KILLED$/, describeSpawn(stopped));
+          // Windows reports a killed process as exit 1, with no signal.
+          if (process.platform === 'win32') assert.notEqual(stopped.status, 0, describeSpawn(stopped));
+          else assert.equal(stopped.signal, 'SIGKILL', describeSpawn(stopped));
           const again = s.run(['--row', '7', '--undo', '--json']);
           assert.equal(again.status, 0, describeSpawn(again));
           assert.equal(JSON.parse(again.stdout).newStatus, 'Evaluated');
