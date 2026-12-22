@@ -753,23 +753,39 @@ async function main() {
   validateFlags(args, INTAKE_KNOWN_FLAGS, INTAKE_USAGE, { valueFlags: ['--text', '--diff'], requireOperand: true });
   if (args.includes('--self-test')) runSelfTest();
 
+  const commitIdx = args.indexOf('--commit');
+  const all = args.includes('--all');
+  const readingText = hasFlag(args, '--text');
+  const readingDiff = hasFlag(args, '--diff');
+  const only = args.slice(commitIdx + 1).filter((arg) => !arg.startsWith('--'));
+  if (commitIdx !== -1) {
+    // Reject conflicting selections before scanning or creating directories.
+    // A reader would bypass the commit; --all would widen a named selection.
+    const precedingPaths = args.slice(0, commitIdx).filter((arg) => !arg.startsWith('--'));
+    let conflict;
+    if (readingText || readingDiff) conflict = '--commit cannot be combined with --text or --diff.';
+    else if (all && (only.length || precedingPaths.length)) conflict = '--all cannot be combined with individual source paths.';
+    else if (precedingPaths.length) conflict = 'Put source paths after --commit.';
+    if (conflict) {
+      console.error(`intake: ${conflict} Nothing was recorded.`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
   ensureScaffold();
-  const textTarget = flagValue(args, '--text');
-  if (hasFlag(args, '--text')) {
-    process.stdout.write(readSourceText(textTarget, '--text').text);
+  if (readingText) {
+    process.stdout.write(readSourceText(flagValue(args, '--text'), '--text').text);
     return;
   }
-  if (hasFlag(args, '--diff')) {
+  if (readingDiff) {
     process.stdout.write(diffSource(readSourceText(flagValue(args, '--diff'), '--diff')));
     return;
   }
 
-  const commitIdx = args.indexOf('--commit');
   // Full text only when committing: that is where it becomes the snapshot.
   const result = extractAll({ withText: commitIdx !== -1 });
   if (commitIdx !== -1) {
-    const only = args.slice(commitIdx + 1).filter((a) => !a.startsWith('--'));
-    const all = args.includes('--all');
     // Refuse before writing: no paths and no --all is a mistake, not consent.
     if (!all && only.length === 0) {
       console.error(
@@ -790,7 +806,7 @@ async function main() {
     // mean and leave theirs pending.
     let keys = only;
     if (!all) {
-      const scanned = new Set(result.sources.map((source) => source.path));
+      const scanned = new Map(result.sources.map((source) => [source.path, source]));
       const matches = only.map((p) => [...new Set([resolve(DOCS_DIR, p), resolve(DATA_ROOT, p)]
         .map((abs) => toRelPath(abs))
         .filter((rel) => scanned.has(rel)))]);
@@ -815,6 +831,17 @@ async function main() {
         process.exit(1);
       }
       keys = matches.map(([key]) => key);
+      // A listed source can still be skipped or fail extraction. It has no
+      // fingerprint to record. Reject the entire named list, as for a typo;
+      // an unchanged, already-ingested source still has a hash and is a no-op.
+      const unavailable = [...new Set(keys)].map((key) => scanned.get(key)).filter((source) => !source.hash);
+      if (unavailable.length > 0) {
+        console.error('Could not commit the selected source(s):');
+        for (const source of unavailable) console.error(`  ${source.path}: ${source.reason}`);
+        console.error('Nothing was recorded.');
+        process.exitCode = 1;
+        return;
+      }
     }
     const count = await commitState(result, all ? COMMIT_ALL : keys);
     console.log(`Recorded ${count} source(s) as ingested → ${STATE_FILE}`);
