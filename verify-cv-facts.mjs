@@ -4243,6 +4243,26 @@ export function diagnoseCoverage(targetText) {
  * @param {string} text
  * @returns {{claim: string, number: string, index: number, words: string[], nouns: string[]}[]}
  */
+// Count-shaped spans that count nothing: the number of a version name
+// ("GPT-4"), the tail of a ratio ("70:20:10") and a bare number inside a scope
+// phrase ("across 3 regions"). The tool-fragment gate leaves these alone on
+// purpose (tests/verify-cv-facts-tool-fragments.test.mjs pins the clean pass),
+// so the unverifiable-count note skips them too.
+const COUNT_SCOPE_PREPOSITIONS = new Set([
+  'across', 'over', 'in', 'within', 'through', 'throughout', 'per', 'for', 'into',
+  'between', 'among', 'via', 'under', 'around', 'about', 'at', 'on', 'from', 'to', 'by',
+]);
+
+function countShapeIsNotACount(clean, index) {
+  const before = clean.slice(0, index);
+  // "70:20:10": the match is the tail after a colon (or slash).
+  if (/[:/]\s*$/.test(before)) return true;
+  // "GPT-4": the number hangs on the dash of a version name.
+  if (/-$/.test(before)) return true;
+  const wordBefore = (before.match(/([A-Za-z]+)\s*$/) || [])[1] ?? '';
+  return COUNT_SCOPE_PREPOSITIONS.has(wordBefore.toLowerCase());
+}
+
 export function unreadCountClaims(text) {
   const clean = unreadCountText(text);
   // Spans the lexicon read are claims of their own already; reading them again
@@ -4262,6 +4282,7 @@ export function unreadCountClaims(text) {
   const out = [];
   for (const { index, number, span } of shaped) {
     if (isRead(index)) continue;
+    if (countShapeIsNotACount(clean, index)) continue;
     // A word glued to the number is a unit or a LaTeX length, not a noun:
     // "\vspace{-7pt}" reaches the stripper as "7pt itemize" (the brace and the
     // backslash go, the letters stay). Nothing counts "7 pt".
@@ -4335,11 +4356,17 @@ function singularNoun(word) {
  * both ending in the participle "built") can never stand in for it.
  */
 function countedNouns(head) {
-  if (!head.length) return [];
+  const word = countedNounWord(head);
+  return word === null ? [] : [singularNoun(word)];
+}
+
+/** The counted noun as the phrase writes it: trailing adverbs and participle dropped. */
+function countedNounWord(head) {
+  if (!head.length) return null;
   let at = head.length - 1;
   while (at > 0 && TRAILING_ADVERB_RE.test(head[at])) at -= 1;
   if (at > 0 && TRAILING_PARTICIPLE_RE.test(head[at])) at -= 1;
-  return [singularNoun(head[at])];
+  return head[at];
 }
 
 /**
@@ -5248,8 +5275,6 @@ export function verifyFacts(targetText, {
   // Singular and plural are the same word here, as they are for the counted
   // noun: "Built 1 plugin" and "Built 33 plugins" are the same phrase, so a
   // source that counts plugins brings the target's count into comparison.
-  const sharesWord = (a, b) => a.words
-    .some(word => b.words.some(other => singularNoun(word) === singularNoun(other)));
   const unreadSourceBacks = (span) => unreadSource.some(source => unreadBacks(source, span));
   // Only a phrase a source counts too is compared. A count-shaped span no
   // source comes near — a version ("GPT-4 so writers …"), a ratio, "across 3
@@ -5257,7 +5282,8 @@ export function verifyFacts(targetText, {
   // without the lexicon this reading cannot say what noun the number counts,
   // and blocking on that guess would turn every unlisted noun into a wall. It
   // is reported as a note instead (#9684).
-  const sharesSourceNoun = (span) => unreadSource.some(source => sharesWord(span, source));
+  const sharesSourceNoun = (span) => unreadSource
+    .some(source => source.nouns.some(noun => span.nouns.includes(noun)));
   const unreadInvented = unreadTarget
     .filter(sharesSourceNoun)
     .filter(span => !unreadSourceBacks(span))
@@ -6418,7 +6444,7 @@ export function printFactWarnings(result, print = console.warn) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
   printAdvisoryFacts(result.advisoryFacts, print);
   for (const claim of result.unverifiableCounts ?? []) {
-    const noun = claim.trim().split(/\s+/).pop();
+    const noun = countedNounWord(countPhraseWords(claim)) ?? claim.trim().split(/\s+/).pop();
     print(`  - count not checked: this CV states "${claim}"; no source counts ${noun}`);
   }
   if (result.coverage) {

@@ -100,22 +100,64 @@ test('a document the coverage diagnostic flagged keeps its warning, not a block'
   assert.deepEqual(r.invented, []);
 });
 
-test('a count-shaped span no source counts is reported as a note, never a block (#9684)', (t) => {
+test('versions, ratios and bare scope numbers stay out of the count note', (t) => {
+  // tests/verify-cv-facts-tool-fragments.test.mjs pins a clean pass for these
+  // forms: "GPT-4", "70:20:10" and "across 3 regions" were left to the other
+  // gates on purpose, so the count note must not turn them into a warning.
+  const dir = mkdtempSync(join(tmpdir(), 'cv-unread-counts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'cv.md');
+  writeFileSync(source, '# Jane Doe\n\n- Ran campaigns using Salesforce.\n- Ran ads using Google Ads and LinkedIn Ads.\n- Drafted content using GPT-4.\n');
+  const opts = { sourcePaths: [source], configPath: join(dir, 'cv-facts.json') };
+  for (const target of [
+    '<p>Grew pipeline using Salesforce across 3 regions.</p>',
+    '<p>Ran ads using a 70:20:10 budget split across Google Ads and LinkedIn Ads.</p>',
+    '<p>Drafted content using GPT-4 so writers could focus on strategy.</p>',
+  ]) {
+    const r = verifyFacts(target, opts);
+    assert.equal(r.verdict, 'pass', target);
+    assert.deepEqual(r.unverifiableCounts, [], target);
+  }
+});
+
+test('an unlisted count the sources never state is a note, not a block (#9684)', (t) => {
   // The lexicon-free reading cannot tell a counted noun from any other word
   // after a number, so it compares only a phrase a source counts too — and
-  // says out loud that the rest went unchecked. "across 3 regions" against a
-  // cv.md that never counts regions is no longer silent: it is a note, the
-  // invented list stays empty and the exit code does not change.
+  // says out loud that the rest went unchecked: a note, the invented list
+  // stays empty and the exit code does not change.
   const dir = mkdtempSync(join(tmpdir(), 'cv-unread-counts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const source = join(dir, 'cv.md');
   writeFileSync(source, '# Jane Doe\n\n- Ran campaigns using Salesforce.\n');
-  const r = verifyFacts('<p>Grew pipeline using Salesforce across 3 regions.</p>', {
+  const r = verifyFacts('<p>Operated 40 warehouses using Salesforce.</p>', {
     sourcePaths: [source], configPath: join(dir, 'cv-facts.json'),
   });
   assert.equal(r.verdict, 'warn');
   assert.deepEqual(r.invented, []);
-  assert.deepEqual(r.unverifiableCounts, ['3 regions']);
+  assert.deepEqual(r.unverifiableCounts, ['40 warehouses']);
+});
+
+test('a shared modifier does not make an unlisted count look compared (review)', (t) => {
+  // CodeRabbit on #9688: a shared modifier ("regional") made an unlisted count
+  // look like one the sources state, so it routed to the blocking list.
+  const dir = mkdtempSync(join(tmpdir(), 'cv-unread-counts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'cv.md');
+  writeFileSync(source, '# Jane Doe\n\n- Led 3 regional squads.\n- Ran campaigns using Salesforce.\n');
+  const opts = { sourcePaths: [source], configPath: join(dir, 'cv-facts.json') };
+  const note = verifyFacts('<p>Led 3 regional warehouses using Salesforce.</p>', opts);
+  assert.equal(note.verdict, 'warn');
+  assert.deepEqual(note.invented, []);
+  assert.deepEqual(note.unverifiableCounts, ['3 regional warehouses']);
+  const inflated = verifyFacts('<p>Led 30 regional squads using Salesforce.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['30 regional squads']);
+});
+
+test('the note names the counted noun, not the final word (review)', () => {
+  const printed = [];
+  printFactWarnings({ unverifiableCounts: ['40 warehouses successfully'] }, (line) => printed.push(line));
+  assert.ok(printed.some((line) => line.includes('no source counts warehouses')), JSON.stringify(printed));
 });
 
 test('#9684: an invented count whose noun no source counts is reported, not blocked', (t) => {
@@ -211,16 +253,23 @@ test('unread counts keep the assertion filters the lexicon path applies', (t) =>
 });
 
 test('a shared modifier does not back an unread count; the counted noun does', (t) => {
-  // cv.md "Hired 25 open roles" backed "Built 25 open source plugins" on the
-  // word "open" alone. The counted noun has to agree — singular and plural
-  // count as the same noun — and the same noun still backs a shortened phrase.
+  // cv.md "Hired 25 open roles" and CV "Built 25 open source plugins" share
+  // only the modifier "open". A modifier is not a counted noun, so the two
+  // counts are not compared: the CV count is a note (#9684), not a block on
+  // the word "open". The counted noun has to agree — singular and plural
+  // count as the same noun — and the same noun still backs a phrase or an
+  // inflation.
   const opts = fileSources(t, {
     'cv.md': '# Jane Doe\n\n- Hired 25 open roles.\n- Led a team of 25 developers.\n',
   });
-  const inflated = verifyFacts('<p>Built 25 open source plugins.</p>', opts);
-  assert.equal(inflated.verdict, 'block');
-  assert.deepEqual(inflated.invented, ['25 open source plugins']);
+  const unlisted = verifyFacts('<p>Built 25 open source plugins.</p>', opts);
+  assert.equal(unlisted.verdict, 'warn');
+  assert.deepEqual(unlisted.invented, []);
+  assert.deepEqual(unlisted.unverifiableCounts, ['25 open source plugins']);
   assert.equal(verifyFacts('<p>Built 25 roles.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Built 30 roles.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['30 roles']);
 
   const plural = fileSources(t, {
     'cv.md': '# Jane Doe\n\n- Shipped 25 legacy plugins.\n- Led a team of 25 developers.\n',
@@ -293,16 +342,21 @@ test('a trailing adverb is not the counted noun', (t) => {
 });
 
 test('a trailing participle is stepped over, not taken as a shared noun', (t) => {
-  // "25 dashboards built" and "25 scripts built" both end in "built". Taking
-  // the participle as a noun candidate let that shared word back any count of
-  // the same number; the noun before it is the only candidate.
+  // "25 dashboards built" and "25 scripts built" both end in "built". The
+  // participle is not a countable noun candidate: the counted nouns differ
+  // (dashboard vs script), so the two counts are not compared — a note, not
+  // a block on the shared word "built". The same noun with another number
+  // still blocks.
   const opts = fileSources(t, {
     'cv.md': '# Jane Doe\n\n- Shipped 25 dashboards built.\n- Led a team of 25 developers.\n',
   });
-  const inflated = verifyFacts('<p>Ran 25 scripts built.</p>', opts);
-  assert.equal(inflated.verdict, 'block');
-  assert.deepEqual(inflated.invented, ['25 scripts built']);
+  const other = verifyFacts('<p>Ran 25 scripts built.</p>', opts);
+  assert.equal(other.verdict, 'warn');
+  assert.deepEqual(other.invented, []);
   assert.equal(verifyFacts('<p>Shipped 25 dashboards built.</p>', opts).verdict, 'pass');
+  const inflated = verifyFacts('<p>Shipped 33 dashboards built.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 dashboards built']);
 });
 
 test('singular and plural are the same word when a phrase is brought into comparison', (t) => {

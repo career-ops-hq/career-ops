@@ -1892,7 +1892,13 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
     printFactWarnings(factCheck, console.warn);
     // Same output either way; only the exit differs. Thrown AFTER the warnings
     // print, so a CI log carries the reason the render stopped.
-    if (strictFactCheck) {
+    // The unverifiable-count note is not a finding the strict flag can stand
+    // on: without the noun lexicon this reading cannot tell a count from any
+    // word after a number, so it stays a printed note and never fails a
+    // strict render on its own.
+    const onlyCountNotes = (factCheck.unverifiableCounts?.length ?? 0) > 0
+      && !factCheck.warnings?.length && !factCheck.advisoryFacts?.length && !factCheck.coverage;
+    if (strictFactCheck && !onlyCountNotes) {
       throw new Error(`Fact check failed for ${label} (--strict-fact-check: a warning is fatal)`);
     }
   } else {
