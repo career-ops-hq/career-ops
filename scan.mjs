@@ -393,10 +393,12 @@ export function buildTitleFilterOverrides(overrides) {
     const extraRaw = Array.isArray(entry.positive_extra) ? entry.positive_extra : [];
     // compilePositiveKeyword (not compileKeyword) so positive_extra supports
     // the same AND-groups / `word:`/`stem:` prefixes as title_filter.positive —
-    // it's an additive positive list, so it should behave like one.
+    // it's an additive positive list, so it should behave like one. foldTitle
+    // (not toLowerCase) for the same reason: buildTitleFilter folds both sides
+    // (#4458 accents, #5161 whitespace), and so must an extra keyword.
     const matchers = extraRaw
       .filter(k => typeof k === 'string')
-      .map(k => k.trim().toLowerCase())
+      .map(k => foldTitle(k).trim())
       .filter(k => k.length > 0)
       .map(compilePositiveKeyword);
     if (matchers.length === 0) continue; // nothing to add — skip the entry entirely
@@ -428,7 +430,7 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
-    const lower = String(title ?? '').toLowerCase();
+    const lower = foldTitle(title);
     if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
