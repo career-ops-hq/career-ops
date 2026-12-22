@@ -2910,7 +2910,8 @@ main() {
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
+            # rc 2 means the state needs repair; a later rc 1 must not hide it.
+            if (( worker_rc != 0 && parallel_rc != 2 )); then
               parallel_rc=$worker_rc
             fi
             unset 'pids[j]'
@@ -2949,7 +2950,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc != 0 && parallel_rc != 2 )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))

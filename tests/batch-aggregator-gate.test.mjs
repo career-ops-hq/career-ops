@@ -163,3 +163,24 @@ test('an employer URL is not blocked by the gate: the runner goes on to reserve 
     assert.doesNotMatch(f.state(), /aggregator/);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// rc 2 tells the operator to stop and repair state. The parallel collectors
+// must not let a later child's ordinary failure replace it.
+for (const [label, ids] of [['the scheduling loop', [1, 2, 3]], ['the final wait', [1, 2]]]) {
+  test(`a parallel run keeps rc 2 when a later child returns 1 (${label})`, () => {
+    const f = runnerFixture({ url: 'http://localhost/jobs/1' });
+    try {
+      const runner = join(f.batch, 'batch-runner.sh');
+      const source = readFileSync(runner, 'utf8');
+      const entry = '\nmain "$@"\n';
+      assert.ok(source.endsWith(entry), 'the runner still ends by calling main');
+      const stub = '\nprocess_offer() { if [[ "$1" == "1" ]]; then return 2; fi; return 1; }\n';
+      writeFileSync(runner, source.slice(0, -entry.length) + stub + entry);
+      writeFileSync(join(f.workBatch, 'batch-input.tsv'),
+        'id\turl\tsource\tnotes\n' + ids.map((id) => `${id}\thttp://localhost/jobs/${id}\ttest\tfirst\n`).join(''));
+      const result = f.run('--parallel', '2');
+      assert.match(result.stdout + result.stderr, /a parallel worker failed fatally/, describeSpawn(result));
+      assert.equal(result.status, 2, describeSpawn(result));
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+}
