@@ -302,7 +302,6 @@ function startReadOnlyEvaluation({
   if (!guarded.clean.trim()) {
     return { started: false, reason: 'no posting text was captured, so there is nothing guarded to evaluate. Capture the page with its text.', log: logPath };
   }
-  mkdirSync(path.dirname(logPath), { recursive: true });
   const appendLog = (text) => {
     try { appendFileSync(logPath, text); } catch { /* log unavailable */ }
   };
@@ -328,6 +327,7 @@ function startReadOnlyEvaluation({
 
   let child;
   try {
+    mkdirSync(path.dirname(logPath), { recursive: true });
     mkdirSync(path.dirname(taskPath), { recursive: true });
     writeFileSync(taskPath, captureEvalTask({ url, guarded, today, dataRoot, codeRoot }));
     cwd = fence.emptyCwd ? mkdtempSync(path.join(tmpdir(), 'career-ops-capture-')) : dataRoot;

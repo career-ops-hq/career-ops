@@ -4,11 +4,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ROOT } from './helpers.mjs';
-import { startEvaluation, stopEvaluations } from '../capture-server.mjs';
+import { startEvaluation } from '../capture-server.mjs';
 import { CAPTURE_EVAL_CLIS, runMergeTracker } from '../lib/capture-evaluation.mjs';
 import { EVALUATION_GATE_INSTRUCTION } from '../lib/evaluation-gate.mjs';
 import { AGENT_CLIS } from '../lib/agent-cli.mjs';
@@ -89,10 +89,10 @@ function fakeSpawn(calls, { stdout = '', code = 0, readTask = true, hang = false
 }
 
 /** Run startEvaluation to completion. */
-function evaluate(root, { cli = 'claude', stdout, code, jdText = JD, mergeFn = async () => ({ ok: true, stderr: '' }), platform = 'linux' } = {}) {
+function evaluate(root, { cli = 'claude', stdout, code, jdText = JD, mergeFn = async () => ({ ok: true, stderr: '' }), platform = 'linux', start = startEvaluation } = {}) {
   const calls = [];
   return new Promise((resolve) => {
-    const started = startEvaluation({
+    const started = start({
       url: URL, dataRoot: root, jdText, cli, platform, today: TODAY,
       spawnFn: fakeSpawn(calls, { stdout, code }),
       persistFn: (input) => import('../lib/capture-evaluation.mjs').then((m) => m.persistCaptureEvaluation({ ...input, mergeFn })),
@@ -366,6 +366,19 @@ test('a failed tracker merge keeps the report and says the addition is pending',
   assert.ok(existsSync(path.join(root, 'batch', 'tracker-additions', '001-acme.tsv')));
 });
 
+test('a data folder that cannot be created fails the start, not the capture', async () => {
+  const root = mkdtempSync(path.join(sandbox, 'data-'));
+  writeFileSync(path.join(root, 'data'), 'a file where the data folder should be');
+  const calls = [];
+  const started = startEvaluation({
+    url: URL, dataRoot: root, jdText: JD, cli: 'codex', platform: 'linux', today: TODAY,
+    spawnFn: fakeSpawn(calls, { hang: true }),
+  });
+  assert.equal(started.started, false);
+  assert.match(started.reason, /EEXIST|ENOTDIR/);
+  assert.equal(calls.length, 0);
+});
+
 test('a worker whose setup fails leaves no file and does not throw', async () => {
   const root = scratch();
   const calls = [];
@@ -399,13 +412,18 @@ test('output past the gate check\'s limit saves nothing', async () => {
   assert.deepEqual(listDir(path.join(root, 'reports')), []);
 });
 
-// Stopping marks the server as shutting down for good, so these run last.
+// Stopping marks a server as shutting down for good, so each of these tests
+// stops its own module instance and leaves the shared one running.
+let instances = 0;
+const freshServer = () => import(`../capture-server.mjs?instance=${++instances}`);
+
 test('stopping the server stops its workers and saves nothing', async () => {
+  const { startEvaluation: start, stopEvaluations } = await freshServer();
   const root = scratch();
   const calls = [];
   const outcome = await new Promise((resolve) => {
     let result;
-    startEvaluation({
+    start({
       url: URL, dataRoot: root, jdText: JD, cli: 'codex', platform: 'linux', today: TODAY,
       spawnFn: fakeSpawn(calls, { stdout: envelope(REPORT), hang: true }), onDone: (o) => { result = o; },
     });
@@ -420,8 +438,10 @@ test('stopping the server stops its workers and saves nothing', async () => {
 });
 
 test('no read-only worker starts once shutdown has begun', async () => {
+  const { startEvaluation: start, stopEvaluations } = await freshServer();
+  await stopEvaluations();
   const root = scratch();
-  const { started, calls } = await evaluate(root, { stdout: envelope(REPORT) });
+  const { started, calls } = await evaluate(root, { stdout: envelope(REPORT), start });
   assert.deepEqual({ started: started.started, reason: started.reason }, { started: false, reason: 'capture-server is shutting down' });
   assert.equal(calls.length, 0);
   assert.deepEqual(listDir(path.join(root, 'data', 'capture-eval-tasks')), []);
