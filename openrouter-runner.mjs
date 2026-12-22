@@ -1095,9 +1095,9 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   if (skipped) console.log(`Skipped: ${skipped}`);
   if (admitted.length === 0) return 0;
 
-  await appendToPipeline(admitted);
+  const added = await appendToPipeline(admitted);
   await appendToScanHistory(admitted, localToday());
-  return admitted.length;
+  return added;
 }
 
 function extractCompanySlug(text, url) {

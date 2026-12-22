@@ -228,8 +228,11 @@ async function main() {
     }
   }
 
+  // Another scan may have added some of these since this one read the pipeline.
+  let added = 0;
   if (newOffers.length > 0) {
-    await appendToPipeline(newOffers);
+    added = await appendToPipeline(newOffers);
+    gate.counts.seen += newOffers.length - added;
     await appendToScanHistory(newOffers, localToday(), 'added');
   }
 
@@ -238,7 +241,7 @@ async function main() {
   // died at the fetch — the summary is what tells those apart (#3560).
   printScanSummaryHeader('HN Scan', localToday());
   console.log(`Postings fetched:   ${rawJobs.length}`);
-  console.log(`New offers:         ${newOffers.length}`);
+  console.log(`New offers:         ${added}`);
   const skipped = formatSkipCounts(gate.counts);
   if (skipped) console.log(`Skipped:            ${skipped}`);
   if (aiFailures > 0) {
@@ -248,7 +251,7 @@ async function main() {
     // not a result. Exit non-zero so a scheduled run does not report success.
     if (aiFailures === aiCalls) process.exitCode = 1;
   }
-  if (newOffers.length > 0) console.log(`\n🎉 Success: ${newOffers.length} offers added.`);
+  if (added > 0) console.log(`\n🎉 Success: ${added} offers added.`);
 }
 
 if (isMainModule(import.meta.url)) {

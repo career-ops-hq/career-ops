@@ -164,6 +164,44 @@ test('an ingest hook that returns a non-array exits 1 and does not claim zero jo
   assert.doesNotMatch(failed.stdout, /0 found/);
 });
 
+test('ingest reports the jobs it appended, not one another scan added first', (t) => {
+  guardRealCheckout(t);
+  const checkout = disposableCheckout();
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+
+  // The other scan writes at the moment this run takes the pipeline lock, after
+  // it has decided what is new.
+  const root = dataRoot(`import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
+export default { async ingest() {
+  const pipeline = join(process.env.CAREER_OPS_ROOT, 'data', 'pipeline.md');
+  const mkdir = fs.mkdirSync;
+  fs.mkdirSync = (path, ...rest) => {
+    if (String(path).endsWith('pipeline.md.lock')) {
+      fs.mkdirSync = mkdir;
+      syncBuiltinESMExports();
+      fs.appendFileSync(pipeline, '\\n- [ ] https://jobs.example.com/1 | Acme | Data Engineer\\n');
+    }
+    return mkdir(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  return [
+    { title: 'Data Engineer', company: 'Acme', url: 'https://jobs.example.com/1' },
+    { title: 'Platform Engineer', company: 'Globex', url: 'https://jobs.example.com/2' },
+    { title: 'Software Engineer', company: 'Initech', url: 'https://[jobs.example.com/3' },
+  ];
+} };
+`);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'config', 'plugins.yml'), 'plugins:\n  fixture-run:\n    enabled: true\n');
+  const done = run(checkout, root);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.match(done.stdout, /^→ Appended 1 to \S*pipeline\.md \(1 already there, 1 dropped: no safe http\(s\) URL\)\./m);
+  const pipeline = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
+  for (const n of [1, 2]) assert.equal(pipeline.split(`https://jobs.example.com/${n} `).length, 2, pipeline);
+});
+
 test('a dry run of notify or export does not say it sent or pushed anything', (t) => {
   guardRealCheckout(t);
   const checkout = disposableCheckout();

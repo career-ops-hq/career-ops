@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { linkedInOffers, planLinkedInImport } from './lib/linkedin-import.mjs';
+import { linkedInImportMessage, linkedInOffers, planLinkedInImport } from './lib/linkedin-import.mjs';
 import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
 
 const USAGE = `Paste a LinkedIn job alert into your pipeline. No Google account.
@@ -65,12 +65,18 @@ async function main() {
   const plan = planLinkedInImport(text, `${readIf(pipelinePath)}\n${readIf(applicationsPath)}`, { dryRun });
 
   let historyError = null;
+  let added = plan.added.length;
+  let already = plan.already.length;
+  let message = plan.message;
   if (!dryRun && !plan.error && plan.added.length > 0) {
     const { appendToPipeline, appendToScanHistory } = await import('./scan.mjs');
     const { localToday } = await import('./lib/local-today.mjs');
     const offers = linkedInOffers(plan.added, text);
     mkdirSync(dirname(pipelinePath), { recursive: true });
-    await appendToPipeline(offers, { pipelinePath });
+    added = await appendToPipeline(offers, { pipelinePath });
+    // Another scan may have added some of these since the pipeline was read.
+    already += plan.added.length - added;
+    message = linkedInImportMessage({ added, already, found: plan.found });
     try {
       await appendToScanHistory(offers, localToday(), 'added');
     } catch (err) {
@@ -79,10 +85,10 @@ async function main() {
   }
 
   const payload = {
-    added: plan.added.length,
-    already: plan.already.length,
+    added,
+    already,
     found: plan.found,
-    message: historyError ? `${plan.message} The scan history could not be updated.` : plan.message,
+    message: historyError ? `${message} The scan history could not be updated.` : message,
     ...(plan.error ? { error: plan.error } : {}),
     ...(historyError ? { historyError } : {}),
   };
