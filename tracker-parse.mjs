@@ -319,13 +319,18 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
   // table's labels (a summary table under the applications, say) and read that
   // table's column positions as the tracker's, so stop here and let the caller
   // keep the legacy order for the rows above it.
+  //
+  // The header test comes first, because a header can look like a row: a custom
+  // first column whose label starts with a number ("| 30-day follow-up | # |
+  // Date | …") reads as a tracker row with num 30, and treating it as one would
+  // throw away a header that names every field.
   const firstPipe = lines.find(line => typeof line === 'string' && (allowIndentation ? line.trimStart() : line).startsWith('|'));
-  if (firstPipe !== undefined
+  if (firstPipe !== undefined && headerMapFor(firstPipe, { allowTabs }) === null
     && (parseTrackerRow(firstPipe, LEGACY_COLMAP, { allowTabs, allowIndentation })?.num ?? 0) > 0) return null;
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
-    const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase()));
+    const map = headerSchemaMap(cells.map(s => s.replace(/\*\*/g, '').trim().toLowerCase()));
     if (map) {
       // Real cell count, not the map's highest index: an unmapped trailing
       // column is still a column of the file.
@@ -334,6 +339,12 @@ export function detectColumns(lines, { allowTabs = false, allowIndentation = fal
     }
   }
   return null;
+}
+
+/** The header map a single line names, or null when it does not name one. */
+function headerMapFor(line, { allowTabs = false } = {}) {
+  const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+  return headerSchemaMap(cells.map(s => s.replace(/\*\*/g, '').trim().toLowerCase()));
 }
 
 /**

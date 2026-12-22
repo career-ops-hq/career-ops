@@ -73,3 +73,17 @@ test('a headerless tracker on its own is unchanged', () => {
   assert.equal(detectColumns(lines), null);
   assert.deepEqual(resolveColumns(lines), LEGACY_COLMAP);
 });
+
+test('a header whose first label starts with a number is still a header', () => {
+  const lines = [
+    '| 30-day follow-up | # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|---|',
+    '| yes | 1 | 2026-12-01 | Acme | Eng | 4.2/5 | Applied | yes | r | note |',
+  ];
+  const map = detectColumns(lines);
+  assert.equal(map?.score, 6, 'the header is read as a header, not as a row with num 30');
+  assert.equal(map?.status, 7);
+  const row = parseTrackerRow(lines[2], resolveColumns(lines));
+  assert.equal(row.company, 'Acme');
+  assert.equal(row.score, '4.2/5');
+});
