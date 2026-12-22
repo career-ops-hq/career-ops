@@ -21,6 +21,8 @@ import { loadTrackerRows as companyHistoryRows } from '../company-history.mjs';
 import { trackerLivenessTargets } from '../liveness-core.mjs';
 import { computeClosingSoon } from '../closing-soon.mjs';
 import { hiredRows } from '../hired-share.mjs';
+import { classifyRows } from '../interview-jd-terms.mjs';
+import { parseTrackerTargets } from '../linkedin-join.mjs';
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 const SEPARATOR = '|---|---|---|---|---|---|---|---|---|---|';
@@ -82,6 +84,21 @@ test('hired-share reads the same hired rows from an indented tracker', () => {
     hiredRows(hiredFlush).map((r) => r.company),
   );
   assert.equal(hiredRows(hiredIndented).length, 2);
+});
+
+test('interview-jd-terms classifies the same rows from an indented tracker', () => {
+  const nums = (content) => {
+    const { positives, baseline } = classifyRows(content);
+    return [...positives, ...baseline].map((e) => e.num).sort((a, b) => a - b);
+  };
+  assert.deepEqual(nums(indented), [1, 2]);
+  assert.deepEqual(nums(indented), nums(flush));
+});
+
+test('linkedin-join targets the same companies from an indented tracker', () => {
+  const companies = (content) => parseTrackerTargets(content).targets.map((t) => t.company).sort();
+  assert.deepEqual(companies(indented), ['Acme', 'Beta']);
+  assert.deepEqual(companies(indented), companies(flush));
 });
 
 test('cleanup', () => {
