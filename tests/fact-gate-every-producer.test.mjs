@@ -57,6 +57,7 @@ const NOT_CANDIDATE_DOCUMENTS = new Map([
   ['archive-posting.mjs', 'archives a job posting the candidate is reading, not a document they send'],
   ['img-to-pdf.mjs', 'converts images the user supplies, and writes no text of its own'],
   ['install-latex-engine.mjs', 'installs tectonic; it renders nothing'],
+  ['warm-latex-cache.mjs', 'compiles a setup probe (lib/latex-bundle.mjs) to fill the engine cache, with --skip-fact-check, and deletes it; the checks that render a candidate document run the gate'],
   ['test-all.mjs', 'the test runner'],
 ]);
 const RENDERS_PDF_RE = /\.pdf\(|\bpdflatex\b|\btectonic\b|renderHtmlToPdf/;
