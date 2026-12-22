@@ -113,6 +113,7 @@ describe('a stray pipe in a Notes cell', () => {
     // cell and the URL, Via and Location stay in their own cells.
     assert.match(exported, /\| asked about C \u2502 C\+\+ \| https:\/\/acme\.test\/jobs\/1 \|/, 'the note keeps its text and the URL keeps its own cell');
     assert.match(stderr, /stray pipe/i, 'sync names the row instead of reporting a clean file');
+    assert.match(stderr, /#1: \| 1 \| 2026-12-01 \| Acme \|/, 'the diagnostic names the row and quotes its source line');
   });
 
   test('stays in Notes when the layout carries columns after URL', async () => {
@@ -223,6 +224,8 @@ describe('a stray pipe in a Notes cell', () => {
       '',
     ].join('\n'));
     const { stderr } = await sync(sb);
+    const second = (await queryCsv(sb)).find(r => String(r.id) === '2');
+    assert.equal(second.notes, 'remote', 'the second table row is left as written, not folded on the first table layout');
     assert.doesNotMatch(stderr, /stray pipe/i, 'the second table is not reported as stray pipes');
     assert.match(stderr, /No corruption detected — index matches the markdown cleanly\./, 'and the file is still called clean');
   });
