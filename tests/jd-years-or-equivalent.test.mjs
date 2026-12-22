@@ -19,4 +19,5 @@ test('"years of equivalent experience" is still a degree substitute', () => {
   assert.equal(parseYearsRequirement('4 years of equivalent experience').status, 'none');
   assert.equal(parseYearsRequirement('4 years of relevant equivalent experience').status, 'none');
   assert.equal(parseYearsRequirement('Bachelor degree or 4 years of equivalent experience').status, 'none');
+  assert.equal(parseYearsRequirement("4 years of experience equivalent to a bachelor's degree").status, 'none');
 });
