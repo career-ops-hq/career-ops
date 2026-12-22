@@ -184,6 +184,46 @@ test('a strict overflow draft is published through the protected writer', {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('protected rendering reports a manifest row it could not write', {
+  skip: process.platform === 'win32' && 'Protected writes require POSIX',
+}, async () => {
+  const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-manifest-'));
+  // data/pdf-index.tsv as a directory: the row cannot be written.
+  mkdirSync(join(root, 'data', 'pdf-index.tsv'), { recursive: true });
+  const marker = join(root, 'delivered');
+  const previousMarker = process.env.CAREER_OPS_PDF_DELIVERY_MARKER;
+  process.env.CAREER_OPS_PDF_DELIVERY_MARKER = marker;
+  try {
+    await assert.rejects(() => renderHtmlToPdf('<p>CV</p>', join(root, 'cv.pdf'), {
+      workspaceRoot: root, noClobber: true, format: 'a4',
+      launchBrowser: async () => ({
+        async newContext() {
+          return {
+            async newPage() { return {
+              async route() {},
+              async evaluate(_callback, value) {
+                if (!value) return;
+                return '<!doctype html><html><head></head><body>CV</body></html>';
+              },
+              async goto() {},
+              async pdf() { return PDF; },
+              async close() {},
+            }; },
+            async close() {},
+          };
+        },
+        async close() {},
+      }),
+    }), /data\/pdf-index\.tsv/);
+    assert.deepEqual(readFileSync(join(root, 'cv.pdf')), PDF, 'the published PDF is kept for recovery');
+    assert.equal(existsSync(marker), false, 'the delivery marker is not written for an incomplete registration');
+  } finally {
+    if (previousMarker === undefined) delete process.env.CAREER_OPS_PDF_DELIVERY_MARKER;
+    else process.env.CAREER_OPS_PDF_DELIVERY_MARKER = previousMarker;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:href', {
   skip: process.platform === 'win32' && 'Protected writes require POSIX',
 }, async t => {
@@ -199,7 +239,7 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
   let scratch = '';
   try {
     mkdirSync(inputDir);
-    for (const name of ['photo.png', 'photo2.png']) writeFileSync(join(inputDir, name), Buffer.from('x'));
+    for (const name of ['photo.png', 'photo2.png', 'photo image.png']) writeFileSync(join(inputDir, name), Buffer.from('x'));
     writeFileSync(join(inputDir, 'photo.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red"/></svg>');
     writeFileSync(join(inputDir, 'theme.css'), 'p { color: green; }');
     const html = `<!doctype html><html><head><style>
@@ -209,10 +249,14 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
       #c { background-image: image-set("photo.png" 1x, "photo2.png" 2x); }
       #e { background-image: \\url(photo.png); }
       #f { background-image: \\75 rl(photo.png); }
+      #g { background-image: url(photo\\20 image.png); }
+      #h { color: red; } \\
+      @\\69mport "theme.css";
       @import "theme.css";
     </style></head><body>
       <p id="a">a</p><p id="b">b</p>
       <div id="d" style="background-image: url(photo.png); content: 'url(photo.png)'"></div>
+      <div id="crlf" style="background-image: u\\72&#13;&#10;l(photo2.png)"></div>
       <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
         <image id="img" xlink:href="photo.svg" width="1" height="1"/>
         <filter><feImage id="fei" xlink:href="photo.svg"/></filter>
@@ -246,6 +290,10 @@ test('protected styles rewrite CSS URL tokens only, with image-set() and xlink:h
     assert.ok(scratch.includes(`#e { background-image: \\url("${href('photo.png')}"); }`), 'an escaped identifier \\url( names the url() token and keeps its spelling');
     assert.ok(scratch.includes(`#f { background-image: \\75 rl("${href('photo.png')}"); }`), 'a hex-escaped identifier \\75 rl( names the url() token and keeps its spelling');
     assert.ok(scratch.includes(`@import "${href('theme.css')}";`), 'the @import string is rewritten');
+    assert.ok(scratch.includes(`@\\69mport "${href('theme.css')}";`), 'an escaped @import keyword is decoded and keeps its spelling');
+    assert.ok(scratch.includes(`^ url("${href('photo image.png')}")`) || scratch.includes(`url("${href('photo image.png')}")`), 'a hex escape in an unquoted url() keeps the space in the name');
+    assert.ok(scratch.includes('#h { color: red; } \\\n'), 'a backslash before a newline does not stall the scanner');
+    assert.ok(scratch.includes('u\\72') && scratch.includes(`(&quot;${href('photo2.png')}&quot;)`), 'a CRLF after a hex escape is consumed as one whitespace');
     assert.ok(scratch.includes(`style="background-image: url(&quot;${href('photo.png')}&quot;); content: 'url(photo.png)'"`), 'an inline style rewrites its url() and leaves the string alone');
     assert.ok(scratch.includes(`<image id="img" xlink:href="${href('photo.svg')}"`), 'an SVG <image> xlink:href is rewritten');
     assert.ok(scratch.includes(`<feImage id="fei" xlink:href="${href('photo.svg')}"`), 'an SVG <feImage> xlink:href is rewritten');

@@ -3006,7 +3006,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
           try { return new URL(trimmed, resolvedBase).href; }
           catch { return null; }
         };
-        const cssUnescape = (raw) => raw.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|(\r\n|[\s\S]))/g, (m, hex, ch) => {
+        const cssUnescape = (raw) => raw.replace(/\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\s\S]))/g, (m, hex, ch) => {
           if (hex) {
             const cp = parseInt(hex, 16);
             return cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : String.fromCodePoint(cp);
@@ -3026,21 +3026,36 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
         const rewriteCssUrls = (css, resolve) => {
           const isSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
           const isNameChar = (ch) => /[A-Za-z0-9_-]/.test(ch) || ch.charCodeAt(0) >= 0x80;
+          // The index just past the CSS escape starting at the backslash `k`,
+          // or -1 when the backslash is not an escape (end of text or a
+          // newline). A hex escape takes up to six digits and one whitespace
+          // that closes it — a CRLF pair counts as that one whitespace, so it
+          // is consumed as a unit rather than leaving its `\n` in the name.
+          const escapeEnd = (text, k) => {
+            let h = k + 1;
+            let hex = 0;
+            while (h < text.length && hex < 6 && /[0-9a-fA-F]/.test(text[h])) { h++; hex++; }
+            if (hex > 0) {
+              if (text[h] === '\r' && text[h + 1] === '\n') return h + 2;
+              return h < text.length && isSpace(text[h]) ? h + 1 : h;
+            }
+            const next = text[h];
+            if (next === undefined || next === '\n' || next === '\r' || next === '\f') return -1;
+            return h + 1;
+          };
           // The end of a CSS identifier starting at `from`: a backslash escape
           // (up to six hex digits and one trailing space, or any other single
           // character) is part of the name, so `\url(` and `\75 rl(` scan as
-          // one name that ends right before `(`.
+          // one name that ends right before `(`. A backslash that starts no
+          // escape (end of text, or a raw newline) still advances one character,
+          // so a malformed name cannot make the scanner stand still.
           const identEnd = (text, from) => {
             let k = from;
             while (k < text.length) {
               if (text[k] === '\\') {
-                let h = k + 1;
-                let hex = 0;
-                while (h < text.length && hex < 6 && /[0-9a-fA-F]/.test(text[h])) { h++; hex++; }
-                if (hex > 0) { k = h < text.length && isSpace(text[h]) ? h + 1 : h; continue; }
-                const next = text[k + 1];
-                if (next === undefined || next === '\n' || next === '\r' || next === '\f') break;
-                k += 2; continue;
+                const end = escapeEnd(text, k);
+                if (end < 0) { k += 1; break; }
+                k = end; continue;
               }
               if (!isNameChar(text[k])) break;
               k++;
@@ -3078,7 +3093,14 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
             }
             const from = k;
             while (k < text.length && text[k] !== ')' && !isSpace(text[k])) {
-              if (text[k] === '\\') { k += 2; continue; }
+              if (text[k] === '\\') {
+                // A whitespace that closes a hex escape belongs to the escape,
+                // not to the end of the URL: `url(photo\20 image.png)` is one
+                // URL whose name holds a space.
+                const end = escapeEnd(text, k);
+                if (end < 0) return null;
+                k = end; continue;
+              }
               if (text[k] === '"' || text[k] === "'" || text[k] === '(') return null;
               k++;
             }
@@ -3169,10 +3191,11 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
               }
               if (isSpace(ch)) { out += ch; i++; continue; }
               if (ch === '@') {
-                let k = i + 1;
-                while (k < text.length && isNameChar(text[k])) k++;
+                // The at-keyword is a CSS identifier: `@\69mport` is @import,
+                // and the emitted CSS keeps the spelling the author used.
+                const k = identEnd(text, i + 1);
                 out += text.slice(i, k);
-                importNext = text.slice(i + 1, k).toLowerCase() === 'import';
+                importNext = identName(text.slice(i + 1, k)) === 'import';
                 i = k; continue;
               }
               if (isNameChar(ch) || ch === '\\') {
@@ -3331,8 +3354,10 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       const { publishWorkspaceFile } = await import('./lib/workspace-output.mjs');
       publishWorkspaceFile(outputPath, pdfBuffer, outputRoot, opts.outputAnchor);
     }
-    else writeFileAtomic(outputPath, pdfBuffer);
-    writeDeliveryMarker();
+    else {
+      writeFileAtomic(outputPath, pdfBuffer);
+      writeDeliveryMarker();
+    }
 
     console.log(`✅ PDF generated: ${outputPath}`);
     console.log(`📊 Pages: ${pageCount}`);
@@ -3345,9 +3370,18 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
       await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, opts.outputAnchor, outputRoot);
       console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
     } catch (err) {
-      // The PDF itself succeeded — never fail the run over manifest bookkeeping.
+      // The PDF itself succeeded — never fail a plain run over manifest
+      // bookkeeping. A protected render is different: its caller treats exit 0
+      // plus the delivery marker as "the CV is in the tracker", so a missing
+      // PDF-index row has to reach that caller instead of ending as a warning.
+      if (opts.noClobber) {
+        throw new Error(`PDF published at ${outputPath}, but its data/pdf-index.tsv row could not be written: ${err.message}`);
+      }
       console.error(`⚠️  Manifest update failed: ${err.message}`);
     }
+    // Written only after the manifest row is in place: the marker is the
+    // protected caller's proof that the whole generation finished.
+    if (opts.noClobber) writeDeliveryMarker();
 
     return { outputPath, pageCount, size: pdfBuffer.length, pageFill };
   } finally {

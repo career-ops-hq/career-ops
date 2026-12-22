@@ -419,8 +419,11 @@ check('a PDF published under a swapped data ancestor cannot redirect its later m
     const result = f.cli(['--report', '123'], {
       PROFILE_TEST_RACE_PDF_MANIFEST: '1', PROFILE_TEST_PUBLICATION_OUTSIDE: outside,
     }, { pdf: 'data/cv-v1.pdf' });
-    assert.equal(result.status, 0, describeSpawn(result));
-    assert.match(result.stderr + result.stdout, /Manifest update failed/);
+    // The PDF itself is published and kept for recovery, but the row could not
+    // be recorded: a protected generation reports that instead of exiting 0
+    // with only a warning, so the caller never takes the CV for registered.
+    assert.notEqual(result.status, 0, describeSpawn(result));
+    assert.match(result.stderr + result.stdout, /data\/pdf-index\.tsv row could not be written/);
     assert.equal(readFileSync(join(f.root, 'pdf-data-parent-swapped'), 'utf8'), 'yes');
     assert.equal(readFileSync(join(f.root, 'data-original/cv-v1.pdf'), 'utf8'), PDF);
     assert.equal(readFileSync(join(f.root, 'data-original/pdf-index.tsv'), 'utf8'), manifest);
