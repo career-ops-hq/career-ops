@@ -244,10 +244,13 @@ function scrub(text, guard, map) {
     while ((m = re.exec(text)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
+      // Every search resumes one character after the match start, so an
+      // occurrence that starts inside an earlier one is still found: with
+      // "Alex Kim Alex", the text "Alex Kim Alex Kim Alex" holds two. One that
+      // overlaps a span already taken is rejected and handled by the merge below.
+      re.lastIndex = start + 1;
       if (overlaps(start, end)) {
         rejected.push({ start, end });
-        // Resume searching after candidate start to find later non-overlapping occurrences.
-        re.lastIndex = start + 1;
         continue;
       }
       taken.push({ start, end, value: true, order: order++ });

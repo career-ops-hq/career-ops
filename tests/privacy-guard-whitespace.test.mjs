@@ -192,6 +192,29 @@ test('pii-workspace scrub leaves no part of a value an overlapping longer value 
   assert.equal(scrub(`${NAME} and Candidate is Jordan`, guard, map), 'PRIVACY_VALUE_2 and PRIVACY_VALUE_1');
 });
 
+test('pii-workspace scrub finds an occurrence that starts inside an earlier one', () => {
+  // "Alex Kim Alex" occurs twice in "Alex Kim Alex Kim Alex", the second
+  // starting at the first one's last word.
+  const guard = guardFor(['Alex Kim Alex', 'Alex Placeholder']);
+  for (const text of ['Alex Kim Alex Kim Alex', 'Alex  Kim Alex Kim Alex Placeholder', 'Alex Kim Alex Kim Alex Placeholder']) {
+    const map = {};
+    const scrubbed = scrub(text, guard, map);
+    assert.ok(!/alex|kim|placeholder/i.test(scrubbed), `${JSON.stringify(text)} -> ${scrubbed}`);
+    assert.equal(rehydrate(scrubbed, map), text);
+  }
+});
+
+test('a value that spans JSON punctuation is found in a JSON body with its own spacing', () => {
+  const fragment = '"note":  "Jordan Placeholder"';
+  const guard = guardFor([fragment]);
+  assert.equal(guard.spacedJsonText, true);
+  assert.equal(textFindings(guard, `{${fragment}}`).length, 1);
+  assert.equal(textFindings(guard, `{"a":1,${fragment},"b":[2]}`).length, 1);
+  // Pretty-printed JSON puts a line break where the value has two spaces.
+  assert.equal(textFindings(guard, '{"note":\n "Jordan Placeholder"}').length, 1);
+  assert.equal(guardFor().spacedJsonText, false);
+});
+
 test('redact mode writes a configured line break back escaped in response.text()', async () => {
   const guard = guardFor(['Jordan\nPlaceholder']);
   let forwarded = null;
