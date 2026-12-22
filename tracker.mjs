@@ -12,7 +12,7 @@
  * Status history (`status_events`, read by `history`) and the transition
  * ledger (status-log.tsv, the sibling of the tracker file that set-status.mjs
  * appends to) are one record, not two (#5555; ADR #1754 rule 4). Every sync
- * rebuilds a row's events from the ledger, folded through funnel-velocity.mjs's
+ * rebuilds a row's events from the ledger, folded through lib/status-log.mjs's
  * foldObservations() so `correction` and retraction lines apply. The ledger is
  * authoritative; the table is derived from it, with one exception: a status
  * the ledger does not explain — one changed by hand in applications.md, which
@@ -68,7 +68,7 @@ import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
   companiesMatchIgnoringCorporateForm, pathIsInsideCanonical, resolveWorkspaceRoot, resolveWorkspaceRootFor,
 } from './tracker-utils.mjs';
-import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
+import { parseStatusLog, foldObservations } from './lib/status-log.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { computeVelocity, foldObservations, parseStatusLog } from '../funnel-velocity.mjs';
+import { computeVelocity } from '../funnel-velocity.mjs';
+import { foldObservations, parseStatusLog } from '../lib/status-log.mjs';
 import { loadCanonicalStates } from '../tracker-utils.mjs';
 import { pass, fail, ROOT } from './helpers.mjs';
 

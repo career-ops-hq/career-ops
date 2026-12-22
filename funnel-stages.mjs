@@ -12,7 +12,7 @@ export function funnelStageRank(status) {
 /** Parse {num}\t{date}\t{from}\t{to} observations, ignoring torn rows.
  * A `correction` row replaces the latest observation of the same stage, and a
  * `to` of `-` retracts the row's latest observation, as foldObservations() in
- * funnel-velocity.mjs reads them. The next line's `from` restates the retracted
+ * lib/status-log.mjs reads them. The next line's `from` restates the retracted
  * stage, so it proves nothing either.
  */
 export function parseStatusLogStages(content) {

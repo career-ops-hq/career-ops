@@ -81,7 +81,7 @@ import {
   parseFollowups, parseNextOverrides, resolveNextOverride, parseClearedDirectives, isRetired,
   parseAppliedDate, isRealCalendarDate,
 } from './followup-cadence.mjs';
-import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
+import { parseStatusLog, foldObservations } from './lib/status-log.mjs';
 import { statusLogPath } from './lib/status-hooks.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -94,7 +94,7 @@ const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 export const DEFAULT_DAYS = 60;
 export const MAX_DAYS = 36500;
 export const DEFAULT_TARGET_STATUS = 'Discarded';
-/** The status-log `source` for these transitions; a member of VALID_SOURCES in funnel-velocity.mjs. */
+/** The status-log `source` for these transitions; a member of VALID_SOURCES in lib/status-log.mjs. */
 export const LEDGER_SOURCE = 'close-stale';
 /** Every tag this script writes starts with this, which is how a reopened row is recognised. */
 export const NOTE_TAG_PREFIX = 'no response (auto-closed';

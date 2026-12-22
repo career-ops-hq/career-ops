@@ -7,7 +7,7 @@
 // collapsed into one, and `rm applications.db` threw the history away while
 // data/status-log.tsv, written by set-status.mjs, still had every transition.
 // Now every sync rebuilds the events from the ledger (folded with
-// funnel-velocity.mjs's foldObservations()), and only a status the ledger does
+// lib/status-log.mjs's foldObservations()), and only a status the ledger does
 // not explain — a hand edit in applications.md — is kept as an observation.
 //
 // Run:  node --test tests/tracker-history-ledger.test.mjs
