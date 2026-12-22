@@ -925,7 +925,8 @@ export async function mergeTracker(options = {}) {
   /**
    * Notes with every `Report: [N](…)` link buildRow() adds removed. The link's
    * destination is scanned for balanced parentheses (a report file name may
-   * hold them, at any depth) and `\` escapes; an unbalanced link is left as is.
+   * hold them, at any depth) and `\` escapes. An unbalanced one is left as it
+   * is and the search goes on after it, so a later link is still removed.
    *
    * @param {string} notes
    * @returns {string}
@@ -943,7 +944,12 @@ export async function mergeTracker(options = {}) {
         else if (rest[i] === '(') depth++;
         else if (rest[i] === ')') depth--;
       }
-      if (depth > 0) return kept + rest;
+      if (depth > 0) {
+        const opener = m.index + m[0].length;
+        kept += rest.slice(0, opener);
+        rest = rest.slice(opener);
+        continue;
+      }
       kept += rest.slice(0, m.index);
       rest = rest.slice(i);
     }
@@ -2793,16 +2799,17 @@ export async function mergeTracker(options = {}) {
           const fillUrl = COLMAP.url != null && provenMatch
             && (isUnsetUrlCell(duplicate.url) || isAggregatorUrl(duplicate.url))
             && urlRoundTrips && !isAggregatorUrl(addition.url);
-          // The req reader takes the first req-like token in Notes, and a JD file
-          // name such as `acme-job-1234.md` reads as one. Both sides are read
-          // with their JD references removed, and the req number is written
-          // ahead of any JD reference, so the row reads the real one back.
-          const withoutJdRefs = (text) => String(text ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, '');
+          // The req reader takes the first req-like token in Notes, and a file
+          // name such as `acme-job-1234.md`, in a JD reference or in the Report
+          // link buildRow() adds on a layout with no Report column, reads as one.
+          // Both sides are read without those names, and the req number is
+          // written where the row reads it back (see below).
+          const withoutFileNames = (text) => withoutReportLinks(String(text ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, ''));
           let reqClause = '';
           let jdClause = '';
           if (provenMatch) {
-            const req = withoutJdRefs(addition.notes).match(REQ_NUMBER_RE);
-            if (req && !extractReqNumber(withoutJdRefs(duplicate.notes))) reqClause = req[0].trim();
+            const req = withoutFileNames(addition.notes).match(REQ_NUMBER_RE);
+            if (req && !extractReqNumber(withoutFileNames(duplicate.notes))) reqClause = req[0].trim();
             const jdRef = jdReferenceNote(addition.notes);
             if (jdRef && !jdReferenceNote(duplicate.notes)) jdClause = `JD: ${jdRef}`;
           }
@@ -2848,9 +2855,11 @@ export async function mergeTracker(options = {}) {
             };
             let notes = duplicate.notes;
             if (reqClause) {
-              const jdAt = String(notes ?? '').search(/(?:^|(?<=[;\s]))JD:\s*local:jds\//);
-              notes = jdAt === -1 ? appendClause(notes, reqClause)
-                : `${notes.slice(0, jdAt)}${reqClause}; ${notes.slice(jdAt)}`;
+              // Appended, unless a file name earlier in Notes would then be read
+              // first; the req number then leads the cell.
+              const appended = appendClause(notes, reqClause);
+              notes = extractReqNumber(appended) === extractReqNumber(reqClause)
+                ? appended : `${reqClause}. ${String(notes ?? '').trim()}`;
             }
             if (jdClause) notes = appendClause(notes, jdClause);
             if (writeNote) {

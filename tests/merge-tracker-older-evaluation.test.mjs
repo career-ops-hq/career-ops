@@ -651,3 +651,39 @@ ok('an older evaluation keeps its req number on a row whose only req-like text i
     assert.equal(row.score, '4.2/5');
   } finally { cleanup(env); }
 });
+
+const NO_REPORT_HEADER = ['| # | Date | Company | Role | Score | Status | PDF | Notes | URL |', '|---|---|---|---|---|---|---|---|---|'];
+const noReportNotes = (row) => row.split('|').map((s) => s.trim())[8];
+
+ok('a replay whose note holds an unfinished "Report: [1](" still strips the report link after it', () => {
+  const env = makeEnv();
+  try {
+    writeFileSync(env.tracker, ['# Applications Tracker', '', ...NO_REPORT_HEADER, ''].join('\n'));
+    writeFileSync(join(env.addDir, '7-fixture-co.tsv'), `${TSV_HEADER}\n${[7, '2026-12-07', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
+      '[7](reports/007-fixture-co-2026-12-07.md)', 'Remote Report: [1](draft', URL].join('\t')}\n`);
+    assert.equal(runMerge(env).status, 0);
+    const once = readFileSync(env.tracker, 'utf-8');
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation keeps its req number when the row\'s report file name reads as one (no Report column)', () => {
+  const env = makeEnv();
+  try {
+    writeFileSync(env.tracker, ['# Applications Tracker', '', ...NO_REPORT_HEADER, ''].join('\n'));
+    const tsv = (date, score, notes) => `${TSV_HEADER}\n${[9, date, 'Fixture Co', 'Platform Lead', 'Evaluated', score, '❌',
+      '[9](reports/009-fixture-co-job-1234.md)', notes, ''].join('\t')}\n`;
+    writeFileSync(join(env.addDir, '9-newer.tsv'), tsv('2026-12-09', '4.2/5', 'fixture note'));
+    assert.equal(runMerge(env).status, 0);
+    assert.equal(extractReqNumber(noReportNotes(rows(env)[0])), '1234', 'fixture: the report file name should read as a req number');
+    writeFileSync(join(env.addDir, '9-older.tsv'), tsv('2026-12-05', '3.0/5', 'Req #R4455'));
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const line = rows(env)[0];
+    assert.equal(extractReqNumber(noReportNotes(line)), 'R4455', `the row reads another req number: ${noReportNotes(line)}`);
+    assert.match(line, /\| 4\.2\/5 \|/);
+  } finally { cleanup(env); }
+});
