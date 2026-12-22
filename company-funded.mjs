@@ -383,14 +383,20 @@ export function extractCompanyFromFundingTitle(title) {
 // startup over $1B", "valuation leaps to $5.2B".
 const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|(?:ipo\s+)?valuation)|-valued)\b/i;
 // Up to the figure, neither a word that starts a funding clause ("closes Series A at
-// $20M") nor "thanks to" may come in between, and "value-based" is no valuation.
-const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised(?!\s+to\b)|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed)|gets|got|receiv(?:es|ed)|wins|won)\b)[^$.,;:!?])`;
-const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
+// $20M") nor "thanks to" may come in between, and "value-based" is no valuation. Right
+// after "valuation" the same verbs describe it: "valuation raised to $2B".
+const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised|raise\s+up|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|announc(?:es|ed)|gets|got|receiv(?:es|ed)|wins|won)\b)[^$.,;:!?])`;
+// Revenue is not raised either: "hits $100M ARR", "$50M in annual revenue". Before a
+// hyphen or a product word it is no figure's label: "$20M revenue-based financing".
+const REVENUE = String.raw`\b(?:(?:arr|mrr|run[\s-]rate)\b|revenues?\b(?!-|\s+(?:intelligence|operations|ops|cycle|management|platform|software|share)\b))`;
+const REVENUE_AFTER_RE = new RegExp(String.raw`^\+?\s+(?:(?:in|of)\s+)?(?:(?:annual(?:i[sz]ed)?|yearly|monthly|recurring)\s+){0,2}${REVENUE}`, 'i');
+const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|${REVENUE}\s+(?:of|at|above|over|tops|hits|reaches)|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b(?:\s+(?:is|was|has|been|gets|got|raised)\b){0,3}${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
 
 function raisedAmount(raw) {
   for (const match of raw.matchAll(/\$[\d,.]*\d(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
     const end = match.index + match[0].length;
-    if (VALUATION_AFTER_RE.test(raw.slice(end, end + 40))) continue;
+    const after = raw.slice(end, end + 40);
+    if (VALUATION_AFTER_RE.test(after) || REVENUE_AFTER_RE.test(after)) continue;
     if (VALUATION_BEFORE_RE.test(raw.slice(Math.max(0, match.index - 120), match.index))) continue;
     return match[0];
   }
