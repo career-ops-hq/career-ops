@@ -178,7 +178,8 @@ export function OutputViewer() {
             submitting.current = true;
             setBusy(true);
             // The same id on a retry replaces the failed attempt instead of adding a second task.
-            const id = (draftId.current ??= String(Date.now()));
+            // The random part keeps two tabs that add in the same millisecond apart.
+            const id = (draftId.current ??= `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
             const add = editTasks(forCompany, (list) => [...list.filter((x) => x.id !== id), { id, text, done: false }]);
             let saved = false;
             try {

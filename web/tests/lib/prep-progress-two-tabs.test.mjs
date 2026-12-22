@@ -176,6 +176,23 @@ test("a task over the limit is refused, so the page doesn't show it as saved", a
   assert.equal(saved().tasks.acme.at(-1).id, "from a");
 });
 
+test("a tick sent along with a refused task is saved once the task is taken back", async (t) => {
+  const { file, saved } = useRoot(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ticks: {}, tasks: { acme: Array.from({ length: 200 }, (_, i) => task(`t${i}`)) } }));
+  const page = await openPage();
+  const add = addTask("acme", task("one too many"));
+  const first = page.mutate(tick("a"));
+  const second = page.mutate(tick("b"));
+  assert.equal(await page.mutate(add), false);
+  assert.deepEqual(await Promise.all([first, second]), [false, false], "all three went out together");
+  page.drop(add);
+  for (let i = 0; i < 100 && !saved().ticks.b; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(saved().ticks, { a: true, b: true });
+  assert.deepEqual(page.view, saved());
+  assert.match(page.error, /at most 200 tasks/, "the reason for the refused task stays on screen");
+});
+
 test("a full list from before another tab removed a task doesn't block a new one", async (t) => {
   const { file, saved } = useRoot(t);
   fs.mkdirSync(path.dirname(file), { recursive: true });

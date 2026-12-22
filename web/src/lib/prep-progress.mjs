@@ -108,10 +108,21 @@ export function createPrepProgress({ fetcher = (url, init) => fetch(url, init), 
       });
       return chain;
     },
-    /** Take back a change that could not be saved. @param {Change} change */
+    /**
+     * Take back a change that could not be saved. Other changes that were sent
+     * with it were refused with it, so they are saved now. The reason for the
+     * refusal stays on screen unless this save fails too.
+     * @param {Change} change
+     */
     drop(change) {
       unsaved = unsaved.filter((c) => c !== change);
       show();
+      if (!unsaved.length) return;
+      chain = chain.then(async () => {
+        const error = await save().catch(() => NOT_SAVED);
+        if (error) onSave(error);
+        return !error;
+      });
     },
   };
 }
