@@ -33,6 +33,12 @@ export function BetaBanner() {
   // Distinct from "similar is empty": one means we looked and found nothing,
   // the other means we could not look. Merging them is the bug this fixes.
   const [searchFailed, setSearchFailed] = useState(false);
+  // The pill has no feedback while collect() runs (about a second), so a second
+  // click is a natural reaction. Each click used to start its own openReport(),
+  // and the extra one called setOpen(true) again after the dialog was closed
+  // (#9723): one open is allowed in flight, and the pill says it is busy.
+  const [opening, setOpening] = useState(false);
+  const openingRef = useRef(false);
   const descRef = useRef<HTMLTextAreaElement>(null);
 
   // Text search is behind an EXPLICIT click, never as-you-type: the user's
@@ -67,17 +73,27 @@ export function BetaBanner() {
   }, []);
 
   const openReport = async () => {
-    const d = await collect();
-    setDiag(d);
-    setOpen(true);
-    // One exact-match search by fingerprint: same bug already filed → the
-    // strongest dedupe signal, shown before the user types a word.
-    // Fired without the user asking, so a failure here stays silent: an error
-    // about a question nobody asked is noise. The explicit "check existing"
-    // button below is where a failure has to be visible.
-    findSimilar(`in:body "${fingerprint(d)}"`).then((found) => {
-      if (found?.length) setSimilar(found);
-    });
+    if (openingRef.current) return;
+    openingRef.current = true;
+    setOpening(true);
+    try {
+      const d = await collect();
+      setDiag(d);
+      setOpen(true);
+      // One exact-match search by fingerprint: same bug already filed → the
+      // strongest dedupe signal, shown before the user types a word.
+      // Fired without the user asking, so a failure here stays silent: an error
+      // about a question nobody asked is noise. The explicit "check existing"
+      // button below is where a failure has to be visible.
+      findSimilar(`in:body "${fingerprint(d)}"`).then((found) => {
+        if (found?.length) setSimilar(found);
+      });
+    } finally {
+      // Released once the dialog is open, or the open failed: a later click is
+      // a new open, never the tail of this one.
+      openingRef.current = false;
+      setOpening(false);
+    }
   };
 
   if (!meta) return null;
@@ -89,8 +105,8 @@ export function BetaBanner() {
           <span className="size-1.5 animate-pulse rounded-full bg-brand" /> {meta.version} · {meta.channel}
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
-        <button onClick={openReport} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 max-sm:min-h-[44px]">
-          <Bug className="size-3" /> {t("Report a bug")}
+        <button onClick={openReport} disabled={opening} aria-busy={opening || undefined} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 disabled:opacity-60 max-sm:min-h-[44px]">
+          {opening ? <Loader2 className="size-3 animate-spin" /> : <Bug className="size-3" />} {t("Report a bug")}
         </button>
       </aside>
 
