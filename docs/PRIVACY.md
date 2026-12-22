@@ -204,7 +204,7 @@ node pii-workspace.mjs scrub     # replace configured text values with tokens (n
 node pii-workspace.mjs restore   # put the real values back
 ```
 
-It covers `cv.md`, `config/profile.yml`, `modes/_profile.md`,
+It covers `cv.md`, `config/profile.yml`, `modes/_profile.md`, `modes/_brief.md`,
 `article-digest.md` and `data/career-profile.yml`; list your own files under a
 top-level `workspace_files:` in `config/privacy.yml` (not under `protected:`; a
 listed file that does not exist, or that leads outside the data root through a

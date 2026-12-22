@@ -813,6 +813,24 @@ test('scrub and restore cover article-digest.md and data/career-profile.yml', ()
   });
 });
 
+test('scrub and restore cover modes/_brief.md, which triage reads in place of cv.md', () => {
+  withTempDir((dir) => {
+    const brief = '# Jane Placeholder — Triage Brief\n\n## Identity\nSenior engineer.\n';
+    writeFiles(dir, {
+      'config/privacy.yml': 'protected:\n  names:\n    - Jane Placeholder\n',
+      'modes/_brief.md': brief,
+    });
+    const scrubbed = runCli(dir, 'scrub');
+    assert.equal(scrubbed.status, 0, scrubbed.stderr);
+    const text = fs.readFileSync(path.join(dir, 'modes/_brief.md'), 'utf8');
+    assert.doesNotMatch(text, /Jane Placeholder/, 'modes/_brief.md still holds the value');
+    assert.match(text, /^# PRIVACY_VALUE_1 — Triage Brief/);
+    assert.equal(runCli(dir, 'restore').status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'modes/_brief.md'), 'utf8'), brief);
+    assert.equal(fs.existsSync(path.join(dir, '.pii-token-map.json')), false);
+  });
+});
+
 test('workspace_files adds the user\'s own files and skips paths outside the data root or the map', () => {
   withTempDir((dir) => {
     writeFiles(dir, {
