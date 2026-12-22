@@ -6886,14 +6886,47 @@ async function main() {
       console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
     }
   }
+  // The Map's offers past index_per_company: kept for --index-held-add, never
+  // dropped (the Map only sends what is new since the last read).
+  // An offer held by an earlier scan can come back in a later one (a search
+  // goes on from its cursor) and, with room under the limit this time, go to
+  // the pipeline: it then leaves the held file, so it is not listed twice.
+  // Held offers never enter scan-history, so one found there (or added by this
+  // scan) is already in the pipeline or was handled another way.
+  const indexHeldJobs = indexCap.heldJobs();
+  // The postings are saved by now. A side file that cannot be written must not
+  // turn the scan into a failed one with no receipt. False when it failed.
+  const saveOrWarn = async (file, save) => {
+    try {
+      await save();
+      return true;
+    } catch (err) {
+      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
+      return false;
+    }
+  };
+  // Read, merge and write under the lock, so two scans (or a scan and
+  // --index-held-add) running at once never drop each other's rows.
+  const indexHeldSaved = dryRun || await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
+    const stored = loadIndexHeld(DATA_ROOT);
+    if (indexHeldJobs.length > 0 || stored.length > 0) {
+      const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
+      const known = (url) => added.has(seenJobKey(url)) || seenUrls.has(seenJobKey(url));
+      const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
+      const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
+      if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
+    }
+  }));
+  // Only a list with offers this scan held back has to be read again.
+  const indexHeldLost = !indexHeldSaved && indexHeldJobs.length > 0;
   // Where each Map search stands, once its offers are saved: a search read
   // to its end moves to the catalog's time; one cut short keeps its bound
   // and the cursor to go on from, so nothing it did not read is skipped.
-  // Only after the postings are written: a failed write keeps the old
-  // bounds, so the next scan asks for them again (dedup drops repeats).
+  // Only after the postings and the held list are written: a failed write
+  // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
   let indexContinues = false;
-  if (!dryRun && indexOutcome?.builtAt && indexRecheckFailed) {
-    console.warn(`⚠️  the career-ops Map searches keep their place: ${INDEX_RECHECK_FILE} failed, so the next scan asks for this read again.`);
+  if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed ? INDEX_RECHECK_FILE : INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
       writeIndexState(DATA_ROOT, {
@@ -6906,35 +6939,6 @@ async function main() {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
   }
-  // The Map's offers past index_per_company: kept for --index-held-add, never
-  // dropped (the Map only sends what is new since the last read).
-  // An offer held by an earlier scan can come back in a later one (a search
-  // goes on from its cursor) and, with room under the limit this time, go to
-  // the pipeline: it then leaves the held file, so it is not listed twice.
-  // Held offers never enter scan-history, so one found there (or added by this
-  // scan) is already in the pipeline or was handled another way.
-  const indexHeldJobs = indexCap.heldJobs();
-  // The postings are saved by now. A side file that cannot be written must not
-  // turn the scan into a failed one with no receipt.
-  const saveOrWarn = async (file, save) => {
-    try {
-      await save();
-    } catch (err) {
-      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
-    }
-  };
-  // Read, merge and write under the lock, so two scans (or a scan and
-  // --index-held-add) running at once never drop each other's rows.
-  if (!dryRun) await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
-    const stored = loadIndexHeld(DATA_ROOT);
-    if (indexHeldJobs.length > 0 || stored.length > 0) {
-      const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
-      const known = (url) => added.has(seenJobKey(url)) || seenUrls.has(seenJobKey(url));
-      const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
-      const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
-      if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
-    }
-  }));
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
   // stretch_years hands them back on the next scan. Once per posting.
@@ -7209,7 +7213,7 @@ async function main() {
   }
   // Right under the value line, so the two counts read together: what the
   // Map added, and what it held back past the per-company limit.
-  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun });
+  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun, failed: indexHeldLost });
   if (heldLines.length > 0) console.log(heldLines.join('\n'));
   // After a scan the Map added offers to, suggest sharing the boards the user tracks that the
   // Map does not have. Offline (the user's files and the registry on disk); never in a

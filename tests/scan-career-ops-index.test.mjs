@@ -54,9 +54,20 @@ const INDEX = {
 
 // Values come from the environment, never spliced into this source.
 const PRELOAD = [
-  "import { appendFileSync } from 'node:fs';",
+  "import fs, { appendFileSync } from 'node:fs';",
+  "import { syncBuiltinESMExports } from 'node:module';",
   'const log = process.env.FAKE_LOG;',
   'let indexCalls = 0;',
+  // The disk is full for the held list, once: the scan after it can save.
+  "if (process.env.FAKE_HELD_FULL_ONCE && !fs.existsSync(log + '.held-failed')) {",
+  '  const write = fs.writeFileSync;',
+  '  fs.writeFileSync = (path, ...rest) => {',
+  "    if (!/career-ops-map-held\\.jsonl\\.\\d+\\.tmp$/.test(String(path))) return write(path, ...rest);",
+  "    write(log + '.held-failed', '');",
+  "    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });",
+  '  };',
+  '  syncBuiltinESMExports();',
+  '}',
   'globalThis.fetch = async (input, init = {}) => {',
   '  const url = String(input?.url ?? input);',
   "  appendFileSync(log, `${(init.method || 'GET').toUpperCase()} ${url} ${init.body ?? ''}\\n`);",
@@ -558,6 +569,35 @@ test('index_per_company: past the limit the Map offers are saved, listed and mov
   // The card has no posting date: the Map's first-seen day rides as a note, never as posted:.
   assert.match(pipeline, /new-1 \| BigCo \| Frontend Engineer \| Remote; Bern, BE, Schweiz, CHE \| note: first seen by the Map 2026-11-30\n/);
   assert.doesNotMatch(pipeline, /new-1 .*posted:/);
+});
+
+test('index_per_company: held offers that could not be saved are not called saved, and the next scan holds them again', () => {
+  const MORE_URL = 'https://jobs.example.com/bigco/new-2';
+  const { result, receipt, later, savedState, pipeline, held, heldAfter, indexRequests } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [card('jc_000000000000000000000006', 'ML Engineer', 'BigCo', MORE_URL)],
+    extraEnv: { FAKE_HELD_FULL_ONCE: '1' },
+    args: ['--json'],
+    then: [['--json']],
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
+  assert.match(result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/);
+  assert.match(result.stderr, /1 more NOT saved, data\/career-ops-map-held\.jsonl could not be written: BigCo \(1\)\. The next scan asks the Map for them again\./);
+  assert.doesNotMatch(result.stderr, /--index-held-add/);
+  assert.match(result.stderr, /searches keep their place: data\/career-ops-map-held\.jsonl failed/);
+  assert.equal(held, null);
+  const [again] = later;
+  assert.equal(again.status, 0, describeSpawn(again));
+  // Nothing remembered the first read, so both scans asked the Map for the same span.
+  const since = indexRequests.flatMap((r) => r.match(/"first_seen_since":"([^"]+)"/)?.[1] ?? []).map((d) => Date.parse(d));
+  assert.equal(since.length, 2);
+  assert.ok(Math.abs(since[1] - since[0]) < 5 * 60_000, `asked from ${since}`);
+  assert.ok(savedState, 'the second scan moved the place on');
+  // The company's kept offer is in the pipeline now, so this one fits under the limit.
+  assert.ok(`${pipeline}${heldAfter ?? ''}`.includes(MORE_URL), describeSpawn(again));
+  assert.equal(pipeline.split(NEW_URL).length, 2);
 });
 
 test('remote without a country is marked when the user names a place', () => {
