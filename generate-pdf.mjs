@@ -1854,18 +1854,21 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind) {
  * was the path with no gate at all.
  *
  * Callers pass the normalized HTML and the HTML from before ATS normalization.
- * They skip the call when --skip-fact-check is set or the workspace has no cv.md.
+ * They skip the call when --skip-fact-check is set or the workspace has no cv.md,
+ * except when the single render explicitly requires a non-empty primary source at
+ * the fact gate.
  *
  * @param {string} html - Normalized HTML, as it will be printed.
  * @param {string} label - Document name for the error and warning lines.
  * @param {string} [rawHtml] - HTML before ATS normalization, so an em dash is still visible.
- * @param {{strictFactCheck?: boolean, allowAsk?: string[]}} [options] - `strictFactCheck` makes a `warn` verdict fatal,
+ * @param {{strictFactCheck?: boolean, allowAsk?: string[], requireCvSource?: boolean}} [options] - `strictFactCheck` makes a `warn` verdict fatal,
  *   except a warning that is only the unverifiable-count note (see the header);
- *   `allowAsk` names the ask-first cv.md entries the candidate approved for this document.
+ *   `allowAsk` names the ask-first cv.md entries the candidate approved for this document;
+ *   `requireCvSource` makes the workspace cv.md a required, non-empty fact source even below --skip-fact-check.
  * @returns {Promise<void>} Resolves when the document passes, or only warns without strict mode.
  * @throws {Error} When the voice check or the fact gate rejects the document, or a warning is fatal under strict mode.
  */
-async function runFactGate(html, label, rawHtml = html, { strictFactCheck = false, allowAsk = [] } = {}) {
+async function runFactGate(html, label, rawHtml = html, { strictFactCheck = false, allowAsk = [], requireCvSource = false } = {}) {
   // Imported lazily, by the callers' guard. A static import is resolved at module
   // load whether or not the gate runs, and the page-budget/batch suites copy
   // generate-pdf.mjs alone into a temp workspace — a static import of a sibling
@@ -1875,18 +1878,23 @@ async function runFactGate(html, label, rawHtml = html, { strictFactCheck = fals
   // module is genuinely missing in a real workspace this throws and the render
   // fails, which is the correct direction to fail for a fact gate.
   const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
-  const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
-  const inputs = factGateInputs();
-  // The voice check allows wording the CV, voice-dna.md, and the cv-facts
-  // allow lists already have. article-digest.md backs facts, not phrasing.
-  const cvPath = resolve(workspaceRoot, 'cv.md');
-  const source = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
-  const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(workspaceRoot)}`);
-  const voiceError = voiceTellMessage(found, label);
-  if (voiceError) throw new Error(voiceError);
-  const dashWarning = voiceDashWarning(found, label);
-  if (dashWarning) console.warn(`⚠️  ${dashWarning}`);
-  const factCheck = assertFacts(html, { label, ...inputs, allowAsk });
+    const { voiceIssues, voiceTellMessage, voiceDashWarning, candidateOwnWords } = await import('./cv-voice.mjs');
+    const inputs = factGateInputs();
+    // The voice check allows wording the CV, voice-dna.md, and the cv-facts
+    // allow lists already have. article-digest.md backs facts, not phrasing.
+    const cvPath = resolve(workspaceRoot, 'cv.md');
+    const source = existsSync(cvPath) ? readFileSync(cvPath, 'utf-8') : '';
+    const found = voiceIssues(rawHtml, `${source}\n${candidateOwnWords(workspaceRoot)}`);
+    const voiceError = voiceTellMessage(found, label);
+    if (voiceError) throw new Error(voiceError);
+    const dashWarning = voiceDashWarning(found, label);
+    if (dashWarning) console.warn(`⚠️  ${dashWarning}`);
+    const factCheck = assertFacts(html, {
+      label,
+      ...inputs,
+      allowAsk,
+      ...(requireCvSource ? { requiredSourcePaths: [resolve(workspaceRoot, 'cv.md')] } : {}),
+    });
   // Ahead of the verdict, because it qualifies it: with no config the phrase
   // lists are empty, so a "passed" below covers metrics and facts only.
   if (factCheck.configMissing) {
@@ -1954,6 +1962,7 @@ async function generatePDF() {
   let strictFactCheck = false;
   const allowAsk = [];
   let uploadCopyFlag = false, uploadRole = '';
+  let requireCvSource = false, noClobber = false;
 
   // Parse arguments
   // Empty, not 'cv': an omitted --kind must fall through to inference from the
@@ -2052,6 +2061,10 @@ async function generatePDF() {
     } else if (arg.startsWith('--upload-role=')) {
       uploadCopyFlag = true;
       uploadRole = arg.slice('--upload-role='.length).trim();
+    } else if (arg === '--require-cv-source') {
+      requireCvSource = true;
+    } else if (arg === '--no-clobber') {
+      noClobber = true;
     } else if (!inputPath) {
       inputPath = arg;
     } else if (!outputPath) {
@@ -2067,6 +2080,9 @@ async function generatePDF() {
   // empty value cannot be caught by its return, and the CLI has to reject it
   // here: the caller typed the flag, and silently inferring instead is the
   // substitution the flag exists to prevent.
+  if (requireCvSource && skipFactCheck) throw new Error('--require-cv-source cannot be combined with --skip-fact-check.');
+  if (batchManifestPath && (requireCvSource || noClobber)) throw new Error('--require-cv-source and --no-clobber are supported only for single-file generation.');
+
   if (reportSupplied && !reportNum) {
     console.error('Invalid --report "". Use a numeric report number, e.g. --report=42.');
     process.exit(1);
@@ -2163,7 +2179,7 @@ async function generatePDF() {
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--require-cv-source] [--no-clobber] [--upload-copy] [--upload-role="Role"]');
     console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
@@ -2236,6 +2252,7 @@ async function generatePDF() {
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
   }
+  if (requireCvSource && !cvMarkdown.trim()) throw new Error(`Required primary CV source is missing or empty: ${resolve(workspaceRoot, 'cv.md')}`);
   // Drop the optional sections that came in as a bare header — a title with
   // nothing under it (#3986). The builders already strip these from the payload
   // side, but neither builder is on every path here: the web pdf flow has the
@@ -2267,8 +2284,8 @@ async function generatePDF() {
   reportAtsReplacements(normalized.replacements);
 
   // Fact gate, on the normalized HTML: the document that actually prints.
-  if (!skipFactCheck) {
-    if (cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk });
+  if (requireCvSource || !skipFactCheck) {
+    if (requireCvSource || cvMarkdown) await runFactGate(html, basename(inputPath), rawHtml, { strictFactCheck, allowAsk, requireCvSource });
     else warnFactGateNotRun();
   }
 
@@ -2280,6 +2297,7 @@ async function generatePDF() {
     inputPath,
     maxPages: budget.maxPages,
     strictPages: budget.strictPages,
+    noClobber,
     styleTokens: readStyleTokens(workspaceProfilePath()),
   });
 
@@ -2634,6 +2652,7 @@ export async function launchChromium(options = {}) {
  *   workspaceRoot?: string,
  *   maxPages?: number,
  *   strictPages?: boolean,
+ *   noClobber?: boolean,
  *   launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>
  * }} [opts]
  * @returns {Promise<{outputPath: string, pageCount: number, size: number, draftPath?: string}>}
@@ -2977,7 +2996,10 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     // Write PDF only after rendering has completed. Renderer cleanup still runs
     // if an injected browser fails before producing a buffer. The atomic write
     // keeps the previous PDF intact if this write fails partway.
-    writeFileAtomic(outputPath, pdfBuffer);
+    if (opts.noClobber && !isWorkspaceOutputPath(outputPath, outputRoot)) {
+      throw new Error(`Refusing to write the PDF outside the tracker workspace: ${outputPath}`);
+    }
+    writeFileAtomic(outputPath, pdfBuffer, opts.noClobber ? { noReplace: true } : undefined);
 
     console.log(`✅ PDF generated: ${outputPath}`);
     console.log(`📊 Pages: ${pageCount}`);

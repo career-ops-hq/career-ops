@@ -4807,7 +4807,9 @@ function sourceSpellsFact(sourceText, value) {
 
 /**
  * @param {string} targetText generated candidate-facing HTML/Markdown/text
- * @param {{ sourcePaths?: string[], planTexts?: string[], configPath?: string, cwd?: string }} options
+ * @param {{ sourcePaths?: string[], requiredSourcePaths?: string[], planTexts?: string[], configPath?: string, cwd?: string }} options
+ *   requiredSourcePaths: sources that must be included, readable and non-empty.
+ *   Their required check and claim extraction use the same single file read.
  *   planTexts: what the candidate wrote for one document, such as the answers
  *   for a cover letter. They support only a number the document states as a
  *   plan, never an employer, title, tool, or past experience. The rendered
@@ -5221,6 +5223,7 @@ function maskMarkdownComments(text) {
 
 export function verifyFacts(targetText, {
   sourcePaths = DEFAULT_SOURCES,
+  requiredSourcePaths = [],
   planTexts = [],
   configPath = DEFAULT_CONFIG,
   cwd = getCareerOpsRoot(),
@@ -5238,8 +5241,19 @@ export function verifyFacts(targetText, {
   // Read once, so the evidence below cites the same text the gate checked.
   // A retired claim inside an HTML comment cannot support a generated claim.
   // Keep newlines so --json still cites the original line of visible evidence.
-  const rawSources = sourcePaths.map(path => {
-    const raw = readIfExists(resolveInputPath(path, cwd));
+  const paths = sourcePaths.map(path => resolveInputPath(path, cwd));
+  const required = new Set(requiredSourcePaths.map(path => resolveInputPath(path, cwd)));
+  for (const path of required) if (!paths.includes(path)) throw new Error(`Required fact source not included: ${path}`);
+  // Read once, so the evidence below cites the same text the gate checked.
+  // A retired claim inside an HTML comment cannot support a generated claim.
+  // Keep newlines so --json still cites the original line of visible evidence.
+  const rawSources = sourcePaths.map((path, index) => {
+    let raw;
+    if (required.has(paths[index])) {
+      try { raw = readFileSync(paths[index], 'utf-8'); }
+      catch (error) { throw new Error(`Required fact source is not readable: ${paths[index]}`, { cause: error }); }
+      if (!raw.trim()) throw new Error(`Required fact source is empty: ${paths[index]}`);
+    } else raw = readIfExists(paths[index]);
     if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) withheld.push(...withheldEntries(raw));
     return raw;
   }).map((raw, index) => {
@@ -5256,6 +5270,7 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
+
   const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
   const metricOptions = { zhOwned: comparisonUsesZh(targetText, sourceText, ...planTexts, ...(config.allow_metrics || [])) };
   const allowed = allowedMetricSet(sourceText, config.allow_metrics, metricOptions);
