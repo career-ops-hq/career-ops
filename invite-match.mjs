@@ -46,7 +46,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -221,6 +221,41 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
   return key;
 }
 
+// Each dotted initialism as written ("s.a.", "n.a.s.a.", "g.m.b.h."), its
+// letters joined. The dots say which letters belong together, and the key
+// loses them: by the strip loop every dot is a space.
+const DOTTED_GROUP_RE = /(?<![\p{L}\p{N}])(?:\p{L}\.)+\p{L}?(?![\p{L}\p{N}])/gu;
+
+function dottedGroups(text) {
+  return [...text.matchAll(DOTTED_GROUP_RE)].map((match) => match[0].replace(/\./g, ''));
+}
+
+// The key without a dotted legal form at its end, or the key itself. A dotted
+// form reaches the strip loop as single letters ("acme s a"). It is stripped
+// only as whole groups from the end, the longest first: "Plan B S.A." keeps its
+// undotted "b", "Acme S.A.S." strips "sas" rather than "as", and "Acme
+// N.A.S.A." keeps every letter, since "nasa" spells no form and "S.A." is only
+// part of its group. A name made only of initials ("S.A.S.", "G.m.b.H.") is a
+// name, not a form, and stays.
+function stripDottedForm(key, groups) {
+  const tokens = key.split(' ');
+  if (tokens.every((token) => [...token].length === 1)) return key;
+  let run = 0;
+  while (run < tokens.length && [...tokens[tokens.length - 1 - run]].length === 1) run++;
+  const letters = tokens.slice(tokens.length - run).join('');
+  const tails = [];
+  let tail = '';
+  for (let i = groups.length - 1; i >= 0; i--) {
+    tail = groups[i] + tail;
+    if (!letters.endsWith(tail)) break;
+    tails.push(tail);
+  }
+  for (const form of tails.reverse()) {
+    if ([...form].length >= 2 && LEGAL_SUFFIXES.includes(form)) return tokens.slice(0, -[...form].length).join(' ');
+  }
+  return key;
+}
+
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
   const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(foldLatin1Accents(name));
@@ -241,7 +276,9 @@ function stripEdgeFormsAndCollect(name) {
     if (pre.startsWith(abbr) || pre.endsWith(abbr)) cjkForms.push(full);
   }
 
-  let key = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '))
+  const unparenthesized = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '));
+  const groups = dottedGroups(unparenthesized);
+  let key = unparenthesized
     .replace(/&/g, ' and ')
     // Letters and digits of ANY script, not just [a-z0-9]: the Latin-only
     // class DELETED every non-Latin name, so アクメ株式会社 and Яндекс both
@@ -262,6 +299,7 @@ function stripEdgeFormsAndCollect(name) {
   // one loop, so a mixed name ("Acme 株式会社 Inc", "株式会社ABC Co") strips
   // whichever end form is exposed next until none is left.
   let changed = true;
+  let dottedStripped = false;
   while (changed) {
     changed = false;
     const afterCjk = stripCjkEdgeForms(key, cjkForms);
@@ -276,6 +314,16 @@ function stripEdgeFormsAndCollect(name) {
         key = key.replace(re, '').trim();
         changed = true;
       }
+    }
+    // The dotted spelling of a form, once per name. companiesMatchIgnoringCorporateForm()
+    // joins the whole dotted tail into one word through collapseInitialisms(),
+    // so "Acme S.A. S.A." ("sasa") is no form there, and it is not stripped
+    // down to "acme" here either.
+    const undotted = dottedStripped ? key : stripDottedForm(key, groups);
+    if (undotted !== key) {
+      key = undotted;
+      dottedStripped = true;
+      changed = true;
     }
     // A legal form can expose "N.A." (already punctuation-folded to "n a").
     const afterNa = key.replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
@@ -591,6 +639,28 @@ const NON_INTERVIEWER_WORDS = new Set([
   'the recruiter', 'a recruiter', 'someone', 'everyone', 'hr', 'talent acquisition',
 ]);
 
+// Scripts written without spaces between words, where a company name has no
+// word boundary to test and a substring is the only usable signal. The kana
+// marks U+30FC, U+FF70, U+FF9E, U+FF9F, U+3099 and U+309A have Script=Common or
+// Inherited but end kana words, as in jd-similarity.mjs and scan.mjs.
+const UNSPACED_SCRIPTS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F\u3099\u309A\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
+const UNSPACED_SCRIPT_RE = new RegExp(`[${UNSPACED_SCRIPTS}]`, 'u');
+
+// A letter, mark or digit that continues a word. A letter of an unspaced
+// script is a word edge, not a continuation, so "Acme" still stands alone in
+// "Acme採用チーム" (the same rule as WORD_CHAR in title-keywords.mjs).
+const WORD_CHAR = String.raw`(?:(?![${UNSPACED_SCRIPTS}])[\p{L}\p{M}\p{N}])`;
+
+// Whether an interviewer candidate is (or contains) the company name. The name
+// must stand as whole words: a plain substring test read "Robert Chen" as the
+// company "Ro" and "Steven Park" as "Eve", and dropped the interviewer.
+function candidateNamesCompany(lower, compNorm) {
+  if (lower === compNorm) return true;
+  if (UNSPACED_SCRIPT_RE.test(compNorm)) return lower.includes(compNorm);
+  const escaped = compNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<!${WORD_CHAR})${escaped}(?!${WORD_CHAR})`, 'u').test(lower);
+}
+
 /**
  * Best-effort extraction of an interviewer name from raw invite email text (#1960).
  * Only returns plausible person names; returns null if nothing plausible is found.
@@ -609,7 +679,7 @@ export function extractInterviewer(text, company = null) {
       if (candidate.length >= 2 && candidate.length <= 50) {
         const lower = candidate.toLowerCase();
         if (NON_INTERVIEWER_WORDS.has(lower)) continue;
-        if (compNorm && (lower === compNorm || lower.includes(compNorm))) continue;
+        if (compNorm && candidateNamesCompany(lower, compNorm)) continue;
         return candidate;
       }
     }
@@ -931,6 +1001,31 @@ const INVITE_PHRASES_WEAK = [
   'book a time',
 ];
 
+/** Every invite-phrase match in `text`, with its span. */
+const invitePhraseHits = (text) => [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_WEAK].flatMap(phrase =>
+  [...text.matchAll(new RegExp(`\\b${phrase}\\b`, 'gi'))].map(m => ({ phrase, start: m.index, end: m.index + m[0].length })));
+
+// A reply keeps the thread's "Subject: Invitation to interview" after the body
+// refuses it, so a phrase only in the subject does not outvote that refusal.
+const subjectSpan = (text) => {
+  const m = /^[ \t]*(?:subject|betreff|тема)[ \t]*:.*$/im.exec(text);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+};
+const within = (span, h) => Boolean(span) && h.start >= span.start && h.end <= span.end;
+
+/** The invite phrases that occur in `text` at least once as an actual invite. */
+function invitePhrasesIn(text) {
+  const hits = invitePhraseHits(text);
+  // A phrase inside a refusal's clause is refused with it: "not able to invite
+  // you to a phone screen" also contains "phone screen".
+  const refused = refusedInviteSpans(text, hits);
+  const subject = subjectSpan(text);
+  const bodyRefuses = refused.some(r => !within(subject, r));
+  return new Set(outsideSpans(hits, refused)
+    .filter(h => !(bodyRefuses && within(subject, h)))
+    .map(h => h.phrase));
+}
+
 /**
  * Classify pasted email text as `invite`, `rejection`, or `unknown`, and
  * report which phrase(s) drove the call — so a human/agent can sanity-check
@@ -972,8 +1067,9 @@ export function classifyEmail(text) {
     };
   }
 
-  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
-  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
+  const invitePhrases = invitePhrasesIn(text);
+  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => invitePhrases.has(p));
+  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => invitePhrases.has(p));
   const isStrongInvite = strongInviteMatches.length > 0;
   const isInvite = isStrongInvite || weakInviteMatches.length > 0;
   if (isInvite) {
@@ -1335,7 +1431,12 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // stops a confirmation reading as one. A rejection stays a rejection.
   // A pasted email often keeps its headers: the Subject line is evidence too.
   const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
-  const evidence = inviteEvidence({ subject: subject.trim(), text });
+  // The evidence pass reads this module's invite phrases for refusals too: a
+  // body that refuses the interview and invites nowhere else stays a refusal,
+  // whatever the subject or calendar markers promote ("Subject: Invitation to
+  // interview" over "we have decided not to move you forward to the next round").
+  const body = String(text || '');
+  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';

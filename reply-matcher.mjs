@@ -835,6 +835,120 @@ export function splitSentences(text) {
   return sentences;
 }
 
+// French replies. The lists above hold English and Chinese only, so a
+// French rejection, receipt, invite or offer came out Unknown. These patterns
+// run on folded text: lower case, accents stripped, typographic apostrophes
+// made ASCII, so "n’a pas été retenue" meets "n'a pas ete retenue".
+//
+// French receipts routinely describe what MAY happen later: "sans réponse de
+// notre part sous 15 jours, considérez que votre candidature n'a pas été
+// retenue", "si votre profil correspond, nous vous contacterons pour un
+// entretien". FRENCH_CONDITIONAL marks that wording. It covers only the
+// sentence it sits in: a rejection or invitation phrase in the same sentence
+// does not count, one in another sentence still does.
+const FRENCH_CONDITIONAL = /\bsi (?:votre|vous|nous)\b|\bs'il\b|\bsans (?:reponse|retour|nouvelles) de (?:notre|ma) part\b|\bconsider(?:ez|er) que\b|\blorsque\b|\bdes que\b/;
+const FRENCH_REJECTION = [
+  // A refusal verb, never a promise: "ne donnerons pas suite", "ne donnerons
+  // plus suite", "ne pouvons malheureusement pas donner une suite favorable",
+  // "ne sommes pas en mesure de donner suite". One word may stand before "pas".
+  // "Nous ne manquerons pas de donner suite" promises an answer.
+  /\b(?:ne |n')(?:donnerons|donnons|pouvons|pourrons|allons|souhaitons|sommes) (?:\S+ )?(?:pas|plus) (?:en mesure de )?(?:donner )?(?:de |une )?suite\b/,
+  /\bde ne pas donner (?:de |une )?suite\b/,
+  // "n'a pas été retenu(e)", "n'avons pas retenu votre candidature"
+  /\bpas (?:ete )?retenue?s?\b/,
+  /\bpoursuivre (?:\S+ ){0,4}avec (?:d'autres|un autre|une autre) (?:candidat|profil)/,
+  /\ble poste (?:a ete|est desormais|est deja) pourvu/,
+];
+const FRENCH_OFFER = [
+  /\b(?:promesse|proposition) d'embauche\b/,
+  /\blettre d'offre\b/,
+  /\bproposition de contrat\b/,
+  /\bplaisir de vous proposer (?:le|ce) poste\b/,
+];
+// An offer phrase after a refusal earlier in its sentence is a refused offer:
+// "nous ne sommes pas en mesure de vous adresser une proposition d'embauche".
+// The negated verb has to be one that refuses ("pouvons", "sommes", "allons"):
+// "n'hésitez pas à consulter" and "n'oubliez pas de signer" carry the offer.
+const FRENCH_NEGATION = /\b(?:ne |n')(?:pouvons|pourrons|sommes|serons|allons|souhaitons|envisageons|ferons|adresserons|proposerons|transmettrons|donnerons|donnons) (?:\S+ )?(?:pas|plus)\b|\baucune\b/;
+const FRENCH_AUTO = [
+  /\bbien recu votre candidature\b/,
+  /\baccuse de reception\b/,
+  /\breponse automatique\b/,
+  /\bvotre candidature a bien ete (?:recue|enregistree|transmise|prise en compte)\b/,
+  /\bconfirmation de (?:votre )?candidature\b/,
+  // The conditional receipt on its own: no answer within N days means no.
+  /\bsans (?:reponse|retour|nouvelles) de (?:notre|ma) part\b[^.!?;]*\bconsider(?:ez|er) que votre candidature\b/,
+];
+const FRENCH_ACTION = [
+  /\btest technique\b/,
+  /\bcas pratique\b/,
+  /\b(?:evaluation|questionnaire) en ligne\b/,
+  /\bmerci de (?:remplir|completer)\b/,
+];
+// An invitation: these say an interview is offered, set or confirmed, so they
+// outrank receipt wording in the same message.
+const FRENCH_INVITATION = [
+  /\bvous rencontrer\b/,
+  /\b(?:convier|inviter|convoquer) a un (?:premier )?entretien\b/,
+  /\bvous proposer un (?:premier )?(?:entretien|echange)\b/,
+  /\b(?:planifier|organiser|fixer|programmer) un (?:premier )?entretien\b/,
+  /\bvotre (?:premier )?entretien (?:\S+ ){0,2}(?:est|a ete) (?:confirme|planifie|fixe|programme)\b/,
+  /\b(?:seriez|etes)-vous disponible\b/,
+];
+// The format of an interview. In a receipt it describes the process ("notre
+// processus comprend un entretien téléphonique"), so it is interview evidence
+// only once no receipt wording has claimed the message.
+const FRENCH_INTERVIEW_FORMAT = [
+  /\bentretien (?:telephonique|en visio|video|en presentiel)\b/,
+  /\bechange telephonique\b/,
+];
+
+function foldFrench(text) {
+  return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[‘’ʼ`]/g, "'").replace(/\s+/g, ' ');
+}
+
+// A sentence ends at ! ? ; or a full stop. A dot after a single letter or a
+// title ("M. Dupont", "Mme", "Dr", "S.A.") ends nothing.
+const FRENCH_SENTENCE_END_RE = /[!?;]|(?<!(?:^|[\s(])(?:mme|mlle|mm|mr|dr|pr|me|st|ste|cf|ex|\p{L}))\./gu;
+
+// The sentence around text[start, end), the part of it before the match, and
+// the part after it up to the next comma: a condition there ("un entretien si
+// votre profil correspond") governs the match, one after a comma ("un
+// entretien jeudi, et nous vous recontacterons si...") starts its own clause.
+function frenchSentence(text, start, end) {
+  let from = 0;
+  let to = text.length;
+  for (const m of text.matchAll(FRENCH_SENTENCE_END_RE)) {
+    if (m.index < start) from = m.index + 1;
+    else if (m.index >= end) { to = m.index; break; }
+  }
+  const rest = text.slice(end, to);
+  const comma = rest.indexOf(',');
+  return {
+    sentence: text.slice(from, to),
+    prefix: text.slice(from, start),
+    clauseAfter: comma === -1 ? rest : rest.slice(0, comma),
+  };
+}
+
+// The first match of each pattern that passes `keep`, as matched text.
+function frenchMatches(patterns, folded, keep = () => true) {
+  const hits = [];
+  for (const re of patterns) {
+    for (const m of folded.matchAll(new RegExp(re.source, `${re.flags}g`))) {
+      if (keep(frenchSentence(folded, m.index, m.index + m[0].length))) {
+        hits.push(m[0]);
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+const outsideCondition = ({ prefix, clauseAfter }) => !FRENCH_CONDITIONAL.test(prefix) && !FRENCH_CONDITIONAL.test(clauseAfter);
+const affirmed = ({ prefix }) => !FRENCH_NEGATION.test(prefix);
+const negated = ({ prefix }) => FRENCH_NEGATION.test(prefix);
+
 export function classifyReply(cand) {
   // Pasted mail keeps curly apostrophes ("won’t"); every check below expects '.
   const straightQuotes = value => String(value || '').replace(/[\u2018\u2019]/g, "'");
@@ -857,6 +971,14 @@ export function classifyReply(cand) {
     }
     return found;
   };
+  const folded = foldFrench(text);
+  // Records what matched, so the evidence lists the French phrase too.
+  const checkFrench = (patterns, keep) => {
+    const hits = frenchMatches(patterns, folded, keep);
+    evidence.push(...hits);
+    return hits.length > 0;
+  };
+  const frenchInvitation = frenchMatches(FRENCH_INVITATION, folded, outsideCondition).length > 0;
 
   // 1. Noise keywords (checked first to separate alerts/leads from actual interviews)
   const noiseKeywords = [
@@ -935,7 +1057,9 @@ export function classifyReply(cand) {
   // which still contains the 'offer letter' phrase) must win even when offer-ish
   // phrasing is present. Deciding Offer first would type such replies as Offer and
   // push a spurious Offer tracker update.
-  const hasRejectionKeywords = check(rejectionKeywords);
+  const hasRejectionKeywords = check(rejectionKeywords)
+    || checkFrench(FRENCH_REJECTION, outsideCondition)
+    || checkFrench(FRENCH_OFFER, negated);
   const sentences = [subject, ...splitSentences(body)].map(sentence => sentence.toLowerCase());
   const negation = /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/;
   const refusals = sentences.map(sentence => sentence.match(negatedOffer)).filter(Boolean);
@@ -957,7 +1081,7 @@ export function classifyReply(cand) {
     };
   }
 
-  const hasOfferKeywords = check(offerKeywords);
+  const hasOfferKeywords = check(offerKeywords) || checkFrench(FRENCH_OFFER, affirmed);
   // An offer phrase in a sentence with a negation the refusal pattern above did
   // not recognize ("we can't wait to send you an offer letter", "we will not,
   // at this stage, be sending an offer letter") could go either way. It goes to
@@ -990,7 +1114,9 @@ export function classifyReply(cand) {
   const invite = inviteEvidence({ subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
   // An interview that still has to be booked ("pick a time", a Calendly link) is
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
-  const isAction = check(actionKeywords);
+  // An assessment the reply only mentions as a later step ("si votre profil
+  // correspond, nous vous inviterons à un test technique") asks for nothing yet.
+  const isAction = check(actionKeywords) || checkFrench(FRENCH_ACTION, outsideCondition);
   if (invite.invite && invite.strong > 0 && !isAction) {
     return {
       type: 'Interview',
@@ -999,7 +1125,10 @@ export function classifyReply(cand) {
     };
   }
 
-  const isAuto = check(autoKeywords);
+  // A French receipt that goes on to invite ("bien reçu votre candidature et
+  // aimerions vous proposer un entretien") is the invite, and one that asks for
+  // something ("merci de compléter le questionnaire") is a Need Action.
+  const isAuto = check(autoKeywords) || (!frenchInvitation && !isAction && checkFrench(FRENCH_AUTO));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
@@ -1016,11 +1145,12 @@ export function classifyReply(cand) {
       type: 'Need Action',
       evidence: Array.from(new Set(evidence)),
       // A confirmed invite that also asks for something ("please provide ...") stays an Interview.
-      suggestedTrackerUpdate: (invite.invite || hasSchedulingWording) ? 'Interview' : 'Responded'
+      suggestedTrackerUpdate: (invite.invite || hasSchedulingWording || frenchInvitation) ? 'Interview' : 'Responded'
     };
   }
 
-  const hasInterviewKeywords = check(interviewKeywords);
+  const hasInterviewKeywords = check(interviewKeywords)
+    || checkFrench([...FRENCH_INVITATION, ...FRENCH_INTERVIEW_FORMAT], outsideCondition);
   const isInterview = signal === 'interview_invite' || hasInterviewKeywords || invite.invite;
   if (isInterview) {
     if (signal === 'interview_invite' && !evidence.includes('interview_invite')) evidence.push('interview_invite');
