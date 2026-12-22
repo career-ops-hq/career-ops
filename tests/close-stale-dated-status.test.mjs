@@ -65,12 +65,45 @@ test('the date in the Status cell keeps a recent application open', () => {
   });
 });
 
-test('--confirm moves text after the status date into Notes', () => {
+test('--confirm moves a dated Status cell into Notes whole', () => {
   withRoot([row(1, '2026-06-01', 'Ref Co', 'Applied 2026-06-03 via referral', 'sent CV')], ({ root, tracker }) => {
     const r = run(root, ['--confirm']);
     assert.equal(r.status, 0, describeSpawn(r));
     const line = lineFor(readFileSync(tracker, 'utf-8'), 1);
     assert.match(line, /\| Discarded \|/);
-    assert.match(line, /\| via referral; sent CV; no response \(auto-closed 2026-10-24, 60d\) \|/);
+    assert.match(line, /\| Applied 2026-06-03 via referral; sent CV; no response \(auto-closed 2026-10-24, 60d\) \|/);
+  });
+});
+
+test('--confirm keeps the apply date of a bare dated Applied cell', () => {
+  withRoot([
+    row(1, '2026-06-01', 'Bare Co', 'Applied 2026-06-03'),
+    row(2, '2026-06-01', 'Bold Co', '**Applied** (2026-06-04)', 'sent CV'),
+  ], ({ root, tracker }) => {
+    const r = run(root, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const text = readFileSync(tracker, 'utf-8');
+    assert.match(lineFor(text, 1), /\| Discarded \| ✅ \| - \| Applied 2026-06-03; no response \(auto-closed 2026-10-24, 60d\) \|/);
+    assert.match(lineFor(text, 2), /\| Discarded \| ✅ \| - \| \*\*Applied\*\* \(2026-06-04\); sent CV; no response \(auto-closed 2026-10-24, 60d\) \|/);
+  });
+});
+
+test('--confirm puts the moved cell after an apply date already in Notes', () => {
+  // parseAppliedDate() takes the first apply date in Notes, so the one the user
+  // wrote there must stay ahead of the copy from the Status cell.
+  withRoot([row(1, '2026-06-01', 'Noted Co', 'Applied 2026-06-03', 'Applied 2026-06-02 by email')], ({ root, tracker }) => {
+    const r = run(root, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const line = lineFor(readFileSync(tracker, 'utf-8'), 1);
+    assert.match(line, /\| Applied 2026-06-02 by email; Applied 2026-06-03; no response \(auto-closed 2026-10-24, 60d\) \|/);
+  });
+});
+
+test('--confirm leaves Notes alone for an undated Status cell', () => {
+  withRoot([row(1, '2026-06-01', 'Plain Co', '**Applied**', 'sent CV')], ({ root, tracker }) => {
+    const r = run(root, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    const line = lineFor(readFileSync(tracker, 'utf-8'), 1);
+    assert.match(line, /\| Discarded \| ✅ \| - \| sent CV; no response \(auto-closed 2026-10-24, 60d\) \|/);
   });
 });
