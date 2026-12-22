@@ -93,6 +93,13 @@ test('a conjunction inside the noun phrase coordinates its modifiers', () => {
   // Without a determiner the conjunction joins two statements, not two adjectives.
   assert.equal(classify('The role is filled with great benefits and candidates will learn a lot.'), 'active');
   assert.equal(classify('The role is filled with opportunities, and candidates will learn from mentors.'), 'active');
+  // One conjunction joins the modifiers; a second one opens a new clause.
+  assert.equal(classify('The role is filled with an exciting and varied workload and candidates will learn from mentors.'), 'active');
+  // The determiner rule leaves this completed hire reading active. Its shape is
+  // the same as "great benefits and good candidates will learn", and the reader
+  // has no word-class rule to tell "qualified" from "benefits"; reading it as a
+  // description keeps a live posting in the scan, which is the cheaper error.
+  assert.equal(classify('The position has been filled with highly qualified and experienced candidates.'), 'active');
 });
 
 test('the predicate the pattern matched is the one read, not an earlier filled', () => {
@@ -103,6 +110,8 @@ test('the predicate the pattern matched is the one read, not an earlier filled',
     'The job is filled with opportunities; it has been filled.',
     'The job is filled with opportunities, it has been filled.',
     'The role is filled with opportunities and it has been filled.',
+    // A "filled" inside another clause is not the predicate that matched.
+    'The job, filled with opportunities, is no longer open.',
   ]) {
     assert.equal(classify(body), 'expired', body);
   }

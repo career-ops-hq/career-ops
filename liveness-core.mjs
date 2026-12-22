@@ -157,6 +157,10 @@ function filledWithDescribesWork(text, start) {
   // candidates will learn").
   let openedByDeterminer = false;
   let previousEndedClause = false;
+  // One conjunction can join two modifiers ("an experienced and qualified
+  // candidate"). A second one in the same phrase opens a new clause ("an
+  // exciting and varied workload and candidates will learn").
+  let coordinations = 0;
   for (let read = 0; read < FILLED_WITH_TOKEN_LIMIT; read += 1) {
     const token = FILLED_WITH_TOKEN.exec(text);
     if (!token) break;
@@ -186,8 +190,9 @@ function filledWithDescribesWork(text, start) {
     if (dash) return true;
     if (FILLED_WITH_PHRASE_STOPS.has(word)) {
       const coordinatesModifiers = (word === 'and' || word === 'or')
-        && openedByDeterminer && !previousEndedClause;
+        && openedByDeterminer && !previousEndedClause && coordinations === 0;
       if (!coordinatesModifiers) return true;
+      coordinations += 1;
       continue;
     }
     // A sentence or clause ends the phrase: the next sentence's person noun is
@@ -216,7 +221,10 @@ function readsFilledWithDescription(text, match) {
   let end = -1;
   let found;
   while ((found = FILLED_WITH_MATCH.exec(match[0])) !== null) end = found.index + found[0].length;
-  if (end < 0) return false;
+  // Only a "filled" that ends the match is the closure predicate the pattern
+  // matched. An interior one belongs to another clause of the same sentence
+  // ("The job, filled with opportunities, is no longer open").
+  if (end < 0 || end !== match[0].length) return false;
   return filledWithDescribesWork(text, match.index + end);
 }
 
