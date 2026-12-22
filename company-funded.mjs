@@ -376,9 +376,27 @@ export function extractCompanyFromFundingTitle(title) {
   return '';
 }
 
+// A headline often prices the company as well as the round, in either order:
+// "Lovable reaches $1.8B valuation with $200M Series A raise". The figure named
+// as the valuation is not the amount raised. The words around it say which it
+// is: "$1.8B valuation", "$730B pre-money", "valued at $12B", "valuing the
+// startup over $1B", "valuation leaps to $5.2B".
+const VALUATION_AFTER_RE = /^\+?(?:(?:\s+|-)(?:(?:pre|post)[\s-]?money|valuation)|-valued)\b/i;
+const VALUATION_BEFORE_RE = /\b(?:valu(?:ed|es?|ing)\b[^$.,;:!?]{0,60}\b(?:at|over|above)|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b[^$.,;:!?]{0,40}\bto)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$/i;
+
+function raisedAmount(raw) {
+  for (const match of raw.matchAll(/\$[\d,.]+(?:\s*(?:trillion|billion|million|bn|mn|[tbmk])\b)?/gi)) {
+    const end = match.index + match[0].length;
+    if (VALUATION_AFTER_RE.test(raw.slice(end, end + 40))) continue;
+    if (VALUATION_BEFORE_RE.test(raw.slice(Math.max(0, match.index - 120), match.index))) continue;
+    return match[0];
+  }
+  return '';
+}
+
 export function extractFundingDetails(text) {
   const raw = xmlText(text);
-  const amount = raw.match(/\$[\d,.]+(?:\.\d+)?\s*(?:billion|million|bn|m|b|k)?/i)?.[0] || '';
+  const amount = raisedAmount(raw);
   const round = raw.match(/\b(?:pre-seed|seed|series\s+[a-h]|strategic|venture|growth)\b/i)?.[0] || '';
   return {
     amount: compact(amount),
