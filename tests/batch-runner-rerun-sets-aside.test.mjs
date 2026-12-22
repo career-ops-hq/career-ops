@@ -21,7 +21,7 @@ const row = (id, status) => `${id}\thttp://localhost/${id}\t${status}\t-\t-\t00$
 
 // The fixture has no allocator, so the rerun stops at the report number: what is
 // checked is that the old attempt is out of the way before a new one starts.
-function rerun(status, { leftovers, report, others = [] }, verify) {
+function rerun(status, { leftovers, report, linked = false, others = [] }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-rerun-aside-'));
   try {
     const batch = join(root, 'batch');
@@ -34,6 +34,10 @@ function rerun(status, { leftovers, report, others = [] }, verify) {
     writeFileSync(join(batch, 'batch-state.tsv'), [HEADER, row('1', status), ...others, ''].join('\n'));
     for (const id of leftovers) writeFileSync(join(additions, `${id}.tsv`), 'row\n');
     if (report) writeFileSync(join(root, 'reports', '001-acme-2026-01-31.md'), '# Fictional report\n');
+    if (linked) {
+      mkdirSync(join(root, 'data'));
+      writeFileSync(join(root, 'data', 'applications.md'), '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n');
+    }
     for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(join(root, `${name}.mjs`), '');
     writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho unexpected-worker >&2\nexit 99\n', { mode: 0o755 });
     const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], {
@@ -49,21 +53,21 @@ function rerun(status, { leftovers, report, others = [] }, verify) {
 for (const status of ['failed', 'processing']) {
   test(`rerunning a ${status} offer moves the old attempt's row and report aside first`, () => {
     rerun(status, { leftovers: ['1'], report: true }, (now) => {
-      assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-acme-2026-01-31.md', '1-rerun-1.tsv'] });
+      assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-001-acme-2026-01-31.md', '1-rerun-001-1.tsv'] });
+    });
+  });
+
+  test(`a ${status} offer whose row was already merged keeps its report`, () => {
+    rerun(status, { leftovers: [], report: true, linked: true }, (now) => {
+      assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: [] });
     });
   });
 }
-
-test('a cut-off offer whose row was already merged keeps its report', () => {
-  rerun('processing', { leftovers: [], report: true }, (now) => {
-    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: [] });
-  });
-});
 
 test('a report number another offer also holds keeps its report', () => {
   // batch-state.tsv from a runner that reused the number of a failed offer.
   const others = [row('2', 'completed').replace('\t002\t', '\t001\t')];
   rerun('failed', { leftovers: ['1'], report: true, others }, (now) => {
-    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-1.tsv'] });
+    assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
   });
 });
