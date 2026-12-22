@@ -51,6 +51,7 @@ test('an invitation without a date asks for availability', () => {
   assert.equal(e.invite, true, e.reasons.join('; '));
 });
 
+const CLAIRE = 'Claire Martin <claire.martin@acme.example>';
 const NOT_INVITES = [
   ['receipt with a condition', 'Accusé de réception', 'Nous avons bien reçu votre candidature. Si votre profil correspond, nous vous inviterons à un entretien.'],
   ['promise of contact', 'Votre candidature', 'Nous vous contacterons pour un entretien si votre profil retient notre attention. Nos bureaux sont fermés du 24 décembre à 12h au 2 janvier.'],
@@ -62,10 +63,18 @@ const NOT_INVITES = [
   ['application deadline', 'Votre candidature', "Date limite des candidatures : 16 décembre 2026 à 18h, avant tout entretien."],
   ['cleaning job', "Offre d'emploi", "Le poste d'agent d'entretien débute le 16 décembre 2026 à 6h."],
   ['upkeep work', 'Information', "L'entretien des locaux aura lieu le 16 décembre 2026 à 6h."],
+  ['"merci" for an interview held', 'Votre entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.'],
+  ['vehicle upkeep', 'Information', "L'entretien de votre véhicule aura lieu le 16 décembre 2026 à 6h.", CLAIRE],
+  ['thanks under a kept invitation subject', 'Re: Invitation à un entretien', 'Nous vous remercions pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
+  ['thanks under an invitation subject', 'Invitation à un entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
+  ['"si nous retenons"', 'Entretien', 'Si nous retenons votre candidature, nous vous proposerons un entretien le 16 décembre 2026 à 14h.'],
+  ['"dans le cas où"', 'Entretien', 'Dans le cas où votre profil serait retenu, nous vous proposerons un entretien le 16 décembre 2026 à 14h.'],
+  ['negated conjugated verb', 'Votre entretien', 'Nous ne vous proposons pas un entretien le 16 décembre 2026 à 14h.'],
+  ['negated future verb', 'Re: Invitation à un entretien', 'Nous ne vous inviterons pas à un entretien.', CLAIRE],
 ];
-for (const [name, subject, text] of NOT_INVITES) {
+for (const [name, subject, text, from] of NOT_INVITES) {
   test(`not an invite: ${name}`, () => {
-    const e = read(subject, text);
+    const e = read(subject, text, from);
     assert.equal(e.invite, false, e.reasons.join('; '));
     assert.equal(e.when, '');
   });
@@ -76,3 +85,18 @@ test('an invitation next to a refusal keeps its own time', () => {
   assert.equal(e.invite, true, e.reasons.join('; '));
   assert.equal(e.when, '2026-12-16T14:00');
 });
+
+const STILL_INVITES = [
+  ['a second interview after thanks for the first', 'Votre candidature', 'Merci pour votre entretien du 1er décembre 2026 à 14h. Nous vous proposons un second entretien le 16 décembre 2026 à 10h.'],
+  ['a follow-up to a phone interview', 'Votre entretien', 'Suite à votre entretien téléphonique, un second entretien aura lieu le 16 décembre 2026 à 10h.'],
+  ['thanks, then a time under a convocation subject', 'Convocation à un entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h. Merci de vous présenter le 16 décembre 2026 à 10h.'],
+  ['an unconditional future proposal', 'Entretien', 'Nous vous proposerons un entretien le 16 décembre 2026 à 10h.'],
+  ['a recruitment interview', 'Votre candidature', 'Nous vous invitons à un entretien de recrutement le 16 décembre 2026 à 10h.'],
+];
+for (const [name, subject, text] of STILL_INVITES) {
+  test(`still an invite: ${name}`, () => {
+    const e = read(subject, text);
+    assert.equal(e.invite, true, e.reasons.join('; '));
+    assert.equal(e.when, '2026-12-16T10:00');
+  });
+}
