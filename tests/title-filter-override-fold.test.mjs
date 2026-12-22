@@ -61,6 +61,11 @@ if (short('Te Lead', 'example-college') === shortGlobal('Te Lead') && short('Tea
 } else {
   fail('a short accented positive_extra keyword is anchored differently from title_filter.positive');
 }
+if (short('Te Lead', 'example-college') === true && short('Team Lead', 'example-college') === false) {
+  pass('a short accented positive_extra keyword matches "Te Lead" as a word and not inside "Team Lead"');
+} else {
+  fail(`a short accented positive_extra keyword: "Te Lead"=${short('Te Lead', 'example-college')} (want true), "Team Lead"=${short('Team Lead', 'example-college')} (want false)`);
+}
 
 // Unchanged: other companies get no extra net, and a global negative still vetoes.
 if (!withExtra('Program\u00a0Coordinator', 'other-co')) pass('positive_extra stays scoped to its companies');
