@@ -2111,12 +2111,35 @@ export function buildCooldownFilter(windows, today) {
   }
 
   const genericKeywords = new Set(['all', 'roles', 'role', 'family', 'bucket', 'group', 'team']);
+  // applied_to roles and bucket words match a title as a single title_filter
+  // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
+  // accents are folded and runs of spacing collapse, so a board's "SENIOR
+  // SOFTWARE  ENGINEER" is still the role applied to. A word of two or three
+  // letters matches only as a whole word, so all_PM_roles does not hide
+  // "Equipment Specialist" and all_AI_roles does not hide "Retail Account
+  // Manager". A blank role matches nothing; as a substring it matched every
+  // title. Compiled once, with the windows as they are when the filter is built.
+  const compiled = Object.entries(windows).map(([company, window]) => ({
+    company,
+    window,
+    applied: Array.isArray(window?.applied_to)
+      ? window.applied_to.map((role) => foldTitle(role).trim()).filter(Boolean).map(compileKeyword)
+      : [],
+    bucket: typeof window?.cross_role_bucket === 'string'
+      ? window.cross_role_bucket.split('_').map((kw) => foldTitle(kw).trim())
+        .filter((kw) => kw && !genericKeywords.has(kw))
+        .map((kw) => {
+          const match = compileKeyword(kw);
+          return kw === 'em' ? (title) => match(title) || title.includes('engineering manager') : match;
+        })
+      : [],
+  }));
 
   return (job) => {
     const jobCompany = job.company || '';
-    const jobTitleLower = (job.title || '').toLowerCase();
+    let jobTitleLower = null;
 
-    for (const [windowCompany, window] of Object.entries(windows)) {
+    for (const { company: windowCompany, window, applied, bucket } of compiled) {
       if (companyMatch(jobCompany, windowCompany)) {
         const lastApplyDate = window.last_apply_date;
         const sameRoleDays = Number(window.same_role_days || 0);
@@ -2127,32 +2150,9 @@ export function buildCooldownFilter(windows, today) {
           continue;
         }
 
-        if (Array.isArray(window.applied_to)) {
-          const matchesApplied = window.applied_to.some(role => {
-            const roleLower = role.toLowerCase();
-            return jobTitleLower.includes(roleLower);
-          });
-          if (matchesApplied) {
-            return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
-          }
-        }
-
-        if (window.cross_role_bucket) {
-          const bucketKeywords = window.cross_role_bucket
-            .toLowerCase()
-            .split('_')
-            .filter(kw => kw && !genericKeywords.has(kw));
-
-          const matchesBucket = bucketKeywords.some(kw => {
-            if (kw === 'em') {
-              return /\bem\b/i.test(jobTitleLower) || jobTitleLower.includes('engineering manager');
-            }
-            return jobTitleLower.includes(kw);
-          });
-
-          if (matchesBucket) {
-            return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
-          }
+        jobTitleLower ??= foldTitle(job.title || '');
+        if (applied.some((match) => match(jobTitleLower)) || bucket.some((match) => match(jobTitleLower))) {
+          return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
         }
       }
     }
