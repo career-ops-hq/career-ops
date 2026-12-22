@@ -53,6 +53,11 @@ test('a query that names the person is hidden and comes back', () => {
   const text = 'Papers: https://scholar.example/citations?user=janesmith.';
   assert.equal(redactCandidatePII(text, prof), 'Papers: https://candidate.example.');
   assert.equal(restoreCandidatePII('Papers: https://candidate.example.', prof), text);
+  // The slash before the query is part of the address.
+  const slash = profile({ portfolio_url: 'https://profiles.example/jane/?view=full' });
+  for (const url of ['https://profiles.example/jane/?view=full', '[me](https://profiles.example/jane/?view=full)']) {
+    assert.equal(restoreCandidatePII(redactCandidatePII(url, slash), slash), url);
+  }
 });
 
 test('an X link configured as a portfolio does not take the twitter placeholder', () => {
@@ -60,5 +65,8 @@ test('an X link configured as a portfolio does not take the twitter placeholder'
   const text = 'https://x.com/janes_shop and https://x.com/janesmith';
   assert.equal(redactCandidatePII(text, prof), 'https://candidate-portfolio.example and https://x.com/candidate');
   assert.equal(restoreCandidatePII(redactCandidatePII(text, prof), prof), text);
-  assert.doesNotMatch(redactCandidatePII('twitter.com/janes_shop', prof), /janes/);
+  // The other host of the shop link has its own placeholder, so it comes back too.
+  const other = 'https://twitter.com/janes_shop and https://twitter.com/janesmith';
+  assert.equal(redactCandidatePII(other, prof), 'https://candidate-alt-portfolio.example and https://twitter.com/candidate');
+  assert.equal(restoreCandidatePII(redactCandidatePII(other, prof), prof), other);
 });

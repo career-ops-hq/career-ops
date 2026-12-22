@@ -75,15 +75,17 @@ const X_HOST = /^(?:x|twitter)\.com(?=\/|$)/i;
 const X_HOST_START = '(?<=(?:^|[^\\w.-])(?:www\\.)?)';
 
 /**
- * The URLs one configured link stands for, the configured one first. An X profile has two, and as
- * `twitter` each keeps its own host in the placeholder; any other link has one.
+ * The URLs one configured link stands for, the configured one first. An X profile has two, each
+ * with its own placeholder, so the host written in the CV comes back: "x.com/candidate" and
+ * "twitter.com/candidate", or "candidate-alt" where the placeholder names no X host.
  */
 function urlForms(kind, url) {
   const placeholder = PLACEHOLDERS[kind] || 'candidate.example';
   const host = X_HOST.exec(normalizeUrl(url))?.[0].toLowerCase();
   if (!host) return [{ placeholder, original: url }];
-  return [host, host === 'x.com' ? 'twitter.com' : 'x.com'].map((form) => ({
-    placeholder: placeholder.replace(X_HOST, form),
+  return [host, host === 'x.com' ? 'twitter.com' : 'x.com'].map((form, i) => ({
+    placeholder: X_HOST.test(placeholder) ? placeholder.replace(X_HOST, form)
+      : placeholder.replace('candidate', i ? 'candidate-alt' : 'candidate'),
     original: url.replace(/(?:x|twitter)\.com/i, form),
   }));
 }
@@ -98,7 +100,8 @@ function urlPattern(value) {
 /** Put a configured URL back where its placeholder stands. */
 function restoreUrl(text, { placeholder, original }) {
   const bare = normalizeUrl(original);
-  const query = /[?#].*$/.exec(original)?.[0] ?? '';
+  // With the slash in front of it: "/jane/?view=full" is not "/jane?view=full".
+  const query = /\/*[?#].*$/.exec(original)?.[0] ?? '';
   const find = new RegExp(`(${URL_PREFIX})${urlPattern(placeholder)}(?=(\\/)?)`, 'gi');
   return text.replace(find, (match, prefix, slash, offset) => {
     // A placeholder with no scheme gets the configured one, unless it is part of a longer address
