@@ -16,6 +16,8 @@
  *   - a target path that did not materialize makes apply exit 1 with
  *     "Update incomplete", not "Update complete" (#1998)
  *   - a kept local edit to a system file stays out of the update commit (#2337)
+ *   - the .gitignore and overlay writes, which run before `npm install`, work in
+ *     an install with no js-yaml
  *
  * Same harness as updater-expect-sha-e2e.test.mjs: the installation is a copy
  * of this tree, the upstream is a local bare repository reached through
@@ -24,6 +26,7 @@
  */
 import { execFileSync, spawnSync } from 'child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { createRequire } from 'module';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -87,11 +90,12 @@ try {
   // what the update commit's exclusion specs exist for: the directory entry is
   // staged whole, so without them the kept edit would be swept into the commit.
   const DIR_SYSTEM_FILE = 'modes/pdf/hm-audit.md';
-  const publish = (version, { from = installedSha, addFile = false } = {}) => {
+  const publish = (version, { from = installedSha, addFile = false, ignoreRule = '' } = {}) => {
     git(work, 'checkout', '-q', '--detach', from);
     writeFileSync(join(work, 'VERSION'), `${version}\n`);
     writeFileSync(join(work, SYSTEM_FILE), `${readFileSync(join(work, SYSTEM_FILE), 'utf-8')}\n<!-- fixture release ${version} -->\n`);
     if (addFile) writeFileSync(join(work, NEW_SYSTEM_FILE), `# added in ${version}\n`);
+    if (ignoreRule) writeFileSync(join(work, '.gitignore'), `${readFileSync(join(work, '.gitignore'), 'utf-8')}\n${ignoreRule}\n`);
     writeFileSync(join(work, DIR_SYSTEM_FILE), `${readFileSync(join(work, DIR_SYSTEM_FILE), 'utf-8')}\n<!-- fixture release ${version} -->\n`);
     git(work, 'add', '-A');
     git(work, 'commit', '-q', '-m', `release ${version}`);
@@ -274,6 +278,47 @@ cp.execSync = function (command) {
     } else {
       fail(`an unmaterialized target path did not fail the update (dropped: ${dropped}, status ${r.status}) ${tail(r)}`);
     }
+    reset(inst);
+  }
+
+  // ── The writes apply() makes before `npm install` work without js-yaml ───
+  // The fixture has no node_modules, like an install whose packages are missing
+  // or older than the target needs. Both writes load their rename helper lazily,
+  // and a helper that reaches js-yaml fails there.
+  {
+    let resolved = null;
+    try { resolved = createRequire(join(inst, 'update-system.mjs')).resolve('js-yaml'); } catch { /* expected */ }
+    if (resolved) fail(`the fixture resolves js-yaml (${resolved}), so the next two checks prove nothing`);
+
+    const IGNORE_RULE = '/e2e-guards-ignored/';
+    publish(next, { ignoreRule: IGNORE_RULE });
+    const r = apply(inst);
+    if (r.status === 0 && !/Could not reconcile \.gitignore/.test(r.stdout + r.stderr)
+      && readFileSync(join(inst, '.gitignore'), 'utf-8').split(/\r?\n/).includes(IGNORE_RULE)) {
+      pass('a new upstream .gitignore rule is appended when js-yaml is not installed');
+    } else {
+      fail(`the new .gitignore rule was not appended without js-yaml (status ${r.status}) ${`${r.stdout}${r.stderr}`.match(/Could not reconcile.*/)?.[0] ?? tail(r)}`);
+    }
+    reset(inst);
+  }
+  {
+    // The local edit is at the top and the fixture release edits the end, so
+    // the overlay merges cleanly. helpers.mjs pins CAREER_OPS_ROOT to a sandbox;
+    // cleared here, the overlay list is read from the installation.
+    publish(next);
+    const overlayList = join(inst, 'config/system-overlay.txt');
+    const LOCAL_LINE = '<!-- this install\'s overlay -->';
+    writeFileSync(overlayList, `${SYSTEM_FILE}\n`);
+    writeFileSync(join(inst, SYSTEM_FILE), `${LOCAL_LINE}\n${readFileSync(join(inst, SYSTEM_FILE), 'utf-8')}`);
+    const r = apply(inst, { CAREER_OPS_ROOT: '' });
+    const merged = readFileSync(join(inst, SYSTEM_FILE), 'utf-8');
+    if (r.status === 0 && versionOf(inst) === next
+      && merged.startsWith(LOCAL_LINE) && merged.includes(`<!-- fixture release ${next} -->`)) {
+      pass('a declared overlay is merged when js-yaml is not installed');
+    } else {
+      fail(`the overlay merge failed without js-yaml (status ${r.status}) ${`${r.stdout}${r.stderr}`.match(/Update stopped while writing.*/)?.[0] ?? tail(r)}`);
+    }
+    rmSync(overlayList, { force: true });
     reset(inst);
   }
 
