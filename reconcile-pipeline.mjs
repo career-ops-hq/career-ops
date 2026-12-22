@@ -38,7 +38,7 @@ import { flagValue, validateFlags } from './lib/cli-flags.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { processedHeadingFor } from './lib/pipeline-sections.mjs';
-import { entryUrl, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
+import { entryPostingRef, formatPipelineRow, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { normalizeUrl } from './url-key.mjs';
 import { entryPosting, parsePipelineEntry } from './lib/pipeline-md.mjs';
 
@@ -265,7 +265,7 @@ function reconcile() {
   if (processed) {
     for (const e of pipelineEntries(source)) {
       if (e.index < processed.start || e.index >= processed.end || !e.checked) continue;
-      const url = entryUrl(e);
+      const url = entryPostingRef(e);
       if (url) procUrls.add(urlKey(url));
     }
   }

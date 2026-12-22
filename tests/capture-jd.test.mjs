@@ -333,6 +333,21 @@ test('a data root nested inside another repository is never committed into it', 
   assert.equal(result.reason, 'data-root-not-repo-root');
 });
 
+test('a lane inbox outside the data repo is left out of the commit, not a reason to skip it', () => {
+  const root = scratch();
+  const git = initRepo(root);
+  mkdirSync(path.join(root, 'jds'), { recursive: true });
+  const capture = path.join(root, 'jds', 'capture.md');
+  writeFileSync(capture, 'JD\n');
+  const lane = path.join(mkdtempSync(path.join(sandbox, 'lane-')), 'pipeline.md');
+  writeFileSync(lane, '- [ ] https://acme.test/jobs/lane | Acme | Engineer\n');
+
+  const result = commitCapture({ dataRoot: root, files: [lane, capture], message: 'capture', push: false });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['jds/capture.md']);
+});
+
 test('a capture commit contains only its own two files, leaving the rest dirty', async () => {
   const root = scratch();
   const git = initRepo(root);

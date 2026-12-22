@@ -154,6 +154,18 @@ test('reconcile writes through a symlinked CAREER_OPS_PIPELINE to its target', {
   assert.ok(existsSync(join(realpathSync(lane), report)), `the report link opens from the target's directory: ${report}`);
 });
 
+test('reconcile does not copy a local-ref row that Processed already holds', (t) => {
+  const ref = 'local:jds/2026-10-01_acme_engineer_1a2b3c4d5e6f7a8b.md';
+  const text = `# Pipeline\n\n## Pending\n\n- [ ] ${ref} | Acme | Engineer\n\n## Processed\n\n- [x] ${ref} | Acme | Engineer\n`;
+  const { root, pipeline } = sandbox(t, text);
+  const state = join(root, 'batch', 'batch-state.tsv');
+  writeFileSync(state, `id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n1\t${ref}\tcompleted\t2026-10-01\t2026-10-01\t7\t4.1\t-\t0\n`);
+  writeFileSync(join(root, 'reports', '007-acme-2026-10-01.md'), '**Score:** 4.1/5\n**PDF:** not generated\n');
+  const result = runTool('reconcile-pipeline.mjs', root, ['--pipeline', pipeline, '--state', state]);
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(section(readFileSync(pipeline, 'utf8'), '## Processed').length, 1);
+});
+
 test('sync-batch-input reads a Dutch pending section', () => {
   assert.deepEqual(parsePending(pipelineIn('In afwachting', 'Verwerkt')).map((e) => e.url), [DONE, OPEN]);
 });

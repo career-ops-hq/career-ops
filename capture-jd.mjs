@@ -53,7 +53,7 @@ import {
 import path from 'node:path';
 import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { entryLocalRef, entryUrl, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
+import { entryLocalRef, entryPostingRef, pipelineEntries, pipelineSection } from './lib/pipeline-md.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -596,7 +596,7 @@ function samePosting(a, b) {
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
   return pipelineEntries(text, { failed: true }).some((entry) => {
-    const posting = entryUrl(entry) ?? entryLocalRef(entry);
+    const posting = entryPostingRef(entry);
     return posting !== null && samePosting(posting, url);
   });
 }
@@ -640,13 +640,21 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
     return { committed: false, pushed: false, reason: 'data-root-not-repo-root' };
   }
 
-  const add = git(['add', '--', ...files]);
+  // A lane inbox (CAREER_OPS_PIPELINE) can sit outside the data repo. git add
+  // refuses such a path, and the capture in jds/ would go uncommitted with it.
+  const inRepo = files.filter((file) => {
+    const rel = path.relative(dataRoot, path.resolve(dataRoot, file));
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
+  if (inRepo.length === 0) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
+
+  const add = git(['add', '--', ...inRepo]);
   if (add.status !== 0) return { committed: false, pushed: false, reason: 'add-failed' };
 
-  const changes = git(['status', '--porcelain', '--', ...files]);
+  const changes = git(['status', '--porcelain', '--', ...inRepo]);
   if (!String(changes.stdout).trim()) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
 
-  const commit = git(['commit', '-m', message, '--', ...files]);
+  const commit = git(['commit', '-m', message, '--', ...inRepo]);
   if (commit.status !== 0) {
     return { committed: false, pushed: false, reason: `commit-failed: ${oneLine(commit.stderr || commit.stdout, 200)}` };
   }
