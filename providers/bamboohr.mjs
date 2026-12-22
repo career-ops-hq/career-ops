@@ -63,7 +63,10 @@ function assertBambooHRUrl(url) {
     throw new Error(`bamboohr: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`bamboohr: URL must use HTTPS: ${url}`);
-  if (!BAMBOOHR_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`bamboohr: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== '443') throw new Error(`bamboohr: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BAMBOOHR_HOST_RE.test(hostname)) {
     throw new Error(`bamboohr: untrusted hostname "${parsed.hostname}" — must match <tenant>.bamboohr.com`);
   }
   return url;
@@ -76,6 +79,7 @@ function assertBambooHRUrl(url) {
  * @returns {string | null}
  */
 function resolveOrigin(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const rawApi = typeof entry.api === 'string' ? entry.api : '';
   const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   const raw = (rawApi || rawCareers).trim();
@@ -86,9 +90,10 @@ function resolveOrigin(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!BAMBOOHR_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BAMBOOHR_HOST_RE.test(hostname)) return null;
+  return `https://${hostname}`;
 }
 
 /** @type {Provider} */
@@ -229,8 +234,8 @@ export function bamboohrListingIdentity(tenant, id) {
  * @returns {string}
  */
 function locationOf(j) {
-  const office = j.location || {};
-  const ats = j.atsLocation || {};
+  const office = j.location && typeof j.location === 'object' ? j.location : {};
+  const ats = j.atsLocation && typeof j.atsLocation === 'object' ? j.atsLocation : {};
   const place = (office.city || office.state
     ? [office.city, office.state]
     : [ats.city, ats.state || ats.province, ats.country]
@@ -276,7 +281,7 @@ export function parseBambooHRResponse(json, companyName, origin) {
   let tenant = null;
   try { tenant = new URL(origin).hostname.replace(/\.bamboohr\.com$/, ''); } catch { /* no identity */ }
   return rows
-    .filter(j => j && j.jobOpeningName && String(j.id ?? '').trim().length > 0)
+    .filter(j => j && typeof j === 'object' && typeof j.jobOpeningName === 'string' && j.jobOpeningName.trim() && String(j.id ?? '').trim().length > 0)
     .map(j => {
       const location = locationOf(j);
       const id = String(j.id).trim();
@@ -287,7 +292,7 @@ export function parseBambooHRResponse(json, companyName, origin) {
       if (encodedId === null) return null;
       const listingIdentity = bamboohrListingIdentity(tenant, j.id);
       return {
-        title: String(j.jobOpeningName),
+        title: j.jobOpeningName.trim(),
         url: `${origin}/careers/${encodedId}`,
         company: companyName,
         ...(listingIdentity ? { listingIdentity } : {}),

@@ -20,13 +20,13 @@
  *   node import-tracker.mjs <export.csv> --day-first  # read 03/04/2026 as 3 April
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
+import { readFileSync, writeFileSync, lstatSync, statSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { parseCsv } from './linkedin-join.mjs';
-import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, normalizeTextKey, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
 import { normalizeUrl } from './url-key.mjs';
 import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
@@ -135,9 +135,16 @@ function isoDate(y, m, d) {
 
 const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[ T,].*)?$/;
 
+// A spreadsheet's long date format leads with the weekday ("Tuesday, December 1, 2026"),
+// and a hand-typed date often carries an ordinal ("Dec 1st, 2026", "3rd Jul 2026").
+const WEEKDAY_PREFIX = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/i;
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const ORDINAL_DAY = /\b(\d{1,2})(?:st|nd|rd|th)\b/i;
+
 /**
  * Read a date the way trackers and spreadsheets export it.
- * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026".
+ * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026",
+ *   "Jul 3rd, 2026", "Friday, July 3, 2026".
  * @param {boolean} dayFirst - How to read a slash date.
  * @returns {string|null} YYYY-MM-DD, or null when the value is empty or unreadable.
  */
@@ -147,11 +154,16 @@ export function readSourceDate(raw, dayFirst) {
   if (m) return isoDate(m[1], +m[2], +m[3]);
   m = SLASH_DATE.exec(s);
   if (m) return dayFirst ? isoDate(m[3], +m[2], +m[1]) : isoDate(m[3], +m[1], +m[2]);
-  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(s);
-  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) return isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
-  m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(s);
-  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) return isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
-  return null;
+  const weekday = WEEKDAY_PREFIX.exec(s);
+  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1');
+  let iso = null;
+  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(named);
+  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
+  m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(named);
+  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
+  // A weekday that does not fall on the date means one of the two is a typo: no readable date.
+  if (iso && weekday && WEEKDAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()] !== weekday[1].slice(0, 3).toLowerCase()) return null;
+  return iso;
 }
 
 /**
@@ -269,8 +281,25 @@ export function additionTsv(entry, num, { locationColumn, urlColumn }) {
   return `${labels.join('\t')}\n${fields.map(tsvSafe).join('\t')}\n`;
 }
 
+function inspectTrackerPath(trackerPath) {
+  if (typeof trackerPath !== 'string' || !trackerPath || trackerPath.includes('\0')) {
+    throw new Error('Invalid tracker path.');
+  }
+  return lstatSync(trackerPath, { throwIfNoEntry: false });
+}
+
 function readTracker(trackerPath) {
-  if (!existsSync(trackerPath)) return { exists: false, rows: [], colmap: null };
+  // A linked tracker is followed on read: `main` supports a user layer whose
+  // data/applications.md points at a private repo, and the writers follow the
+  // same link. Only creating a tracker through a link is refused (createTracker).
+  let st;
+  try {
+    st = statSync(trackerPath);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return { exists: false, rows: [], colmap: null };
+    throw new Error(`cannot read tracker ${trackerPath}: ${err.message}`);
+  }
+  if (!st.isFile()) throw new Error(`Tracker path is not a regular file: ${trackerPath}`);
   const lines = readFileSync(trackerPath, 'utf-8').split(/\r?\n/);
   const colmap = resolveColumns(lines);
   return { exists: true, colmap, rows: lines.map((l) => parseTrackerRow(l, colmap)).filter(Boolean) };
@@ -312,12 +341,12 @@ function printPreview(plan, { source, confirm, urlColumn, trackerExists, blocked
   if (!confirm && !blocked && toImport.length) console.log(`\nRun again with --confirm to add ${toImport.length} row(s).`);
 }
 
-const TRACKER_HEADER = ['#', 'Date', 'Company', 'Role', 'Score', 'Status', 'PDF', 'Report', 'Notes'];
-
-function createTracker(path, withUrl) {
-  const cols = withUrl ? [...TRACKER_HEADER, 'URL'] : TRACKER_HEADER;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `# Applications Tracker\n\n| ${cols.join(' | ')} |\n|${cols.map(() => '---').join('|')}|\n`, { flag: 'wx' });
+function createTracker(trackerPath) {
+  const existing = inspectTrackerPath(trackerPath);
+  if (existing?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${trackerPath}`);
+  if (existing) throw new Error(`Tracker path already exists: ${trackerPath}`);
+  mkdirSync(dirname(trackerPath), { recursive: true });
+  writeFileSync(trackerPath, NEW_TRACKER_CONTENT, { flag: 'wx' });
 }
 
 // The re-run must reach the same tracker and batch state as this import, from any
@@ -388,16 +417,41 @@ if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
   validateFlags(args, ['--confirm', '--day-first', '--help', '-h'], usage(), { requireOperand: true });
   const fail = (msg) => { console.error(`import-tracker: ${msg}`); process.exit(1); };
-  const named = args.find((a) => !a.startsWith('-'));
-  if (!named) fail('name the CSV file to import. See --help.');
+  const positionals = args.filter((a) => !a.startsWith('-'));
+  if (positionals.length === 0) fail('name the CSV file to import. See --help.');
+  if (positionals.length > 1) fail(`unexpected extra argument(s): ${positionals.slice(1).join(' ')}. Expected a single CSV file.`);
+  const named = positionals[0];
+  if (!named || !named.trim()) fail('name the CSV file to import. See --help.');
+  if (named.includes('\0')) fail('invalid file path: NUL byte.');
   const dataRoot = getCareerOpsRoot();
   const file = isAbsolute(named) ? named : join(dataRoot, named);
-  if (!existsSync(file)) fail(`no such file: ${file}`);
+  let fileStat;
+  try {
+    fileStat = lstatSync(file, { throwIfNoEntry: false });
+  } catch (err) {
+    fail(`cannot inspect ${file}: ${err.message}`);
+  }
+  if (!fileStat) fail(`no such file: ${file}`);
+  if (fileStat.isSymbolicLink()) fail(`refusing symlink input file: ${file}`);
+  if (!fileStat.isFile()) fail(`not a regular file: ${file}`);
 
   const confirm = hasFlag(args, '--confirm');
   let trackerPath = resolveTrackerPath(dataRoot);
-  let tracker = readTracker(trackerPath);
-  if (!tracker.exists) trackerPath = resolveTrackerPathForWrite(dataRoot);
+  let tracker;
+  try {
+    tracker = readTracker(trackerPath);
+    if (!tracker.exists) {
+      // The write path keeps the guard: a first import must not create the
+      // tracker through a link, dangling or not.
+      const writePath = resolveTrackerPathForWrite(dataRoot);
+      const writeStat = inspectTrackerPath(writePath);
+      if (writeStat?.isSymbolicLink()) throw new Error(`Refusing symlink tracker: ${writePath}`);
+      if (writeStat && !writeStat.isFile()) throw new Error(`Tracker path is not a regular file: ${writePath}`);
+      trackerPath = writePath;
+    }
+  } catch (err) {
+    fail(err.message);
+  }
 
   let plan;
   try {
@@ -413,7 +467,8 @@ if (isMainModule(import.meta.url)) {
   }
   const toImport = plan.entries.filter((e) => e.outcome === 'import');
   const withUrl = toImport.some((e) => e.url);
-  const urlColumn = tracker.exists ? tracker.colmap?.url != null : withUrl;
+  // A tracker this run creates always has the URL column (NEW_TRACKER_CONTENT).
+  const urlColumn = tracker.exists ? tracker.colmap?.url != null : true;
   // Without a URL column, two postings for the same company and role differ
   // only by the link the TSV cannot carry, and merge's company-and-role tier
   // would fold the second into the first. Refuse instead of losing a row.
@@ -423,8 +478,12 @@ if (isMainModule(import.meta.url)) {
   if (!confirm || !toImport.length) process.exit(0);
 
   if (!tracker.exists) {
-    createTracker(trackerPath, withUrl);
-    tracker = readTracker(trackerPath);
+    try {
+      createTracker(trackerPath);
+      tracker = readTracker(trackerPath);
+    } catch (err) {
+      fail(err.message);
+    }
   }
   console.log('');
   process.exit(await writeImport(toImport, { colmap: tracker.colmap }));

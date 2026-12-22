@@ -78,12 +78,16 @@ import { getCareerOpsRoot, getProfilePath, resolveTrackerPath } from './path-res
 import { resolveColumns, parseTrackerRow, extractTrackerReportLinks, extractTrackerReportNumbers } from './tracker-parse.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { appendLedgerRows } from './tracker-utils.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { summaryText } from './lib/machine-summary-section.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { parseAmount, compensationPeriod, isCurrencyCode } from './providers/_salary-text.mjs';
+import { parseAmount, parseAnnualCompensation, compensationPeriod, compensationCurrency } from './providers/_salary-text.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
-const OBS_PATH = join(CAREER_OPS, 'data/salary-observations.tsv');
+/** The observation log of the workspace a tracker belongs to. */
+export const observationsPath = (workspaceRoot) => join(workspaceRoot, 'data/salary-observations.tsv');
+const OBS_PATH = observationsPath(CAREER_OPS);
 const REPORTS_DIR = join(CAREER_OPS, 'reports');
 // templates/ is SYSTEM layer (Data Contract) — resolved relative to this
 // script's own directory, never the (possibly different) user data root.
@@ -210,9 +214,49 @@ export function parseObservations(content) {
     if (!VALID_TYPES.has(type)) continue;
     // blank currency cell -> UNKNOWN, so the fold's currency guard excludes it from
     // gap math ('' === '' would otherwise pass the strict-equality comparability check)
-    out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAmount(amount) });
+    out.push({ num, date, type, amount, currency: currency ? currency.toUpperCase() : 'UNKNOWN', source, note, round, interviewer, parsed: parseAnnualCompensation(amount) });
   }
   return out;
+}
+
+/**
+ * Give a merged row's observations to the row that kept its place
+ * (dedup-tracker). The log is append-only, so the removed row's lines stay as
+ * written and copies go under the kept number, with `moved from #N` in front of
+ * the note. A copy the kept row already has (same date, type, amount, currency,
+ * source, round and interviewer) is not written again. A move whose source
+ * number is a live row is skipped. Moves are applied in order, so a chain
+ * carries on. The copies are appended, so a line another session adds after the
+ * read here is kept, and a failed append is not cut back: that could remove such
+ * a line, and a retry skips the copies that did land.
+ *
+ * @param {string} path - salary-observations.tsv.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {{live?: Set<number>}} [options]
+ * @returns {{moved: number}}
+ */
+export function copySalaryObservations(path, moves, { live } = {}) {
+  if (!existsSync(path)) return { moved: 0 };
+  const content = readFileSync(path, 'utf-8');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const rows = content.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).map(l => l.split('\t'));
+  // Every column but the number and the note, which the copy rewrites.
+  const sameFact = (a, b) => [1, 2, 3, 4, 5, 7, 8].every(i => String(a[i] ?? '').trim() === String(b[i] ?? '').trim());
+  const added = [];
+  for (const { from, to } of moves) {
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || live?.has(from)) continue;
+    for (const cells of rows.filter(c => c.length >= 6 && normalizeId(c[0]) === String(from))) {
+      const copy = [String(to), ...cells.slice(1)];
+      const note = String(copy[6] ?? '').trim();
+      copy[6] = note ? `moved from #${from}; ${note}` : `moved from #${from}`;
+      if (rows.some(c => c.length >= 6 && normalizeId(c[0]) === String(to) && sameFact(c, copy))) continue;
+      rows.push(copy);
+      added.push(copy.join('\t'));
+    }
+  }
+  if (added.length === 0) return { moved: 0 };
+  appendLedgerRows(path, `${added.join(eol)}${eol}`, { rollback: false });
+  return { moved: added.length };
 }
 
 // --- Stated-comp lookup ---
@@ -227,34 +271,20 @@ export function getStatedObservations(observations, num) {
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-// Like analyze-patterns.mjs:110 but WITHOUT `json`: analyze-patterns feeds the fence
-// body to a real YAML parser (JSON is a YAML subset, so json fences parse fine there),
-// while yamlStr below only extracts `key: value` lines — a json fence would "match"
-// and silently yield null company/role/advertised_comp. Rejecting it outright means
-// the report falls back to the legacy no-Machine-Summary path instead.
-const FENCE_RE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
-const yamlStr = (body, key) => {
-  const m = body.match(new RegExp(`^${key}:\\s*(.*)$`, 'm'));
-  if (!m) return null;
-  const v = m[1].trim().replace(/^["']|["']$/g, '');
-  return v === 'null' || v === '' ? null : v;
-};
-
 // --- Report-derived advertised observations ---
 // Extracts advertised_comp + company + role from one report's Machine Summary.
 // num/date come from the filename ({###}-{slug}-{YYYY-MM-DD}.md).
 export function reportToObservation(content, num, date) {
-  const fence = machineSummarySection(content).match(FENCE_RE);
-  if (!fence) return null;
-  const body = fence[1];
-  const company = yamlStr(body, 'company');
-  const role = yamlStr(body, 'role');
-  const adv = yamlStr(body, 'advertised_comp');
+  const summary = loadMachineSummary(content);
+  if (!summary) return null;
+  const company = summaryText(summary.company);
+  const role = summaryText(summary.role);
+  const adv = summaryText(summary.advertised_comp);
   // posting_location (#4694): the JD's own stated work location, verbatim,
   // when it requires relocation — feeds the relocation purchasing-power
   // comparison (see computeRelocationAdjustment below). null when the JD
   // states no location, same no-invented-data posture as advertised_comp.
-  const postingLocation = yamlStr(body, 'posting_location');
+  const postingLocation = summaryText(summary.posting_location);
   // Currency = the one ISO-4217 code the value names, upper-case only on
   // purpose: lowercase 3-letter English words in sloppy values ("per", "and")
   // must not register as currencies. Tradeoff: a lowercase "100k eur" yields
@@ -265,16 +295,12 @@ export function reportToObservation(content, num, date) {
   // (CNY, TWD, HKD, JPY), so it stays UNKNOWN like a bare $. Two different
   // codes ("USD equivalent: 100k CAD", "USD 60-80 万人民币") are UNKNOWN too:
   // which one the parsed amount is in cannot be told from the text.
-  const codes = new Set([
-    ...(adv?.match(/\b[A-Z]{3}\b/g) ?? []).map((c) => (c === 'RMB' ? 'CNY' : c)).filter(isCurrencyCode),
-    ...(adv && /人民[币幣]/.test(adv) ? ['CNY'] : []),
-  ]);
-  const currencyGuess = adv ? (codes.size === 1 ? [...codes][0] : 'UNKNOWN') : null;
+  const currencyGuess = adv ? (compensationCurrency(adv) || 'UNKNOWN') : null;
   return {
     company, role, postingLocation,
     observation: adv === null ? null : {
       num, date, type: 'advertised', amount: adv, currency: currencyGuess,
-      source: 'jd', note: 'from report Machine Summary', parsed: parseAmount(adv),
+      source: 'jd', note: 'from report Machine Summary', parsed: parseAnnualCompensation(adv),
       period: compensationPeriod(adv), postingLocation,
     },
   };
@@ -571,8 +597,9 @@ function pickEffective(type, candidates) {
   // check via Object.prototype and poison the trust sort with a function value.
   const usable = candidates.filter(o => o.type === type && o.parsed !== null && Object.hasOwn(tiers, o.source));
   if (!usable.length) return null;
-  usable.sort((a, b) => (tiers[b.source] - tiers[a.source]) || (a.date < b.date ? 1 : -1));
-  const top = usable[0];
+  const ranked = usable.map((o, i) => ({ o, i }));
+  ranked.sort((a, b) => (tiers[b.o.source] - tiers[a.o.source]) || (a.o.date < b.o.date ? 1 : a.o.date > b.o.date ? -1 : 0) || (b.i - a.i));
+  const top = ranked[0].o;
   return {
     value: top.parsed.mid, source: top.source, date: top.date,
     currency: top.currency, raw: top.amount,
@@ -610,9 +637,13 @@ export function fold(observations, apps, profileDesired) {
     .filter(o => TRUST[o.type] && !Object.hasOwn(TRUST[o.type], o.source))
     .map(o => ({ num: normalizeId(o.num), type: o.type, source: o.source }));
 
+  const explicitProfileCurrency = String(profileDesired?.currency ?? '').trim();
   const profileObs = profileDesired?.amount ? {
     num: '*', date: '0000-00-00', type: 'desired', amount: profileDesired.amount,
-    currency: (profileDesired.currency || 'UNKNOWN').toUpperCase(), source: 'profile', note: '', parsed: parseAmount(profileDesired.amount),
+    currency: explicitProfileCurrency
+      ? explicitProfileCurrency.toUpperCase()
+      : (compensationCurrency(profileDesired.amount) || 'UNKNOWN'),
+    source: 'profile', note: '', parsed: parseAnnualCompensation(profileDesired.amount),
   } : null;
   // a garbage profile target (e.g. "competitive") would otherwise vanish silently:
   // quality.unparseable above is built from TSV/report observations only
@@ -623,7 +654,7 @@ export function fold(observations, apps, profileDesired) {
   for (const [num, obs] of byNum) {
     const meta = appsByNum.get(num);
     if (!meta) { orphans.push({ num, count: obs.length }); continue; }
-    const trail = [...obs].sort((a, b) => (a.date < b.date ? -1 : 1));
+    const trail = [...obs].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const desired = pickEffective('desired', profileObs ? [...obs, profileObs] : obs);
     const advertised = pickEffective('advertised', obs);
     const actual = pickEffective('actual', obs);
@@ -1626,7 +1657,9 @@ function printSummary(result) {
       }
       if (a.relocation?.ok) {
         const r = a.relocation;
-        console.log(`      relocation: ~$${fmtMoney(r.home.takeHome)} take-home in ${r.home.jurisdiction} vs ~$${fmtMoney(r.dest.takeHome)} in ${r.dest.jurisdiction} (bracket-tax estimate only, not financial/tax advice)`);
+        const cur = a.advertised?.currency && a.advertised.currency !== 'UNKNOWN' ? ` ${a.advertised.currency}` : '';
+        const prefix = cur ? '' : '$';
+        console.log(`      relocation: ~${prefix}${fmtMoney(r.home.takeHome)}${cur} take-home in ${r.home.jurisdiction} vs ~${prefix}${fmtMoney(r.dest.takeHome)}${cur} in ${r.dest.jurisdiction} (bracket-tax estimate only, not financial/tax advice)`);
       }
     }
 
@@ -1728,7 +1761,8 @@ function main() {
     // directly from CLI inputs. This is what a FRESH evaluation uses —
     // before anything has been written to reports/ or the tracker, there is
     // no tracker# to fold against yet.
-    const gross = relocGrossRaw !== undefined ? parseAmount(relocGrossRaw)?.mid ?? null : null;
+    const gross = relocGrossRaw !== undefined ? parseAnnualCompensation(relocGrossRaw)?.mid ?? null : null;
+    const grossPeriod = relocGrossRaw !== undefined ? compensationPeriod(relocGrossRaw) : null;
     // --posting-location-file wins when both forms are given (#4696 CWE-78
     // fix): the file is the safe, non-shell-interpolated path, so prefer it
     // over the inline flag rather than silently falling back to the one a
@@ -1783,12 +1817,16 @@ function main() {
     const homeLocation = relocHomeLocationFlag ?? loadProfileLocation();
     const homeCode = matchJurisdiction(homeLocation, jurisdictions);
     const destCode = matchJurisdiction(postingLocation, jurisdictions);
-    const result = computeRelocationAdjustment({
-      grossAnnual: gross, homeCode, destCode, jurisdictions, currency: relocCurrency,
-    });
+    const inferredRelocCurrency = compensationCurrency(relocGrossRaw);
+    const effectiveRelocCurrency = relocCurrency || (inferredRelocCurrency || null);
+    const result = grossPeriod === null && !(gross >= 10000)
+      ? { ok: false, reason: 'below-annual-scale' }
+      : computeRelocationAdjustment({
+        grossAnnual: gross, homeCode, destCode, jurisdictions, currency: effectiveRelocCurrency,
+      });
     console.log(JSON.stringify({
       inputs: {
-        grossAnnual: gross, currency: relocCurrency,
+        grossAnnual: gross, currency: effectiveRelocCurrency,
         homeLocation, postingLocation, homeCode, destCode,
       },
       ...result,
@@ -1853,6 +1891,6 @@ if (isMainModule(import.meta.url)) {
   // (`--sumary`) printed the full JSON report at exit 0, and a value flag with
   // no operand took the next flag as its value (`--posting-location
   // --home-location X` compared against a city named "--home-location").
-  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
+  validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true, rejectPositionals: true });
   main();
 }

@@ -18,6 +18,17 @@ function fileStamp(file) {
   }
 }
 
+/**
+ * One token for the current version of each file, missing ones included. Equal
+ * tokens mean no file was written, created or deleted in between.
+ *
+ * @param {string[]} files
+ * @returns {string}
+ */
+export function filesToken(files) {
+  return files.map(fileStamp).join("\n");
+}
+
 function dependencyToken(deps) {
   if (!deps || deps.length === 0) return "";
   return `\n${deps.map(fileStamp).join("\n")}`;

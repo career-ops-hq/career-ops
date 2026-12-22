@@ -31,6 +31,7 @@ import { join } from 'path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
+import { localToday } from './lib/local-today.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 /**
@@ -77,6 +78,23 @@ function compareTimestamps(a, b) {
 }
 
 /**
+ * The user's calendar day for a log timestamp. The writers stamp UTC instants
+ * (batch-runner.sh `date -u`, reconcile-pipeline toISOString), so the first ten
+ * characters are the UTC day: east of Greenwich a morning discard read as
+ * yesterday, west of it an evening one as tomorrow. --since is checked against
+ * localToday(), so the day it filters on is the local one too. The date and
+ * time may be split by T, t or a space, as Date.parse accepts all three. A bare
+ * date or an unparseable timestamp keeps its leading text.
+ *
+ * @param {string} timestamp
+ * @returns {string} YYYY-MM-DD
+ */
+export function discardDay(timestamp) {
+  const ms = /^\d{4}-\d{2}-\d{2}[Tt ]\d/.test(timestamp) ? Date.parse(timestamp) : NaN;
+  return Number.isNaN(ms) ? timestamp.slice(0, 10) : localToday(new Date(ms));
+}
+
+/**
  * Aggregate parsed entries into sorted reason/domain/day counts.
  *
  * @param {Array<{timestamp:string, url:string, reason:string}>} entries
@@ -100,7 +118,7 @@ export function aggregateDiscards(entries) {
       const u = new URL(e.url);
       domainCounts[u.hostname] = (domainCounts[u.hostname] || 0) + 1;
     } catch { /* malformed URL */ }
-    const day = e.timestamp.slice(0, 10);
+    const day = discardDay(e.timestamp);
     dayCounts[day] = (dayCounts[day] || 0) + 1;
     const stat = urlStats.get(e.url) || { url: e.url, count: 0, lastReason: '', lastTimestamp: '' };
     stat.count += 1;
@@ -187,22 +205,37 @@ if (isMainModule(import.meta.url)) {
   validateFlags(args, ['--log', '--reason', '--top', '--since', '--help', '-h'], USAGE, {
     valueFlags: ['--log', '--reason', '--top', '--since'],
     requireOperand: true,
+    rejectPositionals: true,
   });
 
   const argValue = (flag) => flagValue(args, flag) ?? null;
 
   const filterReason = argValue('--reason');
+  // `--reason ""` passes requireOperand the way `--log ""` does (below). An
+  // empty filter was read as no filter, so the summary covered every reason
+  // rather than the one asked for, and a blank one matched no entry at all.
+  if (filterReason !== null && !filterReason.trim()) {
+    console.error(`Error: --reason requires a value\n${USAGE}`);
+    process.exit(1);
+  }
   const topN = safeIntFlag(argValue('--top') ?? '10', 0);
   if (topN === 0) {
     console.error(`Error: --top requires a positive integer\n${USAGE}`);
     process.exit(1);
   }
   const sinceArg = argValue('--since');
-  // The filter compares --since with each ISO timestamp as text, so a value that
+  // The filter compares --since with each entry's day as text, so a value that
   // is not a real YYYY-MM-DD date filtered silently wrong: "2026-11-1" dropped
   // November 1-9, "2026/11/01" dropped every entry and "11/01/2026" kept them all.
   if (sinceArg !== null && !parseDate(sinceArg)) {
     console.error(`Error: --since expects a date as YYYY-MM-DD, got "${sinceArg}"\n${USAGE}`);
+    process.exit(1);
+  }
+  // A future --since is a usage error too, matching github-evidence: it can
+  // only filter out every entry, so "no discards" would read as "no filter
+  // rejections" when the date was simply mistyped.
+  if (sinceArg !== null && sinceArg.trim() > localToday()) {
+    console.error(`Error: --since must be on or before today (${localToday()}), got "${sinceArg}"\n${USAGE}`);
     process.exit(1);
   }
   const sinceDate = sinceArg?.trim() ?? null;
@@ -228,7 +261,7 @@ if (isMainModule(import.meta.url)) {
   }
 
   let entries = parseDiscardLog(readFileSync(logFile, 'utf-8'));
-  if (sinceDate) entries = entries.filter((e) => e.timestamp >= sinceDate);
+  if (sinceDate) entries = entries.filter((e) => discardDay(e.timestamp) >= sinceDate);
   if (filterReason) entries = entries.filter((e) => e.reason.toLowerCase().includes(filterReason.toLowerCase()));
 
   if (entries.length === 0) {

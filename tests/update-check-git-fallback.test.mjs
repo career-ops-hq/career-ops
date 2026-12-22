@@ -19,7 +19,7 @@
  * directly, with no network: no assertion reads update-system.mjs's source.
  */
 
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } from 'fs';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
 import { tmpdir } from 'os';
@@ -198,9 +198,18 @@ const run = (argv, { curl, git, local = '1.33.0' }) =>
     onError('timeout (10s)');
     return null;
   };
-  await checkStatus(MAIN, {}, { curlGet: slow, gitRemoteVersion: () => ({ ok: false, detail: 'x' }), localVersion: () => '1.33.0', readMarker: () => null });
-  if (peak === 3) pass('--channel main: VERSION, releases and the main-ref lookup are in flight together (one curl budget, not two)');
-  else fail(`--channel main: peak concurrent curl calls ${peak}, expected 3`);
+  // A code root with a web/, so main's web/package.json (#3269) is read too, in
+  // the same batch rather than after it.
+  const webRoot = mkdtempSync(join(tmpdir(), 'co-check-web-'));
+  mkdirSync(join(webRoot, 'web'));
+  writeFileSync(join(webRoot, 'web', 'package.json'), JSON.stringify({ version: '0.19.0' }));
+  try {
+    await checkStatus(MAIN, {}, { curlGet: slow, gitRemoteVersion: () => ({ ok: false, detail: 'x' }), localVersion: () => '1.33.0', readMarker: () => null, root: webRoot });
+  } finally {
+    rmSync(webRoot, { recursive: true, force: true });
+  }
+  if (peak === 4) pass("--channel main: VERSION, releases, the main-ref lookup and main's web/package.json are in flight together (one curl budget, not two)");
+  else fail(`--channel main: peak concurrent curl calls ${peak}, expected 4`);
 }
 
 // ── 8. curlGet() never throws on a broken curl, and names the failure ───

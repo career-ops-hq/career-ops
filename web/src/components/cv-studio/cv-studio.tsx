@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, FileText, Loader2, RotateCcw, Undo2 } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -11,8 +11,10 @@ import { arrange, renderBlocks, type BlockTree } from "@/lib/cv-studio/html-bloc
 import { applyRecordedEdit, emptyEdits, isStudioUndoKey, resolveStudio, studioReducer, type StudioAction, type StudioDoc, type StudioEdits } from "@/lib/cv-studio/studio.mjs";
 import { editSaveStatus, inflightEdits, ownsStatus, postWroteEdits, shouldPutAfterPost, shouldSendEdits } from "@/lib/cv-studio/put-order.mjs";
 import { SectionCard } from "./section-card";
-import { CvPreview } from "./cv-preview";
+import { PageEstimate, ReferencePanel } from "./reference-panel";
 import { CoverageMeter } from "./coverage-meter";
+
+export type StudioReference = { jd: ReactNode; report: ReactNode };
 
 type Loaded = { ok: true; reportNum: string; company: string; file: string; tree: BlockTree; doc: StudioDoc; edits: StudioEdits; stale: boolean; hasBase: boolean; pdfExport?: { ok: false; error: string } | null };
 type LoadState = { kind: "loading" } | { kind: "error"; reason: string } | { kind: "ready"; data: Loaded };
@@ -33,7 +35,7 @@ const STALE = "This CV was regenerated in another tab. Reload the Studio.";
 const KEEPALIVE_BYTES = 60_000;
 const SAVE_ERRORS: Record<string, string> = { stale: STALE, busy: "This CV is already being saved. Wait for that save to finish." };
 
-export function CvStudio({ n }: { n: string }) {
+export function CvStudio({ n, reference }: { n: string; reference: StudioReference }) {
   const listQuery = pipelineQuery(useSearchParams().toString());
   const reportHref = `/pipeline/${encodeURIComponent(n)}${listQuery ? `?${listQuery}` : ""}`;
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
@@ -60,12 +62,12 @@ export function CvStudio({ n }: { n: string }) {
           <p className="mt-2 text-sm text-muted">{REASONS[load.reason]?.body ?? "Reload the page to try again."}</p>
         </div>
       )}
-      {load.kind === "ready" && <Studio n={n} data={load.data} />}
+      {load.kind === "ready" && <Studio n={n} data={load.data} reference={reference} />}
     </div>
   );
 }
 
-function Studio({ n, data }: { n: string; data: Loaded }) {
+function Studio({ n, data, reference }: { n: string; data: Loaded; reference: StudioReference }) {
   const { doc, tree } = data;
   const [edits, dispatchEdit] = useReducer((e: StudioEdits, a: StudioAction) => studioReducer(e, a, doc), data.edits);
   const history = useRef<StudioEdits[]>([]);
@@ -344,15 +346,73 @@ function Studio({ n, data }: { n: string; data: Loaded }) {
       {save.kind === "failed" && <Notice tone="error">{save.error}</Notice>}
       {autosaveError && <Notice tone="error">{autosaveError}</Notice>}
 
-      <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
-        <div className="space-y-4">
-          <CoverageMeter coverage={resolved.coverage} dropped={dropped} />
-          {arrange(doc.sections, edits.order.root).map((s, k, all) => (
-            <SectionCard key={s.id} n={n} section={s} edits={edits} hidden={resolved.view.hidden} dispatch={recordEdit} siblings={all.map((x) => x.id)} first={k === 0} last={k === all.length - 1} />
+      <StudioLayout
+        editor={
+          <>
+            <CoverageMeter coverage={resolved.coverage} dropped={dropped} />
+            {arrange(doc.sections, edits.order.root).map((s, k, all) => (
+              <SectionCard key={s.id} n={n} section={s} edits={edits} hidden={resolved.view.hidden} dispatch={recordEdit} siblings={all.map((x) => x.id)} first={k === 0} last={k === all.length - 1} />
+            ))}
+          </>
+        }
+        html={html}
+        reference={reference}
+      />
+    </>
+  );
+}
+
+const WIDE = "(min-width: 64rem)";
+const subscribeWide = (onChange: () => void) => {
+  const query = window.matchMedia(WIDE);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+};
+
+/**
+ * Editor and reference side by side from the lg breakpoint. Below it one shows
+ * at a time, picked with the Edit CV / Reference switch, and the page estimate
+ * sits beside the switch so it stays in view while editing. The view only
+ * changes what is shown: the editor and every reference panel stay mounted, so
+ * an unsaved edit, the undo history and the preview survive a switch.
+ */
+function StudioLayout({ editor, html, reference }: { editor: ReactNode; html: string; reference: StudioReference }) {
+  const [view, setView] = useState<"edit" | "reference">("edit");
+  const [pages, setPages] = useState<number | null>(null);
+  const wide = useSyncExternalStore(subscribeWide, () => window.matchMedia(WIDE).matches, () => true);
+  // Out of sight, not display:none, so the preview keeps measuring pages.
+  const referenceAway = !wide && view === "edit";
+  return (
+    <>
+      <div className="mt-5 flex flex-wrap items-center gap-3 lg:hidden">
+        <div role="group" aria-label="Studio view" className="inline-flex rounded-full border border-border bg-surface/70 p-0.5">
+          {([["edit", "Edit CV"], ["reference", "Reference"]] as const).map(([v, text]) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={view === v}
+              onClick={() => setView(v)}
+              className={cn(
+                "min-h-[40px] rounded-full px-4 text-sm font-medium transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand",
+                view === v ? "bg-brand text-brand-foreground" : "text-muted hover:text-foreground",
+              )}
+            >
+              {text}
+            </button>
           ))}
         </div>
-        <div className="lg:sticky lg:top-4 lg:self-start">
-          <CvPreview html={html} />
+        {view === "edit" && pages !== null && <PageEstimate pages={pages} testId="studio-page-estimate-narrow" />}
+      </div>
+      <div className="relative mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)]">
+        <section aria-label="CV editor" className={cn("min-w-0 space-y-4", view === "reference" && "max-lg:hidden")}>
+          {editor}
+        </section>
+        <div
+          inert={referenceAway}
+          aria-hidden={referenceAway || undefined}
+          className={cn("min-w-0 lg:sticky lg:top-4 lg:self-start", referenceAway && "pointer-events-none absolute inset-x-0 top-0 h-0 overflow-hidden")}
+        >
+          <ReferencePanel html={html} jd={reference.jd} report={reference.report} pages={pages} onPages={setPages} />
         </div>
       </div>
     </>

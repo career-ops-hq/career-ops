@@ -22,13 +22,16 @@
  *
  * @returns {{ slug: string, first: string, legacy: string, keys: string[] } | null}
  */
+import { asciiFold } from "./core/ascii-fold.mjs";
+
 export function companySlug(company) {
   const c = (company ?? "").trim();
   if (!c) return null;
-  // Fold accents first ("Zoë Café" -> "zoe-cafe") so the key agrees with
-  // kebab() in lib/output-names.mjs, which names the standard files (#6667).
-  const folded = c.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
-  const slug = (folded.toLowerCase().match(/[a-z0-9]+/g) ?? []).join("-");
+  // Fold through the web mirror of lib/ascii-fold.mjs, which is what kebab() in
+  // lib/output-names.mjs uses to name the standard files (#6667): accents fold
+  // ("Zoë Café" -> "zoe-cafe") and so do the letters NFKD leaves whole
+  // (ø, ß, ł ...). One fold, so the key and the filename cannot disagree.
+  const slug = asciiFold(c).replace(/ /g, "-");
   if (!slug) return null;
   const legacy = (c.toLowerCase().match(/[a-z0-9]+/g) ?? []).join("-");
   // A legacy key that is a kind word ("CVé" -> "cv", "Coveré" -> "cover") would

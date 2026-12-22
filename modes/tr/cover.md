@@ -149,7 +149,7 @@ JD hemen işe başlamayı talep ediyor. Sizin profiliniz {notice_period_days} g�
 
 [Gap: language requirement - dil gereksinimi]
 JD {level} seviyesinde {language} gerektiriyor. {language} konusunda ne durumdasınız?
-→ Bana gerçek seviyenizi söyleyin, ben de bunu doğru bir şekilde yansıtayım. Hali hazırda kayıtlı olan bilgiler için profile.yml dosyanızın language_learning bölümünü kontrol edin.
+→ Bana gerçek seviyenizi söyleyin, ben de bunu doğru bir şekilde yansıtayım. Halihazırda kayıtlı olan bilgiler için profile.yml dosyanızın language_learning bölümünü kontrol edin.
 
 [Gap: title mismatch - unvan uyuşmazlığı]
 Sizin unvanınız {candidate title}, JD'nin unvanı {JD title}.
@@ -346,7 +346,7 @@ node generate-cover-letter.mjs --payload /tmp/cover-payload-{company-slug}.json 
 
 Rapor yoksa `--report` parametresini çıkar; dosya adı `output/{company}-{role}-cover.pdf` olur.
 
-Çıktı yolunu (output path) ve dosya boyutunu Raporla. Betik ön yazının sayfa bütçesini aştığını bildirirse hiçbir dosya yazılmamıştır: raporlanacak bir yol ve eklenecek bir `PDF generated` notu yoktur; önce kısalt ve yeniden çalıştır.
+Çıktı yolunu (output path) ve dosya boyutunu raporla. Betik ön yazının sayfa bütçesini aştığını bildirirse hiçbir dosya yazılmamıştır: raporlanacak bir yol ve eklenecek bir `PDF generated` notu yoktur; önce kısalt ve yeniden çalıştır.
 
 ---
 

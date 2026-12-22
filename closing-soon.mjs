@@ -14,17 +14,25 @@
  * Zero LLM. The report only reads. It writes nothing, and no tracker
  * column is added (issue #5412).
  *
- * Recognized dates, each introduced by `closes`, `closing date`, `closing`,
- * `deadline` or `apply by` (optionally followed by `:`, `on`, `by`, `is` and a
- * weekday name):
+ * Recognized dates, each introduced by `closes`, `close`, `closing date`,
+ * `closing`, `deadline`, `apply by`, `apply before`, `last date` (optionally
+ * `last date to apply`), `due by` or `open until` (optionally followed by `:`,
+ * `on`, `by`, `is` and a weekday name):
  *   - ISO              2026-10-22
  *   - Mon D, YYYY      Oct 22, 2026   (month names or 3-letter abbreviations)
  *   - Mon D            Oct 22         (this year, or next year when the date
- *                                      passed more than ROLLOVER_GRACE_DAYS ago)
+ *                                      passed more than ROLLOVER_GRACE_DAYS ago,
+ *                                      or last year when that one passed less)
  *   - MM/DD/YYYY       10/22/2026     (only when unambiguous: the second part
  *                                      is above 12, or both parts are equal)
  * Anything else after a marker (04/05/2026, 4 Nov 2026, "TBD") is reported as
  * `unparsed` rather than guessed.
+ *
+ * A note that says the deadline moved ("closes 2026-10-22 (extended to
+ * 2026-11-05)", "deadline extended to Nov 5") names the date it no longer
+ * closes on and the one it does. The announced date is read, as liveness-core
+ * reads an extended deadline, so a row whose posting was extended is not
+ * reported as overdue.
  *
  * Run: node closing-soon.mjs                        (JSON to stdout)
  *      node closing-soon.mjs --summary              (human-readable table)
@@ -42,12 +50,13 @@
  * `clashes` group. Without the flag the output is unchanged.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, statSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { resolveColumns, parseTrackerRow, linkedReportNumbers } from './tracker-parse.mjs';
+import { stripStatusDecoration } from './tracker-utils.mjs';
 import { findCaptureForReport, captureSlug } from './jd-capture.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -55,6 +64,7 @@ import { parseDate } from './lib/parse-date.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
+import { cutText } from './lib/cut-text.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
@@ -69,7 +79,7 @@ const TERMINAL_INTERVIEW_RE = /\b(?:rejected|declined|ghosted|done)\b/i;
 /**
  * A `Mon D` date (no year) that already passed by more than this many days is
  * read as next year's occurrence ("closes Jan 5" typed in December). Inside the
- * grace it stays this year and shows up as overdue.
+ * grace it shows up as overdue, last year's included ("Dec 30" read on Jan 10).
  */
 export const ROLLOVER_GRACE_DAYS = 60;
 
@@ -89,16 +99,56 @@ const MONTH_RE = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|
 
 // `closing date` is listed before `closing` so the longer form wins at the same
 // position; `closed` is deliberately not a marker (it states a past fact, with
-// no date a reader could act on).
-const MARKER_RE = /\b(closes|closing\s+date|closing|deadline|apply\s+by)\b/gi;
+// no date a reader could act on). A plural subject puts the verb in the plural
+// ("applications close"), and the same deadline is also written "apply before",
+// "last date to apply", "due by" and "open until", so those read too. Like
+// `closing`, a bare `close` with no date after it is not a marker ("close the
+// loop").
+const MARKER_RE = /\b(closes|close|closing\s+date|closing|deadline|apply\s+before|apply\s+by|last\s+date(?:\s+to\s+apply|\s+for\s+(?:applications?|submissions?|entries|roles?|consideration))?|due\s+by|open\s+until)\b/gi;
+
+// `close` is also ordinary prose, so it states a deadline only when the text
+// makes it one: a subject that pluralises the verb ("applications close"), or
+// a date-shaped tail ("close 4 Nov 2026", "close TBD"). Quantity prose such as
+// "close 3 positions" is neither, and reading it as an unreadable deadline
+// would hide the date a capture states. The tail is matched from its start, so
+// a month word inside prose ("close the loop, we may follow up") is not a date.
+const CLOSE_SUBJECT_RE = /\b(?:applications?|postings?|listings?|entries|submissions?|roles?|jobs?)\s+$/i;
+const CLOSE_DATE_CLAIM_RE = new RegExp(`^\\s*(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\s*[\\/.-]\\s*\\d|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b|${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|(?:TBD|DOE|ASAP)\\b)`, 'i');
+// `last date` is ordinary prose as well ("last date of contact"), so it states a
+// deadline only when a deadline continuation follows the marker: a date shape is
+// handled by readDate above, and these are the phrasings that carry a claim with
+// no date in it. The continuations MARKER_RE consumes ("to apply", "for
+// applications") are spent by the match, so the date after them is read from
+// what follows the phrase, not from a tail still starting with it (#8960). Without this, "last date of contact" added an unreadable marker
+// that then kept the capture's own deadline from being read, the same failure the
+// bare `close` rule avoids (CodeRabbit on #8960).
+// A number after a marker can be a quantity, not a date: "open until 3 roles are
+// filled", "due by 2 rounds of interviews", "close 3-4 positions", "close 2/3 of
+// the roles". Read as a date claim they become an unreadable entry, and an entry
+// keeps the capture's own deadline from being read, so a quantity is prose. This
+// is what excludes them, not a narrower date shape: "close 10/22" is a two-field
+// date claim and stays one (CodeRabbit on #8960).
+const QUANTITY_PROSE_RE = /^\s*\d+(?:[.,]\d+)?(?:\s*[/-]\s*\d+(?:[.,]\d+)?)?\s+(?:of\s+(?:the\s+)?)?(?:roles?|rounds?|positions?|openings?|people|candidates?|applicants?|interviews?|weeks?|days?|hours?|months?|years?|spots?|places?|headcount|steps?)\b/i;
+const LAST_DATE_CLAIM_RE = new RegExp(
+  '^\\s*\\(?\\s*(?:(?:to\\s+(?:apply|submit|register|enter|send))'
+  + '|(?:for\\s+(?:applications?|submissions?|entries|roles?|consideration))'
+  + `|(?:TBD|DOE|ASAP)\\b)`,
+  'i',
+);
+// A recognised continuation is part of the deadline phrase, not the date:
+// "last date to submit 2026-12-20", "last date (to apply): 2026-12-20". Stripped
+// before the date is read, so the date behind it is read (CodeRabbit on #8960).
+const CONTINUATION_RE = /^\s*\(?\s*(?:to\s+(?:apply|submit|register|enter|send)|for\s+(?:applications?|submissions?|entries|roles?|consideration))\s*\)?/i;
 const LEAD_IN_RE = new RegExp(
   '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
   'i',
 );
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?![\d-])/;
-const MON_D_Y_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})(?!\\d)`, 'i');
-const MON_D_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\d/])(?!\\s*,?\\s*\\d{3,})`, 'i');
+const MON_D_Y_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})(?![\\w/])`, 'i');
+const MON_D_RE = new RegExp(`^(${MONTH_RE})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?![\\w/])(?!\\s+\\d{3,})`, 'i');
+const COMMA_NUMBER_RE = /^\s*,\s*\d/;
+const COMMA_TIME_RE = /^\s*,\s*(?:(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)\b/i;
 const NUMERIC_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/;
 const DATEISH_RE = new RegExp(`^(?:\\d|${MONTH_RE}\\b)`, 'i');
 
@@ -109,6 +159,88 @@ const daysBetween = (from, to) => Math.round((to.getTime() - from.getTime()) / M
 /** Calendar-valid UTC date for y/m/d, or null (2026-02-31, Feb 29 off-leap). */
 function makeDate(y, m, d) {
   return parseDate(`${y}-${pad(m)}-${pad(d)}`);
+}
+
+// "extended to", "postponed until", "new closing date:", "now closes".
+// "from" is not one of the joiners: "extended from Oct 21" names the old date,
+// and the date the note already stated is the new one. "rescheduled" and
+// "moved" are left out on purpose: a note can reschedule an interview on the
+// next sentence, and that date is not this posting's deadline.
+const EXTENSION_CUE_RE = /(?<!\b(?:no|not|without|never|any)\s+)\b(?:(?:extended|extension|postponed|pushed(?:\s+back)?)\b[^.;()]{0,24}?\b(?:to|until|through|till|on|:)\s*|now\s+closes\s+(?:on\s+)?|new\s+(?:closing\s+date|deadline)\s*:?\s*)/i;
+// The announcement belongs to the deadline only: "start date extended to",
+// "interview postponed to" and the like keep the date the note stated.
+const EXTENSION_OTHER_SUBJECT = /\b(?:interview|start\s+date|onboarding|offer|contract|call|meeting|program|intake|cohort)\b[^.;()]{0,20}$/i;
+// A request for a move is not the move: "extension requested to Nov 5" and
+// "requested an extension to Nov 5" keep the stated date, while "as requested,
+// deadline extended to Nov 5" reports the move that was asked for (#9676).
+const PENDING_REQUEST_RE = /\b(?:extension\s+requested|request(?:ed|ing)?\s+(?:an?\s+)?(?:extension|delay|more\s+time|new\s+(?:deadline|closing\s+date))|request(?:ed|ing)?\s+to\s+(?:be\s+)?(?:extend(?:ed)?|move[ds]?|postpone[ds]?|push(?:ed)?))\b/i;
+// A cue in a later sentence has to say what it moved: "closes 2026-10-22.
+// Deadline extended to 2026-11-05" is this posting's deadline, while "closes
+// 2026-10-22. Training extended to 2026-11-05" is some other date (#9676).
+const CROSS_SENTENCE_SUBJECT_RE = /\b(?:deadline|closing|closes?|close|application|applications|posting|apply|window|it|this)\b[^.;()]{0,24}$/i;
+// A sentence break between the stated date and the cue. A period inside a date
+// ("Nov. 5", "Jan. 2, 2027") is not one, and a semicolon joins two clauses of
+// the same statement ("closing date 2026-10-22; extension to 2026-11-05").
+const SENTENCE_BREAK_RE = /[.!?](?!\s*\d)(?=\s)/g;
+// A period that ends no sentence: a weekday abbreviation in front of a date
+// ("closes Thu. Oct 22, 2026 (extended to ...)").
+const ABBREVIATION_PERIOD_RE = /\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\.$/i;
+
+/** Offsets of the sentence breaks in `text`, with dates and abbreviations left out. */
+function sentenceBreaks(text) {
+  const positions = [];
+  for (const m of text.matchAll(SENTENCE_BREAK_RE)) {
+    if (ABBREVIATION_PERIOD_RE.test(text.slice(0, m.index + 1))) continue;
+    positions.push(m.index);
+  }
+  return positions;
+}
+
+/** Offset just past the last clause break: a semicolon or a sentence break. */
+function lastClauseBreak(text) {
+  let index = 0;
+  for (const m of text.matchAll(/;/g)) index = Math.max(index, m.index + 1);
+  const breaks = sentenceBreaks(text);
+  if (breaks.length) index = Math.max(index, breaks[breaks.length - 1] + 1);
+  return index;
+}
+
+/**
+ * The date a note announces as the new deadline, when it says the deadline
+ * moved. Null when the text names no extension or announces one with no
+ * readable date ("extension to be confirmed"): the stated date then stands.
+ *
+ * @param {string} text - The text just after a marker, wide enough to hold the
+ *   stated date and the announcement that follows it.
+ * @param {Date} today
+ * @returns {{date: Date, form: string}|null}
+ */
+function extensionDate(text, today) {
+  const cue = EXTENSION_CUE_RE.exec(text);
+  if (!cue) return null;
+  const before = text.slice(0, cue.index);
+  // An announcement about something other than the deadline ("start date
+  // extended to", "interview postponed to", "extension requested to") keeps
+  // the date the note stated. A sentence break is no guard of its own: "Nov. 5"
+  // carries a period inside the date, and "Deadline extended to ..." as its own
+  // sentence is the same announcement.
+  if (EXTENSION_OTHER_SUBJECT.test(before)) return null;
+  // "extension requested to Nov 5" asks for a move; it does not make one. Only
+  // the clause holding the cue decides: "closes X; requested an extension;
+  // deadline extended to Y" reports the move that was asked for.
+  if (PENDING_REQUEST_RE.test(before.slice(lastClauseBreak(before)) + cue[0])) return null;
+  // Across a sentence break the announcement has to name the deadline it moved.
+  // The cue counts as part of its sentence: "Now closes" and "New deadline:"
+  // are the subject the cue itself consumed.
+  const breaks = sentenceBreaks(before);
+  if (breaks.length > 0) {
+    const sentence = before.slice(breaks[breaks.length - 1] + 1) + cue[0];
+    if (!CROSS_SENTENCE_SUBJECT_RE.test(sentence)) return null;
+  }
+  // The announced date takes the same lead-in as a stated one: "extended to
+  // Thu, Nov 5", "new deadline is 2026-11-05", "extended until: 2026-11-05".
+  const read = readDate(text.slice(cue.index + cue[0].length).replace(LEAD_IN_RE, ''), today);
+  return read && read.date ? read : null;
 }
 
 /**
@@ -143,12 +275,22 @@ function readDate(tail, today) {
 
   m = MON_D_RE.exec(tail);
   if (m) {
+    // A numeric suffix after the comma can be a time or an unsupported year.
+    const suffix = tail.slice(m[0].length);
+    if (COMMA_NUMBER_RE.test(suffix) && !COMMA_TIME_RE.test(suffix)) {
+      return { unparsed: 'unrecognized date format' };
+    }
     const month = MONTHS[m[1].toLowerCase()];
     const day = Number(m[2]);
     const year = today.getUTCFullYear();
     let date = makeDate(year, month, day);
     if (!date) return { unparsed: 'invalid calendar date' };
-    if (daysBetween(date, today) > ROLLOVER_GRACE_DAYS) {
+    // The grace runs across New Year too: "Dec 30" read on Jan 10 passed 11
+    // days ago and is overdue, not next December.
+    const lastYear = makeDate(year - 1, month, day);
+    if (lastYear && daysBetween(lastYear, today) <= ROLLOVER_GRACE_DAYS) {
+      date = lastYear;
+    } else if (daysBetween(date, today) > ROLLOVER_GRACE_DAYS) {
       date = makeDate(year + 1, month, day);
       if (!date) return { unparsed: 'invalid calendar date' };
     }
@@ -178,18 +320,39 @@ export function extractClosingDates(text, today, { strictMarkers = true } = {}) 
   while ((match = MARKER_RE.exec(source)) !== null) {
     const marker = match[1].toLowerCase().replace(/\s+/g, ' ');
     const after = source.slice(match.index + match[0].length, match.index + match[0].length + 60);
+    // The extension announcement can sit past the stated date, so it is read
+    // from a wider window than the one the report quotes.
+    const wider = source.slice(match.index + match[0].length, match.index + match[0].length + 90);
+    const announced = extensionDate(wider, today);
     const tail = after.replace(LEAD_IN_RE, '');
-    const read = readDate(tail, today);
+    // The date is read from behind a recognised continuation; the claim check
+    // still sees it, so an undated "last date to submit" stays a claim.
+    const read = readDate(after.replace(CONTINUATION_RE, '').replace(LEAD_IN_RE, ''), today);
+    // A bare `close` that names no subject and no date shape is prose.
+    const proseClose = marker === 'close'
+      && !CLOSE_SUBJECT_RE.test(source.slice(0, match.index))
+      && !CLOSE_DATE_CLAIM_RE.test(tail);
+    // Only a tail that is not a date at all can be prose: a date the reader
+    // could not parse is a claim that belongs in the report. A marker that
+    // consumed its own continuation ("last date to apply") is a claim by itself.
+    const proseLastDate = !read && marker === 'last date' && !LAST_DATE_CLAIM_RE.test(tail);
+    const prose = proseClose || proseLastDate || QUANTITY_PROSE_RE.test(tail);
 
-    if (read && read.date) {
+    if (announced) {
+      dates.push({ date: isoDay(announced.date), form: announced.form, marker });
+    } else if (read && read.date) {
       dates.push({ date: isoDay(read.date), form: read.form, marker });
     } else if (read && read.unparsed) {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: read.unparsed });
-    } else if (strictMarkers && marker !== 'closing') {
-      unparsed.push({ marker, text: `${match[0]}${after}`.slice(0, 48).trim(), reason: 'no date after marker' });
+      if (!prose) unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: read.unparsed });
+    } else if (strictMarkers && marker !== 'closing' && !prose) {
+      unparsed.push({ marker, text: cutText(`${match[0]}${after}`, 48).trim(), reason: 'no date after marker' });
     }
   }
-  return { dates, unparsed };
+  // Two markers around one announcement ("closes 2026-10-22; deadline extended
+  // to 2026-11-05") state one deadline, not two.
+  const seen = new Set();
+  const unique = dates.filter((d) => (seen.has(d.date) ? false : seen.add(d.date)));
+  return { dates: unique, unparsed };
 }
 
 /** Canonical states from templates/states.yml, as lookups to the label. */
@@ -347,7 +510,8 @@ export function computeClosingSoon(trackerMd, { today, within = DEFAULT_WITHIN_D
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
     if (!row) continue;
-    const rawStatus = String(row.status || '').replace(/\*\*/g, '').trim();
+    // Bold and a date (`**Applied** 2026-01-02`) are no part of the state.
+    const rawStatus = stripStatusDecoration(row.status);
     // Same states.yml lookup as --status, so an alias cell (e.g. `evaluada`) matches.
     const status = lookup.get(rawStatus.toLowerCase()) ?? rawStatus;
     if (!wanted.has(status.toLowerCase())) continue;
@@ -502,6 +666,16 @@ function printSummary(report) {
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
+  // `--tracker ""` (a shell variable that expanded to nothing) passes
+  // requireOperand, which refuses only `--tracker=` and a swallowed flag. Read
+  // as absent, it checked the data root's tracker instead of the one asked for,
+  // and the same went for --jds and --interviews. Checked before validateFlags,
+  // which exits 0 on --help, so `--tracker "" --help` fails like `--tracker= --help`.
+  const emptyPath = ['--tracker', '--jds', '--interviews'].find((flag) => flagValue(args, flag)?.trim() === '');
+  if (emptyPath) {
+    console.error(`Error: ${emptyPath} requires a value`);
+    process.exit(1);
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
 
@@ -556,9 +730,13 @@ if (isMainModule(import.meta.url)) {
 
   const warnings = [];
   let trackerMd = '';
-  if (existsSync(trackerPath)) {
+  try {
+    if (!statSync(trackerPath).isFile()) {
+      fail(`Cannot read tracker at ${trackerPath}: expected a file.`);
+    }
     trackerMd = readFileSync(trackerPath, 'utf-8');
-  } else {
+  } catch (err) {
+    if (err.code !== 'ENOENT') fail(`Cannot read tracker at ${trackerPath} (${err.code || err.message}).`);
     warnings.push(`No tracker found at ${trackerPath}; nothing to check.`);
   }
 

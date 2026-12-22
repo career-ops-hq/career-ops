@@ -101,8 +101,10 @@ await test('API-only batches use real ATS responses without importing Playwright
   };
   try {
     const result = await verifyOffers(items, { headedFallback: true, throttleBaseMs: 10_000 }, { loadPlaywright: noBrowser });
-    assert.deepEqual(urls(result.verified), [items[0].url]);
-    assert.deepEqual(urls(result.expired), [items[1].url, items[2].url]);
+    // An Ashby board that does not list the posting is uncertain (an unlisted
+    // posting can be live), and terminal API uncertainty passes through.
+    assert.deepEqual(urls(result.verified), [items[0].url, items[2].url]);
+    assert.deepEqual(urls(result.expired), [items[1].url]);
     assert.deepEqual(result.dropped, []);
     assert.deepEqual(result.invalid, []);
     assert.equal(requests.length, 3);

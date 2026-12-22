@@ -5,15 +5,23 @@
 // form so a fix for a new `@type` shape or a nested `@graph` edge case reaches
 // every caller at once — same rationale that produced _html-to-text (#5991).
 
+const JOB_POSTING_TYPES = new Set([
+  'JobPosting',
+  'http://schema.org/JobPosting',
+  'https://schema.org/JobPosting',
+  'schema:JobPosting',
+]);
+
 /**
  * True when a JSON-LD node is a schema.org JobPosting. `@type` may be a
- * single string or an array of types.
+ * single string or an array of types (including schema.org IRI / CURIE forms).
  * @param {any} value
  * @returns {boolean}
  */
 export function isJobPosting(value) {
   const type = value?.['@type'];
-  return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
+  if (typeof type === 'string') return JOB_POSTING_TYPES.has(type.trim());
+  return Array.isArray(type) && type.some((t) => typeof t === 'string' && JOB_POSTING_TYPES.has(t.trim()));
 }
 
 /**

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { loadResolver } from "./template-resolver.mjs";
 import { TemplateRefusal } from "./template-refusal.mjs";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 import { patchProfileText } from "./profile-yaml-edit.mjs";
 import { SAMPLE_CV_PAYLOAD, SAMPLE_COVER_PAYLOAD } from "./template-sample-resume.mjs";
 
@@ -112,7 +113,7 @@ function editProfile(source, patch, merged) {
 export function profileWithTemplate(source, kind, name) {
   assertKind(kind);
   const section = PROFILE_SECTION[kind];
-  const doc = yaml.load(source) ?? {};
+  const doc = loadYaml(source) ?? {};
   if (!isMapping(doc)) throw new Error("config/profile.yml is not a mapping of settings; refusing to rewrite it.");
   if (doc[section] !== undefined && doc[section] !== null && !isMapping(doc[section])) {
     throw new Error(`config/profile.yml has a ${section} entry that is not a mapping; refusing to rewrite it.`);
