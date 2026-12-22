@@ -477,6 +477,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. BullModel routes prompts solely for inference and does not train models on your traffic (`https://www.bullmodel.com/privacy`).
 >
+> Fluence Inference (`https://api.fluence.cloud/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids are `vendor/model`, for example `deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3` or `openai/gpt-5.4-mini`. The model list and prices are public: `GET https://api.fluence.cloud/v1/models` needs no key, and the same catalog is at `https://inference.fluence.cloud/models`. Sign up and create a key at `https://inference.fluence.cloud/app/keys`; usage is billed from prepaid credits:
+> ```bash
+> OPENAI_BASE_URL=https://api.fluence.cloud/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash \
+> OPENAI_API_KEY=your_fluence_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Fluence Inference lists which models can run on zero-data-retention routes (`zdr_available` in `GET https://api.fluence.cloud/v1/models?zdr=true`); pick one of those if you do not want your CV retained by the serving provider.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
