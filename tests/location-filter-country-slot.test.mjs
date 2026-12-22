@@ -168,8 +168,7 @@ test('a slot stays authoritative beside alternatives, unassigned codes and work 
 });
 
 // A slot that resolves to no country keeps its city's evidence, and a resolved
-// slot rules out only its own city and region, not a place before a spaced
-// dash or a part ahead of them.
+// slot rules out only its own address, not a place before a spaced dash.
 test('a slot rules out only the city it ends, and only when it names a country', () => {
   const us = homeCountryCodes(['United States']);
   assert.equal(namesPlaceOutsideHome('Berlin, BE, EU', us), true, 'Berlin still names Germany');
@@ -181,7 +180,8 @@ test('a slot rules out only the city it ends, and only when it names a country',
   assert.equal(namesPlaceOutsideHome('London, ON - Canada, CA', uk), true, 'a country name after the dash is no second place');
   assert.equal(namesPlaceOutsideHome('London, ON - CA, CA', uk), true);
   assert.equal(namesPlaceOutsideHome('London - Singapore, Central Region, SG', uk), false, 'a city-state after the dash leaves London');
-  assert.equal(namesPlaceOutsideHome('Victoria, Cagliari, CA, IT', homeCountryCodes(['Canada'])), false, 'a part ahead of the city and region still counts');
+  assert.equal(namesPlaceOutsideHome('London, Middlesex County, ON, CA', uk), true, 'parts before the slot are one address');
+  assert.equal(buildLocationFilter({ allow: ['Remote', 'United Kingdom'] })('London, Middlesex County, ON, CA', undefined, 'Engineer - Remote'), false);
   assert.equal(namesPlaceOutsideHome('Madrid, MD - Remote, ES', us), true);
   assert.equal(namesPlaceOutsideHome('Remote - Toronto, ON, CA', us), true);
 });

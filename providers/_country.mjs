@@ -676,10 +676,10 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
       pieces[i] = stripWorkMode(slot.head).replace(/[\s()[\]\u2013\u2014-]+$/u, '').replace(/,\s*\p{L}{2}\s*$/u, '');
       // An unresolved code ("Berlin, BE, EU") names no country, so its city still
       // counts. A resolved one rules out the city it ends, not a place before a
-      // spaced dash ("London - Paris, Île-de-France, FR") or a part ahead of its
-      // city and region ("Victoria, Cagliari, CA, IT"); a dash before a work mode
-      // ("Madrid, MD - Remote, ES") or a country ("London, ON - Canada, CA") is
-      // no such boundary.
+      // spaced dash ("London - Paris, Île-de-France, FR"). Without a dash every
+      // part before it is the same address ("London, Middlesex County, ON, CA").
+      // A dash before a work mode ("Madrid, MD - Remote, ES") or a country
+      // ("London, ON - Canada, CA") is no boundary.
       if (!code) continue;
       named.push([code]);
       const before = [...slot.head.matchAll(/\s-\s/g)]
@@ -687,7 +687,7 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
           const rest = slot.head.slice(m.index + m[0].length).split(/\s-\s/)[0];
           return withoutWorkModeWords(rest.split(',')[0]) && !countryOnlyPiece(rest);
         }).at(-1);
-      cityPieces[i] = before ? slot.head.slice(0, before.index) : slot.head.split(',').slice(0, -2).join(',');
+      cityPieces[i] = before ? slot.head.slice(0, before.index) : '';
     }
     const stateText = pieces.join('');
     const stateRegions = withoutForeignRegionCode(stateText);
