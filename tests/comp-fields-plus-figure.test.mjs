@@ -28,6 +28,9 @@ test('a "+" after the figure does not separate it from its period', () => {
   // The top of a range is not checked: the parser closes it at the figure, "+" or not.
   const range = parseCompText('$100,000 - $120,000+ a year, paid monthly');
   assert.deepEqual([range.min, range.statedPeriod], [100000, 'year']);
+  // Nor is the maximum after a code: only the period is read through "USD+".
+  const code = parseCompText('120,000 USD+ a year, paid monthly');
+  assert.deepEqual([code.min, code.statedPeriod], [120000, 'year']);
 });
 
 test('a "+" on a bare count is not a money figure', () => {
