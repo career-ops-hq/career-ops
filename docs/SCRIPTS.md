@@ -1825,7 +1825,22 @@ within a 90-day window — a strong ghost-job / re-listing signal.
 ```bash
 npm run reposts                 # JSON
 node detect-reposts.mjs --summary
+node detect-reposts.mjs --retain-days 365 --dry-run  # count the rows a prune would drop
+node detect-reposts.mjs --retain-days 365            # drop them, then report
 ```
+
+`--retain-days N` removes old rows from `data/scan-history.tsv`, which no scan does.
+It drops rows whose `first_seen` is more than N days ago, saves the previous file as
+`data/scan-history.tsv.bak` (replacing an earlier `.bak`), and then runs the repost
+report on what is left. Rows with status `skipped_invalid_url`, `skipped_blocked_host`
+or `cooldown:*`, and rows it cannot read or date, stay whatever their age. The counts go
+to stderr, so the JSON on stdout still parses.
+
+The scanners use this file to know which postings you have already seen. **A posting
+whose row is dropped can come back as new** if its board still lists it and neither
+`data/pipeline.md` nor the tracker has it. Repost detection loses those rows too, so
+keep N above `--window` (90 days by default). To let old postings return without
+deleting anything, set `scan_history.recheck_after_days` in `portals.yml` instead.
 
 ---
 
