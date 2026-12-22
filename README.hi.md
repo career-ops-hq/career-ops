@@ -356,7 +356,7 @@ npm i -g @santifer/career-ops
 | [`pipeline`](modes/pipeline.md) | इनबॉक्स (`data/pipeline.md`) में रुके योग्य URL एक-एक करके निपटाता है (standard और premium tier साफ़ बेमेल पोस्टिंग छोड़ सकते हैं) |
 | [`capture`](modes/capture.md) | किसी पोस्टिंग को बिना मूल्यांकन किए इनबॉक्स में दर्ज करता है (JD टेक्स्ट भी, अगर आपके पास हो)। "इसे बाद के लिए रखो" के लिए |
 | [`triage`](modes/triage.md) | पूरे मूल्यांकन से पहले `modes/_brief.md` के आधार पर एक तेज़ go/no-go स्कोर देता है (कोई फ़ाइल नहीं लिखता) |
-| [`batch`](modes/batch.md) | कई headless workers एक साथ चलाकर बहुत सारी पोस्टिंग का मूल्यांकन करता है |
+| [`batch`](modes/batch.md) | कई headless workers एक साथ चलाकर बहुत सारी पोस्टिंग का मूल्यांकन करता है (Claude के साथ समानांतर, दूसरे CLI के साथ एक-एक करके) |
 | [`titles`](modes/titles.md) | खोज का दायरा बढ़ाने के लिए आपके CV से मिलते-जुलते जॉब टाइटल सुझाता है |
 
 **किसी रोल का मूल्यांकन करें**
