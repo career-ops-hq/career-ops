@@ -343,6 +343,16 @@ eq('a file that is not a shortlist is never overwritten',
 writeFileSync(foreign, '## Worth a lookup\n', 'utf-8');
 eq('a heading that only starts the same is not a shortlist',
   runFirstGlance({ pipelinePath, profilePath, outPath: foreign, quiet: true }).reason, 'not-a-shortlist');
+const shortlistThenInbox = `${shortlist}\n${queue}`;
+for (const [name, text] of [
+  ['a shortlist that a scan added an inbox to', shortlistThenInbox],
+  ['a shortlist with a localized inbox section', `${shortlist}\n## Pendientes\n\n- [ ] https://x.com/j/9\n`],
+  ['a note that quotes a shortlist', '# Notes\n\n```\n## Worth a look\n```\n'],
+]) {
+  writeFileSync(foreign, text, 'utf-8');
+  const r = runFirstGlance({ pipelinePath, profilePath, outPath: foreign, quiet: true });
+  eq(`${name} is never overwritten`, [r.reason, readFileSync(foreign, 'utf-8') === text], ['not-a-shortlist', true]);
+}
 const promptShortlist = join(tmp, 'prompt.md');
 writeFileSync(promptShortlist, '## Worth a look   (title clearly matches)\n\n- Acme — AI Engineer — fits  https://x.com/j/1\n', 'utf-8');
 eq('a shortlist written by the prompt is replaced',
@@ -421,6 +431,12 @@ delete process.env.CAREER_OPS_PROFILE;
 delete process.env.CAREER_OPS_PIPELINE;
 eq('the default profile comes from the given root',
   runFirstGlance({ root: dataRoot, quiet: true }).counts, { worth: 2, maybe: 3, skip: 1 });
+process.env.CAREER_OPS_PROFILE = join(tmp, 'nope.yml');
+eq('CAREER_OPS_PROFILE does not redirect a given root',
+  runFirstGlance({ root: dataRoot, quiet: true }).ok, true);
+eq('CAREER_OPS_PROFILE applies when no root is given',
+  runFirstGlance({ pipelinePath, outPath, quiet: true }).reason, 'missing-profile');
+delete process.env.CAREER_OPS_PROFILE;
 if (savedProfile !== undefined) process.env.CAREER_OPS_PROFILE = savedProfile;
 if (savedPipeline !== undefined) process.env.CAREER_OPS_PIPELINE = savedPipeline;
 

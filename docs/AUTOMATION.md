@@ -283,7 +283,13 @@ Leave data/pipeline.md unchanged — this only reads it and writes data/shortlis
 ### Then evaluate
 
 Open `data/shortlist.md` and give `/career-ops` the URL of each "Worth a look" row
-you like. For a `local:` row, paste the text of the file it names instead.
+you like. For a `local:` row, paste two things instead: its row from
+`data/pipeline.md`, which carries the `posted:` date, and the text of the file it
+names.
+
+After each evaluation, change that row in `data/pipeline.md` from `- [ ]` to
+`- [x]`. Evaluating a single URL does not update the inbox, so an unmarked row
+shows up in the next shortlist and `/career-ops pipeline` evaluates it again.
 `/career-ops pipeline` evaluates every pending row, not only the shortlisted ones.
 
 ---

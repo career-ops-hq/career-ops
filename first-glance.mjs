@@ -41,9 +41,10 @@ import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { BASELINE_TOKENS } from './role-matcher.mjs';
 import { GENERIC_TITLE_NOUNS, normalizeRoleTitle } from './prescore.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
+import { sectionKind } from './lib/pipeline-sections.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -280,7 +281,15 @@ function byPostedDesc(a, b) {
 }
 
 const BUCKET_HEADINGS = { worth: 'Worth a look', maybe: 'Maybe', skip: 'Skip' };
-const SHORTLIST_RE = new RegExp(`^## ${BUCKET_HEADINGS.worth}(?!\\S)`, 'm');
+const SHORTLIST_START_RE = new RegExp(`^(?:# Shortlist|## ${BUCKET_HEADINGS.worth})(?!\\S)`);
+
+// A file this pass may replace: it opens like a shortlist (this script's title,
+// or the first heading of the prompt in docs/AUTOMATION.md) and has no inbox
+// section, which a scan adds when a lane's inbox points at the shortlist.
+function isShortlist(text) {
+  const content = text.replace(/^\uFEFF/, '').trimStart();
+  return SHORTLIST_START_RE.test(content) && !content.split('\n').some(line => sectionKind(line));
+}
 
 // Relative inside the data root, absolute outside it.
 function displayPath(path, root) {
@@ -301,7 +310,8 @@ function formatShortlist(buckets, generatedAt, total, source) {
     `Profile: \`${source.profile}\``,
     '',
     'Next: give `/career-ops` the URL of each "Worth a look" row you like.',
-    'For a `local:` row, paste the text of the file it names instead.',
+    'For a `local:` row, paste its inbox row and the text of the file it names.',
+    'Then mark the row `- [x]` in the inbox, or it stays pending.',
     '`/career-ops pipeline` evaluates every pending row, not only those.',
   ];
   for (const key of ['worth', 'maybe', 'skip']) {
@@ -320,7 +330,8 @@ function formatShortlist(buckets, generatedAt, total, source) {
  * expected missing-file cases.
  *
  * @param {object} [opts]
- * @param {string} [opts.root] - Data root the default paths are built from.
+ * @param {string} [opts.root] - Data root the default paths are built from. Passing
+ *   one also skips CAREER_OPS_PROFILE, as in getProfilePath().
  * @param {string} [opts.pipelinePath] - Override for scan.mjs and tests.
  * @param {string} [opts.profilePath] - Override for scan.mjs and tests.
  * @param {string} [opts.outPath] - Override for tests.
@@ -329,13 +340,16 @@ function formatShortlist(buckets, generatedAt, total, source) {
  * @returns {{ok:boolean, noop?:boolean, reason?:string, counts?:{worth:number,maybe:number,skip:number}, outPath?:string}}
  */
 export function runFirstGlance({
-  root = getCareerOpsRoot(),
-  pipelinePath = resolvePipelinePath(root),
-  profilePath = hasProfileOverride() ? getProfilePath() : getProfilePath(root),
-  outPath = join(root, 'data', 'shortlist.md'),
+  root: givenRoot,
+  pipelinePath: givenPipelinePath,
+  profilePath = getProfilePath(givenRoot),
+  outPath: givenOutPath,
   quiet = false,
   json = false,
 } = {}) {
+  const root = givenRoot ?? getCareerOpsRoot();
+  const pipelinePath = givenPipelinePath ?? resolvePipelinePath(root);
+  const outPath = givenOutPath ?? join(root, 'data', 'shortlist.md');
   const say = quiet ? () => {} : (...a) => console.log(...a);
   const complain = quiet ? () => {} : (...a) => console.error(...a);
 
@@ -349,15 +363,6 @@ export function runFirstGlance({
   if (canonicalizeTrackerPath(outPath) === canonicalizeTrackerPath(pipelinePath)) {
     complain(`Error: the shortlist path ${outPath} is the pipeline file, and writing it would erase the queue. Set CAREER_OPS_PIPELINE to another file.`);
     return { ok: false, reason: 'shortlist-is-pipeline' };
-  }
-
-  // Another lane's inbox, a tracker or an alias the check above cannot see may
-  // sit at this path. Only a file with a shortlist's heading is replaced; the
-  // prompt in docs/AUTOMATION.md writes the same one.
-  const replacing = existsSync(outPath);
-  if (replacing && !SHORTLIST_RE.test(readFileSync(outPath, 'utf-8'))) {
-    complain(`Error: ${outPath} has no "## ${BUCKET_HEADINGS.worth}" heading, so it does not look like a shortlist and was left unchanged. Move or delete it, then run this again.`);
-    return { ok: false, reason: 'not-a-shortlist' };
   }
 
   if (!existsSync(profilePath)) {
@@ -391,6 +396,14 @@ export function runFirstGlance({
     const bucket = row.title ? bucketFor(titleMatch, loc) : 'maybe';
     buckets[bucket].push({ row, index, reason: reasonFor(row, titleMatch, loc) });
   });
+
+  // Another lane's inbox, a tracker or an alias the path check cannot see may sit
+  // here. Checked last, so a file that appears during the run is seen too.
+  const replacing = existsSync(outPath);
+  if (replacing && !isShortlist(readFileSync(outPath, 'utf-8'))) {
+    complain(`Error: ${outPath} does not start like a shortlist, or it has an inbox section such as "## Pending", so it was left unchanged. Move it, then run this again.`);
+    return { ok: false, reason: 'not-a-shortlist' };
+  }
 
   const counts = { worth: buckets.worth.length, maybe: buckets.maybe.length, skip: buckets.skip.length };
   const generatedAt = new Date().toISOString().slice(0, 10);

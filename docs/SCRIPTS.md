@@ -1318,8 +1318,9 @@ you live elsewhere, so check eligibility before evaluating.
 
 `data/shortlist.md` is rewritten on every successful run and safe to delete. An
 error leaves the previous one in place, and so does a missing pipeline file, which
-exits `0` with a note that the old shortlist was left unchanged. A file there with
-no `## Worth a look` heading is not a shortlist, so it is never overwritten.
+exits `0` with a note that the old shortlist was left unchanged. A file there is
+overwritten only if it starts with `# Shortlist` or `## Worth a look` and has no
+`## Pending` or `## Processed` section, so an inbox at that path is kept.
 
 `CAREER_OPS_PIPELINE` and `CAREER_OPS_PROFILE` are honored, but parallel search
 lanes share the one shortlist: its header names the inbox and profile it came from.
