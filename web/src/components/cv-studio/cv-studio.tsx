@@ -286,14 +286,31 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     const epoch = statusEpoch.current;
     recordEdit({ type: "reset" });
     setSave({ kind: "idle" });
-    void send("POST", { op: "restore-full-pdf", tab: tabRef.current, revision: revisionRef.current }).then(async (r) => {
-      if (!ownsStatus(epoch, statusEpoch.current)) return;
-      const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string; error?: string };
-      if (!ownsStatus(epoch, statusEpoch.current)) return;
+    // The server stores the cleared edits together with the PDF change. When it
+    // had no PDF to change, they are saved the usual way afterwards.
+    const sent = editsRef.current;
+    const serialized = JSON.stringify(sent);
+    postingJsonRef.current = serialized;
+    const settled = () => {
+      if (postingJsonRef.current === serialized) postingJsonRef.current = null;
+    };
+    revRef.current += 1;
+    void send("POST", { op: "restore-full-pdf", edits: sent, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current }).then(async (r) => {
+      const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string; error?: string; revision?: string };
+      settled();
+      if (body.revision) {
+        revisionRef.current = body.revision;
+        savedJsonRef.current = serialized;
+        autosaveUncertainRef.current = false;
+        setAutosaveError(null);
+      }
+      if (body.error !== "changed" && shouldPutAfterPost(Boolean(body.revision), serialized, JSON.stringify(editsRef.current))) putEdits(editsRef.current, false);
+      showStatus();
       if (body.error === "changed") {
         showChanged();
         return;
       }
+      if (!ownsStatus(epoch, statusEpoch.current)) return;
       if (!r.ok) throw new Error("restore-full-pdf failed");
       if (body.reason === "missing") {
         setSave({ kind: "failed", error: "Reset cleared the preview. Apply still has the shortened PDF, because the full PDF is not on disk." });
@@ -302,10 +319,13 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
       setPdfRejected(false);
       setSave({ kind: "idle" });
     }).catch(() => {
+      // A lost reply may have stored the cleared edits, as in Save for apply.
+      if (postingJsonRef.current === serialized) putEdits(editsRef.current, true);
+      settled();
       if (!ownsStatus(epoch, statusEpoch.current)) return;
       setSave({ kind: "failed", error: "Reset cleared the preview. Apply may still have the shortened PDF." });
     });
-  }, [recordEdit, send, showChanged]);
+  }, [putEdits, recordEdit, send, showChanged, showStatus]);
 
   const changed = doc.sections.flatMap((s) => s.items.flatMap((i) => i.bullets)).filter((b) => b.change !== "same").length;
   const pdfHref = `/api/cv-pdf?n=${encodeURIComponent(data.reportNum)}`;

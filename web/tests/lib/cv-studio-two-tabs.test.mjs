@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { register } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const adapter = "data:text/javascript,export const NextResponse = Response;";
@@ -105,6 +105,64 @@ test("Reset in a tab that missed another tab's save leaves the PDF Apply uses al
 
   assert.deepEqual(await (await reset(await openTab())).json(), { restored: true });
   assert.doesNotMatch(fs.readFileSync(index, "utf8"), /cv-northwind-traders-edited\.pdf/);
+});
+
+// Holds the lock Reset waits for, so another tab can save in the middle of it.
+async function whileResetWaits(root, start, during) {
+  const { withPipelineLock } = await import(pathToFileURL(path.join(REPO_ROOT, "pipeline-lock.mjs")).href);
+  let pending;
+  await withPipelineLock(path.join(root, "data", "pdf-index.tsv"), async () => {
+    pending = start();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await during();
+  });
+  return pending;
+}
+
+function indexedStudio(t) {
+  const made = studio(t);
+  const index = path.join(made.root, "data", "pdf-index.tsv");
+  fs.writeFileSync(index, "# report\tpdf\thtml\tformat\tdate\tkind\n42\toutput/cv-northwind-traders-edited.pdf\toutput/cv-northwind-traders-edited.html\tletter\t2026-03-01\tcv\n");
+  for (const name of ["cv-northwind-traders.pdf", "cv-northwind-traders-edited.pdf"]) fs.writeFileSync(path.join(made.root, "output", name), "%PDF");
+  return { ...made, usesEdited: () => fs.readFileSync(index, "utf8").includes("-edited.pdf") };
+}
+
+test("a save from another tab while Reset waits for the index keeps its edits and its PDF", async (t) => {
+  const { root, hidden, usesEdited } = indexedStudio(t);
+  const a = await openTab();
+  const b = await openTab();
+  const reply = await whileResetWaits(root,
+    () => a.hide([], a.loaded.revision, POST, { op: "restore-full-pdf" }),
+    async () => assert.equal((await b.hide(["s0i0b2"], b.loaded.revision)).status, 200));
+  assert.equal(reply.status, 409);
+  assert.deepEqual(await reply.json(), { error: "changed" });
+  assert.equal(usesEdited(), true);
+  assert.deepEqual(hidden(), ["s0i0b2"]);
+});
+
+test("Reset stores the cleared edits with the PDF change, so a later save elsewhere cannot split them", async (t) => {
+  const { hidden, usesEdited } = indexedStudio(t);
+  const a = await openTab();
+  const { revision } = await (await a.hide(["s0i0b0"], a.loaded.revision)).json();
+  const b = await openTab();
+  const reply = await a.hide([], revision, POST, { op: "restore-full-pdf" });
+  const body = await reply.json();
+  assert.equal(body.restored, true);
+  assert.equal(usesEdited(), false);
+  assert.deepEqual(hidden(), []);
+  assert.equal((await b.hide(["s0i0b2"], b.loaded.revision)).status, 409);
+  assert.equal((await a.hide(["s0i0b1"], body.revision)).status, 200);
+});
+
+test("Reset still restores the PDF when a newer save from its own tab arrived first", async (t) => {
+  const { root, hidden, usesEdited } = indexedStudio(t);
+  const a = await openTab();
+  const reply = await whileResetWaits(root,
+    () => a.hide([], a.loaded.revision, POST, { op: "restore-full-pdf" }),
+    async () => assert.equal((await a.hide(["s0i0b1"], a.loaded.revision)).status, 200));
+  assert.equal((await reply.json()).restored, true);
+  assert.equal(usesEdited(), false);
+  assert.deepEqual(hidden(), ["s0i0b1"], "the newer edits stay");
 });
 
 test("when two tabs save at the same moment, only one is accepted", async (t) => {

@@ -67,4 +67,41 @@ test("a Studio tab that missed another tab's edit says so and does not replace i
   assert.equal((await reply).status(), 200);
   assert.deepEqual(stored().hidden, ["s0i0b0"]);
   assert.equal(stored().preset.tone, "conservative");
+  await status(second, "Saved");
+
+  // Reset saves its cleared edits, and an undo right after it is saved too.
+  const settled = async (hidden) => {
+    for (let i = 0; i < 100 && JSON.stringify(stored().hidden) !== JSON.stringify(hidden); i++) await second.waitForTimeout(100);
+    assert.deepEqual(stored().hidden, hidden);
+    await status(second, "Saved");
+  };
+  await second.getByRole("button", { name: "Reset", exact: true }).click();
+  await settled([]);
+  await second.getByRole("button", { name: "Undo", exact: true }).click();
+  await settled(["s0i0b0"]);
+
+  // With an edited PDF in the index, Reset stores the cleared edits and the full PDF in one request.
+  const index = path.join(root, "data", "pdf-index.tsv");
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  for (const name of ["cv-fixture-alpha-2026-10-28.pdf", "cv-fixture-alpha-2026-10-28-edited.pdf"]) fs.writeFileSync(path.join(root, "output", name), "%PDF");
+  const useEdited = () => fs.writeFileSync(index, "11\toutput/cv-fixture-alpha-2026-10-28-edited.pdf\toutput/cv-fixture-alpha-2026-10-28-edited.html\tletter\t2026-10-01\tcv\n");
+  const restored = () => second.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/api/cv-studio/"));
+  const reset = second.getByRole("button", { name: "Reset", exact: true });
+  useEdited();
+  let answer = restored();
+  await reset.click();
+  assert.equal(typeof (await (await answer).json()).revision, "string");
+  await settled([]);
+  assert.doesNotMatch(fs.readFileSync(index, "utf8"), /-edited\.pdf/);
+  await second.getByRole("button", { name: "Undo", exact: true }).click();
+  await settled(["s0i0b0"]);
+  // An undo clicked while Reset is still on its way is the last word.
+  useEdited();
+  answer = restored();
+  await reset.click();
+  await second.getByRole("button", { name: "Undo", exact: true }).click();
+  await answer;
+  await second.waitForTimeout(1500);
+  await settled(["s0i0b0"]);
+  assert.equal(await notice(second).count(), 0);
 });

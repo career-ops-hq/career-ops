@@ -212,13 +212,19 @@ export function recordPdfExport(reportNum: string, pdfExport: PdfExportFailure |
 type IndexLock = {
   withPipelineLock?: (
     target: string,
-    fn: () => { restored: boolean; reason?: "missing" },
+    fn: () => FullPdfRestore,
     options?: { timeoutMs?: number; retryMs?: number },
-  ) => Promise<{ restored: boolean; reason?: "missing" }>;
+  ) => Promise<FullPdfRestore>;
 };
 
-/** Point Apply back at the full PDF after Reset, when that file is still on disk. */
-export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restored: boolean; reason?: "missing" }> {
+type FullPdfRestore = { restored: boolean; reason?: "missing" | "changed" };
+
+/**
+ * Point Apply back at the full PDF after Reset, when that file is still on disk.
+ * `claim` runs under the index lock right before the index is written, with no
+ * await in between. When it returns false nothing is written.
+ */
+export async function restoreIndexedFullPdf(reportNum: string, claim: () => boolean = () => true): Promise<FullPdfRestore> {
   const indexPath = await resolvePdfIndexPath();
   if (!indexPath || !fs.existsSync(indexPath)) return { restored: false };
   // generate-pdf.mjs holds this same lock while it rewrites the index.
@@ -235,6 +241,7 @@ export async function restoreIndexedFullPdf(reportNum: string): Promise<{ restor
       return abs.startsWith(`${outputDir}${path.sep}`) && isRegularContainedFile(abs, outputDir);
     });
     if (!result.restored) return { restored: false, reason: result.reason };
+    if (!claim()) return { restored: false, reason: "changed" };
     atomicWrite(indexPath, result.text.endsWith("\n") ? result.text : `${result.text}\n`);
     return { restored: true };
   }, { timeoutMs, retryMs: 50 });
