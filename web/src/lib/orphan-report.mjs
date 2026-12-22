@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { realInside } from "./safe-path.mjs";
+import { firstMarkdownLinkTarget } from "./posting-url.mjs";
 
 // Every value here arrives from a JSON body or a file, so nothing is coerced:
 // String({toString: null}) throws, and that would throw after the row is gone.
@@ -72,7 +73,13 @@ export function removeReportFile(root, report, { unlink = fs.unlinkSync, lstat =
     return { removed: false, reason: readFailure(error) };
   }
   const reports = path.resolve(root, "reports");
-  const at = info.isSymbolicLink() ? target : real(reports, path.relative(reports, target));
+  // A report that is a link is removed as the link, but only when the folder
+  // holding that link really is inside reports/: a linked subfolder otherwise
+  // lets this unlink a link somewhere else.
+  const parent = path.dirname(target);
+  const parentInside =
+    parent === reports || real(reports, path.relative(reports, parent)) !== null;
+  const at = info.isSymbolicLink() ? (parentInside ? target : null) : real(reports, path.relative(reports, target));
   if (!at) return { removed: false, reason: "outside-reports" };
   try {
     unlink(at);
@@ -95,15 +102,29 @@ function readFailure(error) {
  * already gone from the file by the time this runs, so a remaining link is
  * another application using the same report, and the file must stay.
  *
+ * Links are read with the tracker's own link reader (posting-url.mjs), which
+ * keeps balanced parentheses in the destination: `reports/001-acme-(berlin).md`
+ * is one link, not a truncated one. Destinations are compared as resolved paths
+ * so `../reports/./shared.md` and `reports/shared.md` are the same file.
+ *
  * @param {string | null | undefined} markdown - The tracker file's contents.
  * @param {unknown} report - The report the delete named.
+ * @param {string} [root] - The data root the paths resolve against.
+ * @param {{ linkTarget?: (cell: string) => string | null }} [options]
  * @returns {boolean}
  */
-export function reportInUse(markdown, report) {
-  const target = stripDots(report);
-  if (!target) return false;
-  for (const match of String(markdown ?? "").matchAll(/\]\(([^)]+)\)/g)) {
-    if (stripDots(match[1]) === target) return true;
+export function reportInUse(markdown, report, root = "", { linkTarget = firstMarkdownLinkTarget } = {}) {
+  const resolve = (value) => {
+    const named = stripDots(value);
+    return named ? path.resolve(root || ".", named) : "";
+  };
+  const wanted = resolve(report);
+  if (!wanted) return false;
+  for (const line of String(markdown ?? "").split(/\r?\n/)) {
+    for (const cell of line.split("|")) {
+      const target = linkTarget(cell);
+      if (target && resolve(target) === wanted) return true;
+    }
   }
   return false;
 }

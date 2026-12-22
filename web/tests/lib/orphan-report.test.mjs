@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { removeReportFile, reportInUse, reportPathInRoot, reportRemovalDecision } from "../../src/lib/orphan-report.mjs";
 
 function dataRoot() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-report-"));
+  // realpath: on macOS the temp folder is a link and paths start with /private.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-report-")));
   fs.mkdirSync(path.join(root, "reports"));
   return root;
 }
@@ -68,7 +69,7 @@ test("a failed unlink is reported, not thrown", () => {
 
 test("refuses a report reached through a symlinked folder that leads out of reports", () => {
   const root = dataRoot();
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-outside-"));
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-outside-")));
   const victim = path.join(outside, "victim.md");
   fs.writeFileSync(victim, "# Not a report\n");
   fs.symlinkSync(outside, path.join(root, "reports", "linked"));
@@ -78,8 +79,8 @@ test("refuses a report reached through a symlinked folder that leads out of repo
 });
 
 test("a reports/ folder that is itself a symlink keeps working", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-linked-"));
-  const real = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-real-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-linked-")));
+  const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-real-")));
   const file = path.join(real, "042-beta.md");
   fs.writeFileSync(file, "# Beta\n");
   fs.symlinkSync(real, path.join(root, "reports"));
@@ -129,10 +130,33 @@ test("a report another row still links is left in place", () => {
     "| 43 | 2026-10-02 | Beta | Designer | 3.8/5 | Applied | — | [43](../reports/042-beta.md) | same report |",
     "| 44 | 2026-10-02 | Gamma | Analyst | 3.6/5 | Evaluated | — | | |",
   ].join("\n");
-  assert.equal(reportInUse(markdown, "reports/042-beta.md"), true, "the other row links it");
-  assert.equal(reportInUse(markdown, "../reports/042-beta.md"), true, "the leading ../ does not change that");
-  assert.equal(reportInUse(markdown, "reports/041-other.md"), false);
-  assert.equal(reportInUse("", "reports/042-beta.md"), false);
-  assert.equal(reportInUse(null, "reports/042-beta.md"), false);
-  assert.equal(reportInUse(markdown, { toString: null }), false);
+  assert.equal(reportInUse(markdown, "reports/042-beta.md", "/data"), true, "the other row links it");
+  assert.equal(reportInUse(markdown, "../reports/042-beta.md", "/data"), true, "the leading ../ does not change that");
+  assert.equal(reportInUse(markdown, "reports/./042-beta.md", "/data"), true, "a ./ in the cell is the same file");
+  assert.equal(reportInUse(markdown, "reports/041-other.md", "/data"), false);
+  assert.equal(reportInUse("", "reports/042-beta.md", "/data"), false);
+  assert.equal(reportInUse(null, "reports/042-beta.md", "/data"), false);
+  assert.equal(reportInUse(markdown, { toString: null }, "/data"), false);
+});
+
+test("a report whose name has parentheses is still matched by another row", () => {
+  const markdown = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 44 | 2026-10-02 | Acme | Designer | 3.8/5 | Applied | — | [44](../reports/001-acme-(berlin).md) | shared |",
+  ].join("\n");
+  assert.equal(reportInUse(markdown, "reports/001-acme-(berlin).md", "/data"), true);
+  assert.equal(reportInUse(markdown, "reports/001-acme-(berlin.md", "/data"), false, "the truncated name is not the same file");
+});
+
+test("a link inside a linked subfolder is refused, so nothing outside reports is unlinked", () => {
+  const root = dataRoot();
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-orphan-linkout-")));
+  const victim = path.join(outside, "victim.md");
+  fs.writeFileSync(victim, "# Not a report\n");
+  fs.symlinkSync(outside, path.join(root, "reports", "linked"));
+  fs.symlinkSync(victim, path.join(root, "reports", "linked", "alias.md"));
+  assert.deepEqual(removeReportFile(root, "reports/linked/alias.md"), { removed: false, reason: "outside-reports" });
+  assert.equal(fs.existsSync(victim), true, "the file outside reports survives");
+  assert.equal(fs.existsSync(path.join(root, "reports", "linked", "alias.md")), true, "the link outside reports survives too");
 });

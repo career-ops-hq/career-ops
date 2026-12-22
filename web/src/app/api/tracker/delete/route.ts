@@ -138,11 +138,22 @@ export async function POST(req: Request) {
     let removed: { removed: boolean; reason?: string } | null = null;
     if (!dryRun && decision) {
       const root = careerOpsRoot();
+      // The row is already gone. A tracker that cannot be read after that is not
+      // a failed delete: the report is kept and the reason is reported, because
+      // deleting a file another row might use is the worse outcome.
+      let inUse = false;
+      let unreadable = false;
+      try {
+        inUse = !!orphan && reportInUse(readTrackerFile(root), orphan, root);
+      } catch {
+        unreadable = true;
+      }
       if (!decision.remove) removed = { removed: false, reason: decision.reason ?? "changed" };
       // Another row can point at the same report (a re-application to the same
       // posting). The row is gone from the file by now, so any remaining link is
       // someone else's and the file stays.
-      else if (orphan && reportInUse(readTrackerFile(root), orphan)) removed = { removed: false, reason: "in-use" };
+      else if (orphan && inUse) removed = { removed: false, reason: "in-use" };
+      else if (orphan && unreadable) removed = { removed: false, reason: "tracker-unreadable" };
       else if (orphan) removed = removeReportFile(root, orphan);
     }
     return Response.json({

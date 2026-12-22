@@ -22,6 +22,8 @@ export function reportLeftMessage(reason) {
       return "Application #{n} was removed. {file} is still linked from another row, so it was kept.";
     case "no-permission":
       return "Application #{n} was removed, but {file} could not be deleted: the file is not writable by this process.";
+    case "tracker-unreadable":
+      return "Application #{n} was removed. Your tracker could not be read afterwards, so {file} was kept. Delete it from your reports folder if nothing else uses it.";
     case "outside-reports":
       return "Application #{n} was removed. {file} is not a report inside your reports folder, so it was left alone.";
     default:

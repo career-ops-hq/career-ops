@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reportLeftMessage } from "../../src/lib/report-left-message.mjs";
 
-const REASONS = ["missing", "changed", "in-use", "no-permission", "outside-reports", "unlink-failed"];
+const REASONS = ["missing", "changed", "in-use", "no-permission", "outside-reports", "tracker-unreadable", "unlink-failed"];
 
 test("every partial-removal reason gets its own sentence, and none asks for a retry", () => {
   const messages = REASONS.map(reportLeftMessage);
@@ -16,6 +16,7 @@ test("every partial-removal reason gets its own sentence, and none asks for a re
   assert.match(reportLeftMessage("changed"), /changed while you were confirming/);
   assert.match(reportLeftMessage("in-use"), /still linked from another row/);
   assert.match(reportLeftMessage("no-permission"), /not writable/);
+  assert.match(reportLeftMessage("tracker-unreadable"), /could not be read afterwards/);
 });
 
 test("an unknown reason falls back to the generic sentence", () => {
