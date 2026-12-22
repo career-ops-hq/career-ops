@@ -80,6 +80,34 @@ test('a person noun written against punctuation is still the person who filled i
   }
 });
 
+test('a conjunction inside the noun phrase coordinates its modifiers', () => {
+  // Review on #9738: "and" ended the phrase, so a completed hire that names the
+  // person with two coordinated adjectives read active where main closed it.
+  for (const body of [
+    'The vacancy was filled with an experienced and qualified candidate.',
+    'The vacancy was filled with a highly qualified and experienced candidate.',
+    'The role was filled with an internal and experienced hire.',
+  ]) {
+    assert.equal(classify(body), 'expired', body);
+  }
+  // Without a determiner the conjunction joins two statements, not two adjectives.
+  assert.equal(classify('The role is filled with great benefits and candidates will learn a lot.'), 'active');
+  assert.equal(classify('The role is filled with opportunities, and candidates will learn from mentors.'), 'active');
+});
+
+test('the predicate the pattern matched is the one read, not an earlier filled', () => {
+  // Review on #9738: a wide pattern starts at an earlier job noun, so the first
+  // "filled" in the match was the descriptive one and the closure it matched was
+  // thrown away.
+  for (const body of [
+    'The job is filled with opportunities; it has been filled.',
+    'The job is filled with opportunities, it has been filled.',
+    'The role is filled with opportunities and it has been filled.',
+  ]) {
+    assert.equal(classify(body), 'expired', body);
+  }
+});
+
 test('a dash that opens a new clause ends the phrase', () => {
   for (const body of [
     'The role is filled with opportunities—candidates will learn from mentors.',

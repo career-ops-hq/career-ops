@@ -126,6 +126,8 @@ const FILLED_WITH_TOKEN = /\S+/g;
 const FILLED_WITH_DASH = /[\u2014\u2013]/;
 const FILLED_WITH_PARENTHETICAL_PLURAL = /\(s\)/gi;
 const FILLED_WITH_BOUNDARY = /[.!?;:\u2026]/;
+const FILLED_WITH_COMMA = /,$/;
+const FILLED_WITH_MATCH = /\bfilled\b/gi;
 const FILLED_WORD_EDGES = [/^[^\p{L}\p{N}]+/u, /[^\p{L}\p{N}]+$/u];
 // A determiner, four modifiers, the person noun and room for stray punctuation
 // tokens. The scan stops there, so a page full of descriptions is read in
@@ -149,6 +151,12 @@ function filledWithDescribesWork(text, start) {
   FILLED_WITH_TOKEN.lastIndex = FILLED_WITH_LEAD.lastIndex;
   let modifiers = 0;
   let first = true;
+  // A determiner opens a noun phrase, so a conjunction inside it coordinates two
+  // modifiers ("an experienced and qualified candidate") instead of starting a
+  // clause. Without one, "and" joins two statements ("great benefits and
+  // candidates will learn").
+  let openedByDeterminer = false;
+  let previousEndedClause = false;
   for (let read = 0; read < FILLED_WITH_TOKEN_LIMIT; read += 1) {
     const token = FILLED_WITH_TOKEN.exec(text);
     if (!token) break;
@@ -169,16 +177,23 @@ function filledWithDescribesWork(text, start) {
     }
     if (first && FILLED_WITH_DETERMINERS.has(word)) {
       first = false;
+      openedByDeterminer = true;
       continue;
     }
     first = false;
     if (FILLED_WITH_PERSON.test(word)) return false;
     // The dash opens a new clause, so a person noun after it is not the filler.
     if (dash) return true;
-    if (FILLED_WITH_PHRASE_STOPS.has(word)) return true;
+    if (FILLED_WITH_PHRASE_STOPS.has(word)) {
+      const coordinatesModifiers = (word === 'and' || word === 'or')
+        && openedByDeterminer && !previousEndedClause;
+      if (!coordinatesModifiers) return true;
+      continue;
+    }
     // A sentence or clause ends the phrase: the next sentence's person noun is
     // not what filled this role.
     if (FILLED_WITH_BOUNDARY.test(raw)) return true;
+    previousEndedClause = FILLED_WITH_COMMA.test(raw);
     modifiers += 1;
     if (modifiers > FILLED_WITH_MODIFIER_LIMIT) return true;
   }
@@ -194,9 +209,15 @@ function filledWithDescribesWork(text, start) {
  * @returns {boolean}
  */
 function readsFilledWithDescription(text, match) {
-  const filled = /\bfilled\b/i.exec(match[0]);
-  if (!filled) return false;
-  return filledWithDescribesWork(text, match.index + filled.index + filled[0].length);
+  // The predicate the pattern actually matched is the last "filled" in the
+  // match: a wide pattern can start at an earlier job noun and span a
+  // descriptive "filled with ..." before the closure it matched (#9738 review).
+  FILLED_WITH_MATCH.lastIndex = 0;
+  let end = -1;
+  let found;
+  while ((found = FILLED_WITH_MATCH.exec(match[0])) !== null) end = found.index + found[0].length;
+  if (end < 0) return false;
+  return filledWithDescribesWork(text, match.index + end);
 }
 
 const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
