@@ -2,6 +2,10 @@ name: Dependency Review
 on:
   pull_request:
     branches: [main]
+  # Reports on each merge queue entry, so the check can be made required
+  # (#5587). The action takes base_sha/head_sha from the merge_group payload
+  # and skips the PR summary comment on that event.
+  merge_group:
 
 permissions:
   contents: read

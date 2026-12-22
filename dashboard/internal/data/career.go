@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -746,7 +747,10 @@ func NormalizeStatus(raw string) string {
 	// Node reader saw Offer or Hired.
 	s = reLeadingStatusDate.ReplaceAllString(strings.TrimSpace(s), "")
 	s = reTrailingStatusDate.ReplaceAllString(s, "")
-	s = strings.TrimSpace(strings.ToLower(s))
+	// Compose before matching so a decomposed accent (NFD, what macOS writes)
+	// lands on the same literal as the composed one states.yml spells, the way
+	// foldStatusInput() and the web reader NFKC the same cell.
+	s = strings.TrimSpace(strings.ToLower(norm.NFKC.String(s)))
 	// Strip trailing date (e.g., "aplicado 2026-03-12")
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
@@ -762,29 +766,29 @@ func NormalizeStatus(raw string) string {
 	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
 	dashedBase := strings.TrimSpace(strings.TrimSuffix(s, "-"))
 	switch {
-	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
-	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":
+	// Most restrictive first — accepts English, Spanish, Turkish, Chinese and French
+	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職" || s == "embauché" || s == "embauchée" || s == "embauche" || s == "embauchee":
 		return "hired"
-	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過":
+	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過" || s == "ne pas postuler":
 		return "skip"
-	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試":
+	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試" || s == "entretien":
 		return "interview"
-	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評":
+	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評" || s == "test technique":
 		return "assessment"
-	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
+	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用" || s == "offre":
 		return "offer"
-	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
+	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆" || s == "répondu" || s == "repondu":
 		return "responded"
-	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請":
+	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請" || s == "postulé" || s == "postulée" || s == "postule" || s == "postulee" || s == "candidature envoyée" || s == "candidature envoyee":
 		return "applied"
-	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕":
+	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
 	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
-		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉":
+		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":
 		return "discarded"
 	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
 		return "speculative"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估" || s == "évalué" || s == "évaluée" || s == "evalue" || s == "evaluee":
 		return "evaluated"
 	default:
 		return s

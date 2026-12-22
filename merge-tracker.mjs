@@ -2360,9 +2360,9 @@ export async function mergeTracker(options = {}) {
         return Boolean(normalizeUrl(candPostingUrl)) && !addUrl;
       };
 
-      // Req IDs are evidence against a heuristic match only when both sides carry
-      // one and they disagree. Missing on either side stays unknown, matching the
-      // existing tier-3 guard and the URL guard above.
+      // Two req IDs that are both present and differ prove two postings. A
+      // missing ID is unknown here; fuzzyTierMatch separately refuses an
+      // addition whose ID the row cannot confirm (#4275).
       const reqNumDiffers = (cand) => {
         const appReqNum = extractReqNumber(cand.notes);
         return Boolean(additionReqNum && appReqNum && additionReqNum !== appReqNum);
@@ -2471,6 +2471,102 @@ export async function mergeTracker(options = {}) {
         return true;
       };
 
+      // The fuzzy company + role tier's test. The entry-number tier below runs
+      // it too, so the two tiers keep one set of guards.
+      const fuzzyTierMatch = (app, widenToCorporateForm) => {
+        // Corporate-form variants of one employer are accepted only by the
+        // fuzzy tier's second pass (widenToCorporateForm, #3665). A report or
+        // entry number match with a wider company match would let sequence
+        // drift across two employers write to the wrong row, so the entry-number
+        // tier passes false. This test already requires a fuzzy role match, and
+        // the req-number and URL guards below still get to prove the rows distinct.
+        if (!companiesMatch(app.company, addition.company)
+            && !(widenToCorporateForm && companiesMatchIgnoringCorporateForm(app.company, addition.company))) return false;
+        if (!roleFuzzyMatch(addition.role, app.role)) return false;
+        // Two different posting URLs are two different postings — a fuzzy title
+        // collision must never collapse them. This is the structural version of
+        // the #1524 req-number guard, and the tier where an unkeyed addition is
+        // also held back from claiming a row whose posting is known.
+        if (urlBlocksHeuristic(app)) return false;
+        // Across two boards the URLs say nothing, so the title is the only
+        // evidence left, and the leniency roleFuzzyMatch allows ("Senior" or
+        // "Principal" on one title alone) is too weak to fold two postings on.
+        // "Technical Account Manager" on Built In folded into an employer row
+        // for "Senior Technical Account Manager" with its own req number,
+        // taking over that row's report link. Fail toward a second row.
+        if (crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role)) return false;
+        // Cross-channel guard (#1596): unknown-employer rows (`?`) all normalize
+        // to the same empty company key, but the same role via two DIFFERENT
+        // agencies is two real submissions — merging them silently is exactly
+        // the double-submission hazard the Via column exists to surface. Only
+        // the same channel (the agency re-blasting one listing) is a duplicate.
+        // Via comparison is Unicode-aware (#1603): normalizeCompany() would
+        // collapse distinct non-Latin agency names to the same empty key.
+        //
+        // ON A TRACKER THAT HAS A VIA COLUMN, both vias must be PRESENT and equal,
+        // not merely equal (#3410). Rejecting only on a difference let two empty
+        // ones compare equal, so two unrelated `?` rows with no Via fell through
+        // to the fuzzy title match and merged. Measured: an existing
+        // `? / Program Manager` (4.2, Applied, report [1]) and an unrelated
+        // `? / Senior Program Manager` became ONE row carrying the addition's
+        // date, score, PDF flag and report link, with the surviving note calling
+        // report [1] "Superseded" — which it was not. The tracker is gitignored
+        // and no .bak is written, so nothing recovers it.
+        //
+        // This is the same three-valued logic Pass 0 states above — an absent key
+        // is UNKNOWN, never "equal" — landing the other way here, on purpose.
+        // There, company and role still carry identity, so an unknown URL must not
+        // block a tier that has other evidence. Here the company key is empty BY
+        // CONSTRUCTION: `?` means "employer not disclosed", so a fuzzy role match
+        // is all that is left, and it is not identity. With nothing to tell the
+        // channels apart, not merging is the recoverable answer — a visible
+        // duplicate row the user can fix, rather than a silent overwrite of a row
+        // whose report link now points at a different job.
+        //
+        // GATED ON THE COLUMN EXISTING, because without it every row parses with
+        // via='' and the addition's own tag is cleared on purpose (see the
+        // --migrate-via warning above): empty-vs-empty is then the NORMAL state
+        // for a genuine same-agency re-blast, not a missing signal, and requiring
+        // a value would turn every legacy re-blast into a duplicate row. On that
+        // layout there is nothing to compare, so the pre-existing behaviour
+        // stands and `--migrate-via` is the way to get the guard.
+        if (COLMAP.via != null
+            && (String(addition.company).trim() === '?' || String(app.company).trim() === '?')) {
+          const additionVia = normalizeVia(addition.via || '');
+          const appVia = normalizeVia(app.via || '');
+          if (!additionVia || !appVia || additionVia !== appVia) return false;
+        }
+        // Legacy layout (no Via column): the original difference-only guard, which
+        // is all the information available there.
+        if (COLMAP.via == null
+            && (String(addition.company).trim() === '?' || String(app.company).trim() === '?')
+            && normalizeVia(addition.via || '') !== normalizeVia(app.via || '')) return false;
+        // Req/job-number guard (#1524, widened by #4275): a similarly-worded
+        // title at the same company can still be a genuinely distinct posting
+        // when a req/job number in the Notes column proves it (employers like
+        // TD commonly run concurrent near-identical L&D/HR titles distinguished
+        // only by req#). Originally this only counted when BOTH sides carried
+        // an extractable number and they disagreed — an existing row written
+        // before req numbers were consistently captured has none, so a new
+        // addition FOR A GENUINELY DIFFERENT POSTING that happens to have a req
+        // number fell through to "not proven distinct" and got silently merged,
+        // corrupting the old row's date/score/report/notes.
+        //
+        // The fix is direction-sensitive, not symmetric: only block when the
+        // ADDITION carries a number the existing row can't confirm or deny.
+        // The other direction — existing row has a req number, addition does
+        // not — is the ordinary re-evaluation shape (a fresh TSV re-scoring the
+        // same posting typically writes new commentary like "re-scored: JD
+        // refreshed" without repeating the req number already sitting in the
+        // row's Notes) and must keep merging; blocking that direction too would
+        // turn every such re-eval into a spurious duplicate row instead.
+        const appReqNum = extractReqNumber(app.notes);
+        if (reqNumDiffers(app)) return false;
+        if (jdRefDiffers(app)) return false;
+        if (additionReqNum && !appReqNum) return false;
+        return true;
+      };
+
       if (!csvImport && !duplicate) {
         // Exact entry number match — but only when the company also matches.
         // The TSV `num` doubles as the tracker row id, yet report-file numbering
@@ -2478,23 +2574,24 @@ export async function mergeTracker(options = {}) {
         // 067 while the tracker was already at #69). A bare num collision across
         // *different* companies is that drift, not a duplicate — matching on num
         // alone silently merges a brand-new role into an unrelated existing row.
+        //
+        // A num collision at the same company is not on its own evidence that
+        // the addition is the same posting (#8091): the number can be a
+        // hand-computed "max + 1", a legacy headerless TSV value, or a number
+        // re-reserved after its stale sentinel was collected, and a row with
+        // no URL (or an aggregator URL, which reads UNKNOWN at #3652) has
+        // nothing else to veto on. So the row must also pass the fuzzy tier's
+        // whole test (fuzzyTierMatch, exact company only): the number only
+        // picks which of the rows that pass it is updated. That includes the
+        // Via guard (#1596: one role via two agencies is two submissions) and
+        // the one-sided req guard (#1524/#4275: an addition with a req number
+        // the row cannot confirm is not proven to be that row). A visible
+        // duplicate the user can merge is safer than a silent overwrite of the
+        // row's score, date, report and notes. A legitimate re-evaluation of
+        // one posting still matches: it carries the row's title as well as its
+        // number, and a req number only when the row has the same one.
         duplicate = existingApps.find(app =>
-          app.num === addition.num && companiesMatch(app.company, addition.company)
-          && !urlBlocksHeuristic(app) && !reqNumDiffers(app) && !jdRefDiffers(app)
-          // A num collision at the same company is not on its own evidence that
-          // the addition is the same posting (#8091): the number can be a
-          // hand-computed "max + 1", a legacy headerless TSV value, or a number
-          // re-reserved after its stale sentinel was collected, and a row with
-          // no URL (or an aggregator URL, which reads UNKNOWN at #3652) has
-          // nothing else to veto on. Require the same corroboration the fuzzy
-          // tier asks for — a fuzzy title match, plus the cross-board seniority
-          // check when the URLs sit on different boards. A visible duplicate the
-          // user can merge is safer than a silent overwrite of the row's score,
-          // date, report and notes. A legitimate re-evaluation of one posting
-          // still matches: it carries the row's title as well as its number.
-          && roleFuzzyMatch(addition.role, app.role)
-          && !(crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role))
-          && !skipProtectedSubmitted(app)
+          app.num === addition.num && fuzzyTierMatch(app, false) && !skipProtectedSubmitted(app)
         );
       }
 
@@ -2505,99 +2602,6 @@ export async function mergeTracker(options = {}) {
         // claim an addition for "Acme" while an exact "Acme" row sat further down
         // the table: the duplicate that comparison exists to prevent was written
         // to a second time and the exact row never updated.
-        const fuzzyTierMatch = (app, widenToCorporateForm) => {
-          // Corporate-form variants of one employer are accepted HERE and nowhere
-          // else (#3665). The tiers above match on a report or entry number, which
-          // is an identity claim on its own, so a wider company match there would
-          // let sequence drift across two employers write to the wrong row. This
-          // tier already requires a fuzzy role match, and the req-number and URL
-          // guards below and above still get to prove the rows distinct.
-          if (!companiesMatch(app.company, addition.company)
-              && !(widenToCorporateForm && companiesMatchIgnoringCorporateForm(app.company, addition.company))) return false;
-          if (!roleFuzzyMatch(addition.role, app.role)) return false;
-          // Two different posting URLs are two different postings — a fuzzy title
-          // collision must never collapse them. This is the structural version of
-          // the #1524 req-number guard, and the tier where an unkeyed addition is
-          // also held back from claiming a row whose posting is known.
-          if (urlBlocksHeuristic(app)) return false;
-          // Across two boards the URLs say nothing, so the title is the only
-          // evidence left, and the leniency roleFuzzyMatch allows ("Senior" or
-          // "Principal" on one title alone) is too weak to fold two postings on.
-          // "Technical Account Manager" on Built In folded into an employer row
-          // for "Senior Technical Account Manager" with its own req number,
-          // taking over that row's report link. Fail toward a second row.
-          if (crossBoardUnknown(app) && !senioritiesAgree(addition.role, app.role)) return false;
-          // Cross-channel guard (#1596): unknown-employer rows (`?`) all normalize
-          // to the same empty company key, but the same role via two DIFFERENT
-          // agencies is two real submissions — merging them silently is exactly
-          // the double-submission hazard the Via column exists to surface. Only
-          // the same channel (the agency re-blasting one listing) is a duplicate.
-          // Via comparison is Unicode-aware (#1603): normalizeCompany() would
-          // collapse distinct non-Latin agency names to the same empty key.
-          //
-          // ON A TRACKER THAT HAS A VIA COLUMN, both vias must be PRESENT and equal,
-          // not merely equal (#3410). Rejecting only on a difference let two empty
-          // ones compare equal, so two unrelated `?` rows with no Via fell through
-          // to the fuzzy title match and merged. Measured: an existing
-          // `? / Program Manager` (4.2, Applied, report [1]) and an unrelated
-          // `? / Senior Program Manager` became ONE row carrying the addition's
-          // date, score, PDF flag and report link, with the surviving note calling
-          // report [1] "Superseded" — which it was not. The tracker is gitignored
-          // and no .bak is written, so nothing recovers it.
-          //
-          // This is the same three-valued logic Pass 0 states above — an absent key
-          // is UNKNOWN, never "equal" — landing the other way here, on purpose.
-          // There, company and role still carry identity, so an unknown URL must not
-          // block a tier that has other evidence. Here the company key is empty BY
-          // CONSTRUCTION: `?` means "employer not disclosed", so a fuzzy role match
-          // is all that is left, and it is not identity. With nothing to tell the
-          // channels apart, not merging is the recoverable answer — a visible
-          // duplicate row the user can fix, rather than a silent overwrite of a row
-          // whose report link now points at a different job.
-          //
-          // GATED ON THE COLUMN EXISTING, because without it every row parses with
-          // via='' and the addition's own tag is cleared on purpose (see the
-          // --migrate-via warning above): empty-vs-empty is then the NORMAL state
-          // for a genuine same-agency re-blast, not a missing signal, and requiring
-          // a value would turn every legacy re-blast into a duplicate row. On that
-          // layout there is nothing to compare, so the pre-existing behaviour
-          // stands and `--migrate-via` is the way to get the guard.
-          if (COLMAP.via != null
-              && (String(addition.company).trim() === '?' || String(app.company).trim() === '?')) {
-            const additionVia = normalizeVia(addition.via || '');
-            const appVia = normalizeVia(app.via || '');
-            if (!additionVia || !appVia || additionVia !== appVia) return false;
-          }
-          // Legacy layout (no Via column): the original difference-only guard, which
-          // is all the information available there.
-          if (COLMAP.via == null
-              && (String(addition.company).trim() === '?' || String(app.company).trim() === '?')
-              && normalizeVia(addition.via || '') !== normalizeVia(app.via || '')) return false;
-          // Req/job-number guard (#1524, widened by #4275): a similarly-worded
-          // title at the same company can still be a genuinely distinct posting
-          // when a req/job number in the Notes column proves it (employers like
-          // TD commonly run concurrent near-identical L&D/HR titles distinguished
-          // only by req#). Originally this only counted when BOTH sides carried
-          // an extractable number and they disagreed — an existing row written
-          // before req numbers were consistently captured has none, so a new
-          // addition FOR A GENUINELY DIFFERENT POSTING that happens to have a req
-          // number fell through to "not proven distinct" and got silently merged,
-          // corrupting the old row's date/score/report/notes.
-          //
-          // The fix is direction-sensitive, not symmetric: only block when the
-          // ADDITION carries a number the existing row can't confirm or deny.
-          // The other direction — existing row has a req number, addition does
-          // not — is the ordinary re-evaluation shape (a fresh TSV re-scoring the
-          // same posting typically writes new commentary like "re-scored: JD
-          // refreshed" without repeating the req number already sitting in the
-          // row's Notes) and must keep merging; blocking that direction too would
-          // turn every such re-eval into a spurious duplicate row instead.
-          const appReqNum = extractReqNumber(app.notes);
-          if (reqNumDiffers(app)) return false;
-          if (jdRefDiffers(app)) return false;
-          if (additionReqNum && !appReqNum) return false;
-          return true;
-        };
         // Skip a submitted row this posting must not retarget and keep looking,
         // same as the entry-number tier above.
         const fuzzyCandidate = (app, widenToCorporateForm) => {

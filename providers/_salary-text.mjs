@@ -18,7 +18,7 @@
  * @param {string} numStr - The numeric run, currency already stripped.
  * @returns {string} The same number with `.` as its only separator.
  */
-function canonicalizeSeparators(numStr) {
+export function canonicalizeSeparators(numStr) {
   const lastComma = numStr.lastIndexOf(',');
   const lastDot = numStr.lastIndexOf('.');
 
