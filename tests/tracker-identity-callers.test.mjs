@@ -29,15 +29,18 @@ function workspace(t, rows, omit = [], reports = {}) {
   return { root, tracker };
 }
 
-/** The tracker numbers dedup-tracker leaves. */
-function dedup(t, rows, omit, reports) {
+/** The tracker rows dedup-tracker leaves. */
+function dedupRows(t, rows, omit, reports) {
   const { root, tracker } = workspace(t, rows, omit, reports);
   execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], {
     cwd: root, encoding: 'utf8', timeout: 60_000,
     env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker },
   });
-  return [...readFileSync(tracker, 'utf8').matchAll(/^\| (\d+) \|/gm)].map(m => Number(m[1]));
+  return readFileSync(tracker, 'utf8').split('\n').filter(line => /^\| \d+ \|/.test(line));
 }
+
+/** The tracker numbers dedup-tracker leaves. */
+const dedup = (...args) => dedupRows(...args).map(line => Number(line.split('|')[1]));
 
 /** verify-pipeline's output, required to have reached its summary. */
 function verify(t, rows) {
@@ -62,6 +65,18 @@ test('one pasted JD, or a JD on one row only, still reads as a duplicate', t => 
   for (const rows of [[jd('fernhollow-a'), jd('fernhollow-a')], [jd('fernhollow-a'), {}]]) {
     assert.equal(dedup(t, rows).length, 1);
     assert.match(verify(t, rows), /Possible duplicates: #1, #2/);
+  }
+});
+
+test('a row with no JD cannot join two different pasted JDs into one cluster', t => {
+  const a = jd('fernhollow-a');
+  const b = jd('fernhollow-b');
+  for (const rows of [[a, b, {}], [{}, a, b], [a, {}, b]]) {
+    const left = dedupRows(t, rows);
+    assert.equal(left.length, 2);
+    for (const file of ['fernhollow-a', 'fernhollow-b']) {
+      assert.equal(left.filter(line => line.includes(`local:jds/${file}.md`)).length, 1);
+    }
   }
 });
 
