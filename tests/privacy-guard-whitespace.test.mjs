@@ -245,6 +245,33 @@ test('redact mode writes a configured line break back escaped in response.text()
   assert.equal(JSON.parse(await response.text()).echo, 'Cover letter by Jordan\nPlaceholder.');
 });
 
+test('redact mode keeps a response that is one JSON string valid in response.text()', async () => {
+  const guard = guardFor(['Jordan\nPlaceholder']);
+  const wrapped = wrapFetch(
+    async (_url, init) => {
+      const wire = ` ${JSON.stringify(JSON.parse(init.body).input)}\n`;
+      return { ok: true, text: async () => wire, json: async () => JSON.parse(wire) };
+    },
+    { guard, redact: true },
+  );
+  const response = await wrapped('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    body: JSON.stringify({ input: `Cover letter by ${NAME}.` }),
+  });
+  const text = await response.text();
+  assert.equal(JSON.parse(text), 'Cover letter by Jordan\nPlaceholder.');
+  assert.match(text, /^ ".*"\n$/s);
+});
+
+test('pii-workspace scrub merges overlapping values in a file with many existing tokens', () => {
+  const guard = guardFor(['Candidate is Jordan', NAME]);
+  const text = `${'PRIVACY_VALUE_1 '.repeat(150000)}Candidate is Jordan Placeholder`;
+  const map = { PRIVACY_VALUE_1: 'Earlier Value' };
+  const scrubbed = scrub(text, guard, map);
+  assert.ok(scrubbed.endsWith(' PRIVACY_VALUE_2'));
+  assert.equal(map.PRIVACY_VALUE_2, 'Candidate is Jordan Placeholder');
+});
+
 test('pii-workspace status counts a wrapped name as readable', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pii-ws-space-'));
   try {

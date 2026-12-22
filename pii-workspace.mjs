@@ -305,7 +305,10 @@ function scrub(text, guard, map) {
         }
       }
       taken.length = 0;
-      taken.push(...tokenSpans, ...merged);
+      // Appended one at a time: spreading a long list into push() overflows the
+      // call stack (a file with 150,000 tokens).
+      for (const sp of tokenSpans) taken.push(sp);
+      for (const sp of merged) taken.push(sp);
     }
   }
 
