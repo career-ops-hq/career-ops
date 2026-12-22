@@ -692,7 +692,8 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
           if (!withoutWorkModeWords(first)) return false;
           if (!countryOnlyPiece(first)) return true;
           if (rest === first) return false;
-          const region = /,\s*(\p{L}{2})\s*$/u.exec(slot.head.slice(0, m.index))?.[1];
+          const prefix = slot.head.slice(0, m.index).split(',').map(withoutWorkModeWords).filter(Boolean);
+          const region = prefix.length >= 2 && /^\p{L}{2}$/u.test(prefix.at(-1)) ? prefix.at(-1) : '';
           return !region || countryOnlyPiece(region);
         }).at(-1);
       cityPieces[i] = before ? slot.head.slice(0, before.index) : '';
