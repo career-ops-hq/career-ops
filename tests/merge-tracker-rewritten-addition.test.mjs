@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { NODE, ROOT, rmSync } from './helpers.mjs';
@@ -99,7 +99,8 @@ test('a version written just before the move back is kept', () => {
     const r = ws.merge(REWRITE, `fs.linkSync = (from, to) => { fs.writeFileSync(process.env.PENDING, process.env.THIRD); return link(from, to); };`);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
-    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
+    // The one in between is kept too, in case the writer of the last one died.
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.6'));
   } finally { ws.close(); }
 });
 
@@ -125,34 +126,36 @@ test('a version that cannot go back is named, and not replaced in merged/', () =
   } finally { ws.close(); }
 });
 
-test('an addition that is a link leaves its source as the worker wrote it', { skip: process.platform === 'win32' && 'symlinks need privileges' }, () => {
-  const ws = workspace();
-  try {
-    const source = join(ws.pending, '..', 'source.txt');
-    writeFileSync(source, addition('4.2'));
-    rmSync(ws.pending);
-    symlinkSync(source, ws.pending);
-    // The link moves to merged/ while a newer version is already pending.
-    const r = ws.merge(`rename(from, to);
-      if (isTracker(to)) fs.writeFileSync(process.env.PENDING, process.env.SECOND);
-      if (isArchive(to)) fs.writeFileSync(process.env.PENDING, process.env.THIRD);`);
-    assert.equal(r.status, 0, describeSpawn(r));
-    assert.equal(readFileSync(source, 'utf-8'), addition('4.6'));
-    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
-    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
-  } finally { ws.close(); }
+test('an addition that is a link is archived unread', { skip: process.platform === 'win32' && 'symlinks need privileges' }, () => {
+  for (const relative of [true, false]) {
+    const ws = workspace();
+    try {
+      const source = join(ws.pending, '..', 'source.txt');
+      writeFileSync(source, addition('4.2'));
+      // What a relative link points to once it is in merged/.
+      mkdirSync(join(ws.archived, '..'));
+      writeFileSync(join(ws.archived, '..', 'source.txt'), addition('1.0'));
+      rmSync(ws.pending);
+      symlinkSync(relative ? 'source.txt' : source, ws.pending);
+      const r = ws.merge();
+      assert.equal(r.status, 0, describeSpawn(r));
+      assert.match(ws.row(), /4\.2\/5/);
+      assert.equal(existsSync(ws.pending), false);
+      assert.ok(lstatSync(ws.archived).isSymbolicLink());
+      assert.equal(readFileSync(source, 'utf-8'), addition('4.2'));
+      assert.match(r.out, /Moved 1 TSVs to merged/);
+    } finally { ws.close(); }
+  }
 });
 
-test('an addition that is a relative link is archived as before', { skip: process.platform === 'win32' && 'symlinks need privileges' }, () => {
+test('an applied version that cannot be written to merged/ does not stop the merge', () => {
   const ws = workspace();
   try {
-    writeFileSync(join(ws.pending, '..', 'source.txt'), addition('4.2'));
-    rmSync(ws.pending);
-    symlinkSync('source.txt', ws.pending);
-    const r = ws.merge();
+    const r = ws.merge(`if (isArchive(to) && String(from).endsWith('.tmp')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); ${REWRITE}`);
     assert.equal(r.status, 0, describeSpawn(r));
-    assert.match(ws.row(), /4\.2\/5/);
-    assert.match(r.out, /Moved 1 TSVs to merged/);
+    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.6'));
+    assert.match(r.out, /has the new version of 1\.tsv, not the one that was applied/);
+    assert.match(r.out, /📊 Summary/);
   } finally { ws.close(); }
 });
 

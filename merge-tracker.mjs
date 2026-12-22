@@ -23,7 +23,7 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { copyFileSync, constants as fsConstants, linkSync, readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'fs';
+import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
@@ -153,6 +153,7 @@ function writeTrackerReplacing(file, nextText) {
 }
 
 // Give `from` the name `to` as well, never replacing a file that is already there.
+// False when there was one.
 function putBackUnlessNewer(from, to) {
   try {
     try {
@@ -162,8 +163,10 @@ function putBackUnlessNewer(from, to) {
       // No hard links here (exFAT, some network drives).
       copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
     }
+    return true;
   } catch (err) {
     if (err.code !== 'EEXIST') throw err;
+    return false;
   }
 }
 
@@ -2914,29 +2917,35 @@ export async function mergeTracker(options = {}) {
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
         const archived = join(MERGED_DIR, file);
+        const isLink = lstatSync(pending).isSymbolicLink();
         renameSyncWithRetry(pending, archived);
+        // A link may point elsewhere from merged/, so it is archived unread.
+        if (isLink) continue;
         // Writers take no lock on this directory, so a worker can rewrite its
         // TSV after the read above. That version is not in the tracker, and in
         // merged/ no re-run would see it. Compared after the move, when a new
-        // write lands on a new pending file; one already there is newer still.
-        // merged/ then gets the version that was applied.
-        let current;
+        // write lands on a new pending file; one already there is newer still,
+        // and this version then stays in merged/. Otherwise merged/ gets the
+        // version that was applied.
+        let changed = false;
+        let putBack = false;
         try {
-          current = readFileSync(archived, 'utf-8');
-        } catch {
-          continue; // a relative link does not resolve from merged/: archived unread, as before
-        }
-        if (current === readContents.get(file)) continue;
-        try {
-          putBackUnlessNewer(archived, pending);
+          changed = readFileSync(archived, 'utf-8') !== readContents.get(file);
+          if (!changed) continue;
+          putBack = putBackUnlessNewer(archived, pending);
         } catch (err) {
-          console.warn(`⚠️  ${file} changed while this merge ran, and the new version could not go back to ${ADDITIONS_DIR} (${err.message}). It is at ${archived}: move it back, then run merge-tracker again`);
+          console.warn(`⚠️  ${file} ${changed ? 'changed' : 'may have changed'} while this merge ran, and the new version could not go back to ${ADDITIONS_DIR} (${err.message}). It is at ${archived}: move it back, then run merge-tracker again`);
           strandedAdditions += 1;
           continue;
         }
         rewrittenAdditions.push(file);
-        // A rename, not a write in place: `archived` may be a link to the new version.
-        writeFileAtomic(archived, readContents.get(file));
+        if (!putBack) continue;
+        try {
+          // A rename, not a write in place: both names are the same file here.
+          writeFileAtomic(archived, readContents.get(file));
+        } catch (err) {
+          console.warn(`⚠️  ${archived} has the new version of ${file}, not the one that was applied (${err.message})`);
+        }
       }
       console.log(`\n✅ Moved ${archivable.length - rewrittenAdditions.length - strandedAdditions} TSVs to merged/`);
       if (rewrittenAdditions.length > 0) {
