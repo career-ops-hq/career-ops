@@ -52,9 +52,9 @@
  * Issue #1504 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, realpathSync } from 'fs';
 import { execFileSync } from 'child_process';
-import { join, dirname } from 'path';
+import { join, dirname, basename, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
@@ -331,24 +331,46 @@ function loadActiveInterviewsWithLines(interviewsFile) {
 }
 
 // --- git blame timestamp (Tier 2 tiebreak) ---
+// Variables that tell git where a repository is. With one of them inherited
+// (a git hook sets GIT_DIR), the working directory would stop deciding which
+// repository is asked about the file.
+const GIT_LOCATION_ENV = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_PREFIX',
+];
+
 /**
  * Last-modified timestamp (ISO 8601) for one line of a tracked file, via
  * `git blame -L {line},{line} --porcelain`. Returns null on any failure
  * (not a git repo, uncommitted file, line out of range, git not installed)
  * rather than throwing — a missing timestamp just means Tier 2 output shows
  * one side blank, not a crash.
- * @param {string} filePath - Absolute or cwd-relative path.
+ * Without `cwd`, git runs in the directory that holds the file (after
+ * following symlinks), so a data folder kept in its own git repository is
+ * blamed in that repository rather than in the code checkout.
+ * @param {string} filePath - Absolute path, or relative to `cwd` (process cwd when omitted).
  * @param {number} lineNum - 1-based line number.
  * @param {string} [cwd] - Working directory for the git invocation.
  * @returns {string|null}
  */
-export function gitBlameTimestamp(filePath, lineNum, cwd = CAREER_OPS) {
+export function gitBlameTimestamp(filePath, lineNum, cwd) {
   if (!Number.isInteger(lineNum) || lineNum < 1) return null;
   try {
+    let target = filePath;
+    let dir = cwd;
+    let env = process.env;
+    if (dir === undefined) {
+      const real = realpathSync(resolve(filePath));
+      dir = dirname(real);
+      target = basename(real);
+      env = { ...process.env };
+      for (const name of GIT_LOCATION_ENV) delete env[name];
+    }
     const out = execFileSync(
       'git',
-      ['blame', '-L', `${lineNum},${lineNum}`, '--porcelain', filePath],
-      { cwd, encoding: 'utf-8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }
+      ['blame', '-L', `${lineNum},${lineNum}`, '--porcelain', '--', target],
+      { cwd: dir, env, encoding: 'utf-8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }
     );
     const m = out.match(/^committer-time (\d+)/m);
     if (!m) return null;
