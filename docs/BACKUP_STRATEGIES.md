@@ -198,12 +198,19 @@ any copy Git already has:
 
 ```bash
 cd ~/career-data
-git rm --cached --ignore-unmatch .env && git add .gitignore && git status --short
+if git check-ignore -q --no-index -- .env; then
+  git rm --cached --ignore-unmatch .env && git add .gitignore && git status --short
+else
+  echo 'Stop: .gitignore does not ignore .env yet.' >&2
+fi
 ```
 
-If `git rm` fails, the line stops there: fix what it reports before you go on, or the next
-commit keeps your keys. Otherwise the status should show `.gitignore` staged, `D  .env` if
-Git was tracking the file, and nothing else staged. Then commit:
+The block checks that `.gitignore` ignores `.env` before `git rm` runs. If it prints the
+stop message, something cancels the rule, such as a later `!.env` line: fix `.gitignore`
+and run the block again. If `git rm` fails, the block stops there: fix what it reports
+before you go on, or the next commit keeps your keys. Otherwise the status should show
+`.gitignore` staged, `D  .env` if Git was tracking the file, and nothing else staged. Then
+commit:
 
 ```bash
 git commit -m "Ignore .env"
