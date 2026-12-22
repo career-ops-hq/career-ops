@@ -116,3 +116,37 @@ test('an offer without an http(s) posting URL writes nothing', () => withRoot((r
   assert.deepEqual(JSON.parse(result.stdout), { skipped: 0, rows: [] });
   assert.equal(fs.existsSync(path.join(root, 'data/pipeline.md')), false);
 }));
+
+test('a closed row for the posting does not hide an open row of the same posting', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [x] ~~https://boards.greenhouse.io/acme/jobs/6?gh_src=abc | Acme | Data Analyst 6~~ — posting expired (liveness sweep)',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/6 | Acme | Data Analyst 6', '',
+    '## Processed', '',
+  ].join('\n'));
+  const result = call(root, { offers: [offer('6')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the open row'));
+  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ["https://boards.greenhouse.io/acme/jobs/6"] });
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/6 \| Acme \| Data Analyst 6$/m);
+}));
+
+test('a posting the pipeline holds as a local:jds/ row is closed by that reference', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.mkdirSync(path.join(root, 'jds'));
+  fs.writeFileSync(path.join(root, 'jds/acme-7.md'), '---\nurl: https://boards.greenhouse.io/acme/jobs/7\ncompany: Acme\n---\n\nJob text.\n');
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] local:jds/acme-7.md | Acme | Data Analyst 7', '',
+    '## Processed', '',
+  ].join('\n'));
+  const result = call(root, { offers: [offer('7')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the cached-JD row'));
+  assert.deepEqual(JSON.parse(result.stdout), { skipped: 1, rows: ['local:jds/acme-7.md'] });
+  const text = fs.readFileSync(platform, 'utf8');
+  assert.match(text, /^- \[x\] local:jds\/acme-7\.md \| Acme \| Data Analyst 7$/m);
+  assert.equal(text.split('\n').filter((line) => line.includes('acme-7')).length, 1, 'no second row for the posting');
+}));

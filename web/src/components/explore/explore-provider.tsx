@@ -84,13 +84,14 @@ export type SourceState = {
 };
 
 /** What one Explore Skip did, for the notice that offers "Move to Inbox".
- *  `row` is the pipeline row URL the click closed, or null when the row was
- *  already closed (nothing to reopen). */
+ *  `rows` are the pipeline row URLs the click closed — a posting can have
+ *  several spellings — and is empty when every row was already closed
+ *  (nothing to reopen). */
 export type SkipNotice = {
   url: string;
   company: string;
   title: string;
-  row: string | null;
+  rows: string[];
   busy?: boolean;
   error?: string;
 };
@@ -518,16 +519,19 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offers: [offer] }),
       });
-      const d = (await r.json().catch(() => null)) as { skipped?: number; rows?: string[]; error?: string } | null;
+      const d = (await r.json().catch(() => null)) as { skipped?: number; rows?: string[]; error?: string; code?: string } | null;
       if (!d || d.error || !r.ok) {
-        setError(d?.error ? rawMsg(d.error) : msg("Couldn't skip this role ({status}).", { status: r.status }));
+        setError(d?.code === "busy"
+          ? msg("Your pipeline file is being updated. Try Skip again in a moment.")
+          : d?.error ? rawMsg(d.error) : msg("Couldn't skip this role ({status}).", { status: r.status }));
         return false;
       }
       if (!d.skipped) return false;
       setError(null);
       setSkipped((s) => new Set([...s, offer.url]));
-      const row = Array.isArray(d.rows) && typeof d.rows[0] === "string" ? d.rows[0] : null;
-      setSkipNotice({ url: offer.url, company: offer.company, title: offer.title, row });
+      // Every row the skip changed, so Move to Inbox reopens all of them.
+      const rows = Array.isArray(d.rows) ? d.rows.filter((row): row is string => typeof row === "string") : [];
+      setSkipNotice({ url: offer.url, company: offer.company, title: offer.title, rows });
       // The closed row leaves the Inbox and the pipeline counts: refresh the
       // server-rendered views the way an Add does.
       router.refresh();
@@ -547,27 +551,35 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [router, skipped, skipping]);
 
-  // "Move to Inbox" reopens the row this click closed, the same undo the Inbox
-  // Skip offers — its own API through the Inbox's own client (done:false).
+  // "Move to Inbox" reopens every row this click closed, the same undo the Inbox
+  // Skip offers — its own API through the Inbox's own client (done:false). A
+  // row that fails stays in `rows` so the button can retry just that one, and
+  // the notice is cleared only when it still belongs to this undo.
   const undoSkip = useCallback(async () => {
     const notice = skipNotice;
-    if (!notice?.row || notice.busy) return;
+    if (!notice || notice.rows.length === 0 || notice.busy) return;
     setSkipNotice({ ...notice, busy: true, error: undefined });
+    const pending = [...notice.rows];
     try {
-      await queueInboxSkip(skipChains.current, notice.row, false);
+      while (pending.length > 0) {
+        await queueInboxSkip(skipChains.current, pending[0], false);
+        pending.shift();
+      }
       setSkipped((s) => {
         const next = new Set(s);
         next.delete(notice.url);
         return next;
       });
-      setSkipNotice(null);
+      setSkipNotice((current) => (current && current.url === notice.url ? null : current));
       router.refresh();
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("co-job-done", { detail: { kind: "explore-skip" } }));
       }
     } catch (e) {
       const error = e instanceof Error ? e.message : "Could not undo this skip. Please try again.";
-      setSkipNotice((current) => (current && current.url === notice.url ? { ...notice, busy: false, error } : current));
+      setSkipNotice((current) => (current && current.url === notice.url
+        ? { ...notice, rows: pending, busy: false, error }
+        : current));
     }
   }, [router, skipNotice]);
 

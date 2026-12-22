@@ -98,6 +98,18 @@ export function rootScript(nameNoExt: string): string {
   return resolveRootScript(resolveCodeRoot(process.cwd(), process.env), nameNoExt);
 }
 
+/**
+ * The pipeline inbox the core writers use: CAREER_OPS_PIPELINE when set (a
+ * lane's own inbox, used as given — the core's resolvePipelinePath in
+ * path-resolver.mjs), else <root>/data/pipeline.md. scan.mjs and inbox-skip.mjs
+ * both follow that rule, so a web route that closes or reopens a pipeline row
+ * must resolve the same file the Skip it undoes wrote.
+ */
+export function pipelineInboxPath(root = careerOpsRoot(), env: NodeJS.ProcessEnv = process.env): string {
+  const lane = env.CAREER_OPS_PIPELINE?.trim();
+  return lane || path.join(root, "data", "pipeline.md");
+}
+
 // Feature-detect the core's `tracker.mjs delete --num` row-delete (#1200) by probing
 // the local script source — older checkouts lack it, so the delete UI hides itself.
 export function trackerCanDelete(): boolean {

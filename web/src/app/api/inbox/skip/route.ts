@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { pipelineInboxPath } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { setInboxSkip } from "@/lib/inbox-skip.mjs";
 import { readJsonObject } from "@/lib/json-body";
@@ -37,8 +37,9 @@ export async function POST(req: Request) {
   }
   const done = body.done !== false;
 
-  const root = careerOpsRoot();
-  const file = path.join(root, "data", "pipeline.md");
+  // The same file the core writers use (CAREER_OPS_PIPELINE when set), so an
+  // undo reaches the row a Skip closed.
+  const file = pipelineInboxPath();
   const lockModule = path.join(resolveCodeRoot(process.cwd(), process.env), "pipeline-lock.mjs");
   if (!fs.existsSync(lockModule)) {
     return NextResponse.json(

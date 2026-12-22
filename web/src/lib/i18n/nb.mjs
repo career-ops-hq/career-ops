@@ -882,6 +882,8 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Skipped {company}": "Hoppet over {company}",
   "Skipped {company} · {title}": "Hoppet over {company} · {title}",
   "Skipped {n}": "Hoppet over {n}",
+  "You skipped every role in these results.": "Du hoppet over hver rolle i disse resultatene.",
+  "Your pipeline file is being updated. Try Skip again in a moment.": "Pipelinesfilen din blir oppdatert. Prøv å hoppe over igjen om litt.",
   "Small sample so far — these rates will move a lot with each new outcome.": "Et lite utvalg så langt — disse tallene vil variere mye med hvert nye resultat.",
   "Snooze": "Utsett",
   "Some job boards were unreachable.": "Noen stillingsportaler var utilgjengelige.",

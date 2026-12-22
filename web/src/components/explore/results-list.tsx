@@ -267,7 +267,7 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
       {skipNotice && (
         <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
           <span>{t("Skipped {company} · {title}", { company: skipNotice.company, title: skipNotice.title })}</span>
-          {skipNotice.row && (
+          {skipNotice.rows.length > 0 && (
             <button
               type="button"
               onClick={() => void undoSkip()}
@@ -298,7 +298,11 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
 
       {visible.length === 0 && (q.trim() || hiddenBands.size > 0 || !running) && (
         <p className="py-10 text-center text-sm text-faint">
-          {q.trim() || hiddenBands.size === 0 ? t("No results match “{q}”.", { q }) : t("No results in the selected fit bands.")}
+          {view.length > 0 && view.every((o) => skipped.has(o.url))
+            ? t("You skipped every role in these results.")
+            : q.trim() || hiddenBands.size === 0
+              ? t("No results match “{q}”.", { q })
+              : t("No results in the selected fit bands.")}
         </p>
       )}
     </div>
