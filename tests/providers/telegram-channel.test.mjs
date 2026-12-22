@@ -460,6 +460,33 @@ try {
   if (elapsed < 1000 && formatRun?.title.startsWith('офисофис')) pass(`a run of 60 work-format words ending in a digit is read in ${elapsed.toFixed(0)}ms, not backtracked`);
   else fail(`format run took ${elapsed.toFixed(0)}ms, post = ${JSON.stringify(formatRun)}`);
 
+  // Zero-width characters between spaces survive htmlToText's whitespace
+  // collapse and are removed after it, leaving a run of plain spaces. The
+  // trailing-link strips in bareLine() and on postToJob()'s title line used
+  // to split that run between two \s* in every way at every start: cubic.
+  // With no employer label, employerName() runs bareLine() on this line
+  // before it finds Acme on line 2, so both strips are exercised.
+  {
+    const run = ' \u200b'.repeat(2000);
+    const t0 = performance.now();
+    const job = postToJob(parseChannelPage(page(post(12454, '2026-09-04T10:00:00+00:00', `Backend Engineer${run}x ${A('https://acme.example/jobs/backend-engineer')}<br/>Acme ищет Backend Engineer`)), 'devjobs').posts[0]);
+    const ms = performance.now() - t0;
+    if (ms < 1000 && job?.company === 'Acme' && job.title.startsWith('Backend Engineer ') && !job.title.includes('https')) pass(`a title line with 2,000 zero-width-separated spaces before its link is read in ${ms.toFixed(0)}ms`);
+    else fail(`zero-width space run took ${ms.toFixed(0)}ms, post = ${JSON.stringify(job && { title: job.title.slice(0, 40), company: job.company })}`);
+  }
+  // A long run of punctuation and spaces before a last word made the
+  // trailing-decoration trim restart at every character of the run, which is
+  // quadratic, and bareLine()'s loop ran that trim again once per trailing
+  // note it stripped. The post is 3,920 visible characters, within
+  // Telegram's 4,096-character message limit.
+  {
+    const t0 = performance.now();
+    const job = postToJob(parseChannelPage(page(post(12453, '2026-09-04T10:00:00+00:00', `Acme ищет Backend Engineer${' !'.repeat(950)}x${'(a)'.repeat(650)}<br/>${A('https://acme.example/jobs/backend-engineer')}`)), 'devjobs').posts[0]);
+    const ms = performance.now() - t0;
+    if (ms < 1000 && job?.company === 'Acme') pass(`a title line with a punctuation run and 650 trailing notes is read in ${ms.toFixed(0)}ms, not trimmed once per note`);
+    else fail(`punctuation run took ${ms.toFixed(0)}ms, post = ${JSON.stringify(job && { title: job.title.slice(0, 40), company: job.company })}`);
+  }
+
   // --- fetch: redirect guard, mapping, paging ------------------------------
   const calls = [];
   const ctx = {

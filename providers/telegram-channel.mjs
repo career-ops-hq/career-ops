@@ -223,6 +223,70 @@ function plausibleEmployer(name, fromTitle) {
 }
 
 /**
+ * `s` without the link matched by `urlRe` (anchored at the end) and the
+ * space and one `:`/`—`/`–`/`-` separator in front of it.
+ *
+ * The separator and its spaces are trimmed by hand. As a regex,
+ * `\s*[:—–-]?\s*https?:…` splits a run of spaces between its two `\s*` in
+ * O(n^2) ways at each start position, so a long run not followed by a link
+ * took cubic time. htmlToText collapses whitespace, but zero-width
+ * characters between the spaces survive that and are removed afterwards,
+ * leaving a run of plain spaces as long as the post allows.
+ *
+ * @param {string} s
+ * @param {RegExp} urlRe
+ */
+function stripTrailingLink(s, urlRe) {
+  const m = urlRe.exec(s);
+  if (!m) return s;
+  let head = s.slice(0, m.index).trimEnd();
+  if (/[:—–-]$/u.test(head)) head = head.slice(0, -1).trimEnd();
+  return head;
+}
+
+// A character that may end a bare title line: anything else trailing it is
+// decoration (emoji, bullets, punctuation, spaces).
+const TITLE_END_RE = /^[\p{L}\p{N})\]»"]$/u;
+
+/**
+ * `s` without its trailing decoration, scanned back one code point at a time.
+ * The regex `[^…]+$` restarted at every character of a long run that a
+ * letter follows, which is quadratic.
+ *
+ * @param {string} s
+ */
+function trimTrailingDecoration(s) {
+  let end = s.length;
+  while (end > 0) {
+    let start = end - 1;
+    const low = s.charCodeAt(start);
+    if (low >= 0xDC00 && low <= 0xDFFF && start > 0) {
+      const high = s.charCodeAt(start - 1);
+      if (high >= 0xD800 && high <= 0xDBFF) start--;
+    }
+    if (TITLE_END_RE.test(s.slice(start, end))) break;
+    end = start;
+  }
+  return s.slice(0, end);
+}
+
+/**
+ * `s` without one trailing parenthesised or bracketed note and the space
+ * before it (`в Авиасейлс (команда SERP)`). Found with a backward scan: the
+ * regex `\s*[([][^()[\]]*[)\]]$` was quadratic on a run of spaces.
+ *
+ * @param {string} s
+ */
+function stripTrailingNote(s) {
+  const last = s[s.length - 1];
+  if (last !== ')' && last !== ']') return s;
+  let open = s.length - 2;
+  while (open >= 0 && !'()[]'.includes(s[open])) open--;
+  if (open < 0 || (s[open] !== '(' && s[open] !== '[')) return s;
+  return s.slice(0, open).trimEnd();
+}
+
+/**
  * A title line without its decoration: the leading emoji or bullet, a
  * trailing pasted link (`Title в Tabby : https://…`), trailing emoji, and
  * trailing parenthesised or bracketed notes (`в Авиасейлс (команда SERP)`).
@@ -231,10 +295,10 @@ function plausibleEmployer(name, fromTitle) {
  */
 function bareLine(line) {
   let s = line.replace(ZERO_WIDTH_RE, '').replace(/^[^\p{L}\p{N}«"]+/u, '');
-  s = s.replace(/\s*[:—–-]?\s*https?:\/\/\S+\s*$/u, '');
+  s = stripTrailingLink(s, /https?:\/\/\S+\s*$/u);
   for (let prev = ''; prev !== s;) {
     prev = s;
-    s = s.replace(/[^\p{L}\p{N})\]»"]+$/u, '').replace(/\s*[([][^()[\]]*[)\]]$/u, '');
+    s = stripTrailingNote(trimTrailingDecoration(s));
   }
   return s.trim();
 }
@@ -569,7 +633,7 @@ export function postToJob(post) {
   // "Title в Tabby : https://tabby.ai/careers/…" — the link is the url,
   // and cut by headline() it would leave "Title в Tabby :…".
   else if (/https?:\/\/\S+$/u.test(post.lines[0] || '')) {
-    title = headline([post.lines[0].replace(/\s*[:—–-]?\s*https?:\/\/\S+$/u, '')]) || title;
+    title = headline([stripTrailingLink(post.lines[0], /https?:\/\/\S+$/u)]) || title;
   }
   const source = `\n\nSource: ${post.url}`;
   return {
