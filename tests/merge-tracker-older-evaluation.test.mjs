@@ -50,6 +50,7 @@ function runMerge(env, { killAfterTrackerWrite = false } = {}) {
   };
   delete childEnv.CAREER_OPS_DATA_DIR;
   delete childEnv.CAREER_OPS_CODE_ROOT;
+  delete childEnv.CAREER_OPS_MERGE_CSV_IMPORT;
   // Kill the process the moment the tracker's replacing rename lands, before
   // any TSV moves to merged/: the window a crash or a closed laptop leaves.
   const pre = [];
@@ -358,3 +359,50 @@ for (const [name, [seed, change]] of Object.entries(crashCases)) {
     } finally { cleanup(env); }
   });
 }
+
+console.log('\nmerge-tracker — review follow-ups');
+
+ok('a note after a colon in ordinary text is new, not a replay ("Not eligible: Remote" vs "Remote")', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(7, '2026-12-07', '4.0/5', 7, 'Not eligible: Remote; onsite required')]);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7, notes: 'Remote' });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    assert.match(cells(rows(env)[0]).notes, /Re-eval 2026-12-07 \(4→4\): Remote$/);
+  } finally { cleanup(env); }
+});
+
+ok('an earlier-dated addition under the row\'s own report keeps the row and warns about its notes', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(7, '2026-05-10', '4.5/5', 7)]);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-05-01', score: '3.0/5', report: 7, notes: 'first pass' });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.date, '2026-05-10');
+    assert.equal(row.score, '4.5/5');
+    assert.doesNotMatch(row.notes, /Superseded report/);
+    assert.match(run.output, /its notes were not written to #7 \(an older evaluation of the report already on the row\)/);
+  } finally { cleanup(env); }
+});
+
+ok('a replay that brings an aggregator URL joins its sighting after a trailing Location with "; "', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, []);
+    addTsv(env, '7-fixture-co.tsv', { num: 7, date: '2026-12-07', score: '4.0/5', report: 7, location: 'Remote (US)' });
+    assert.equal(runMerge(env).status, 0);
+    const linkedin = 'https://www.linkedin.com/jobs/view/4000001';
+    writeFileSync(join(env.addDir, '7-again.tsv'), `${TSV_HEADER}\tlocation\n${[7, '2026-12-07', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
+      '[7](reports/007-fixture-co-2026-12-07.md)', 'fixture note', linkedin, 'Remote (US)'].join('\t')}\n`);
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    const row = rows(env)[0];
+    const notes = cells(row).notes;
+    assert.match(row, /jobs\.lever\.co\/fixture-co/);
+    assert.match(notes, /Location: Remote \(US\); Also listed at /);
+    assert.doesNotMatch(notes, /Re-eval/);
+  } finally { cleanup(env); }
+});
