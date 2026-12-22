@@ -549,10 +549,10 @@ export async function paginate(ctx, entry, opts) {
       return done('empty');
     }
     let fresh = 0;
-    let identified = false;
+    let identified = true;
     for (const row of rows) {
       const k = progressKey(row);
-      identified ||= k.identified;
+      identified &&= k.identified;
       if (!seen.has(k.key)) { seen.add(k.key); fresh++; }
     }
     keep(Array.isArray(page?.items) ? page.items : []);
@@ -569,10 +569,10 @@ export async function paginate(ctx, entry, opts) {
       const more = page.next !== null && page.next !== undefined;
       if (!more) return done('last-page');
       if (total !== null && seen.size < total) return partial('repeated-page');
-      // Ids prove these are the same postings. Rows without one only look the
-      // same: two postings that lost their id can read alike, so the board's
-      // end is not proven, whatever the total says.
-      return identified ? done('no-new-ids') : partial('repeated-page', 'a page repeated rows that carry no id, so they may be other postings; the rest of the board was not read');
+      // Ids prove these are the same postings. A row without one only looks the
+      // same: two postings that lost their id can read alike. One such row is
+      // enough to leave the board's end unproven, whatever the total says.
+      return identified ? done('no-new-ids') : partial('repeated-page', 'a repeated page has rows that carry no id, so they may be other postings; the rest of the board was not read');
     }
     if (page.end) return done(String(page.end));
     if (page.next === null || page.next === undefined) return done('last-page');

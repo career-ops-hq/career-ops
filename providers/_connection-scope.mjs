@@ -156,6 +156,26 @@ export function currentAbortSignal() {
 }
 
 /**
+ * Take a provider's answer for the board currently running, or throw if the
+ * board was cancelled while the provider worked. Every caller that can cancel a
+ * board reads it through here, inside the scope, before using the answer: a
+ * provider may catch the cancel as one failed search and return the rest, and
+ * nothing it returns then may be recorded, processed or counted.
+ *
+ * The scope itself cannot hold this rule. Work inside a scope goes on to use
+ * the answer before the scope ends, and may handle its own timeout.
+ *
+ * @template T
+ * @param {() => Promise<T>} read - e.g. `() => provider.fetch(entry, ctx)`.
+ * @returns {Promise<T>}
+ */
+export async function readBoard(read) {
+  const answer = await read();
+  currentAbortSignal()?.throwIfAborted();
+  return answer;
+}
+
+/**
  * @typedef {{ waitedMs: number, active: number, activeSince: number }} PaceMeter
  * Wall-clock time the unit of work has spent waiting for a host-pacing slot
  * (providers/_host-pacing.mjs). A sweep's board watchdog adds it to its

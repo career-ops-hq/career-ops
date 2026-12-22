@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import { ROOT } from '../helpers.mjs';
 import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { isWholeElement, paginate, rowFingerprint } from '../../providers/_paginate.mjs';
-import { currentAbortSignal, withAbortScope } from '../../providers/_connection-scope.mjs';
+import { currentAbortSignal, readBoard, withAbortScope } from '../../providers/_connection-scope.mjs';
+import { boardScope } from '../../scan-ats-full.mjs';
 import { makeHttpCtx } from '../../providers/_http.mjs';
 
 const load = async (id) => (await import(`../../providers/${id}.mjs`)).default;
@@ -346,8 +347,15 @@ test('repeated rows without ids do not prove the end, whatever the total says', 
     const walk = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => ({ rows: bad, items: [], next: o + 1, total }) });
     assert.equal(walk.truncated?.reason, 'repeated-page');
   }
-  const same = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => page([{ id: 'a' }, ...bad], o + 1) });
-  assert.equal(same.truncated, null, 'ids on the page still prove a repeat');
+  const ids = [{ id: 'a' }, { id: 'b' }];
+  const same = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => page(ids, o + 1) });
+  assert.equal(same.truncated, null, 'a repeat is proven when every row has an id');
+});
+
+test('one row with an id does not vouch for the rows without one', async () => {
+  const pages = [page([{ id: 'pin' }, { title: 'x' }], 1), page([{ id: 'pin' }, { title: 'x' }], 2), page([{ id: 'new' }], null)];
+  const walk = await paginate({}, {}, { start: 0, idOf: byId, rowId: byId, fetchPage: async (o) => pages[o] });
+  assert.equal(walk.truncated?.reason, 'repeated-page');
 });
 
 test('apple: repeated pages of rows without ids are partial when Apple reports no total', async () => {
@@ -432,6 +440,57 @@ test('a cancelled board throws; it is never a partial read', async () => {
   }), board.signal), /aborted/);
 });
 
+test('readBoard: a provider that swallows the cancel still has no answer to give', async () => {
+  const board = new AbortController();
+  const swallows = async () => { board.abort(new Error('board cancelled')); return [{ title: 'kept' }]; };
+  await assert.rejects(inScope(60_000, () => readBoard(swallows), board.signal), /board cancelled/);
+  assert.deepEqual(await inScope(60_000, () => readBoard(async () => ['ok'])), ['ok']);
+  assert.deepEqual(await readBoard(async () => ['no scope']), ['no scope']);
+});
+
+test('boardScope: nothing after the read runs for a board that timed out', async () => {
+  for (const singleHost of [true, false]) {
+    let processed = false;
+    let read;
+    await assert.rejects(boardScope({ singleHost }, 'slow', 40, (signal) => {
+      read = (async () => {
+        await readBoard(async () => {
+          await new Promise((r) => signal.addEventListener('abort', r, { once: true }));
+          return [{ title: 'partial' }]; // the provider caught the cancel
+        });
+        processed = true;
+      })();
+      return read;
+    }), /timed out/);
+    await assert.rejects(read);
+    assert.equal(processed, false);
+  }
+});
+
+test('the sweep reads every board through readBoard', () => {
+  const files = readdirSync(ROOT).filter((f) => f.endsWith('.mjs') && /\bwith(?:Connection|Abort)Scope\(/.test(readFileSync(join(ROOT, f), 'utf8')));
+  assert.ok(files.includes('scan-ats-full.mjs'));
+  for (const f of files) {
+    const calls = readFileSync(join(ROOT, f), 'utf8').split('\n').filter((l) => /provider\.fetch(?:Listing)?\(/.test(l) && !/^\s*(?:\/\/|\*)/.test(l));
+    assert.ok(calls.length > 0, f);
+    assert.deepEqual(calls.filter((l) => !/readBoard\(\(\) => /.test(l)), [], `${f}: a cancelled board's answer would be used`);
+  }
+});
+
+test('jobbankca: a cancel during a later search is not one failed search', async () => {
+  const jobbankca = await load('jobbankca');
+  const board = new AbortController();
+  let n = 0;
+  const ctx = ctxOf({ fetchText: async () => {
+    if (++n === 1) return '<feed><entry><title>T</title><id>1</id><link href="https://www.jobbank.gc.ca/jobsearch/jobposting/1"/></entry></feed>';
+    board.abort(new Error('board cancelled'));
+    throw new Error('aborted');
+  } });
+  const entry = { name: 'J', jobbankca: { keywords: ['a', 'b', 'c'] } };
+  await assert.rejects(quiet(() => inScope(60_000, () => readBoard(() => jobbankca.fetch(entry, ctx)), board.signal)), /board cancelled/);
+  assert.equal(n, 2, 'no request is sent after the cancel');
+});
+
 test('eightfold: a cancel during either 429 wait throws', async () => {
   const eightfold = await load('eightfold');
   for (const retryAfter of ['1', '7']) { // waited out inside fetchJsonWithRetry, and by the walk
@@ -447,7 +506,7 @@ test('eightfold: a cancel during either 429 wait throws', async () => {
           return { count: 30, positions: range(10).map((i) => ({ id: i, name: `T${i}`, canonicalPositionUrl: `https://acme.eightfold.ai/careers/job/${i}` })) };
         },
       };
-      await assert.rejects(quiet(() => watched(inScope(60_000, () => eightfold.fetch({ name: 'E', careers_url: 'https://acme.eightfold.ai/careers', ...extra }, ctx), board.signal), 3000)), /429/);
+      await assert.rejects(quiet(() => watched(inScope(60_000, () => readBoard(() => eightfold.fetch({ name: 'E', careers_url: 'https://acme.eightfold.ai/careers', ...extra }, ctx)), board.signal), 3000)), (/** @type {any} */ err) => err.name === 'AbortError' || err.status === 429);
     }
   }
 });

@@ -806,11 +806,7 @@ export default {
         // partial. (A query walk already keeps a failed query's pages and
         // moves on through the fetch-error path below.)
         const transientExhausted = query === null && !probing && requestErrors.has(err) && isTransientError(err);
-        // A cancelled board fails whatever the request was doing when the cancel
-        // landed (a wait here, or one inside fetchJsonWithRetry), never a partial.
-        if (currentAbortSignal()?.aborted) {
-          throw err;
-        } else if ((status === 429 || transientExhausted) && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
+        if ((status === 429 || transientExhausted) && (query === null ? all.length > 0 : pagesReadTotal > 0 && !probing)) {
           // Large PCSX tenants rate-limit a sustained walk (measured: Microsoft
           // 429s after ~20 pages at 1 req/s even with backoff). Keep the pages
           // already collected and say the board is partial — never silently.

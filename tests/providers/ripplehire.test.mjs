@@ -187,13 +187,13 @@ test('a failed second page keeps the first page, reported partly read (fetch-err
   assert.equal(warned.length, 1);
 });
 
-test('a re-served full page with a row missing jobSeq still ends the walk (stable fallback key, not a page-position key)', async () => {
+test('a re-served full page with a row missing jobSeq still stops the walk, as a partial read (stable fallback key, not a page-position key)', async () => {
   const page = [...full(0).slice(0, PAGE_SIZE - 1), item(999, { jobSeq: null })];
   const ctx = makeCtx(() => answer(page));
   const jobs = await ripplehire.fetch(entry, /** @type {any} */ (ctx));
   assert.equal(ctx.calls.length, 2);
   assert.equal(jobs.length, PAGE_SIZE - 1);
-  assert.equal(boardTruncation(jobs), null);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page');
 });
 
 test('probe: ctx.maxPages 1 makes one request, and a rejection propagates unwrapped', async () => {

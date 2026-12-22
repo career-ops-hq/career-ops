@@ -530,7 +530,7 @@ return reportWalks(walk.items, 'myprovider', entry.name, [walk.truncated]);
 
 The walk ends only on proof the board is done: an empty page, a page of only
 already-seen ids (an offset the server ignores, or a board that wraps; a
-repeated page whose rows carry no id proves nothing and is partial), or no
+repeated page with any row that carries no id proves nothing and is partial), or no
 next page (`next: null`: no next token, or a short page). `end: '<reason>'`
 ends it for a documented, deliberate early stop (`--since`). A reported
 `total` is not an end (see below); it only sizes `parallel` prefetch.
@@ -542,7 +542,9 @@ an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), a
 later page that fails or comes back without its row list (`fetch-error`,
 `malformed-page`; what was read is kept), and the board running out of time
 (`deadline`: no page is waited for past the point where the board must hand
-back what it read). A cancelled board throws; it never returns a partial. A first-page failure, a failure with nothing read, and any
+back what it read). A walk throws when its board
+is cancelled. A provider that catches it need not check: the scan takes every
+answer through `readBoard()` and drops a cancelled board's. A first-page failure, a failure with nothing read, and any
 failure under a health probe are rethrown unchanged. The helper also paces
 every page after the first (`delayMs`, else `ctx.pageDelayMs`) and retries a
 transient transport failure (not again if your `fetchPage` already used

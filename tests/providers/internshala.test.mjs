@@ -275,7 +275,7 @@ try {
     calls = { n: 0 };
     const linkless = '<div class="container-fluid individual_internship">no link</div>';
     const loop2 = await internshala.fetch({ name: 'Loop' }, { fetchText: async () => { calls.n++; return JSON.stringify({ internship_list_html: cardN(1) + linkless }); }, sleep: async () => {} });
-    if (loop2.length === 1 && calls.n === 2 && !loop2.truncated) pass('fetch() stops on a re-served page holding a card with no detail link');
+    if (loop2.length === 1 && calls.n === 2 && loop2.truncated?.reason === 'repeated-page') pass('fetch() stops on a re-served page holding a card with no detail link, as a partial read');
     else fail(`fetch() looping server with a linkless card: ${loop2.length} rows, ${calls.n} requests`);
   }
 

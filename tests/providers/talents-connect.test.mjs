@@ -376,12 +376,12 @@ test('listingIdentity: the same posting at a second URL is already seen; another
   assert.equal(isOfferSeen(other, seen), false);
 });
 
-test('a re-served full page holding a hit with neither url nor uuid ends the walk (stable fallback key, not a page-position key)', async () => {
+test('a re-served full page holding a hit with neither url nor uuid stops the walk, as a partial read (stable fallback key, not a page-position key)', async () => {
   const full = [...docs(1, 249), doc(9999, { url: undefined, offer_uuid: undefined })];
   const { ctx, calls } = makeCtx({ pages: [result(full, 250)] });
   const jobs = await provider.fetch(entry(), ctx);
   const searches = calls.filter((c) => c.opts?.method === 'POST').length;
-  assert.equal(searches, 2, 'the second, identical page is the end');
+  assert.equal(searches, 2, 'the second, identical page stops the walk');
   assert.equal(jobs.length, 249);
-  assert.equal(boardTruncation(jobs), null);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page');
 });

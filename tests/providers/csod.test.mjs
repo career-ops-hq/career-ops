@@ -266,11 +266,11 @@ try {
     const CSOD_PAGE = 25;
     const legacyBoot = { fetchText: async () => '{"token":"tok.x"}' };
     const full = (from, extra = []) => [...Array.from({ length: CSOD_PAGE - extra.length }, (_, i) => mkReq(from + i, `Job ${from + i}`)), ...extra];
-    // A page re-served with an id-less row: the same row keeps the same progress key, so the walk ends (no-new-ids) instead of running to the ceiling.
+    // A page re-served with an id-less row: the same row keeps the same progress key, so the walk stops there instead of running to the ceiling. Partial: that row may be another posting.
     let calls = 0;
     const repeated = full(1, [{ requisitionId: null, displayJobTitle: 'No id' }]);
     const rep = await csod.fetch({ name: 'R', api: 'https://r.csod.com/ux/ats/careersite/2/home?c=r' }, { ...legacyBoot, fetchJson: async () => { calls++; return { data: { requisitions: repeated } }; } });
-    if (calls === 2 && rep.length === CSOD_PAGE - 1 && !boardTruncation(rep)) pass('csod.fetch() ends on a re-served page that carries an id-less row (stable fallback key)');
+    if (calls === 2 && rep.length === CSOD_PAGE - 1 && boardTruncation(rep)?.reason === 'repeated-page') pass('csod.fetch() stops on a re-served page that carries an id-less row, as a partial read (stable fallback key)');
     else fail(`csod.fetch() re-served id-less page: ${calls} calls, ${rep.length} jobs`);
     // A later page with no requisitions array is a failed page, kept partial; on page 1 it throws.
     calls = 0;
