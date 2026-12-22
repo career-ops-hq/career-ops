@@ -1,0 +1,93 @@
+// tests/jd-years-european.test.mjs — the years a JD asks for, in French, German
+// and Spanish.
+//
+// "Au moins 5 ans d'expérience" states the same bar as "at least 5 years of
+// experience", and the parser returned "none stated" for it. A wrong drop hides a
+// real job, so everything that is not clearly the candidate's bar has to stay unread.
+// Run: node --test tests/jd-years-european.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyYears, parseYearsRequirement } from '../jd-years.mjs';
+
+const STATED = [
+  ["Vous justifiez d'au moins 5 ans d'expérience en développement.", '5+'],
+  ["5 ans d'expérience minimum", '5+'],
+  ['Expérience de 3 à 5 ans sur un poste similaire', '3-5'],
+  ["2 ans à 5 ans d'expérience", '2-5'],
+  ["Entre 3 et 5 ans d'expérience professionnelle", '3-5'],
+  ["Minimum 3 années d'expérience professionnelle", '3+'],
+  ["Avec cinq ans d'expérience, vous êtes autonome.", '5+'],
+  ['Expérience : 5 ans', '5+'],
+  ["5+ ans d’expérience", '5+'],
+  ["5 ans d'expérience minimum, anglais souhaité", '5+'],
+  ["Profil recherché :\n- 4 ans d'expérience", '4+'],
+  ["5 ans d'expérience dont 2 ans en management", '5+'],
+  ['Mindestens 5 Jahre Berufserfahrung', '5+'],
+  ['3-5 Jahre Erfahrung in der Softwareentwicklung', '3-5'],
+  ['Mindestens dreijährige Berufserfahrung', '3+'],
+  ['3-jährige einschlägige Berufserfahrung', '3+'],
+  ['Berufserfahrung von mindestens 3 Jahren', '3+'],
+  ['Sie verfügen über zwei bis vier Jahre Praxiserfahrung.', '2-4'],
+  ['Ihr Profil:\n- 5 Jahre Berufserfahrung', '5+'],
+  ['Al menos 5 años de experiencia', '5+'],
+  ['Experiencia mínima de 3 años', '3+'],
+  ['Mínimo 2 años de experiencia en ventas', '2+'],
+  ['De 3 a 5 años de experiencia', '3-5'],
+  ['Requisitos:\n- Tres años de experiencia', '3+'],
+  ['+2 años de experiencia en roles de HR', '2+'],
+  ['Experiencia previa (al menos 2 años), preferiblemente en un departamento legal', '2+'],
+  ['Bac +5 et 3 ans d\'expérience', '3+'],
+];
+for (const [text, display] of STATED) {
+  test(`stated: ${JSON.stringify(text)}`, () => {
+    const read = parseYearsRequirement(text);
+    assert.equal(read.status, 'stated');
+    assert.equal(read.display, display);
+    assert.equal(read.confident, true);
+  });
+}
+
+const NOT_READ = [
+  "Notre entreprise a 15 ans d'expérience", "Fort de 15 ans d'expérience, Acme est leader.", "Avec plus de 15 ans d'expérience, Acme accompagne ses clients.",
+  "Acme possède 12 ans d'expérience", 'CDD de 2 ans', 'CDD de 2 ans, première expérience souhaitée', "Une équipe d'experts avec 10 ans d'expérience",
+  "Jusqu'à 5 ans d'expérience", "Moins de 3 ans d'expérience", "Diplôme ou 5 ans d'expérience", 'Formation de 3 ans avec expérience en entreprise',
+  "6 mois à 1 an d'expérience", "Bac +5 ans d'expérience",
+  'Seit über 15 Jahren entwickeln wir Software', 'Mit 15 Jahren Erfahrung ist Acme Marktführer.', 'Wir haben 15 Jahre Erfahrung', 'Unser Team hat 12 Jahre Erfahrung',
+  'Dreijährige Ausbildung und Erfahrung im Verkauf', 'Befristet auf 2 Jahre, Berufserfahrung von Vorteil', 'Studium oder 5 Jahre Berufserfahrung', 'Bis zu 3 Jahre Berufserfahrung',
+  'Con 15 años de experiencia, somos líderes.', 'Contrato de 2 años', 'Nuestra empresa tiene 15 años de experiencia', 'Título universitario o 5 años de experiencia', 'Hasta 3 años de experiencia',
+];
+for (const text of NOT_READ) {
+  test(`no bar: ${JSON.stringify(text)}`, () => assert.equal(parseYearsRequirement(text).status, 'none'));
+}
+
+const PREFERRED = [
+  ["Idéalement 5 ans d'expérience", 'pref 5+'], ["5 ans d'expérience souhaités", 'pref 5+'], ["5 ans d'expérience, ce serait un plus", 'pref 5+'],
+  ["Les atouts :\n- 5 ans d'expérience", 'pref 5+'],
+  ['Idealerweise 3 Jahre Berufserfahrung', 'pref 3+'], ['3 Jahre Berufserfahrung, von Vorteil', 'pref 3+'], ['Wünschenswert:\n- 3 Jahre Berufserfahrung', 'pref 3+'],
+  ['Deseable 3 años de experiencia', 'pref 3+'], ['Se valorará:\n- 3 años de experiencia', 'pref 3+'],
+];
+for (const [text, display] of PREFERRED) {
+  test(`preferred: ${JSON.stringify(text)}`, () => assert.equal(parseYearsRequirement(text).display, display));
+}
+
+test('a bar with another way in is shown but never drops', () => {
+  for (const text of ["Débutant accepté ou 5 ans d'expérience", "5 ans d'expérience ou diplôme équivalent", '5 Jahre Berufserfahrung oder eine vergleichbare Qualifikation', 'Berufseinsteiger oder 5 Jahre Berufserfahrung', '5 años de experiencia o formación equivalente']) {
+    assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 1, stretchYears: 0 }), 'out', text);
+  }
+});
+
+test('a figure tied to one skill is not the overall bar', () => {
+  for (const text of ["3 ans d'expérience avec Kubernetes", '3 Jahre Erfahrung mit Kubernetes', '3 años de experiencia con Kubernetes']) {
+    assert.equal(parseYearsRequirement(text).status, 'skill-only', text);
+  }
+});
+
+test('a section the parser does not know shows its bar but never drops', () => {
+  const read = parseYearsRequirement("Missions :\n- 5 ans d'expérience");
+  assert.equal(read.display, '5+');
+  assert.equal(read.confident, false);
+});
+
+test('a clear bar out of reach is out', () => {
+  assert.equal(classifyYears(parseYearsRequirement('Mindestens 8 Jahre Berufserfahrung'), { years: 2, stretchYears: 1 }), 'out');
+});
