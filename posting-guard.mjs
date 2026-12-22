@@ -1989,7 +1989,8 @@ const INTEGRITY_LABEL_LINE = new RegExp(
     + String.raw`(?:clean[*_\x60"'”\]]*(?:[.!,;:][*_\x60]*)?[ \t]*`
     + String.raw`(?:$|(?:no|nothing|none|because|the[ \t]+(?:posting[ \t]+)?guard)\b|[(\[|—–]|-[ \t]|\p{Extended_Pictographic}`
     + String.raw`|(?<=[ \t])[*_\x60]*(?:posting[ \t]+)?legitimacy\b)`
-    + String.raw`|flagged[*_\x60"'”\]]*[ \t]*(?:$|[^\p{L}\p{N}\s*_\x60"'”\]-]|-[ \t]|(?:for|due|because)\b))[^\n]*(?:\n|$)`,
+    + String.raw`|flagged[*_\x60"'”\]]*[ \t]*(?:$|[^\p{L}\p{N}\s*_\x60"'”\]-]|-[ \t]|(?:for|due|because)\b`
+    + String.raw`|(?<=[ \t])[*_\x60]*(?:posting[ \t]+)?legitimacy\b))[^\n]*(?:\n|$)`,
   'gimu',
 );
 // The Legitimacy tier on the same line is not the guard's to drop: only the

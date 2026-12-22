@@ -317,6 +317,7 @@ test('withIntegrityLine keeps the Legitimacy tier written on the verdict\'s line
     ['**Integrity**: clean. **Legitimacy:** Proceed with Caution', '**Legitimacy:** Proceed with Caution'],
     ['| Integrity: clean | Legitimacy: High Confidence |', '| Legitimacy: High Confidence |'],
     ['Integrity — clean; Legitimacy — Suspicious', 'Legitimacy — Suspicious'],
+    ['Integrity: flagged **Legitimacy:** Suspicious', '**Legitimacy:** Suspicious'],
     ['**Integrity:** clean. **Legitimacy:** High Confidence', '**Legitimacy:** High Confidence'],
   ]) {
     assert.equal(withIntegrityLine(`## G) Posting Legitimacy\n${written}\nAfter\n`, findings),
