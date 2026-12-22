@@ -286,10 +286,19 @@ expectInterview('French new slot beside a request', {
 expectInterview('a refused office visit beside "and would like to invite you to a video interview"', {
   body_snippet: 'We cannot invite you to our office and would like to invite you to a video interview.',
 });
+expectInterview('a refused office visit beside "and would like to extend an invitation to a video interview"', {
+  body_snippet: 'We cannot invite you to our office and would like to extend an invitation to a video interview.',
+});
 {
   const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: 'We cannot schedule an interview until you complete the assessment.' });
   if (r.type === 'Need Action') pass('"until you complete the assessment" is still a request');
   else fail(`"until you complete the assessment" is still a request: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+// A prerequisite that names a screen keeps its request; the screen is not an invitation.
+{
+  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: 'We cannot schedule an interview until you complete the assessment for the phone screen.' });
+  if (r.type === 'Need Action' && r.suggestedTrackerUpdate !== 'Interview') pass('"until you complete the assessment for the phone screen" is still a request, not an Interview');
+  else fail(`"until you complete the assessment for the phone screen": got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
 for (const body of [
   'We cannot invite you to our office and will not schedule an interview.',
@@ -320,4 +329,12 @@ expectNotInterview('a meeting prerequisite under a kept "Re: Interview invitatio
     body_snippet: 'Thank you for applying. Nous ne pouvons pas vous rencontrer.' });
   if (r.suggestedTrackerUpdate === 'Interview') pass('an interview_invite signal outranks a French refusal after an English receipt');
   else fail(`an interview_invite signal outranks a French refusal after an English receipt: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+// The signal outranks English receipt wording too, as it does French; without
+// the signal the receipt is still an Auto-confirmation.
+{
+  const withSignal = classifyReply({ from: FROM, subject: 'Your application', signal: 'interview_invite', body_snippet: 'Thank you for applying.' });
+  const without = classifyReply({ from: FROM, subject: 'Your application', body_snippet: 'Thank you for applying.' });
+  if (withSignal.suggestedTrackerUpdate === 'Interview' && without.type === 'Auto-confirmation') pass('an interview_invite signal outranks English receipt wording');
+  else fail(`interview_invite signal over an English receipt: ${withSignal.type} / ${withSignal.suggestedTrackerUpdate}; without the signal ${without.type}`);
 }

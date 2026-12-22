@@ -1029,14 +1029,14 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * @param {string[]} [subjectKeywords] the keywords whose refusal drops the subject
  * @returns {string}
  */
-function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywords) {
+function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywords, options = {}) {
   const find = (kws) => kws.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
     .map((m) => ({ start: m.index, end: m.index + m[0].length })));
-  const refused = refusedInviteSpans(text, find(keywords));
+  const refused = refusedInviteSpans(text, find(keywords), options);
   if (!refused.length) return text;
   const inSubject = (r) => r.start >= subject.start && r.end <= subject.end;
   const refusedInvitation = refused.some((r) => !inSubject(r))
-    && refusedInviteSpans(text, find(subjectKeywords)).some((r) => !inSubject(r));
+    && refusedInviteSpans(text, find(subjectKeywords), options).some((r) => !inSubject(r));
   const blank = refusedInvitation ? [...refused, subject] : refused;
   let out = '';
   let at = 0;
@@ -1194,9 +1194,18 @@ export function classifyReply(cand) {
   // signal outranks the refusal, and the receipt check below reads the subject.
   const frenchDropsSubject = frenchBodyRefuses && keptSubject && signal !== 'interview_invite';
   const liveSubject = frenchDropsSubject ? ' '.repeat(subject.length) : subject;
-  const live = withoutRefusedInvites(`${cand.from || ''}\n${liveSubject}\n${body}`,
-    [...interviewKeywords, ...actionKeywords], { start: subjectAt, end: subjectAt + subject.length }, interviewKeywords);
+  const replyText = `${cand.from || ''}\n${liveSubject}\n${body}`;
+  const subjectSpan = { start: subjectAt, end: subjectAt + subject.length };
+  const live = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan, interviewKeywords);
   const liveLower = live.toLowerCase();
+  // Requests are read with each refusal cut at "until": a prerequisite about an
+  // interview is not an invitation, but "until you complete the assessment for
+  // the phone screen" still asks for the assessment. Without an "until" the two
+  // readings are the same.
+  const requestLower = /\buntil\b/i.test(replyText)
+    ? withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
+      interviewKeywords, { prerequisite: false }).toLowerCase()
+    : liveLower;
 
   // Evidence pass (#6167): a real invite often opens with "thank you for your
   // application". A calendar invite, booking link or proposed time outranks
@@ -1210,7 +1219,7 @@ export function classifyReply(cand) {
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
   // An assessment the reply only mentions as a later step ("si votre profil
   // correspond, nous vous inviterons à un test technique") asks for nothing yet.
-  const isAction = check(actionKeywords, liveLower) || checkFrench(FRENCH_ACTION, outsideCondition);
+  const isAction = check(actionKeywords, requestLower) || checkFrench(FRENCH_ACTION, outsideCondition);
   if (invite.invite && invite.strong > 0 && !isAction) {
     return {
       type: 'Interview',
@@ -1222,9 +1231,9 @@ export function classifyReply(cand) {
   // A French receipt that goes on to invite ("bien reçu votre candidature et
   // aimerions vous proposer un entretien") is the invite, and one that asks for
   // something ("merci de compléter le questionnaire") is a Need Action.
-  // A caller's interview signal outranks French receipt wording, as a French
-  // invitation does.
-  const isAuto = check(autoKeywords)
+  // A caller's interview signal outranks receipt wording in either language,
+  // as a French invitation does.
+  const isAuto = (signal !== 'interview_invite' && check(autoKeywords))
     || (!frenchInvitation && signal !== 'interview_invite' && !isAction && checkFrench(FRENCH_AUTO));
   if (isAuto && !invite.invite) {
     return {
