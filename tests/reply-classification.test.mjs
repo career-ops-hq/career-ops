@@ -57,6 +57,9 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
     'Unfortunately, we cannot currently extend an offer letter.',
     'We will not now be sending you an offer letter.',
     'Unfortunately, we won\u2019t be sending you an offer letter.',
+    'Unfortunately, we will not be extending an offer, as decided by our hiring committee.',
+    'Through no fault of yours, we cannot extend an offer, a decision made by the marketing team.',
+    'We cannot send you an offer letter by email. We will not be extending you an offer letter.',
   ]) {
     const noOffer = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(noOffer.type, 'Rejected', body);
@@ -95,6 +98,8 @@ test('classifyReply - a bare "unfortunately" is not a rejection (#9082)', () => 
   for (const body of [
     'We cannot send you an offer letter by email. Your job offer is available in the portal.',
     'We cannot extend an offer until your references are checked.',
+    'We cannot send you an offer letter by the end of the week.',
+    'We are unable to send an offer letter through our portal.',
   ]) {
     const limited = classifyReply({ from: 'careers@acme.com', subject: 'Your application to Acme', body_snippet: body });
     assert.equal(limited.suggestedTrackerUpdate, 'Needs Review', body);

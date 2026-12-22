@@ -888,8 +888,13 @@ export function classifyReply(cand) {
   // letter" still contains 'offer letter', so it has to be caught here. Other
   // words in between read the other way: "we can't wait to send you an offer".
   // A limit on how or when it is sent ("by email", "until Monday") is not a
-  // refusal, so that wording goes to review below.
+  // refusal, so that wording goes to review below. "By" needs a channel or a
+  // date after it: "no offer, as decided by our committee" is still a refusal.
   const negatedOffer = /\b(?:not|cannot|can't|won't|unable to)(?:\s+(?:be|able|to|going|in|a|position|currently|presently|now))*\s+(?:send|sending|extend|extending|make|making)\s+(?:you\s+)?an?\s+offer\b/;
+  const offerLimit = new RegExp('\\b(?:until|unless|before|without|via)\\b'
+    + '|\\b(?:by|through|over)\\s+(?:(?:the|our|your|an?|regular)\\s+)*(?:e-?mail|mail|post|phone|fax|text|sms|portal|docusign'
+    + '|today|tonight|tomorrow|end|\\d+|(?:mon|tues|wednes|thurs|fri|satur|sun)day'
+    + '|january|february|march|april|may|june|july|august|september|october|november|december)\\b');
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
@@ -934,10 +939,10 @@ export function classifyReply(cand) {
   const sentences = [subject, ...splitSentences(body)].map(sentence => sentence.toLowerCase());
   const negation = /\b(?:not|never|cannot|unable)\b|\bno\b(?!\s+later\s+than\b)|n't\b/;
   const refusals = sentences.map(sentence => sentence.match(negatedOffer)).filter(Boolean);
-  const limitedRefusal = refusals.some(match =>
-    /\b(?:by|via|through|over|until|before|unless|without)\b/.test(match.input.slice(match.index + match[0].length)));
-  const refusesOffer = refusals.length > 0 && !limitedRefusal;
-  if (refusesOffer) evidence.push(refusals[0][0]);
+  // One plain refusal decides it, even beside a limited one.
+  const plainRefusal = refusals.find(match => !offerLimit.test(match.input.slice(match.index + match[0].length)));
+  const refusesOffer = Boolean(plainRefusal);
+  if (refusesOffer) evidence.push(plainRefusal[0]);
   const rejectionPhrases = classifyEmail(`${subject} ${body}`);
   const hasRejectionPhrases = rejectionPhrases.phraseStrength === 'strong'
     && rejectionPhrases.classification === 'rejection';
@@ -958,7 +963,7 @@ export function classifyReply(cand) {
   // at this stage, be sending an offer letter") could go either way. It goes to
   // review rather than proposing Offer or Rejected on a guess.
   const offerSentences = sentences.filter(sentence => offerKeywords.some(kw => sentence.includes(kw.toLowerCase())));
-  if (signal !== 'offer' && (limitedRefusal || offerSentences.some(sentence => negation.test(sentence)))) {
+  if (signal !== 'offer' && (refusals.length > 0 || offerSentences.some(sentence => negation.test(sentence)))) {
     return {
       type: 'Unknown',
       evidence: Array.from(new Set([...evidence, 'negated offer wording'])),
