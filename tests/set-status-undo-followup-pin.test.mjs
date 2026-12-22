@@ -170,11 +170,16 @@ test('an undo stopped after any of its writes is finished by running it again', 
       for (const file of ['follow-ups.md', 'applications.md']) {
         const s = applied(options);
         try {
-          const stop = `fs.renameSync = (from, to) => { rename(from, to); if (String(to).endsWith('${file}')) process.kill(process.pid, 'SIGKILL'); };`;
+          const stop = `fs.renameSync = (from, to) => { rename(from, to); if (String(to).endsWith('${file}')) { fs.writeSync(1, 'KILLED'); process.kill(process.pid, 'SIGKILL'); } };`;
+          const pins = s.followupsText();
           const stopped = s.runPatched(stop, ['--row', '7', '--undo']);
           // That undo never writes follow-ups.md.
-          if (options.chosen && file === 'follow-ups.md') continue;
-          assert.ok(stopped.signal === 'SIGKILL' || stopped.status === 1, describeSpawn(stopped)); // 1 on Windows
+          if (options.chosen && file === 'follow-ups.md') {
+            assert.equal(stopped.status, 0, describeSpawn(stopped));
+            assert.equal(s.followupsText(), pins);
+            continue;
+          }
+          assert.match(stopped.stdout, /KILLED$/, describeSpawn(stopped));
           const again = s.run(['--row', '7', '--undo', '--json']);
           assert.equal(again.status, 0, describeSpawn(again));
           assert.equal(JSON.parse(again.stdout).newStatus, 'Evaluated');
