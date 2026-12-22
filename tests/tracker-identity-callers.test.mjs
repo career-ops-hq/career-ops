@@ -77,9 +77,10 @@ test('a #section on a report link names the same report', t => {
 });
 
 test('a posting URL is read from a report linked with a #section', t => {
+  // Evaluated rows, so only the two different URLs can keep them apart.
   const rows = [
-    { Status: 'Applied', Report: '[42](reports/042-fernhollow.md#evaluation)' },
-    { Status: 'Applied', Report: '[42](reports/042-fernhollow.md)', URL: 'https://jobs.example.com/openings/77' },
+    { Report: '[42](reports/042-fernhollow.md#evaluation)' },
+    { Report: '[42](reports/042-fernhollow.md)', URL: 'https://jobs.example.com/openings/77' },
   ];
   const files = { '042-fernhollow.md': '# R\n\n**URL:** https://jobs.example.com/openings/41\n' };
   assert.deepEqual(dedup(t, rows, [], files), [1, 2]);
