@@ -619,6 +619,28 @@ function calledOff(body, index) {
   return false;
 }
 
+// The same in German: "abgesagt", "verschoben".
+const CALLED_OFF_GERMAN = /\b(?:abgesagt|absagen|verschoben|verschieben)\b/i;
+
+/**
+ * The interview date `--apply` writes to the tracker. The date in the interview
+ * wording comes first. Otherwise it is the day of the time the evidence pass
+ * found, which reads formats extractInterviewDate() does not ("11.01.2027 at
+ * 14:00"). That pass does not read call-offs, so an email that calls anything
+ * off gets no date from it.
+ *
+ * @param {{inviteEvidence?: {when?: string}}} result - analyzeInvite() output.
+ * @param {string} text - The email the result was read from.
+ * @returns {string|null} YYYY-MM-DD
+ */
+export function trackerInterviewDate(result, text) {
+  const date = extractInterviewDate(text);
+  if (date) return date;
+  const body = String(text ?? '').replace(NOT_CALLED_OFF, ' ');
+  if (CALLED_OFF.test(body) || CALLED_OFF_GERMAN.test(body)) return null;
+  return result.inviteEvidence?.when?.slice(0, 10) || null;
+}
+
 function scheduleDate(candidate) {
   // Keep a time abbreviation intact when it leads into a date.
   const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
@@ -1751,7 +1773,7 @@ if (isMainModule(import.meta.url)) {
 
       let applyResult;
       if (result.classification === 'invite') {
-        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: extractInterviewDate(text) }, {
+        applyResult = applyInviteStatus(target.appNumber, { ...result.signals, date: trackerInterviewDate(result, text) }, {
           expectStatus: target.status,
           expectRow: trackerRowIdentity(trackerRows.find(row => row.num === target.appNumber)),
         });
