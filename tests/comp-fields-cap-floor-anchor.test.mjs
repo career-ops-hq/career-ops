@@ -1,0 +1,78 @@
+// parseCompText reads a cap or floor word ("up to", "max", "from", "minimum", "+")
+// only when it is said of the pay figure. The words used to count anywhere in the
+// text, so "£45,000, up to 25 days holiday" lost its minimum and "$150,000 a year,
+// work from home" its maximum.
+// Run: node --test tests/comp-fields-cap-floor-anchor.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+import { clearsFloor, payRecord } from '../lib/pay-record.mjs';
+
+const read = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.upTo, p.floorOnly];
+};
+const exact = (n) => [n, n, false, false];
+const cap = (n) => [null, n, true, false];
+const floor = (n) => [n, null, false, true];
+
+test('a cap word about something else leaves the pay exact', () => {
+  assert.deepEqual(read('£45,000, up to 25 days holiday'), exact(45000));
+  assert.deepEqual(read('$150,000 + up to 20% bonus'), exact(150000));
+  assert.deepEqual(read('Up to 10% travel. Salary $150,000'), exact(150000));
+  assert.deepEqual(read('$150,000, max 2 days in the office'), exact(150000));
+});
+
+test('a floor word about something else leaves the pay exact', () => {
+  assert.deepEqual(read('$150,000 a year, work from home'), exact(150000));
+  assert.deepEqual(read('Work from home: $150,000'), exact(150000));
+  assert.deepEqual(read('$150,000 per year, 401(k) from day one'), exact(150000));
+  assert.deepEqual(read('£45,000, minimum 2 years experience'), exact(45000));
+  assert.deepEqual(read('£45,000 minimum term 12 months'), exact(45000));
+  assert.deepEqual(read('$55/hr minimum 6 months'), exact(55));
+});
+
+test('a plus that leads to the next item, or follows another number, is not a floor', () => {
+  assert.deepEqual(read('$150,000 + equity'), exact(150000));
+  assert.deepEqual(read('£45k+bonus'), exact(45000));
+  assert.deepEqual(read('£80,000 + bonus + 14% pension'), exact(80000));
+  assert.deepEqual(read('$150,000, 5+ years of experience'), exact(150000));
+});
+
+test('a cap said of the pay is still a cap', () => {
+  for (const text of [
+    'up to $150,000', 'Up to a maximum base salary of $150,000', 'up to a competitive $150,000',
+    'up to USD 150,000', 'up to approx. $150,000', '**Up to:** $150,000', 'as high as $150,000',
+    'Maximum base salary for this role is $150,000', 'Salary (max): $150,000', 'max. $150,000',
+    '$150,000 max', '$150,000 per year (maximum)', '$150,000 is the maximum',
+    // What follows does not change it.
+    'up to $150,000 + equity', 'up to $150,000, 5+ years', 'Base up to $150k, work from home',
+  ]) assert.deepEqual(read(text), cap(150000), text);
+});
+
+test('a floor said of the pay is still a floor', () => {
+  for (const text of [
+    'from $120,000', 'Starting salary from $120,000', 'starting at a base salary of $120,000',
+    'at least $120,000', 'a minimum of $120,000', 'min. $120,000', 'from only $120,000',
+    '$120,000 minimum', '$120,000 per year (min)', '$120,000+', '$120,000+ per year', '$120k +',
+    '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', 'USD 120,000+', '$120,000+ equity', 'From $120,000, up to 25 days holiday',
+  ]) assert.deepEqual(read(text), floor(120000), text);
+});
+
+test('the pay record keeps both sides, so a floor above the pay is a clear no', () => {
+  const record = (text) => {
+    const p = parseCompText(text);
+    return payRecord({
+      comp_min: p.min, comp_max: p.max, comp_currency: p.currency, comp_period: p.period,
+      comp_type: p.type, comp_source: 'jd_stated',
+    }, { text });
+  };
+  const equity = record('$150,000 + equity');
+  assert.deepEqual([equity.pay_min, equity.pay_max, equity.pay_mid], [150000, 150000, 150000]);
+  assert.equal(clearsFloor(equity, 160000), false);
+  assert.equal(record('$150,000, up to 25 days holiday').pay_min, 150000);
+  // An open-ended floor stays unknown.
+  assert.equal(clearsFloor(record('$150,000+'), 160000), null);
+});
