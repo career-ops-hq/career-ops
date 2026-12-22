@@ -166,3 +166,17 @@ test('a slot stays authoritative beside alternatives, unassigned codes and work 
   assert.equal(countrySlot('Modena, MO, EU')?.code, 'eu');
   assert.equal(countrySlot('Arlington, VA, DC'), null, 'DC is no country');
 });
+
+// A slot that resolves to no country keeps its city's evidence, and a resolved
+// slot rules out only its own city, not a place before a spaced dash.
+test('a slot rules out only the city it ends, and only when it names a country', () => {
+  const us = homeCountryCodes(['United States']);
+  assert.equal(namesPlaceOutsideHome('Berlin, BE, EU', us), true, 'Berlin still names Germany');
+  const usRemote = buildLocationFilter({ allow: ['Remote', 'United States'] });
+  assert.equal(usRemote('Berlin, BE, EU', undefined, 'Engineer - Remote'), false);
+  const uk = homeCountryCodes(['United Kingdom']);
+  assert.equal(namesPlaceOutsideHome('London - Paris, Île-de-France, FR', uk), false, 'London before the dash is still England');
+  assert.equal(namesPlaceOutsideHome('London, ON, CA', uk), true);
+  assert.equal(namesPlaceOutsideHome('Madrid, MD - Remote, ES', us), true);
+  assert.equal(namesPlaceOutsideHome('Remote - Toronto, ON, CA', us), true);
+});

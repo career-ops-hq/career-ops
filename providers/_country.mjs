@@ -673,9 +673,16 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
       const slot = countrySlot(place);
       if (!slot || slot.code === 'us' || !countrySlot(withoutCityCountryCode(place, slot.code))) continue;
       const code = isoCountryCode(slot.code);
-      if (code) named.push([code]);
       pieces[i] = stripWorkMode(slot.head).replace(/[\s()[\]\u2013\u2014-]+$/u, '').replace(/,\s*\p{L}{2}\s*$/u, '');
-      cityPieces[i] = '';
+      // An unresolved code ("Berlin, BE, EU") names no country, so its city still
+      // counts. A resolved one rules out the city it ends, not a place before a
+      // spaced dash ("London - Paris, Île-de-France, FR"); a dash before a work
+      // mode ("Madrid, MD - Remote, ES") is no such boundary.
+      if (!code) continue;
+      named.push([code]);
+      const before = [...slot.head.matchAll(/\s-\s/g)]
+        .filter((m) => withoutWorkModeWords(slot.head.slice(m.index + m[0].length).split(/,|\s-\s/)[0])).at(-1);
+      cityPieces[i] = before ? slot.head.slice(0, before.index) : '';
     }
     const stateText = pieces.join('');
     const stateRegions = withoutForeignRegionCode(stateText);
