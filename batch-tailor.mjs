@@ -7,6 +7,7 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { resolveCliLaunch } from './lib/agent-launch.mjs';
+import { findReportName } from './lib/output-names.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 // CAREER_OPS_BATCH_STATE overrides the batch-state.tsv path — the same override
@@ -114,7 +115,10 @@ for (let i = 0; i < toProcess.length; i++) {
   console.log(`\n[${i + 1}/${toProcess.length}] Tailoring CV for Report ${job.reportNum} (Score: ${job.score}) — ${job.url}`);
   
   // Try to find the local report file to pass to the agent
-  const matchingReport = reports.find(f => f.startsWith(`${job.reportNum}-`) && f.endsWith('.md'));
+  // One matcher for every report-number lookup: it accepts the padded file the
+  // tracker stores as `042-…` for an unpadded row number, and returns nothing
+  // when two reports share the number instead of picking the first.
+  const matchingReport = findReportName(job.reportNum, reports);
   // Absolute, for the same reason as modes/pdf.md below: with a split data
   // root, a bare `reports/...` points the worker at the code checkout, where
   // the report does not exist.
