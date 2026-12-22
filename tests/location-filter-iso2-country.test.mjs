@@ -42,6 +42,9 @@ const PLACES = [
   ['Dallas, US', 'United States'],
   ['Vancouver, US', 'United States'],
   ['Amsterdam, NL', 'Netherlands'],
+  ['Remote, FR', 'France'],
+  ['Hybrid, UK', 'United Kingdom'],
+  ['Austin, TX; Remote, FR', 'France'],
 ];
 
 // The code is the region of another country, not the country it also names.
@@ -52,6 +55,11 @@ const REGION_PLACES = [
   ['Adelaide, SA', 'Saudi Arabia'],
   ['Berlin, BE', 'Belgium'],
   ['München, BY', 'Belarus'],
+  ['Muenchen, BY', 'Belarus'],
+  ['Munich, BY', 'Belarus'],
+  ['Remote, NL', 'Netherlands'],
+  ['Remote, TN', 'Tunisia'],
+  ['Australia - Remote, VC', 'St. Vincent & Grenadines'],
   ['Toronto, ON', 'Canada'],
 ];
 
@@ -99,6 +107,7 @@ test('placeCountryCodes: the country a place ends in, never a US state', () => {
   assert.deepEqual(placeCountryCodes('Toronto, ON, CA · Austin, TX'), ['CA']);
   assert.deepEqual(placeCountryCodes('Ottawa, ON, CAN'), ['CA']);
   assert.deepEqual(placeCountryCodes('Austin TX, US'), ['US']);
+  assert.deepEqual(placeCountryCodes('Remote, US'), [], 'left to the bare US label rule in scan.mjs');
   for (const [place] of US_PLACES) assert.deepEqual(placeCountryCodes(place), [], place);
   for (const none of ['', 'Remote', null, undefined, 42]) assert.deepEqual(placeCountryCodes(none), [], String(none));
 });

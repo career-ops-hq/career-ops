@@ -10,6 +10,7 @@
 // location-normalize.mjs imports this module too. Its table is read only
 // inside functions (usStateName below), so either module can load first.
 import { USPS_STATES } from '../lib/location-normalize.mjs';
+import { locationNameVariants } from './_location-names.mjs';
 
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
 
@@ -555,22 +556,35 @@ function foreignSlotEvidence(slot, code) {
   // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
   return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
 }
+// The well-known cities of the countries above in every spelling boards print
+// ("Muenchen", "Cologne"), to tell a city's own region from a country.
+const CITY_SPELLINGS = new Map([...SLOT_REGIONS.keys()].map((country) => {
+  const names = PLACE_ALIASES.filter(([code]) => code === country)
+    .flatMap(([, name]) => locationNameVariants(name)).map(name => escape(fold(name)));
+  return [country, new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...new Set(names)].join('|')})(?![\\p{L}\\p{N}])`, 'u')];
+}));
 // The country of a place that is only a city and a code: "Paris, FR", "Dublin, IE",
 // "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
 // that is also a region is read only when it is clearly the country. "St. John's, NL"
 // and "Adelaide, SA" are how Canadian and Australian places are written, so NL, PE,
 // SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium. A
 // known city's own code ("Amsterdam, NL") is read by CITY_BEFORE_OWN_CODE.
-function cityCountryCode(segment) {
-  const parts = segment.split(',').filter((part) => withoutWorkModeWords(part));
-  if (parts.length !== 2) return '';
-  const token = withoutWorkModeWords(parts[1]);
+// A work mode can stand for the city ("Remote, FR"), except after a dash, where the
+// code belongs to the country before it: "Australia - Remote, VC" is Victoria.
+// "Remote, US" is left to scan.mjs, which reads it with the posting's work mode.
+function cityCountryCode(segment, afterDash) {
+  const written = segment.split(',');
+  const parts = written.filter((part) => withoutWorkModeWords(part));
+  const workModeOnly = parts.length === 1 && withoutWorkModeWords(written[0]) === '' && written[0].trim() !== '';
+  if (parts.length !== 2 && (!workModeOnly || afterDash)) return '';
+  const token = withoutWorkModeWords(parts.at(-1));
   if (!/^[a-z]{2}$/.test(token) || USPS_STATE_CODES.has(token)) return '';
   const code = token === 'uk' ? 'GB' : token.toUpperCase();
   if (!isAssignedCountryCode(code) || SLOT_REGIONS.get('CA').has(token) || token === 'sa') return '';
+  if (workModeOnly) return code === 'US' ? '' : code;
   const city = fold(parts[0]);
   for (const [country, regions] of SLOT_REGIONS) {
-    if (regions.has(token) && (CITIES_OF_COUNTRY.get(country)?.test(city)
+    if (regions.has(token) && (CITY_SPELLINGS.get(country).test(city)
       || AMBIGUOUS_CITIES.some(c => c.codes.includes(country) && c.match.test(city)))) return '';
   }
   return code;
@@ -581,10 +595,12 @@ export function placeCountryCodes(location) {
   // A spaced dash between two addresses ends a place, as in REGION_BEFORE_COUNTRY:
   // "Toronto, ON, CA - Austin, TX" is two places, and "Toronto, ON, CA - Hybrid"
   // keeps its slot in the first.
-  for (const segment of location.split(/[;·|/]|\s(?:or|and|&)\s|\s[–—-]\s/)) {
+  const pieces = location.split(/([;·|/]|\s(?:or|and|&)\s|\s[–—-]\s)/);
+  for (let i = 0; i < pieces.length; i += 2) {
+    const segment = pieces[i];
     const slot = countrySlot(segment);
     if (!slot) {
-      const code = cityCountryCode(segment);
+      const code = cityCountryCode(segment, /[–—-]/.test(pieces[i - 1] ?? ''));
       if (code) codes.add(code);
       continue;
     }
