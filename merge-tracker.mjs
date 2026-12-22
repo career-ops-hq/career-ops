@@ -921,7 +921,8 @@ export async function mergeTracker(options = {}) {
     const asStored = String(existingNotes ?? '').trim();
     return holds(asStored) || holds(asStored
       .replace(/;\s*Location:[^;]*/gi, '')
-      .replace(/\s*Report:\s*\[\d+\]\([^)]*\)/gi, '')
+      // A report file name may hold one level of parentheses: `(senior)`.
+      .replace(/\s*Report:\s*\[\d+\]\((?:[^()]|\([^()]*\))*\)/gi, '')
       .trim());
   }
 
@@ -2761,17 +2762,23 @@ export async function mergeTracker(options = {}) {
           );
           const recordsReport = reportNum != null && reportNum !== oldReportNum;
           const provenMatch = reportNumMatched || dupReason === 'url';
+          // The cell must read back as the same posting: cell() rewrites a `|`
+          // in a URL to ` / `, and a key that changes on the way in is worse
+          // than the one the row has.
+          const urlRoundTrips = Boolean(normalizeUrl(addition.url))
+            && normalizeUrl(extractCellUrl(formatUrlCell(addition.url))) === normalizeUrl(addition.url);
           const fillUrl = COLMAP.url != null && provenMatch
             && (isUnsetUrlCell(duplicate.url) || isAggregatorUrl(duplicate.url))
-            && Boolean(normalizeUrl(addition.url)) && !isAggregatorUrl(addition.url);
+            && urlRoundTrips && !isAggregatorUrl(addition.url);
           const identityNotes = [];
           if (provenMatch) {
-            const jdRef = jdReferenceNote(addition.notes);
-            if (jdRef && !jdReferenceNote(duplicate.notes)) identityNotes.push(`JD: ${jdRef}`);
-            // Read without the JD clause: a file name such as `acme-job-1234.md`
-            // reads as a req number of its own.
+            // The req number goes first: the reader takes the first req-like
+            // token in Notes, and a JD file name such as `acme-job-1234.md` reads
+            // as one. It is read here with the JD clause removed for that reason.
             const req = String(addition.notes ?? '').replace(/JD:\s*local:jds\/[^\s;|]+/g, '').match(REQ_NUMBER_RE);
             if (req && !extractReqNumber(duplicate.notes)) identityNotes.push(req[0].trim());
+            const jdRef = jdReferenceNote(addition.notes);
+            if (jdRef && !jdReferenceNote(duplicate.notes)) identityNotes.push(`JD: ${jdRef}`);
           }
           if (fillUrl) {
             console.log(`   ↳ ${isUnsetUrlCell(duplicate.url) ? 'filled' : 'replaced'} #${duplicate.num}'s `
@@ -2791,7 +2798,18 @@ export async function mergeTracker(options = {}) {
               + 'add them with set-status --note if they still apply',
             );
           }
-          const writeNote = recordsReport && !recorded;
+          // Only a URL match proves a different report is this posting's
+          // history (a report or report-file match means the same report). Any
+          // other match is a guess, so the report is not attested on the row:
+          // verify-pipeline then lists it as an orphan, where it can be reviewed.
+          const writeNote = recordsReport && !recorded && provenMatch;
+          if (recordsReport && !recorded && !provenMatch) {
+            console.warn(
+              `⚠️  ${file}: report ${reportNum} was not linked to #${duplicate.num}: the match is not by its URL `
+              + 'or report, so it may be a different posting; verify-pipeline will list the report as an orphan '
+              + '(the TSV is kept in merged/)',
+            );
+          }
           if (writeNote || fillUrl || identityNotes.length) {
             // A clause after a trailing Location label is joined with `; `, as
             // mergeNotes() does: the dashboard reads the label to the next `;`.

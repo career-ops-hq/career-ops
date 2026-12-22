@@ -5,6 +5,7 @@
 // `Re-eval` marker.
 import { pass, fail, isolatedBatchStatePath } from './helpers.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
+import { extractCellUrl, extractReqNumber } from '../tracker-parse.mjs';
 import assert from 'node:assert';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -77,7 +78,7 @@ function rows(env) {
 }
 function cells(row) {
   const c = row.split('|').map((s) => s.trim());
-  return { num: c[1], date: c[2], score: c[5], status: c[6], report: c[8], notes: c[9] };
+  return { num: c[1], date: c[2], score: c[5], status: c[6], report: c[8], notes: c[9], url: extractCellUrl(c[10]) };
 }
 function archived(env) {
   const dir = join(env.addDir, 'merged');
@@ -519,8 +520,8 @@ ok('an older evaluation of the row\'s own report replaces an aggregator URL with
     const run = runMerge(env);
     assert.equal(run.status, 0, run.output);
     const line = rows(env)[0];
-    assert.ok(line.includes(URL), `the employer URL is not the key:\n${line}`);
-    assert.ok(!line.includes('linkedin.com'), `the aggregator URL is still the key:\n${line}`);
+    assert.equal(cells(line).url, URL, `the employer URL is not the key:\n${line}`);
+    assert.ok(!line.includes('linkedin.com'), `the aggregator URL is still on the row:\n${line}`);
     assert.equal(cells(line).score, '4.2/5');
     assert.equal(cells(line).date, '2026-12-09');
   } finally { cleanup(env); }
@@ -540,6 +541,7 @@ ok('an older evaluation of a pasted JD keeps its JD reference and req number on 
     assert.equal(row.score, '4.2/5');
     assert.match(row.notes, /JD: local:jds\/fixture-co-job-1234\.md/);
     assert.match(row.notes, /Req #R4455/);
+    assert.equal(extractReqNumber(row.notes), 'R4455', `the row reads another req number: ${row.notes}`);
     assert.doesNotMatch(row.notes, /job-1234\.md\. job-1234|first pass|Re-eval/);
     assert.match(run.output, /its notes, other than what identifies the posting, were not written to #9/);
     // The same TSV again records nothing more.
@@ -547,5 +549,71 @@ ok('an older evaluation of a pasted JD keeps its JD reference and req number on 
     unarchive(env, '9-fixture-co.tsv');
     assert.equal(runMerge(env).status, 0);
     assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('a replay with a report file name in parentheses and no Report column leaves the tracker unchanged', () => {
+  const env = makeEnv();
+  try {
+    writeFileSync(env.tracker, ['# Applications Tracker', '',
+      '| # | Date | Company | Role | Score | Status | PDF | Notes | URL |', '|---|---|---|---|---|---|---|---|---|', ''].join('\n'));
+    writeFileSync(join(env.addDir, '7-fixture-co.tsv'), `${TSV_HEADER}\n${[7, '2026-12-07', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
+      '[7](reports/007-fixture-co-(senior)-lead.md)', 'Remote', URL].join('\t')}\n`);
+    assert.equal(runMerge(env).status, 0);
+    const once = readFileSync(env.tracker, 'utf-8');
+    assert.match(once, /Report: \[7\]\([^|]*\(senior\)-lead\.md\)/);
+    unarchive(env, '7-fixture-co.tsv');
+    const again = runMerge(env);
+    assert.equal(again.status, 0, again.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation whose URL would not read back keeps the row\'s aggregator URL and says so', () => {
+  const env = makeEnv();
+  try {
+    const linkedin = 'https://www.linkedin.com/jobs/view/4000004';
+    const piped = 'https://jobs.lever.co/fixture-co/0a1b2c3d-1111-2222-3333-444455556666?team=eng|ml';
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9).replace(/\| — \|$/, `| ${linkedin} |`)]);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-05', score: '3.0/5', report: 9, url: piped });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(row.url, linkedin);
+    assert.equal(row.score, '4.2/5');
+    assert.match(run.output, /its URL .*team=eng\|ml was not applied to #9/);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation that puts its req number before its JD file name keeps that req number readable', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '9-fixture-co.tsv', {
+      num: 9, date: '2026-12-05', score: '3.0/5', report: 9, url: '',
+      notes: 'Req #R4455; JD: local:jds/fixture-co-job-1234.md',
+    });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const row = cells(rows(env)[0]);
+    assert.equal(extractReqNumber(row.notes), 'R4455', `the row reads another req number: ${row.notes}`);
+    assert.match(row.notes, /JD: local:jds\/fixture-co-job-1234\.md/);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation matched only by company and title keeps the row and does not attest its report', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: 5, url: '' });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const all = rows(env);
+    assert.equal(all.length, 1, all.join('\n'));
+    const row = cells(all[0]);
+    assert.equal(row.score, '4.2/5');
+    assert.match(row.report, /^\[9\]/);
+    assert.doesNotMatch(row.notes, /Superseded report \[5\]/);
+    assert.match(run.output, /report 5 was not linked to #9: the match is not by its URL or report/);
   } finally { cleanup(env); }
 });
