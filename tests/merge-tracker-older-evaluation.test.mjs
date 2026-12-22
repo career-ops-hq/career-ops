@@ -404,5 +404,22 @@ ok('a replay that brings an aggregator URL joins its sighting after a trailing L
     assert.match(row, /jobs\.lever\.co\/fixture-co/);
     assert.match(notes, /Location: Remote \(US\); Also listed at /);
     assert.doesNotMatch(notes, /Re-eval/);
+    // The same TSV once more: the sighting is already recorded.
+    const once = readFileSync(env.tracker, 'utf-8');
+    renameSync(join(env.addDir, 'merged', '7-again.tsv'), join(env.addDir, '7-again.tsv'));
+    const third = runMerge(env);
+    assert.equal(third.status, 0, third.output);
+    assert.equal(readFileSync(env.tracker, 'utf-8'), once);
+  } finally { cleanup(env); }
+});
+
+ok('a re-evaluation whose note appears only after a colon in ordinary text still records the note', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [reportRow(5, '2026-12-05', '4.0/5', 5, 'Not eligible: Remote')]);
+    addTsv(env, '9-fixture-co.tsv', { num: 9, date: '2026-12-09', score: '4.2/5', report: 9, notes: 'Remote' });
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    assert.match(cells(rows(env)[0]).notes, /Re-eval 2026-12-09 \(4→4\.2\): Remote$/);
   } finally { cleanup(env); }
 });

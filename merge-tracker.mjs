@@ -873,7 +873,9 @@ export async function mergeTracker(options = {}) {
     const clause = (s) => s.replace(/\.+$/, '').trim();
     const incomingClause = clause(incoming);
     const isRepeat = incoming !== '' && prev.split(/\.\s+/).map(clause)
-      .some(c => c === incomingClause || c.endsWith(`: ${incomingClause}`));
+      .some(c => c === incomingClause
+        || (c.endsWith(`: ${incomingClause}`)
+          && REEVAL_MARKER_END_RE.test(c.slice(0, c.length - incomingClause.length))));
     const tail = incoming && !isRepeat ? `${marker}: ${incoming}` : marker;
     // The dashboard reads a Location label through the next semicolon.
     // Preserve the entire place name, including punctuation such as "D.C.".
@@ -927,7 +929,8 @@ export async function mergeTracker(options = {}) {
    * is still in the linked report's URL header.
    *
    * "Already records it" is a whole clause, split on the '. ' separator that
-   * mergeNotes() joins with, not a substring: `…/jobs/view/4001` is inside
+   * mergeNotes() joins with, or the '; ' that follows a trailing Location
+   * label, not a substring: `…/jobs/view/4001` is inside
    * `…/jobs/view/40010`, and the two are different listings. The clause counts
    * bare or in the `{marker}: {text}` form mergeNotes() writes an addition's
    * own Notes in, the same two forms its repeat check accepts.
@@ -939,7 +942,7 @@ export async function mergeTracker(options = {}) {
   function aggregatorSightingNote(notes, url) {
     const note = [`Also listed at ${url}`, `Also listed at ${new URL(url).hostname}`]
       .find((candidate) => !extractReqNumber(candidate)) ?? 'Also listed on an aggregator board';
-    const recorded = String(notes ?? '').split(/\.\s+/).map((c) => c.replace(/\.+$/, '').trim())
+    const recorded = String(notes ?? '').split(/[.;]\s+/).map((c) => c.replace(/\.+$/, '').trim())
       .some((c) => c === note || c.endsWith(`: ${note}`));
     return recorded ? '' : note;
   }
