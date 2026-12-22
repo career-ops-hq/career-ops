@@ -285,8 +285,8 @@ globalThis.fetch = async (input) => {
 `);
     const result = runJson(root, preload, ['--json']);
     const data = (name) => (existsSync(join(root, 'data', name)) ? readFileSync(join(root, 'data', name), 'utf-8') : '');
-    assert.ok(data('pipeline.md').includes(url), describeSpawn(result));
-    assert.ok(data('scan-history.tsv').includes(url), describeSpawn(result));
+    assert.equal(data('pipeline.md').split(url).length, 2, describeSpawn(result));
+    assert.equal(data('scan-history.tsv').split(url).length, 2, describeSpawn(result));
     assert.equal(result.status, 0, describeSpawn(result));
     assert.deepEqual(JSON.parse(result.stdout).added_urls, [url]);
     assert.ok(result.stderr.includes(`could not ${warning} ${file}: ENOSPC`), describeSpawn(result));

@@ -624,7 +624,7 @@ test('index_per_company: held offers that could not be saved are not called save
   assert.equal(since[1], since[0]);
   assert.ok(savedState, 'the second scan moved the place on');
   // The company's kept offer is in the pipeline now, so this one fits under the limit.
-  assert.ok(`${pipeline}${heldAfter ?? ''}`.includes(MORE_URL), describeSpawn(again));
+  assert.equal(`${pipeline}${heldAfter ?? ''}`.split(MORE_URL).length, 2, describeSpawn(again));
   assert.equal(pipeline.split(NEW_URL).length, 2);
 });
 
