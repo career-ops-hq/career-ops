@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractJdComp, profileFloor, scoreComp } from '../prescore.mjs';
+import { parseCompText } from '../lib/comp-fields.mjs';
 import { compensationPeriod } from '../providers/_salary-text.mjs';
 
 test('a "pcm" or "per calendar month" figure is not annual pay', () => {
@@ -147,4 +148,20 @@ test('a blank line anywhere in the PCM match separates it from the amount', () =
     assert.equal(comp.nonAnnual, null, text);
     assert.deepEqual(comp.annual.map((f) => [f.min, f.max, f.currency]), [[10000, 10000, 'GBP']], text);
   }
+});
+
+test('pcm follows a grouped figure and a trailing currency sign, in both readers', () => {
+  const floor = profileFloor({ compensation: { minimum: '£30,000' } });
+  for (const text of ['£10 000 pcm', "£10'000 pcm", '10,000 £ pcm']) {
+    const comp = extractJdComp(`Salary: ${text}`);
+    assert.deepEqual(comp.annual, [], text);
+    assert.equal(scoreComp(comp, floor).unknown, true, text);
+    assert.equal(parseCompText(text)?.min, 120000, text);
+  }
+  // A number with no currency is still not money.
+  assert.equal(extractJdComp('Grade 7 100 PCM Engineer').nonAnnual, null);
+});
+
+test('pcm on both bounds keeps each figure monthly', () => {
+  assert.deepEqual(extractJdComp('Salary: £10,000 pcm - £12,000 pcm').annual, []);
 });

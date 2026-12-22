@@ -336,7 +336,7 @@ export function withoutReviewTiming(raw) {
 }
 
 // "pcm" and "per calendar month" count only right after a money figure: one
-// with a currency sign, a magnitude unit or an upper-case ISO code, or the top
+// with a currency sign on either side, a magnitude unit or an upper-case ISO code, or the top
 // of a range that opens with one. "PCM Audio Engineer", "Band 3 PCM Engineer"
 // and "Band 3 AND PCM Engineer" are titles, and in "£45,000 p.a. (paid per
 // calendar month)" the words describe the payroll, not the figure. A code
@@ -346,11 +346,14 @@ export function withoutReviewTiming(raw) {
 // ("GBP 2,500", "2.5k GBP"), which has to be upper case.
 // Lakh and crore express magnitude. LPA already specifies an annual period.
 const PCM_MAGNITUDE = String.raw`(?:\s?[kK]|[^\S\r\n]*(?:lakhs?|lacs?|crores?|cr)\b)`;
-const PCM_FIGURE = String.raw`\d[\d,.]*(?:${PCM_MAGNITUDE})?`;
-// A three-letter "lac" is a magnitude suffix, even after a signed amount.
-const PCM_CODE = String.raw`(?!lac\b)[A-Za-z]{3}`;
+// "£10 000" and "£10'000" group thousands with a space or an apostrophe.
+const PCM_NUMBER = String.raw`(?:\d{1,3}(?:[ \u00a0\u202f'\u2019\u02bc]\d{3})+(?!\d)|\d[\d,.]*)`;
+const PCM_FIGURE = String.raw`${PCM_NUMBER}(?:${PCM_MAGNITUDE})?`;
+// A three-letter "lac" is a magnitude suffix, even after a signed amount, and "pcm" is the
+// marker of the lower bound in "£2,000 pcm - £2,500 pcm".
+const PCM_CODE = String.raw`(?!(?:lac|pcm)\b)[A-Za-z]{3}`;
 const PCM_JOIN = String.raw`\s*(?:-|–|—|to)\s*`;
-const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*(?<signedCode>${PCM_CODE}))?|\d[\d,.]*${PCM_MAGNITUDE}|(?<![A-Za-z])(?<leadingCode>${PCM_CODE})\s?${PCM_FIGURE}|${PCM_FIGURE}\s*(?<trailingCode>${PCM_CODE}))`;
+const PCM_MONEY = String.raw`(?:[$€£₹¥]\s?${PCM_FIGURE}(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?(?:\s*(?<signedCode>${PCM_CODE}))?|${PCM_NUMBER}${PCM_MAGNITUDE}|${PCM_FIGURE}\s?[$€£₹¥]|(?<![A-Za-z])(?<leadingCode>${PCM_CODE})\s?${PCM_FIGURE}|${PCM_FIGURE}\s*(?<trailingCode>${PCM_CODE}))`;
 const PCM_RANGE_TOP = String.raw`(?:${PCM_JOIN}(?:[$€£₹¥]\s?)?${PCM_FIGURE})?`;
 const PCM_RE = new RegExp(String.raw`(?=[pP])(?<=(?<beforeMarker>${PCM_MONEY}${PCM_RANGE_TOP}(?:\s?\+)?\s*(?:\/\s*)?))(?:pcm|p\.\s*c\.\s*m\.?|per\s+calendar\s+month)(?![\p{L}\p{N}])`, 'giu');
 

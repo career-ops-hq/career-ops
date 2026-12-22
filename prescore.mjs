@@ -1167,7 +1167,7 @@ function prepareCadence(text) {
       }
     } else if (/[\r\n]/.test(marker[0])) continue;
     const nonAnnual = pcm || NON_ANNUAL_RE.test(marker[0]);
-    events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), type: 'cadence' });
+    events.push({ index: marker.index, end: marker.index + marker[0].length, nonAnnual, explicitRate: EXPLICIT_RATE_RE.test(marker[0]), postfix: pcm, type: 'cadence' });
   }
   return {
     text: joinedBreaks.size ? text.replace(/[\r\n]/g, (char, offset) => joinedBreaks.has(offset) ? ' ' : char) : text,
@@ -1308,7 +1308,8 @@ function nonAnnualFigureLookup(text, matches, cadenceEvents) {
       // $200" remains a postfix of the previous one. Only the final marker in
       // a gap can prefix its next figure, so every gap is examined once.
       const tail = next && last ? surface.slice(last.offsetEnd, next.offset).replace(new RegExp('(?:' + CUR + ')\\s*$', 'i'), '').replace(DOLLAR_PREFIX_RE, '') : '';
-      const prefixesNext = next && last && CADENCE_PREFIX_TAIL_RE.test(tail);
+      // "pcm" is accepted only behind its figure: "£10,000 pcm - £12,000 pcm".
+      const prefixesNext = next && last && !last.postfix && CADENCE_PREFIX_TAIL_RE.test(tail);
       let bridgeEnd = previous?.offsetEnd ?? 0;
       let conjunction = false;
       let comma = false;
@@ -1899,18 +1900,6 @@ export function profileFloor(profile) {
   const rawText = String(raw).trim();
   const declared = comp?.currency ? String(comp.currency).trim().toUpperCase() : null;
 
-  // "6 lakh per month" and "6lakh per month" state a magnitude on a monthly
-  // cadence, so neither can be compared with an annual posting: report the
-  // floor as one that could not be read, rather than letting the lakh reader
-  // turn it into 600000 a year. The unit is written with and without a space,
-  // so the check cannot require a word boundary in front of it. LPA is per
-  // annum by definition, and a figure that says it is annual keeps its value
-  // however its payroll is described ("6 lakh per annum (paid monthly)").
-  const indianUnit = /(?<![A-Za-z])(?:lakhs?|lacs?|crores?|crs?)\b/i.test(rawText);
-  if (indianUnit && compensationPeriod(rawText) !== 'annual' && (NON_ANNUAL_RE.test(rawText) || pcmAfterMoneyIndex(rawText) >= 0)) {
-    return { value: null, currency: declared ?? 'INR', raw: rawText };
-  }
-
   // "18 LPA": the LPA figure is read on its own by `parseAmount`, which strips
   // the unit and knows it means lakhs per annum, so a floor written as a band
   // ("18-24 LPA") takes its lower bound from the same parser as a posting
@@ -1923,6 +1912,18 @@ export function profileFloor(profile) {
   const lpaFigure = new RegExp(`${LPA_CURRENCY}\\d[\\d.,]*(?:\\s*(?:[-–—]|to)\\s*${LPA_CURRENCY}\\d[\\d.,]*)?\\s*lpa\\b`, 'i').exec(rawText);
   const lpaParsed = lpaFigure ? parseAmount(lpaFigure[0]) : null;
   if (lpaParsed) return { value: lpaParsed.min, currency: declared ?? 'INR', raw: rawText };
+
+  // "6 lakh per month" and "6lakh per month" state a magnitude on a monthly
+  // cadence, so neither can be compared with an annual posting: report the
+  // floor as one that could not be read, rather than letting the lakh reader
+  // turn it into 600000 a year. The unit is written with and without a space,
+  // so the check cannot require a word boundary in front of it. LPA is per
+  // annum by definition, and a figure that says it is annual keeps its value
+  // however its payroll is described ("6 lakh per annum (paid monthly)").
+  const indianUnit = /(?<![A-Za-z])(?:lakhs?|lacs?|crores?|crs?)\b/i.test(rawText);
+  if (indianUnit && compensationPeriod(rawText) !== 'annual' && (NON_ANNUAL_RE.test(rawText) || pcmAfterMoneyIndex(rawText) >= 0)) {
+    return { value: null, currency: declared ?? 'INR', raw: rawText };
+  }
 
   // "NT$240,000", "A$150,000": the country letters glued to the dollar sign name
   // the currency and are not part of the figure `parseAmount` reads.

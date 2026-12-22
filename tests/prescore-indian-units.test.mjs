@@ -92,6 +92,9 @@ test('a lakh or crore profile floor stated as pcm stays unreadable', () => {
     assert.equal(profileFloor({ compensation: { minimum } }).value, null, minimum);
   }
   assert.equal(profileFloor({ compensation: { minimum: '18 LPA, paid pcm' } }).value, 1800000);
+  // An LPA figure is annual, whatever monthly installment follows it.
+  assert.equal(profileFloor({ compensation: { minimum: '18 LPA • paid ₹1.5 lakh pcm' } }).value, 1800000);
+  assert.equal(profileFloor({ compensation: { minimum: '18 LPA • paid ₹1.5 lakh per month' } }).value, 1800000);
 });
 
 test('a monthly lakh floor is unreadable, while annual lakh floors keep their value', () => {
