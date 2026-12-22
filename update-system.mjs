@@ -3081,6 +3081,59 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
   return [...new Set(found)].sort();
 }
 
+/**
+ * Which paths the checkout must leave out so that no installed pack file is
+ * lost. Every one that exists is listed, not only those the target ships by
+ * the same name: a target can also ship a file where the pack has its folder,
+ * or a folder where it has a file, and the checkout's collision checks refuse
+ * that only for paths they are given.
+ *
+ * @param {string[]} packFiles - installedPackFiles().
+ * @param {string[]} otherPaths - Paths the update acts on: the target's files and the tracked ones.
+ * @param {string} [root]
+ * @returns {{existing: string[], aliases: string[]}} `existing`: pack files on
+ *   disk. `aliases`: other paths that are one of them in another letter case,
+ *   on a filesystem that ignores case.
+ */
+export function protectedPackFiles(packFiles, otherPaths, root = ROOT) {
+  const stat = (file) => lstatSync(join(root, ...file.split('/')), { bigint: true, throwIfNoEntry: false });
+  const existing = packFiles.filter((file) => stat(file));
+  const known = new Set(existing);
+  const byFold = new Map(existing.map((file) => [foldedPath(file), file]));
+  const aliases = [...new Set(otherPaths)].filter((file) => {
+    const mine = known.has(file) ? undefined : byFold.get(foldedPath(file));
+    if (!mine) return false;
+    const [a, b] = [stat(file), stat(mine)];
+    return Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
+  });
+  return { existing, aliases };
+}
+
+/**
+ * Take the lock `templates.mjs add` and `remove` hold on this checkout
+ * (acquireLocks() in lib/templates-install.mjs), so no pack file can appear
+ * between reading templates.lock and the end of the checkout and prune. They
+ * always hold the checkout's own lock, wherever the data root is, so that one
+ * is enough, and it is only tried, never waited for.
+ *
+ * @returns {Promise<() => void>} releases it; safe to call twice
+ */
+async function lockTemplateInstalls() {
+  // An install from before template packs has no installer to lock out.
+  if (!existsSync(join(ROOT, 'lib', 'templates-install.mjs'))) return () => {};
+  const { tryAcquireDirLockSync, releaseOrWarn } = await import('./lib/dir-lock.mjs');
+  const { canonicalLockPath } = await import('./lib/lock-path.mjs');
+  /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
+  let held = tryAcquireDirLockSync(`${canonicalLockPath(join(ROOT, 'templates.lock'))}.lock`, { staleMs: 30_000 });
+  if (!held) {
+    throw new Error('A template pack is being installed or removed, or a backup is copying one. No system file was updated; run the update again when it has finished.');
+  }
+  return () => {
+    if (held) releaseOrWarn(held);
+    held = null;
+  };
+}
+
 export function staleSystemFiles(localFiles, remoteFiles, systemPaths, userPaths = USER_PATHS, configuredVariants = {}) {
   const remote = new Set([...remoteFiles].map(normalizeRepoPath));
   if (remote.size === 0) return [];
@@ -6583,6 +6636,8 @@ async function apply() {
     process.exit(1);
   }
 
+  // Set once the template install lock is held (step 3); every exit releases it.
+  let releaseTemplateInstalls = () => {};
   try {
     // 1. Backup: create branch + stash uncommitted work (#915 bug 3).
     // The branch only captures committed state; any uncommitted edits are
@@ -7019,10 +7074,10 @@ async function apply() {
     const configuredAtRisk = configuredSnapshot.preservedPaths;
     // Installed template pack files are the user's, so not even --force takes a
     // release's version of one. One that is not on disk has nothing to keep.
+    releaseTemplateInstalls = await lockTemplateInstalls();
     const packFiles = installedPackFiles({ dataRoot });
-    const shippedTemplates = new Set(configuredVariantRemoteFiles);
-    const packAtRisk = packFiles.filter((file) =>
-      shippedTemplates.has(file) && lstatSync(join(ROOT, ...file.split('/')), { throwIfNoEntry: false }));
+    const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));
+    const packPreserved = [...packProtected.existing, ...packProtected.aliases];
 
     // 3b. Local edits to system files (#2337). The checkout is a raw overwrite,
     // so anything this install fixed locally and upstream has not adopted is
@@ -7128,7 +7183,7 @@ async function apply() {
     const atRisk = mergePathLists(
       locallyModifiedSystemFiles(updatePaths, targetCommit).filter((file) => !overlayHandled.has(file)),
       overlayKept.map((r) => r.file),
-    ).filter((file) => !packAtRisk.includes(file));
+    ).filter((file) => !packPreserved.includes(file));
     if (atRisk.length > 0) {
       console.log('');
       console.log(`${atRisk.length} system file(s) differ from upstream because THIS install changed them:`);
@@ -7156,9 +7211,12 @@ async function apply() {
       preservedPaths.push(...configuredAtRisk.filter((file) => !preservedPaths.includes(file)));
       console.log(`Keeping configured template variant(s) with local content: ${configuredAtRisk.join(', ')}`);
     }
-    if (packAtRisk.length > 0) {
-      preservedPaths.push(...packAtRisk.filter((file) => !preservedPaths.includes(file)));
-      console.log(`Keeping installed template pack file(s): ${packAtRisk.join(', ')}`);
+    if (packPreserved.length > 0) {
+      preservedPaths.push(...packPreserved.filter((file) => !preservedPaths.includes(file)));
+      // Only a path the release also ships is news.
+      const shipped = new Set(configuredVariantRemoteFiles);
+      const kept = packPreserved.filter((file) => shipped.has(file));
+      if (kept.length > 0) console.log(`Keeping installed template pack file(s): ${kept.join(', ')}`);
     }
     // A preserved file is not checked out or staged, so a merge written into
     // it would be left uncommitted; it keeps its local version instead.
@@ -7565,6 +7623,9 @@ async function apply() {
       throw violation;
     }
 
+    // Nothing below writes under templates/ again.
+    releaseTemplateInstalls();
+
     // 5. Install any new dependencies, then the Playwright browser
     const dependencies = refreshDependencies();
 
@@ -7792,6 +7853,7 @@ async function apply() {
     }
 
   } finally {
+    releaseTemplateInstalls();
     // Remove lock
     if (!isReexec) releaseUpdateLock(ROOT);
   }

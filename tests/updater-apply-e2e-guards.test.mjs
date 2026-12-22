@@ -29,6 +29,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { pass, fail, sealProcessGitEnv } from './helpers.mjs';
+import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 
 // Before anything reads process.env: an inherited GIT_DIR or GIT_INDEX_FILE
 // would point the fixture's git runs, and the updater's, at another repository.
@@ -123,6 +124,8 @@ try {
   //                         heads/main; otherwise the API is unreachable.
   //   CO_TEST_DROP_FILE     if set, deleted from the worktree right after any
   //                         `git checkout <sha> -- ...` whose pathspecs cover it.
+  //   CO_TEST_PACK_LOCK     if set, whether this path exists is logged when a
+  //                         checkout that names a file under templates/ runs.
   const mockLog = join(base, 'mock-calls.log');
   const refShaFile = join(base, 'ref-sha');
   const preload = join(base, 'mock-child-process.cjs');
@@ -148,9 +151,10 @@ cp.execFile = function (file, args, opts, cb) {
   return { kill() {}, on() {} };
 };
 cp.execFileSync = function (file, args) {
-  const out = realExecFileSync.apply(this, arguments);
   const drop = process.env.CO_TEST_DROP_FILE;
   const specs = Array.isArray(args) && args.includes('checkout') ? args.slice(args.indexOf('--') + 1) : [];
+  if (process.env.CO_TEST_PACK_LOCK && specs.some((s) => s.startsWith('templates/'))) log('pack lock held: ' + fs.existsSync(process.env.CO_TEST_PACK_LOCK));
+  const out = realExecFileSync.apply(this, arguments);
   if (drop && file === 'git' && specs.some((s) => s === drop || drop.startsWith(s.endsWith('/') ? s : s + '/'))) {
     fs.rmSync(path.join(process.cwd(), drop), { force: true });
     log('dropped ' + drop);
@@ -290,7 +294,8 @@ cp.execSync = function (command) {
     const dataRoot = join(base, 'pack-data-root');
     mkdirSync(dataRoot);
     // The suite pins CAREER_OPS_ROOT at a sandbox, so each run names its data root.
-    const forceApply = (root) => run(inst, ['apply', '--force', '--confirm', '--channel', 'main'], { CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '' });
+    const packLock = join(inst, 'templates.lock.lock');
+    const forceApply = (root) => run(inst, ['apply', '--force', '--confirm', '--channel', 'main'], { CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CO_TEST_PACK_LOCK: packLock });
     for (const [label, lockDir, key] of [
       ['in the checkout', inst, '.'],
       ['in a separate data root', dataRoot, '../inst'],
@@ -318,6 +323,27 @@ cp.execSync = function (command) {
       reset(inst);
     }
 
+    const held = readFileSync(mockLog, 'utf-8').match(/pack lock held: \w+/g) || [];
+    if (held.length > 0 && held.every((l) => l.endsWith('true')) && !existsSync(packLock)) {
+      pass('the template install lock is held while templates/ is checked out, and released afterwards (#5951)');
+    } else {
+      fail(`the template install lock was not held through the checkout, or was left behind (${JSON.stringify(held)}, left: ${existsSync(packLock)})`);
+    }
+
+    // An install in progress: its pack may not be in templates.lock yet.
+    {
+      const busy = tryAcquireDirLockSync(packLock, { staleMs: 30_000 });
+      const r = forceApply(inst);
+      const out = r.stdout + r.stderr;
+      if (r.status !== 0 && /template pack is being installed or removed/.test(out) && state(inst) === before && existsSync(packLock)) {
+        pass('an update refuses to run while a template pack is being installed, and changes nothing (#5951)');
+      } else {
+        fail(`an update ran during a template pack install (status ${r.status}) ${tail(r)}`);
+      }
+      busy.release();
+      reset(inst);
+    }
+
     // A lock that cannot be read could be hiding pack files: nothing is written.
     writeFileSync(join(inst, 'templates.lock'), '{ not json');
     const r = forceApply(inst);
@@ -327,6 +353,31 @@ cp.execSync = function (command) {
       fail(`an unreadable templates.lock did not stop the update cleanly (status ${r.status}) ${tail(r)}`);
     }
     rmSync(join(inst, 'templates.lock'), { force: true });
+    if (existsSync(packLock)) fail('a refused update left the template install lock behind (#5951)');
+    else pass('a refused update releases the template install lock (#5951)');
+    reset(inst);
+
+    // A release that ships a FILE where the pack has its folder: checking it out
+    // would delete the folder, so the update stops first.
+    git(work, 'checkout', '-q', '--detach', installedSha);
+    writeFileSync(join(work, 'VERSION'), `${next}\n`);
+    git(work, 'rm', '-q', '-r', PACK_DIR);
+    writeFileSync(join(work, PACK_DIR), 'a file\n');
+    git(work, 'add', '-f', 'VERSION', PACK_DIR);
+    git(work, 'commit', '-q', '-m', `release ${next}`);
+    git(work, 'push', '-q', '--force', 'origin', 'HEAD:refs/heads/main');
+    mkdirSync(join(inst, PACK_DIR), { recursive: true });
+    writeFileSync(join(inst, PACK_FILE), mine);
+    writeFileSync(join(inst, 'templates.lock'), lock('.'));
+    const clash = forceApply(inst);
+    if (clash.status !== 0 && /Cannot check out templates\/.*as a file/.test(clash.stdout + clash.stderr)
+      && existsSync(join(inst, PACK_FILE)) && readFileSync(join(inst, PACK_FILE), 'utf-8') === mine && state(inst) === before) {
+      pass('a release that ships a file in place of an installed pack folder is refused, even with --force (#5951)');
+    } else {
+      fail(`a release file replaced an installed pack folder (status ${clash.status}, kept: ${existsSync(join(inst, PACK_FILE))}) ${tail(clash)}`);
+    }
+    rmSync(join(inst, 'templates.lock'), { force: true });
+    rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
     reset(inst);
   }
 
