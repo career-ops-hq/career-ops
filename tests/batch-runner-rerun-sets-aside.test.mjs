@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
@@ -56,13 +56,14 @@ function rerun(status, { leftovers, report, linked = '', entry = ENTRY, unreadab
     const r = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model'], {
       encoding: 'utf8', timeout: 60_000, env: ownRootEnv({
         PATH: bin + delimiter + process.env.PATH,
+        CAREER_OPS_TRACKER: '',
         ...(linked && linked !== DEFAULT_TRACKER ? { CAREER_OPS_TRACKER: ` ${linked} ` } : {}),
       }),
     });
     assert.ifError(r.error);
     assert.match(r.stdout + r.stderr, /Report-number reservation failed/, describeSpawn(r));
     const list = (dir) => (existsSync(join(root, dir)) ? readdirSync(join(root, dir)).sort() : []);
-    verify({ additions: list('batch/tracker-additions'), reports: list('reports'), quarantine: list('batch/logs/quarantine') });
+    verify({ additions: list('batch/tracker-additions'), reports: list('reports'), quarantine: list('batch/logs/quarantine') }, (name) => readFileSync(join(batch, 'logs', 'quarantine', name), 'utf8'));
   } finally {
     if (unreadable) chmodSync(join(root, unreadable), 0o700);
     rmSync(root, { recursive: true, force: true });
@@ -111,8 +112,10 @@ test('an unreadable default tracker is ignored when another one is set', { skip:
 });
 
 test('a file already in quarantine is not replaced', () => {
-  rerun('failed', { leftovers: ['1'], report: false, aside: ['1-rerun-001-1.tsv'] }, (now) => {
+  rerun('failed', { leftovers: ['1'], report: false, aside: ['1-rerun-001-1.tsv'] }, (now, read) => {
     assert.deepEqual(now.quarantine, ['1-rerun-001-1.tsv', '1-rerun-001-2-1.tsv']);
+    assert.equal(read('1-rerun-001-1.tsv'), 'an earlier attempt\n');
+    assert.equal(read('1-rerun-001-2-1.tsv'), 'row\n');
   });
 });
 
