@@ -50,3 +50,15 @@ test('text around a match and other people keep their characters', () => {
   assert.equal(redactName('\u0930\u093e\u092e', '\u0930\u093e\u092e\u093e'), '\u0930\u093e\u092e\u093e');
   assert.equal(redactCandidatePII('2015\u20132019, order 5551234567890', profile({ phone: '+1 555 123 4567' })), '2015\u20132019, order 5551234567890');
 });
+
+test('characters that show nothing neither hide a value nor count as a name', () => {
+  // A variation selector, a zero-width joiner, a direction mark and a byte order mark.
+  for (const hidden of ['\ufe0f', '\u200d', '\u200e', '\ufeff']) {
+    const label = `U+${hidden.codePointAt(0).toString(16)}`;
+    assert.equal(redactName('Jane Doe', `CV of Jane Doe${hidden}, Leeds`), `CV of ${PLACEHOLDERS.name}, Leeds`, label);
+    assert.equal(redactName('Jane Doe', `Ja${hidden}ne Doe`), PLACEHOLDERS.name, label);
+    assert.equal(redactCandidatePII(`+1 555${hidden}123 4567`, profile({ phone: '+1 555 123 4567' })), PLACEHOLDERS.phone, label);
+  }
+  // Such a name has nothing to look for; it used to match between any two characters.
+  assert.equal(redactName('\u200b\u200b\u200b', 'Tel: 555.'), 'Tel: 555.');
+});

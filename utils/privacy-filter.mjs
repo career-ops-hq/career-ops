@@ -36,8 +36,9 @@ const MIN_PHONE_DIGITS = 7;
 const URL_PREFIX = '(?:https?:\\/\\/)?(?:www\\.)?';
 
 // What may stand between the digits of a phone number. An edited document can hold U+2011 or an
-// en dash for the hyphen, and pasted text can bring a soft hyphen or a zero-width space.
-const PHONE_GAP = String.raw`[\s().\-/\u00ad\u00b7\u200b\u2010-\u2015\u2060\u2212]*`;
+// en dash for the hyphen, and pasted text can bring characters that show nothing: a soft hyphen,
+// a zero-width space, a direction mark (Unicode's "default ignorable" set).
+const PHONE_GAP = String.raw`[\s().\-/\u00b7\u2010-\u2015\u2212\p{DI}]*`;
 
 /**
  * One name has several spellings in Unicode: "é" is one character or "e" plus an accent (text
@@ -53,7 +54,7 @@ function foldForMatch(text) {
   let index = 0;
   for (const char of text) {
     const plain = char.normalize('NFD')
-      .replace(/[\u0300-\u036f\u00ad\u200b\u2060]/g, '')
+      .replace(/[\u0300-\u036f\p{DI}]/gu, '')
       .replace(/[\u0141\u0142]/g, 'l') // "ł" has no decomposed form
       .replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'")
       .replace(/[\u2010-\u2015\u2212]/g, '-');
@@ -181,7 +182,7 @@ function buildRules(profileYmlText) {
         kind: 'phone',
         placeholder: PLACEHOLDERS.phone,
         original: phone,
-        find: new RegExp(`(?<![\\d])(?:\\+\\s*)?${body}(?!\\d)`, 'g'),
+        find: new RegExp(`(?<![\\d])(?:\\+\\s*)?${body}(?!\\d)`, 'gu'),
       });
     }
   }
@@ -203,8 +204,10 @@ function buildRules(profileYmlText) {
     });
   }
 
-  if (name) {
-    const parts = foldForMatch(name).text.split(/\s+/).map(escapeRegex).join('\\s+');
+  // A name of nothing but ignorable characters folds to an empty pattern, which matches everywhere.
+  const foldedName = name ? foldForMatch(name).text.trim() : '';
+  if (foldedName) {
+    const parts = foldedName.split(/\s+/).map(escapeRegex).join('\\s+');
     rules.push({
       kind: 'name',
       placeholder: PLACEHOLDERS.name,
