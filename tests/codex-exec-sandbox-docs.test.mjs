@@ -42,14 +42,26 @@ const NEVER_HEADLESS = /\bpdf\b|\bpipeline\b(?!\.md)|\bbatch\b|\bevaluate\b/i;
 /** Prompts whose mode fetches job boards. */
 const FETCHES = /\bscan\b/i;
 
-/** Every `codex exec <flags> "<prompt>"` (double or single quotes) in a text,
- * as {flags, prompt, line}. */
+/** Codex options that take the next argument as their value. */
+const VALUE_OPTION = /^(?:-c|--config|-s|--sandbox|--add-dir|-C|--cd|-m|--model|-p|--profile)$/;
+
+/** Every `codex exec` with a quoted argument in a text, as {flags, prompt,
+ * line}. The prompt is the one quoted argument that is not an option's value;
+ * it is null when there is none or more than one. */
 function parse(text) {
-  return [...text.matchAll(/codex exec([^"'`\n]*)(["'])([^\n]*?)\2/g)].map((m) => ({
-    flags: m[1],
-    prompt: m[3],
-    line: text.slice(0, m.index).split('\n').length,
-  }));
+  const found = [];
+  for (const m of text.matchAll(/codex exec((?:(?:[ \t]|\\\n)+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`\\])+)+)/g)) {
+    const args = m[1].match(/(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`\\])+/g);
+    if (!args.some((a) => /["']/.test(a))) continue; // prose, not a command
+    const prompts = args.filter((a, i) => /^["']/.test(a) && !VALUE_OPTION.test(args[i - 1] ?? ''));
+    const unquote = (a) => a.replace(/["']/g, '');
+    found.push({
+      flags: args.filter((a) => !prompts.includes(a)).map(unquote).join(' '),
+      prompt: prompts.length === 1 ? prompts[0].slice(1, -1) : null,
+      line: text.slice(0, m.index).split('\n').length,
+    });
+  }
+  return found;
 }
 
 function invocations(file) {
@@ -58,6 +70,7 @@ function invocations(file) {
 
 /** What is wrong with one documented command; empty when nothing is. */
 function problems({ flags, prompt }) {
+  if (prompt === null) return ['cannot tell which quoted argument is the prompt'];
   const found = [];
   if (BYPASS.test(flags)) found.push('never bypass the sandbox');
   if (NEVER_HEADLESS.test(prompt)) found.push('this mode renders a CV PDF, which the web runs read-only, so it never runs headless');
@@ -88,10 +101,20 @@ test('single-quoted commands are checked like double-quoted ones', () => {
   }
 });
 
+test('a quoted option value is not taken for the prompt', () => {
+  const [cmd] = parse(`codex exec ${WRITE} -c 'sandbox_workspace_write.network_access=true' "Run career-ops pipeline mode."`);
+  assert.equal(cmd.prompt, 'Run career-ops pipeline mode.');
+  assert.match(problems(cmd).join(), /renders a CV PDF/);
+  const [scan] = parse(`codex exec ${WRITE} -c "sandbox_workspace_write.network_access=true" 'Run career-ops scan mode.'`);
+  assert.deepEqual(problems(scan), []);
+  const [unknown] = parse(`codex exec ${WRITE} --unknown 'x' "Run career-ops tracker mode."`);
+  assert.match(problems(unknown).join(), /cannot tell/);
+});
+
 for (const file of DOCS) {
   test(`codex exec commands in ${file} carry the sandbox flags their mode needs`, () => {
     for (const inv of invocations(file)) {
-      const where = `${file}:${inv.line} codex exec${inv.flags}"${inv.prompt}"`;
+      const where = `${file}:${inv.line} codex exec ${inv.flags} "${inv.prompt}"`;
       assert.deepEqual(problems(inv), [], where);
     }
   });
