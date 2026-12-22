@@ -486,12 +486,21 @@ check_status_prerequisites() {
 # Initialize state file if it doesn't exist
 init_state() {
   # -s, not -f: a full disk can leave the file without its header.
-  if [[ ! -s "$STATE_FILE" ]]; then
-    ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE" ) && return 0
-    # Half a header would pass for a whole one in the next run.
-    rm -f "$STATE_FILE"
-    return 1
+  [[ ! -s "$STATE_FILE" ]] || return 0
+  # Half a header would pass for a whole one in the next run, so write it beside
+  # the file. A dry run gets here without the run lock: look again before the
+  # rename, as another run may have saved rows by now.
+  local head_tmp
+  head_tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+  if ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$head_tmp" ); then
+    chmod "${STATE_FILE_MODE:-644}" "$head_tmp" 2>/dev/null || true
+    if [[ -s "$STATE_FILE" ]] || mv -f "$head_tmp" "$STATE_FILE"; then
+      rm -f "$head_tmp"
+      return 0
+    fi
   fi
+  rm -f "$head_tmp"
+  return 1
 }
 
 # Without its header, the rewrite in update_state_unlocked copies the first

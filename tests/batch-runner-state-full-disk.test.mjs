@@ -21,7 +21,7 @@ const done = (id) => `${id}\thttp://localhost/jobs/${id}\tcompleted\t-\t-\t00${i
 const BEFORE = [HEADER, done(7), done(8), done(9)].join('\n');
 
 /** One pending offer next to three finished ones. `fault` is bash that can define functions. */
-function run(fault, before, verify) {
+function run(fault, before, verify, files = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-state-full-'));
   try {
     const batch = join(root, 'batch');
@@ -32,6 +32,7 @@ function run(fault, before, verify) {
     // localhost is refused by the JD prefetch guard, so nothing touches the network.
     writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\t-\n');
     writeFileSync(join(batch, 'batch-state.tsv'), before);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
     writeFileSync(join(root, 'reserve-report-num.mjs'), [
       "import fs from 'node:fs';",
       "const log = new URL('./reserve.log', import.meta.url);",
@@ -109,9 +110,22 @@ test('a header that is cut off does not stay behind', () => {
   if [[ "$1" == 'id\\turl'* ]]; then builtin printf 'id\\turl'; return 1; fi
   builtin printf "$@"
 }`;
-  run(fault, '', ({ result, state, workerRan }) => {
+  run(fault, '', ({ result, state, leftovers, workerRan }) => {
     assert.equal(state, '', describeSpawn(result));
+    assert.deepEqual(leftovers, []);
     assert.ok(exitedNonZero(result), describeSpawn(result));
     assert.equal(workerRan, false);
   });
+});
+
+test('a header that fails does not remove rows another run saved meanwhile', () => {
+  const rows = `${BEFORE}\n`;
+  // A dry run starts without the run lock, so a real run can save rows here.
+  const fault = `printf() {
+  if [[ "$1" == 'id\\turl'* ]]; then command cp "$FAULT_DIR/other-run.tsv" "$FAULT_DIR/batch/batch-state.tsv"; return 1; fi
+  builtin printf "$@"
+}`;
+  run(fault, '', ({ result, state }) => {
+    assert.equal(state, rows, describeSpawn(result));
+  }, { 'other-run.tsv': rows });
 });
