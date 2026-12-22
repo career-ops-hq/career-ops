@@ -801,6 +801,11 @@ for (const [company, companyEntries] of groups) {
       if (dupReportNum !== null && dupReportNum !== extractReportNum(keeper.report)) {
         const reportNote = `also evaluated in ${dupReport}`;
         if (!hasNoteSegment(mergedNotes, reportNote)) {
+          // A bare final `Report: [1](…)` marker is accepted only while it
+          // ends the cell; text appended after it has to be preceded by the
+          // period the reader requires. A marker that already has its period
+          // is left as written.
+          if (reports.at(-1)?.end === mergedNotes.length && !mergedNotes.endsWith('.')) mergedNotes += '.';
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${reportNote}` : reportNote;
         }
       }
