@@ -960,7 +960,7 @@ try {
   if (takesPin) followupRetracted = await retractPin({ beforeWrite: true, dryRun: flags.dryRun });
   // For an undo that fails after that and leaves the row Applied.
   const putPinBack = async () => {
-    if (followupRetracted?.retracted) await restoreFollowupPins(target.num, followupRetracted.pins, { trackerPath: APPS_FILE });
+    if (followupRetracted?.retracted) await restoreFollowupPins(target.num, followupRetracted, { trackerPath: APPS_FILE });
   };
 
   if ((statusChanged || noteChanged) && !flags.dryRun) {
@@ -985,7 +985,7 @@ try {
   // write above. Taken back before the retraction, for the reason given there.
   if (takesPin && !flags.dryRun && !followupRetracted.reason) {
     const late = await retractPin({});
-    if (late.retracted) followupRetracted = { ...late, pins: [...followupRetracted.pins, ...late.pins] };
+    if (late.retracted) followupRetracted = { ...late, pins: [...followupRetracted.pins, ...late.pins], before: followupRetracted.before ?? late.before };
     else if (late.reason) followupRetracted = { ...late, ...followupRetracted };
   }
 
@@ -1202,7 +1202,7 @@ const result = {
   ...(undone ? { undone: { from: undone.from, to: undone.to, date: undone.date } } : {}),
   ...(!undone && statusChanged && newStatus === 'Applied' ? { followupSeedCandidate: true } : {}),
   ...(followupSeeded ? { followupSeeded } : {}),
-  ...(followupRetracted ? { followupRetracted } : {}),
+  ...(followupRetracted ? { followupRetracted: { ...followupRetracted, before: undefined } } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
   ...((statusChanged || undone) && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),

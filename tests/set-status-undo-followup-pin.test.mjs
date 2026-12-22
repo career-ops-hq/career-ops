@@ -225,6 +225,24 @@ test('an undo that cannot write the tracker leaves the row with its follow-up', 
   } finally { s.cleanup(); }
 });
 
+test('an undo that fails keeps the order of the pins, as the last one counts', () => {
+  const seeded = '- next #7 2026-02-10 (set 2026-02-03)\n';
+  const older = '- next #7 2026-02-08 (set 2026-02-01)\n';
+  const chosen = '- next #7 2026-03-20 (set 2026-02-04) — call back\n';
+  for (const followups of [older + seeded, seeded + chosen, older + seeded + chosen]) {
+    const s = applied();
+    try {
+      writeFileSync(join(s.dir, 'data', 'follow-ups.md'), followups);
+      const r = s.runPatched(`fs.renameSync = (from, to) => {
+        if (String(to).endsWith('applications.md')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        rename(from, to);
+      };`, ['--row', '7', '--undo', '--json']);
+      assert.equal(r.status, 1, describeSpawn(r));
+      assert.equal(s.followupsText(), followups);
+    } finally { s.cleanup(); }
+  }
+});
+
 test('a reminder set while a failing undo runs stays the only one', () => {
   const s = applied();
   try {

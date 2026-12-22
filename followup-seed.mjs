@@ -440,6 +440,11 @@ function lastPin(content, appNum) {
   return found;
 }
 
+function pinLines(content, appNum) {
+  const pattern = pinLinePattern(appNum);
+  return String(content ?? '').split(/\r?\n/).filter((line) => pattern.test(line));
+}
+
 function withoutPins(content, appNum) {
   const pattern = pinLinePattern(appNum);
   return String(content ?? '').split('\n').filter((line) => !pattern.test(line)).join('\n');
@@ -590,7 +595,7 @@ export async function clearNextPin(appNum, options = {}) {
  * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
  * @param {number} [options.lockTimeoutMs]
  * @param {string} [options.lockDir]
- * @returns {Promise<{retracted: boolean, pins: string[], reason?: string}>}
+ * @returns {Promise<{retracted: boolean, pins: string[], before?: string[], reason?: string}>} `before`: all pins of the row before a removal, for restorePins.
  */
 export async function retractSeededPin(appNum, options = {}) {
   if (!Number.isInteger(appNum) || appNum <= 0) {
@@ -625,26 +630,30 @@ export async function retractSeededPin(appNum, options = {}) {
     if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
     const row = readTrackerRows(trackerPath).find((r) => r.num === appNum);
     if (!options.beforeWrite && row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
-    const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
-    if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
-    return { retracted: pins.length > 0, pins };
+    const content = readFileSync(followupsPath, 'utf8');
+    const { pins, next } = plan(content);
+    if (!pins.length) return { retracted: false, pins };
+    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    return { retracted: true, pins, before: pinLines(content, appNum) };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
 /**
- * Add back pin lines retractSeededPin removed, exactly as they were. A pin set
- * for the row since then is newer, and stays the only one.
+ * Put a row's pins back as they were before retractSeededPin removed some. The
+ * last pin counts, so they keep their order, and pins that changed since the
+ * removal are newer and stay.
  *
  * @param {number} appNum
- * @param {string[]} pins
+ * @param {{pins: string[], before: string[]}} retracted - What retractSeededPin returned.
  * @param {object} [options] - followupsPath, lockTimeoutMs, lockDir.
  */
-export async function restorePins(appNum, pins, options = {}) {
+export async function restorePins(appNum, { pins, before }, options = {}) {
   const followupsPath = resolveFollowupsPath(options.followupsPath);
   await withFollowupsLock(followupsPath, () => {
     const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf8') : null;
-    if (lastPin(content, appNum)) return;
-    writeFileAtomic(followupsPath, appendPins(content, [...new Set(pins)]), { mode: existingMode(followupsPath) });
+    const left = before.filter((line) => !pins.includes(line));
+    if (pinLines(content, appNum).join('\n') !== left.join('\n')) return;
+    writeFileAtomic(followupsPath, appendPins(content && withoutPins(content, appNum), before), { mode: existingMode(followupsPath) });
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
