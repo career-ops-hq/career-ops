@@ -639,10 +639,23 @@ export const EXIT_QUOTA = 75;
  *   EXIT_QUOTA  the daily quota stopped the run; the rest stays pending
  *   1           at least one offer failed for another reason
  *
+ * An offer that failed is not in `results` at all, so the count has to include
+ * `failures` as well: a run where every call failed used to read as a run that
+ * simply started nothing.
+ *
+ * Two call shapes: `(results, failures, total)` from this run's accounting, and
+ * `(results, pendingCount)` from callers that have no failures to report.
+ *
  * @param {Map<number, {processed: boolean, outcome?: string}>} results
- * @param {number} pendingCount offers selected for this run
+ * @param {Map<number, Error>|number} failures - Offers that did not complete, or the pending count.
+ * @param {number} [total] - Offers selected for this run.
+ * @returns {{evaluated: number, closed: number, failed: number, recheck: number, quotaHit: boolean, notStarted: number, exitCode: number, line: string}}
  */
-export function summarizeBatch(results, pendingCount) {
+export function summarizeBatch(results, failures, total) {
+  if (typeof failures === 'number' && total === undefined) {
+    total = failures;
+    failures = new Map();
+  }
   const counts = { evaluated: 0, closed: 0, failed: 0, recheck: 0, quotaHit: false };
   for (const res of results.values()) {
     if (res.outcome === 'dead-posting') counts.closed++;
@@ -651,9 +664,14 @@ export function summarizeBatch(results, pendingCount) {
     else if (res.outcome === 'unconfirmed-dead-posting') counts.recheck++;
     else counts.failed++;
   }
-  const notStarted = pendingCount - results.size;
-  const exitCode = counts.failed > 0 ? 1 : counts.quotaHit ? EXIT_QUOTA : 0;
-  return { ...counts, notStarted, exitCode };
+  const pending = Number.isInteger(total) ? total : results.size;
+  const failed = counts.failed + (failures instanceof Map ? failures.size : 0);
+  const notStarted = pending - results.size;
+  const exitCode = failed > 0 ? 1 : counts.quotaHit ? EXIT_QUOTA : 0;
+  const line = failed === 0
+    ? `🎉 Batch complete: ${counts.evaluated} of ${pending} pending offers evaluated.`
+    : `Batch finished with failures: ${Math.max(0, pending - failed)} of ${pending} pending offers evaluated, ${failed} failed and left pending in pipeline.md.`;
+  return { ...counts, failed, notStarted, exitCode, line };
 }
 
 async function main() {
@@ -685,22 +703,24 @@ async function main() {
     { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
   ));
   
+  const failures = new Map();
   const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
     return processOffer(browser, pipelineLines[lineIdx], runIdx);
-  });
+  }, { failures });
 
   await browser.close();
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
-  const summary = summarizeBatch(results, pendingIndices.length);
-  console.log(`\n📋 Evaluated ${summary.evaluated}, closed ${summary.closed}, failed ${summary.failed}, ` +
-    `left for re-check ${summary.recheck}, not started ${summary.notStarted}` +
-    (summary.quotaHit ? ' (daily quota reached; the rest stays pending)' : ''));
-  process.exitCode = summary.exitCode;
-
   // Rewrite pipeline.md inline
   await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
 
-  console.log(`\n🎉 Batch processing complete! Merging tracker additions...`);
+  const summary = summarizeBatch(results, failures, pendingIndices.length);
+  console.log(`\n${summary.line}`);
+  // Non-zero when an offer failed: the status is the only thing a wrapper, a
+  // cron entry or the shell batch runner reads, and a failed offer is still
+  // pending rather than done.
+  process.exitCode = summary.exitCode;
+
+  console.log('Merging tracker additions...');
   try {
     const mergeOutput = execFileSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: ROOT, encoding: 'utf-8' });
     console.log(mergeOutput.trim());
@@ -716,14 +736,30 @@ if (isMainModule(import.meta.url)) {
   });
 }
 
+/**
+ * Run every pending offer, at most `concurrency` at a time.
+ *
+ * A failed offer must not stop the others, but it must not disappear either.
+ * A rejection here used to be swallowed and the offer simply absent from the
+ * results, so a run where nothing was evaluated looked exactly like a clean
+ * one. Both ways an offer can fail are now recorded in `failures`: a rejected
+ * processor, and a result the processor itself declined to mark processed.
+ *
+ * @param {number[]} pendingIndices - Line numbers of the pending offers.
+ * @param {number} concurrency - How many offers may run at once.
+ * @param {(lineIdx: number, runIdx: number) => Promise<{line: string, processed: boolean}>} processorFn
+ * @param {{failures?: Map<number, Error>}} [options] - `failures` is filled with the offers that did not complete.
+ * @returns {Promise<Map<number, {line: string, processed: boolean}>>} the results of the offers that completed
+ */
 // Once one offer reports the daily quota used up, no further offer is
 // started: each would spend its retries on requests that cannot succeed today.
 // Offers already running finish; offers never started stay pending.
-export async function processPipelineBatch(pendingIndices, concurrency, processorFn) {
+export async function processPipelineBatch(pendingIndices, concurrency, processorFn, options = {}) {
   let active = 0;
   let index = 0;
   let stopped = false;
   const results = new Map();
+  const failures = options.failures instanceof Map ? options.failures : new Map();
 
   await new Promise((resolve) => {
     function next() {
@@ -735,13 +771,18 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
         active++;
         const currentIndex = index++;
         const lineIdx = pendingIndices[currentIndex];
-        
+
         processorFn(lineIdx, currentIndex + 1)
           .then(res => {
             results.set(lineIdx, res);
             if (res?.outcome === 'quota-exhausted') stopped = true;
+            if (!res?.processed) {
+              failures.set(lineIdx, new Error('the evaluator did not process this offer'));
+            }
           })
-          .catch(() => {})
+          .catch((err) => {
+            failures.set(lineIdx, err instanceof Error ? err : new Error(String(err)));
+          })
           .finally(() => {
             active--;
             next();
@@ -753,3 +794,4 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
 
   return results;
 }
+
