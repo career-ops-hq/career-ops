@@ -109,6 +109,11 @@ function normalizeUrl(url) {
   if (typeof url !== 'string') return '';
   url = url.trim();
   if (!url) return '';
+  // A URL cannot carry a control character. A line break inside the href writes
+  // a multi-line <a …> tag, and the fact gate's tag strip is line-based on
+  // purpose ([^>\n]*), so the anchor markup stays in the text it compares with
+  // the sources and rejects a title that is in fact sourced (#9340 review).
+  if (/[\u0000-\u001f\u007f]/.test(url)) return '';
   const allowedSchemes = ['mailto:', 'tel:', 'http:', 'https:'];
   const lower = url.toLowerCase();
   const hasScheme = allowedSchemes.some(s => lower.startsWith(s));
