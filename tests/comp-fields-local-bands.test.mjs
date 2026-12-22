@@ -28,6 +28,13 @@ test('a monthly and a yearly band on separate lines are not one range', () => {
   assert.deepEqual(range('€40.000 - €45.000 al año\n€50.000 - €55.000'), [40000, 55000, 'EUR', 'year']);
 });
 
+test('an annual word that is not the pay period of its band is no unit', () => {
+  for (const extra of ['with annual leave', 'plus annual bonus', 'annual reviews', '(annuale revisione)', '30 días de vacaciones al año']) {
+    assert.deepEqual(range(`€3.000 - €3.500 monthly\n€4.000 - €4.500, ${extra}`), [36000, 54000, 'EUR', 'year'], extra);
+    assert.deepEqual(range(`€3.000 - €3.500 monthly\n€4.000 - €4.500 ${extra}`), [36000, 54000, 'EUR', 'year'], extra);
+  }
+});
+
 test('a cadence label names the period of its figure', () => {
   assert.deepEqual(range('Mensuel: €3.000 - €3.500 (soit €42.000 par an)'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('Monatlich brutto: €3.000 - €3.500, 60 Tage pro Jahr remote'), [36000, 42000, 'EUR', 'year']);
@@ -39,6 +46,17 @@ test('a cadence label names the period of its figure', () => {
 test('a review phrase after the figure names no period', () => {
   assert.deepEqual(range('€3.000 - €3.500 (annuale revisione), paid monthly'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('€3.000 - €3.500 annual review, paid monthly'), [36000, 42000, 'EUR', 'year']);
+});
+
+test('a period after a plus belongs to the next item', () => {
+  // "a day" made it a day rate: 11,700,000 a year.
+  for (const text of ['$45,000 + a day in lieu', '$45,000 + a week of training']) {
+    const pay = parseCompText(text);
+    assert.deepEqual([pay.min, pay.period, pay.statedPeriod], [45000, 'year', null], text);
+  }
+  // A plus set against the figure does not separate it from its period.
+  assert.equal(parseCompText('€3.000+ al mes').min, 36000);
+  assert.equal(parseCompText('€3.000+ brutto pro Monat').min, 36000);
 });
 
 test('"pcm" follows a figure grouped with a space that has decimals, or with a thin space', () => {
