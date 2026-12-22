@@ -642,6 +642,18 @@ test("a job that keeps taking the runner down gives way after three tries", () =
   assert.equal(store.jobs[0].lastError, run.message);
 });
 
+test("a job that crashes for good does not grow the run history without end", () => {
+  const store = twoDueJobs();
+  const live = { id: "live", jobId: "b", at: "2026-01-01T00:00:00.000Z", state: "running", attempt: 1 };
+  store.jobs = [store.jobs[0]];
+  store.queue = [store.queue[0], { id: "q-live", jobId: "b", runId: "live", claimToken: "t", claimedAt: "2099-01-01T00:00:00.000Z" }];
+  store.runs = [...Array.from({ length: MAX_RUNS }, (_, i) => ({ id: `old-${i}`, jobId: "a", at: "2026-01-02T00:00:00.000Z", state: "success" })), live];
+  let now = Date.parse("2026-08-08T08:05:00.000Z");
+  for (let i = 0; i < 12; i += 1, now += 3_600_000) tick(store, now);
+  assert.ok(store.runs.length <= MAX_RUNS + 2, `${store.runs.length} runs kept`);
+  assert.ok(store.runs.includes(live), "a run still going was dropped");
+});
+
 test("ending a dead run does not cost the job the run that is due now", () => {
   const store = twoDueJobs();
   store.jobs = [{ ...store.jobs[0], unit: "days" }];

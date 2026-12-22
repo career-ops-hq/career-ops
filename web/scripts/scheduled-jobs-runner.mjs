@@ -61,6 +61,13 @@ export function enqueueDueJobs(store, nowMs = Date.now()) {
   return queued;
 }
 
+const unfinished = (run) => run.state === "running" || run.state === "queued";
+
+/** Keep the newest MAX_RUNS runs, and every run still going. */
+function trimRuns(store) {
+  if (store.runs.length > MAX_RUNS) store.runs = store.runs.filter((run, index) => index < MAX_RUNS || unfinished(run));
+}
+
 function claimIsStale(item, nowMs) {
   if (!item.claimToken || !item.claimedAt) return false;
   const claimedMs = Date.parse(item.claimedAt);
@@ -73,7 +80,8 @@ function claimIsStale(item, nowMs) {
  * and a job that takes the runner down each time was retried for ever, first in
  * the queue, so the jobs behind it never ran.
  * Called only just before a claim: main() holds the runner lock then, so no
- * worker is alive. A run keeps the time it started.
+ * worker is alive. A run keeps the time it started. The scan may have saved
+ * roles before its worker died, so the message says only what is known.
  */
 function endAbandonedRuns(store, nowMs) {
   const end = (run, state, message) => Object.assign(run, { state, message });
@@ -84,19 +92,20 @@ function endAbandonedRuns(store, nowMs) {
     const tries = run?.attempt || 0;
     if (job?.status === "active" && tries < MAX_ATTEMPTS) return true;
     const message = job?.status === "active"
-      ? `The scan stopped before it finished ${tries} times in a row.`
-      : "The scan stopped before it finished, and the job was paused.";
+      ? `The runner stopped ${tries} times in a row before it recorded a result.`
+      : "The runner stopped before it recorded a result, and the job was paused.";
     if (run) end(run, "failed", message);
     if (job) job.lastError = message;
     return false;
   });
   for (const run of store.runs) {
-    if (run.state !== "running" && run.state !== "queued") continue;
+    if (!unfinished(run)) continue;
     if (store.queue.some((item) => item.runId === run.id)) continue;
     const kept = store.jobs.some((job) => job.id === run.jobId && job.status !== "deleted");
-    if (kept) end(run, "failed", "The scan stopped before it finished.");
-    else end(run, "cancelled", "The job was deleted before the scan finished.");
+    if (kept) end(run, "failed", "The runner stopped before it recorded a result.");
+    else end(run, "cancelled", "The job was deleted before a result was recorded.");
   }
+  trimRuns(store);
 }
 
 function claimQueueItem(store, item, job, nowMs) {
@@ -516,7 +525,7 @@ export async function recordCompletion(storePath, claim, result, inMemoryStore =
     if (run) Object.assign(run, runResult(at, job, result));
     else store.runs.unshift({ id: claim.runId || randomUUID(), jobId: job.id, ...runResult(at, job, result) });
     store.queue = store.queue.filter((item) => !(item.id === claim.queueId && item.claimToken === claim.claimToken));
-    if (store.runs.length > MAX_RUNS) store.runs = store.runs.slice(0, MAX_RUNS);
+    trimRuns(store);
   };
   if (inMemoryStore) apply(inMemoryStore);
   else await withScheduledStore(storePath, apply);
