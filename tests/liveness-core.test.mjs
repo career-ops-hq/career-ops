@@ -1151,6 +1151,11 @@ const twoDates = classifyLiveness({
   bodyText: 'Our office was closed on\n15 December 2020.\nIf this posting was closed on\n15 December 2020, contact us.',
   applyControls: ['Apply'],
 });
-twoDates.result === 'expired' && twoDates.code === 'expired_body'
-  ? pass('a closure clause with two dates still reads as closed')
-  : fail(`two-date closure classified ${twoDates.result}/${twoDates.code}, expected expired/expired_body`);
+// main's clause design (#9675) reads that second sentence as what it is: a
+// condition ("If this posting was closed on ...") opens a clause, so it does not
+// close the posting, and the earlier "Our office was closed on" sentence is not a
+// dated closure because no job noun stands near it. This branch pinned the older
+// reading; the merge follows main, and this pins that so the case cannot drift.
+twoDates.result === 'active'
+  ? pass('a conditional closure sentence is a condition, not a closure')
+  : fail(`two-date closure classified ${twoDates.result}/${twoDates.code}, expected active`);
