@@ -172,17 +172,18 @@ test('appendToScanHistory records only a safe URL, and an all-rejected batch lea
   }
 });
 
-// The escapes above have to read back as the URL the board listed: a second scan
-// otherwise keys the row as another posting and appends it again, once the
-// recheck window releases its scan-history row.
-const ESCAPED_URLS = [
+// The writer changes these URLs on the way in: `[`, `]` and `\` are escaped
+// (read back unescaped) and `|` is stored as `%7C` (keyed alike). Either way
+// the row has to key as the URL the board listed: a second scan otherwise
+// appends it again, once the recheck window releases its scan-history row.
+const WRITER_ALTERED_URLS = [
   'https://careers.example.com/jobs/Senior-PM-[Remote]-4471',
   'https://careers.example.com/jobs/ops|support-4472',
   'https://careers.example.com/jobs/a\\b-4473',
 ];
 
-for (const url of ESCAPED_URLS) {
-  test(`appendToPipeline does not append an escaped URL a second time: ${url}`, async () => {
+for (const url of WRITER_ALTERED_URLS) {
+  test(`appendToPipeline does not append a URL the writer escaped or encoded a second time: ${url}`, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pipeline-url-escape-'));
     try {
       const options = { pipelinePath: join(dir, 'pipeline.md'), scanHistoryPath: join(dir, 'scan-history.tsv'), historyPolicy: {} };
