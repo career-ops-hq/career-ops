@@ -156,7 +156,25 @@ const lines = content.split('\n');
 // Flush left first, indented only as a fallback: an indented EXAMPLE table above
 // the live tracker (a shape users write) would otherwise be detected first and
 // lend the live rows its own column order.
-const COLMAP = detectColumns(lines) ?? detectColumns(lines, { allowIndentation: true }) ?? LEGACY_COLMAP;
+//
+// The indented fallback is the tracker's OWN header, not any indented header in
+// the file: it has to be the first table row, with the separator directly under
+// it and a row under that. Otherwise a headerless tracker whose example table
+// sits elsewhere in the file would be read with the example's column order - the
+// rows have no header of their own, and the legacy order is what they are read
+// with everywhere else.
+const indentedTrackerHeader = () => {
+  const at = lines.findIndex(line => typeof line === 'string' && line.trimStart().startsWith('|'));
+  if (at < 0) return null;
+  const header = lines[at];
+  if (!/^\s+\|/.test(header)) return null;
+  const separator = lines[at + 1];
+  const firstRow = lines[at + 2];
+  if (typeof separator !== 'string' || !isSeparatorRow(separator.trim())) return null;
+  if (typeof firstRow !== 'string' || !firstRow.trimStart().startsWith('|')) return null;
+  return detectColumns([header], { allowIndentation: true });
+};
+const COLMAP = detectColumns(lines) ?? indentedTrackerHeader() ?? LEGACY_COLMAP;
 const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];

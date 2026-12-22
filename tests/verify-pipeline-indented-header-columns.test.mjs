@@ -83,6 +83,25 @@ test('an indented example above the live tracker does not lend it its column ord
   assert.deepEqual(rowErrors(stdout), [], 'the live row is read with the live header, not the example');
 });
 
+test('a headerless tracker with an indented example elsewhere keeps the legacy order', () => {
+  // santifer's case on #9808: rows with no header of their own, and an indented
+  // example table further down whose column order differs (Status before Score).
+  // Reading the live row with the example's order reported `Evaluated` as the
+  // score; on main the row reads 4.2/5 through the legacy order.
+  const table = '# Applications Tracker\n\n'
+    + '| 1 | 2026-12-01 | Acme Corp | Senior Engineer | 4.2/5 | Evaluated | ❌ | — | note |\n'
+    + '| 2 | 2026-12-02 | Beta Ltd | Staff Eng | 3.8/5 | Evaluated | ❌ | — | note |\n'
+    + '\n'
+    + 'For example:\n'
+    + '\n'
+    + '    | # | Date | Company | Role | Status | Score | PDF | Report | Notes |\n'
+    + '    |---|---|---|---|---|---|---|---|---|\n'
+    + '    | – | 2026-12-01 | Example Co | Example Role | Evaluated | 3.0/5 | ❌ | — | example |\n';
+  const { status, stdout } = run(table);
+  assert.equal(status, 0, stdout.split('\n').filter(l => l.startsWith('❌')).join(' | '));
+  assert.deepEqual(rowErrors(stdout), [], 'the live rows keep the legacy order');
+});
+
 test('cleanup', () => {
   rmSync(tmp, { recursive: true, force: true });
 });
