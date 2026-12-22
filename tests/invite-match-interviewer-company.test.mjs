@@ -53,6 +53,11 @@ check('a Latin company followed by Thai text is still refused', () => {
   assert.equal(extractInterviewer('Interviewer: Acmeทีมสรรหา', 'Acme'), null);
 });
 
+check('a Latin company after a kana word ending in the long-vowel mark is still refused', () => {
+  assert.equal(extractInterviewer('Interviewer: リクルーターAcme', 'Acme'), null);
+  assert.equal(extractInterviewer('Interviewer: ﾏﾈｰｼﾞｬｰAcme', 'Acme'), null);
+});
+
 // The real path: a pasted invite from "Ro" records the interviewer in the note.
 check('analyzeInvite keeps the interviewer for a short company name', () => {
   const text = 'Company: Ro\nWe would like to invite you to interview for the Senior Backend Engineer role. '

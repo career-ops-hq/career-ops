@@ -544,8 +544,10 @@ const NON_INTERVIEWER_WORDS = new Set([
 ]);
 
 // Scripts written without spaces between words, where a company name has no
-// word boundary to test and a substring is the only usable signal.
-const UNSPACED_SCRIPTS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
+// word boundary to test and a substring is the only usable signal. The kana
+// marks U+30FC, U+FF70, U+FF9E, U+FF9F, U+3099 and U+309A have Script=Common or
+// Inherited but end kana words, as in jd-similarity.mjs and scan.mjs.
+const UNSPACED_SCRIPTS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F\u3099\u309A\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
 const UNSPACED_SCRIPT_RE = new RegExp(`[${UNSPACED_SCRIPTS}]`, 'u');
 
 // A letter, mark or digit that continues a word. A letter of an unspaced
