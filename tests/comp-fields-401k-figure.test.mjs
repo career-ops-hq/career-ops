@@ -20,6 +20,8 @@ test('a 401K figure that is a bound of a range is pay', () => {
     assert.deepEqual(range(text), [250000, 401000, 'USD', 'year'], text);
   }
   assert.deepEqual(range('CA$250K - CA$401K'), [250000, 401000, 'CAD', 'year']);
+  assert.deepEqual(range('$250.55K - $401K'), [250550, 401000, 'USD', 'year']);
+  assert.deepEqual(range('$401K - $520.25K'), [401000, 520250, 'USD', 'year']);
   assert.deepEqual(range('$401K - $520K'), [401000, 520000, 'USD', 'year']);
   assert.deepEqual(range('401K - 520K USD'), [401000, 520000, 'USD', 'year']);
   assert.deepEqual(range('£250K - £401K'), [250000, 401000, 'GBP', 'year']);
@@ -40,7 +42,8 @@ test('the retirement plan is still not a figure', () => {
 
 test('a dash that starts a list of benefits is not a range', () => {
   for (const text of ['$150K - 401k', '$150,000 - 401k - dental', '$150,000 - $401k', '$150K - $401k match',
-    '$150,000 - 401k $500 stipend', '$150K - $401k with 4% match']) {
+    '$150,000 - 401k $500 stipend', '$150K - $401k with 4% match',
+    '$150K - $401k (4.5% match)', '$150K - $401k with a 4% match']) {
     assert.deepEqual(range(text), [150000, 150000, 'USD', 'year'], text);
   }
   for (const text of ['$210,000 - 401k / dental / PTO', '$210,000 - 401k/dental/PTO', '$210,000 - 401k.', '$210,000 - 401k\n- dental']) {
@@ -50,6 +53,11 @@ test('a dash that starts a list of benefits is not a range', () => {
   assert.deepEqual(range('$250K - 401k match'), [250000, 250000, 'USD', 'year']);
   assert.deepEqual(range('$250K - $401k w/ match'), [250000, 250000, 'USD', 'year']);
   assert.deepEqual(range('$250K - 401k\n- dental\n- PTO'), [250000, 250000, 'USD', 'year']);
+});
+
+test('a joining word the range parser does not read leaves the text as it was', () => {
+  const p = parseCompText('$250K up to $401K');
+  assert.deepEqual([p.min, p.max, p.upTo], [null, 250000, true]);
 });
 
 test('an amount paid into the plan is not the other bound', () => {
