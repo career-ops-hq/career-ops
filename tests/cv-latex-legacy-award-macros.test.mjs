@@ -211,6 +211,7 @@ try {
     const liveDefinitions = [
       ['elsearm', '\\iffalse\\else\n\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\n\\fi\n'],
       ['gdefgroup', '{\\gdef\\resumeAwardHeading#1#2{\\resumeProjectHeading{#1}{#2}}}\n'],
+      ['atbegin', '\\AtBeginDocument{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n'],
     ];
     for (const [name, snippet] of liveDefinitions) {
       const variant = legacy.replace('\\begin{document}', `${snippet}\\begin{document}`);
@@ -232,6 +233,31 @@ try {
           ? pass(`the ${name}-template .tex validates clean`)
           : fail(`the ${name}-template .tex validates with issues: ${JSON.stringify(issues)}`);
       }
+    }
+
+    // A \begin{document} inside a skipped \iffalse branch is not the boundary
+    // either: the fallbacks would land in code TeX never runs.
+    const skippedBoundary = legacy.replace('\\begin{document}', '\\iffalse\n\\begin{document}\n\\fi\n\\begin{document}');
+    writeFileSync(join(templates, 'cv-template.skippedboundary.tex'), skippedBoundary);
+    const skippedOut = join(dir, 'skippedboundary.tex');
+    const skippedStatus = run(NODE, [join(ROOT, 'build-cv-latex.mjs'), input, skippedOut, '--template=skippedboundary'], {
+      env: { ...process.env, CAREER_OPS_ROOT: dir },
+    });
+    if (skippedStatus === null || !existsSync(skippedOut)) {
+      const f = lastRunFailure();
+      fail(`build-cv-latex.mjs produced no .tex for the skipped-boundary template (exit ${f?.status}) - ${(f?.stderr || '').trim().split('\n').pop()}`);
+    } else {
+      const tex = readFileSync(skippedOut, 'utf-8');
+      const skippedLines = tex.split('\n');
+      const liveBoundary = skippedLines.reduce((acc, l, i) => (l.trim() === '\\begin{document}' ? i : acc), -1);
+      const skippedFallbacks = liveBoundary >= 3 ? skippedLines.slice(liveBoundary - 3, liveBoundary) : [];
+      skippedFallbacks.length === 3 && skippedFallbacks.every((l) => l.startsWith('\\providecommand{\\resumeAward'))
+        ? pass('a \\begin{document} inside \\iffalse is not where the fallbacks go')
+        : fail(`expected the three fallbacks above the live \\begin{document}, found ${JSON.stringify(skippedFallbacks)}`);
+      const iffalseLine = skippedLines.findIndex((l) => l.trim() === '\\iffalse');
+      iffalseLine !== -1 && liveBoundary !== -1 && iffalseLine < liveBoundary
+        ? pass('the skipped block stays above the live boundary')
+        : fail('the \\iffalse block was rewritten while inserting the fallbacks');
     }
 
     // A commented \begin{document} is not the boundary. Inserting there
@@ -340,6 +366,7 @@ function minimalTex(body) {
   const liveDefs = [
     ['elsearm', '\\iffalse\\else\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}\\fi\n\\resumeAwardHeading{x}{y}'],
     ['gdefgroup', '{\\gdef\\resumeAwardHeading#1#2{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}'],
+    ['hook', '\\AtBeginDocument{\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}}\n\\resumeAwardHeading{x}{y}'],
   ];
   for (const [name, body] of liveDefs) {
     const res = validateLatexContent(minimalTex(body), false, null);
