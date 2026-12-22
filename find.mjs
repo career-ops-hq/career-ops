@@ -21,7 +21,8 @@
  *
  * Zero dependencies and strictly read-only: parses data/applications.md via
  * the shared header-aware column mapping (tracker-parse.mjs) and the PDF
- * manifest data/pdf-index.tsv (written by generate-pdf.mjs).
+ * manifest data/pdf-index.tsv (written by generate-pdf.mjs). A manifest row
+ * whose PDF is no longer on disk is not listed.
  */
 
 import { readFileSync, existsSync, statSync } from 'fs';
@@ -156,7 +157,8 @@ export function livePdfIndex(pdfIndex, dataRoot, warn = () => {}) {
  *
  * @param {ReturnType<typeof parseTrackerRows>} rows
  * @param {string} query - Report#, tracker#, or company/role fragment.
- * @param {Map<string,string>} [pdfIndex] - From parsePdfIndex().
+ * @param {Map<string,string>} [pdfIndex] - From livePdfIndex(parsePdfIndex()), so a
+ *   path whose file is gone is never handed out.
  * @returns {Array<object>} Matching rows, each augmented with `pdfPath` (null when no PDF is indexed for its report,
  *   or, for a row with no report, under `tracker:<#>` by attach-pdf.mjs).
  */
@@ -227,8 +229,11 @@ function main() {
   // Derived from the tracker resolved just above, not from ROOT: a redirected
   // CAREER_OPS_TRACKER must not be searched against this install's manifest (#2471).
   const manifestPath = resolvePdfIndexPath(trackerPath);
+  // Only rows whose PDF is on disk: a manifest row records that a PDF was
+  // generated, not that it still exists (#4777), and this lookup hands the path
+  // on to whoever applies. Same presence rule as attach-pdf.mjs --missing.
   const pdfIndex = existsSync(manifestPath)
-    ? parsePdfIndex(readFileSync(manifestPath, 'utf-8'))
+    ? livePdfIndex(parsePdfIndex(readFileSync(manifestPath, 'utf-8')), DATA_ROOT, (message) => console.warn(`⚠️  ${message}`))
     : new Map();
 
   const matches = findMatches(rows, query, pdfIndex);
