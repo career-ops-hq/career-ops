@@ -59,6 +59,7 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
       assert.equal(code, undefined, out);
       pids = seen('started').map((name) => Number(name.split('-')[1]));
       process.kill(group ? -child.pid : child.pid, signal);
+      writeFileSync(join(marks, 'signalled'), '');
       const sent = Date.now();
       await ended;
       // With tee, the shell around the pipe ends before the runner does.
@@ -75,6 +76,9 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
+
+// Hold a step open until the signal is out, however slow the test process is.
+const UNTIL_SIGNALLED = 'for (( i = 0; i < 600; i++ )); do [[ -e "$marks/signalled" ]] && break; sleep 0.1; done';
 
 const SLOW_TO_STOP = `trap 'sleep 1; touch "$marks/stopped-$$"; exit 1' TERM HUP
 touch "$marks/started-$$"
@@ -103,7 +107,7 @@ test('Ctrl+C with the output piped to tee ends the workers too', { skip }, async
 
 test('a stop while a worker takes the state lock leaves no lock behind', { skip }, async () => {
   // Hold the window between making the lock directory and naming its owner open.
-  const mkdir = 'command -p mkdir "$@" || exit\n[[ "$*" == *batch-state.lock ]] && ls "$marks" | grep -q started && { touch "$marks/locking-1"; sleep 1; }\nexit 0';
+  const mkdir = 'command -p mkdir "$@" || exit\n[[ "$*" == *batch-state.lock ]] && ls "$marks" | grep -q started && { touch "$marks/locking-1"; ' + UNTIL_SIGNALLED + '; sleep 1; }\nexit 0';
   const worker = 'touch "$marks/started-$$"\nexit 1';
   await stopRun({ parallel: 2, signal: 'SIGTERM', mkdir, worker, ready: ({ seen, out }) => seen('locking').length > 0 || /Summary/.test(out) }, (end) => {
     assert.equal(end.stateLock, false, end.out);
@@ -114,7 +118,7 @@ test('a stop while a worker takes the state lock leaves no lock behind', { skip 
 for (const signal of ['SIGINT', 'SIGHUP']) {
   test(`${signal} during an update of the state file keeps its header`, { skip }, async () => {
     // The signal reaches the head that copies the header as well.
-    const head = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/copying-1"; sleep 1; }\ncommand -p head "$@"';
+    const head = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/copying-1"; ' + UNTIL_SIGNALLED + '; }\ncommand -p head "$@"';
     const worker = 'touch "$marks/started-$$"\nexit 1';
     await stopRun({ parallel: 1, signal, head, worker, ready: ({ seen, out }) => seen('copying').length > 0 || /Summary/.test(out) }, (end) => {
       const lines = end.state.trimEnd().split('\n');
