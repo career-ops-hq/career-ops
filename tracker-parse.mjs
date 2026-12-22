@@ -385,8 +385,6 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // still complete (tracker-utils rebuildRow supports them).
   const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
   if (parts.length < width) return null;
-  const num = parseInt(parts[colmap.num], 10);
-  if (isNaN(num)) return null;
   // A pipe typed into a free-text cell splits it into extra cells, and every
   // column to its right moves one place: `asked about C|C++` in Notes left the
   // URL cell holding `C++`, which `extractCellUrl` then reads as no URL at all.
@@ -411,6 +409,11 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
       ];
     }
   }
+  // Read the number from the folded cells: the fold is part of parsing a row,
+  // so every field - the number included - comes from what the fold produced
+  // (#9718 review).
+  const num = parseInt(cells[colmap.num], 10);
+  if (isNaN(num)) return null;
   const at = (k) => (colmap[k] != null ? (cells[colmap[k]] ?? '') : '');
   const row = {
     num,
