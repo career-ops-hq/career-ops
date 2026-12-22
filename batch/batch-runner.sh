@@ -2477,7 +2477,7 @@ merge_tracker() {
   # A dealbreaker SKIP row holds its report number until it is merged. Note the
   # rows waiting now: an earlier run's skip no longer owns its number, and
   # another evaluation may have reserved it since.
-  local mid mstatus mnum merror held=""
+  local mid mstatus mnum merror held="" merge_rc=0
   if [[ -f "$STATE_FILE" ]]; then
     while IFS=$'\t' read -r mid _ mstatus _ _ mnum _ merror _; do
       if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
@@ -2487,7 +2487,7 @@ merge_tracker() {
   fi
   echo ""
   echo "=== Merging tracker additions ==="
-  node "$PROJECT_DIR/merge-tracker.mjs"
+  node "$PROJECT_DIR/merge-tracker.mjs" || merge_rc=$?
   # The tracker row now holds the number for reserve-report-num.mjs, so drop the
   # sentinel. A row the merge refused is still waiting and still needs it.
   while IFS=$'\t' read -r mid mnum; do
@@ -2495,6 +2495,8 @@ merge_tracker() {
       release_report_num "$mnum"
     fi
   done <<< "$held"
+  # A failed merge can still have taken some rows, so stop only after the release.
+  (( merge_rc == 0 )) || return "$merge_rc"
   echo ""
   echo "=== Reconciling pipeline.md ==="
   node "$PROJECT_DIR/reconcile-pipeline.mjs" || echo "⚠️  Pipeline reconcile had issues (see above)"

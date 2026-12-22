@@ -216,6 +216,16 @@ merge_tracker
     const output = execFileSync(getBash(), [script], { encoding: 'utf8', timeout: 30000 });
     assert.deepEqual(output.match(/RELEASED:\d+/g), ['RELEASED:042']);
     assert.ok(output.indexOf('RAN merge-tracker') < output.indexOf('RELEASED:042'), 'release waits for the merge');
+
+    // A merge that fails on one row can have taken the others already.
+    mkdirSync(additions);
+    for (const id of [1, 4]) writeFileSync(join(additions, `${id}.tsv`), skipRow());
+    writeFileSync(join(project, 'merge-tracker.mjs'),
+      `import { rmSync } from 'node:fs';\nrmSync(${JSON.stringify(join(additions, '1.tsv'))});\nprocess.exit(3);\n`);
+    const failed = spawnSync(getBash(), [script], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(failed.status, 3, describeSpawn(failed));
+    assert.deepEqual(failed.stdout.match(/RELEASED:\d+/g), ['RELEASED:042'], 'the waiting row keeps its number');
+    assert.doesNotMatch(failed.stdout, /RAN reconcile-pipeline/);
   });
 
   check('a SKIP row the merge refuses keeps its number', () => {
