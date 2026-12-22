@@ -1830,14 +1830,11 @@ export async function mergeTracker(options = {}) {
     // touched; any prose or second table further down the file is left alone.
     // Returns the number of rows whose position changed.
     function sortTrackerRowsInPlace(lines) {
-      let sepIdx = -1;
-      for (let i = 0; i < lines.length; i++) {
-        if (SEPARATOR_ROW_RE.test(lines[i])) { sepIdx = i; break; }
-      }
-      if (sepIdx < 0) return 0;
-      let end = sepIdx + 1;
+      const start = mergeInsertIndex(lines);
+      if (start < 0) return 0;
+      let end = start;
       while (end < lines.length && lines[end].startsWith('|')) end++;
-      const block = lines.slice(sepIdx + 1, end);
+      const block = lines.slice(start, end);
       if (block.length < 2) return 0;
       // Bare parseInt, deliberately — the same reading of the `#` cell that
       // parseAppLine and the usedNumbers pass use. It accepts a numeric prefix, so
@@ -1866,7 +1863,7 @@ export async function mergeTracker(options = {}) {
       const sorted = decorated.map(d => d.line);
       let moved = 0;
       for (let i = 0; i < sorted.length; i++) if (sorted[i] !== block[i]) moved++;
-      lines.splice(sepIdx + 1, block.length, ...sorted);
+      lines.splice(start, block.length, ...sorted);
       return moved;
     }
 
