@@ -11,7 +11,8 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 // parallel run and its workers can still finish and record `completed`, so the
 // next run found nothing to select and exited before the merge: the reports
 // existed, the tracker rows never did.
-function run({ states, tsvs = [1], args = [] }) {
+// `unlisted` offers are in the state file but no longer in the input.
+function run({ states, tsvs = [1], args = [], unlisted = [] }) {
   const root = mkdtempSync(join(tmpdir(), 'batch-leftovers-'));
   try {
     const batch = join(root, 'batch');
@@ -23,7 +24,7 @@ function run({ states, tsvs = [1], args = [] }) {
     writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
     const url = (id) => `http://localhost/jobs/${id}`;
     writeFileSync(join(batch, 'batch-input.tsv'),
-      'id\turl\tsource\tnotes\n' + states.map((_, i) => `${i + 1}\t${url(i + 1)}\ttest\t-\n`).join(''));
+      'id\turl\tsource\tnotes\n' + states.map((_, i) => (unlisted.includes(i + 1) ? '' : `${i + 1}\t${url(i + 1)}\ttest\t-\n`)).join(''));
     writeFileSync(join(batch, 'batch-state.tsv'),
       'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
       + states.map((s, i) => `${i + 1}\t${url(i + 1)}\t${s}\t-\t-\t00${i + 1}\t4.2\t-\t2\n`).join(''));
@@ -57,19 +58,28 @@ test('--dry-run leaves the waiting results alone', () => {
   assert.equal(run({ states: ['completed'], args: ['--dry-run'] }).merged, false);
 });
 
-test('the merge waits, and says so, for a result whose worker may still be running', () => {
+test('the merge waits, and says so, while an offer in the input is unfinished', () => {
+  // Its worker may have outlived the stopped run and could write its result
+  // after any check for one, so it does not matter that none is waiting yet.
   // --retry-failed selects neither state, so nothing is pending here. A row
-  // stays rate_limited while the retry after the wait is running. A result is
-  // named after the offer or after its report number.
+  // stays rate_limited while the retry after the wait is running.
   for (const status of ['processing', 'rate_limited']) {
-    for (const waiting of ['2', '002-acme']) {
-      const { merged, stdout } = run({ states: ['completed', status], tsvs: [1, waiting], args: ['--retry-failed'] });
-      assert.equal(merged, false, `${status} ${waiting}`);
-      assert.match(stdout, /offer #2 is not finished/, `${status} ${waiting}`);
+    for (const tsvs of [[1], [1, 2]]) {
+      const { merged, stdout } = run({ states: ['completed', status], tsvs, args: ['--retry-failed'] });
+      assert.equal(merged, false, `${status} ${tsvs}`);
+      assert.match(stdout, /offer #2 is not finished\.\n.*without filters/, `${status} ${tsvs}`);
     }
   }
 });
 
-test('an unfinished offer with no result of its own does not hold the others back', () => {
-  assert.equal(run({ states: ['completed', 'processing'], args: ['--retry-failed'] }).merged, true);
+test('an unfinished offer that left the input holds the merge back only with its own result', () => {
+  // No run selects it again, so it must not block the others for good. A
+  // result is named after the offer or after its report number.
+  const states = ['completed', 'processing'];
+  assert.equal(run({ states, unlisted: [2] }).merged, true);
+  for (const waiting of ['2', '002-acme']) {
+    const { merged, stdout } = run({ states, unlisted: [2], tsvs: [1, waiting] });
+    assert.equal(merged, false, waiting);
+    assert.match(stdout, /no longer in .*\n.*node merge-tracker\.mjs/, waiting);
+  }
 });
