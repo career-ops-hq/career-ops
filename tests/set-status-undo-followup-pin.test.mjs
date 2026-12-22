@@ -159,7 +159,9 @@ test('an undo stopped after any of its writes is finished by running it again', 
     // The old cell's text moves to the front of Notes; the pin's date is behind it.
     { status: 'Applied 2026-01-30 via portal', notes: 'Applied 2026-01-28', due: '2026-02-04' },
     // A date the user chose: it stays.
-    { notes: 'Applied 2026-01-30; Applied 2026-01-28', due: '2026-02-04' },
+    { notes: 'Applied 2026-01-30; Applied 2026-01-28', due: '2026-02-04', chosen: true },
+    // The same, where the copied cell text would explain that date.
+    { status: 'Applied 2026-01-30 via portal', due: '2026-02-06', chosen: true },
   ];
   for (const options of cases) {
     const whole = applied(options);
@@ -170,8 +172,8 @@ test('an undo stopped after any of its writes is finished by running it again', 
         try {
           const stop = `fs.renameSync = (from, to) => { rename(from, to); if (String(to).endsWith('${file}')) process.kill(process.pid, 'SIGKILL'); };`;
           const stopped = s.runPatched(stop, ['--row', '7', '--undo']);
-          // The chosen date stays, so that undo never writes follow-ups.md.
-          if (options.notes?.includes(';') && file === 'follow-ups.md') continue;
+          // That undo never writes follow-ups.md.
+          if (options.chosen && file === 'follow-ups.md') continue;
           assert.notEqual(stopped.status, 0, describeSpawn(stopped));
           const again = s.run(['--row', '7', '--undo', '--json']);
           assert.equal(again.status, 0, describeSpawn(again));
@@ -197,7 +199,9 @@ test('a reminder set after an undo is not taken for one the undo left', () => {
 });
 
 test('an undo that cannot write the tracker leaves the row with its follow-up', () => {
-  const s = applied();
+  // The note would give a pin seeded now another date.
+  const s = applied({ notes: 'Applied 2026-01-30' });
+  const before = s.state();
   try {
     const r = s.runPatched(`fs.renameSync = (from, to) => {
       if (String(to).endsWith('applications.md')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
@@ -205,25 +209,26 @@ test('an undo that cannot write the tracker leaves the row with its follow-up', 
     };`, ['--row', '7', '--undo', '--json']);
     assert.equal(r.status, 1, describeSpawn(r));
     assert.equal(JSON.parse(r.stdout).code, 'write-failure');
-    assert.equal(s.pins(7).length, 1);
-    assert.match(s.pins(7)[0], /^- next #7 2026-02-10 /);
+    assert.deepEqual(s.state(), before);
   } finally { s.cleanup(); }
 });
 
 test('a pin seeded while the undo runs is removed too', () => {
-  const s = applied();
-  try {
-    const followups = join(s.dir, 'data', 'follow-ups.md').replaceAll('\\', '/');
-    writeFileSync(followups, '');
-    // The seeder of a move into Applied that is still running, just before the row changes.
-    const r = s.runPatched(`fs.renameSync = (from, to) => {
-      if (String(to).endsWith('applications.md')) fs.writeFileSync('${followups}', '- next #7 2026-02-10 (set 2026-02-03)\\n');
-      rename(from, to);
-    };`, ['--row', '7', '--undo', '--json']);
-    assert.equal(r.status, 0, describeSpawn(r));
-    assert.equal(JSON.parse(r.stdout).followupRetracted.retracted, true);
-    assert.deepEqual(s.pins(7), []);
-  } finally { s.cleanup(); }
+  for (const before of ['', '- next #7 2026-02-10 (set 2026-02-03)\n']) {
+    const s = applied();
+    try {
+      const followups = join(s.dir, 'data', 'follow-ups.md').replaceAll('\\', '/');
+      writeFileSync(followups, before);
+      // The seeder of a move into Applied that is still running, just before the row changes.
+      const r = s.runPatched(`fs.renameSync = (from, to) => {
+        if (String(to).endsWith('applications.md')) fs.writeFileSync('${followups}', '- next #7 2026-02-10 (set 2026-02-03)\\n');
+        rename(from, to);
+      };`, ['--row', '7', '--undo', '--json']);
+      assert.equal(r.status, 0, describeSpawn(r));
+      assert.equal(JSON.parse(r.stdout).followupRetracted.retracted, true);
+      assert.deepEqual(s.pins(7), []);
+    } finally { s.cleanup(); }
+  }
 });
 
 test('undo --dry-run reports the pin it would remove and writes nothing', () => {

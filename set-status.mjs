@@ -130,7 +130,7 @@ import {
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
-  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
+  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, restoreFollowupPins, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 
@@ -861,12 +861,7 @@ let authoredNotes = '';
 let statusLogged = false;
 let statusLogRepaired = false;
 let statusLogRepair = null;
-// An undo that leaves the row Applied after all seeds its pin again.
 let followupRetracted = null;
-const putPinBack = async () => {
-  if (!followupRetracted?.retracted) return;
-  await seedFollowupOnApplied(target.num, { trackerPath: APPS_FILE, authoredNotes, statusChangeDate: undone.date, quiet: true });
-};
 const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null;
 try {
   // Rebuild only the matched line: change the Status cell, append the note, keep
@@ -956,14 +951,17 @@ try {
   // seeded. Left in place, the next move into Applied finds it, reports
   // already-seeded and keeps the old date. The pin goes first and the
   // retraction last, so a run stopped part-way still has the change in the
-  // ledger, and repeating it finishes the rest. The Notes that explain the
-  // pin's date are also still as they were. Until the row changes, it only
-  // falls back to the same computed date.
-  if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
-    followupRetracted = await retractFollowupOnUndo(target.num, {
-      trackerPath: APPS_FILE, since: undone.date, authoredNotes, beforeWrite: true, dryRun: flags.dryRun, quiet: flags.json,
-    });
-  }
+  // ledger, and repeating it finishes the rest. A repeat that finds the status
+  // already back leaves pins alone: the run that wrote it has seen to them.
+  const takesPin = undone && statusChanged && undone.to === 'Applied' && newStatus !== 'Applied';
+  const retractPin = (options) => retractFollowupOnUndo(target.num, {
+    trackerPath: APPS_FILE, since: undone.date, authoredNotes, quiet: flags.json, ...options,
+  });
+  if (takesPin) followupRetracted = await retractPin({ beforeWrite: true, dryRun: flags.dryRun });
+  // For an undo that fails after that and leaves the row Applied.
+  const putPinBack = async () => {
+    if (followupRetracted?.retracted) await restoreFollowupPins(followupRetracted.pins, { trackerPath: APPS_FILE });
+  };
 
   if ((statusChanged || noteChanged) && !flags.dryRun) {
     if (separator === '\t') {
@@ -981,6 +979,13 @@ try {
       // stack trace on stdout/stderr would break --json consumers.
       failWith(EXIT_USAGE, 'write-failure', `Cannot write tracker at ${APPS_FILE}: ${err.message}`);
     }
+  }
+
+  // A move into Applied that was still running may have seeded a pin until the
+  // write above. Taken back before the retraction, for the reason given there.
+  if (takesPin && !flags.dryRun && !followupRetracted.reason) {
+    const late = await retractPin({});
+    if (late.retracted) followupRetracted = { ...late, pins: [...followupRetracted.pins, ...late.pins] };
   }
 
   // ── status-log append (transition ledger, read by funnel-velocity.mjs) ──
@@ -1156,14 +1161,6 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
     statusChangeDate: cellAppliedDate || (statusChanged ? localToday() : undefined),
     dryRun: flags.dryRun,
     quiet: flags.json,
-  });
-}
-
-// A move into Applied that was still running when the undo above looked for its
-// pin may have seeded one since. From here on the seeder sees the new status.
-if (statusChanged && !flags.dryRun && followupRetracted && !followupRetracted.retracted && !followupRetracted.reason) {
-  followupRetracted = await retractFollowupOnUndo(target.num, {
-    trackerPath: APPS_FILE, since: undone.date, authoredNotes, quiet: flags.json,
   });
 }
 

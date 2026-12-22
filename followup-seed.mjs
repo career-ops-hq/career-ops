@@ -336,7 +336,7 @@ function appendPins(existingContent, pinLines) {
     return `${FOLLOWUPS_HEADER}\n${joined}\n`;
   }
   const eol = eolOf(existingContent);
-  return existingContent + (existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
+  return existingContent + (!existingContent || existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
 }
 
 // --- Core: seed one application --------------------------------------------
@@ -628,6 +628,22 @@ export async function retractSeededPin(appNum, options = {}) {
     const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
     if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
     return { retracted: pins.length > 0, pins };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
+/**
+ * Add back pin lines retractSeededPin removed, exactly as they were.
+ *
+ * @param {string[]} pins
+ * @param {object} [options] - followupsPath, lockTimeoutMs, lockDir.
+ */
+export async function restorePins(pins, options = {}) {
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  await withFollowupsLock(followupsPath, () => {
+    const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf8') : null;
+    const lines = content?.split(/\r?\n/) ?? [];
+    const missing = pins.filter((pin) => !lines.includes(pin));
+    if (missing.length) writeFileAtomic(followupsPath, appendPins(content, missing), { mode: existingMode(followupsPath) });
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
