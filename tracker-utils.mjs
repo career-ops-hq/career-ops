@@ -844,9 +844,15 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode } = {}) {
+export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
+    // The rename replaces the file, so a fresh temp file would come back under
+    // the umask and lose a mode the user narrowed (chmod 600 on
+    // data/applications.md or data/contacts.tsv, which holds recruiters' phone
+    // numbers). Keep the mode the target already had unless the caller names
+    // one (#9726).
+    const mode = requestedMode ?? existingFileMode(path);
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
@@ -862,6 +868,20 @@ export function writeFileAtomic(path, content, { mode } = {}) {
   } catch (err) {
     rmSync(tmpPath, { force: true });
     throw err;
+  }
+}
+
+/**
+ * The mode bits of the file at `path`, or undefined when there is none yet.
+ *
+ * @param {string} path
+ * @returns {number|undefined}
+ */
+function existingFileMode(path) {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch {
+    return undefined;
   }
 }
 
