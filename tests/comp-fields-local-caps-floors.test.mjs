@@ -14,6 +14,7 @@ const read = (text) => {
   const p = parseCompText(text);
   return p && { min: p.min, max: p.max, upTo: p.upTo, floorOnly: p.floorOnly };
 };
+const exact = (n) => ({ min: n, max: n, upTo: false, floorOnly: false });
 
 test('a cap in another language is a ceiling only', () => {
   const ceiling = (max) => ({ min: null, max, upTo: true, floorOnly: false });
@@ -40,7 +41,6 @@ test('a floor in another language is a floor only', () => {
 test('the same words about something else leave the figure exact', () => {
   // "ab sofort" is "starting now", "desde casa" "from home", "bis zu 30 Tage"
   // a holiday allowance: none of them stands before the pay figure.
-  const exact = (n) => ({ min: n, max: n, upTo: false, floorOnly: false });
   assert.deepEqual(read('Vollzeit ab sofort, 60.000 €'), exact(60000));
   assert.deepEqual(read('bis zu 30 Tage Urlaub, 60.000 €'), exact(60000));
   assert.deepEqual(read('Teletrabajo desde casa, 40.000 €'), exact(40000));
@@ -52,4 +52,15 @@ test('English caps, floors and exact figures read as before', () => {
   assert.deepEqual(read('up to €60k'), { min: null, max: 60000, upTo: true, floorOnly: false });
   assert.deepEqual(read('from €50k'), { min: 50000, max: null, upTo: false, floorOnly: true });
   assert.deepEqual(read('€55k'), { min: 55000, max: 55000, upTo: false, floorOnly: false });
+});
+
+test('a cap or floor word before a removed schedule or bonus stays with it', () => {
+  // The schedule and the bonus are taken out before the figures are read. The
+  // words in front of them belong to them, not to the salary after the gap.
+  assert.deepEqual(read('bis zu 40 Stunden/Woche\n60.000 €'), exact(60000));
+  assert.deepEqual(read('ab 5.000 € Antrittsprämie\n60.000 €'), exact(60000));
+  assert.deepEqual(read('jusqu’à 35 heures par semaine, 45 k€'), exact(45000));
+  // Right before the salary they still cap or floor it.
+  assert.deepEqual(read('40 Stunden/Woche, bis zu 60.000 €'), { min: null, max: 60000, upTo: true, floorOnly: false });
+  assert.deepEqual(read('5.000 € Antrittsprämie, ab 60.000 €'), { min: 60000, max: null, upTo: false, floorOnly: true });
 });
