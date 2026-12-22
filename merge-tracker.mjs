@@ -23,7 +23,7 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { readFileSync, readdirSync, mkdirSync, renameSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, mkdirSync, renameSync, existsSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
@@ -2098,6 +2098,8 @@ export async function mergeTracker(options = {}) {
     // They still count as skipped and do not fail the run, as before; they are
     // only no longer archived into merged/, where a re-run never looks.
     const refusedAdditions = [];
+    // What each addition said when it was read, checked again as it is archived.
+    const readContents = new Map();
 
     /**
      * Replace one tracker row line wherever it currently lives.
@@ -2129,6 +2131,7 @@ export async function mergeTracker(options = {}) {
       // NOT trimmed here: a trailing tab is the row's final empty cell, and
       // parseTsvContent needs to see it. It trims internally for the legacy path.
       const content = readFileSync(join(ADDITIONS_DIR, file), 'utf-8');
+      readContents.set(file, content);
       const addition = parseTsvContent(content, file);
       if (!addition) { skipped++; refusedAdditions.push(file); continue; }
 
@@ -2890,10 +2893,28 @@ export async function mergeTracker(options = {}) {
       // file, so it does not contain that row either.
       if (!existsSync(MERGED_DIR)) mkdirSync(MERGED_DIR, { recursive: true });
       const archivable = tsvFiles.filter(f => !failedAdditions.includes(f) && !refusedAdditions.includes(f));
+      const rewrittenAdditions = [];
       for (const file of archivable) {
-        renameSync(join(ADDITIONS_DIR, file), join(MERGED_DIR, file));
+        const pending = join(ADDITIONS_DIR, file);
+        const archived = join(MERGED_DIR, file);
+        renameSync(pending, archived);
+        // Writers take no lock on this directory, so a worker can rewrite its
+        // TSV after the read above. That version is not in the tracker, and in
+        // merged/ no re-run would see it. Compared after the move, when a new
+        // write lands on a new pending file; one already there is newer still.
+        // merged/ then gets the version that was applied.
+        if (readFileSync(archived, 'utf-8') === readContents.get(file)) continue;
+        rewrittenAdditions.push(file);
+        if (!existsSync(pending)) renameSync(archived, pending);
+        writeFileSync(archived, readContents.get(file));
       }
-      console.log(`\n✅ Moved ${archivable.length} TSVs to merged/`);
+      console.log(`\n✅ Moved ${archivable.length - rewrittenAdditions.length} TSVs to merged/`);
+      if (rewrittenAdditions.length > 0) {
+        console.warn(
+          `⚠️  ${rewrittenAdditions.length} addition(s) changed while this merge ran: ${rewrittenAdditions.join(', ')}. `
+          + `The tracker has the earlier version; the new one is still in ${ADDITIONS_DIR}. Run merge-tracker again to apply it`,
+        );
+      }
     }
 
     console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}`);

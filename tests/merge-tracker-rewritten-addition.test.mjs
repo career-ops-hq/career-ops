@@ -1,0 +1,101 @@
+// tests/merge-tracker-rewritten-addition.test.mjs — an addition that is
+// rewritten while the merge runs is not archived unread.
+//
+// merge-tracker reads every TSV, writes the tracker, then moves the TSVs into
+// merged/. Writers take no lock on tracker-additions/, so a worker could rewrite
+// its TSV in between. The new version went into merged/, where no re-run looks,
+// while the tracker kept the old score and the run reported success.
+//
+// Run:  node --test tests/merge-tracker-rewritten-addition.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { NODE, ROOT, rmSync } from './helpers.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const addition = (score) => 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n'
+  + `1\t2026-10-01\tAcme\tPlatform Engineer\tEvaluated\t${score}/5\t❌\t[1](reports/001-acme-2026-10-01.md)\tok\n`;
+
+/** Merge one addition; `hook` is the body of a renameSync replacement (from, to, rename, fs). */
+function workspace() {
+  const work = mkdtempSync(join(tmpdir(), 'cops-rewritten-addition-'));
+  const adds = join(work, 'adds');
+  const pending = join(adds, '1.tsv');
+  const archived = join(adds, 'merged', '1.tsv');
+  mkdirSync(adds);
+  writeFileSync(join(work, 'applications.md'), [
+    '# Applications Tracker', '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|', '',
+  ].join('\n'));
+  writeFileSync(pending, addition('4.2'));
+  return {
+    pending, archived,
+    merge(hook) {
+      const preload = join(work, 'writer.cjs');
+      if (hook) {
+        writeFileSync(preload, `const fs = require('fs'); const rename = fs.renameSync;
+const isTracker = (p) => /applications\\.md$/.test(String(p)); const isArchive = (p) => /merged.1\\.tsv$/.test(String(p));
+fs.renameSync = (from, to) => { ${hook} };
+require('module').syncBuiltinESMExports();
+`);
+      }
+      const r = spawnSync(NODE, [...(hook ? ['--require', preload] : []), join(ROOT, 'merge-tracker.mjs')], {
+        encoding: 'utf-8', timeout: 30_000,
+        env: {
+          ...process.env, CAREER_OPS_TRACKER: join(work, 'applications.md'), CAREER_OPS_ADDITIONS: adds,
+          CAREER_OPS_BATCH_STATE: join(work, 'batch-state.tsv'),
+          PENDING: pending, SECOND: addition('4.6'), THIRD: addition('4.8'),
+        },
+      });
+      return { ...r, out: `${r.stdout}${r.stderr}` };
+    },
+    row: () => readFileSync(join(work, 'applications.md'), 'utf-8').split('\n').find((l) => l.startsWith('| 1 |')) ?? '',
+    close: () => rmSync(work, { recursive: true, force: true }),
+  };
+}
+
+test('an addition rewritten during the merge stays pending, and the next merge applies it', () => {
+  const ws = workspace();
+  try {
+    const first = ws.merge(`rename(from, to); if (isTracker(to)) fs.writeFileSync(process.env.PENDING, process.env.SECOND);`);
+    assert.equal(first.status, 0, describeSpawn(first));
+    assert.match(ws.row(), /4\.2\/5/);
+    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.6'));
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
+    assert.match(first.out, /1 addition\(s\) changed while this merge ran: 1\.tsv/);
+    assert.match(first.out, /Moved 0 TSVs to merged/);
+
+    const second = ws.merge();
+    assert.equal(second.status, 0, describeSpawn(second));
+    assert.match(ws.row(), /4\.6\/5/);
+    assert.equal(existsSync(ws.pending), false);
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.6'));
+  } finally { ws.close(); }
+});
+
+test('a version written after the move is not replaced by the one it superseded', () => {
+  const ws = workspace();
+  try {
+    const r = ws.merge(`rename(from, to);
+      if (isTracker(to)) fs.writeFileSync(process.env.PENDING, process.env.SECOND);
+      if (isArchive(to)) fs.writeFileSync(process.env.PENDING, process.env.THIRD);`);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
+  } finally { ws.close(); }
+});
+
+test('an unchanged addition is archived as before', () => {
+  const ws = workspace();
+  try {
+    const r = ws.merge();
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(existsSync(ws.pending), false);
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.2'));
+    assert.match(r.out, /Moved 1 TSVs to merged/);
+    assert.doesNotMatch(r.out, /changed while this merge ran/);
+  } finally { ws.close(); }
+});
