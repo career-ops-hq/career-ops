@@ -16,7 +16,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import { retractSeededPin } from '../followup-seed.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -182,7 +182,7 @@ test('an undo stopped after any of its writes is finished by running it again', 
           assert.ifError(stopped.error);
           assert.match(stopped.stdout, /KILLED$/, describeSpawn(stopped));
           // Windows reports a killed process as exit 1, with no signal.
-          if (process.platform === 'win32') assert.notEqual(stopped.status, 0, describeSpawn(stopped));
+          if (process.platform === 'win32') assert.ok(exitedNonZero(stopped), describeSpawn(stopped));
           else assert.equal(stopped.signal, 'SIGKILL', describeSpawn(stopped));
           const again = s.run(['--row', '7', '--undo', '--json']);
           assert.equal(again.status, 0, describeSpawn(again));
