@@ -1982,21 +1982,22 @@ const BLOCK_HEADING = String.raw`#{1,4}[ \t]*(?:(?:Block[ \t]+)?[A-H](?![A-Za-z0
 // "clean" has to stand alone or lead into its reason, so "Integrity: clean energy
 // is what we stand for" and "Integrity: flagged by two reviews" stay.
 const EMOJI = String.raw`[\p{Extended_Pictographic}\p{Regional_Indicator}][\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200D\uFE0F]*`;
+const TIER_LABEL = String.raw`(?:posting[ \t]+)?legitimacy[*_\x60 \t]*(?:[:|=—–]|-[ \t])`;
 const INTEGRITY_LABEL_LINE = new RegExp(
   String.raw`^[ \t>*+#|_\[\x60•-]*(?:(?:[ x]\]|\d+[.)])[ \t][*_\x60|\[ \t]*)?(?:${EMOJI}[*_\x60 \t]*)?`
     + String.raw`(?:posting[ \t]+)?(?:guard[ \t]+)?integrity(?:[ \t]+(?:verdict|check|status))?(?:[*_\x60 \t]*\([^()\n]{0,40}\))?`
     + String.raw`[*_\x60\] \t]*[:|=—–-][*_\x60:|"'“ \t]*(?:${EMOJI}[*_\x60 \t]*)?`
     + String.raw`(?:clean[*_\x60"'”\]]*(?:[.!,;:][*_\x60]*)?[ \t]*`
     + String.raw`(?:$|(?:no|nothing|none|because|the[ \t]+(?:posting[ \t]+)?guard)\b|[(\[|—–]|-[ \t]|\p{Extended_Pictographic}`
-    + String.raw`|(?<=[ \t])[*_\x60]*(?:posting[ \t]+)?legitimacy\b)`
+    + String.raw`|(?<=[ \t])[*_\x60]*${TIER_LABEL})`
     + String.raw`|flagged[*_\x60"'”\]]*[ \t]*(?:$|[^\p{L}\p{N}\s*_\x60"'”\]-]|-[ \t]|(?:for|due|because)\b`
-    + String.raw`|(?<=[ \t])[*_\x60]*(?:posting[ \t]+)?legitimacy\b))[^\n]*(?:\n|$)`,
+    + String.raw`|(?<=[ \t])[*_\x60]*${TIER_LABEL}))[^\n]*(?:\n|$)`,
   'gimu',
 );
 // The Legitimacy tier on the same line is not the guard's to drop: only the
 // verdict in front of it goes.
 const dropVerdict = (line) => {
-  let tier = line.search(/(?:posting[ \t]+)?legitimacy[*_`\s]*(?:[:|—–]|-[ \t])/i);
+  let tier = line.search(new RegExp(TIER_LABEL, 'i'));
   if (tier < 0) return '';
   while (/[*_`]/.test(line[tier - 1])) tier -= 1;
   return (line.trimStart().startsWith('|') ? '| ' : '') + line.slice(tier);
@@ -2009,12 +2010,13 @@ const dropVerdictLines = (text) => text.replace(INTEGRITY_LABEL_LINE, dropVerdic
  */
 function withoutVerdictLines(report) {
   // Where the next section starts, at or after `from`: a heading of one of the
-  // given levels, a block heading, a bold section title or the archived posting.
+  // given levels, a block heading, the draft answers in any language (the marker
+  // application-answers.mjs finds them by), a bold title or the archived posting.
   // A heading that is itself a verdict line opens no section.
   const sectionStart = (from, level) => {
     const rest = report.slice(from);
     const jd = JD_HEADING_RE.exec(rest)?.index ?? rest.length;
-    const heading = new RegExp(String.raw`^(?:#{1,${level}}(?!#)|${BLOCK_HEADING}|\*\*[A-Z]\))[^\n]*`, 'gim');
+    const heading = new RegExp(String.raw`^(?:#{1,${level}}(?!#)|${BLOCK_HEADING}|#{1,6}[^\n]*\(draft\)[ \t\r]*$|\*\*[A-Z]\))[^\n]*`, 'gim');
     for (const m of rest.slice(0, jd).matchAll(heading)) {
       if (m[0].search(INTEGRITY_LABEL_LINE) !== 0) return from + m.index;
     }

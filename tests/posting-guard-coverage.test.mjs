@@ -303,6 +303,7 @@ test('withIntegrityLine keeps a line that only talks about integrity', () => {
     'Integrity: clean energy is what we stand for',
     'Integrity: clean room experience required',
     '- Integrity: flagged by two employee reviews',
+    '- Integrity: flagged legitimacy concerns in the interview',
     '- **Integrity**: **flagged** by two employee reviews',
     '| Integrity | flagged as a core value on the careers page |',
   ]) {
@@ -318,6 +319,7 @@ test('withIntegrityLine keeps the Legitimacy tier written on the verdict\'s line
     ['| Integrity: clean | Legitimacy: High Confidence |', '| Legitimacy: High Confidence |'],
     ['Integrity — clean; Legitimacy — Suspicious', 'Legitimacy — Suspicious'],
     ['Integrity: flagged **Legitimacy:** Suspicious', '**Legitimacy:** Suspicious'],
+    ['Integrity: flagged Legitimacy = Suspicious', 'Legitimacy = Suspicious'],
     ['**Integrity:** clean. **Legitimacy:** High Confidence', '**Legitimacy:** High Confidence'],
   ]) {
     assert.equal(withIntegrityLine(`## G) Posting Legitimacy\n${written}\nAfter\n`, findings),
@@ -332,6 +334,7 @@ test('withIntegrityLine keeps the same words in every other section, however it 
     `## A) Role\n${row}\n## G) Posting Legitimacy\nok\n`,
     `# Role Summary\n${row}\n## G) Posting Legitimacy\nok\n`,
     `# G) Posting Legitimacy\nok\n## H) Draft Application Answers\n${row}`,
+    `# G) Posting Legitimacy\nok\n## Réponses au formulaire (draft)\n${row}`,
     `# A) Role\n${row}\n## G) Posting Legitimacy\nok\n`,
     `# A) Role\nx\n# B) Match\n${row}\n# G) Posting Legitimacy\nok\n`,
     `# Example Co\n**A) Role**\n${row}\n### G) Posting Legitimacy\nok\n`,
