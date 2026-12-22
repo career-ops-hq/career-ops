@@ -39,7 +39,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //
 // Others (e.g. maximus.avature.net, seen 2026-12-21) name it `Job-Description`
 // (`/careers/Job-Description/<slug>/<id>`) and page by `offset` or
-// `folderOffset`, never `jobOffset`; the self-heal above finds `offset`.
+// `folderOffset`, never `jobOffset`. On such a board the retry tries `offset`,
+// then `folderOffset`.
 //
 // Location isn't rendered in every tenant's list (the subtitle is Job ID /
 // hire-type / posted-date); we extract it when a marker is present and leave it
@@ -79,6 +80,7 @@ const FALLBACK_OFFSET_PARAM = 'offset';
 // The key FolderDetail tenants page by.
 const FOLDER_OFFSET_PARAM = 'folderOffset';
 const FOLDER_LINK = /\/FolderDetail[/?]/i;
+const JOB_DESCRIPTION_LINK = /\/Job-Description\//i;
 // The posting page's name in a link: `JobDetail`, `FolderDetail` or `Job-Description`.
 const DETAIL_PAGE = String.raw`(?:(?:Job|Folder)Detail|Job-Description)`;
 // A posting link's path, `/<detail page>/` or `/<detail page>?`, as an href attribute value.
@@ -394,6 +396,7 @@ export default {
     let pageSize = PAGE_SIZE;
     // Read from the first page: a later page fetched with an inert key can be empty.
     let folderBoard = false;
+    let jobDescriptionBoard = false;
 
     const getPage = async (param, page) => {
       const usp = new URLSearchParams(cfg.extraParams);
@@ -471,6 +474,7 @@ export default {
         folderBoard = true;
         pageSize = Math.max(PAGE_SIZE, result.cards);
       }
+      if (page === 0) jobDescriptionBoard = JOB_DESCRIPTION_LINK.test(result.html);
 
       // Self-heal: the first paginated page didn't advance — either it repeated
       // page 0 (all-dup) or came back empty because the primary key is inert
@@ -484,7 +488,9 @@ export default {
         canHeal = false;
         const fallbacks = folderBoard
           ? [FOLDER_OFFSET_PARAM, FALLBACK_OFFSET_PARAM]
-          : [FALLBACK_OFFSET_PARAM];
+          : jobDescriptionBoard
+            ? [FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM]
+            : [FALLBACK_OFFSET_PARAM];
         for (const fallback of fallbacks) {
           await sleep(INTER_PAGE_DELAY_MS, ctx);
           let altResult;

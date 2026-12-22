@@ -745,6 +745,17 @@ try {
   });
   if (jdJobs.length === 14 && new Set(jdJobs.map((j) => j.url)).size === 14) pass('avature.fetch() walks a Job-Description board, healing to offset');
   else fail(`avature.fetch() Job-Description walk = ${jdJobs.length} jobs, requests ${JSON.stringify(jdOffsets)}`);
+
+  // The same board when only folderOffset advances (jobOffset and offset echo page 0).
+  const jdFolderJobs = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, {
+    sleep: async () => {},
+    fetchText: async (url) => {
+      const at = Number(new URL(url).searchParams.get('folderOffset') ?? 0);
+      return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) => jobDescriptionCard(at + i + 1)).join('')}`;
+    },
+  });
+  if (jdFolderJobs.length === 14) pass('avature.fetch() heals a Job-Description board to folderOffset when offset is inert');
+  else fail(`avature.fetch() folderOffset-only Job-Description walk = ${jdFolderJobs.length} jobs`);
 } catch (e) {
   fail(`avature provider tests crashed: ${e.message}`);
 }
