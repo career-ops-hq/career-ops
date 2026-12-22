@@ -299,22 +299,22 @@ export const LEGAL_SUFFIXES = [
   // US / UK
   'incorporated', 'inc', 'corporation', 'corp', 'company', 'co',
   'limited', 'ltd', 'llc', 'llp', 'lp', 'plc', 'pc', 'apc',
-  // DE / AT / CH
-  'gmbh', 'ag', 'kgaa', 'mbh', 'ug',
+  // DE / AT / CH: the KG and OHG partnerships too ("GmbH & Co. KG").
+  'gmbh', 'ag', 'kgaa', 'mbh', 'ug', 'kg', 'ohg',
   // FR / BE / CH / LU
   'sas', 'sasu', 'sarl', 'eurl', 'snc', 'scs', 'sca', 'sa',
   // OHADA (West and Central Africa): the single-member SARL.
   'suarl',
-  // IT / ES / PT / LATAM
-  'spa', 'srl', 'ltda', 'saa', 'sl', 'sll', 'slu',
+  // IT / ES / PT / LATAM: Lda is the Portuguese Ltda.
+  'spa', 'srl', 'ltda', 'lda', 'saa', 'sl', 'sll', 'slu',
   // NL / BE
   'bv', 'nv', 'cv',
-  // Nordics / Baltics
-  'ab', 'as', 'oy', 'oyj', 'kf', 'sf', 'aps', 'se',
-  // Central / Eastern Europe
-  'jsc', 'pjsc', 'zao', 'ooo', 'doo', 'kft', 'rt', 'zrt',
-  // Commonwealth / Asia
-  'pty', 'pte', 'pvt', 'sdn', 'bhd',
+  // Nordics / Baltics: ASA is the Norwegian public AS.
+  'ab', 'as', 'asa', 'oy', 'oyj', 'kf', 'sf', 'aps', 'se',
+  // Central / Eastern Europe: s.r.o. is the Czech and Slovak limited company.
+  'jsc', 'pjsc', 'zao', 'ooo', 'doo', 'kft', 'rt', 'zrt', 'sro',
+  // Commonwealth / Asia: K.K. and G.K. are the romanized 株式会社 and 合同会社.
+  'pty', 'pte', 'pvt', 'sdn', 'bhd', 'kk', 'gk',
 ];
 
 // CJK legal forms are glued to the name with no separating space
