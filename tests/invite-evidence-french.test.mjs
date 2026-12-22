@@ -67,6 +67,8 @@ const NOT_INVITES = [
   ['vehicle upkeep', 'Information', "L'entretien de votre véhicule aura lieu le 16 décembre 2026 à 6h.", CLAIRE],
   ['thanks under a kept invitation subject', 'Re: Invitation à un entretien', 'Nous vous remercions pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
   ['thanks under an invitation subject', 'Invitation à un entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
+  ['thanks, with a reference line', 'Re: Invitation à un entretien', 'Merci pour votre entretien.\nRéférence : 01/12/2026 14:00', CLAIRE],
+  ['a refusal that goes on after "mais"', 'Votre entretien', 'Nous ne vous proposons pas un entretien, mais nous gardons votre dossier.', CLAIRE],
   ['"si nous retenons"', 'Entretien', 'Si nous retenons votre candidature, nous vous proposerons un entretien le 16 décembre 2026 à 14h.'],
   ['"dans le cas où"', 'Entretien', 'Dans le cas où votre profil serait retenu, nous vous proposerons un entretien le 16 décembre 2026 à 14h.'],
   ['negated conjugated verb', 'Votre entretien', 'Nous ne vous proposons pas un entretien le 16 décembre 2026 à 14h.'],
@@ -92,6 +94,9 @@ const STILL_INVITES = [
   ['thanks, then a time under a convocation subject', 'Convocation à un entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h. Merci de vous présenter le 16 décembre 2026 à 10h.'],
   ['an unconditional future proposal', 'Entretien', 'Nous vous proposerons un entretien le 16 décembre 2026 à 10h.'],
   ['a recruitment interview', 'Votre candidature', 'Nous vous invitons à un entretien de recrutement le 16 décembre 2026 à 10h.'],
+  ['thanks and a second interview in one sentence', 'Votre entretien', 'Merci pour votre entretien ; le second entretien aura lieu le 16 décembre 2026 à 10h.'],
+  ['thanks and a second interview after a comma', 'Votre entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h, le second entretien aura lieu le 16 décembre 2026 à 10h.'],
+  ['a refused format, then the one offered', 'Votre candidature', 'Nous ne vous proposons pas un entretien sur place mais nous vous proposons un entretien en visio le 16 décembre 2026 à 10h.'],
 ];
 for (const [name, subject, text] of STILL_INVITES) {
   test(`still an invite: ${name}`, () => {
