@@ -314,6 +314,14 @@ export function splitTrackerCells(line) {
  * @returns {Object<string,number>|null}
  */
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
+  // A file whose FIRST table row already reads as a tracker row has no header of
+  // its own: it is a legacy positional tracker. Scanning on would adopt a later
+  // table's labels (a summary table under the applications, say) and read that
+  // table's column positions as the tracker's, so stop here and let the caller
+  // keep the legacy order for the rows above it.
+  const firstPipe = lines.find(line => typeof line === 'string' && (allowIndentation ? line.trimStart() : line).startsWith('|'));
+  if (firstPipe !== undefined
+    && (parseTrackerRow(firstPipe, LEGACY_COLMAP, { allowTabs, allowIndentation })?.num ?? 0) > 0) return null;
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
     const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
