@@ -43,3 +43,16 @@ ok('rows sharing one report add no link', () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].split('|')[9].trim(), 'Remote US');
 });
+
+ok('a Report column whose cells are placeholders still keeps the removed link as history', () => {
+  // #9720: the column exists but neither row names a report there — the
+  // active report is the Report: marker in Notes, so the removed row's
+  // marker must become history instead of being appended as the last marker.
+  const rows = dedup([
+    '| 1 | 2026-03-02 | ExampleCorp | Platform Engineer | 4.2/5 | Evaluated | ❌ | — | Report: [1](../reports/001-acme.md). |',
+    '| 2 | 2026-03-02 | ExampleCorp | Platform Engineer | 3.8/5 | Evaluated | ❌ | — | Report: [2](../reports/002-acme.md). |',
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].split('|')[9].trim(),
+    'Report: [1](../reports/001-acme.md).; also evaluated in [2](../reports/002-acme.md)');
+});
