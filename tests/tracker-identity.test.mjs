@@ -78,13 +78,15 @@ test('two blind rows are one employer only through one channel inside the re-pos
   });
 });
 
-test('two Notes links that reuse one report number are not the same report', async () => {
+test('one report means one file in the Report cells, not a shared number or a Notes link', async () => {
   await withIdentity((identity) => {
     const ids = identity.snapshot({ viaColumn: true });
-    const notes = (file) => `Applied. Report: [42](../reports/${file}).`;
-    const data = row({ num: 1, status: 'Applied', notes: notes('042-acme-data.md') });
-    assert.equal(ids.sameOpening(data, row({ num: 2, status: 'Applied', notes: notes('042-acme-platform.md') })), 'title');
-    assert.equal(ids.sameOpening(data, row({ num: 2, status: 'Applied', notes: notes('042-acme-data.md') })), 'report');
+    const linked = (n, file) => row({ num: n, status: 'Applied', report: `[42](../reports/${file})` });
+    const data = linked(1, '042-acme-data.md');
+    assert.equal(ids.sameOpening(data, linked(2, '042-acme-platform.md')), 'title');
+    assert.equal(ids.sameOpening(data, linked(2, '042-acme-data.md')), 'report');
+    const inNotes = (n) => row({ num: n, status: 'Applied', notes: 'Applied. Report: [42](../reports/042-acme-data.md).' });
+    assert.equal(ids.sameOpening(inNotes(1), inNotes(2)), 'title');
     // Dropping a #section keeps the file name's own case.
     const section = (n, file) => row({ num: n, status: 'Applied', report: `[42](../reports/${file}#evaluation)` });
     assert.equal(ids.sameOpening(section(1, '042-acme.MD'), section(2, '042-acme.md')), 'title');

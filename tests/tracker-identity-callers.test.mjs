@@ -14,10 +14,11 @@ const COLUMNS = ['#', 'Date', 'Company', 'Via', 'Role', 'Score', 'Status', 'PDF'
 const DEFAULTS = { Date: '2026-10-01', Company: 'Fernhollow Labs', Via: '—', Role: 'Analytics Engineer',
   Score: '4.0/5', Status: 'Evaluated', PDF: '❌', Report: '—', Notes: '—', URL: '—' };
 
-function workspace(t, rows, omit = []) {
+function workspace(t, rows, omit = [], reports = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tracker-identity-callers-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'reports'));
+  for (const [name, text] of Object.entries(reports)) writeFileSync(join(root, 'reports', name), text);
   const columns = COLUMNS.filter(c => !omit.includes(c));
   const line = (cells) => `| ${cells.join(' | ')} |`;
   const tracker = join(root, 'applications.md');
@@ -29,8 +30,8 @@ function workspace(t, rows, omit = []) {
 }
 
 /** The tracker numbers dedup-tracker leaves. */
-function dedup(t, rows, omit) {
-  const { root, tracker } = workspace(t, rows, omit);
+function dedup(t, rows, omit, reports) {
+  const { root, tracker } = workspace(t, rows, omit, reports);
   execFileSync(process.execPath, [join(ROOT, 'dedup-tracker.mjs')], {
     cwd: root, encoding: 'utf8', timeout: 60_000,
     env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: tracker },
@@ -73,6 +74,21 @@ test('a #section on a report link names the same report', t => {
   const applied = (Report) => ({ Status: 'Applied', Report });
   assert.equal(dedup(t, [applied('[42](reports/042-fernhollow.md)'), applied('[42](reports/042-fernhollow.md#evaluation)')]).length, 1);
   assert.deepEqual(dedup(t, [applied('[42](reports/042-data.md#evaluation)'), applied('[42](reports/042-platform.md#evaluation)')]), [1, 2]);
+});
+
+test('a posting URL is read from a report linked with a #section', t => {
+  const rows = [
+    { Status: 'Applied', Report: '[42](reports/042-fernhollow.md#evaluation)' },
+    { Status: 'Applied', Report: '[42](reports/042-fernhollow.md)', URL: 'https://jobs.example.com/openings/77' },
+  ];
+  const files = { '042-fernhollow.md': '# R\n\n**URL:** https://jobs.example.com/openings/41\n' };
+  assert.deepEqual(dedup(t, rows, [], files), [1, 2]);
+});
+
+test('a report link in Notes does not lift the Applied/Rejected guard', t => {
+  const Notes = 'Report: [42](../reports/042-fernhollow.md).';
+  assert.deepEqual(dedup(t, [{ Status: 'Applied', Notes }, { Status: 'Rejected', Notes }], ['Report']), [1, 2]);
+  assert.equal(dedup(t, [{ Notes }, { Notes }], ['Report']).length, 1);
 });
 
 test('one report sent through two channels keeps both submissions', t => {
