@@ -1189,7 +1189,11 @@ export function classifyReply(cand) {
   // whole text. The parts are joined with newlines here, so a refusal in the
   // subject ends with it instead of running on into the body; offsets match
   // `text`, whose separators are one character too.
-  const live = withoutRefusedInvites(`${cand.from || ''}\n${subject}\n${body}`,
+  // A French refusal drops a kept "Re:" subject from the English reading too;
+  // spaces keep the body's offsets.
+  const frenchDropsSubject = frenchBodyRefuses && keptSubject;
+  const liveSubject = frenchDropsSubject ? ' '.repeat(subject.length) : subject;
+  const live = withoutRefusedInvites(`${cand.from || ''}\n${liveSubject}\n${body}`,
     [...interviewKeywords, ...actionKeywords], { start: subjectAt, end: subjectAt + subject.length }, interviewKeywords);
   const liveLower = live.toLowerCase();
 
@@ -1200,7 +1204,7 @@ export function classifyReply(cand) {
   // an Interview unless it asks for an action first. Receipt wording alone
   // still reads as one. Dates are read relative to when the email arrived.
   const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
-  const invite = inviteEvidence({ subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
   // An interview that still has to be booked ("pick a time", a Calendly link) is
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
   // An assessment the reply only mentions as a later step ("si votre profil

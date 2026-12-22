@@ -281,3 +281,26 @@ expectInterview('French new slot beside a request', {
   from: 'rh@acme.fr', subject: 'Votre candidature',
   body_snippet: 'Nous ne pourrons pas vous rencontrer lundi. Nous vous proposons un entretien mardi. Merci de compléter ce formulaire.',
 });
+
+// A refusal ends before "and" + a wish with the same subject, and at "until".
+expectInterview('a refused office visit beside "and would like to invite you to a video interview"', {
+  body_snippet: 'We cannot invite you to our office and would like to invite you to a video interview.',
+});
+{
+  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: 'We cannot schedule an interview until you complete the assessment.' });
+  if (r.type === 'Need Action') pass('"until you complete the assessment" is still a request');
+  else fail(`"until you complete the assessment" is still a request: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+for (const body of [
+  'We cannot invite you to our office and will not schedule an interview.',
+  'We have decided not to invite you to interview and will keep your details on file.',
+]) {
+  expectNotInterview(`a refusal that runs on after "and will": ${body.slice(0, 50)}…`, { body_snippet: body });
+}
+
+// A French refusal drops a kept English subject from the English reading too.
+for (const from of ['jobs@acme.example', 'Marie Dupont <marie@acme.example>']) {
+  expectNotInterview(`French refusal under a kept "Re: Interview invitation" (from ${from})`, {
+    from, subject: 'Re: Interview invitation', body_snippet: 'Nous ne pouvons pas vous rencontrer.',
+  });
+}
