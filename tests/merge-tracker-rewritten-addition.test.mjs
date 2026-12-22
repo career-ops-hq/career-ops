@@ -48,7 +48,8 @@ require('module').syncBuiltinESMExports();
       const r = spawnSync(NODE, [...(hook ? ['--require', preload] : []), join(ROOT, 'merge-tracker.mjs')], {
         encoding: 'utf-8', timeout: 30_000,
         env: {
-          ...process.env, CAREER_OPS_TRACKER: join(work, 'applications.md'), CAREER_OPS_ADDITIONS: adds,
+          ...process.env, CAREER_OPS_ROOT: work, CAREER_OPS_DATA_DIR: '', CAREER_OPS_FOLLOWUPS: '',
+          CAREER_OPS_TRACKER: join(work, 'applications.md'), CAREER_OPS_ADDITIONS: adds,
           CAREER_OPS_BATCH_STATE: join(work, 'batch-state.tsv'),
           PENDING: pending, SECOND: addition('4.6'), THIRD: addition('4.8'),
         },
@@ -101,7 +102,9 @@ test('a version written just before the move back is kept', () => {
     assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
     // The one in between is kept too, in case the writer of the last one died.
     assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.6'));
-    assert.match(r.out, /1\.tsv changed twice while this merge ran\..*The one before it is at/);
+    assert.match(r.out, /1\.tsv changed twice while this merge ran\./);
+    assert.ok(r.out.includes(`The last version is in ${join(ws.pending, '..')}.`), r.out);
+    assert.ok(r.out.includes(`The one before it is at ${ws.archived},`), r.out);
     assert.doesNotMatch(r.out, /1 addition\(s\) changed/);
   } finally { ws.close(); }
 });
