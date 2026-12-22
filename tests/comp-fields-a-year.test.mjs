@@ -48,9 +48,10 @@ test('a "+" after the figure does not separate it from its period', () => {
 });
 
 test('a "+" on a bare count is not a money figure', () => {
-  // Only the period is checked: the count also marks the pay as a floor, a
+  // The count comes first, so tying "a year" to it would win over "monthly". The
+  // maximum is left unchecked: the count also marks the pay as a floor, a
   // separate fault that these cases must not pin.
-  for (const [text, min] of [['$8,000 monthly, 3+ a year', 96000], ['5+ PD days, £2,500 per month', 30000]]) {
+  for (const [text, min] of [['3+ a year, $8,000 monthly', 96000], ['5+ PD days, £2,500 per month', 30000]]) {
     const pay = parseCompText(text);
     assert.equal(pay.min, min, text);
     assert.equal(pay.statedPeriod, 'month', text);
