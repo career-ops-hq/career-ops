@@ -4244,10 +4244,15 @@ export function diagnoseCoverage(targetText) {
  * @returns {{claim: string, number: string, index: number, words: string[], nouns: string[]}[]}
  */
 // Count-shaped spans that count nothing: the number of a version name
-// ("GPT-4"), the tail of a ratio ("70:20:10") and a bare number inside a scope
-// phrase ("across 3 regions"). The tool-fragment gate leaves these alone on
-// purpose (tests/verify-cv-facts-tool-fragments.test.mjs pins the clean pass),
-// so the unverifiable-count note skips them too.
+// ("GPT-4") and the tail of a numeric ratio ("70:20:10"). The tool-fragment
+// gate leaves these alone on purpose (tests/verify-cv-facts-tool-fragments.test.mjs
+// pins the clean pass), so the unverifiable-count note skips them too.
+//
+// A scope phrase ("across 3 regions") is NOT dropped here: a source that
+// counts the same noun makes the number comparable again ("Published over 33
+// plugins" against a source's "Published 25 plugins" was blocked before the
+// round-2 change), so the caller keeps the scope counts out of the note only
+// when no source names the noun. See countInScopePhrase().
 const COUNT_SCOPE_PREPOSITIONS = new Set([
   'across', 'over', 'in', 'within', 'through', 'throughout', 'per', 'for', 'into',
   'between', 'among', 'via', 'under', 'around', 'about', 'at', 'on', 'from', 'to', 'by',
@@ -4255,10 +4260,20 @@ const COUNT_SCOPE_PREPOSITIONS = new Set([
 
 function countShapeIsNotACount(clean, index) {
   const before = clean.slice(0, index);
-  // "70:20:10": the match is the tail after a colon (or slash).
-  if (/[:/]\s*$/.test(before)) return true;
-  // "GPT-4": the number hangs on the dash of a version name.
-  if (/-$/.test(before)) return true;
+  // "70:20:10": the tail after a colon (or slash) that follows a number. A
+  // colon label ("Published: 33 plugins") is not a ratio — that count is real.
+  if (/\d\s*[:/]\s*$/.test(before)) return true;
+  // "GPT-4": the number hangs on the dash of a version name — a letter before
+  // the dash. "10-15 warehouses" is a numeric range, so its count is read.
+  if (/[A-Za-z]-$/.test(before)) return true;
+  return false;
+}
+
+// "across 3 regions": the number sits inside a scope phrase. On its own it
+// counts nothing a source could compare; with a source that counts the same
+// noun it is an ordinary count, so runFactGate() decides which list it joins.
+function countInScopePhrase(clean, index) {
+  const before = clean.slice(0, index);
   const wordBefore = (before.match(/([A-Za-z]+)\s*$/) || [])[1] ?? '';
   return COUNT_SCOPE_PREPOSITIONS.has(wordBefore.toLowerCase());
 }
@@ -4316,6 +4331,7 @@ export function unreadCountClaims(text) {
       index,
       words: head.filter(word => word.length > 2 && !COUNT_PHRASE_STOPS.has(word)),
       nouns: countedNouns(head),
+      scopeCount: countInScopePhrase(clean, index),
     });
   }
   return out;
@@ -5297,6 +5313,9 @@ export function verifyFacts(targetText, {
   // cannot say what the noun means.
   const unverifiableCounts = unreadTarget
     .filter(span => !sharesSourceNoun(span))
+    // A bare scope number ("across 3 regions") no source counts stays out of
+    // the note: it is the shape the tool-fragment gate passes clean.
+    .filter(span => !span.scopeCount)
     .filter(span => !unreadSourceBacks(span))
     .map(span => span.claim)
     .filter(claim => !allowed.has(claim) && !planned.has(claim));

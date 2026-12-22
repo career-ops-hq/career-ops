@@ -384,3 +384,38 @@ test('a forward marker licenses only the counts that come after it', (t) => {
   assert.deepEqual(past.invented, ['3 plugins']);
   assert.equal(verifyFacts('<p>Led a team of 25 developers.</p><p>I will publish 3 plugins.</p>', { ...opts, planTexts }).verdict, 'pass');
 });
+
+test('a colon label is not a ratio: Published: 33 plugins still blocks', (t) => {
+  // The ratio exemption used to fire on any ": " before the number, so the
+  // colon of a label dropped the count before comparison.
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Published 25 plugins.\n- Led a team of 25 developers.\n',
+  });
+  assert.deepEqual(unreadCountClaims('Published: 33 plugins.').map(({ claim }) => claim), ['33 plugins']);
+  const inflated = verifyFacts('<p>Published: 33 plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+});
+
+test('a numeric range keeps its count: 10-15 warehouses is read as 15 warehouses', (t) => {
+  // The version exemption fired on any dash, so the second number of a range
+  // was dropped too. A hyphen after a LETTER is a version name (GPT-4); after
+  // a digit it is a range.
+  const opts = fileSources(t, { 'cv.md': '# Jane Doe\n\n- Ran campaigns using Salesforce.\n' });
+  assert.deepEqual(unreadCountClaims('Led 10-15 warehouses.').map(({ claim }) => claim), ['15 warehouses']);
+  const r = verifyFacts('<p>Led 10-15 warehouses using Salesforce.</p>', opts);
+  assert.equal(r.verdict, 'warn');
+  assert.ok(r.unverifiableCounts.includes('15 warehouses'));
+});
+
+test('a scope count is compared when a source counts the same noun', (t) => {
+  // "over" no longer exempts the count outright: with a source that counts
+  // plugins the number is compared (and a different one blocks).
+  const opts = fileSources(t, {
+    'cv.md': '# Jane Doe\n\n- Published 25 plugins.\n- Led a team of 25 developers.\n',
+  });
+  const inflated = verifyFacts('<p>Published over 33 plugins.</p>', opts);
+  assert.equal(inflated.verdict, 'block');
+  assert.deepEqual(inflated.invented, ['33 plugins']);
+  assert.equal(verifyFacts('<p>Published over 25 plugins.</p>', opts).verdict, 'pass');
+});
