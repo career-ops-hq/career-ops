@@ -312,22 +312,22 @@ export const LEGAL_SUFFIXES = [
   // US / UK
   'incorporated', 'inc', 'corporation', 'corp', 'company', 'co',
   'limited', 'ltd', 'llc', 'llp', 'lp', 'plc', 'pc', 'apc',
-  // DE / AT / CH
-  'gmbh', 'ag', 'kgaa', 'mbh', 'ug',
+  // DE / AT / CH: the KG and OHG partnerships too ("GmbH & Co. KG").
+  'gmbh', 'ag', 'kgaa', 'mbh', 'ug', 'kg', 'ohg',
   // FR / BE / CH / LU
   'sas', 'sasu', 'sarl', 'eurl', 'snc', 'scs', 'sca', 'sa',
   // OHADA (West and Central Africa): the single-member SARL.
   'suarl',
-  // IT / ES / PT / LATAM
-  'spa', 'srl', 'ltda', 'saa', 'sl', 'sll', 'slu',
+  // IT / ES / PT / LATAM: Lda is the Portuguese Ltda.
+  'spa', 'srl', 'ltda', 'lda', 'saa', 'sl', 'sll', 'slu',
   // NL / BE
   'bv', 'nv', 'cv',
-  // Nordics / Baltics
-  'ab', 'as', 'oy', 'oyj', 'kf', 'sf', 'aps', 'se',
-  // Central / Eastern Europe
-  'jsc', 'pjsc', 'zao', 'ooo', 'doo', 'kft', 'rt', 'zrt',
-  // Commonwealth / Asia
-  'pty', 'pte', 'pvt', 'sdn', 'bhd',
+  // Nordics / Baltics: ASA is the Norwegian public AS.
+  'ab', 'as', 'asa', 'oy', 'oyj', 'kf', 'sf', 'aps', 'se',
+  // Central / Eastern Europe: s.r.o. is the Czech and Slovak limited company.
+  'jsc', 'pjsc', 'zao', 'ooo', 'doo', 'kft', 'rt', 'zrt', 'sro',
+  // Commonwealth / Asia: K.K. and G.K. are the romanized 株式会社 and 合同会社.
+  'pty', 'pte', 'pvt', 'sdn', 'bhd', 'kk', 'gk',
 ];
 
 // CJK legal forms are glued to the name with no separating space
@@ -857,9 +857,15 @@ export async function openTrackerTransaction(appsFile, options = {}) {
  * @param {{mode?: number}} [options] - `mode`: permission bits for the replacement.
  * @returns {void}
  */
-export function writeFileAtomic(path, content, { mode } = {}) {
+export function writeFileAtomic(path, content, { mode: requestedMode } = {}) {
   const tmpPath = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
+    // The rename replaces the file, so a fresh temp file would come back under
+    // the umask and lose a mode the user narrowed (chmod 600 on
+    // data/applications.md or data/contacts.tsv, which holds recruiters' phone
+    // numbers). Keep the mode the target already had unless the caller names
+    // one (#9726).
+    const mode = requestedMode ?? existingFileMode(path);
     // flush: fsync before the rename, so a write error that surfaces only at
     // sync time (ENOSPC on some filesystems), or a crash, cannot leave the
     // rename durable and the data not.
@@ -875,6 +881,28 @@ export function writeFileAtomic(path, content, { mode } = {}) {
   } catch (err) {
     rmSync(tmpPath, { force: true });
     throw err;
+  }
+}
+
+/**
+ * The mode bits of the regular file at `path`, or undefined when there is no
+ * file there yet, or when the path is a symlink.
+ *
+ * A symlink is not inherited from: the rename replaces the link itself, not
+ * the file it points at, so the referent's mode says nothing about where the
+ * new file lands (a 644 referent behind a private directory would come back
+ * 644 in a traversable one). A link keeps the previous behaviour, the mode
+ * the umask gives a new file.
+ *
+ * @param {string} path
+ * @returns {number|undefined}
+ */
+function existingFileMode(path) {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() ? stat.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
   }
 }
 

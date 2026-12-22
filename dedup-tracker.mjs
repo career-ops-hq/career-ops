@@ -520,7 +520,13 @@ for (const companyEntries of groups.values()) {
       splitNoteSegments(notes).some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
-    const reports = COLMAP.report == null ? markedNotesReportLinks(mergedNotes) : [];
+    // A Report column that names a report is the keeper's active report, and
+    // markers in Notes are history only. When the column exists but the cell
+    // is empty (`—`), the keeper's active report is the marked Notes link —
+    // the same fallback merge-tracker reads — so the removed row's link has
+    // to become history there too (#9720).
+    const keeperReportInColumn = COLMAP.report != null && !isUnsetUrlCell(keeper.report);
+    const reports = keeperReportInColumn ? [] : markedNotesReportLinks(mergedNotes);
     const seenReports = new Set(reports.filter(field => field.reportNumber != null).map(field => field.link));
     const lastLink = reports.at(-1)?.link;
     for (let k = 1; k < cluster.length; k++) {
@@ -529,6 +535,11 @@ for (const companyEntries of groups.values()) {
       if (dupReportNum !== null && dupReportNum !== reportNumOf(keeper.report)) {
         const reportNote = `also evaluated in ${dupReport}`;
         if (!hasNoteSegment(mergedNotes, reportNote)) {
+          // A bare final `Report: [1](…)` marker is accepted only while it
+          // ends the cell; text appended after it has to be preceded by the
+          // period the reader requires. A marker that already has its period
+          // is left as written.
+          if (reports.at(-1)?.end === mergedNotes.length && !mergedNotes.endsWith('.')) mergedNotes += '.';
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${reportNote}` : reportNote;
         }
       }
