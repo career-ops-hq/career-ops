@@ -45,7 +45,7 @@ const SKIPPED = FIXTURE.replace(BETA_PENDING, BETA_SKIPPED);
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'inbox-skip.mjs')).href);
-  const { applyInboxSkip, postingUrl, setInboxSkip, SKIP_EXIT } = mod;
+  const { applyInboxSkip, jobUrlFromRest, postingUrl, setInboxSkip, SKIP_EXIT } = mod;
   const lockMod = await import(pathToFileURL(join(ROOT, 'pipeline-lock.mjs')).href);
 
   // ── the rule (lib/inbox-skip.mjs) ──
@@ -165,6 +165,20 @@ try {
     skipScope(plainBeyond)[10] === false
       && skipScope(plainBeyond)[2] === true
       && applyInboxSkip(plainBeyond, DONE, true).error === 'unmatched');
+
+  // The stored cell carries markdown escapes (scan.mjs sanitizePipelineUrl):
+  // a URL with brackets is written `\[` `\]`, longer than the URL itself. The
+  // match unescapes the cell, and the length cap applies to the URL, so a
+  // 2048-character URL with brackets still matches its own row.
+  const BRACKET_URL = 'https://example.com/jobs/[7]';
+  const BRACKET_ROW = '- [ ] https://example.com/jobs/\\[7\\] | Acme | Staff';
+  const bracketSkip = applyInboxSkip(['## Pending', '', BRACKET_ROW, ''].join('\n'), BRACKET_URL, true);
+  check('a row whose stored URL cell is markdown-escaped matches the plain URL',
+    bracketSkip.ok && bracketSkip.changed === 1 && jobUrlFromRest(bracketSkip.rows[0].row.replace(/^\s*-\s*\[x\]/, '')) === BRACKET_URL);
+  const LONG_URL = 'https://example.com/[' + 'a'.repeat(2026) + ']';
+  const LONG_ROW = `- [ ] https://example.com/\\[${'a'.repeat(2026)}\\] | Acme | Staff`;
+  check('a 2048-character URL with brackets matches its escaped stored row (2050-character cell)',
+    LONG_URL.length === 2048 && applyInboxSkip(['## Pending', '', LONG_ROW, ''].join('\n'), LONG_URL, true).changed === 1);
 
   // A Skip that appended a row and then could not close it takes that row back
   // out: `removeRows` drops the lines named, once each, with their own ending.

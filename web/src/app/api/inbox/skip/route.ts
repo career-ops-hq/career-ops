@@ -19,7 +19,6 @@ const ERROR_HTTP: Record<string, number> = {
   "not-found": 404,
   "busy": 409,
   "stale": 409,
-  "unsynced": 500,
 };
 
 const ERROR_MSG: Record<string, string> = {
@@ -28,7 +27,6 @@ const ERROR_MSG: Record<string, string> = {
   "not-found": "pipeline.md not found",
   "busy": "The pipeline is being written right now (CLI or another tab). Try again.",
   "stale": "The pipeline changed since that Skip: reopen the row from the Inbox.",
-  "unsynced": "The row changed but the pipeline file could not be synced to disk. Check it before trying again.",
 };
 
 export async function POST(req: Request) {
@@ -88,13 +86,17 @@ export async function POST(req: Request) {
         },
       );
     }
-    // The rename landed but the directory could not be synced: the row did
-    // change in the file. Answer with the error instead of ok — a retry then
-    // finds the row already in that state (matched, changed 0), which is true.
-    if (result.durabilityError) {
-      return NextResponse.json({ error: ERROR_MSG.unsynced, code: "unsynced" }, { status: ERROR_HTTP.unsynced });
-    }
-    return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed });
+    // The rename landed but the directory could not be synced: the rows DID
+    // change in the file. Answered as the committed result with the warning
+    // on it — the client applies the change and keeps the warning; a plain
+    // error would hide an undo that already happened.
+    return NextResponse.json({
+      ok: true,
+      done,
+      matched: result.matched,
+      changed: result.changed,
+      ...(result.durabilityError ? { durabilityError: result.durabilityError } : {}),
+    });
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });
   }

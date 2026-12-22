@@ -24,7 +24,7 @@ import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
-import { queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
+import { holdSkipChain, queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
 import { intlLocale, type T, type Vars } from "@/lib/i18n";
 
 export type ExploreMsg =
@@ -619,6 +619,13 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setSkipNotice({ ...notice, busy: true, error: undefined });
     const pending = [...notice.rows];
     let reopened = 0;
+    // Hold the posting's chain for the whole undo — every row request and the
+    // state that follows it — so a Skip clicked between two row requests waits
+    // instead of closing a row this undo would then reopen. The requests go
+    // through a map of their own: one queued on the held chain would wait for
+    // the undo that is issuing it.
+    const release = holdSkipChain(skipChains.current, notice.url);
+    const inner = new Map<string, Promise<void>>();
     const refresh = () => {
       router.refresh();
       if (typeof window !== "undefined") {
@@ -638,7 +645,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     };
     try {
       while (pending.length > 0) {
-        await queueInboxSkip(skipChains.current, pending[0].url, false, undefined, {
+        await queueInboxSkip(inner, pending[0].url, false, undefined, {
           row: pending[0].row,
           at: pending[0].at,
           of: pending[0].of,
@@ -661,6 +668,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         showCard();
         refresh();
       }
+    } finally {
+      release();
     }
   }, [router, skipNotice]);
 

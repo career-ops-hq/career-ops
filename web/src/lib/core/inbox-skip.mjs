@@ -89,15 +89,34 @@ export function inboxRowTarget(raw) {
 }
 
 /**
+ * The URL a stored pipeline cell was written from.
+ *
+ * pipeline.md escapes `\`, `[` and `]` in a row's URL cell with a backslash
+ * (scan.mjs sanitizePipelineUrl), the inverse of scan.mjs
+ * unescapeMarkdownField. The escape makes the cell longer than the URL, and
+ * the length cap is about the URL: unescape before the cap and the match, so a
+ * 2048-character URL with brackets still matches the row it was written to.
+ * (Repeated here rather than imported: this file is a byte copy in web/ and
+ * cannot load scan.mjs.)
+ *
+ * @param {unknown} cell the row's first cell as stored
+ * @returns {string}
+ */
+function cellUrl(cell) {
+  return String(cell ?? "").replace(/\\([\\[\]])/g, "$1");
+}
+
+/**
  * Job URL on a pipeline checkbox line: the first `|` cell, same rule as the
- * web inbox's reader. The whole cell must be an http(s) posting URL; a
- * substring elsewhere on the line is not a match.
+ * web inbox's reader. The whole cell must be an http(s) posting URL, once its
+ * markdown escapes are undone; a substring elsewhere on the line is not a
+ * match.
  *
  * @param {string} rest text after `- [ ]` / `- [x]`
  * @returns {string | null}
  */
 export function jobUrlFromRest(rest) {
-  return postingUrl(rest.split("|")[0]);
+  return postingUrl(cellUrl(rest.split("|")[0]));
 }
 
 // Any level-two heading ends a section, `##` then a space or a tab, as
@@ -239,7 +258,9 @@ export function applyInboxSkip(text, url, done, options = {}) {
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
     const rest = m[3];
-    const target = inboxRowTarget(rest.split("|")[0]);
+    // The cell is the stored spelling (markdown-escaped); the URL it was
+    // written from is the same URL with the escapes undone.
+    const target = inboxRowTarget(cellUrl(rest.split("|")[0]));
     if (target !== parsed) continue;
     matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";

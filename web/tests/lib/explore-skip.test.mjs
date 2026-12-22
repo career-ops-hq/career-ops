@@ -70,10 +70,26 @@ test('a posting whose URL carries brackets is appended and closed: the row store
   const url = 'https://boards.greenhouse.io/acme/jobs/[7]';
   const result = call(root, { offers: [offer('7', { url, title: 'Data Analyst 7' })] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the bracketed row it appended'));
-  const out = assertSkipped(result, 1, ['https://boards.greenhouse.io/acme/jobs/\\[7\\]']);
+  // The handle names the URL the offer carried (the row is found by its line
+  // text on undo); the row itself keeps the stored, escaped spelling.
+  const out = assertSkipped(result, 1, [url]);
   assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/\\[7\\] | Acme | Data Analyst 7');
   const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/\\\[7\\\] \| Acme \| Data Analyst 7$/m);
+}));
+
+test('a URL at the 2048-character limit whose stored row is longer (escaped brackets) is still appended and closed', () => withRoot((root) => {
+  // sanitizePipelineUrl escapes the brackets, so the stored cell is 2 chars
+  // longer than the 2048-character URL the gate accepts. The length cap and
+  // the writer's match apply to the URL, not to the escaped cell.
+  const url = 'https://example.com/[' + 'a'.repeat(2026) + ']';
+  assert.equal(url.length, 2048);
+  const result = call(root, { offers: [offer('8', { url, title: 'Data Analyst 8' })] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the row of a 2048-character URL with brackets'));
+  const out = assertSkipped(result, 1, [url]);
+  assert.equal(out.rows[0].row.startsWith('- [x] https://example.com/\\['), true);
+  const text = fs.readFileSync(path.join(root, 'data/pipeline.md'), 'utf8');
+  assert.match(text, /^- \[x\] https:\/\/example\.com\/\\\[a+\\\] \| Acme \| Data Analyst 8$/m);
 }));
 
 test('a posting in a plain checklist keeps the rows it had in the writer scope when Skip adds the first Pending heading', () => withRoot((root) => {

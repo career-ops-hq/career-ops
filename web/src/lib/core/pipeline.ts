@@ -235,7 +235,10 @@ process.stdin.on("end", async () => {
     // decides which rows count as open here, so the selection, the write and
     // the result cannot disagree: an unchecked row outside the Pending section
     // is not a row this Skip can close.
-    const rowTarget = (row) => inboxRowTarget(row.cells[0]) || "";
+    // The cell is the stored spelling (markdown-escaped); the URL it was
+    // written from is that text with the escapes undone, and the length cap
+    // and the writer's match both apply to the URL, not to the escaped cell.
+    const rowTarget = (row) => inboxRowTarget(unescapeMarkdownField(row.cells[0])) || "";
     const rowsFor = (text, key) => (key ? pipelineEntries(text).filter((e) => keyOf(rowUrl(e)) === key) : []);
     const openRows = (rows, scope) => rows.filter((row) => scope[row.index] && !isClosed(row));
 
@@ -251,14 +254,14 @@ process.stdin.on("end", async () => {
       // skipped too, and one still open elsewhere is left for the final error.
       if (inScope.length > 0 ? inScope.every(isClosed) : rows.every(isClosed)) skipped += 1;
     }
-    if (append.length) await appendToPipeline(append, { alreadyLocked: true });
-
-    // The lines this Skip appended (formatPipelineOffer is the formatter
-    // appendToPipeline writes every row with). A Skip that cannot close what
-    // it queued takes those rows out again: it lands whole or writes nothing.
-    // Only those rows go — a row an earlier target closed keeps its state and
-    // its undo handle.
-    let appendedRows = append.length ? append.map(formatPipelineOffer).filter(Boolean) : [];
+    // The lines this Skip may append (formatPipelineOffer is the formatter
+    // appendToPipeline writes every row with). Registered before the append,
+    // inside the protected scope: a throw after the rename (the directory
+    // sync) still rolls them back, and a row the append never wrote matches
+    // nothing. A Skip that cannot close what it queued takes those rows out
+    // again: it lands whole or writes nothing. Only the rows still open go —
+    // a row an earlier target closed keeps its state and its undo handle.
+    let appendedRows = append.map(formatPipelineOffer).filter(Boolean);
     const dropAppended = () => {
       if (appendedRows.length === 0) return;
       const mine = appendedRows;
@@ -273,6 +276,7 @@ process.stdin.on("end", async () => {
     };
 
     try {
+      if (append.length) await appendToPipeline(append, { alreadyLocked: true });
       // Re-read: an appended row carries the writer's own spelling of the URL.
       const after = read();
       const scopeAfter = skipScope(after);
@@ -309,6 +313,9 @@ process.stdin.on("end", async () => {
         // be synced to the directory: an error, not a success, and the handles
         // travel with it.
         if (out.durabilityError) {
+          // Rows appended for targets the loop has not reached stay open in
+          // the file: remove those, keep the closed one and its handle.
+          dropAppended();
           process.stdout.write(JSON.stringify({
             skipped: skipped + closed,
             rows: rowsClosed,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
+import { createInboxSkipActions, holdSkipChain, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
 
 test("a failed skip is reported before the rest of the batch settles", async () => {
   let release;
@@ -148,4 +148,47 @@ test("an undo that names a row sends it; a plain toggle sends no row", async () 
   await queueInboxSkip(new Map(), url, false, request, { row });
   await queueInboxSkip(new Map(), url, false, request);
   assert.deepEqual(seen, [{ url, done: false, row }, { url, done: false }]);
+});
+
+test("a durability warning is a committed change, not a failure", async () => {
+  const warning = "rename landed, directory sync failed";
+  const result = await queueInboxSkip(new Map(), url, false, async () => Response.json({
+    ok: true, done: false, matched: 1, changed: 1, durabilityError: warning,
+  }));
+  assert.equal(result, warning);
+  assert.equal(await queueInboxSkip(new Map(), url, false, async () => ok(false)), undefined);
+});
+
+test("holding a posting's chain waits every later write for the whole operation", async () => {
+  const chains = new Map();
+  const writes = [];
+  const release = holdSkipChain(chains, url);
+  const skip = queueInboxSkip(chains, url, true, async (endpoint, options) => {
+    const body = JSON.parse(options.body);
+    writes.push(body.done);
+    return ok(body.done);
+  });
+  const other = queueInboxSkip(chains, "https://example.com/fixture-beta", true, async () => ok(true));
+  await Promise.resolve();
+  await other;
+  assert.deepEqual(writes, [], "a skip for the held posting waits");
+  release();
+  await skip;
+  assert.deepEqual(writes, [true]);
+  await Promise.resolve();
+  assert.equal(chains.size, 0, "the hold and the write leave no chain behind");
+});
+
+test("a write held behind a hold still runs after the hold is released, and the chain stays usable", async () => {
+  const chains = new Map();
+  const seen = [];
+  const release = holdSkipChain(chains, url);
+  const first = queueInboxSkip(chains, url, true, async () => { seen.push(1); return ok(true); });
+  const second = queueInboxSkip(chains, url, false, async () => { seen.push(2); return ok(false); });
+  assert.deepEqual(seen, []);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(seen, [1, 2]);
+  await Promise.resolve();
+  assert.equal(chains.size, 0);
 });

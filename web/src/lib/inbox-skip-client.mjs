@@ -63,7 +63,10 @@ export function restoreSkippedUrls(urls, persist, onRestored) {
  *   toggle flips every matching row); at: which of identical rows it is
  *   (0-based); of: how many identical rows there were when the handle was
  *   written
- * @returns {Promise<void>}
+ * @returns {Promise<string | undefined>} the writer's durability warning when
+ *   the row changed in the file but the write could not be synced to disk
+ *   (the change is committed — the caller's state moves on and the warning is
+ *   kept, not turned into a failure that would hide it); undefined otherwise.
  */
 export function queueInboxSkip(chains, url, done, request = fetch, options = {}) {
   const row = typeof options.row === "string" && options.row !== "" ? options.row : undefined;
@@ -87,10 +90,41 @@ export function queueInboxSkip(chains, url, done, request = fetch, options = {})
     if (result?.ok !== true || result.done !== done) {
       throw new Error("Could not confirm the inbox change. Please try again.");
     }
+    // The row changed but the file could not be synced to disk: the change is
+    // committed (ok, done as asked), so it is not an error — the warning
+    // travels with the result instead of hiding the change.
+    return typeof result.durabilityError === "string" && result.durabilityError !== ""
+      ? result.durabilityError
+      : undefined;
   });
   // Only the queue tail absorbs rejection; callers receive the original result.
   const settled = next.catch(() => {});
   chains.set(url, settled);
   void settled.then(() => { if (chains.get(url) === settled) chains.delete(url); });
   return next;
+}
+
+/**
+ * Hold one posting's write chain for a whole operation.
+ *
+ * undoSkip of an Explore Skip can send several row requests and then update
+ * the view. Queueing each request on the chain is not enough: a Skip clicked
+ * between two of them would run in the gap, and the remaining request would
+ * then reopen a row the Skip had just closed. Holding the chain makes every
+ * later Skip or Inbox toggle for the posting wait for the entire operation;
+ * the requests the operation sends itself must not queue on the held chain
+ * (they would wait for the hold). Call the returned release() once at the end.
+ *
+ * @param {Map<string, Promise<void>>} chains
+ * @param {string} key the posting's chain key (its notice URL)
+ * @returns {() => void} release the hold
+ */
+export function holdSkipChain(chains, key) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const previous = chains.get(key) ?? Promise.resolve();
+  const tail = previous.then(() => held);
+  chains.set(key, tail);
+  void tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
+  return () => release();
 }

@@ -229,3 +229,33 @@ test("an undo names which identical row it means with at, and at must be a whole
     assert.deepEqual(await post({ url: BETA, done: false, at: "1" }), { status: 400, body: { error: "at must be the row's ordinal" } });
   });
 });
+
+test("a directory that cannot be synced answers with the committed change and the warning on it", async (t) => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+    t.skip("needs a directory that refuses to be opened for reading");
+    return;
+  }
+  const data = tempDir("inbox-skip-unsynced-");
+  const dir = path.join(data, "data");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "pipeline.md");
+  fs.writeFileSync(file, PENDING);
+  // The rename lands; opening the directory for its fsync does not (0o300 has
+  // no read bit). The row IS closed, so the answer carries the change and the
+  // warning — not an error that would hide an undo that already happened.
+  fs.chmodSync(dir, 0o300);
+  try {
+    await withRoots(ROOT, data, async () => {
+      const res = await post({ url: BETA });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.ok, true);
+      assert.equal(res.body.done, true);
+      assert.equal(res.body.changed, 1);
+      assert.equal(typeof res.body.durabilityError, "string");
+      assert.ok(res.body.durabilityError.length > 0);
+      assert.equal(fs.readFileSync(file, "utf8"), SKIPPED);
+    });
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+});
