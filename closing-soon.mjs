@@ -237,7 +237,9 @@ function extensionDate(text, today) {
     const sentence = before.slice(breaks[breaks.length - 1] + 1) + cue[0];
     if (!CROSS_SENTENCE_SUBJECT_RE.test(sentence)) return null;
   }
-  const read = readDate(text.slice(cue.index + cue[0].length), today);
+  // The announced date takes the same lead-in as a stated one: "extended to
+  // Thu, Nov 5", "new deadline is 2026-11-05", "extended until: 2026-11-05".
+  const read = readDate(text.slice(cue.index + cue[0].length).replace(LEAD_IN_RE, ''), today);
   return read && read.date ? read : null;
 }
 

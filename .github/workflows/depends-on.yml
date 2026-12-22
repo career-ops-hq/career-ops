@@ -31,6 +31,7 @@ permissions:
 
 jobs:
   depends-on:
+    if: github.repository == 'career-ops-hq/career-ops'
     name: depends-on
     runs-on: ubuntu-latest
     steps:
