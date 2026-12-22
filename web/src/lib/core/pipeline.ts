@@ -118,9 +118,10 @@ process.stdin.on("end", async () => {
 }
 
 /** One pipeline row a Skip closed: its URL (or `local:jds/` reference — the
- *  row's own spelling) and the line it sits on, so the undo reopens that row
- *  and not another one that happens to carry the same URL. */
-export type SkipRow = { url: string; line: number };
+ *  row's own spelling) and the line as the Skip wrote it, so the undo reopens
+ *  that row — and not another one that happens to carry the same URL, nor
+ *  whatever row moved into its line number afterwards. */
+export type SkipRow = { url: string; row: string };
 export type SkipResult = { skipped: number; rows: SkipRow[]; error?: string; code?: string };
 
 function skipRows(value: unknown): SkipRow[] {
@@ -128,9 +129,9 @@ function skipRows(value: unknown): SkipRow[] {
   const rows: SkipRow[] = [];
   for (const row of value) {
     if (!row || typeof row !== "object") continue;
-    const { url, line } = row as { url?: unknown; line?: unknown };
-    if (typeof url === "string" && Number.isInteger(line) && (line as number) >= 0) {
-      rows.push({ url, line: line as number });
+    const { url, row: text } = row as { url?: unknown; row?: unknown };
+    if (typeof url === "string" && typeof text === "string" && text !== "") {
+      rows.push({ url, row: text });
     }
   }
   return rows;
@@ -237,28 +238,38 @@ process.stdin.on("end", async () => {
       }
     }
     let closed = 0;
-    const rowsClosed = [];
+    const closedLines = [];
+    // rows lists what an undo has to reopen: the row's own spelling of its URL
+    // and the line as the Skip wrote it (- [x] ...). The line text is the
+    // identity the undo matches on, not the line number: a row removed above
+    // (reconcile) would move another row — a same-URL twin — into the old index.
+    const rowsClosed = () => {
+      const lines = read().split("\\n");
+      return closedLines
+        .map(({ url, line }) => ({ url, row: (lines[line] || "").replace(/\\r$/, "") }))
+        .filter((row) => row.row !== "");
+    };
     for (const [target, lines] of close) {
       const out = await setInboxSkip(PIPELINE_PATH, target, true, withPipelineLock);
       if (!out.ok) {
         const error = out.error === "busy"
           ? "Your pipeline file is being updated. Try Skip again in a moment."
           : "could not close " + target + ": " + out.error;
-        process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error, code: out.error }));
+        // Rows an earlier target closed stay undoable: they travel with the
+        // error, so the notice can offer "Move to Inbox" for them.
+        process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed(), error, code: out.error }));
         return;
       }
       if (out.changed > 0) {
         closed += out.changed;
-        for (const line of lines) rowsClosed.push({ url: target, line });
+        for (const line of lines) closedLines.push({ url: target, line });
       }
     }
     if (closed === 0 && skipped === 0) {
       process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: "could not close " + offers[0].url + ": no Pending pipeline row to close" }));
       return;
     }
-    // rows lists what an undo has to reopen: the row's own spelling of its URL
-    // and the line it sits on.
-    process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
+    process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed() }));
   } catch (e) {
     process.stdout.write(JSON.stringify({ skipped: 0, rows: [], error: String((e && e.message) || e) }));
   }

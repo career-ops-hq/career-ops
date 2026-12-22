@@ -52,14 +52,14 @@ function withRoot(run) {
 
 const offer = (id, over = {}) => ({ company: 'Acme', title: 'Data Analyst ' + id, source: 'fixture', url: 'https://boards.greenhouse.io/acme/jobs/' + id, ...over });
 
-// rows name what an undo has to reopen: the row's URL spelling and its line in
-// pipeline.md. Most cases below assert the URLs and the count; the line-scoped
-// undo has its own test.
+// rows name what an undo has to reopen: the row's URL spelling and the line the
+// skip wrote in pipeline.md. Most cases below assert the URLs and the count;
+// the row-scoped undo has its own tests.
 function assertSkipped(result, skipped, urls) {
   const out = JSON.parse(result.stdout);
   assert.equal(out.skipped, skipped);
   assert.deepEqual(out.rows.map((row) => row.url), urls);
-  assert.ok(out.rows.every((row) => Number.isInteger(row.line) && row.line >= 0), 'each row carries its line');
+  assert.ok(out.rows.every((row) => typeof row.row === 'string' && row.row.startsWith('- [x] ')), 'each row carries the line it wrote');
   return out;
 }
 
@@ -83,7 +83,7 @@ test('a posting already in the pipeline under another spelling of its link close
   const result = call(root, { offers: [offer('2')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the existing row'));
   const out = assertSkipped(result, 1, ["https://boards.greenhouse.io/acme/jobs/2?gh_src=abc123"]);
-  assert.equal(out.rows[0].line, 4, "the line the row sits on");
+  assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/2?gh_src=abc123 | Acme | Data Analyst 2');
   const text = fs.readFileSync(platform, 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/2\?gh_src=abc123 \| Acme \| Data Analyst 2$/m);
   assert.equal(text.split('\n').filter((line) => line.includes('greenhouse.io/acme/jobs/2')).length, 1, 'no second row for the same posting');
@@ -142,7 +142,7 @@ test('a closed row for the posting does not hide an open row of the same posting
   const result = call(root, { offers: [offer('6')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the open row'));
   const out = assertSkipped(result, 1, ["https://boards.greenhouse.io/acme/jobs/6"]);
-  assert.equal(out.rows[0].line, 5, "the open row, not the struck-through one above it");
+  assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/6 | Acme | Data Analyst 6', 'the open row, not the struck-through one above it');
   const text = fs.readFileSync(platform, 'utf8');
   assert.match(text, /^- \[x\] https:\/\/boards\.greenhouse\.io\/acme\/jobs\/6 \| Acme \| Data Analyst 6$/m);
 }));
@@ -160,7 +160,7 @@ test('a posting the pipeline holds as a local:jds/ row is closed by that referen
   const result = call(root, { offers: [offer('7')] });
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the cached-JD row'));
   const out = assertSkipped(result, 1, ['local:jds/acme-7.md']);
-  assert.equal(out.rows[0].line, 4);
+  assert.equal(out.rows[0].row, '- [x] local:jds/acme-7.md | Acme | Data Analyst 7');
   const text = fs.readFileSync(platform, 'utf8');
   assert.match(text, /^- \[x\] local:jds\/acme-7\.md \| Acme \| Data Analyst 7$/m);
   assert.equal(text.split('\n').filter((line) => line.includes('acme-7')).length, 1, 'no second row for the posting');
@@ -179,12 +179,12 @@ test('the undo reopens the line Skip closed and leaves an already checked row wi
   assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the open duplicate'));
   const out = assertSkipped(result, 1, ['https://boards.greenhouse.io/acme/jobs/8']);
   assert.equal(out.rows.length, 1, 'only the open row was closed');
-  assert.equal(out.rows[0].line, 5);
+  assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/8 | Acme | Data Analyst 8 (re-posted)');
   const closed = fs.readFileSync(platform, 'utf8');
   assert.match(closed.split('\n')[4], /^- \[x\]/, 'the row the user had checked is untouched');
   assert.match(closed.split('\n')[5], /^- \[x\]/);
 
-  const undo = applyInboxSkip(closed, 'https://boards.greenhouse.io/acme/jobs/8', false, { line: out.rows[0].line });
+  const undo = applyInboxSkip(closed, 'https://boards.greenhouse.io/acme/jobs/8', false, { row: out.rows[0].row });
   assert.equal(undo.ok, true);
   assert.equal(undo.changed, 1);
   assert.match(undo.text.split('\n')[4], /^- \[x\]/, 'the already checked row stays checked');
@@ -207,3 +207,34 @@ test('an unchecked row only outside the Pending section is not a row Skip can cl
   assert.match(out.error, /no Pending pipeline row to close/);
   assert.equal(fs.readFileSync(platform, 'utf8'), before, 'the file is left alone');
 }));
+
+test('the undo finds the row by its line text even after another row above it is removed (reconcile)', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  const platform = path.join(root, 'data/pipeline.md');
+  fs.writeFileSync(platform, [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/10 | Acme | Data Analyst 10',
+    '- [x] https://boards.greenhouse.io/acme/jobs/11 | Acme | Data Analyst 11 (original)',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/11 | Acme | Data Analyst 11 (re-posted)', '',
+    '## Processed', '',
+  ].join('\n'));
+  const result = call(root, { offers: [offer('11')] });
+  assert.equal(result.status, 0, describeSpawn(result, 'Skip closes the open re-post'));
+  const out = assertSkipped(result, 1, ['https://boards.greenhouse.io/acme/jobs/11']);
+  assert.equal(out.rows.length, 1);
+  assert.equal(out.rows[0].row, '- [x] https://boards.greenhouse.io/acme/jobs/11 | Acme | Data Analyst 11 (re-posted)');
+
+  // Reconcile drops the unrelated row above: the checked twin now sits on the
+  // line the skip closed. The undo names the row text, so it still reopens the
+  // re-post and leaves the twin checked.
+  const closed = fs.readFileSync(platform, 'utf8');
+  const shifted = closed.split('\n').filter((line) => !line.includes('jobs/10')).join('\n');
+  const undo = applyInboxSkip(shifted, 'https://boards.greenhouse.io/acme/jobs/11', false, { row: out.rows[0].row });
+  assert.equal(undo.ok, true);
+  assert.equal(undo.changed, 1);
+  const lines = undo.text.split('\n');
+  assert.equal(lines[4], '- [x] https://boards.greenhouse.io/acme/jobs/11 | Acme | Data Analyst 11 (original)', 'the checked twin stays checked');
+  assert.equal(lines[5], '- [ ] https://boards.greenhouse.io/acme/jobs/11 | Acme | Data Analyst 11 (re-posted)', 'the row the skip closed is open again');
+  assert.equal(applyInboxSkip(closed, 'https://boards.greenhouse.io/acme/jobs/11', false, { row: '- [x] something else entirely' }).error, 'unmatched');
+}));
+

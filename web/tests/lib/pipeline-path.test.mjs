@@ -62,6 +62,14 @@ test("a lane set only in the data-root .env is read, and a shell value still win
     // A .env with no trailing newline keeps its last value too.
     fs.writeFileSync(path.join(root, ".env"), "OTHER=1\nCAREER_OPS_PIPELINE=lanes/no-newline.md");
     assert.equal(resolvePipelinePath(root, { env: {}, cwd }), path.join(codeRoot, "lanes", "no-newline.md"));
+
+    // Only a missing .env is "no settings": a .env that is there but cannot be
+    // read (a directory here) throws instead of silently picking the default.
+    fs.rmSync(path.join(root, ".env"));
+    fs.mkdirSync(path.join(root, ".env"));
+    assert.throws(() => resolvePipelinePath(root, { env: {}, cwd }), (err) => err && err.code === "EISDIR");
+    fs.rmSync(path.join(root, ".env"), { recursive: true, force: true });
+    assert.equal(resolvePipelinePath(root, { env: {}, cwd }), path.join(root, "data", "pipeline.md"));
   } finally {
     if (priorCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
     else process.env.CAREER_OPS_CODE_ROOT = priorCodeRoot;

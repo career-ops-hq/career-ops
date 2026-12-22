@@ -59,26 +59,41 @@ try {
   check('a row under Processed is never flipped', skipped.text.split('\n').includes(BETA_PROCESSED));
   check('a URL only under Processed is unmatched', applyInboxSkip(FIXTURE, DONE, true).error === 'unmatched');
 
-  // #9687: an undo can name the row it closes (line index), so a second row
-  // with the same URL keeps the state the user gave it.
+  // #9687: an undo can name the row it closes (the line the Skip wrote), so a
+  // second row with the same URL keeps the state the user gave it — and the
+  // name still finds the row after another row above it is removed.
   const TWIN = [
     '## Pending', '',
+    `- [ ] ${ACME} | Acme | Staff Engineer`,
     `- [x] ${BETA} | Beta | Platform Engineer`,
-    `- [ ] ${BETA} | Beta | Platform Engineer`,
+    `- [ ] ${BETA} | Beta | Platform Engineer (re-posted)`,
     '',
   ].join('\n');
+  const TWIN_ROW = `- [x] ${BETA} | Beta | Platform Engineer (re-posted)`;
   const twinClosed = applyInboxSkip(TWIN, BETA, true);
   check('a skip closes only the twin that was open',
-    twinClosed.ok && twinClosed.changed === 1 && twinClosed.text === TWIN.replace(`- [ ] ${BETA}`, `- [x] ${BETA}`));
-  const twinUndo = applyInboxSkip(twinClosed.text, BETA, false, { line: 3 });
-  check('an undo naming the line reopens that row and leaves the checked twin checked',
+    twinClosed.ok && twinClosed.changed === 1 && twinClosed.text.split('\n')[4] === TWIN_ROW
+      && twinClosed.text.split('\n')[3] === `- [x] ${BETA} | Beta | Platform Engineer`);
+  const twinUndo = applyInboxSkip(twinClosed.text, BETA, false, { row: TWIN_ROW });
+  check('an undo naming the row reopens that row and leaves the checked twin checked',
     twinUndo.ok && twinUndo.matched === 1 && twinUndo.changed === 1
-      && twinUndo.text.split('\n')[2] === `- [x] ${BETA} | Beta | Platform Engineer`
-      && twinUndo.text.split('\n')[3] === `- [ ] ${BETA} | Beta | Platform Engineer`);
-  check('a line that is not a Pending row with that URL is unmatched',
-    applyInboxSkip(twinClosed.text, BETA, false, { line: 0 }).error === 'unmatched'
-      && applyInboxSkip(twinClosed.text, BETA, false, { line: 99 }).error === 'unmatched');
+      && twinUndo.text.split('\n')[3] === `- [x] ${BETA} | Beta | Platform Engineer`
+      && twinUndo.text.split('\n')[4] === `- [ ] ${BETA} | Beta | Platform Engineer (re-posted)`);
+  check('a row name that is not a Pending row with that URL is unmatched',
+    applyInboxSkip(twinClosed.text, BETA, false, { row: '## Pending' }).error === 'unmatched'
+      && applyInboxSkip(twinClosed.text, BETA, false, { row: `- [x] ${BETA} | nobody` }).error === 'unmatched');
   check('the whole-file undo still reopens both twins', applyInboxSkip(twinClosed.text, BETA, false).changed === 2);
+  // Reconcile drops the unrelated ACME row above: the twin moves up into the
+  // line the skip closed. A saved line number would reopen the twin now; the
+  // row text still names the re-posted row.
+  const shifted = twinClosed.text.split('\n').filter((line) => !line.startsWith(`- [ ] ${ACME}`)).join('\n');
+  check('the row name is not matched by a shifted line (twin stays, re-post opens)',
+    applyInboxSkip(shifted, BETA, false, { row: `- [x] ${BETA} | Beta | Platform Engineer` }).changed === 1);
+  const shiftedUndo = applyInboxSkip(shifted, BETA, false, { row: TWIN_ROW });
+  check('the row name finds the closed row after a reconcile shifted the lines',
+    shiftedUndo.ok && shiftedUndo.changed === 1
+      && shiftedUndo.text.split('\n')[2] === `- [x] ${BETA} | Beta | Platform Engineer`
+      && shiftedUndo.text.split('\n')[3] === `- [ ] ${BETA} | Beta | Platform Engineer (re-posted)`);
   const { skipScope } = await import(pathToFileURL(join(ROOT, 'lib', 'inbox-skip.mjs')).href);
   const scope = skipScope(FIXTURE);
   check('skipScope flags the Pending section rows only: not the heading, not Processed',

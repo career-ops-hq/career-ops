@@ -47,13 +47,16 @@ function laneOverride(root, env) {
 
 // Parsed like scan.mjs: dotenv's own reader (util.parseEnv), with a final line
 // break so a last assignment without one keeps its value on every supported
-// Node release. No .env, or an unreadable one, is an empty set of settings.
+// Node release. Only a missing .env is an empty set of settings: a .env that
+// is there but unreadable (EACCES, EISDIR) throws, because silently reading the
+// default inbox would skip the lane the file names.
 function readEnvFile(root) {
   let contents;
   try {
     contents = fs.readFileSync(path.join(root, ".env"), "utf8");
-  } catch {
-    return {};
+  } catch (err) {
+    if (err && err.code === "ENOENT") return {};
+    throw err;
   }
   return parseEnv(contents.endsWith("\n") ? contents : `${contents}\n`);
 }

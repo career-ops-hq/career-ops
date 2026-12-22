@@ -28,7 +28,7 @@ const ERROR_MSG: Record<string, string> = {
 };
 
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ url?: unknown; done?: unknown; line?: unknown }>(req);
+  const body = await readJsonObject<{ url?: unknown; done?: unknown; row?: unknown }>(req);
   if (!body) return NextResponse.json({ error: "bad json" }, { status: 400 });
 
   const url = typeof body.url === "string" ? body.url : "";
@@ -36,12 +36,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "done must be a boolean" }, { status: 400 });
   }
   const done = body.done !== false;
-  // The row an Explore Skip closed, by its line in pipeline.md: the undo
-  // flips that line only, so a same-URL row that was already checked stays so.
-  if (body.line !== undefined && !(Number.isInteger(body.line) && (body.line as number) >= 0)) {
-    return NextResponse.json({ error: "line must be a line number" }, { status: 400 });
+  // The row an Explore Skip closed, by the line it wrote in pipeline.md: the
+  // undo flips that row only, so a same-URL row that was already checked stays
+  // so — and a row that moved (another row removed above it) is still found.
+  if (body.row !== undefined && (typeof body.row !== "string" || body.row === "" || body.row.length > 2000)) {
+    return NextResponse.json({ error: "row must be the pipeline line text" }, { status: 400 });
   }
-  const line = body.line as number | undefined;
+  const row = body.row as string | undefined;
 
   // The same file the core writers use (CAREER_OPS_PIPELINE when set), so an
   // undo reaches the row a Skip closed.
@@ -55,7 +56,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await setInboxSkip(file, url, done, { lockModule, line });
+    const result = await setInboxSkip(file, url, done, { lockModule, row });
     if (!result.ok) {
       const code = result.error;
       return NextResponse.json(
