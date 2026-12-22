@@ -182,10 +182,11 @@ export PRIVACY_REDACT=1
 
 Instead of blocking, this replaces **configured text** values with placeholder
 tokens on the way out and rehydrates them in `text()` and `json()` responses.
-Only a successful response is rehydrated: an error response (an HTTP status
-that is not `ok`) keeps the placeholder tokens, so its body never carries a
-protected value into an error message or log line, and a caller's retry or
-quota decision reads the provider's own words. A successful response that
+Only a successful response is rehydrated: in an error response (an HTTP status
+that is not `ok`) the wrapper leaves the placeholder tokens as the provider sent
+them, so it does not restore a protected value into an error message or log
+line, and a caller's retry or quota decision reads the provider's own words. A
+value the provider writes into its own error text is passed through unchanged. A successful response that
 reports an error in its JSON body is still rehydrated (see item 7 below).
 Configured numbers and enabled `auto_detect` patterns still block requests, as
 they cannot be safely tokenized or rehydrated. Streaming consumers (such as
