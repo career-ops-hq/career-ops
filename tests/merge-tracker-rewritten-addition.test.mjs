@@ -101,6 +101,8 @@ test('a version written just before the move back is kept', () => {
     assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.8'));
     // The one in between is kept too, in case the writer of the last one died.
     assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.6'));
+    assert.match(r.out, /1\.tsv changed twice while this merge ran\..*The one before it is at/);
+    assert.doesNotMatch(r.out, /1 addition\(s\) changed/);
   } finally { ws.close(); }
 });
 
@@ -151,11 +153,21 @@ test('an addition that is a link is archived unread', { skip: process.platform =
 test('an applied version that cannot be written to merged/ does not stop the merge', () => {
   const ws = workspace();
   try {
+    const other = join(ws.pending, '..', '2.tsv');
+    writeFileSync(other, addition('3.9').replace('\n1\t', '\n2\t').replace('Acme', 'Globex').replace('[1](reports/001-acme', '[2](reports/002-globex'));
     const r = ws.merge(`if (isArchive(to) && String(from).endsWith('.tmp')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); ${REWRITE}`);
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(readFileSync(ws.pending, 'utf-8'), addition('4.6'));
     assert.match(r.out, /has the new version of 1\.tsv, not the one that was applied/);
     assert.match(r.out, /📊 Summary/);
+    assert.equal(existsSync(other), false);
+    assert.match(r.out, /Moved 1 TSVs to merged/);
+    // Both names are one file now, which the next merge has to archive all the same.
+    const again = ws.merge();
+    assert.equal(again.status, 0, describeSpawn(again));
+    assert.match(ws.row(), /4\.6\/5/);
+    assert.equal(existsSync(ws.pending), false);
+    assert.equal(readFileSync(ws.archived, 'utf-8'), addition('4.6'));
   } finally { ws.close(); }
 });
 

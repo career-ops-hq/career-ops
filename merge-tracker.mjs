@@ -23,7 +23,7 @@
  *   --backfill-urls  fill empty URL cells from each row's linked report
  */
 
-import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'fs';
+import { copyFileSync, constants as fsConstants, linkSync, lstatSync, readFileSync, readdirSync, mkdirSync, existsSync, unlinkSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
@@ -150,6 +150,11 @@ function writeTrackerReplacing(file, nextText) {
   }
   writeFileAtomic(file, nextText);
   return backedUp;
+}
+
+function fileIdentity(file) {
+  const stats = lstatSync(file, { bigint: true });
+  return { dev: stats.dev, ino: stats.ino, isLink: stats.isSymbolicLink() };
 }
 
 // Give `from` the name `to` as well, never replacing a file that is already there.
@@ -2917,7 +2922,11 @@ export async function mergeTracker(options = {}) {
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
         const archived = join(MERGED_DIR, file);
-        const isLink = lstatSync(pending).isSymbolicLink();
+        const { dev, ino, isLink } = fileIdentity(pending);
+        // After a merge that put a version back and stopped, both names can be
+        // the same file. A rename then does nothing, and leaves it pending.
+        const earlier = existsSync(archived) ? fileIdentity(archived) : null;
+        if (earlier && earlier.ino === ino && earlier.dev === dev) unlinkSync(archived);
         renameSyncWithRetry(pending, archived);
         // A link may point elsewhere from merged/, so it is archived unread.
         if (isLink) continue;
@@ -2938,8 +2947,12 @@ export async function mergeTracker(options = {}) {
           strandedAdditions += 1;
           continue;
         }
+        if (!putBack) {
+          console.warn(`⚠️  ${file} changed twice while this merge ran. The last version is in ${ADDITIONS_DIR}. The one before it is at ${archived}, where the next merge replaces it`);
+          strandedAdditions += 1;
+          continue;
+        }
         rewrittenAdditions.push(file);
-        if (!putBack) continue;
         try {
           // A rename, not a write in place: both names are the same file here.
           writeFileAtomic(archived, readContents.get(file));
