@@ -91,3 +91,32 @@ test('a receipt that describes the process stays a receipt; one that asks for an
   assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Notre processus de recrutement comprend un entretien téléphonique.'), 'Auto-confirmation');
   assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Merci de compléter le questionnaire en ligne.'), 'Need Action');
 });
+
+test('a refusal with "plus" or an adverb before "pas" is Rejected', () => {
+  assert.equal(type('Votre candidature', 'Nous ne donnerons plus suite à votre candidature.'), 'Rejected');
+  assert.equal(type('Votre candidature', 'Nous ne pouvons malheureusement pas donner suite à votre candidature.'), 'Rejected');
+  assert.equal(type('Proposition d’embauche', 'Nous ne pouvons malheureusement pas donner suite à votre candidature.'), 'Rejected');
+  assert.notEqual(type('Votre candidature', 'Nous ne manquerons pas de donner suite à votre candidature.'), 'Rejected');
+});
+
+test('an idiom with "ne ... pas" before an offer is not a refused offer', () => {
+  for (const body of [
+    'N’hésitez pas à consulter votre proposition d’embauche ci-jointe.',
+    'N’oubliez pas de signer votre promesse d’embauche avant vendredi.',
+  ]) assert.equal(type('Votre proposition', body), 'Offer', body);
+});
+
+test('an abbreviation does not end the conditional sentence', () => {
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Si votre profil correspond aux attentes de M. Dupont, nous vous contacterons pour organiser un entretien téléphonique.'), 'Auto-confirmation');
+});
+
+test('a condition in a later clause does not suspend an invitation before it', () => {
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Nous souhaitons vous proposer un entretien téléphonique jeudi, et nous vous recontacterons si vous avez une question.'), 'Interview');
+  // A condition that governs the invitation still does, before or after it.
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Nous vous contacterons pour organiser un entretien si votre profil correspond.'), 'Auto-confirmation');
+});
+
+test('an assessment that may come later is a receipt, not a Need Action', () => {
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Si votre profil correspond à nos besoins, nous vous inviterons à réaliser un test technique.'), 'Auto-confirmation');
+  assert.equal(type('Votre candidature', 'Nous avons bien reçu votre candidature. Merci de compléter le questionnaire en ligne.'), 'Need Action');
+});
