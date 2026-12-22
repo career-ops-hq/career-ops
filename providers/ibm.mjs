@@ -19,6 +19,9 @@
 // a short page, or until `max_pages` (default DEFAULT_MAX_PAGES) is reached.
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
+import { parseDate } from '../lib/parse-date.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const API_URL = 'https://www-api.ibm.com/search/api/v2';
 const PAGE_SIZE = 30;
@@ -49,14 +52,15 @@ export function buildPostFilter(cfg) {
 }
 
 /**
- * Epoch ms for `dcdate` (a plain YYYY-MM-DD, which Date.parse reads as UTC
- * midnight), or undefined when absent or unparseable.
+ * Epoch ms (UTC midnight) for `dcdate`, or undefined when absent or not a real
+ * YYYY-MM-DD calendar day. parseDate round-trips the date, so an impossible one
+ * like 2026-02-30 is rejected instead of rolling over to 2 March.
  * @param {unknown} value
  */
 function toEpochMs(value) {
-  if (typeof value !== 'string' || !value.trim()) return undefined;
-  const parsed = Date.parse(value.trim());
-  return Number.isNaN(parsed) ? undefined : parsed;
+  if (typeof value !== 'string') return undefined;
+  const date = parseDate(value);
+  return date ? date.getTime() : undefined;
 }
 
 /**
@@ -77,8 +81,14 @@ export function parseIbmResponse(json) {
     const s = (h && h._source) || {};
     if (typeof s.title !== 'string' || s.title.trim() === '') continue;
     if (typeof s.url !== 'string' || !/^https?:\/\//i.test(s.url.trim())) continue;
-    const loc = typeof s.field_keyword_19 === 'string' ? s.field_keyword_19.trim() : '';
+    const city = typeof s.field_keyword_19 === 'string' ? s.field_keyword_19.trim() : '';
     const mode = typeof s.field_keyword_17 === 'string' ? s.field_keyword_17.trim() : '';
+    const country = typeof s.field_keyword_05 === 'string' ? s.field_keyword_05.trim() : '';
+    // "Multiple Cities" names no country, so a country-based location filter
+    // rejected every such posting. Add the country IBM files the job under,
+    // unless the city already names one ("London, GB", "Berlin, Germany").
+    const namesCountry = /,\s*[A-Z]{2}$/.test(city) || containsWholeWord(city, country);
+    const loc = country && !namesCountry ? [city, country].filter(Boolean).join(', ') : city;
     /** @type {{title: string, url: string, company: string, location: string, postedAt?: number}} */
     const job = {
       title: s.title.trim(),
@@ -173,11 +183,17 @@ export default {
       if (!lastPageFull) break;
     }
     // Only a full page at the entry's own cap is a truncation. A short last
-    // page ended the board on its own, and the probe's cap is not the entry's.
-    if (stopReason === 'complete' && lastPageFull && page === maxPages) stopReason = 'cap';
+    // page ended the board on its own, and a probe never reports a cap: with
+    // max_pages: 1 on the entry, the probe's one page is also the entry's last,
+    // so the page count alone cannot tell the two apart (#7180).
+    if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity) stopReason = 'cap';
     if (stopReason === 'cap') {
       console.error(`⚠️  ibm: ${entry.name} truncated at max_pages=${maxPages} (${out.length} jobs) — raise max_pages on this entry for more`);
     }
+    // The stop reason that drives the warnings marks the result too, so scan.mjs
+    // logs a partly read board `partial` instead of `reachable`
+    // (lib/board-truncation.mjs). 'cap' is named page-cap, as in themuse.mjs.
+    if (stopReason !== 'complete') markTruncated(out, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: out.length });
 
     return out;
   },

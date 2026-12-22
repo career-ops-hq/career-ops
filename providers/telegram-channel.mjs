@@ -31,7 +31,7 @@
 // A private channel, one with the preview switched off, or a page whose
 // markup no longer parses is reported as an error — never as an empty board.
 
-import { htmlToText, DESCRIPTION_CAP } from './_html-to-text.mjs';
+import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
 
@@ -577,7 +577,7 @@ export function postToJob(post) {
     url: link.url,
     company,
     location: '',
-    description: post.description.slice(0, DESCRIPTION_CAP - source.length) + source,
+    description: post.description + source,
     ...(post.postedAt !== undefined ? { postedAt: post.postedAt } : {}),
   };
 }
@@ -656,8 +656,10 @@ export default {
     }
     // Cap warning (same pattern as a16z-speedrun-talent/jibeapply/workday):
     // the window was not reached, so the inventory is a prefix. Silent under
-    // ctx.maxPages, which is verify-portals asking for one page on purpose.
-    if (page >= maxPages && !reachedCutoff && maxPages === entryPages) {
+    // ctx.maxPages, which is verify-portals asking for one page on purpose:
+    // with max_pages: 1 on the entry, maxPages === entryPages holds under the
+    // probe too, so the probe is excluded by name (#7180).
+    if (page >= maxPages && !reachedCutoff && maxPages === entryPages && ctx.maxPages == null) {
       console.error(`⚠️  telegram-channel: ${label} truncated at max_pages=${maxPages} (${read} posts read, none older than since_days=${windowDays} yet) — raise max_pages on this entry for the full window`);
     }
     return jobs;

@@ -20,6 +20,7 @@ import {
   buildScanCommand,
   claimDueJob,
   claimManualJob,
+  completionOutput,
   enqueueDueJobs,
   executeJob,
   extractRolesFound,
@@ -28,7 +29,10 @@ import {
   nextFutureRun,
   recordCompletion,
   runnerResourcePath,
+  writeJobPortals,
   SCAN_TIMEOUT_MS,
+  scanTimeoutMs,
+  touchTick,
 } from "../../scripts/scheduled-jobs-runner.mjs";
 import { assertScheduledJobBody } from "../../src/lib/scheduled-job-input.mjs";
 import { scanFailureMessage, stderrCause } from "../../src/lib/scheduled-scan-error.mjs";
@@ -99,6 +103,39 @@ test("overdue schedules queue once and advance directly to the next future run",
   assert.equal(nextFutureRun("2026-08-08T08:00:00.000Z", 1, "hours", now), "2026-08-08T13:00:00.000Z");
 });
 
+test("a run due on a skipped weekday is not queued, and the schedule moves to the next allowed day", () => {
+  // Saturday 2026-12-05 06:00 UTC.
+  const now = Date.parse("2026-12-05T06:00:00.000Z");
+  const store = {
+    jobs: [{ id: "job-1", status: "active", startAt: "2026-12-05T06:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1, 2, 3, 4, 5] }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(store, now), 0);
+  assert.equal(store.queue.length, 0);
+  assert.equal(store.jobs[0].nextRunAt, "2026-12-07T06:00:00.000Z");
+  assert.equal(enqueueDueJobs(store, Date.parse("2026-12-07T06:00:00.000Z")), 1);
+});
+
+test("a stale cursor on a skipped day still queues an allowed run that came due before the tick", () => {
+  // Cursor on Saturday 2026-12-05; the runner next ticks Monday 2026-12-07 06:00, after Monday's 00:00 run.
+  const store = {
+    jobs: [{ id: "job-1", status: "active", startAt: "2026-12-01T00:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1], nextRunAt: "2026-12-05T00:00:00.000Z" }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(store, Date.parse("2026-12-07T06:00:00.000Z")), 1);
+  assert.equal(store.jobs[0].nextRunAt, "2026-12-14T00:00:00.000Z");
+
+  const early = {
+    jobs: [{ id: "job-2", status: "active", startAt: "2026-12-01T00:00:00.000Z", every: 1, unit: "days", timezone: "UTC", weekdays: [1], nextRunAt: "2026-12-05T00:00:00.000Z" }],
+    runs: [],
+    queue: [],
+  };
+  assert.equal(enqueueDueJobs(early, Date.parse("2026-12-06T06:00:00.000Z")), 0);
+  assert.equal(early.jobs[0].nextRunAt, "2026-12-07T00:00:00.000Z");
+});
+
 test("scan command honors the selected engine and bounded filters", () => {
   const filters = {
     sinceDays: 5,
@@ -148,6 +185,112 @@ test("scheduled overlay falls back to portal title keywords and preserves hard l
     assert.deepEqual(overlay.title_filter.positive, ["designer"]);
     assert.deepEqual(overlay.title_filter_full.positive, ["designer"]);
   } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("an empty job filter list keeps the user's portals.yml list, and a job list replaces it", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-fallback-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), [
+    "title_filter:",
+    "  positive: [engineer]",
+    "  negative: [intern, sales]",
+    "location_filter:",
+    "  allow: [Remote]",
+    "  block: [Texas]",
+    "  block_hard: [Brazil]",
+    "  always_allow: [Austin]",
+    "",
+  ].join("\n"), "utf8");
+  const run = (filters) => {
+    let overlay;
+    const result = executeJob(temp, { id: "33333333-3333-4333-8333-333333333333", engine: "full", filters }, {
+      spawnFn: (_node, _args, options) => {
+        overlay = yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8"));
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    return overlay;
+  };
+  try {
+    for (const filters of [{}, { negative: [], allow: [], block: [], blockHard: [], alwaysAllow: [] }]) {
+      const overlay = run(filters);
+      assert.deepEqual(overlay.title_filter.negative, ["intern", "sales"]);
+      assert.deepEqual(overlay.location_filter.allow, ["Remote"]);
+      assert.deepEqual(overlay.location_filter.block, ["Texas"]);
+      assert.deepEqual(overlay.location_filter.block_hard, ["Brazil"]);
+      assert.deepEqual(overlay.location_filter.always_allow, ["Austin"]);
+    }
+    const overlay = run({ negative: ["staff"], block: ["Ohio"] });
+    assert.deepEqual(overlay.title_filter.negative, ["staff"]);
+    assert.deepEqual(overlay.location_filter.block, ["Ohio"]);
+    assert.deepEqual(overlay.location_filter.allow, ["Remote"]);
+    assert.match(fs.readFileSync(path.join(temp, "portals.yml"), "utf8"), /intern, sales/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("an empty job negative list keeps the full profile's own negatives, not the quick profile's", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-full-negative-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), [
+    "title_filter:",
+    "  positive: [engineer]",
+    "  negative: [intern]",
+    "title_filter_full:",
+    "  positive: [architect]",
+    "  negative: [sales]",
+    "location_filter: {}",
+    "",
+  ].join("\n"), "utf8");
+  const run = (filters) => {
+    let overlay;
+    executeJob(temp, { id: "44444444-4444-4444-8444-444444444444", engine: "full", filters }, {
+      spawnFn: (_node, _args, options) => {
+        overlay = yaml.load(fs.readFileSync(options.env.CAREER_OPS_PORTALS, "utf8"));
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    return overlay;
+  };
+  try {
+    const inherited = run({});
+    assert.deepEqual(inherited.title_filter.negative, ["intern"]);
+    assert.deepEqual(inherited.title_filter_full.negative, ["sales"]);
+    const own = run({ negative: ["staff"] });
+    assert.deepEqual(own.title_filter.negative, ["staff"]);
+    assert.deepEqual(own.title_filter_full.negative, ["staff"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("only a run the 15-minute tick started marks the scan as scheduled", () => {
+  // The scanner spreads its first request to the career-ops index on that mark;
+  // a job run by hand from the web must not wait.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-trigger-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  const job = { id: "33333333-3333-4333-8333-333333333333", engine: "portals", filters: { positive: ["engineer"] } };
+  const saved = process.env.CAREER_OPS_SCAN_TRIGGER;
+  delete process.env.CAREER_OPS_SCAN_TRIGGER;
+  try {
+    const seen = [];
+    const limits = [];
+    const spawnFn = (_node, _args, options) => {
+      seen.push(options.env.CAREER_OPS_SCAN_TRIGGER);
+      limits.push(options.env.CAREER_OPS_SCAN_TIMEOUT_MS);
+      return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+    };
+    assert.equal(executeJob(temp, job, { spawnFn, trigger: "schedule" }).state, "success");
+    assert.equal(executeJob(temp, job, { spawnFn }).state, "success");
+    assert.deepEqual(seen, ["schedule", undefined]);
+    // The scheduled run also carries its time limit, so the index spread fits in it.
+    assert.equal(limits[0], String(25 * 60 * 1_000));
+    assert.equal(limits[1], undefined);
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_SCAN_TRIGGER;
+    else process.env.CAREER_OPS_SCAN_TRIGGER = saved;
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
@@ -653,6 +796,7 @@ test("executeJob reports a scanner timeout as a timeout and does not retry it", 
   try {
     let attempts = 0;
     const timedOut = executeJob(temp, job, {
+      env: {},
       spawnFn: () => {
         attempts += 1;
         // spawnSync's shape on a timeout: the progress printed so far, a kill
@@ -665,6 +809,33 @@ test("executeJob reports a scanner timeout as a timeout and does not retry it", 
     assert.equal(timedOut.state, "failed");
     assert.equal(timedOut.attempt, 1);
     assert.equal(timedOut.message, `Scanner timed out after ${SCAN_TIMEOUT_MS / 60_000} minutes.`);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a job or the environment sets the scan time limit, bounded to 5-600 minutes", () => {
+  assert.equal(scanTimeoutMs({}, {}), SCAN_TIMEOUT_MS);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" }), 90 * 60_000);
+  assert.equal(scanTimeoutMs({ scanTimeoutMinutes: 45 }, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "90" }), 45 * 60_000);
+  assert.equal(scanTimeoutMs({ scanTimeoutMinutes: 1 }, {}), 5 * 60_000);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "9999" }), 600 * 60_000);
+  assert.equal(scanTimeoutMs({}, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: "soon" }), SCAN_TIMEOUT_MS);
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-timeout-env-"));
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  try {
+    let timeout = null;
+    const result = executeJob(temp, { id: "11111111-1111-4111-8111-111111111111", engine: "portals", filters: {}, timezone: "UTC", scanTimeoutMinutes: 90 }, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        timeout = options.timeout;
+        const error = Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+        return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error };
+      },
+    });
+    assert.equal(timeout, 90 * 60_000);
+    assert.equal(result.message, "Scanner timed out after 90 minutes.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -743,5 +914,405 @@ test("completion history is capped at 100 records", async () => {
 test("a non-object scheduled-job patch is rejected by input validation", () => {
   for (const value of [null, "status", ["status"]]) {
     assert.throws(() => assertScheduledJobBody(value), /object/);
+  }
+});
+
+const JOB_ID = "11111111-1111-4111-8111-111111111111";
+
+function writePortals(dir) {
+  fs.writeFileSync(path.join(dir, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+}
+
+function writeCheckpoint(dir, body) {
+  const cache = path.join(dir, "data", "cache");
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, "ats-full-checkpoint.json"), JSON.stringify(body), "utf8");
+}
+
+test("a full scan continues a matching checkpoint and leaves the portals command alone", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-resume-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  const matching = {
+    version: 1,
+    current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 },
+    ats: ["greenhouse", "lever", "ashby", "workday"],
+    limit: 150,
+    includeUndated: false,
+  };
+  try {
+    let args = [];
+    const fresh = executeJob(temp, job, {
+      spawnFn: (_node, command) => {
+        args = command;
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    assert.equal(fresh.state, "success");
+    assert.equal(fresh.message, "Scan finished with 0 matching roles.");
+    assert.equal(args.includes("--resume"), false);
+
+    writeCheckpoint(temp, matching);
+    const resumed = executeJob(temp, job, {
+      spawnFn: (_node, command) => {
+        args = command;
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 1, stoppedEarly: false }), stderr: "" };
+      },
+    });
+    assert.equal(resumed.state, "success");
+    assert.equal(args[0], "scan-ats-full.mjs");
+    assert.equal(args.includes("--resume-if-compatible"), true);
+    assert.equal(args.includes("--resume"), false);
+
+    writeCheckpoint(temp, { version: 1, current: { name: "greenhouse" } });
+    executeJob(temp, job, {
+      spawnFn: (_node, command) => {
+        args = command;
+        return { status: 0, stdout: JSON.stringify({ postingsKept: 0 }), stderr: "" };
+      },
+    });
+    assert.equal(args.includes("--resume"), false);
+
+    writeCheckpoint(temp, matching);
+    const portals = executeJob(temp, { ...job, engine: "portals" }, {
+      spawnFn: (_node, command) => {
+        args = command;
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(portals.state, "success");
+    assert.equal(args[0], "scan.mjs");
+    assert.equal(args.includes("--resume"), false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a full scan that exits 0 at the time limit is not a finished empty run", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-stop-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  // spawnSync's timeout keeps status 0 when the child handles SIGTERM and
+  // exits 0, and it drops the JSON that handler writes. The checkpoint is
+  // the record the runner can still read.
+  const timedOut = Object.assign(new Error("spawnSync node ETIMEDOUT"), { code: "ETIMEDOUT" });
+  try {
+    let attempts = 0;
+    const saved = executeJob(temp, job, {
+      spawnFn: (_node, _command, opts) => {
+        attempts += 1;
+        // The fallback write keeps an older savedAt. The run id is what
+        // makes this count belong to this attempt.
+        writeCheckpoint(temp, {
+          version: 1,
+          current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 },
+          savedAt: "2020-01-01T00:00:00.000Z",
+          partialSave: { saved: true, postingsKept: 2, runId: opts.env.CAREER_OPS_SCAN_RUN },
+        });
+        return { status: 0, signal: null, stdout: "", stderr: "", error: timedOut };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(saved.state, "failed");
+    assert.equal(saved.rolesFound, 2);
+    assert.equal(saved.message, "Sweep stopped before it finished. Saved 2 matching roles. The next run continues this sweep.");
+
+    writeCheckpoint(temp, {
+      version: 1,
+      current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 },
+      savedAt: new Date().toISOString(),
+      partialSave: { saved: true, postingsKept: 9, runId: "1999-1-00000000-0000-4000-8000-000000000000" },
+    });
+    attempts = 0;
+    const stale = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 0, signal: null, stdout: "", stderr: "", error: timedOut };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(stale.state, "failed");
+    assert.equal(stale.rolesFound, 0);
+    assert.equal(stale.message, "Sweep stopped before it finished. The next run continues this sweep.");
+
+    writeCheckpoint(temp, { version: 1, current: { name: "greenhouse", resumeAt: 40, datasetLen: 100 } });
+    attempts = 0;
+    const unfinished = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 0, signal: null, stdout: "", stderr: "", error: timedOut };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(unfinished.state, "failed");
+    assert.equal(unfinished.rolesFound, 0);
+    assert.equal(unfinished.message, "Sweep stopped before it finished. The next run continues this sweep.");
+
+    attempts = 0;
+    const unsaved = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 0, stdout: JSON.stringify({ stoppedEarly: true, saved: false, postingsKept: 3 }), stderr: "" };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(unsaved.state, "failed");
+    assert.equal(unsaved.rolesFound, 0);
+    assert.equal(unsaved.message, "Sweep stopped before it finished. 3 matching roles were not saved.");
+
+    attempts = 0;
+    const unread = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 0, stdout: "not json", stderr: "" };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(unread.state, "failed");
+    assert.equal(unread.message, "Scanner exited 0 without a readable result.");
+
+    fs.rmSync(path.join(temp, "data", "cache", "ats-full-checkpoint.json"), { force: true });
+    attempts = 0;
+    const noCheckpoint = executeJob(temp, job, {
+      spawnFn: () => {
+        attempts += 1;
+        return { status: 0, signal: null, stdout: "", stderr: "", error: timedOut };
+      },
+    });
+    assert.equal(attempts, 1);
+    assert.equal(noCheckpoint.state, "failed");
+    assert.equal(noCheckpoint.message, "Sweep stopped before it finished.");
+
+    const reported = executeJob(temp, job, {
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          stoppedEarly: true,
+          saved: true,
+          postingsKept: 2,
+          checkpointAvailable: false,
+        }),
+        stderr: "",
+      }),
+    });
+    assert.equal(reported.rolesFound, 2);
+    assert.equal(reported.message, "Sweep stopped before it finished. Saved 2 matching roles.");
+
+    const resumable = executeJob(temp, job, {
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          stoppedEarly: true,
+          saved: true,
+          postingsKept: 2,
+          checkpointAvailable: true,
+        }),
+        stderr: "",
+      }),
+    });
+    assert.equal(resumable.rolesFound, 2);
+    assert.equal(resumable.message, "Sweep stopped before it finished. Saved 2 matching roles. The next run continues this sweep.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a resolver outage is an incomplete sweep, and a missed checkpoint does not promise a resume", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-outage-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  try {
+    const kept = executeJob(temp, job, {
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          stoppedByOutage: true,
+          saved: true,
+          postingsKept: 4,
+          outageCheckpointWritten: true,
+        }),
+        stderr: "",
+      }),
+    });
+    assert.equal(kept.state, "failed");
+    assert.equal(kept.rolesFound, 4);
+    assert.equal(kept.message, "Resolver stopped the sweep. Saved 4 matching roles. The next run continues this sweep.");
+
+    const uncheckpointed = executeJob(temp, job, {
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          stoppedByOutage: true,
+          saved: true,
+          postingsKept: 4,
+          outageCheckpointWritten: false,
+        }),
+        stderr: "",
+      }),
+    });
+    assert.equal(uncheckpointed.state, "failed");
+    assert.equal(uncheckpointed.rolesFound, 4);
+    assert.equal(uncheckpointed.message, "Resolver stopped the sweep. Saved 4 matching roles.");
+
+    const unsaved = executeJob(temp, job, {
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          stoppedByOutage: true,
+          saved: false,
+          postingsKept: 2,
+          outageCheckpointWritten: false,
+        }),
+        stderr: "",
+      }),
+    });
+    assert.equal(unsaved.state, "failed");
+    assert.equal(unsaved.rolesFound, 0);
+    assert.equal(unsaved.message, "Resolver stopped the sweep. 2 matching roles were not saved.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+test("a stop that the next run resumes exits 0, and a failure with no resume is rejected and still throws", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  const claim = { job };
+  const scan = (parsed) =>
+    executeJob(temp, job, { spawnFn: () => ({ status: 0, stdout: JSON.stringify(parsed), stderr: "" }) });
+  try {
+    const outage = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: true });
+    const stopped = completionOutput(claim, outage);
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.jobId, JOB_ID);
+    assert.equal(stopped.state, "failed");
+
+    const early = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: true });
+    assert.equal(completionOutput(claim, early).status, "stopped");
+
+    const noResume = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: false });
+    assert.throws(() => completionOutput(claim, noResume), /Resolver stopped the sweep/);
+
+    const earlyNoResume = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: false });
+    assert.throws(() => completionOutput(claim, earlyNoResume), /Sweep stopped before it finished/);
+
+    const crashed = executeJob(temp, job, { spawnFn: () => ({ status: 1, stdout: "", stderr: "boom", error: undefined }) });
+    assert.throws(() => completionOutput(claim, crashed));
+
+    assert.equal(completionOutput(claim, { state: "success", message: "ok", rolesFound: 1 }).status, "success");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the runner process exits 1 when the run throws", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-throw-"));
+  const storePath = path.join(temp, "data", "scheduled-jobs.json");
+  const runner = path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs");
+  const env = { ...process.env, CAREER_OPS_ROOT: temp, CAREER_OPS_SCHEDULED_JOBS_PATH: storePath };
+  delete env.CAREER_OPS_DATA_DIR;
+  try {
+    const missing = spawnSync(process.execPath, [runner, "--job", JOB_ID], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Scheduled job not found/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("writeJobPortals writes the job's filters into data/tmp", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
+  try {
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["backend"], block: ["on-site"] },
+    });
+
+    assert.equal(path.dirname(file), path.join(root, "data", "tmp"));
+    const written = yaml.load(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(written.title_filter.positive, ["backend"]);
+    assert.deepEqual(written.location_filter.block, ["on-site"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a scheduled saved-company scan keeps the company's positive keywords over the job's", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-company-"));
+  try {
+    fs.mkdirSync(path.join(root, "data"));
+    fs.writeFileSync(path.join(root, "data", "applications.md"),
+      "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n");
+    fs.writeFileSync(path.join(root, "portals.yml"), yaml.dump({
+      title_filter: { positive: ["Contract"] },
+      tracked_companies: [{
+        name: "Library Board",
+        careers_url: "https://example.invalid/jobs",
+        title_filter: { positive: ["Librarian"] },
+        parser: { command: "node", script: "tests/fixtures/title-filter-board.mjs" },
+      }],
+    }));
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["Software"] },
+    });
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (key.startsWith("CAREER_OPS_")) delete env[key];
+    const scan = spawnSync(process.execPath, [path.join(WEB_ROOT, "..", "scan.mjs")], {
+      cwd: root,
+      env: { ...env, CAREER_OPS_ROOT: root, CAREER_OPS_PORTALS: file },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.equal(scan.status, 0, scan.stderr + scan.stdout);
+    const pipeline = fs.readFileSync(path.join(root, "data", "pipeline.md"), "utf8");
+    assert.match(pipeline, /https:\/\/example\.invalid\/jobs\/4\b/);
+    assert.doesNotMatch(pipeline, /https:\/\/example\.invalid\/jobs\/2\b/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("writeJobPortals keeps the overlay owner-only", { skip: process.platform === "win32" }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
+  try {
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [engineer]\n");
+    const file = writeJobPortals(root, {
+      id: "11111111-2222-4333-8444-555555555555",
+      filters: { positive: ["backend"] },
+    });
+
+    // The overlay carries the job's own filters, so it is written owner-only
+    // while it sits in data/tmp; Windows has no POSIX mode to assert.
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the runner stamps its tick on every scheduled start", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-tick-"));
+  const storePath = path.join(temp, "data", "scheduled-jobs.json");
+  const runner = path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs");
+  const env = { ...process.env, CAREER_OPS_ROOT: temp, CAREER_OPS_SCHEDULED_JOBS_PATH: storePath };
+  delete env.CAREER_OPS_DATA_DIR;
+  try {
+    const earlier = new Date("2026-01-01T00:00:00.000Z");
+    touchTick(storePath, earlier);
+    assert.equal(fs.statSync(`${storePath}.tick`).mtimeMs, earlier.getTime());
+
+    const idle = spawnSync(process.execPath, [runner], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.deepEqual(JSON.parse(idle.stdout), { status: "idle" });
+    assert.ok(fs.statSync(`${storePath}.tick`).mtimeMs > earlier.getTime());
+
+    touchTick(storePath, earlier);
+    const interactive = spawnSync(process.execPath, [runner, "--interactive"], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(interactive.status, 0, interactive.stderr);
+    assert.equal(fs.statSync(`${storePath}.tick`).mtimeMs, earlier.getTime());
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });

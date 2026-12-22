@@ -20,7 +20,16 @@ function fixture(t) {
 function doctor(dir, args = ['--json']) {
   const result = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--target', dir, ...args], {
     cwd: dir, encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_CLI: 'claude' },
+    // CAREER_OPS_PIPELINE names a specific pipeline file, so an inherited value
+    // would have the run read or write outside this fixture.
+    env: {
+      ...process.env,
+      CAREER_OPS_ROOT: dir,
+      CAREER_OPS_DATA_DIR: '',
+      CAREER_OPS_PIPELINE: '',
+      CAREER_OPS_PORTALS: join(dir, 'portals.yml'),
+      CAREER_OPS_CLI: 'claude',
+    },
   });
   assert.ifError(result.error);
   return result;
@@ -77,6 +86,43 @@ test('--json leaves an empty data root empty with shipped templates available', 
   assert.deepEqual(readdirSync(dir), []);
 });
 
+test('--json requests onboarding when either YAML prerequisite has no settings', (t) => {
+  const dir = fixture(t);
+  mkdirSync(join(dir, 'config'));
+  mkdirSync(join(dir, 'modes'));
+  writeFileSync(join(dir, 'cv.md'), '# Example Candidate\n');
+  writeFileSync(join(dir, 'modes/_profile.md'), 'Personalized targeting\n');
+  const prereqs = {
+    'config/profile.yml': 'candidate: { full_name: Example Candidate }\n',
+    'portals.yml': 'tracked_companies: []\n',
+  };
+  for (const [path, content] of Object.entries(prereqs)) writeFileSync(join(dir, path), content);
+  assert.equal(state(dir).onboardingNeeded, false);
+
+  for (const [path, content] of Object.entries(prereqs)) {
+    writeFileSync(join(dir, path), '# Settings go here\n');
+    const before = snapshot(dir);
+    const result = state(dir);
+    assert.equal(result.onboardingNeeded, true, path);
+    assert.deepEqual(result.missing, []);
+    assert.ok(result.unpersonalized.some((entry) => entry.path === path));
+    assert.deepEqual(snapshot(dir), before);
+    writeFileSync(join(dir, path), content);
+  }
+});
+
+test('a plain run still creates the data skeleton', (t) => {
+  // The control for the case above. The read-only promise belongs to `--json`,
+  // and the skeleton creation lives in checkAutoDir()/checkPipelineFile(), which
+  // `main()` calls. Without this, the assertion that nothing appears would also
+  // pass if doctor stopped running at all.
+  const dir = fixture(t);
+  doctor(dir, []);
+  const created = readdirSync(dir);
+  assert.ok(created.includes('data'),
+    `a plain run should still create data/ (saw: ${created.join(', ')})`);
+});
+
 test('explicit initialization uses local templates and preserves existing user files', (t) => {
   const dir = fixture(t);
   mkdirSync(join(dir, 'modes'));
@@ -91,7 +137,7 @@ test('explicit initialization uses local templates and preserves existing user f
   const result = state(dir, ['--json', '--init-templates']);
   assert.equal(result.onboardingNeeded, false);
   assert.deepEqual(result.missing, []);
-  assert.deepEqual(result.autoCopied, TARGETS.slice(1));
+  assert.deepEqual(result.autoCopied, [...TARGETS.slice(1), 'data/applications.md']);
   assert.equal(readFileSync(join(dir, 'modes/_profile.md'), 'utf8'), 'Personalized targeting\n');
   for (const target of TARGETS.slice(1)) {
     assert.equal(readFileSync(join(dir, target), 'utf8'), `Local template for ${target}\n`);
@@ -105,7 +151,8 @@ test('explicit initialization uses local templates and preserves existing user f
 test('explicit initialization supports a separate empty data root and retains personalization warnings', (t) => {
   const dir = fixture(t);
   const result = state(dir, ['--json', '--init-templates']);
-  assert.deepEqual(result.autoCopied, TARGETS);
+  assert.deepEqual(result.autoCopied, [...TARGETS, 'data/applications.md']);
+  assert.match(readFileSync(join(dir, 'data/applications.md'), 'utf8'), /\| Notes \| URL \|$/m);
   assert.deepEqual(result.missing, ['cv.md', 'config/profile.yml', 'portals.yml']);
   for (const target of TARGETS) {
     assert.deepEqual(readFileSync(join(dir, target)), readFileSync(join(ROOT, target.replace('.md', '.template.md'))));

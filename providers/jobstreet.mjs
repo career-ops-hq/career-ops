@@ -19,6 +19,7 @@
  */
 
 import { fetchJsonWithRetry, sleep } from "./_http.mjs";
+import { safeEncodeURIComponent } from "./_safe-url.mjs";
 
 // Jobstreet / SEEK provider — hits the public SEEK v5 JobSearch REST API.
 //
@@ -46,7 +47,9 @@ import { fetchJsonWithRetry, sleep } from "./_http.mjs";
 //   ID-Main  → id.jobstreet.com (Indonesia)
 //   SG-Main  → sg.jobstreet.com (Singapore)
 //   MY-Main  → my.jobstreet.com (Malaysia)
-//   AU-Main  → www.seek.com.au  (Australia — set api: https://www.seek.com.au/api/jobsearch/v5/search)
+//   PH-Main  → ph.jobstreet.com (Philippines)
+//   AU-Main  → au.seek.com      (Australia — set api: https://au.seek.com/api/jobsearch/v5/search;
+//              www.seek.com.au now 308-redirects there, and redirects are refused)
 //   NZ-Main  → www.seek.co.nz   (New Zealand)
 //   HK-Main  → hk.jobsdb.com    (Hong Kong)
 //
@@ -83,11 +86,22 @@ const ALLOWED_JOBSTREET_HOSTS = new Set([
   "jobstreet.co.id",
   "sg.jobstreet.com",
   "my.jobstreet.com",
+  "ph.jobstreet.com",
   // SEEK's Hong Kong property keeps the JobsDB brand; same v5 search API.
   "hk.jobsdb.com",
   "www.seek.com.au",
+  // SEEK moved its AU API to au.seek.com (www.seek.com.au answers 308 there).
+  "au.seek.com",
   "www.seek.co.nz",
 ]);
+
+// Configs that still name the old AU API host are sent to the new one: the
+// old host answers 308 and requests refuse redirects.
+const API_ORIGIN_ALIASES = new Map([["https://www.seek.com.au", "https://au.seek.com"]]);
+
+// Job-detail links stay on the legacy host so scan-history and tracker URLs
+// keep deduplicating against listings recorded before the move.
+const JOB_URL_ORIGIN = new Map([["https://au.seek.com", "https://www.seek.com.au"]]);
 
 // v5 API paths (the client-side JS on jobstreet uses these relative paths
 // resolved against the current origin). We keep the allowlist for SSRF
@@ -96,7 +110,7 @@ const V5_SEARCH_PATH = "/api/jobsearch/v5/search";
 
 // Job-detail path by market. Only the Indonesian sites carry the `/id/` locale
 // prefix (https://id.jobstreet.com/id/job/<id>). Every other SEEK-platform host
-// — my/sg.jobstreet.com, www.seek.com.au, www.seek.co.nz — serves /job/<id> and
+// — my/ph/sg.jobstreet.com, www.seek.com.au, www.seek.co.nz — serves /job/<id> and
 // answers 404 on /id/job/<id> (verified against live ids, 2026-08-28). A global
 // switch either way breaks one market, which is why this is keyed on the host.
 const ID_LOCALE_HOSTS = new Set([
@@ -126,7 +140,12 @@ function assertJobstreetUrl(url) {
   }
   if (parsed.protocol !== "https:")
     throw new Error(`jobstreet: URL must use HTTPS: ${url}`);
-  if (!ALLOWED_JOBSTREET_HOSTS.has(parsed.hostname))
+  if (parsed.username || parsed.password)
+    throw new Error(`jobstreet: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== "443")
+    throw new Error(`jobstreet: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+  if (!ALLOWED_JOBSTREET_HOSTS.has(hostname))
     throw new Error(
       `jobstreet: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_JOBSTREET_HOSTS].join(", ")}`,
     );
@@ -142,7 +161,8 @@ function assertJobstreetUrl(url) {
 function deriveOrigin(apiUrl) {
   try {
     const parsed = new URL(apiUrl);
-    return `${parsed.protocol}//${parsed.hostname}`;
+    const hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+    return `${parsed.protocol}//${hostname}`;
   } catch {
     return "https://id.jobstreet.com";
   }
@@ -185,6 +205,16 @@ function toEpochMs(value) {
  *   title with the listing's `workTypes` (e.g. "[Part time]"); off by default
  * @returns {import('./_types.js').Job|null}
  */
+function trimStr(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizeJobId(value) {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  return "";
+}
+
 export function parseJobstreetItem(
   item,
   origin,
@@ -193,40 +223,49 @@ export function parseJobstreetItem(
 ) {
   if (!item || typeof item !== "object") return null;
 
-  let title = (item.title || "").trim();
+  let title = trimStr(item.title);
   if (!title) return null;
 
   if (options.appendWorkType) {
     const types = Array.isArray(item.workTypes)
       ? /** @type {unknown[]} */ (item.workTypes)
-          .map((t) => String(t ?? "").trim())
+          .map((t) => trimStr(t))
           .filter(Boolean)
       : [];
     if (types.length) title = `${title} [${types.join(", ")}]`;
   }
 
   // Build job URL from the job ID — path prefix depends on the market host
-  const jobId = (item.id || "").trim();
-  if (!jobId) return null;
+  const rawId = normalizeJobId(item.id);
+  if (!rawId) return null;
+  const jobId = safeEncodeURIComponent(rawId);
+  if (jobId === null) return null;
   const url = `${origin}${jobDetailPath(origin)}${jobId}`;
 
   // Validate URL hostname belongs to allowed set
   try {
     const parsed = new URL(url);
-    if (!ALLOWED_JOBSTREET_HOSTS.has(parsed.hostname)) return null;
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      (parsed.port && parsed.port !== "443")
+    ) {
+      return null;
+    }
+    const hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+    if (!ALLOWED_JOBSTREET_HOSTS.has(hostname)) return null;
   } catch {
     return null;
   }
 
   // Prefer advertiser.description for the branded company name, fall back
   // to companyName (which can be shorter/less specific), then entry name.
-  const company = (
-    item.advertiser?.description ||
-    item.companyName ||
-    fallbackCompany ||
-    ""
-  ).trim();
-  const location = (item.locations?.[0]?.label || "").trim();
+  const company =
+    trimStr(item.advertiser?.description)
+    || trimStr(item.companyName)
+    || trimStr(fallbackCompany);
+  const location = trimStr(item.locations?.[0]?.label);
   const postedAt = toEpochMs(item.listingDate);
 
   return {
@@ -256,6 +295,24 @@ function buildSearchUrl(origin, params) {
 }
 
 /** @type {Provider} */
+/**
+ * Reject a search response that lacks the `data` array, so a changed or
+ * failing API never reads as an empty board.
+ * @param {unknown} json - Parsed search response.
+ */
+function assertJobstreetEnvelope(json) {
+  if (Array.isArray(/** @type {any} */ (json)?.data)) return;
+  const got =
+    json && typeof json === "object"
+      ? Object.keys(json).join(", ")
+      : json === null
+        ? "null"
+        : typeof json;
+  throw new Error(
+    `jobstreet: unexpected response — expected data[], got: [${got}]`,
+  );
+}
+
 export default {
   id: "jobstreet",
 
@@ -275,7 +332,8 @@ export default {
   async fetch(entry, ctx) {
     const apiUrl = entry.api || DEFAULT_API;
     assertJobstreetUrl(apiUrl);
-    const origin = deriveOrigin(apiUrl);
+    const configuredOrigin = deriveOrigin(apiUrl);
+    const origin = API_ORIGIN_ALIASES.get(configuredOrigin) || configuredOrigin;
 
     const siteKey = entry.siteKey || DEFAULT_SITE_KEY;
     const keywords = entry.searchKeywords || "";
@@ -325,27 +383,26 @@ export default {
         json = /** @type {any} */ (
           await fetchJsonWithRetry(ctx, searchUrl, { redirect: "error" })
         );
+        assertJobstreetEnvelope(json);
       } catch (err) {
         // A health probe's budget errors must propagate unchanged. In a real
         // scan, keep earlier pages but make the partial result conspicuous.
         if (page === 1 || probing) throw err;
         console.warn(
-          `jobstreet: page ${page} failed after retries — ${err instanceof Error ? err.message : String(err)}`,
+          `jobstreet: page ${page} failed — ${err instanceof Error ? err.message : String(err)}`,
         );
         stopReason = "fetch-error";
         break;
       }
 
-      // Preserve the existing envelope behavior; response validation is a
-      // separate concern from this pagination completeness fix.
-      const data = Array.isArray(json?.data) ? json.data : [];
+      const data = json.data;
       if (data.length === 0) break;
 
       if (Number.isSafeInteger(json?.totalCount) && json.totalCount >= 0) {
         latestTotal = json.totalCount;
       }
       for (const item of data) {
-        const job = parseJobstreetItem(item, origin, fallbackCompany, {
+        const job = parseJobstreetItem(item, JOB_URL_ORIGIN.get(origin) || origin, fallbackCompany, {
           appendWorkType,
         });
         if (job) allJobs.push(job);

@@ -34,7 +34,7 @@ function countingFs({ maxRead = Infinity } = {}) {
           stats.bytes += r.bytesRead;
           return r;
         },
-        stat: () => h.stat(),
+        stat: (options) => h.stat(options),
         close: () => h.close(),
       };
     },
@@ -203,6 +203,55 @@ test("a file replaced by a larger one is read again from the start", async () =>
   }
 });
 
+// Two inodes measured on NTFS for a file and the one renamed over it. As
+// Numbers both round to 9007199255073780.
+const INO_A = 9007199255073779n;
+const INO_B = 9007199255073781n;
+
+// Gives each distinct file the next inode from `inos`, as a BigInt for a
+// bigint stat and as a Number otherwise, the way Node reports a real one.
+function inodeFs(inos) {
+  const given = new Map();
+  const relabel = (s, options) => {
+    const real = String(s.ino);
+    if (!given.has(real)) given.set(real, inos[given.size]);
+    s.ino = options?.bigint ? given.get(real) : Number(given.get(real));
+    return s;
+  };
+  return {
+    ...fsPromises,
+    async stat(p, options) {
+      return relabel(await fsPromises.stat(p, options), options);
+    },
+    async open(p, flags) {
+      const h = await fsPromises.open(p, flags);
+      return {
+        read: (...args) => h.read(...args),
+        stat: async (options) => relabel(await h.stat(options), options),
+        close: () => h.close(),
+      };
+    },
+  };
+}
+
+test("a replacement whose inode rounds to the old one as a Number is still a new file", async () => {
+  assert.notEqual(INO_A, INO_B);
+  assert.equal(Number(INO_A), Number(INO_B), "test premise: the two inodes collide as Numbers");
+  const root = setup();
+  try {
+    const file = join(root, "proj-a", "s1.jsonl");
+    writeFileSync(file, line(1, 10) + line(1, 10));
+    const scanner = createUsageScanner({ root, now: () => NOW, fs: inodeFs([INO_A, INO_B]) });
+    assert.equal((await scanner.compute()).window5h.tokens, 20);
+    const replacement = join(root, "proj-a", "s1.jsonl.tmp");
+    writeFileSync(replacement, line(1, 1) + line(1, 1) + line(1, 1));
+    renameSync(replacement, file);
+    assert.equal((await scanner.compute()).window5h.tokens, 3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the same size with a new mtime is a rewrite, not an append", async () => {
   const root = setup();
   try {
@@ -237,4 +286,36 @@ test("a missing projects directory is zero, not an error", async () => {
   const scanner = createUsageScanner({ root: join(tmpdir(), "co-usage-scan-missing-dir"), now: () => NOW });
   const r = await scanner.compute();
   assert.deepEqual([r.window5h.tokens, r.window7d.tokens], [0, 0]);
+});
+
+test("a message logged several times, across files, is counted once", async () => {
+  const root = setup();
+  try {
+    const msg = (id, req, out) =>
+      JSON.stringify({ timestamp: new Date(NOW - HOUR).toISOString(), requestId: req, message: { id, usage: { input_tokens: 10, output_tokens: out } } }) + "\n";
+    // Streamed copies in one file grow; a resumed session repeats the message.
+    writeFileSync(join(root, "proj-a", "s1.jsonl"), msg("m1", "r1", 5) + msg("m1", "r1", 50) + msg("m2", "r2", 1));
+    writeFileSync(join(root, "proj-a", "s2.jsonl"), msg("m1", "r1", 50));
+    const r = await createUsageScanner({ root, now: () => NOW }).compute();
+    assert.equal(r.window5h.messages, 2);
+    assert.equal(r.window5h.tokens, 60 + 11);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the copy kept is the largest one inside each window", async () => {
+  const root = setup();
+  try {
+    const at = (ms, out) =>
+      JSON.stringify({ timestamp: new Date(NOW - ms).toISOString(), requestId: "r1", message: { id: "m1", usage: { input_tokens: 0, output_tokens: out } } }) + "\n";
+    // The largest copy is 6h old (outside 5h, inside 7d); a smaller copy is
+    // 1h old. The message still counts in both windows.
+    writeFileSync(join(root, "proj-a", "s1.jsonl"), at(6 * HOUR, 100) + at(HOUR, 40));
+    const r = await createUsageScanner({ root, now: () => NOW }).compute();
+    assert.deepEqual(r.window5h, { tokens: 40, messages: 1 });
+    assert.deepEqual(r.window7d, { tokens: 100, messages: 1 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

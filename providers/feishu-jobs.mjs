@@ -44,6 +44,7 @@
 
 import { MACOS_BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 const PAGE_SIZE = 100;
 const DEFAULT_KEYWORDS = [''];  // empty keyword = the whole board, no topical bias
@@ -72,10 +73,11 @@ function resolveFeishuOrigin(value) {
   if (typeof value !== 'string') return null;
   let url;
   try { url = new URL(value); } catch { return null; }
-  if (url.protocol !== 'https:') return null;
-  const isByteDanceOwn = url.hostname === 'jobs.bytedance.com';
-  const isSharedTenant = url.hostname.endsWith('.jobs.feishu.cn');
-  return isByteDanceOwn || isSharedTenant ? url.origin : null;
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  const hostname = url.hostname.replace(/\.$/, '').toLowerCase();
+  const isByteDanceOwn = hostname === 'jobs.bytedance.com';
+  const isSharedTenant = hostname.endsWith('.jobs.feishu.cn') && hostname.length > '.jobs.feishu.cn'.length && !hostname.startsWith('.');
+  return isByteDanceOwn || isSharedTenant ? `https://${hostname}` : null;
 }
 
 /**
@@ -91,8 +93,9 @@ export function parseFeishuJobsResponse(json, companyName, origin) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p?.title;
-    const id = p?.id;
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    const id = p.id;
     if (!title || id == null) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
     // aborts this loop, losing every job on the page. Drop just this one.
@@ -115,7 +118,7 @@ export function parseFeishuJobsResponse(json, companyName, origin) {
         recruitType && `类型: ${recruitType}`,
         p.description,
         p.requirement,
-      ].filter(Boolean).join('\n').slice(0, 4000),
+      ].filter(Boolean).join('\n'),
       postedAt: Number.isFinite(p.publish_time) ? p.publish_time : undefined,
     });
   }
@@ -127,6 +130,7 @@ export default {
   id: 'feishu-jobs',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const origin = resolveFeishuOrigin(entry.careers_url);
     return origin ? { url: origin } : null;
   },
@@ -173,14 +177,20 @@ export default {
       return json;
     };
     let firstRequest = true;
+    // Why part of the board went unread, first cause first; null while it is whole.
+    /** @type {'page-cap' | null} */
+    let partialReason = null;
 
-    for (const keyword of keywords) {
+    for (const [keywordIndex, keyword] of keywords.entries()) {
       // Page 1 tells us the inventory size; the rest of the keyword's pages are
       // then fetched PAGE_CONCURRENCY at a time. Each request takes ~3s server
       // side, so a 5000-post board was ~150s sequential.
       let page = 1;
       let lastPage = 1;
       let total = 0;
+      // Raw rows of the last page read: an empty or short page is the end of
+      // the board, not a cap stop.
+      let lastRawRows = 0;
       while (page <= lastPage) {
         const batch = page === 1
           ? [1]
@@ -195,29 +205,43 @@ export default {
             const err = result.reason;
             if (seen.size === 0) throw err;
             console.error(`  ⚠ feishu-jobs: keyword "${keyword}" page ${batch[i]} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
-            return [...seen.values()];
+            // The rest of the board was never read: the result says so, so scan.mjs
+            // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
+            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
           }
           const json = result.value;
           const sourcePage = Array.isArray(json?.data?.job_post_list) ? json.data.job_post_list : [];
           const parsed = parseFeishuJobsResponse(json, companyName, origin);
+          lastRawRows = sourcePage.length;
           if (sourcePage.length === 0) { exhausted = true; break; }
           for (const job of parsed.jobs) {
             if (!seen.has(job.url)) seen.set(job.url, job);
           }
           if (batch[i] === 1) {
             total = parsed.total;
-            lastPage = Math.min(maxPages, Math.ceil(total / PAGE_SIZE));
+            // With no count the page budget stands; a short page then ends the
+            // keyword below. A missing count used to leave a budget of zero pages.
+            lastPage = total > 0 ? Math.min(maxPages, Math.ceil(total / PAGE_SIZE)) : maxPages;
           }
+          if (total <= 0 && sourcePage.length < PAGE_SIZE) { exhausted = true; break; }
         }
         if (exhausted) break;
         page = batch[batch.length - 1] + 1;
       }
+      // Postings left: the reported count says so, or, with no count, the page
+      // budget ran out on a full page.
       const covered = Math.min(lastPage * PAGE_SIZE, total);
-      if (covered < total && lastPage === maxPages && probeMaxPages > entryMaxPages) {
-        console.error(`  ⚠ feishu-jobs: keyword "${keyword}" truncated at ${covered} of ${total} postings — raise max_pages for complete coverage`);
+      const moreLeft = total > 0 ? covered < total : true;
+      if (moreLeft && lastPage === maxPages && lastRawRows >= PAGE_SIZE && probeMaxPages > entryMaxPages) {
+        console.error(`  ⚠ feishu-jobs: keyword "${keyword}" truncated at ${total > 0 ? `${covered} of ${total}` : lastPage * PAGE_SIZE} postings — raise max_pages for complete coverage`);
+        partialReason ??= 'page-cap';
       }
     }
 
-    return [...seen.values()];
+    const result = [...seen.values()];
+    // A keyword max_pages cut is a page-cap stop: the warning above says so, and
+    // the result does too, so scan.mjs logs the board partial (lib/board-truncation.mjs).
+    if (partialReason) markTruncated(result, partialReason, { fetched: result.length });
+    return markKeywordScope(result, 'keywords', keywords);
   },
 };

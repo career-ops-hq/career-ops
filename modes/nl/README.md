@@ -33,7 +33,7 @@ language:
   modes_dir: modes/nl
 ```
 
-Herinner Claude hieraan tijdens je eerste sessie ("Kijk in `config/profile.yml`, ik heb `language.modes_dir` geconfigureerd"). Claude gebruikt automatisch de Nederlandse modi.
+De career-ops-router leest `language.modes_dir` in elke sessie uit `config/profile.yml` en laadt de modi uit `modes/nl/` zelf. Je hoeft de agent er niet aan te herinneren.
 
 ## Welke modi zijn vertaald?
 

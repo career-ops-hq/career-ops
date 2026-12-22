@@ -25,6 +25,8 @@ Do not submit the form. Stop before Submit, Send, or Apply. Continue only after 
 
 ## Workflow
 
+**Before any page inspection (including the first snapshot, preflight scans, screenshots, or pasted form answers):** explain that a hosted assistant receives any referee details visible in those reads. Offer private completion before opening or reading the form; wait for the candidate to choose assisted inspection explicitly. For private completion, provide only the URL and end browser work as Step 6a requires. Without that choice, do not read the page or request populated screenshots; ask only for company, role and URL with referee details omitted. If the employer's contact-on-submission policy is not yet known, disclose it as soon as non-sensitive instructions establish it, before requesting or filling referee details. In unattended runs without this explicit choice, stop with `needs_confirmation: reference_privacy`.
+
 ```text
 1. DETECT      → Open the posting in this project's Playwright browser
 2. IDENTIFY    → Extract company + role from the page
@@ -39,6 +41,7 @@ Do not submit the form. Stop before Submit, Send, or Apply. Continue only after 
 5e. FIXED TERM → Surface any explicit fixed-term disclosure before drafting (warn-only; continue)
 6. ANALYZE     → Identify ALL visible form questions
 7. GENERATE    → For each question, generate a personalized response
+7a. FACT GATE  → Run `verify-cv-facts.mjs` on the drafted answers; nothing is shown until it passes
 7b. SWEEP      → Enumerate the step's required controls and assert each is non-empty before Save/Next/Continue/Submit
 8. PRESENT     → Show formatted responses for copy-paste
 9. PERSIST     → Save the final filled/submitted answers into the report of this posting, never another one
@@ -50,7 +53,23 @@ Before generating any application answers, verify that the form still points to 
 
 **Blacklist check (#1742):** before any form filling starts, if `data/blacklist.md` exists, check both the visible company and posting URL against it. For `Scope: company` (also the default for blank or unsupported scopes), match the company case- and punctuation-insensitively. For `Scope: domain`, treat the Company cell as a hostname suffix: compare it with the posting URL's hostname, ignoring case and a trailing dot, and match only the exact host or a subdomain (`ibm.com` matches `jobs.ibm.com`, never `notibm.com`). Keep dots and hyphens distinct. If the URL is missing or invalid, domain rules cannot match; still check company rules. The file is the candidate's own do-not-apply list — on a hit, STOP and surface their own recorded decision: "{Company} is on your blacklist (since {Since}): *{Reason}*. Do you still want to apply?" Require an explicit yes before generating or filling anything — never silently refuse, never silently proceed; the candidate's call always wins. Absent file = skip this check.
 
-**Duplicate check:** once per new posting, before writing a CV, run `node precheck-duplicate.mjs --company "$COMPANY" --title "$TITLE" [--req "$REQ"] [--url "$URL"]` (read-only, advisory; set each variable from the posting with single quotes, or pass an argument array, and never paste posting text into the command string, since `$(...)` in a posting title would be expanded inside double quotes) and show any hit in one line, e.g. "Possible repost of #N (Applied, date)". A Rejected match is a warning, not a block; the candidate decides.
+**Duplicate check:** once per new posting, before writing a CV, run the fixed command below and show any hit in one line, e.g. "Possible repost of #N (Applied, date)". It is read-only and advisory. The company, title, requisition ID and URL are posting text, so never type them into a command line, not even inside quotes: `$(...)` or a backtick in a name runs inside double quotes, and an apostrophe breaks single quotes (`modes/oferta.md`, **Command arguments**). Write `{"company": "…", "title": "…"}` to a JSON file with your file tool, adding `"req"` and `"url"` when the posting has them, then run the command with that file's path in place of `{json-file}`. It passes each value to the script as its own argument, with no shell in between:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+' {json-file}
+```
+
+A Rejected match is a warning, not a block; the candidate decides.
 
 **Cross-channel check (#1596):** before drafting — and ALWAYS before the user authorizes an agency to submit on their behalf — check `data/applications.md` for an existing row with the same company+role under a different Via (agency vs direct, or two agencies). A double submission burns the candidate with both the agency and the employer. If found, stop and ask the user which channel owns the candidacy. If the end employer is still unknown (Company `?`), the check still runs in degraded form — it is never silently skipped:
 
@@ -68,6 +87,7 @@ This is a reminder, not a gate — surface it and continue drafting immediately;
 2. If a URL is available, verify liveness with Playwright:
    - active posting evidence: title/role + job description or form fields + submit/apply path
    - closed posting evidence: expired/closed/no longer accepting applications, missing JD with only nav/footer, hard redirect to generic careers/search, or 404/410
+   - a Workday link ending in `/apply` that returns 404 is not closed yet: strip `/apply` and the query string, then check that listing URL, as **Workday — a direct `/apply` link can 404 while the posting is live (#6417)** under Known ATS Quirks says
 3. Compare the visible company and posting against the matched report (see **Posting identity** below).
 4. If the identity does not hold, the matched report belongs to a different application. Stop before drafting and ask:
    "The form appears to be for [visible company] — [visible role], which is not the posting in the matched report, [report company] — [report role]. Do you want me to evaluate this posting as a new one, draft answers without saving them to a report, or stop?"
@@ -143,7 +163,7 @@ If a field matches, warn the candidate BEFORE generating or filling an answer fo
 
 ## Step 5e — Fixed-term contract disclosure (#4534)
 
-Before drafting answers, read the matched report's Block G fixed-term finding and any visible JD text. If either explicitly describes the role as fixed-term — for example `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment`, or `term position` — surface one reminder before the first answer:
+Before drafting answers, read the matched report's Block G fixed-term finding and any visible JD text. On the **Draft without saving** path (Step 5), read only the visible JD text: the matched report was set aside, and its Block G describes another posting. If either explicitly describes the role as fixed-term — for example `18 month contract`, `6-month contract`, `fixed-term`, `fixed-term contract position`, `temporary position/role/assignment`, or `term position` — surface one reminder before the first answer:
 
 > ℹ️ **Fixed-term role reminder:** [Render in {language.output}: quote the exact fixed-term phrase and preserve any stated duration verbatim. State that the role is explicitly time-limited, then suggest confirming renewal expectations, benefits, end-of-term/notice terms, and whether the total package reflects the finite term. If compensation comes up, say only that fixed-term roles can use different compensation structures and that current benchmarks for this market and role should be verified before choosing an anchor.]
 
@@ -167,6 +187,8 @@ Before drafting answers, read the matched report's Block G fixed-term finding an
 
 ## Step 2 — Identify and search for context
 
+Legacy reference privacy gate: before searching report contents, loading a full report, Section H, snapshot or history, or running either answers reader below, explain that legacy reference values in those sources would reach the AI provider. Locate candidate reports by filename and read only their company/role/URL header fields until this gate clears; never grep whole report bodies or print reader output to detect personal data. Ask the candidate to review the intended report privately and confirm that its draft answers, current snapshot and history contain no referee details. Without that confirmation, stop those reads and offer drafting without prior report content. On that fallback, set the report and its tailored CV aside and use the Step 5 **Draft without saving** path: verify the visible posting directly, draft only from that posting and the primary candidate sources, skip every report-derived Block G/Section H/answer/history read (including Step 5e's report reminder and Step 7 items 1–2), and skip Steps 8–9 report writes and tracker updates. Keep the Step 7a fact gate using only available primary sources. Do not claim a report-backed draft or save a snapshot. If reference values exist, request explicit authorization for private targeted redaction without asking the candidate to paste the values; unattended runs stop with `needs_confirmation: reference_history_redaction`. For Section H legacy values, the candidate may explicitly authorize private removal of only referee fields from that draft as a separate recovery operation, with all writers stopped as required below. Preserve unrelated A–H content; have the candidate privately verify the draft, snapshot and history are clear before resuming report-backed work. Ordinary Step 8 persistence still never edits A–H. This gate precedes the full-report load in item 3 and every reader in item 4.
+
 1. Extract company name and role title from the page
 2. Search `reports/` under every root printed by `node apply-scope.mjs root` (this checkout, plus the configured data root when set) by company name (case-insensitive grep). Do not search only the checkout when the data root holds the reports.
 3. If there is a match → read only the header of each matching report (company, role, `**URL:**`). If more than one report matches the company, first compare the posting URL or req ID with each report's `**URL:**`. A report whose posting matches is the one, even if its stored role differs: the posting may have been retitled, and Step 3 handles that. Use the role only to narrow reports that the URL or req ID could not decide. If more than one is still possible, ask the candidate which report belongs to this form before loading any of them: Step 8 writes into the report loaded here. Load the full report, its answers (item 4), its Section H and its tailored CV (Step 4b) only once Step 5 confirms the **Posting identity**: the header is all Step 5 compares. For a different posting, Step 5 offers **Evaluate as new** or **Draft without saving**, and nothing past the header is loaded.
@@ -178,7 +200,7 @@ Before drafting answers, read the matched report's Block G fixed-term finding an
 
    - **Exit 0** → the JSON on stdout is the base snapshot of previous answers. `null` means the report has no section; treat it as a fresh application.
    - **Non-zero exit** → the section is partially unreadable and strict mode refused it, naming every unreadable line on stderr. Do NOT fall back to reading the section as prose, and do NOT proceed with a partial base — a silently dropped answer looks like an answer the candidate never gave, and an absorbed one corrupts an answer they did give. Show the candidate the named lines and ask whether to fix the report first or continue without the affected answers.
-   - A **Section H** (`## H) Draft Application Answers`, drafted during evaluation before any form was seen) has its own reader, because its body is a convention rather than a format this repo writes:
+   - A **Section H** (`## H) Draft Application Answers (draft)`, drafted during evaluation before any form was seen) has its own reader, because its body is a convention rather than a format this repo writes. The reader finds the block by the trailing `(draft)` marker first, so a translated heading still resolves; reports written before the marker existed are found by the English name or the `H)` letter:
 
      ```bash
      node application-answers.mjs --report reports/NNN-company-role-date.md --read-draft
@@ -216,13 +238,36 @@ tailoring that made the application relevant.
 
 1. **The bundle first, because its path needs no lookup.** An application with a
    bundle keeps its tailored CV at a path derived from the report number, the
-   company and the role, so nothing has to stay in sync for it to resolve:
-   `node application-artifacts.mjs --report {report#} --company "{company}" --role "{role}"`
-   prints every path as JSON, where `cv` → `tailored` → `html` holds the document's
+   company and the role, so nothing has to stay in sync for it to resolve. The
+   company and role are posting text, so never type them into a command line, not
+   even inside quotes: `$(...)` or a backtick in a name runs inside double quotes,
+   and an apostrophe breaks single quotes (`modes/oferta.md`, **Command arguments**).
+   Write `{"report": "{report#}", "company": "{company}", "role": "{role}"}` to a
+   JSON file with your file tool, using the report's company and role as its header
+   gives them, then run the fixed command below with that file's path in place of
+   `{json-file}`. It passes each value to the script as its own argument, with no
+   shell in between:
+
+   ```bash
+   node --input-type=module -e '
+   import { readFileSync } from "node:fs";
+   import { spawnSync } from "node:child_process";
+   const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+   const fail = msg => { console.error("application-artifacts: " + msg); process.exit(1); };
+   if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+   if (!/^[0-9]+$/.test(String(p.report))) fail("report must be a report number");
+   for (const k of ["company", "role"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+   const args = ["application-artifacts.mjs", "--report=" + p.report, "--company=" + p.company, "--role=" + p.role];
+   if (p.version != null) { if (!/^[0-9]+$/.test(String(p.version))) fail("version must be a number"); args.push("--version=" + p.version); }
+   process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+   ' {json-file}
+   ```
+
+   It prints every path as JSON, where `cv` → `tailored` → `html` holds the document's
    path, `cv/tailored/vNNN/cv.html` on disk. That is where `modes/pdf.md` writes it. Read the `.html` and not the `.pdf`: same content,
    readable directly.
 2. Several tailoring versions? The bundle keys them `v001`, `v002`, and so on. Take
-   the highest one that exists on disk, and pass it back as `--version N` when you
+   the highest one that exists on disk, and add `"version": N` to the JSON file when you
    want the other paths beside it.
 3. No bundle, so a flat `output/cv-{candidate}[-{report}]-{company}-{YYYY-MM-DD}.html`.
    `data/pdf-index.tsv` can shorten the search here, but it is a hint and not an
@@ -284,7 +329,12 @@ Identify ALL visible questions:
 - Salary fields (range, expectation)
 - Upload fields (resume, cover letter PDF)
 
+Read `modes/_writing.md` → **AI-use disclosure** and apply its employer-policy
+check before drafting. Use only policy text for the current posting or form.
+
 On the **Draft without saving** path (Step 5), no report belongs to this posting: classify every question as new, and leave the matched report, its Section H, its `## Application Answers` and its tailored CV out of the answers.
+
+Reference fields, including optional ones, always follow Step 6a before reusing or generating any answer; never reuse reference values from a report.
 
 Classify each question:
 - **Already answered in Section H or `## Application Answers`** → adapt the existing response
@@ -302,6 +352,21 @@ Never invent answers for legal, demographic, work-authorization, visa/sponsorshi
 For every free-text field, inspect the **rendered form control** before drafting: read its `maxlength` attribute/property and any visible word or character counter/help text. ATS question APIs may identify a field as `input_text` without exposing the actual HTML limit. Match each limit to its exact question and record its unit and source; a limit on another control is not evidence. If the candidate supplied only a screenshot or pasted questions and the limit is not shown, record `unknown` and ask for the live field constraint when possible. Do not infer a limit from the field type or a generic ATS default.
 
 
+## Step 6a — Reference fields (opt-in)
+
+Immediately before typing each referee's details (first entry and any replacement fill), re-read the current list and re-confirm that row's `Consent`; if the list changed or is being edited, discard the pending fill and reselect. Before entering any reference details, revalidate the current employer and posting against the Step 5 approved application using **Posting identity**; when Step 5 set the matched report aside (**Draft without saving**), revalidate against the visible posting the candidate confirmed instead. Repeat after navigation or handoff and before advancing reference data. Independently establish that the receiving origin is authorized by the employer, using a link from the employer's verified careers site or confirmation through an independently obtained official contact. Visible employer names, requisition IDs and the destination's own claims are not evidence of origin legitimacy. If the receiving origin is unverified or changes, stop before entering details and ask the candidate to independently confirm it; unattended runs stop with `needs_confirmation: reference_recipient_origin`. A host match alone is insufficient; on mismatch or uncertainty, stop before disclosure and ask the candidate to confirm the intended recipient.
+
+Some forms (mostly public-sector, university, college and hospital hiring) will not let you submit until a minimum number of references is entered. For every reference field, including optional fields, follow this step whether or not `data/references.md` exists (the user's own list; see `templates/references.example.md`).
+
+- Before requesting any referee details, reading the list, inspecting filled reference controls, or filling them, give both disclosures: sharing referee information in chat or letting a hosted assistant read the list or inspect filled controls sends it to the AI provider; if the form states that referees are contacted on submission, explain that too, so the candidate can decide what to share and warn them. Do not search for contact details anywhere.
+- Offer private completion whether or not a list exists: the candidate takes over before entering references in a browser the assistant does not inspect. Once private completion begins, end all assistant-driven page inspection and navigation for this application, including reference-field reconciliation, required-field sweeps, Save/Next/Continue actions and Submit handoff. Do not resume those later steps to verify completion; the candidate may report submission in chat for Step 9 without a browser read.
+- Alternatively, after both disclosures, the candidate may explicitly choose assisted filling. This path requires `data/references.md`. If it does not exist, state the minimum only if the form specifies one (otherwise distinguish fields marked required from fields explicitly marked optional; an unstated numeric minimum never makes a required field optional) and ask for an explicit instruction to create the list before requesting details or writing it. Choosing assisted filling or supplying details alone does not authorize file creation. If they decline, offer private completion or stop on this section. Before creating the list, verify the destination's Git protection as described in DATA_CONTRACT.md → Custom Data Directory: resolve the destination's real path first (a `data/` symlink can point into another Git repository), then in the repository containing the resolved destination require `git check-ignore -q -- <destination>` to exit 0 and separately ensure the destination is not tracked. Verbose output alone is not proof: `git check-ignore -v` can report a negated rule for an unignored path. If protection is missing or cannot be verified, stop before writing personal data; do not stage the list or edit ignore rules without explicit authorization. A destination outside any Git repository needs no Git ignore rule. Once explicitly authorized and protected, create the list from candidate-supplied references with an explicit `Consent` value for each row; never infer `yes` from supplying contact details. Then apply the same eligibility and reconciliation rules below. Do not fill directly from chat without the list.
+- On the assisted path, read the `Consent` column. Enter only rows marked `yes`. A row marked `ask-first` or `no`, or one with no contact details, is never entered; say that it was skipped and why without repeating identifying details.
+- Before filling any reference slot, determine how many distinct referees are needed from both the stated minimum (if any) and the number of required reference slots; use the greater requirement. If requiredness is unknown, clarify it before filling. Compare that requirement against only complete, eligible rows: `yes` with contact details and every other field the form requires. Count distinct people, not rows: compare names and contact details, count each referee once, and resolve ambiguous identities with the candidate before filling. Never enter the same person in multiple slots, even when no numeric minimum is stated. If there are fewer, do not fill partly and do not invent, borrow or duplicate anyone. Tell the user the shortfall and non-identifying slot status, then stop on that section.
+- Referee contact details are third-party personal data. Apart from writing the explicitly authorized list, type them into the form field only. Never put them in a report, a tracker note, a log, a generated CV or cover letter, or any message; never contact a referee for the user.
+- Only on the assisted path, before every Save, Next, Continue, or handoff for Submit, re-check the current list and reconcile the live reference fields with complete, eligible rows. When handing over for Submit, tell the candidate not to submit a stale handoff: if any referee's consent changed after that check, they must reconcile the live fields with the current list on the confirmed posting before clicking Submit. Clear or replace previously entered rows whose consent was withdrawn or whose details are incomplete; recompute the greater of the stated minimum and current required-slot count, then compare it with the remaining distinct, complete, eligible referees. Also verify the live form contains that required number of distinct, complete, eligible referees, with every required slot complete. An unused eligible person in the list does not count as a filled slot: fill and verify a replacement or stop before advancing. If fewer remain or fewer are actually filled, report the shortfall and non-identifying slot status and stop on that section before advancing. A local consent change does not delete data already saved by the employer: tell the candidate to use the employer’s process to correct it. Before navigating away, preserve all current-page answers, including optional answers, in session only; do not persist reference values. Verify the form preserves edits, or restore and verify every answer after returning. If preservation cannot be assured without an unsafe save or sensitive persistence, stop and offer private completion. For references saved on an earlier page, use the form's non-submitting Review/Edit/Back controls to reopen that saved section, reconcile and verify it, then return to the current step. A saved review summary can serve as the verification source only if it shows every entered referee, including optional entries, and every field needed to verify identity, completeness and current consent; otherwise reopen the section or use private completion. Never use Submit to inspect saved data. If no safe route or complete summary exists, stop and ask the candidate to verify or correct that section privately; once they choose private completion, end all browser inspection. This reconciliation never applies after private completion begins.
+- This step changes nothing about the rule that the user presses Submit.
+
 ## Step 7 — Generate responses
 
 On the **Draft without saving** path (Step 5), skip items 1 and 2 below and the tailored CV: they come from the matched report, which belongs to another posting. Generate from the visible posting, `cv.md` and the candidate's profile.
@@ -316,7 +381,28 @@ For each question, generate the response following:
 6. **Recruiter-side risk map**: Use `modes/heuristics/recruiter-side.md` to identify what doubt the question is trying to resolve (motivation, stack fit, logistics, comp, work-auth, availability, seniority) and answer that doubt directly.
 7. **Disclosure discipline**: Answer logistics questions truthfully when asked, but do not volunteer sensitive or HR-only details in unrelated motivation/fit answers.
 
+If opted in, add the AI-use note only to the close of an appropriate free-text
+field, such as a cover letter or a general application statement. Skip it when
+no field naturally fits or when the note cannot fit the confirmed limit without
+displacing the answer. Keep it out of the CV and leave uploaded files alone.
+
 Before marking any free-text answer ready for copy-paste, count the **final** response against that field's confirmed limit, including spaces and punctuation. For HTML `maxlength`, use the browser's JavaScript string length (UTF-16 code units), the same measure the control enforces. For a word limit, follow the form's displayed counter when available. Shorten and recount any over-limit answer; if it still cannot fit without losing essential facts, flag it for the candidate to revise instead of presenting it as ready. Recheck after every edit. Show `used/allowed characters` (or words) next to each answer with a confirmed limit; show `limit unknown` when no limit was confirmed. A missing limit is never proof that an answer fits.
+
+## Step 7a — Fact gate on the drafted answers
+
+Run the fact gate on every drafted answer before showing any of them, here and in an unattended run. The gate that checks a generated CV checks these answers too: a number, an employer, a title or a tool the sources do not state blocks.
+
+1. Write the response text of every answer to `{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md` (`data_root` from `node doctor.mjs --json`), one paragraph per answer. Exclude all reference-field values, including names, relationships, organizations, dates, contact details and notes; use only non-identifying status such as "Reference slot 1 entered from data/references.md" or "Reference slot 2 skipped: consent not yes". Apply the same exclusion to the inputs file in item 2, even when the candidate supplied the details in chat. Leave out the form questions and any "Ask candidate" line: a figure in a question is the employer's, not the candidate's.
+2. When the candidate stated a fact in this conversation for this application (a notice period, a start date, a salary figure), write their words verbatim to `{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md`. Only the candidate's own words go there, never a drafted answer. Pass the file to the gate only when this run wrote it for this application: inputs the candidate gave for another role are not evidence for this one, even under the same name.
+3. Run the gate with every primary source that exists:
+
+   ```bash
+   node verify-cv-facts.mjs "{data_root}/output/apply-answers-{company-slug}-{role-slug}-{YYYY-MM-DD}.md" --source "{data_root}/cv.md" --source "{profile}" --source "{data_root}/article-digest.md" --source "{data_root}/output/apply-inputs-{company-slug}-{role-slug}-{YYYY-MM-DD}.md"
+   ```
+
+   `{profile}` is the file `CAREER_OPS_PROFILE` names when that variable is set, and `{data_root}/config/profile.yml` otherwise. Leave out a `--source` whose file does not exist: the gate refuses a missing one. Pass `--allow-ask=<id>` only for an ask-first `cv.md` entry the candidate agreed to use for this application.
+4. Exit code 1 is a block. For each claim it lists, take the figure or the name out of the answer, or ask the candidate with AGENTS.md's four outcomes. A figure the candidate confirms goes in the inputs file of step 2 for this application, or in `cv.md` through the `add` mode for every application. Never reword an answer to get a claim past the gate. Rerun until it passes. In an unattended run, leave a blocked field blank and list it in the `needs_confirmation` line.
+5. A `warn` verdict passes. Show its warnings in the Notes of the output below.
 
 **Output format:**
 
@@ -401,7 +487,9 @@ After the final answers are filled into the form or handed to the candidate for 
 
 The script writes to whatever `--report` it is given and cannot tell one posting from another, so this check is yours to make before calling it.
 
-The section must include:
+**Reference-field exception (also applies to Step 9):** exclude all reference-field values from `## Application Answers`, including free-text and short-answer values. Before creating `answers.json` or calling `application-answers.mjs`, remove those values from the payload; the helper does not redact them. Also check the matched report's existing Application Answers snapshot and its history before an upsert: the helper archives prior snapshots and preserves history. If either contains reference values, stop the write and request explicit authorization for a targeted redaction of those fields from both the current snapshot and history, without echoing their contents. Before any authorized redaction, stop all report writers (including the web Answers panel and other agents), discard their unsaved payloads, and keep them stopped through redaction and verification. If exclusive access cannot be established, stop without modifying the report. Reopen writers only after remediation, loading a fresh snapshot rather than replaying any prior payload. Do not call the helper until remediation is complete; in unattended runs report `needs_confirmation: reference_history_redaction` without including personal data. Record only non-identifying slot status: entered from `data/references.md`, or skipped and why. Never include a referee’s name or other details in status text. Apply this filter again when refreshing a submitted snapshot.
+
+The section must include (subject to the reference-field exception):
 - `**Date:** YYYY-MM-DD`
 - `**State:** filled` or `**State:** submitted`
 - Free-text answers exactly as submitted
@@ -418,6 +506,8 @@ node application-answers.mjs --report reports/NNN-company-role-date.md --input a
 ```
 
 ## Step 9 — Post-apply (optional)
+
+**Private-completion exception:** whenever the candidate chose private completion, whether or not Step 8 already saved a snapshot, do not read the browser, recover field values, or write an answers snapshot. After the candidate reports submission in chat, require them to identify the exact report number and confirm its employer and posting URL/req ID, or use `tracker` mode if no report belongs to it. Leave status unchanged until that target is confirmed. Once confirmed, only update that row's status and follow-up schedule from the candidate's stated submission date; skip the snapshot refresh in item 3. The no-report-content fallback above still performs no tracker update within apply.
 
 Every step below acts on the report Step 8 wrote to, chosen by the same check (**Write only to the report of this posting**). When Step 8 wrote to no report (the candidate drafted for a different posting without saving), set no status on the matched report's row: that row is another application. Tell the candidate the submission is not tracked yet, and offer the `tracker` mode to add it.
 
@@ -502,6 +592,12 @@ Field-tested across ~12 Playwright-driven applications (Ashby, Greenhouse, Lever
 - **Symptom:** Setting a Workday text field's value programmatically (without real keystrokes) leaves it visually filled but empty to Workday's validation — the React `onChange` never fires, so Save throws "required" on a visibly-filled field. Yes/No dropdowns also vary their option order per question, so a positional click can select the wrong answer (e.g. "No" on *are you authorized to work?*).
 - **Agent:** For required text fields, **type** real keystrokes (focus → select-all → type), or verify each value registered before Save, Next, Continue or Submit. Run the Step 7b required-field sweep on every step before Save, Next, Continue or Submit — Workday adds a required `Role Description` to each experience block, which is invisible until the block exists and surfaces as one validation error per block otherwise. Fill from the Step 4b sources: `config/profile.yml` for identity and contact (the address block is often below the fold), the tailored CV for employers, titles, dates, and role descriptions. For dropdowns, use **type-ahead** (open → type the option text → confirm the highlight) instead of positional clicks, and verify each selection.
 - **Candidate:** Reviews the filled step — especially work-authorization/sponsorship dropdowns and any EEO/legal attestations — before Save/Submit.
+
+### Workday — a direct `/apply` link can 404 while the posting is live (#6417)
+
+- **Symptom:** A link that goes straight to `.../job/<slug>/apply`, often from a promoted LinkedIn post with `utm_*`/`source=` parameters, shows "Sorry, the page you are looking for doesn't exist". The same URL without `/apply` loads the full JD. `check-liveness.mjs` checks whatever URL it is given and its Workday API path keeps `/apply`, so a live posting can come back expired.
+- **Agent:** Don't record the posting as closed. Strip the `/apply` suffix and the query string (`utm_*`, `source=`) first, then run the liveness check and open the posting from that listing URL, and use the page's own Apply control. If that listing is also gone, it is closed and the normal closed-posting handling applies.
+- **Candidate:** If they hit the 404 in their own browser, give them the listing URL to start from instead.
 
 ### SuccessFactors-family — uploaded resume can silently diverge from the stored profile (#1870)
 

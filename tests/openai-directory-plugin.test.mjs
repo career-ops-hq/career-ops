@@ -12,6 +12,12 @@
 // the thin plugin: the router SKILL.md, a README that says what career-ops
 // runs, sends and fetches, the license and the icon.
 //
+// The skill's "Skill installed without career-ops" branch points to the
+// install instructions at https://career-ops.org/docs and runs nothing: the
+// Claude directory rejected the npx install command as RUNTIME_FETCH_EXEC, and
+// this directory may flag it the same way (tests/helpers/directory-install-branch.mjs).
+// That branch is the one place the copy may differ from .agents/skills/career-ops/.
+//
 // The copies must not drift from their sources, and every version in the
 // folder must move with the release: OpenAI asks for a new `version` on every
 // submission. release-please bumps plugin.json and the lines marked
@@ -22,6 +28,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listTree } from '../lib/walk-tree.mjs';
+import { CANON_SKILL, DOCS_URL, assertFetchExecPatternsWork, assertInstallBranchPointsToDocs, assertNoFetchExec, splitInstallBranch } from './helpers/directory-install-branch.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIR = join(ROOT, 'openai-directory');
@@ -45,9 +52,10 @@ const contrast = (a, b) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test('the skill and the license are byte-identical copies of the canonical ones', () => {
-  assert.equal(read('openai-directory/skills/career-ops/SKILL.md'), read('.agents/skills/career-ops/SKILL.md'),
-    'openai-directory/skills/career-ops/SKILL.md diverged: copy .agents/skills/career-ops/SKILL.md over it');
+test('the skill matches the canonical one outside the install branch, and the license is a byte-identical copy', () => {
+  const skill = 'openai-directory/skills/career-ops/SKILL.md';
+  assert.equal(splitInstallBranch(read(skill), skill).rest, splitInstallBranch(read(CANON_SKILL), CANON_SKILL).rest,
+    `${skill} diverged outside its install branch: copy ${CANON_SKILL} over it and put this folder's install branch back`);
   assert.equal(read('openai-directory/LICENSE'), read('LICENSE'), 'openai-directory/LICENSE diverged: copy LICENSE over it');
 });
 
@@ -130,21 +138,14 @@ test('no hooks, MCP servers, apps or screenshots', () => {
   }
 });
 
-test('every package launcher in the files the plugin runs is pinned, and career-ops to this release', () => {
-  // The listing text in plugin.json names the command without a version on purpose:
-  // it describes the flow to a reader; the skill is what runs it.
-  const launcher = /\b(?:npx|bunx|uvx|pnpm dlx|yarn dlx|pipx run)\s+(?:-{1,2}[\w-]+(?:=\S+)?\s+)*([^\s`'"]+)/g;
-  let careerOps = 0;
-  for (const { path, rel } of files.filter(({ rel }) => rel.endsWith('.md'))) {
-    for (const [, pkg] of readFileSync(path, 'utf8').matchAll(launcher)) {
-      assert.match(pkg, /^(?:@[\w.-]+\/)?[\w.-]+(?:@|==)\d+\.\d+\.\d+$/, `${rel}: "${pkg}" is not pinned to an exact version`);
-      if (pkg.startsWith('@santifer/career-ops@')) {
-        careerOps++;
-        assert.equal(pkg, `@santifer/career-ops@${version}`, `${rel}: the init command must pin the current release`);
-      }
-    }
-  }
-  assert.ok(careerOps >= 3, 'the skill (twice) and the README name the pinned init command');
+test('the install branch points to the install docs, runs nothing and keeps the plugin alternative', () => {
+  assertInstallBranchPointsToDocs(read('openai-directory/skills/career-ops/SKILL.md'), 'openai-directory/skills/career-ops/SKILL.md');
+  assert.match(read('openai-directory/README.md'), DOCS_URL, 'the README must say the skill points to https://career-ops.org/docs');
+});
+
+test('no file in the plugin shows or runs a download-and-execute command', () => {
+  assertFetchExecPatternsWork();
+  assertNoFetchExec(files);
 });
 
 test('every line that carries the release version is marked for release-please', () => {
@@ -165,7 +166,7 @@ test('the README is long enough and says what the plugin runs, sends and fetches
   const readme = read('openai-directory/README.md');
   const prose = readme.replace(/```[\s\S]*?```/g, '').replaceAll('<!-- x-release-please-version -->', '');
   assert.ok(prose.split(/\s+/).filter(Boolean).length >= 40, 'the README is under 40 words outside code blocks');
-  for (const fact of ['npm registry', 'GitHub API', 'npm install', 'Chromium', 'portals.yml', 'ChatGPT or Codex', 'https://career-ops.org/privacy']) {
+  for (const fact of ['npm registry', 'GitHub API', 'Node packages', 'Chromium', 'portals.yml', 'ChatGPT or Codex', 'https://career-ops.org/privacy']) {
     assert.ok(readme.includes(fact), `README no longer mentions ${fact}`);
   }
   assert.doesNotMatch(readme, /\/plugin (?:install|marketplace)/, 'Claude /plugin instructions do not belong in the OpenAI README');

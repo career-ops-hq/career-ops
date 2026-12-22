@@ -2,10 +2,11 @@ import { NextRequest } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { companyDomain } from "@/lib/company";
+import { curatedCompanyDomain } from "@/lib/company";
 import { companyCacheKey } from "@/lib/core/logo-cache-key.mjs";
 import { companyDomains } from "@/lib/core/company-domains.mjs";
 import { cacheLogoResult, resolveLogo } from "@/lib/core/logo-fetch.mjs";
+import { isAllowedLogoDomain } from "@/lib/core/logo-allowed-domains.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,6 +38,10 @@ export async function GET(req: NextRequest) {
   let candidates: string[];
   if (domain) {
     if (!DOMAIN_RE.test(domain) || domain.includes("..")) return new Response("bad domain", { status: 400 });
+    // Limit which domains are sent to Google's favicon service (see
+    // logo-allowed-domains.mjs): an explicitly supplied ?domain= must be on
+    // the allowlist. Company-derived candidates below are not filtered.
+    if (!isAllowedLogoDomain(domain)) return new Response("domain not allowed", { status: 400 });
     key = domain.replace(/[^a-z0-9.-]/g, "_");
     candidates = [domain];
   } else if (company) {
@@ -46,7 +51,7 @@ export async function GET(req: NextRequest) {
     const companyKey = companyCacheKey(company);
     if (!companyKey) return new Response("bad company", { status: 400 });
     key = companyKey;
-    candidates = companyDomains(company, companyDomain);
+    candidates = companyDomains(company, curatedCompanyDomain);
     if (candidates.length === 0) return new Response("no logo", { status: 404 });
   } else {
     return new Response("need domain or company", { status: 400 });

@@ -16,6 +16,7 @@
   <a href="README.ru.md">Русский</a> |
   <a href="README.pl.md">Polski</a> |
   <a href="README.da.md">Dansk</a> |
+  <a href="README.nb.md">Norsk (bokmål)</a> |
   <a href="README.ta.md">தமிழ்</a> |
   <a href="README.ar.md">العربية</a> |
   <a href="README.hi.md">हिन्दी</a> |
@@ -24,9 +25,24 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<details>
+<summary><strong>Baru di 2.0 · career-ops Map.</strong> Pemindaian Anda kini bisa mencari di jutaan lowongan dari puluhan ribu perusahaan. <em>Tonton (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Cari bersama kita semua.</strong> Map dibangun dari <a href="employers/">sebuah registri</a> yang bisa ditambahi perusahaan oleh siapa saja: <a href="https://career-ops.org/map">dari web</a> atau <a href="employers/README.md">lewat <em>pull request</em></a>. Setiap perusahaan ditinjau sebelum&nbsp;masuk.<br>
+<strong>Lebih hemat token.</strong> Lowongan dari Map sampai ke Anda lewat skrip pemindaian, bukan lewat agen Anda yang mencari di&nbsp;web.<br>
+<strong>CV Anda tidak pernah dikirim ke&nbsp;Map.</strong>
+</p>
+
+<p align="center">Cara mendapatkannya: <a href="#mulai-cepat-quick-start">instal career-ops di bawah</a> lalu jawab ya saat pemindaian pertama Anda bertanya. · <a href="https://career-ops.org/map">Jelajahi Map di&nbsp;browser Anda</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Dibuat oleh <a href="https://github.com/santifer"><strong>@santifer</strong></a>, bersama&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.id.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.id.md#builders">700+ kontributor</a></p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Dibuat oleh <a href="https://github.com/santifer"><strong>@santifer</strong></a>, bersama&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.id.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.id.md#builders">900+ kontributor</a></p>
 
 <p align="center">
 <strong>Berbulan-bulan kirim CV tanpa&nbsp;kabar.</strong><br>
@@ -64,7 +80,7 @@ CV disesuaikan dan draf jawaban disiapkan. <strong>Anda&nbsp;yang&nbsp;menekan&n
 
 <br>
 
-<p align="center"><a href="HIRED.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcareer-ops-hq%2Fcareer-ops%2Fmain%2Fdocs%2Fhired-count.json&query=%24.count&label=%F0%9F%8E%89%20HIRED%20WITH%20CAREER-OPS&suffix=%20on%20the%20record&color=2ea44f&style=for-the-badge&labelColor=2b3137" alt="Diterima kerja berkat career-ops: cerita publik yang tercatat"></a></p>
+<p align="center"><a href="HIRED.md"><img src="docs/hired-badge.svg" alt="Diterima kerja berkat career-ops: cerita publik yang tercatat"></a></p>
 
 <p align="center">Orang-orang setelah saya menuliskan bagaimana mereka berhasil diterima kerja.</p>
 
@@ -131,7 +147,7 @@ Proses rekrutmen tidak akan membaik dengan sendirinya. Orang-orang yang menjalan
 
 [Di sinilah perbaikan itu ditulis](CONTRIBUTING.md). Sebuah ruang bersama, bukan klub eksklusif. **Mari kita bangun bersama.**
 
-<p align="center"><a href="https://discord.gg/8pRpHETxa4"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2F8pRpHETxa4%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&label=Discord&suffix=%20members&color=5865F2&style=for-the-badge&labelColor=2b3137&logo=discord&logoColor=white" alt="Discord: jumlah anggota langsung di server career-ops"></a></p>
+<p align="center"><a href="https://discord.gg/8pRpHETxa4"><img src="docs/discord-badge.svg" alt="Discord: jumlah anggota langsung di server career-ops"></a></p>
 
 ## Sponsor
 
@@ -153,7 +169,7 @@ Tempel info lowongan. Alat ini memberi tahu apakah lowongan itu layak diperjuang
 - **Kurang cocok?** Memberi skor kecocokan posisi terhadap CV asli Anda dan menyarankan untuk melewati lowongan yang kurang pas. Anda tetap bisa mengabaikan saran ini.
 - **Layak dicoba?** Menyiapkan draf CV, *cover letter*, dan jawaban formulir lamaran. Anda yang membaca, Anda yang mengirim.
 - **Siapa yang harus dihubungi?** Mencari orang yang tepat dan membuatkan draf pesannya. Alat ini tidak pernah mengirim pesan tersebut.
-- **Ke mana larinya semua data?** Setiap lamaran tetap tersimpan di komputer Anda. Tidak ada satu pun yang diunggah ke tempat kami.
+- **Ke mana larinya semua data?** CV Anda tidak pernah keluar dari komputer Anda, kecuali ke penyedia AI yang Anda pilih dan ke perusahaan yang Anda lamar. Tidak ada informasi tentang Anda yang dibagikan tanpa persetujuan Anda. Detailnya ada di [Apa yang keluar dari komputer Anda](#apa-yang-keluar-dari-komputer-anda).
 - **Apa yang perlu saya pelajari?** Setelah serangkaian penolakan, alat ini menunjukkan letak kekurangan (*skill gap*) Anda.
 
 Percobaan awal mungkin terasa belum mulus karena sistem ini belum mengenal Anda. Ajak bicara: berikan CV Anda, beri tahu apa yang Anda incar dan apa yang Anda tolak. Anggap saja seperti minggu pertama seorang rekruter pribadi Anda.
@@ -164,10 +180,32 @@ Saat pertama kali dijalankan, semua itu akan ditanyakan langsung lewat obrolan (
 
 - **Mengirim lamaran secara otomatis (*auto-submit*).** Alat ini membuatkan draf jawaban untuk setiap kolom; Anda yang meninjau dan menekan tombol Submit. Skripnya tidak pernah melakukan request POST (`prepare-application.mjs`).
 - **Mengirim email.** Hanya sebatas draf. Tidak ada mekanisme pengiriman email sama sekali di dalam *codebase* ini.
-- **Mengirim data diam-diam (*phone home*).** Tanpa telemetri, tanpa *backend* dari pihak kami. CV Anda hanya dikirim dari komputer Anda langsung ke penyedia AI yang Anda pilih, tidak ke tempat lain. Satu-satunya catatan publik adalah repositori ini: `HIRED.md` beserta *issue*-nya.
+- **Membagikan apa pun tentang Anda tanpa persetujuan Anda.** CV dan profil Anda dikirim dari komputer Anda ke penyedia AI yang Anda pilih dan ke perusahaan yang Anda lamar, tidak ke tempat lain. Mencari di peta bersama adalah pilihan Anda: alat ini bertanya terlebih dahulu, hanya mengirim filter pencarian Anda, dan Anda bisa mematikannya dengan `index: off`. Satu-satunya catatan publik adalah repositori ini: `HIRED.md` beserta *issue*-nya.
 - **Mendorong Anda melamar di bawah skor 4.0/5.** Sistem akan menyarankan Anda untuk tidak melamar. Anda tetap bisa memilih untuk melanjutkannya, dan sistem akan mencatatnya demikian.
 
 Alat ini menyusun ulang kalimat di CV Anda, tetapi pantang mengarang bebas. Pengecekan di dalam kode akan menghentikan pembuatan PDF apabila ada angka atau fakta yang tidak ditemukan baik di dalam CV maupun di ringkasan artikel (*article digest*) Anda. Meski begitu, sistem belum bisa menilai setiap perubahan gaya bahasa secara sempurna. Selalu baca kembali setiap CV sebelum Anda mengirimkannya. Detail selengkapnya ada di [FAQ](#faq).
+
+## career-ops Map
+
+Peta bersama tentang siapa yang sedang merekrut, dibangun oleh mereka yang sedang mencari kerja. Jutaan lowongan dari papan lowongan kerja puluhan ribu perusahaan. Setiap lowongan menautkan ke iklan aslinya. Gratis, tanpa akun.
+
+- **Cari bersama kita semua.** Saat pertama kali Anda memindai, career-ops bertanya: "Cari juga di career-ops Map? Hanya filter pencarian Anda yang dikirim, tidak pernah CV Anda." Dengan Map, pemindaian Anda menjangkau lebih jauh dari perusahaan yang ada di daftar Anda. Lihat [Apa yang keluar dari komputer Anda](#apa-yang-keluar-dari-komputer-anda).
+- **Lebih hemat token.** Lowongan dari Map sampai ke Anda lewat skrip pemindaian, bukan lewat agen Anda yang mencari di web.
+- **Pilih perusahaan untuk daftar Anda sendiri.** `node employers-pick.mjs --name telefonica` menampilkan papan lowongan yang cocok di registri bawaan career-ops. Tambahkan `--write` untuk memasukkannya ke `portals.yml` Anda. Perintah ini tidak memakai jaringan maupun AI.
+- **Dibangun dari registri terbuka.** Map dibangun dari [sebuah registri](employers/) yang bisa ditambahi perusahaan oleh siapa saja: [dari web](https://career-ops.org/map) atau [lewat *pull request*](employers/README.md). Setiap perusahaan ditinjau sebelum masuk.
+
+Lihat di [career-ops.org/map](https://career-ops.org/map).
+
+## Apa yang keluar dari komputer Anda
+
+- **Ke penyedia AI yang Anda pilih:** apa pun yang Anda minta untuk dibaca, termasuk CV Anda. Kebijakan privasi mereka yang berlaku.
+- **Ke peta bersama, hanya jika Anda setuju:** career-ops bertanya sebelum pertama kali mencari di peta (atau Anda mengatur `index: on`). Setelah itu, setiap pemindaian mengirim filter pencarian Anda: kata-kata di filter judul Anda dan, jika Anda mengaturnya, tipe tempat kerja, jenis pekerjaan, dan negara, ditambah tanggal awal pencarian. Tidak pernah CV, profil, atau lamaran Anda. Server tidak menyimpan teks pencarian Anda. Untuk menerapkan batas penggunaan, server menghitung permintaan per alamat di bawah sidik acak yang berganti setiap hari; hitungan itu dihapus setiap hari. Jika Anda memakai peta, `doctor` juga memeriksa bahwa server sedang aktif. Atur `index: off` untuk berhenti; jalankan `node scan.mjs --index-debug` untuk mencetak permintaan persisnya tanpa mengirimnya.
+- **Ke career-ops.org, hanya jika Anda membagikan perusahaan:** setelah pemindaian dengan Map, career-ops mungkin bertanya apakah Anda ingin membagikan papan lowongan yang Anda pantau tetapi belum ada di registri (paling banyak sebulan sekali). Jika Anda setuju, alat ini terlebih dahulu membaca satu halaman dari setiap papan untuk memastikan ada lowongannya, lalu mengirim alamat setiap papan ke career-ops.org, dan tidak ada yang lain: bukan nama, CV, atau pencarian Anda. Seperti situs web mana pun, situs ini melihat alamat IP Anda saat Anda terhubung. Jika gagal, Anda bisa membuka *pull request* publik sebagai gantinya: di sana, nama pengguna Anda terlihat publik di samping perusahaan yang Anda tambahkan, dan *commit*-nya memuat nama dan email yang dipakai akun GitHub Anda. Lihat [Share a company you know](employers/README.md#share-a-company-you-know).
+- **Saat Anda melamar:** apa yang Anda isi di formulir perusahaan dikirim ke perusahaan itu. Anda yang menekan Submit.
+- **Ke papan lowongan dan layanan lain:** permintaan yang diperlukan untuk apa yang Anda minta, dikirim langsung dari komputer Anda, termasuk *plugin* apa pun yang Anda aktifkan. Aplikasi web mengambil logo perusahaan dari Google: Google menerima domain yang dimiliki atau ditebak career-ops untuk perusahaan itu (bisa mencoba lebih dari satu) dan, seperti pada permintaan apa pun, alamat IP Anda. Ia juga menanyakan ke GitHub apakah ada versi baru, dan memasangnya akan mengunduh paket dari npm serta sebuah browser untuk Playwright. Dalam mode pengembangan, Next.js juga memeriksa versi terbarunya sendiri di npm.
+- **Ke kami, tidak ada yang lain.** Tidak ada analitik di dalam alat, tidak ada akun. Jika Anda membuka tautan career-ops.org, itu kunjungan web biasa, dan situs tersebut punya analitiknya sendiri.
+
+Siapa yang mengelola server dan berapa lama ia menyimpan apa: [pemberitahuan privasi](https://career-ops.org/privacy#index-server).
 
 ## Fitur
 
@@ -189,7 +227,7 @@ Alat ini menyusun ulang kalimat di CV Anda, tetapi pantang mengarang bebas. Peng
 | **Bank Cerita Wawancara** | Mengumpulkan cerita berformat STAR+Reflection dari berbagai evaluasi -- 5-10 cerita utama yang bisa Anda adaptasikan untuk menjawab pertanyaan *behavioral* |
 | **Skrip Negosiasi** | Kerangka kerja negosiasi gaji, cara menanggapi potongan gaji berbasis lokasi geografis, serta pemanfaatan tawaran kerja lain (*competing offer*) |
 | **Draf Email Lamaran** | Draf email lamaran formal untuk jalur rekruter, *referral*, maupun *cold email* dari laporan atau teks JD, lengkap dengan subjek, daftar periksa lampiran, poin kecocokan berbasis sumber asli, dan blok kontak dari profil Anda. Hanya berupa draf -- career-ops tidak pernah mengirim, mengajukan, atau mengeklik apa pun. |
-| **Pemindai Portal** | Lebih dari 100 perusahaan sudah dikonfigurasi dari awal (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + kueri pencarian web kustom lintas Ashby, Greenhouse, Lever, Wellfound |
+| **Pemindai Portal** | Dilengkapi registri berisi 50.000+ perusahaan: career-ops Map (opsional) mencarikan lowongan dari perusahaan-perusahaan itu untuk Anda, dan `employers-pick` menambahkan perusahaan mana pun di antaranya ke daftar Anda sendiri, yang dimulai dengan 180+ perusahaan yang sudah dikonfigurasi (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + kueri pencarian web kustom lintas Ashby, Greenhouse, Lever, Wellfound |
 | **Penemuan Perusahaan yang Baru Mendapat Pendanaan** | Skrip `npm run company:funded` yang mengutamakan peninjauan (*review-first*) menampilkan perusahaan yang baru mendapat pendanaan beserta diagnostik sumber dari *feed* publik terstruktur tanpa mengubah data Anda |
 | **Pemrosesan Batch** | Evaluasi paralel menggunakan *worker* CLI *headless* (`claude -p` / `opencode run`) |
 | **Dashboard TUI** | Antarmuka terminal (TUI) untuk menjelajahi, memfilter, dan mengurutkan *pipeline* lamaran Anda |
@@ -281,7 +319,7 @@ Lihat [docs/SETUP.md](docs/SETUP.md) untuk panduan penyiapan lengkap (termasuk [
 
 ## Penggunaan
 
-Tempelkan URL atau deskripsi lowongan ke CLI AI Anda. career-ops memeriksa apakah lowongan yang ditautkan masih aktif (teks yang ditempel tidak memiliki tautan untuk diperiksa), menilainya terhadap CV Anda, menulis laporan, menyesuaikan CV Anda (PDF secara bawaan), dan menambahkan satu baris ke tracker Anda. Itu saja sudah mencakup sebagian besar kebutuhan harian Anda. Sisanya adalah mode yang Anda minta dengan menyebut namanya. Jika sebuah lowongan tidak dapat dibaca, pipeline berhenti dan meminta Anda menempelkan teksnya.
+Tempelkan URL atau deskripsi lowongan ke CLI AI Anda. career-ops memeriksa apakah lowongan yang ditautkan masih aktif (teks yang ditempel tidak memiliki tautan untuk diperiksa), menilainya terhadap CV Anda, menulis laporan, menyesuaikan CV Anda (PDF secara bawaan), dan menambahkan satu baris ke tracker Anda. Itu saja sudah mencakup sebagian besar kebutuhan harian Anda. Sisanya adalah mode yang Anda minta dengan menyebut namanya. Jika sebuah lowongan tidak dapat dibaca, pipeline berhenti dan meminta Anda menempelkan teksnya atau membagikan tangkapan layar.
 
 ### Cara meminta sebuah mode
 
@@ -398,7 +436,7 @@ Semuanya memakai satu router yang sama, `.agents/skills/career-ops/SKILL.md`, da
 
 ## Portal yang Sudah Dikonfigurasi
 
-Pemindai lowongan hadir dengan **100+ perusahaan** yang siap dipindai dan **35+ kueri pencarian** di berbagai portal kerja utama. Salin `templates/portals.example.yml` ke `portals.yml` dan tambahkan daftar incaran Anda sendiri:
+career-ops hadir dengan registri berisi **50.000+ perusahaan**. career-ops Map (opsional) mencarikan lowongan dari perusahaan-perusahaan itu untuk Anda; tambahkan perusahaan mana pun di antaranya ke daftar Anda sendiri dengan `employers-pick`. Daftar Anda dimulai dengan **180+ perusahaan** dan **40+ kueri pencarian** di berbagai portal kerja utama. Salin `templates/portals.example.yml` ke `portals.yml` dan tambahkan daftar incaran Anda sendiri:
 
 **AI Labs:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **Voice AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -513,7 +551,7 @@ Dashboard TUI Go, skrip Node.js, dan semua mode agen AI secara otomatis mematuhi
 - **Data**: Tabel Markdown + konfigurasi YAML + file *batch* TSV
 
 <p align="center">
-  <a href="https://github.com/career-ops-hq/career-ops/releases/latest"><img src="https://img.shields.io/npm/v/%40santifer%2Fcareer-ops?style=for-the-badge&labelColor=2b3137&color=2ea44f&label=release" alt="Rilis terbaru"></a>
+  <a href="https://github.com/career-ops-hq/career-ops/releases/latest"><img src="docs/npm-badge.svg" alt="Rilis terbaru"></a>
 </p>
 
 <p align="center">
@@ -584,7 +622,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops adalah alat *open-source* lokal, BUKAN layanan terkelola (*hosted service*).** Dengan menggunakan perangkat lunak ini, Anda memahami dan menyetujui bahwa:
 
-1. **Anda memegang kendali atas data Anda.** CV, informasi kontak, dan data pribadi Anda tetap tersimpan di komputer Anda dan dikirimkan langsung ke penyedia layanan AI yang Anda pilih (Anthropic, OpenAI, dll.). Kami tidak mengumpulkan, menyimpan, atau memiliki akses ke data Anda sama sekali.
+1. **Anda memegang kendali atas data Anda.** CV, informasi kontak, dan data pribadi Anda tetap tersimpan di komputer Anda dan dikirimkan langsung ke penyedia layanan AI yang Anda pilih (Anthropic, OpenAI, dll.) serta ke perusahaan yang Anda lamar. Kami tidak mengumpulkan atau menyimpannya. Jika Anda memilih untuk mencari di career-ops Map, servernya menerima filter pencarian Anda, tidak pernah CV Anda: lihat [Apa yang keluar dari komputer Anda](#apa-yang-keluar-dari-komputer-anda).
 2. **Anda memegang kendali atas AI.** *Prompt* bawaan telah menginstruksikan AI agar tidak mengirim lamaran secara otomatis, namun model AI tetap dapat bertindak di luar dugaan. Jika Anda memodifikasi *prompt* atau menggunakan model yang berbeda, risiko sepenuhnya ditanggung oleh Anda sendiri. **Selalu periksa keakuratan konten yang dihasilkan AI sebelum mengirimkannya.**
 3. **Anda mematuhi Ketentuan Layanan (ToS) pihak ketiga.** Anda wajib menggunakan alat ini sesuai dengan Ketentuan Layanan dari setiap portal karier yang Anda akses (Greenhouse, Lever, Workday, LinkedIn, dll.). Jangan gunakan alat ini untuk melakukan *spam* ke perusahaan atau membebani sistem ATS secara berlebihan.
 4. **Tidak ada jaminan.** Hasil evaluasi hanyalah rekomendasi, bukan kebenaran mutlak. Model AI dapat mengalami halusinasi terkait keahlian atau pengalaman. Pembuat perangkat lunak ini tidak bertanggung jawab atas hasil rekrutmen, lamaran yang ditolak, pembatasan akun, atau konsekuensi lainnya.
@@ -594,7 +632,7 @@ Lihat [LEGAL_DISCLAIMER.md](LEGAL_DISCLAIMER.md) untuk detail selengkapnya. Pera
 ## Kontributor
 
 <a href="https://github.com/career-ops-hq/career-ops/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=career-ops-hq/career-ops" />
+  <img src="https://contrib.rocks/image?repo=career-ops-hq/career-ops&v=2" />
 </a>
 
 Setiap orang yang telah berkontribusi lewat kode, dokumentasi, terjemahan, maupun pengujian tercantum di dalam
@@ -605,6 +643,8 @@ Diterima kerja berkat career-ops? [Bagikan cerita Anda!](https://github.com/care
 ## Lisensi & Merek Dagang
 
 Kode program dilisensikan di bawah [MIT](LICENSE). Nama dan merek "career-ops" diatur dalam [Kebijakan Merek Dagang](TRADEMARK.md), yang bersifat terbuka untuk penggunaan komunitas namun dilindungi untuk penamaan produk komersial dan *endorsement*.
+
+Kode berlisensi MIT; data di [`employers/`](employers/) berlisensi [CC BY 4.0](employers/LICENSE).
 
 ## Riwayat Bintang (Star History)
 

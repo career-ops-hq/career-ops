@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pendingInbox, reconcileInbox } from "../../src/lib/inbox-pending.mjs";
+import { pendingInbox, reconcileInbox, reportPostingUrls } from "../../src/lib/inbox-pending.mjs";
 import { parseInbox } from "../../src/lib/pipeline-table.mjs";
 import { parseApplications } from "../../src/lib/tracker-table.mjs";
 import { fileURLToPath } from "node:url";
@@ -37,6 +37,18 @@ test("tracked URLs reconcile tracking variants without hiding distinct requisiti
   assert.deepEqual(reconcileInbox(inbox, []), inbox, "a failed or unsaved evaluation remains pending");
 });
 
+test("pendingInbox counts one Greenhouse posting once across alias URLs", () => {
+  const inbox = [
+    { url: "https://boards.greenhouse.io/acme/jobs/42?utm_source=li", done: false, role: "Board" },
+    { url: "https://job-boards.greenhouse.io/acme/jobs/42", done: false, role: "Alias" },
+    { url: "https://careers.acme.example/open?gh_jid=42", done: false, role: "Embed" },
+    { url: "https://boards.greenhouse.io/acme/jobs/43", done: false, role: "Other" },
+    { url: "local:jds/one.md", done: false, role: "Local one" },
+    { url: "local:jds/two.md", done: false, role: "Local two" },
+  ];
+  assert.deepEqual(pendingInbox(inbox).map((j) => j.role), ["Board", "Other", "Local one", "Local two"]);
+});
+
 test("pendingInbox drops done postings and repeated URLs", () => {
   const inbox = [
     { url: "https://jobs.example.test/a", done: false, role: "First" },
@@ -45,4 +57,45 @@ test("pendingInbox drops done postings and repeated URLs", () => {
     { url: "https://jobs.example.test/c", done: false, role: "Third" },
   ];
   assert.deepEqual(pendingInbox(inbox).map((j) => j.role), ["First", "Third"]);
+});
+
+test("a report's header URLs complete an inbox posting the tracker links elsewhere", () => {
+  const urls = reportPostingUrls([
+    "# Evaluation: Acme — Engineer",
+    "**URL:** https://board.example.test/view/1",
+    "**Official employer posting:** <https://careers.acme.example/jobs/1>",
+    "",
+    "## A) Summary",
+    "**URL:** https://careers.acme.example/jobs/2",
+  ].join("\r\n"));
+  assert.deepEqual(urls, ["https://board.example.test/view/1", "https://careers.acme.example/jobs/1"]);
+  assert.deepEqual(reportPostingUrls("**URL:**\n**URL:** N/A\n```\n**URL:** https://x.example.test"), []);
+
+  const inbox = [
+    { url: "https://careers.acme.example/jobs/1", done: false },
+    { url: "https://careers.acme.example/jobs/2", done: false },
+  ];
+  const applications = [{ url: "https://other.example.test/view/9", reportUrls: urls }];
+  assert.deepEqual(pendingInbox(reconcileInbox(inbox, applications)).map((j) => j.url), [inbox[1].url]);
+});
+
+test("report URL lines: inline and wrapped URLs count, links in prose do not", () => {
+  const job = "https://careers.acme.example/jobs/1";
+  for (const line of [
+    `**Score:** 4.1/5 | **URL:** ${job} | **Legitimacy:** High`,
+    `**URL:** ${job}.`,
+    `**URL:** <${job}>`,
+    `**URL:** [posting](${job})`,
+    `**Official employer posting:** ${job},`,
+  ]) {
+    assert.deepEqual(reportPostingUrls(line), [job], line);
+  }
+  for (const line of [
+    `**URL:** N/A, closest match [Senior Engineer](${job})`,
+    `**URL:** N/A (see ${job})`,
+    `**Official employer posting:** not confirmed; closest match [Senior Engineer](${job})`,
+    `<!-- template -->\n**URL:** ${job}`,
+  ]) {
+    assert.deepEqual(reportPostingUrls(line), [], line);
+  }
 });

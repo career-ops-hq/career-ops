@@ -42,7 +42,7 @@ function run(root, args = [], envExtra = { CAREER_OPS_ROOT: root }) {
   return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 const tracker = (root) => readFileSync(join(root, 'data', 'applications.md'), 'utf-8');
-const withRoot = (fn) => () => { const root = makeRoot(); try { fn(root); } finally { rmSync(root, { recursive: true, force: true }); } };
+const withRoot = (fn) => (t) => { const root = makeRoot(); try { fn(root, t); } finally { rmSync(root, { recursive: true, force: true }); } };
 const WARN = /report link "[^"]*" does not resolve/;
 
 test('missing report: row is merged unchanged and a warning names it', withRoot((root) => {
@@ -63,6 +63,42 @@ test('present report under an external data root (cwd = code root): no warning',
   assert.equal(r.status, 0, r.out);
   assert.doesNotMatch(r.out, WARN);
   assert.doesNotMatch(r.out, /not on disk/);
+}));
+
+test('first merge with no tracker yet: only the report that is not on disk warns', withRoot((root) => {
+  // The merge creates data/applications.md, so ../reports/ links resolve from data/.
+  rmSync(join(root, 'data'), { recursive: true });
+  writeFileSync(join(root, 'reports', '001-acme-widgets-2026-07-15.md'), '# Eval\n**URL:** N/A\n');
+  addTsv(root, '[1](reports/001-acme-widgets-2026-07-15.md)');
+  writeFileSync(
+    join(root, 'batch', 'tracker-additions', '002-globex.tsv'),
+    'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n2\t2026-07-16\tGlobex\tAnalyst\tApplied\t3.0/5\t❌\t[2](reports/002-globex-2026-07-16.md)\tsynthetic\n',
+  );
+  const r = run(root);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Created .*data[\\/]applications\.md/);
+  assert.doesNotMatch(r.out, /001-acme-widgets-2026-07-15\.md" does not resolve/);
+  assert.match(r.out, /002-globex-2026-07-16\.md" does not resolve/);
+  assert.match(r.out, /1 row\(s\) link to a report that is not on disk/);
+}));
+
+test('first merge into a symlinked data/: a report on disk does not warn (#3169)', withRoot((root, t) => {
+  // data/ links into another folder; ../reports/ resolves from data/ as written.
+  const privateData = join(root, 'private', 'data');
+  mkdirSync(privateData, { recursive: true });
+  rmSync(join(root, 'data'), { recursive: true });
+  try { symlinkSync(privateData, join(root, 'data'), 'junction'); } catch (e) {
+    if (e.code === 'EPERM' || e.code === 'EACCES') { t.skip(`this account cannot create a symlink (${e.code})`); return; }
+    throw e;
+  }
+  writeFileSync(join(root, 'reports', '001-acme-widgets-2026-07-15.md'), '# Eval\n**URL:** N/A\n');
+  addTsv(root, '[1](reports/001-acme-widgets-2026-07-15.md)');
+  const r = run(root);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Created /);
+  assert.doesNotMatch(r.out, WARN);
+  assert.doesNotMatch(r.out, /not on disk/);
+  assert.match(readFileSync(join(privateData, 'applications.md'), 'utf-8'), /Acme Widgets/, 'the row was merged into the real file');
 }));
 
 test('no-report sentinels do not warn', withRoot((root) => {
@@ -110,7 +146,7 @@ test('--dry-run reports the warning and writes nothing', withRoot((root) => {
   assert.ok(existsSync(join(root, 'batch', 'tracker-additions', '001-acme-widgets.tsv')), 'TSV not archived');
 }));
 
-test('a symlinked tracker FILE: a link that resolves from the link\'s own folder does not warn (#5374)', withRoot((root) => {
+test('a symlinked tracker FILE: a link that resolves from the link\'s own folder does not warn (#5374)', withRoot((root, t) => {
   // data/applications.md links into another repo; reports/ sits next to the
   // link, not next to the target, and ../reports/ resolves from data/.
   const privateData = join(root, 'private', 'data');
@@ -118,7 +154,7 @@ test('a symlinked tracker FILE: a link that resolves from the link\'s own folder
   const real = join(privateData, 'applications.md');
   renameSync(join(root, 'data', 'applications.md'), real);
   try { symlinkSync(real, join(root, 'data', 'applications.md')); } catch (e) {
-    if (e.code === 'EPERM' || e.code === 'EACCES') return; // symlinks need privileges on some Windows setups
+    if (e.code === 'EPERM' || e.code === 'EACCES') { t.skip(`this account cannot create a symlink (${e.code})`); return; }
     throw e;
   }
   writeFileSync(join(root, 'reports', '001-acme-widgets-2026-07-15.md'), '# Eval\n**URL:** N/A\n');

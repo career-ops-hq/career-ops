@@ -1,10 +1,12 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "release-type": "simple",
+  "skip-github-release": true,
   "packages": {
     ".": {
       "release-type": "simple",
       "package-name": "career-ops",
+      "release-as": "2.0.0",
       "exclude-paths": ["web"],
       "extra-files": [
         {
@@ -38,6 +40,11 @@
         },
         {
           "type": "json",
+          "path": ".claude-plugin/marketplace.json",
+          "jsonpath": "$.plugins[0].source.ref"
+        },
+        {
+          "type": "json",
           "path": ".github/plugin/plugin.json",
           "jsonpath": "$.version"
         },
@@ -45,6 +52,15 @@
           "type": "json",
           "path": ".codex-plugin/plugin.json",
           "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "gemini-extension.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "gemini-extension/CONTEXT.md"
         },
         {
           "type": "json",

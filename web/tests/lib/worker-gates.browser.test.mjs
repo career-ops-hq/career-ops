@@ -11,6 +11,7 @@ const missing = "This evaluation didn't produce a report to save, so it isn't in
 const legacyText = 'Stopped before Block A.\n\nneeds_confirmation: dealbreaker "location" - rerun with "evaluate anyway" to evaluate\n\nVERDICT: N/A/5 — The role requires residence outside the allowed location.';
 const agencyText = 'Stopped before Block A.\n\n```yaml\nstatus: needs_confirmation\nreason: agency_confirmation\nquestion: "Confirm the intermediary before proceeding."\n```\n\nVERDICT: N/A/5 — Agency confirmation required.';
 const gateMessage = "The role requires residence outside your allowed location.";
+const inboxPosting = "https://example.com/fixture-alpha";
 const machineText = 'Stopped before scoring.\n<<evaluation-gate>>\n' + JSON.stringify({ status: "needs_confirmation", reason: "dealbreaker", message: gateMessage }) + '\n<</evaluation-gate>>\nVERDICT: N/A/5 — Location rule.';
 const fixture = (id, text, label = missing) => ({ id, title: id, kind: "evaluate", status: "error", input: `https://example.com/${id}`, steps: [{ kind: "status", label }], text, startedAt: 1, endedAt: 2 });
 
@@ -55,7 +56,7 @@ test("intentional evaluation stops and old missing-report history need review wi
     await page.route("**/api/assistant", route => {
       const data = route.request().postDataJSON();
       const fatal = data.message.includes("fatal");
-      return route.fulfill({ contentType: "text/plain", body: 'Starting a fictional worker.\n<<act:evaluate ' + JSON.stringify({ url: `https://example.com/${fatal ? "new-fatal" : "new-gate"}`, title: fatal ? "Fatal fixture" : "New gated fixture" }) + '>>' });
+      return route.fulfill({ contentType: "text/plain", body: 'Starting a fictional worker.\n<<act:evaluate ' + JSON.stringify({ url: fatal ? "https://example.com/new-fatal" : inboxPosting, title: fatal ? "Fatal fixture" : "New gated fixture" }) + '>>' });
     });
     await page.route("**/api/run", route => {
       const fatal = route.request().postDataJSON().input.includes("new-fatal");
@@ -99,14 +100,13 @@ test("intentional evaluation stops and old missing-report history need review wi
     const input = page.getByRole("textbox", { name: "Message to assistant", exact: true });
     await input.waitFor();
     assert.equal(savedRuns.length, 0, "opening review does not run an evaluation");
-    async function launch(message, wanted) {
+    async function launch(message, inputUrl) {
       await input.fill(message);
       await page.getByRole("button", { name: "Send", exact: true }).click();
-      const inputUrl = `https://example.com/${message.includes("fatal") ? "new-fatal" : "new-gate"}`;
       await until(async () => (await jobs()).some(j => j.input === inputUrl && j.status !== "running"), "fictional worker did not settle");
       return (await jobs()).find(j => j.input === inputUrl);
     }
-    const current = await launch("gated fixture", "New gated fixture");
+    const current = await launch("gated fixture", inboxPosting);
     assert.equal(current.status, "gated");
     assert.equal(current.result, undefined);
     assert.equal(current.reportN, null);
@@ -121,8 +121,25 @@ test("intentional evaluation stops and old missing-report history need review wi
     assert.doesNotMatch(await primaryOutput.innerText(), /<<evaluation-gate>>|"status":"needs_confirmation"/);
     assert.equal(await page.getByText("Raw worker output", { exact: true }).isVisible(), true);
     await screenshot("confirmed-stop");
+
+    await page.reload();
+    await review.waitFor();
+    assert.match(await review.innerText(), /outside your allowed location/);
+    assert.deepEqual((await jobs()).find(j => j.id === current.id), current);
+
+    await page.goto(origin.origin + "/pipeline?tab=INBOX");
+    const reviewChip = page.locator("li").filter({ hasText: "Fixture Alpha" }).getByRole("link", { name: "Needs review", exact: true });
+    await reviewChip.waitFor();
+    assert.equal(await reviewChip.getAttribute("href"), `/jobs/${current.id}`);
+    await page.reload();
+    await reviewChip.waitFor();
+    await reviewChip.click();
+    await page.waitForURL((url) => url.pathname === `/jobs/${current.id}`);
+    await review.waitFor();
+    assert.match(await review.innerText(), /outside your allowed location/);
+
     await review.getByRole("button", { name: "Open assistant to review", exact: true }).click();
-    const failed = await launch("fatal fixture", "Fatal fixture");
+    const failed = await launch("fatal fixture", "https://example.com/new-fatal");
     assert.equal(failed.status, "error");
     assert.equal(failed.gate, undefined);
     await page.goto(origin.origin + "/jobs/" + failed.id);

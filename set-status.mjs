@@ -62,7 +62,9 @@
  * prior status and appends a retraction line ("-" to-state) to the ledger, so
  * every ledger reader drops the change as if it never happened. It refuses
  * when the tracker no longer shows that change's status (someone edited the
- * row since) and when the change has no known prior status.
+ * row since) and when the change has no known prior status. Undoing a move
+ * into Applied also removes the follow-up pin that move seeded; the JSON
+ * output reports it as `followupRetracted`.
  *
  * When the new status is Applied, the JSON output carries
  * `"followupSeedCandidate": true` — the hook point for seeding
@@ -85,7 +87,9 @@
  *   {tracker#}\t{date}\t{from}\t{to}\t{source}\t
  * Source is `set-status` unless --source names the caller delegating here.
  * Date defaults to today; pass --on YYYY-MM-DD when the transition actually
- * happened earlier ("they replied Tuesday"). The append is observation-only:
+ * happened earlier ("they replied Tuesday"). Rewriting a dated Applied cell
+ * keeps that cell's day on the log when the notes have no Applied date.
+ * The append is observation-only:
  * if it fails, a warning goes to stderr and the exit code is unchanged — the
  * tracker remains the source of truth for state. Read by funnel-velocity.mjs.
  *
@@ -119,13 +123,13 @@ import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, reso
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
-  resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate,
+  resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, statusDateInCell,
   prependNote, hasNoteEntry, normalizeCompany, cell, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
   appendLedgerRows, companiesMatchIgnoringCorporateForm,
 } from './tracker-utils.mjs';
 import { getCareerOpsRoot, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import {
-  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, archiveJdOnInterview,
+  claimStatusActivity, appendStatusTransition, statusLogPath, seedFollowupOnApplied, retractFollowupOnUndo, archiveJdOnInterview,
 } from './lib/status-hooks.mjs';
 import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 
@@ -173,11 +177,13 @@ const USAGE = `Usage: node set-status.mjs <tracker#|company> <state> [--note "..
   --expect-row HASH  Require the selected row, every cell but Status, to match this
                      hash (trackerRowIdentity in tracker-parse.mjs); checked under
                      the writer lock
+  --keep-status     Append a --note and preserve the status cell. Omit the state.
   --expect-status STATE  Require the row's current status to be STATE, unless it
                      is already <state>; checked under the writer lock
   --undo             Take back the row's last logged status change: restore the
                      prior status and retract the change from status-log.tsv.
-                     Replaces <state>
+                     Undoing a move into Applied also removes the follow-up
+                     pin it seeded. Replaces <state>
   --force            Allow a numeric selector despite a report-link mismatch, or despite a
                      report-less row whose number another row claims as its report link
   --dry-run          Resolve and validate, but write nothing
@@ -236,7 +242,7 @@ function renderStatesSection() {
 
 const rawArgs = process.argv.slice(2);
 const positional = [];
-const flags = { note: null, replaceNote: null, role: null, on: null, row: null, report: null, reportLink: null, source: null, force: false, dryRun: false, undo: false, repairStatusLog: false, repairFollowup: false, detachJdArchive: false, json: false, expectTracker: null, expectRow: null, expectStatus: null };
+const flags = { note: null, replaceNote: null, role: null, on: null, row: null, report: null, reportLink: null, source: null, force: false, dryRun: false, undo: false, keepStatus: false, repairStatusLog: false, repairFollowup: false, detachJdArchive: false, json: false, expectTracker: null, expectRow: null, expectStatus: null };
 const VALUE_FLAGS = { '--note': 'note', '--replace-note': 'replaceNote', '--role': 'role', '--on': 'on', '--row': 'row', '--report': 'report', '--report-link': 'reportLink', '--source': 'source', '--expect-tracker': 'expectTracker', '--expect-row': 'expectRow', '--expect-status': 'expectStatus' };
 
 /**
@@ -311,6 +317,7 @@ for (let i = 0; i < rawArgs.length; i++) {
   else if (a === '--force') { flags.force = true; }
   else if (a === '--dry-run') { flags.dryRun = true; }
   else if (a === '--undo') { flags.undo = true; }
+  else if (a === '--keep-status') { flags.keepStatus = true; }
   else if (a === '--repair-status-log') { flags.repairStatusLog = true; }
   else if (a === '--repair-followup') { flags.repairFollowup = true; }
   else if (a === '--detach-jd-archive') { flags.detachJdArchive = true; }
@@ -331,6 +338,15 @@ if ([flags.row, flags.report, flags.reportLink].filter(value => value !== null).
 }
 const explicitSelector = flags.row !== null || flags.report !== null || flags.reportLink !== null;
 
+if (flags.keepStatus) {
+  if (!cell(flags.note) || flags.undo || flags.on !== null || flags.repairStatusLog || flags.repairFollowup) {
+    failUsage('--keep-status requires --note and cannot be combined with status changes or repairs');
+  }
+  if (positional.length !== (explicitSelector ? 0 : 1)) {
+    failUsage('--keep-status takes the row selector only, without a state');
+  }
+}
+
 if (flags.undo) {
   const conflicting = [
     [flags.note !== null, '--note'], [flags.replaceNote !== null, '--replace-note'], [flags.on !== null, '--on'],
@@ -340,13 +356,13 @@ if (flags.undo) {
   if (positional.length !== (explicitSelector ? 0 : 1)) {
     failUsage('--undo takes the row selector only, not a state');
   }
-} else if (explicitSelector) {
+} else if (!flags.keepStatus && explicitSelector) {
   if (positional.length !== 1) {
     failUsage(positional.length === 0
       ? `Expected the state after ${flags.row !== null ? '--row' : flags.report !== null ? '--report' : '--report-link'}`
       : `With ${flags.row !== null ? '--row' : flags.report !== null ? '--report' : '--report-link'} the only positional argument is the state, got ${positional.length}`);
   }
-} else if (positional.length !== 2) {
+} else if (!flags.keepStatus && positional.length !== 2) {
   failUsage(positional.length === 0 ? null : `Expected 2 arguments (selector, state), got ${positional.length}`);
 }
 
@@ -386,8 +402,9 @@ try {
 } catch (err) {
   failWith(EXIT_USAGE, 'states-error', `Cannot load canonical states from ${STATES_FILE}: ${err.message}`);
 }
-const requestedStatus = flags.undo ? null : resolveCanonicalState(stateInput, states);
-if (!flags.undo && !requestedStatus) {
+const takesState = !flags.undo && !flags.keepStatus;
+const requestedStatus = takesState ? resolveCanonicalState(stateInput, states) : null;
+if (takesState && !requestedStatus) {
   const valid = states.map(s => s.label).join(' · ');
   failWith(EXIT_USAGE, 'invalid-state', `"${stateInput}" is not a canonical state. Valid states: ${valid}`);
 }
@@ -410,14 +427,15 @@ if (selector !== null) {
   if (idList) {
     const nums = idList.filter((part) => /^\d+$/.test(part));
     const shown = nums.slice(0, 8);
-    const action = flags.undo ? '--undo' : requestedStatus;
+    const action = flags.undo ? '--undo' : flags.keepStatus ? '--keep-status --note "<your note>"' : requestedStatus;
     // These numbers are tracker rows. A bare `14 Applied` is rejected when that
     // row's report id differs, so the command that means "tracker row" is --row.
     const lines = shown.map((id) => `node set-status.mjs --row ${id} ${action}`);
     const extra = nums.length - shown.length;
     const more = extra > 0 ? `\n... and ${extra} more` : '';
     const empty = idList.some((part) => part === '') ? ' The list has an empty slot.' : '';
-    failUsage(`set-status updates one row.${empty} Run one command per tracker number:\n${lines.join('\n')}${more}`);
+    const noteHint = flags.keepStatus ? ' (replace <your note> with the note for that row)' : '';
+    failUsage(`set-status updates one row.${empty} Run one command per tracker number${noteHint}:\n${lines.join('\n')}${more}`);
   }
 }
 
@@ -699,12 +717,58 @@ const oldStatus = target.status;
 // A status outside states.yml (a hand-typed legacy value) is compared as
 // written rather than refused, so the caller still gets "status changed" and
 // not a usage error for a row it was right to show.
-const statusKey = value => resolveCanonicalState(value, states) ?? String(value ?? '').trim();
+// A dated cell (`Interview 2026-09-05`) is the state it names: --undo and
+// --expect-status compare states, not the spelling of the cell (#9263).
+const statusKey = value => resolveCanonicalState(stripStatusDecoration(value), states) ?? String(value ?? '').trim();
 // The ledger takes a canonical state or "-", and a row with anything else is
 // dropped by its readers. A legacy cell (`Applied 2026-01-02`) is a known state
 // once its date is off; copied raw, the change was lost to the funnel and to
 // --undo. dedup-tracker.mjs logs its promotions the same way.
 const ledgerState = value => resolveCanonicalState(stripStatusDecoration(value), states) ?? '-';
+
+// The status log records text this command moved into Notes. A later
+// --repair-followup reads it back and leaves that entry out of the pin date.
+const MOVED_STATUS_NOTE = 'moved-status:';
+
+function dropLeadingNote(notes, entry) {
+  const kept = String(notes ?? '').trim();
+  const target = String(entry ?? '').trim();
+  if (!kept || !target) return kept;
+  if (kept === target) return '';
+  const prefix = `${target}; `;
+  return kept.startsWith(prefix) ? kept.slice(prefix.length) : kept;
+}
+
+async function notesForRepair(num, notes) {
+  const kept = String(notes ?? '').trim();
+  if (!kept) return kept;
+  let content = '';
+  try {
+    content = readFileSync(statusLogPath(APPS_FILE), 'utf-8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') return kept;
+  }
+  const { observations } = parseStatusLog(content, states);
+  let recorded = '';
+  let sawRewrite = false;
+  for (const obs of observations) {
+    if (obs.num !== num || obs.to !== 'Applied') continue;
+    if (obs.from === 'Applied') sawRewrite = true;
+    if (String(obs.note || '').startsWith(MOVED_STATUS_NOTE)) {
+      recorded = obs.note.slice(MOVED_STATUS_NOTE.length).trim();
+    }
+  }
+  if (recorded) return dropLeadingNote(kept, recorded);
+  // A row written before that record still has the copied status first.
+  // Drop it only when another Applied date remains, so a lone copied line
+  // still supplies the cell day.
+  if (!sawRewrite) return kept;
+  const first = kept.split('; ')[0];
+  if (!statusTextAfterDate(first) || resolveCanonicalState(stripStatusDecoration(first), states) !== 'Applied') return kept;
+  const rest = dropLeadingNote(kept, first);
+  const { parseAppliedDate } = await import('./followup-cadence.mjs');
+  return parseAppliedDate(rest) ? rest : kept;
+}
 
 // The change --undo takes back is the one a retraction line would pop: the
 // last surviving entry of this row's ledger replay. Read under the lock, so no
@@ -731,8 +795,11 @@ if (flags.undo) {
       `#${target.num}'s last logged change (to ${undone.to}) has no recorded prior status. Set the status you want instead.`);
   }
 }
-const newStatus = undone ? undone.from : requestedStatus;
-if (flags.reportLink !== null && !resolveCanonicalState(oldStatus, states)) {
+const newStatus = flags.keepStatus ? oldStatus : undone ? undone.from : requestedStatus;
+if (flags.keepStatus && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
+  failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
+}
+if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(oldStatus), states)) {
   failWith(EXIT_USAGE, 'invalid-current-state', `Tracker #${target.num} has an unrecognized current status: "${oldStatus}"`);
 }
 // A caller that asked a human first (reply-watch) holds a snapshot of the row
@@ -745,7 +812,8 @@ if (flags.reportLink !== null && !resolveCanonicalState(oldStatus, states)) {
 if (flags.expectRow !== null && trackerRowIdentity(target) !== flags.expectRow) {
   failWith(EXIT_AMBIGUOUS, 'row-changed', `Tracker #${target.num} changed since review; review it again before retrying`);
 }
-if (flags.expectStatus !== null && statusKey(oldStatus) !== newStatus
+if (flags.expectStatus !== null
+    && (flags.keepStatus || statusKey(oldStatus) !== newStatus)
     && statusKey(oldStatus) !== statusKey(flags.expectStatus)) {
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
@@ -778,6 +846,11 @@ const releaseActivityClaim = flags.dryRun ? () => {} : claimStatusActivity(targe
 
 let statusChanged = false;
 let noteChanged = false;
+let cellAppliedDate = '';
+// Status text this run moved into Notes, and the Notes the pin may read.
+// The pin skips that moved entry. --replace-note is already applied.
+let movedStatus = '';
+let authoredNotes = '';
 let statusLogged = false;
 let statusLogRepaired = false;
 let statusLogRepair = null;
@@ -802,7 +875,7 @@ try {
     }
   };
 
-  statusChanged = parts[colmap.status].trim() !== newStatus;
+  statusChanged = !flags.keepStatus && parts[colmap.status].trim() !== newStatus;
   if (statusChanged) replaceCellValue(colmap.status, newStatus);
 
   // Text after a date in the old cell is no part of any state, and replacing the
@@ -811,7 +884,10 @@ try {
   if (statusChanged && colmap.notes != null && statusTextAfterDate(oldStatus)) {
     const kept = (parts[colmap.notes] ?? '').trim();
     const moved = oldStatus.trim();
-    if (!hasNoteEntry(kept, moved)) replaceCellValue(colmap.notes, prependNote(kept, moved));
+    if (!hasNoteEntry(kept, moved)) {
+      replaceCellValue(colmap.notes, prependNote(kept, moved));
+      movedStatus = moved;
+    }
   }
 
   if (note) {
@@ -850,6 +926,19 @@ try {
     }
   }
 
+  authoredNotes = dropLeadingNote(colmap.notes == null ? '' : parts[colmap.notes], movedStatus);
+
+  // A date already on an Applied cell is the day it was sent.
+  // --on stays the only explicit date.
+  if (newStatus === 'Applied' && !flags.on) {
+    const alreadyApplied = resolveCanonicalState(stripStatusDecoration(oldStatus), states) === 'Applied';
+    if (alreadyApplied) {
+      const { isValidCalendarDate } = await import('./followup-seed.mjs');
+      const found = statusDateInCell(oldStatus);
+      if (isValidCalendarDate(found)) cellAppliedDate = found;
+    }
+  }
+
   if ((statusChanged || noteChanged) && !flags.dryRun) {
     if (separator === '\t') {
       const closing = rawLine.trimEnd().endsWith('|');
@@ -868,15 +957,13 @@ try {
   }
 
   // ── status-log append (transition ledger, read by funnel-velocity.mjs) ──
-  // Observation trail only: the tracker stays the source of truth for STATE,
-  // the ledger records WHEN transitions happened. A failed append is a warning,
-  // never a failure — the status write above already succeeded. Sibling of the
-  // tracker file so CAREER_OPS_TRACKER redirects (tests, custom layouts) keep
-  // the ledger next to the tracker it describes. Inside the lock window, so
-  // concurrent writers can't interleave lines.
+  // The ledger records WHEN a transition happened. A status that is not in the
+  // ledger cannot be undone, so a failed append puts the old line back and the
+  // command fails. Sibling of the tracker file so CAREER_OPS_TRACKER redirects
+  // (tests, custom layouts) keep the ledger next to the tracker it describes.
+  // Inside the lock window, so concurrent writers can't interleave lines.
   // An undo retracts the entry it selected even when that entry left the
   // status as it was (Applied → Applied), or the next undo would pick it again.
-  // The retraction is the undo, so a failed append puts the old status back.
   if (undone && !flags.dryRun) {
     statusLogged = appendStatusTransition(APPS_FILE, {
       num: target.num,
@@ -905,20 +992,42 @@ try {
     // (#2932, mirroring #2765). status-log.tsv is what funnel-velocity reads for
     // time-between-stages, so a future-dated transition skews the interval it
     // measures rather than just looking odd in the file.
+    // Notes the user wrote, or --note, that already say "Applied YYYY-MM-DD"
+    // own the cadence. The log then records this edit. Text moved out of the
+    // old status cell is not one of those notes. With no Applied date in
+    // what remains, the log keeps the day that was on the cell.
+    let ledgerDate = flags.on ?? localToday();
+    if (!flags.on && cellAppliedDate) {
+      const { parseAppliedDate } = await import('./followup-cadence.mjs');
+      if (!parseAppliedDate(authoredNotes)) ledgerDate = cellAppliedDate;
+    }
+    const movedNote = movedStatus && !/[\t\r\n]/.test(movedStatus) ? `${MOVED_STATUS_NOTE}${movedStatus}` : '';
     statusLogged = appendStatusTransition(APPS_FILE, {
       num: target.num,
-      date: flags.on ?? localToday(),
+      date: ledgerDate,
       from: ledgerState(oldStatus),
       to: newStatus,
       source: flags.source ?? 'set-status',
+      note: movedNote,
     });
+    if (!statusLogged) {
+      let restored = false;
+      lines[target.lineIdx] = rawLine;
+      try {
+        writeFileAtomic(APPS_FILE, lines.join('\n'));
+        restored = true;
+        statusChanged = false;
+      } catch { /* reported below */ }
+      failWith(EXIT_USAGE, 'status-not-logged', restored
+        ? `Could not write the status log for #${target.num}, so it stays ${oldStatus}`
+        : `Could not write the status log for #${target.num}, and could not put it back to ${oldStatus}; it now reads ${newStatus}`);
+    }
   }
-  // A dashboard call that received the partial-success error above can retry
-  // the same Applied action. The tracker is already Applied, so there is no
-  // normal transition to log; append one correction observation only when the
-  // effective timeline does not already end at Applied. This is append-only
-  // and idempotent, and the correction source is folded by funnel-velocity.mjs
-  // onto the repaired stage.
+  // --repair-status-log is for a tracker that is already Applied while the
+  // ledger does not end at Applied. A failed append above puts the row back,
+  // so the retry is an ordinary transition and does not reach this branch.
+  // The correction is append-only and idempotent, and funnel-velocity.mjs
+  // folds that source onto the repaired stage.
   if (flags.repairStatusLog && !statusChanged && newStatus === 'Applied' && !flags.dryRun) {
     const logPath = statusLogPath(APPS_FILE);
     const timeline = [];
@@ -1002,20 +1111,36 @@ const changed = statusChanged || noteChanged;
 // AFTER the tracker lock is released, deliberately: the seeder re-reads the
 // row this run just wrote (lib/status-hooks.mjs has the rest of the why).
 //
-// A seeding failure NEVER fails the status change. The write has already
-// committed and the caller's exit code is about that write — same policy as
-// the status-log append above.
+// A seeding failure NEVER fails a status that already landed in the tracker
+// and the ledger. The caller's exit code is about that write.
 let followupSeeded = null;
 if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied') {
+  if (flags.repairFollowup && !statusChanged) authoredNotes = await notesForRepair(target.num, authoredNotes);
   followupSeeded = await seedFollowupOnApplied(target.num, {
     trackerPath: APPS_FILE,
-    // --on is the day the user says the application was sent. Without it,
-    // a fresh transition passes today as the status-change date, which
-    // resolveAppliedDate ranks below an "Applied YYYY-MM-DD" in the notes and
-    // above the evaluation-date column. A repair retry passes neither,
-    // because the apply happened on an earlier run.
-    date: flags.on,
-    statusChangeDate: statusChanged ? localToday() : undefined,
+    // --on is the only explicit date. An Applied date in the notes the user
+    // wrote, or in --note, still outranks the cell. Text moved out of the old
+    // status cell is left out above, including on a repair. The cell day is
+    // the status-change date. A fresh transition passes today. A repair passes
+    // neither.
+    date: flags.on || undefined,
+    authoredNotes,
+    statusChangeDate: cellAppliedDate || (statusChanged ? localToday() : undefined),
+    dryRun: flags.dryRun,
+    quiet: flags.json,
+  });
+}
+
+// An undo that takes the row back out of Applied takes back the pin that move
+// seeded. Left in place, the next move into Applied finds it, reports
+// already-seeded and keeps the old date. Same lock order and failure policy as
+// the seeding above.
+let followupRetracted = null;
+if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
+  followupRetracted = await retractFollowupOnUndo(target.num, {
+    trackerPath: APPS_FILE,
+    since: undone.date,
+    authoredNotes,
     dryRun: flags.dryRun,
     quiet: flags.json,
   });
@@ -1058,6 +1183,7 @@ const result = {
   ...(undone ? { undone: { from: undone.from, to: undone.to, date: undone.date } } : {}),
   ...(!undone && statusChanged && newStatus === 'Applied' ? { followupSeedCandidate: true } : {}),
   ...(followupSeeded ? { followupSeeded } : {}),
+  ...(followupRetracted ? { followupRetracted } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
   ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),
@@ -1065,8 +1191,10 @@ const result = {
   tracker: APPS_FILE,
 };
 
-const oldLabel = resolveCanonicalState(oldStatus, states);
-if (!undone && statusChanged && !flags.dryRun && states.find(s => s.label === oldLabel)?.terminal) {
+const oldLabel = resolveCanonicalState(stripStatusDecoration(oldStatus), states);
+// Only a change of state reopens: dropping the date from `Rejected 2026-09-01`
+// by setting Rejected again rewrites the cell but leaves the state where it was.
+if (!undone && statusChanged && !flags.dryRun && oldLabel !== newStatus && states.find(s => s.label === oldLabel)?.terminal) {
   console.warn(`⚠ #${target.num} was ${oldLabel}, a terminal state. Reopened as ${newStatus}.`);
 }
 

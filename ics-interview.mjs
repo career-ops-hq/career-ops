@@ -109,13 +109,24 @@ export function unescapeText(value) {
   return String(value ?? '').replace(/\\([nN,;\\])/g, (_, c) => (c === 'n' || c === 'N' ? '\n' : c));
 }
 
-/** Parse an iCalendar DURATION (PT45M, PT1H30M, P1D, P1W, -PT15M) into minutes, or null. */
-export function parseDurationMinutes(value) {
-  const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(String(value ?? '').trim());
-  if (!m || value.trim().length <= 1) return null;
+function parseDuration(value) {
+  const text = String(value ?? '').trim();
+  const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(text);
+  if (!m) return null;
   const [, sign, w, d, h, mi, s] = m;
-  const total = (Number(w || 0) * 7 + Number(d || 0)) * 1440 + Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60;
-  return (sign === '-' ? -1 : 1) * Math.round(total);
+  // "PT" and "P" carry no length, and a "T" must be followed by a time part.
+  if (w === undefined && d === undefined && h === undefined && mi === undefined && s === undefined) return null;
+  if (/T$/i.test(text)) return null;
+  const direction = sign === '-' ? -1 : 1;
+  const days = direction * (Number(w || 0) * 7 + Number(d || 0));
+  const timeMinutes = direction * Math.round(Number(h || 0) * 60 + Number(mi || 0) + Number(s || 0) / 60);
+  const nominalMinutes = days * 1440 + timeMinutes;
+  return Number.isFinite(nominalMinutes) ? { days, timeMinutes, nominalMinutes } : null;
+}
+
+/** Read a DURATION in nominal minutes, with no start date or time zone. */
+export function parseDurationMinutes(value) {
+  return parseDuration(value)?.nominalMinutes ?? null;
 }
 
 /**
@@ -181,12 +192,13 @@ const WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 function parseUtcOffset(value) {
   const m = /^([+-])(\d{2})(\d{2})(\d{2})?$/.exec(String(value ?? '').trim());
   if (!m) return null;
-  // Hours stop at 23, minutes at 59, and seconds at 60. A minute of 60 would
+  // Hours stop at 23, minutes at 59, and seconds at 59 (RFC 5545 §3.3.14: a
+  // UTC offset's seconds must not be 60). A minute or second of 60 would
   // still convert and hide a broken zone.
   const hour = Number(m[2]);
   const minute = Number(m[3]);
   const second = Number(m[4] ?? 0);
-  if (hour > 23 || minute > 59 || second > 60) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
   const sign = m[1] === '-' ? -1 : 1;
   return sign * (hour * 60 + minute + second / 60);
 }
@@ -267,7 +279,10 @@ function onsetIn(obs, year) {
   if (onset < first) return null;
   if (rule.until) {
     const u = rule.until;
-    const untilMs = Date.UTC(u.y, u.mo - 1, u.d, u.h, u.mi, u.s) + (u.kind === 'utc' ? offsetMinutesToMs(obs.from) : 0);
+    // A DATE-valued UNTIL bounds the whole named day, not its midnight (RFC 5545 3.3.10).
+    const untilMs = u.kind === 'date'
+      ? Date.UTC(u.y, u.mo - 1, u.d + 1) - 1
+      : Date.UTC(u.y, u.mo - 1, u.d, u.h, u.mi, u.s) + (u.kind === 'utc' ? offsetMinutesToMs(obs.from) : 0);
     if (onset > untilMs) return null;
   }
   return onset;
@@ -336,8 +351,13 @@ export function wallToInstant(d, zone) {
   const guess = Date.UTC(d.y, d.mo - 1, d.d, d.h, d.mi, d.s);
   // Sample both sides of a transition instead of letting the UTC guess choose
   // an arbitrary side. Offsets need not differ by a whole hour.
-  const offsets = new Set([-86400000, 0, 86400000].map(delta => offsetMs(guess + delta, zone)));
+  // Intl throws past the Date range (+/-8.64e15 ms): such a time has no instant.
+  const inRange = ms => Math.abs(ms) <= 8.64e15;
+  const samples = [guess - 86400000, guess, guess + 86400000];
+  if (!samples.every(inRange)) return null;
+  const offsets = new Set(samples.map(ms => offsetMs(ms, zone)));
   const candidates = [...offsets].map(offset => guess - offset);
+  if (!candidates.every(inRange)) return null;
   const matches = candidates.filter(ms => ms + offsetMs(ms, zone) === guess);
   // An overlap means two matches: use the first occurrence. A gap has none:
   // applying the pre-gap offset gives the later instant (RFC 5545 3.3.5).
@@ -353,6 +373,21 @@ export function formatInZone(ms, zone) {
 const pad = (n) => String(n).padStart(2, '0');
 const wallString = (d) => `${d.y}-${pad(d.mo)}-${pad(d.d)}T${pad(d.h)}:${pad(d.mi)}:${pad(d.s)}`;
 
+function zonedInstant(t, vtimezones) {
+  if (isValidZone(t.tzid)) return wallToInstant(t, t.tzid);
+  const observances = vtimezones.get(t.tzid);
+  return observances ? vtimezoneToInstant(t, observances) : null;
+}
+
+function addCalendarDays(t, days, vtimezones) {
+  const target = new Date(Date.UTC(t.y, t.mo - 1, t.d + days));
+  // Same floor as parseIcsDate: Date.UTC would read year 99 as 1999.
+  if (Number.isNaN(target.getTime()) || target.getUTCFullYear() < 1000) return null;
+  return zonedInstant({
+    ...t, y: target.getUTCFullYear(), mo: target.getUTCMonth() + 1, d: target.getUTCDate(),
+  }, vtimezones);
+}
+
 /**
  * Describe one parsed DTSTART/DTEND: the time as stated, plus its instant when
  * one can be established without assuming anything.
@@ -363,13 +398,8 @@ function describeTime(t, warnings, label, vtimezones = new Map()) {
   if (t.kind === 'utc') {
     out.epochMs = Date.UTC(t.y, t.mo - 1, t.d, t.h, t.mi, t.s);
   } else if (t.kind === 'zoned') {
-    const viaVtimezone = isValidZone(t.tzid) ? null : vtimezones.get(t.tzid);
-    const fromVtimezone = viaVtimezone ? vtimezoneToInstant(t, viaVtimezone) : null;
-    if (isValidZone(t.tzid)) {
-      out.epochMs = wallToInstant(t, t.tzid);
-    } else if (fromVtimezone !== null) {
-      out.epochMs = fromVtimezone;
-    } else {
+    out.epochMs = zonedInstant(t, vtimezones);
+    if (out.epochMs === null) {
       out.kind = 'unknown-tzid';
       warnings.push({ code: 'unknown-tzid', message: `${label} TZID "${t.tzid}" is not an IANA time zone this tool can read; the time is shown as written and not converted.` });
     }
@@ -427,7 +457,8 @@ export function parseIcs(text, { displayZone } = {}) {
 
   const vtimezones = parseVtimezones(text);
   const dtstartProp = get('DTSTART');
-  const start = describeTime(dtstartProp ? parseIcsDate(dtstartProp.value, dtstartProp.params) : null, warnings, 'DTSTART', vtimezones);
+  const startDate = dtstartProp ? parseIcsDate(dtstartProp.value, dtstartProp.params) : null;
+  const start = describeTime(startDate, warnings, 'DTSTART', vtimezones);
   if (!start) warnings.push({ code: 'no-start', message: dtstartProp ? `DTSTART "${dtstartProp.value}" is not readable.` : 'No DTSTART.' });
 
   const dtendProp = get('DTEND');
@@ -452,12 +483,24 @@ export function parseIcs(text, { displayZone } = {}) {
       durationMinutes = Math.round((Date.parse(`${end.local}Z`) - Date.parse(`${start.local}Z`)) / 60000);
     }
   } else if (start && !end && durProp) {
-    durationMinutes = parseDurationMinutes(durProp.value);
-    if (durationMinutes === null) warnings.push({ code: 'bad-duration', message: `DURATION "${durProp.value}" is not readable.` });
-    else if (start.kind !== 'date' && start.epochMs !== null) {
-      const epochMs = start.epochMs + durationMinutes * 60000;
-      end = { raw: null, kind: 'derived', tzid: start.tzid, local: null, utc: new Date(epochMs).toISOString().replace('.000Z', 'Z'), epochMs };
+    const duration = parseDuration(durProp.value);
+    durationMinutes = duration?.nominalMinutes ?? null;
+    if (duration && start.epochMs !== null) {
+      let epochMs = start.epochMs + durationMinutes * 60000;
+      if (start.kind === 'zoned' && duration.days !== 0) {
+        // RFC 5545 3.3.6 applies calendar days before elapsed time.
+        const calendarEnd = addCalendarDays(startDate, duration.days, vtimezones);
+        epochMs = calendarEnd === null ? NaN : calendarEnd + duration.timeMinutes * 60000;
+      }
+      const endDate = new Date(epochMs);
+      if (Number.isNaN(endDate.getTime())) {
+        durationMinutes = null;
+      } else {
+        durationMinutes = Math.round((epochMs - start.epochMs) / 60000);
+        end = { raw: null, kind: 'derived', tzid: start.tzid, local: null, utc: endDate.toISOString().replace('.000Z', 'Z'), epochMs };
+      }
     }
+    if (durationMinutes === null) warnings.push({ code: 'bad-duration', message: `DURATION "${durProp.value}" is not readable.` });
   } else if (start && !end) {
     warnings.push({ code: 'no-end', message: 'No DTEND or DURATION; the length is not stated in the .ics.' });
   }
@@ -505,6 +548,18 @@ const cell = (v) => {
   return s || DASH;
 };
 
+/** Format an invite's local times for the compact tracker row or the CLI summary. */
+function formatDisplayRange({ start, end }, style) {
+  const from = `${start.date} ${start.time}`;
+  if (!end) return `${from} ${start.abbr}`;
+
+  const sameDay = start.date === end.date;
+  const to = sameDay ? end.time : `${end.date} ${end.time}`;
+  if (start.abbr !== end.abbr) return `${from} ${start.abbr} - ${to} ${end.abbr}`;
+  if (style === 'row') return `${from}${sameDay ? '-' : ' - '}${to} ${start.abbr}`;
+  return `${from} ${start.abbr} - ${to}`;
+}
+
 /** Date/Time cell text for the row (never invents a time the .ics did not carry). */
 export function dateTimeCell(event) {
   if (!event?.start) return DASH;
@@ -512,11 +567,7 @@ export function dateTimeCell(event) {
   if (event.allDay) return `${s.local} (all-day, no time stated)`;
   if (s.kind === 'floating') return `${s.local.slice(0, 10)} ${s.local.slice(11, 16)} (no time zone)`;
   if (s.kind === 'unknown-tzid') return `${s.local.slice(0, 10)} ${s.local.slice(11, 16)} (unknown TZID ${s.tzid})`;
-  const d = event.display;
-  if (!d) return DASH;
-  let out = `${d.start.date} ${d.start.time}`;
-  if (d.end) out += d.end.date === d.start.date ? `-${d.end.time}` : ` - ${d.end.date} ${d.end.time}`;
-  return `${out} ${d.start.abbr}`;
+  return event.display ? formatDisplayRange(event.display, 'row') : DASH;
 }
 
 /**
@@ -609,12 +660,14 @@ function printSummary(r) {
   if (!e) {
     console.log('  No event could be read.');
   } else {
-    const line = (k, v) => console.log(`  ${k.padEnd(22)}${v ?? DASH}`);
+    // A label as wide as the column ("In America/Los_Angeles:") still gets one
+    // space before its value, so the two never run together.
+    const line = (k, v) => console.log(`  ${k.padEnd(Math.max(22, k.length + 1))}${v ?? DASH}`);
     line('Summary:', e.summary);
     line('Starts (as sent):', e.start ? `${e.start.local}${e.start.utc ? ' = ' + e.start.utc : ''}${e.start.tzid ? ' [' + e.start.tzid + ']' : ''} (${e.start.kind})` : null);
     line('Ends (as sent):', e.end ? `${e.end.local ?? DASH}${e.end.utc ? ' = ' + e.end.utc : ''}` : null);
     line('Length:', e.durationMinutes != null ? `${e.durationMinutes} min` : (e.allDay ? 'all-day' : 'not stated'));
-    line(`In ${r.displayZone.zone}:`, e.display ? `${e.display.start.date} ${e.display.start.time} ${e.display.start.abbr}${e.display.end ? ' - ' + e.display.end.time : ''}` : null);
+    line(`In ${r.displayZone.zone}:`, e.display ? formatDisplayRange(e.display, 'summary') : null);
     line('Meeting link:', e.meetingUrl);
     line('Location:', e.location);
     line('Organizer:', e.organizer);

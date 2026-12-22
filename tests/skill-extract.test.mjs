@@ -35,6 +35,30 @@ try {
     fail(`extractSkills Go handling => list=${s1d.has('Go')} prose=${s1e.has('Go')} hyphen=${s1f.has('Go')} punct=${s1g.has('Go')}`);
   }
 
+  // A sentence or list item that opens with the verb capitalizes it too ("Go
+  // above and beyond", "Go to market"), and so does a line that starts a new
+  // block. Followed by any other word, or inside a sentence, the capitalized
+  // name is still the language, and a line that goes on after "or" or "and",
+  // or a word after "e.g." or "i.e." in any letter case, is inside one. A list
+  // item after "and", or a sentence after "U.S.", still opens with the verb.
+  const goNamed = ['Go or Rust in production', '- Go, Python and SQL', 'Go is a plus.', '- Go tooling and modules',
+    'Python or Go to build backend services', 'Go above and beyond. Go or Rust in production',
+    'Python or\nGo to build backend services', 'Python or\r\nGo to build backend services', 'Kotlin and\nGo to build services',
+    'Kotlin and \nGo to build services', 'Use e.g. Go to build backend services', 'A compiled language, i.e. Go to build CLIs',
+    'Pick a compiled language. E.g. Go to build backend services', 'A compiled language, I.E. Go to build CLIs'];
+  const goVerbs = ['Go above and beyond for our customers', '- Go beyond the brief when it matters', '* Go the extra mile for a colleague',
+    'Be a champion for our customers. Go above and beyond.', '- Go to market strategy for new regions', '- Go live with the new system',
+    'Go To Market Lead', '## What we value\n- Go above and beyond for our customers',
+    'Responsibilities\nGo above and beyond for our customers', 'Sales Director\nGo above and beyond for our customers',
+    '- Mentor colleagues; and\n  - Go above and beyond', 'We hire across the U.S. Go above and beyond for our customers.'];
+  const goMissed = goNamed.filter(text => !extractSkills(text).has('Go'));
+  const goLeaks = goVerbs.filter(text => extractSkills(text).has('Go'));
+  if (goMissed.length === 0 && goLeaks.length === 0) {
+    pass('extractSkills Go pass: a sentence, list item or line that opens "Go above", "Go beyond", "Go the", "Go to" or "Go live" is the verb, also after "U.S." and as a list item after "and"; the language still counts after it, inside a sentence, on a line that goes on after "or"/"and", and after "e.g." or "i.e." in any letter case');
+  } else {
+    fail(`Go verb openers => missed=${goMissed.join(' | ')} leaked=${goLeaks.join(' | ')}`);
+  }
+
   // lowercase mentions of mixed-case skills resolve to canonical casing
   const s1c = extractSkills('familiar with graphql, pytorch and postgresql');
   if (['GraphQL', 'PyTorch', 'PostgreSQL'].every(x => s1c.has(x))) pass('extractSkills lowercase mentions resolve to canonical casing');
@@ -467,6 +491,108 @@ try {
   const ftLeaks = fineTuningProse.filter(text => extractSkills(text).has('Fine-tuning'));
   if (ftLeaks.length === 0) pass('extractSkills does not read fine-tuning of funnels, bids, queries, Spark jobs, dbt and attribution models, or a label over prose as the ML skill');
   else fail(`Fine-tuning prose leak => ${ftLeaks.join(' | ')}`);
+
+  // Work tools, Oracle and Machine Learning (2026-12-03). Same two halves as the
+  // tables above: recognized in any case, and canonicalized to the display form,
+  // so a posting's "JIRA" and a CV's "jira" meet.
+  const toolCases = [
+    ['jira', 'Jira'], ['JIRA', 'Jira'], ['figma', 'Figma'], ['linux', 'Linux'],
+    ['git', 'Git'], ['GIT', 'Git'], ['oracle', 'Oracle'],
+    ['machine learning', 'Machine Learning'], ['Machine learning', 'Machine Learning'],
+  ];
+  const toolFailures = [];
+  for (const [raw, display] of toolCases) {
+    const found = extractSkills(`Requires ${raw} experience.`);
+    if (!found.has(display)) toolFailures.push(`extract "${raw}" => ${[...found].join(',') || '(none)'}`);
+    if (canonicalize(raw) !== display) toolFailures.push(`canonicalize("${raw}") => ${canonicalize(raw)}`);
+  }
+  if (toolFailures.length === 0) pass(`extractSkills covers all ${toolCases.length} work-tool, Oracle and Machine Learning spellings (recognition + canonical form)`);
+  else fail(`work-tool coverage => ${toolFailures.join(' | ')}`);
+
+  // 'Git' must not fire inside 'GitHub' or 'GitLab', as 'SEM' must not inside
+  // 'SEMrush', and the two CI tokens still match whole.
+  const gitHosts = extractSkills('Code on GitHub and GitLab; GitHub Actions and GitLab CI pipelines');
+  if (!gitHosts.has('Git') && gitHosts.has('GitHub Actions') && gitHosts.has('GitLab CI')) {
+    pass('extractSkills does not read GitHub or GitLab as Git, and still matches GitHub Actions and GitLab CI');
+  } else {
+    fail(`Git boundary => ${[...gitHosts].join(',')}`);
+  }
+
+  // 'Excel' is case-sensitive, like 'Go' and 'SAFe': the spreadsheet counts in a
+  // list or a sentence, the verb never does, nor a longer word that starts with
+  // it, and canonicalize() leaves "excel" alone so the verb cannot come back
+  // through it. A sentence or list item that opens "Excel at" or "Excel in" is
+  // the verb as well, also after "U.S." and as a list item after "and"; after a
+  // noun, "at" and "in" leave the spreadsheet alone, and so do a line that goes
+  // on after "and", a word after "e.g." or "E.G.", and an explicit proficiency
+  // level in a bulleted continuation.
+  const excelNamed = ['Advanced Excel (pivot tables, VLOOKUP)', 'Microsoft Excel, Word', 'MS-Excel', 'Reporting in Excel.',
+    'Skills: Excel, SQL', 'Microsoft Excel at an advanced level', 'Excel integration with Power BI',
+    'Excel at stakeholder management. Reporting in Excel.', 'Microsoft Word and\nExcel at an advanced level',
+    'Office tools, e.g. Excel at an advanced level', 'Office tools, E.G. Excel at an advanced level',
+    'Microsoft Word and\n• Excel at an advanced level',
+    'Microsoft Word or\r\n  - Excel at a basic level (pivot tables)',
+    'Microsoft Word and\n• Excel at an advanced level\nof proficiency',
+    '- Excel at an advanced level of proficiency',
+    '- Excel at a basic level\r\n  OF PROFICIENCY',
+    '- Excel at an advanced level, especially in creating pivot tables',
+    '- Excel at an advanced level, especially in creating\npivot tables',
+    '- Excel at an advanced level, especially in creating pivot\r\n  tables',
+    '- Excel at an advanced level of proficiency in\ncreating workbooks',
+    '- Excel at an advanced level of proficiency with e.g. pivot tables',
+    '- Excel at an advanced level of proficiency in I.E. building workbooks',
+    '- Excel at intermediate level; Power BI is a plus', '- Excel at expert level.',
+    '- Excel at an advanced level\n- Of the reporting tools, Power BI is optional.'];
+  const excelProse = ['You will excel in a fast-paced environment', 'Do you excel under pressure?', 'Ambition to excel', 'Excellent written communication',
+    'Excel at stakeholder management', 'Our team is growing. Excel in a fast-paced environment', '## Requirements\n- Excel in a fast-paced environment',
+    'Worked with clients in the U.S. Excel at stakeholder management.', '- Mentor colleagues; and\n- Excel in a fast-paced environment',
+    'Mentor colleagues and\n• Excel at stakeholder management',
+    '- Excel at an advanced level of stakeholder management',
+    '- Excel at an advanced level\nof stakeholder management',
+    '- Excel at an advanced level, especially in stakeholder management',
+    '- Excel at an advanced level, especially in coordinating teams\n- Create pivot tables',
+    '- Excel at an advanced level, especially in coordinating teams\n2) Create pivot tables',
+    '- Excel at an advanced level of proficiency in stakeholder management',
+    '- Excel at an advanced level of proficiency with e.g. stakeholder management. Pivot tables are a plus.',
+    '- Excel at an advanced level of proficiency\r\n  in stakeholder management',
+    '- Excel at an advanced level of proficiency, especially in coordinating teams',
+    '- Excel at an advanced level;\r\n  Particularly at coordinating teams',
+    '- Excel at an advanced level  \r\n  Of stakeholder management'];
+  const excelMissed = excelNamed.filter(text => !extractSkills(text).has('Excel'));
+  const excelLeaks = excelProse.filter(text => extractSkills(text).has('Excel'));
+  if (excelMissed.length === 0 && excelLeaks.length === 0 && canonicalize('excel') === 'excel' && canonicalize('Excel') === 'Excel') {
+    pass('extractSkills Excel pass: the capitalized spreadsheet counts, including proficiency phrases; verb openers and "Excellent" do not');
+  } else {
+    fail(`Excel handling => missed=${excelMissed.join(' | ')} leaked=${excelLeaks.join(' | ')} canonicalize(excel)=${canonicalize('excel')}`);
+  }
+
+  // 'Agile' stays out (see the note above EXCEL_SKILL_PATTERN in
+  // skill-extract.mjs). Whatever form it takes later, the adjective and the
+  // flexible-working term are not the method.
+  const agileProse = ['We are driven to be agile and adaptable', 'Flexible hours with potential for agile working'];
+  const agileLeaks = agileProse.filter(text => extractSkills(text).has('Agile'));
+  if (agileLeaks.length === 0) pass('extractSkills does not read "agile and adaptable" or "agile working" as the Agile method');
+  else fail(`Agile prose leak => ${agileLeaks.join(' | ')}`);
+
+  // End to end in jd-skill-gap: a requirement that opens with one of these names
+  // keeps it (the sentence-opener rule only drops words the vocabulary does not
+  // know), and "Machine Learning" is one skill, not "Machine" and "Learning".
+  const { extractJdSkills } = await import(pathToFileURL(join(ROOT, 'jd-skill-gap.mjs')).href);
+  const toolBullets = '## Requirements\n- Jira experience preferred\n- Linux administration\n- Git workflows\n- Oracle databases\n- Excel modelling skills\n- Machine Learning and Python\n';
+  const toolSkills = extractJdSkills(toolBullets);
+  const toolWanted = ['Jira', 'Linux', 'Git', 'Oracle', 'Excel', 'Machine Learning', 'Python'];
+  if (JSON.stringify(toolSkills) === JSON.stringify(toolWanted)) pass('jd-skill-gap keeps a requirement\'s opening tool name and reads "Machine Learning" whole');
+  else fail(`jd-skill-gap tool bullets => ${JSON.stringify(toolSkills)}`);
+
+  // A CV that only uses the verb no longer supports the spreadsheet: before the
+  // Excel pass, jd-skill-gap's word search found "excel" in this line.
+  const verbCv = classifySkillGaps(['Excel'], '## Experience\n- I excel at stakeholder management.\n');
+  const listCv = classifySkillGaps(['Excel'], '## Skills\n- Excel, SQL\n');
+  if (verbCv.gap.includes('Excel') && listCv.existing.includes('Excel')) {
+    pass('jd-skill-gap does not count the verb "excel" on a CV as the Excel skill, and still finds "Excel" in a Skills list');
+  } else {
+    fail(`jd-skill-gap Excel on a CV => verb ${JSON.stringify(verbCv)} list ${JSON.stringify(listCv)}`);
+  }
 
   // empty / falsy input
   if (extractSkills('').size === 0 && extractSkills(null).size === 0) pass('extractSkills returns an empty set for empty/null input');

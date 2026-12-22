@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendContact, VALID_TYPES } from './contact-extract.mjs';
@@ -10,13 +10,12 @@ import { isRealCalendarDate } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { machineSummaryStart } from './lib/machine-summary-section.mjs';
+import { machineSummaryFence } from './lib/machine-summary-section.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { parseMarkdownLinks, parseTrackerRow, resolveColumns } from './tracker-parse.mjs';
+import { parseMarkdownLinks, parseTrackerRow, resolveColumns, trackerRowIdentity } from './tracker-parse.mjs';
 import { acquireTrackerLock, resolveWorkspaceRoot, trackerLockDirFor, writeFileAtomic } from './tracker-utils.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
-const FENCE = /^(##[ \t]*Machine Summary[ \t]*\n+```(?:yaml|yml)?[ \t]*\n)([\s\S]*?)(\n```)/i;
 
 const KNOWN_FLAGS = ['--app', '--dealbreaker', '--contact-name', '--contact-email', '--contact-type', '--next', '--why', '--help', '-h'];
 const VALUE_FLAGS = ['--app', '--dealbreaker', '--contact-name', '--contact-email', '--contact-type', '--next', '--why'];
@@ -109,8 +108,10 @@ function normalizePlan(plan) {
   return { appNum: plan.appNum, dealbreaker, contacts, nextDate, nextWhy };
 }
 
-function replaceEntry(yamlBody, key, entry) {
+function replaceEntry(yamlBody, key, written) {
   const lines = yamlBody.split('\n');
+  // A CRLF report keeps CRLF on the lines written into it.
+  const entry = /\r$/.test(lines[0]) ? written.map((line) => `${line}\r`) : written;
   const idx = lines.findIndex((line) => line.startsWith(`${key}:`));
   if (idx === -1) return `${yamlBody}${yamlBody.endsWith('\n') ? '' : '\n'}${entry.join('\n')}`;
   let end = idx + 1;
@@ -121,7 +122,33 @@ function replaceEntry(yamlBody, key, entry) {
 }
 
 function hardStops(summary) {
+  // A hard_stops value that is present but is not a list cannot be read as one:
+  // appending to it would replace the stored text with a one-item list and report
+  // success, so it is refused and left for a person to correct.
+  if (summary?.hard_stops != null && !Array.isArray(summary.hard_stops)) {
+    planError('BAD_PLAN', 'hard_stops is not a list, so it cannot be appended to; fix it in the report by hand');
+  }
   return Array.isArray(summary?.hard_stops) ? summary.hard_stops.map((item) => String(item)) : [];
+}
+
+// The summary fields two writers can each change: a confirmed dealbreaker here,
+// a closure marker from the job-facts cache. A write that would drop the other's
+// change is refused rather than applied.
+export function summaryState(markdown) {
+  const fence = machineSummaryFence(markdown);
+  if (!fence) return null;
+  let summary = null;
+  try {
+    summary = loadYaml(fence.body);
+  } catch {
+    return null;
+  }
+  const cache = summary && typeof summary.job_facts_cache === 'object' && summary.job_facts_cache !== null ? summary.job_facts_cache : {};
+  return JSON.stringify({
+    final_decision: summary?.final_decision ?? null,
+    hard_stops: Array.isArray(summary?.hard_stops) ? summary.hard_stops : [],
+    invalidated_at: cache.invalidated_at ?? null,
+  });
 }
 
 function rewriteSummary(yamlBody, summary, sentence) {
@@ -146,19 +173,36 @@ function parseSummary(yamlBody) {
 }
 
 function applyReport(report, sentence) {
-  const start = machineSummaryStart(report);
-  const fence = start >= 0 ? report.slice(start).match(FENCE) : null;
+  const fence = machineSummaryFence(report);
   if (!fence) planError('BAD_PLAN', 'the report has no Machine Summary YAML');
-  const summary = parseSummary(fence[2]);
+  const summary = parseSummary(fence.body);
   if (summary == null || typeof summary !== 'object' || Array.isArray(summary)) {
     planError('BAD_PLAN', 'the Machine Summary YAML is not a mapping');
   }
-  const nextYaml = rewriteSummary(fence[2], summary, sentence);
+  // A summary written as JSON is rewritten as JSON: line surgery on a JSON
+  // object produces a document that does not parse (#8921).
+  if (fence.body.trim().startsWith('{')) {
+    const next = { ...summary };
+    if (String(summary.final_decision ?? '').trim() !== 'Skip') next.final_decision = 'Skip';
+    const stops = hardStops(summary);
+    if (!stops.includes(sentence)) next.hard_stops = [...stops, sentence];
+    const crlf = /\r\n$/.test(report.slice(0, fence.start));
+    const eol = crlf ? '\r\n' : '\n';
+    // The body ends with the \r of its last line, which the closing fence's
+    // line break completes: the rebuilt body has to end the same way.
+    const jsonBody = JSON.stringify(next, null, 2).split('\n').join(eol) + (crlf ? '\r' : '');
+    const written = parseSummary(jsonBody);
+    if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {
+      planError('BAD_PLAN', 'the Machine Summary could not be rewritten safely; edit final_decision and hard_stops by hand');
+    }
+    return report.slice(0, fence.start) + jsonBody + report.slice(fence.end);
+  }
+  const nextYaml = rewriteSummary(fence.body, summary, sentence);
   const written = parseSummary(nextYaml);
   if (written?.final_decision !== 'Skip' || !hardStops(written).includes(sentence)) {
     planError('BAD_PLAN', 'the Machine Summary could not be rewritten safely; edit final_decision and hard_stops by hand');
   }
-  return report.slice(0, start) + `${fence[1]}${nextYaml}${fence[3]}` + report.slice(start + fence[0].length);
+  return report.slice(0, fence.start) + nextYaml + report.slice(fence.end);
 }
 
 function reportPathFor(row, workspaceRoot) {
@@ -177,17 +221,20 @@ function reportPathFor(row, workspaceRoot) {
 function loadRow(appsFile, appNum) {
   if (!existsSync(appsFile)) planError('BAD_PLAN', `tracker not found at ${appsFile}`);
   const lines = readFileSync(appsFile, 'utf8').split('\n');
-  const colmap = resolveColumns(lines);
-  const row = lines.map((line) => parseTrackerRow(line, colmap)).find((item) => item?.num === appNum);
-  if (!row) planError('BAD_PLAN', `application #${appNum} is not in the tracker`);
-  return row;
+  const parseOptions = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, parseOptions);
+  const rows = lines.map((line) => parseTrackerRow(line, colmap, parseOptions)).filter((item) => item?.num === appNum);
+  if (rows.length === 0) planError('BAD_PLAN', `application #${appNum} is not in the tracker`);
+  if (rows.length > 1) planError('BAD_PLAN', `application #${appNum} appears more than once in the tracker`);
+  return rows[0];
 }
 
-function appendDealbreakerNote(appNum, status, sentence, root, { dryRun = false } = {}) {
+function appendDealbreakerNote(appNum, identity, sentence, root, { dryRun = false } = {}) {
   const stdout = execFileSync(process.execPath, [
     join(CODE_ROOT, 'set-status.mjs'),
     '--row', String(appNum),
-    status,
+    '--keep-status',
+    '--expect-row', identity,
     '--note', `Dealbreaker: ${sentence}`,
     '--json',
     ...(dryRun ? ['--dry-run'] : []),
@@ -199,9 +246,9 @@ function appendDealbreakerNote(appNum, status, sentence, root, { dryRun = false 
   return JSON.parse(stdout).changed === true;
 }
 
-function checkDealbreakerNote(appNum, status, sentence, root) {
+function checkDealbreakerNote(appNum, identity, sentence, root) {
   try {
-    appendDealbreakerNote(appNum, status, sentence, root, { dryRun: true });
+    appendDealbreakerNote(appNum, identity, sentence, root, { dryRun: true });
   } catch (err) {
     const detail = String(err.stderr || err.message).replace(/^❌\s*/, '').trim();
     planError('BAD_PLAN', `set-status.mjs would not add the tracker note: ${detail}`);
@@ -217,31 +264,70 @@ export async function applyDebriefSync(plan) {
   let wrote = false;
   try {
     const row = loadRow(appsFile, normalized.appNum);
-    const status = row.status.trim();
+    const identity = trackerRowIdentity(row);
     const company = row.company.trim();
     if (normalized.contacts.length > 0 && !company) {
       planError('BAD_PLAN', 'the tracker row has no company to store with the contact');
     }
-    if (normalized.dealbreaker && !status) {
+    if (normalized.dealbreaker && !row.status.trim()) {
       planError('BAD_PLAN', 'the tracker row has no status to keep while recording the dealbreaker');
     }
     if (normalized.dealbreaker) {
       const reportPath = reportPathFor(row, resolveWorkspaceRoot(appsFile));
+      // The replacement is built from the report as it is now, under the same
+      // lock the job-facts invalidation takes: a copy read before the lock could
+      // be stale, and writing it would drop a change made in between.
       const original = readFileSync(reportPath, 'utf8');
       const next = applyReport(original, normalized.dealbreaker);
-      checkDealbreakerNote(normalized.appNum, status, normalized.dealbreaker, root);
+      checkDealbreakerNote(normalized.appNum, identity, normalized.dealbreaker, root);
       if (next !== original) {
-        writeFileAtomic(reportPath, next);
+        // The report may be owner-only: the replacement inode has to keep its
+        // mode, or the write widens access to candidate-fit content.
+        const mode = statSync(reportPath).mode & 0o777;
+        writeFileAtomic(reportPath, next, { mode });
         wrote = true;
       }
     }
-    prepared = { status, company };
+    prepared = { identity, company };
   } finally {
     lock.release();
   }
 
   if (normalized.dealbreaker) {
-    if (appendDealbreakerNote(normalized.appNum, prepared.status, normalized.dealbreaker, root)) wrote = true;
+    // The report is already changed at this point. The note writer takes the
+    // shared lock, and a cache sweep can hold it, so the append is retried
+    // before the run gives up: the dealbreaker is saved either way, and the
+    // failure has to say the note is owed rather than look like a clean run.
+    let noteAdded = false;
+    let settled = false;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3 && !settled; attempt += 1) {
+      try {
+        // A no-op is a success: the note is already on the row, which is what a
+        // retry after an interruption finds.
+        noteAdded = appendDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root);
+        settled = true;
+        lastError = null;
+      } catch (error) {
+        lastError = error;
+        const stderr = String(error.stderr || '');
+        if (!/lock|busy|timed out/i.test(stderr)) break;
+        // The row can be reassigned between attempts: the note belongs to this
+        // application, so the row identity is checked again before replaying it.
+        try {
+          checkDealbreakerNote(normalized.appNum, prepared.identity, normalized.dealbreaker, root);
+        } catch (identityError) {
+          lastError = identityError;
+          break;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * (attempt + 1));
+      }
+    }
+    if (lastError && !settled) {
+      const detail = String(lastError.stderr || lastError.message).replace(/^❌\s*/, '').trim();
+      planError('BAD_PLAN', `the dealbreaker was saved to the report, but its tracker note was not added: ${detail}. Run the command again to add the note.`);
+    }
+    if (noteAdded) wrote = true;
   }
   const contactsPath = join(root, 'data', 'contacts.tsv');
   for (const contact of normalized.contacts) {

@@ -11,6 +11,8 @@ Verwende `modes/de/`, wenn mindestens eine der folgenden Bedingungen zutrifft:
 - Du brauchst Antworten und Anschreiben in **natürlichem Tech-Deutsch**, nicht maschinenübersetzt
 - Du musst mit **DACH-spezifischen Vertragselementen** umgehen: 13. Monatsgehalt, Probezeit, Kündigungsfrist, AGG, Tarifvertrag, Festanstellung vs. Freelance, VWL, bAV, Arbeitszeugnisse
 
+> **Österreich:** Die Marktregeln in `_shared.md` beschreiben Deutschland. Für Stellen bei Arbeitgebern in Österreich (14 Gehälter, KV-Mindestgehalt im Inserat, Probemonat) gibt es `modes/at/`, siehe `modes/at/README.md`.
+
 Wenn die meisten deiner Stellenanzeigen auf Englisch sind, bleib bei den Standard-Modi unter `modes/`. Die englischen Modi greifen automatisch zu deutschen Anzeigen, sobald Claude sie als deutschsprachig erkennt — aber sie kennen die DACH-Marktbesonderheiten nicht im selben Detail.
 
 ## Wie aktivieren?
@@ -39,24 +41,21 @@ language:
   modes_dir: modes/de
 ```
 
-Erinnere Claude in deiner ersten Session daran, dieses Feld zu respektieren ("Schau in `profile.yml`, ich habe `language.modes_dir` gesetzt"). Ab dann nimmt Claude automatisch die deutschen Modi.
-
-> Hinweis: Das `language.modes_dir`-Feld ist eine Konvention dieser PR, kein hartcodiertes Schema. Wenn die Maintainer es anders strukturieren wollen, kann das Feld jederzeit umbenannt werden.
+Der career-ops-Router liest `language.modes_dir` in jeder Session aus `config/profile.yml` und lädt die Modi aus `modes/de/` selbst. Du musst Claude nicht daran erinnern.
 
 ## Was ist übersetzt?
 
-Diese erste Iteration deckt die vier Modi mit dem höchsten Hebel ab:
+Diese erste Iteration deckt die Modi mit dem höchsten Hebel ab:
 
 | Datei | Übersetzt aus | Zweck |
 |-------|---------------|-------|
 | `_shared.md` | `modes/_shared.md` (EN) | Geteilter Kontext, Archetypen, globale Regeln, DACH-Markt-Spezifika |
-| `angebot.md` | `modes/oferta.md` (ES) | Vollständige Bewertung einer einzelnen Stellenanzeige (Blöcke A-H) |
+| `angebot.md` | `modes/oferta.md` (EN) | Vollständige Bewertung einer einzelnen Stellenanzeige (Blöcke A-H) |
 | `bewerben.md` | `modes/apply.md` (EN) | Live-Assistent fürs Bewerbungsformular |
-| `pipeline.md` | `modes/pipeline.md` (ES) | URL-Inbox / Second Brain für gesammelte Stellenanzeigen |
+| `pipeline.md` | `modes/pipeline.md` (EN) | URL-Inbox / Second Brain für gesammelte Stellenanzeigen |
+| `interview/` | `modes/interview/` (EN) | Interviews: Vorbereitungsplan, Übungsfragen mit Feedback, Nachbesprechung |
 
-Die übrigen Modi (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) sind absichtlich nicht in diesem PR dabei. Sie funktionieren weiter über die EN/ES-Originale, weil ihr Inhalt zu großen Teilen aus Tooling, Pfaden und Konfigurationskommandos besteht — diese sollen sprachunabhängig bleiben.
-
-Wenn die Community die deutschen Modi annimmt, werden weitere Modi in einem Folge-PR übersetzt.
+Die übrigen Modi (`scan`, `batch`, `pdf`, `tracker`, `auto-pipeline`, `deep`, `contacto`, `ofertas`, `project`, `training`) sind nicht übersetzt. Sie laufen über die englischen Originale in `modes/`, weil ihr Inhalt zu großen Teilen aus Tooling, Pfaden und Konfigurationskommandos besteht — diese sollen sprachunabhängig bleiben.
 
 ## Was bleibt englisch?
 

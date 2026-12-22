@@ -25,24 +25,28 @@ const MAX_JOBS = 500; // generous cap; the board is tiny
 
 /** @param {string} s */
 function clean(s) {
-  return decodeEntities(s.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(s.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 /** Resolve the vacancy-list URL from api:/careers_url; default the DE list. */
 export function resolveListUrl(entry) {
-  const raw = entry.api || entry.careers_url || '';
+  if (!entry || typeof entry !== 'object') return null;
+  const rawApi = typeof entry.api === 'string' ? entry.api.trim() : '';
+  const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url.trim() : '';
+  const raw = rawApi || rawCareers;
+  if (!raw) return null;
   let u;
   try {
     u = new URL(raw);
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  const host = u.host.toLowerCase();
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
+  const host = u.hostname.replace(/\.+$/, '').toLowerCase();
   if (host !== 'heckler-koch.com' && !host.endsWith('.heckler-koch.com')) return null;
   // The apex 301s to www and http 301s to https (same registrable domain). Pin
   // both here so the transport's redirect:'error' never refuses a URL detect() accepts.
-  if (host === 'heckler-koch.com') u.host = 'www.heckler-koch.com';
+  u.hostname = host === 'heckler-koch.com' ? 'www.heckler-koch.com' : host;
   u.protocol = 'https:';
   // A Stellenangebote path passes through; anything else on the host defaults.
   if (/Stellenangebote/i.test(u.pathname)) return `${u.origin}${u.pathname}`;
@@ -80,19 +84,19 @@ export default {
   id: 'hecklerkoch',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
-    return resolveListUrl({ api: url }) ? { url } : null;
+    const url = resolveListUrl(entry);
+    return url ? { url } : null;
   },
 
   async fetch(entry, ctx) {
     const listUrl = resolveListUrl(entry);
-    if (!listUrl) throw new Error(`hecklerkoch: cannot resolve vacancy list for ${entry.name}`);
-    const html = await ctx.fetchText(listUrl, { headers: { accept: 'text/html' } });
+    if (!listUrl) throw new Error(`hecklerkoch: cannot resolve vacancy list for ${entry?.name}`);
+    const company = typeof entry?.name === 'string' && entry.name.trim() ? entry.name : 'Heckler & Koch';
+    const html = await ctx.fetchText(listUrl, { headers: { accept: 'text/html' }, redirect: 'error' });
     const rows = parseListing(html);
     const jobs = [];
     for (const row of rows) {
-      jobs.push({ title: row.title, url: row.url, company: entry.name, location: '' });
+      jobs.push({ title: row.title, url: row.url, company, location: '' });
       if (jobs.length >= MAX_JOBS) break;
     }
     return jobs;

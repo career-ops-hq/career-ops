@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { writeTempPortals, cleanupTempPortals } from "./portals";
 import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
-import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { getProfilePath, coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { titleFit } from "@/lib/title-fit.mjs";
 import { resolveScanTimeoutMs, scanTimeoutMessage } from "./scan-timeout.mjs";
 import { ATS_LABEL, ATS_SOURCES, type AtsSource, type DiscoveredOffer, type ExploreFilters, type FitBand, type ScanEvent } from "@/lib/explore";
@@ -57,7 +57,7 @@ function firstMatch(title: string, positives: string[]): string | undefined {
  */
 export function loadProfileTargets(): string[] {
   try {
-    const doc = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const doc = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return profileTargetKeywords(doc && typeof doc === "object" ? (doc as Record<string, unknown>) : null);
   } catch {
     return [];
@@ -165,7 +165,7 @@ type ScanJson = {
 // the default (a broken config must not block scanning).
 export function readScanTimeoutMs(): number {
   try {
-    const parsed = yaml.load(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
+    const parsed = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
     return resolveScanTimeoutMs(parsed);
   } catch {
     return resolveScanTimeoutMs(undefined);
@@ -206,7 +206,7 @@ function runScanner(
 
     const child = spawn(process.execPath, args, {
       cwd: resolveCodeRoot(process.cwd(), process.env),
-      env: { ...process.env, CAREER_OPS_PORTALS: tempPortals },
+      env: { ...coreProfileEnv(careerOpsRoot()), CAREER_OPS_PORTALS: tempPortals },
       // windowsHide: see api/doctor/route.ts — a stale inherited console kills
       // every child with 0xC0000142 on Windows; never inherit one.
       windowsHide: true,

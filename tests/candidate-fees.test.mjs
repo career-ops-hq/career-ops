@@ -22,10 +22,11 @@ const doc = yaml.load(raw);
 const rows = doc?.jurisdictions || {};
 const on = rows['CA-ON'];
 const uk = rows['UK'];
+const no = rows['NO'];
 
 // --- table shape ---
-check('table has exactly two live rows (Ontario and UK); other candidates stay comments',
-  Object.keys(rows).length === 2 && Boolean(on) && Boolean(uk),
+check('table has exactly three live rows (Ontario, UK and Norway); other candidates stay comments',
+  Object.keys(rows).length === 3 && Boolean(on) && Boolean(uk) && Boolean(no),
   `rows: ${Object.keys(rows).join(', ')}`);
 check('Ontario row carries the verified dates',
   on?.effective === '2023-10-26' && /^\d{4}-\d{2}-\d{2}$/.test(String(on?.as_of)) && String(on?.as_of) >= '2026-10-18', `${on?.effective} / ${on?.as_of}`);
@@ -82,12 +83,12 @@ check('UK official_source is the s. 6 page and what_it_shows names the reg. 26 U
 
 // --- freshness validator discovers it ---
 const found = extractRows(doc);
-check('check-table-freshness discovers the Ontario and UK rows with as_of',
-  found.length === 2 && ['CA-ON', 'UK'].every((k) => found.some((f) => f.row.jurisdiction === k && !f.missingAsOf)),
+check('check-table-freshness discovers the Ontario, UK and Norway rows with as_of',
+  found.length === 3 && ['CA-ON', 'UK', 'NO'].every((k) => found.some((f) => f.row.jurisdiction === k && !f.missingAsOf)),
   `found ${found.length}`);
 const verdict = checkFreshness([{ file: 'jurisdiction-candidate-fees.yml', doc }], new Date(Date.UTC(2026, 9, 19)));
 check('freshly verified rows produce no findings',
-  verdict.rowsChecked === 2 && verdict.findings.length === 0 && verdict.warnings.length === 0,
+  verdict.rowsChecked === 3 && verdict.findings.length === 0 && verdict.warnings.length === 0,
   JSON.stringify(verdict));
 
 // --- synthetic fixtures for the four cases in the issue ---
@@ -124,7 +125,7 @@ check('signal handles fee-demanded, silent, third-party and no-row outcomes',
     && /there is no silence check/.test(signal),
   'outcome sections missing');
 check('signal is table-driven: a row that protects every work-seeker may say so, no Ontario-only rule text',
-  /protects every work-seeker \(Great Britain\)/.test(signal) && /rows for Ontario and Great Britain/.test(signal)
+  /protects every work-seeker \(Great Britain, Norway\)/.test(signal) && /rows for Ontario, Great Britain and Norway/.test(signal)
     && !/Ontario: foreign nationals under EPFNA/.test(signal),
   'table-driven wording missing');
 check('signal never says a fee is unlawful for citizens or PRs and never accuses',

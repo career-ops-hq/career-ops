@@ -12,8 +12,8 @@ const section = (text, start, end) => {
   return text.slice(from, to);
 };
 const guardName = 'LinkedIn JD loading guard (#4121)';
-const agents = read('AGENTS.md');
-const guard = section(agents, `### ${guardName}`, '### Aggregator Listings');
+const verificationRules = read('modes/_offer-verification.md');
+const guard = section(verificationRules, `### ${guardName}`, '### Aggregator Listings');
 const auto = read('modes/auto-pipeline.md');
 const oferta = read('modes/oferta.md');
 const pipeline = read('modes/pipeline.md');
@@ -45,7 +45,7 @@ test('the retry budget includes authenticated skeletons and survives tools and m
 });
 
 test('unreadable content cannot become closure, hidden-employer evidence, or an unsafe fetch fallback', () => {
-  const verification = section(agents, '## Offer Verification', '### Aggregator Listings');
+  const verification = section(verificationRules, '## Offer Verification', '### Aggregator Listings');
   assert.doesNotMatch(verification, /Only footer\/navbar without JD = closed/);
   assert.match(guard, /unconfirmed[^\n]*never evidence that the job is closed or the employer is hidden/);
   assert.match(guard, /Explicit closure evidence still takes precedence/);
@@ -87,6 +87,21 @@ test('default entrypoints load the guard before their generic navigation or fall
   assert.doesNotMatch(auto, /\*\*If any step fails\*\*, continue/);
 });
 
+test('interview-prep URL entry loads the guard before its fetch ladder, in every translation', () => {
+  for (const [path, prohibition] of [
+    ['modes/interview-prep.md', /never for LinkedIn/],
+    ['modes/ru/interview-prep.md', /никогда для LinkedIn/],
+    ['modes/tr/interview-prep.md', /LinkedIn için asla/],
+    ['modes/ua/interview-prep.md', /ніколи для LinkedIn/],
+  ]) {
+    const text = read(path);
+    const guardAt = text.indexOf(guardName);
+    const ladder = text.slice(guardAt).match(/^3\. WebFetch[^\n]*/m);
+    assert.ok(guardAt >= 0 && ladder, path);
+    assert.match(ladder[0], prohibition, path);
+  }
+});
+
 test('localized gates and repeat-retry hints defer to the same guard', () => {
   for (const path of ['modes/es/oferta.md', 'modes/ja/kyujin.md', 'modes/ru/oferta.md']) {
     const text = read(path);
@@ -98,5 +113,20 @@ test('localized gates and repeat-retry hints defer to the same guard', () => {
     assert.ok(rule.includes(guardName), path);
     assert.match(rule, /`\[!\]`/);
     assert.doesNotMatch(rule, /多次失[败敗]/);
+  }
+});
+
+test('parallel WebFetch steps in translated pipelines keep LinkedIn with the guard', () => {
+  for (const [path, exclusion, noFetch, oneAttempt] of [
+    ['modes/pt/pipeline.md', /URLs do LinkedIn ficam fora dessa divisão/, /nenhum agente de WebFetch ou WebSearch recebe a URL/, /uma única tentativa de navegador/],
+    ['modes/ru/pipeline.md', /URL LinkedIn в эту схему не входят/, /WebFetch-агенты их не получают/, /после одной попытки браузера/],
+  ]) {
+    const step = read(path).match(/^3\. .*WebFetch.*$/m);
+    assert.ok(step, path);
+    const excludedAt = step[0].search(exclusion);
+    assert.ok(excludedAt >= 0 && step[0].indexOf(guardName) > excludedAt, path);
+    assert.match(step[0], noFetch, path);
+    assert.match(step[0], oneAttempt, path);
+    assert.match(step[0], /`\[!\]`/, path);
   }
 });

@@ -9,6 +9,7 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // Phenom People provider — the "CareerConnect" career sites many large
 // enterprises run (branded domains like careers.exampleco.com). The search
@@ -73,21 +74,25 @@ const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
 /** @param {import('./_types.js').PortalEntry} entry */
 export function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
+  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  const block = entry.phenom && typeof entry.phenom === 'object' ? entry.phenom : {};
-  const urlPrefix = String(block.urlPrefix || 'global/en').replace(/^\/+|\/+$/g, '');
+  if (u.username || u.password || u.port) return null;
+  const block = entry?.phenom && typeof entry.phenom === 'object' ? entry.phenom : {};
+  const urlPrefix = String(block.urlPrefix ?? '').trim().replace(/^\/+|\/+$/g, '') || 'global/en';
+  const lang = typeof block.lang === 'string' && block.lang.trim() ? block.lang.trim() : 'en_global';
+  const country = typeof block.country === 'string' && block.country.trim() ? block.country.trim() : 'global';
   return {
     origin: u.origin,
     widgetsApi: `${u.origin}/widgets`,
-    lang: typeof block.lang === 'string' ? block.lang : 'en_global',
-    country: typeof block.country === 'string' ? block.country : 'global',
+    lang,
+    country,
     urlPrefix,
     selectedFields: block.selectedFields && typeof block.selectedFields === 'object' ? block.selectedFields : {},
   };
@@ -117,7 +122,7 @@ export function parsePhenomDate(raw) {
 // and collapses whitespace.
 /** @param {any} job @returns {string} */
 export function jobLocation(job) {
-  const direct = decodeEntities(String(job?.location || job?.cityStateCountry || job?.cityState || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  const direct = decodeEntities(String(job?.location || job?.cityStateCountry || job?.cityState || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
   if (direct) return direct;
   const parts = [job?.city, job?.state, job?.country].map((p) => String(p || '').trim()).filter(Boolean);
   return [...new Set(parts)].join(', ');
@@ -126,17 +131,18 @@ export function jobLocation(job) {
 /**
  * Map one refineSearch response to {total, rows}. A record without a jobId or a
  * title is skipped (no stable dedup key / no meaningful listing).
+ * `rawCount` is how many records the source returned, kept or not.
  * @param {any} json @param {{origin:string, urlPrefix:string}} cfg
  */
 export function parseRefineSearch(json, cfg) {
   const rs = json?.refineSearch;
-  const total = typeof rs?.totalHits === 'number' ? rs.totalHits : null;
+  const total = Number.isFinite(rs?.totalHits) && rs.totalHits >= 0 ? rs.totalHits : null;
   const list = Array.isArray(rs?.data?.jobs) ? rs.data.jobs : [];
   const rows = [];
   for (const job of list) {
     if (!job || typeof job !== 'object') continue;
-    const id = job.jobId != null ? String(job.jobId) : '';
-    const title = decodeEntities(String(job.title || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    const id = job.jobId != null ? String(job.jobId).trim() : '';
+    const title = decodeEntities(String(job.title || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!id || !title) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
     // aborts this loop; id is also the dedup key. Drop just this one.
@@ -150,7 +156,7 @@ export function parseRefineSearch(json, cfg) {
       postedAt: parsePhenomDate(job.postedDate || job.dateCreated),
     });
   }
-  return { total, rows };
+  return { total, rows, rawCount: list.length };
 }
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
@@ -166,7 +172,7 @@ export default {
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`phenom: cannot resolve origin for ${entry.name}`);
+    if (!cfg) throw new Error(`phenom: cannot resolve origin for ${entry?.name}`);
 
     const maxPages = resolveMaxPages(entry);
     // Honor a context page cap — verify-portals' liveness probe sets
@@ -241,9 +247,19 @@ export default {
         break;
       }
       anyPageSucceeded = true;
-      const { total: pageTotal, rows } = parseRefineSearch(json, cfg);
+      const { total: pageTotal, rows, rawCount } = parseRefineSearch(json, cfg);
       if (total === null) total = pageTotal;
-      if (rows.length === 0) break;
+      // Exhaustion follows the rows the source returned, not the ones kept: a page
+      // whose rows were all dropped (blank jobId or title) must not end the walk
+      // while the reported total says more postings remain.
+      if (rawCount === 0) break;
+      // A short source page is the end of the board, whatever the total claims; a
+      // full page that was dropped entirely is not, so keep going while more remain.
+      if (rawCount < PAGE_SIZE && rows.length === 0) break;
+      if (rows.length === 0) {
+        if (total !== null && (page + 1) * PAGE_SIZE < total) continue;
+        break;
+      }
 
       let fresh = 0;
       for (const row of rows) {
@@ -256,20 +272,30 @@ export default {
       }
       if (fresh === 0) break; // server ignored `from` (or we've looped)
       if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
+      if (rawCount < PAGE_SIZE) break; // short page: the board ended
     }
-    if (stopReason === 'complete' && page === maxPages) stopReason = 'cap';
+    // Never during a probe: on a max_pages: 1 entry the probe's one page is also
+    // the entry's last, so maxPages === ctxCap cannot distinguish them (#7180).
+    if (stopReason === 'complete' && page === maxPages && maxPages < ctxCap) stopReason = 'cap';
 
     // The cap is a safety net, not a working limit — silent by design, but a
     // tenant that actually hits it needs to be surfaced (mirrors
     // providers/workday.mjs's identical "raise max_pages" warning).
     if (stopReason === 'cap') {
       const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      console.error(`⚠️  phenom: ${entry.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
+      console.error(`⚠️  phenom: ${entry?.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
     }
 
-    // A page cap or a failed page leaves the board partial; tag it (the workdayTruncated convention)
-    // so a caller can tell without reading stderr.
-    if (stopReason === 'cap' || stopReason === 'fetch-error') /** @type {any} */ (jobs).phenomTruncated = true;
+    // A page cap or a failed page leaves the board partial; tag both the legacy
+    // phenomTruncated flag and canonical markTruncated() so boardTruncation()
+    // reports the cause and counts.
+    if (stopReason === 'cap' || stopReason === 'fetch-error') {
+      /** @type {any} */ (jobs).phenomTruncated = true;
+      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', {
+        fetched: jobs.length,
+        ...(total === null ? {} : { total }),
+      });
+    }
 
     return jobs;
   },

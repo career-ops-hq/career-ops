@@ -44,16 +44,18 @@ try {
   ].join('\n'));
   const log = join(dir, 'discard.log');
   writeFileSync(log, [
-    '2026-08-25T10:00:00Z\thttps://example.com/job1\ttitle_mismatch: a',
-    '2026-08-25T11:00:00Z\thttps://example.com/job2\tnot_tech: b',
-    '2026-08-26T09:00:00Z\thttps://example.com/job3\tlocation_mismatch: c',
+    '2026-08-25T10:00:00Z\thttps://example.com/job1\tbelow-min-score',
+    '2026-08-25T11:00:00Z\thttps://example.com/job2\tdealbreaker: "no on-site"',
+    '2026-08-26T09:00:00Z\thttps://example.com/job3\twrong seniority band',
     '',
   ].join('\n'));
 
   const run = (script, ...args) => {
     const r = spawnSync(NODE, [join(ROOT, script), ...args], {
       cwd: dir, encoding: 'utf-8', timeout: 30000,
-      env: { ...process.env, CAREER_OPS_ROOT: empty, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' },
+      // TZ is pinned: --since counts each discard on its local day, and the
+      // log's 2026-08-26T09:00Z row is still 2026-08-25 west of UTC-9.
+      env: { ...process.env, TZ: 'UTC', CAREER_OPS_ROOT: empty, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' },
     });
     return { status: r.status, out: r.stdout, err: r.stderr };
   };
@@ -102,7 +104,7 @@ try {
   });
 
   ok('the `=` form applies --reason and --top', () => {
-    const r = run('discard-analytics.mjs', `--log=${log}`, '--reason=not_tech', '--top=1');
+    const r = run('discard-analytics.mjs', `--log=${log}`, '--reason=dealbreaker', '--top=1');
     assert.match(r.out, /Total discards: 1\b/, r.out);
     assert.match(r.out, /By domain \(top 1\)/, r.out);
   });

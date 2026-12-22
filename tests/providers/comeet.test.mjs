@@ -39,11 +39,13 @@ try {
     fail(`comeet.detect() careers_url → ${JSON.stringify(cuHit)}`);
   }
 
-  // detect: a branded www.comeet.com/jobs page carries no token → not claimed
-  if (comeet.detect({ name: 'X', careers_url: 'https://www.comeet.com/jobs/spark-hire/30.005' }) === null) {
-    pass('comeet.detect() returns null for a branded careers page (no token)');
+  // detect: the Comeet-hosted careers page is claimed; fetch() reads the token
+  // from it (tests/providers/comeet-careers-page.test.mjs covers that path).
+  const pageHit = comeet.detect({ name: 'X', careers_url: 'https://www.comeet.com/jobs/spark-hire/30.005' });
+  if (pageHit && pageHit.url === 'https://www.comeet.com/jobs/spark-hire/30.005') {
+    pass('comeet.detect() claims a www.comeet.com/jobs/<slug>/<uid> careers page');
   } else {
-    fail('comeet.detect() should not claim a tokenless branded careers page');
+    fail(`comeet.detect() careers page → ${JSON.stringify(pageHit)}`);
   }
 
   if (comeet.detect({ name: 'X', careers_url: 'https://example.com/careers' }) === null) {
@@ -112,10 +114,26 @@ try {
     fail(`row 1 = ${JSON.stringify(jobs[1])}`);
   }
 
-  if (parseComeetResponse(null, 'X').length === 0 && parseComeetResponse({}, 'X').length === 0) {
-    pass('non-array payload → empty result (no crash)');
-  } else {
-    fail('non-array payload should yield empty result');
+  // Empty vs broken (#6906, ADDING_A_PROVIDER.md "Defensive parsing"): only the
+  // documented container, present and empty, is an empty board. Any other body
+  // throws, naming the keys (or the type) it got.
+  {
+    const emptyBoard = parseComeetResponse([], 'X');
+    if (Array.isArray(emptyBoard) && emptyBoard.length === 0) pass('parseComeetResponse returns [] for []');
+    else fail(`parseComeetResponse [] → ${JSON.stringify(emptyBoard)}`);
+    let brokenOk = true;
+    for (const [body, got] of [[{}, '[]'], [{ error: 'rate limited' }, '[error]'], ['oops', '[string]'], [null, '[null]']]) {
+      let out;
+      let err = null;
+      try { out = parseComeetResponse(body, 'X'); } catch (e) { err = e; }
+      const msg = String(err?.message || '');
+      if (!err || !msg.startsWith('comeet: unexpected response for X') || !msg.includes(`got: ${got}`)) {
+        brokenOk = false;
+        fail(`parseComeetResponse body=${JSON.stringify(body)} should throw naming ${got}; got ${err ? JSON.stringify(msg) : `a return of ${JSON.stringify(out)}`}`);
+        break;
+      }
+    }
+    if (brokenOk) pass('parseComeetResponse throws, naming what it got, for a body that is not a board');
   }
 
   // a location already containing "Remote" must not get a duplicate suffix

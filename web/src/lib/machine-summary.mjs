@@ -1,5 +1,5 @@
-import * as yaml from "js-yaml";
-import { machineSummarySection } from "./machine-summary-section.mjs";
+import { loadYaml } from "./core/yaml-document.mjs";
+import { machineSummaryFence } from "./machine-summary-section.mjs";
 
 /**
  * @typedef {"critical"|"high"|"meaningful"|"preferred"|"low_signal"} Importance
@@ -27,7 +27,24 @@ const EVIDENCE_LABEL = {
   red_flags: "Red flags",
 };
 
-const FENCE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
+/**
+ * The report's own Machine Summary as a plain object, or null when it has
+ * none, its YAML does not parse, or the YAML is not a mapping. The web app's
+ * copy of lib/machine-summary.mjs, which reads through core's loadYaml.
+ * @param {string} markdown
+ * @returns {Record<string, any> | null}
+ */
+export function loadMachineSummary(markdown) {
+  const fence = machineSummaryFence(markdown);
+  if (!fence) return null;
+  let data;
+  try {
+    data = loadYaml(fence.body);
+  } catch {
+    return null;
+  }
+  return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+}
 
 const strings = (v) => (Array.isArray(v) ? v.map((s) => String(s ?? "").trim()).filter(Boolean) : []);
 
@@ -38,15 +55,8 @@ const strings = (v) => (Array.isArray(v) ? v.map((s) => String(s ?? "").trim()).
  * @returns {MachineSummary | null}
  */
 export function readMachineSummary(report) {
-  const fence = machineSummarySection(report).match(FENCE)?.[1];
-  if (!fence) return null;
-  let raw;
-  try {
-    raw = yaml.load(fence);
-  } catch {
-    return null;
-  }
-  if (!raw || typeof raw !== "object") return null;
+  const raw = loadMachineSummary(report);
+  if (!raw) return null;
   const evidence = raw.score_evidence && typeof raw.score_evidence === "object" ? raw.score_evidence : {};
   return {
     decision: String(raw.final_decision ?? "").trim(),
@@ -67,30 +77,19 @@ export function readMachineSummary(report) {
   };
 }
 
-/** @param {Requirement[]} rows @param {string} match */
-function byImportance(rows, match) {
-  return rows
-    .filter((r) => r.match === match && IMPORTANCE_RANK[r.importance] <= IMPORTANCE_RANK.meaningful)
-    .sort((a, b) => IMPORTANCE_RANK[a.importance] - IMPORTANCE_RANK[b.importance])
-    .map((r) => ({ text: r.requirement, importance: r.importance }));
-}
-
 /**
- * What holds a score down, what is a near miss, and what to confirm before
- * trusting it. Preferred and low-signal requirements are left out because
- * they do not move the score.
+ * Levers the rubric actually lets move the 1-5 score.
+ * Hard stops are red flags. Soft gaps are CV-match evidence.
+ * Requirement importance, evidence confidence, and unknown dimensions do not
+ * hold the score down. Confidence gaps stay under verify so the reader can
+ * see them without being told they changed the number.
  * @param {MachineSummary} s
  * @returns {ScoreLevers}
  */
 export function scoreLevers(s) {
-  const partial = byImportance(s.requirements, "partial");
-  const listed = new Set(partial.map((r) => r.text.toLowerCase()));
   return {
-    holding: [...s.hardStops.map((text) => ({ text, importance: null })), ...byImportance(s.requirements, "missing")],
-    close: [
-      ...partial,
-      ...[...new Set(s.softGaps)].filter((text) => !listed.has(text.toLowerCase())).map((text) => ({ text, importance: null })),
-    ],
+    holding: s.hardStops.map((text) => ({ text, importance: null })),
+    close: [...new Set(s.softGaps)].map((text) => ({ text, importance: null })),
     verify: [...s.confidenceGaps, ...s.unknownEvidence.map((label) => `${label} evidence is unknown`)],
     strengths: s.strengths,
   };
@@ -102,7 +101,8 @@ export function scoreLevers(s) {
 
 /**
  * The one-line reason a Today card shows: the evaluator's call, the strongest
- * match, and the biggest thing holding the score down.
+ * match, and the first hard stop or CV gap. A missing requirement is not used.
+ * Requirement importance does not move the score.
  * @param {string} report
  * @returns {CardReason | null}
  */

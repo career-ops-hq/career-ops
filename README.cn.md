@@ -16,6 +16,7 @@
   <a href="README.ru.md">Русский</a> |
   <a href="README.pl.md">Polski</a> |
   <a href="README.da.md">Dansk</a> |
+  <a href="README.nb.md">Norsk (bokmål)</a> |
   <a href="README.ta.md">தமிழ்</a> |
   <a href="README.ar.md">العربية</a> |
   <a href="README.hi.md">हिन्दी</a> |
@@ -26,9 +27,24 @@
 
 <p align="center"><a href="https://career-ops.org/zh/docs?utm_source=readme&utm_content=zh">开源 AI 求职智能体 · 完整中文文档</a></p>
 
+<details>
+<summary><strong>2.0 新功能 · career-ops Map。</strong>你的扫描现在可以搜索来自数万家公司的数百万个职位。<em>观看视频（33&nbsp;秒）</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>和大家一起搜。</strong>Map&nbsp;建立在<a href="employers/">一个注册表</a>之上，任何人都可以往里添加公司：<a href="https://career-ops.org/map">在网页上</a>或<a href="employers/README.md">通过 pull request</a>。每家公司都会先经过审核再加入。<br>
+<strong>更省 token。</strong>Map&nbsp;的职位通过扫描脚本送到你手上，而不是靠你的代理去搜索网页。<br>
+<strong>你的简历永远不会发送给&nbsp;Map。</strong>
+</p>
+
+<p align="center">获取方式：<a href="#快速开始">在下方安装 career-ops</a>，首次扫描询问时选择同意。 · <a href="https://career-ops.org/map">在浏览器中探索&nbsp;Map</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;由 <a href="https://github.com/santifer"><strong>@santifer</strong></a> 创建，&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders">700+ 位贡献者</a>参与</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;由 <a href="https://github.com/santifer"><strong>@santifer</strong></a> 创建，&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.cn.md#builders">900+ 位贡献者</a>参与</p>
 
 <p align="center">
 <strong>几个月投出的简历，全都石&#8288;沉&#8288;大&#8288;海。</strong><br>
@@ -66,7 +82,7 @@
 
 <br>
 
-<p align="center"><a href="HIRED.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcareer-ops-hq%2Fcareer-ops%2Fmain%2Fdocs%2Fhired-count.json&query=%24.count&label=%F0%9F%8E%89%20HIRED%20WITH%20CAREER-OPS&suffix=%20on%20the%20record&color=2ea44f&style=for-the-badge&labelColor=2b3137" alt="Hired with career-ops: public stories on the record"></a></p>
+<p align="center"><a href="HIRED.md"><img src="docs/hired-badge.svg" alt="Hired with career-ops: public stories on the record"></a></p>
 
 <p align="center">在我之后来的人，写下了他们是怎么拿到 offer 的。</p>
 
@@ -133,7 +149,7 @@ npx @santifer/career-ops init
 
 [修复就是在这里写出来的](CONTRIBUTING.md)。是房间，不是俱乐部。**一起来建。**
 
-<p align="center"><a href="https://discord.gg/8pRpHETxa4"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2F8pRpHETxa4%3Fwith_counts%3Dtrue&query=%24.approximate_member_count&label=Discord&suffix=%20members&color=5865F2&style=for-the-badge&labelColor=2b3137&logo=discord&logoColor=white" alt="Discord：career-ops 服务器的实时成员数"></a></p>
+<p align="center"><a href="https://discord.gg/8pRpHETxa4"><img src="docs/discord-badge.svg" alt="Discord：career-ops 服务器的实时成员数"></a></p>
 
 ## 赞助商
 
@@ -155,7 +171,7 @@ career-ops 对求职者永久免费。这些公司赞助了本项目：
 - **不是你？** 用你真实的简历给职位打分，匹配度弱就让你跳过。你可以不听。
 - **值得投？** 它起草简历、求职信和申请答案。你来读。你来发。
 - **该找谁聊？** 它找到那个人，起草那条消息。它从不替你发出。
-- **这些东西都去哪了？** 每一份申请都留在你的机器上。没有任何东西上传给我们。
+- **这些东西都去哪了？** 你的简历从不离开你的机器，除了发给你选择的 AI 提供商和你申请的雇主。未经你同意，不会分享任何关于你的信息。详情见[哪些数据会离开你的电脑](#哪些数据会离开你的电脑)。
 - **我该学什么？** 连续被拒之后，它说出差距在哪。
 
 最初几次运行会很粗糙。它还不了解你。跟它聊：你的简历、你想要什么、你拒绝什么。把它当成一个招聘顾问的第一周。
@@ -166,10 +182,32 @@ career-ops 对求职者永久免费。这些公司赞助了本项目：
 
 - **自动提交申请。** 它为每个字段起草答案；你审阅，然后点击提交。脚本从不发出 POST（`prepare-application.mjs`）。
 - **发送邮件。** 只写草稿。整个代码库里没有任何邮件发送模块。
-- **回传数据。** 没有遥测，没有我们的后端。你的简历只从你的机器发往你选择的 AI 提供商，不去任何别的地方。唯一的公开记录就是这个仓库：`HIRED.md` 和它的 issue。
+- **未经你同意分享任何关于你的信息。** 你的简历和个人资料从你的机器发往你选择的 AI 提供商和你申请的雇主，不去任何别的地方。是否搜索共享地图由你决定：它会先问你，只发送你的搜索筛选条件，你也可以用 `index: off` 关闭。唯一的公开记录就是这个仓库：`HIRED.md` 和它的 issue。
 - **催你申请低于 4.0/5 的职位。** 它会告诉你别申请。你可以不听，它会明说。
 
 它会改写你的简历，但绝不能编造。代码里有一道检查：PDF 里的数字或事实如果在你的简历和 `article-digest.md` 里都找不到，就会被拦下；但它还无法判断每一处改写。每份简历发出前都请自己读一遍。详情见 [FAQ](#常见问题faq)。
+
+## career-ops Map
+
+由求职者共同建立的“谁在招聘”共享地图。来自数万家公司招聘页面的数百万个职位。每个职位都链接到原始招聘信息。免费，无需账号。
+
+- **和大家一起搜。** 第一次扫描时，career-ops 会问：“也搜索 career-ops Map 吗？只会发送你的搜索筛选条件，绝不会发送你的简历。”有了 Map，你的扫描会超出你列表里的公司。见[哪些数据会离开你的电脑](#哪些数据会离开你的电脑)。
+- **更省 token。** Map 的职位通过扫描脚本送到你手上，而不是靠你的代理去搜索网页。
+- **为你自己的列表挑选公司。** `node employers-pick.mjs --name telefonica` 会列出 career-ops 自带的注册表中匹配的招聘页面。加上 `--write` 即可把它们写入你的 `portals.yml`。它不联网，也不用 AI。
+- **基于开放注册表构建。** Map 建立在[一个注册表](employers/)之上，任何人都可以往里添加公司：[在网页上](https://career-ops.org/map)或[通过 pull request](employers/README.md)。每家公司都会先经过审核再加入。
+
+在 [career-ops.org/map](https://career-ops.org/map) 查看。
+
+## 哪些数据会离开你的电脑
+
+- **发给你选择的 AI 提供商：** 你让它读取的任何内容，包括你的简历。适用其隐私政策。
+- **发给共享地图，仅在你同意时：** career-ops 第一次搜索地图前会先问你（或者你设置 `index: on`）。之后每次扫描都会发送你的搜索筛选条件：职位名称筛选中的词，以及你设置过的工作方式、职位类型和国家，再加上搜索的起始日期。绝不发送你的简历、个人资料或申请。服务器不保存你的搜索文本。为了执行使用限额，它在每天更换的随机指纹下按地址统计请求次数；这些计数每天删除。如果你使用地图，`doctor` 还会检查服务器是否在线。设置 `index: off` 即可停止；运行 `node scan.mjs --index-debug` 可打印确切的请求而不发送。
+- **发给 career-ops.org，仅在你分享公司时：** 用 Map 扫描后，career-ops 可能会问你是否要分享你关注的、注册表里还没有的招聘页面（每月最多一次）。如果你同意，它会先读取每个招聘页面的一页，确认其中列有职位，然后把每个招聘页面的地址发送到 career-ops.org，别的什么都不发：不发你的名字、简历或搜索内容。和任何网站一样，你连接时它能看到你的 IP 地址。如果发送失败，你也可以改为提交一个公开的 pull request：那样你的用户名会公开显示在你添加的公司旁边，提交（commit）还会带上你的 GitHub 账号所用的名字和邮箱。见 [Share a company you know](employers/README.md#share-a-company-you-know)。
+- **当你申请时：** 你在雇主表单里填写的内容会发给该雇主。提交按钮由你来点。
+- **发给招聘网站和其他服务：** 完成你所要求的事情所需的请求，直接从你的机器发出，包括你启用的任何插件。Web 应用从 Google 获取公司 logo：Google 会收到 career-ops 已知或推测的该公司域名（可能会尝试不止一个），以及与任何请求一样的你的 IP 地址。它还会向 GitHub 查询是否有新版本，安装新版本会从 npm 下载软件包，并为 Playwright 下载一个浏览器。在开发模式下，Next.js 还会向 npm 检查它自己的最新版本。
+- **发给我们的，没有别的。** 工具内没有分析统计，也没有账号。如果你打开 career-ops.org 的链接，那是一次普通的网页访问，该网站有自己的分析统计。
+
+谁运营服务器、各类数据保留多久：[隐私声明](https://career-ops.org/privacy#index-server)。
 
 ## 功能特性
 
@@ -191,7 +229,7 @@ career-ops 对求职者永久免费。这些公司赞助了本项目：
 | **面试故事库**           | 跨评估积累 STAR+反思故事：5 到 10 个主故事，可以针对你遇到的行为面试问题灵活改编                                                                         |
 | **谈判话术**             | 薪资谈判框架、应对地域折价、利用竞争 offer 作为筹码                                                                                       |
 | **申请邮件草稿**         | 从报告或粘贴的职位描述生成给招聘人员、内推或冷申请的正式邮件，包含主题、附件清单、有据可查的匹配点和来自你个人资料的联系信息块。仅限草稿：career-ops 从不发送、提交或点击任何内容。 |
-| **招聘平台扫描器**       | 预配置 100+ 家公司（Anthropic、OpenAI、ElevenLabs、Retool、n8n…）+ 跨 Ashby、Greenhouse、Lever、Wellfound 的自定义网页搜索查询             |
+| **招聘平台扫描器**       | 自带包含 50,000+ 家公司的注册表：career-ops Map（需主动开启）替你搜索这些公司的职位，`employers-pick` 可把其中任意一家加入你自己的列表，你的列表起步就预配置了 180+ 家公司（Anthropic、OpenAI、ElevenLabs、Retool、n8n…）+ 跨 Ashby、Greenhouse、Lever、Wellfound 的自定义网页搜索查询 |
 | **已融资公司发现**       | 以审阅为先的 `company:funded` 命令从结构化的公开数据源中列出近期获得融资的公司和来源诊断，不改动你的数据                                    |
 | **批量处理**             | 用无头 CLI worker（`claude -p` / `opencode run`）并行评估                                                                                  |
 | **Dashboard TUI**        | 在终端里浏览、筛选和排序你的流水线                                                                                                        |
@@ -280,7 +318,7 @@ npm i -g @santifer/career-ops
 
 ## 用法
 
-把职位链接或职位描述粘贴到你的 AI CLI 中。career-ops 会检查带链接的职位是否仍在招（粘贴的文本没有可检查的链接），对照你的简历打分，撰写报告，定制你的简历（默认生成 PDF），并在你的追踪表中新增一行。大多数日子里这就够了。其余一切都是按名称调用的模式。如果无法读取某个职位，流水线会停下并请你粘贴文本。
+把职位链接或职位描述粘贴到你的 AI CLI 中。career-ops 会检查带链接的职位是否仍在招（粘贴的文本没有可检查的链接），对照你的简历打分，撰写报告，定制你的简历（默认生成 PDF），并在你的追踪表中新增一行。大多数日子里这就够了。其余一切都是按名称调用的模式。如果无法读取某个职位，流水线会停下并请你粘贴文本或分享截图。
 
 ### 如何调用模式
 
@@ -397,7 +435,7 @@ npm i -g @santifer/career-ops
 
 ## 预配置平台
 
-扫描器自带 **100+ 家公司**可直接扫描，以及覆盖主流招聘网站的 **35+ 条搜索查询**。把 `templates/portals.example.yml` 复制为 `portals.yml`，再添加你自己的：
+career-ops 自带包含 **50,000+ 家公司**的注册表。career-ops Map（需主动开启）替你搜索这些公司的职位；用 `employers-pick` 可把其中任意一家加入你自己的列表。你的列表起步就有 **180+ 家公司**，以及覆盖主流招聘网站的 **40+ 条搜索查询**。把 `templates/portals.example.yml` 复制为 `portals.yml`，再添加你自己的：
 
 **AI 实验室：** Anthropic、OpenAI、Mistral、Cohere、LangChain、Pinecone
 **语音 AI：** ElevenLabs、PolyAI、Parloa、Hume AI、Deepgram、Vapi、Bland AI
@@ -510,7 +548,7 @@ Go 版仪表板 TUI、Node.js 脚本和 AI 代理模式都会自动遵循这一�
 - **数据**：Markdown 表格 + YAML 配置 + TSV 批处理文件
 
 <p align="center">
-  <a href="https://github.com/career-ops-hq/career-ops/releases/latest"><img src="https://img.shields.io/npm/v/%40santifer%2Fcareer-ops?style=for-the-badge&labelColor=2b3137&color=2ea44f&label=release" alt="Latest release"></a>
+  <a href="https://github.com/career-ops-hq/career-ops/releases/latest"><img src="docs/npm-badge.svg" alt="Latest release"></a>
 </p>
 
 <p align="center">
@@ -581,7 +619,7 @@ Wikidata：[Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org
 
 **career-ops 是一个本地运行的开源工具，不是托管服务。** 使用本软件即表示你确认：
 
-1. **你掌控自己的数据。** 你的简历、联系方式和个人数据留在你的机器上，直接发送给你选择的 AI 提供商（Anthropic、OpenAI 等）。我们不收集、不存储、也无法访问你的任何数据。
+1. **你掌控自己的数据。** 你的简历、联系方式和个人数据留在你的机器上，直接发送给你选择的 AI 提供商（Anthropic、OpenAI 等）以及你申请的雇主。我们不收集、也不存储这些数据。如果你选择搜索 career-ops Map，它的服务器会收到你的搜索筛选条件，绝不会收到你的简历：见[哪些数据会离开你的电脑](#哪些数据会离开你的电脑)。
 2. **你掌控 AI。** 默认提示词指示 AI 不要自动提交申请，但 AI 模型可能出现不可预测的行为。如果你修改了提示词或使用其他模型，风险自负。**提交前务必检查 AI 生成内容的准确性。**
 3. **你遵守第三方条款。** 你必须按照所交互招聘平台（Greenhouse、Lever、Workday、LinkedIn 等）的服务条款使用本工具。不要用本工具向雇主发送垃圾信息或冲击 ATS 系统。
 4. **不作任何保证。** 评估是建议，不是事实。AI 模型可能虚构技能或经历。作者不对就业结果、被拒的申请、账号限制或任何其他后果负责。
@@ -591,7 +629,7 @@ Wikidata：[Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org
 ## 贡献者
 
 <a href="https://github.com/career-ops-hq/career-ops/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=career-ops-hq/career-ops" />
+  <img src="https://contrib.rocks/image?repo=career-ops-hq/career-ops&v=2" />
 </a>
 
 每一位贡献过代码、文档、翻译或测试的人都列在
@@ -605,6 +643,8 @@ Wikidata：[Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org
 代码以 [MIT](LICENSE) 许可证发布。"career-ops" 的名称和
 品牌受[商标政策](TRADEMARK.md)约束：对社区使用宽松，
 对商业产品命名和背书保留权利。
+
+代码采用 MIT 许可证；[`employers/`](employers/) 中的数据采用 [CC BY 4.0](employers/LICENSE) 许可。
 
 ## Star 历史
 

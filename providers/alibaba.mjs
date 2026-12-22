@@ -26,6 +26,7 @@
 import { randomUUID } from 'crypto';
 import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 const API_HOST = 'talent.alibaba.com';
 const API = `https://${API_HOST}/position/search`;
@@ -83,7 +84,8 @@ export function parseAlibabaResponse(json, companyName) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p.name || '';
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.name === 'string' ? p.name : '';
     const id = p.id;
     if (!title || id == null) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
@@ -96,18 +98,16 @@ export function parseAlibabaResponse(json, companyName) {
       url: DETAIL + encodedId,
       company: companyName,
       location: Array.isArray(p.workLocations) ? p.workLocations.filter(Boolean).join('/') : '',
-      // Alibaba posts carry full-text JDs (description + requirement), much
-      // longer than other boards' summaries — cap to keep scan payloads sane.
       description: [
         Array.isArray(p.categories) && p.categories.length && `类别: ${p.categories.filter(Boolean).join('/')}`,
         experience && `经验: ${experience}`,
         p.description,
         p.requirement,
-      ].filter(Boolean).join('\n').slice(0, 4000),
+      ].filter(Boolean).join('\n'),
       postedAt: Number(p.publishTime) || Number(p.modifyTime) || undefined,
     });
   }
-  return { jobs, total };
+  return { jobs, total, rawCount: list.length };
 }
 
 /** @type {Provider} */
@@ -115,20 +115,22 @@ export default {
   id: 'alibaba',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     // Match the host, not a path segment, to avoid spoofed URLs.
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (u.protocol !== 'https:' || u.username || u.password || host !== API_HOST) return null;
     return { url };
   },
 
   async fetch(entry, ctx) {
-    const keywords = Array.isArray(entry.keywords) && entry.keywords.length
+    const keywords = Array.isArray(entry?.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryMaxPages = Number(entry?.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
     const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
@@ -139,9 +141,12 @@ export default {
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
     let firstRequest = true;
+    // Why part of the board went unread, first cause first; null while it is whole.
+    /** @type {'page-cap' | null} */
+    let partialReason = null;
     let succeededOnce = false;
 
-    for (const keyword of keywords) {
+    for (const [keywordIndex, keyword] of keywords.entries()) {
       for (let page = 1; page <= maxPages; page++) {
         if (firstRequest) firstRequest = false;
         else await sleep(INTER_PAGE_DELAY_MS, ctx);
@@ -159,6 +164,12 @@ export default {
           }));
           // The API reports failures in-band with HTTP 200; surface them so a
           // dead board doesn't read as an empty-but-alive one.
+          // A response that is not the documented envelope (no content.datas array)
+          // is a failure too: without it there is no row count, and the walk would
+          // run to the page cap on an empty body. `datas: []` is a normal empty page.
+          if (json?.success !== false && !Array.isArray(json?.content?.datas)) {
+            throw new Error('API error: response does not match the documented envelope (content.datas is not an array)');
+          }
           if (json?.success === false) {
             throw new Error(`API error: ${json.errorMsg || json.errorCode || 'success=false'}`);
           }
@@ -169,25 +180,39 @@ export default {
           // can legitimately match 0 jobs, so seen.size is not the signal.
           if (!succeededOnce) throw err;
           console.error(`  ⚠ alibaba: keyword "${keyword}" page ${page} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
-          return [...seen.values()];
+          // The rest of the board was never read: the result says so, so scan.mjs
+          // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
+          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
         }
         succeededOnce = true;
-        const { jobs, total } = parseAlibabaResponse(json, entry.name || '阿里巴巴');
-        if (jobs.length === 0) break;
+        const { jobs, total, rawCount } = parseAlibabaResponse(json, entry.name || '阿里巴巴');
+        // An empty page by the source's own row count ends the keyword; a page whose
+        // rows were all rejected does not, since later pages may hold valid ones.
+        if (rawCount === 0) break;
 
         for (const job of jobs) {
           if (!seen.has(job.url)) seen.set(job.url, job);
         }
 
-        if (page * PAGE_SIZE >= total) break;
+        // Past the end: the reported total says so, or, when the source sent
+        // no total, a short page (meituan reads a missing total the same way).
+        // A missing total used to end the walk after page 1, unmarked.
+        if (total > 0 ? page * PAGE_SIZE >= total : rawCount < PAGE_SIZE) break;
         // The page cap, not the board, ended this keyword. Stay quiet when the
         // cap is the health probe's, not max_pages.
-        if (page === maxPages && probeMaxPages > entryMaxPages) {
-          console.error(`  ⚠ alibaba: keyword "${keyword}" truncated at ${page * PAGE_SIZE} of ${total} postings — raise max_pages on this entry for complete coverage`);
+        // A short page is the board's natural end, even at the cap: the cut needs
+        // a full page by the source's own row count, not the filtered jobs.
+        if (page === maxPages && rawCount >= PAGE_SIZE && probeMaxPages > entryMaxPages) {
+          console.error(`  ⚠ alibaba: keyword "${keyword}" truncated at ${page * PAGE_SIZE}${total > 0 ? ` of ${total}` : ''} postings — raise max_pages on this entry for complete coverage`);
+          partialReason ??= 'page-cap';
         }
       }
     }
 
-    return [...seen.values()];
+    const result = [...seen.values()];
+    // A keyword max_pages cut is a page-cap stop: the warning above says so, and
+    // the result does too, so scan.mjs logs the board partial (lib/board-truncation.mjs).
+    if (partialReason) markTruncated(result, partialReason, { fetched: result.length });
+    return markKeywordScope(result, 'keywords', keywords);
   },
 };

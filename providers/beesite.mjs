@@ -53,19 +53,24 @@ const DESCRIPTOR = [
 
 /** @param {import('./_types.js').PortalEntry} entry */
 export function resolveConfig(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = entry.api || entry.careers_url || '';
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
     u = new URL(raw);
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  const host = u.host.toLowerCase();
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+  const host = u.hostname.replace(/\.$/, '').toLowerCase();
   if (host !== 'beesite.de' && !host.endsWith('.beesite.de')) return null;
+  // Only the validated hostname is kept: the input's scheme and port never
+  // choose the service the search is sent to.
+  const origin = `https://${host}`;
   const cfgBlock = entry.beesite && typeof entry.beesite === 'object' ? entry.beesite : {};
   return {
-    searchApi: `${u.origin}/search`,
+    searchApi: `${origin}/search`,
     languageCode: typeof cfgBlock.languageCode === 'string' ? cfgBlock.languageCode : 'EN',
     searchCriteria: Array.isArray(cfgBlock.searchCriteria) ? cfgBlock.searchCriteria : [],
   };
@@ -101,7 +106,8 @@ export function parseBeesiteDate(raw) {
 /**
  * Map one search response to raw {id, title, url, location, postedAt} records.
  * @param {any} json
- * @returns {{total: number|null, rows: Array<{id:string,title:string,url:string,location:string,postedAt?:number}>}}
+ * `rawCount` is the number of items the source returned, before rows are rejected.
+ * @returns {{total: number|null, rawCount: number, rows: Array<{id:string,title:string,url:string,location:string,postedAt?:number}>}}
  */
 export function parseSearchResult(json) {
   const sr = json?.SearchResult;
@@ -112,9 +118,18 @@ export function parseSearchResult(json) {
     const d = item?.MatchedObjectDescriptor;
     if (!d) continue;
     const id = item.MatchedObjectId != null ? String(item.MatchedObjectId) : String(d.PositionID || '');
-    const title = decodeEntities(String(d.PositionTitle || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
-    const url = String(d.PositionURI || '').trim();
-    if (!id || !title || !/^https?:\/\//i.test(url)) continue;
+    const title = decodeEntities(String(d.PositionTitle || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
+    const rawUrl = String(d.PositionURI || '').trim();
+    if (!id || !title || !rawUrl) continue;
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    if ((parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') || parsedUrl.username || parsedUrl.password) continue;
+    // Store the validated, absolute form, not the raw string.
+    const url = parsedUrl.href;
     const locs = Array.isArray(d.PositionLocation) ? d.PositionLocation : [];
     const cities = [];
     for (const l of locs) {
@@ -129,7 +144,7 @@ export function parseSearchResult(json) {
       postedAt: parseBeesiteDate(d.PublicationStartDate),
     });
   }
-  return { total, rows };
+  return { total, rows, rawCount: items.length };
 }
 
 /** Resolve the page cap: positive integer `max_pages`, else default. */
@@ -144,6 +159,7 @@ export default {
   id: 'beesite',
 
   detect(entry) {
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.api || entry.careers_url || '';
     if (typeof url !== 'string') return null;
     return resolveConfig({ api: url }) ? { url } : null;
@@ -151,9 +167,10 @@ export default {
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`beesite: cannot resolve search host for ${entry.name}`);
+    if (!cfg) throw new Error(`beesite: cannot resolve search host for ${entry?.name || 'beesite'}`);
 
-    const maxPages = resolveMaxPages(entry);
+    const probeMax = Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : MAX_PAGES;
+    const maxPages = Math.min(resolveMaxPages(entry), probeMax);
     const jobs = [];
     const seen = new Set();
     let total = null;
@@ -164,9 +181,9 @@ export default {
         redirect: 'error',
         headers: { accept: 'application/json' },
       });
-      const { total: pageTotal, rows } = parseSearchResult(json);
+      const { total: pageTotal, rows, rawCount } = parseSearchResult(json);
       if (total === null) total = pageTotal;
-      if (rows.length === 0) break; // past the last page
+      if (rawCount === 0) break; // past the last page
 
       let fresh = 0;
       for (const row of rows) {
@@ -178,7 +195,9 @@ export default {
         jobs.push(job);
         if (jobs.length >= MAX_JOBS) break;
       }
-      if (fresh === 0) break; // server ignored FirstItem (or we've looped)
+      // Server ignored FirstItem (or we've looped). A page whose rows were all
+      // rejected is not that: the next page may hold valid ones.
+      if (fresh === 0 && rows.length > 0) break;
       if (jobs.length >= MAX_JOBS) break;
       if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
     }

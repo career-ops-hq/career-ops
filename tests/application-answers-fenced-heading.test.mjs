@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { pass, fail } from './helpers.mjs';
-import { formatApplicationAnswersSection, parseApplicationAnswersSection, upsertApplicationAnswersSection } from '../application-answers.mjs';
+import { formatApplicationAnswersSection, parseApplicationAnswersHistory, parseApplicationAnswersSection, upsertApplicationAnswersSection } from '../application-answers.mjs';
 
 function check(label, run) {
   try { run(); pass(label); } catch (error) { fail(`${label}: ${error.message}`); process.exitCode = 1; }
@@ -26,7 +26,11 @@ for (const [open, close] of [['```markdown', '```'], ['~~~markdown', '~~~'], ['`
     assert.ok(updated.startsWith(archived), updated);
     assert.ok(updated.endsWith('## Notes\nKeep notes.\n'), updated);
     assert.deepEqual(parseApplicationAnswersSection(updated, { strict: true }).files, replacement.files);
-    assert.ok(!updated.includes('output/actual.pdf'));
+    const currentOnly = updated.split('### Version history')[0];
+    assert.ok(!currentOnly.includes('output/actual.pdf'));
+    const history = parseApplicationAnswersHistory(updated);
+    assert.equal(history.length, 1);
+    assert.deepEqual(history[0].files, actual.files);
   });
 
   check(`a ${open} example alone is not a saved application snapshot`, () => {

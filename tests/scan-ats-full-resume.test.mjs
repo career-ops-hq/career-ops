@@ -8,7 +8,7 @@ import { pass, fail, ROOT } from './helpers.mjs';
 console.log('\nscan-ats-full — resume machinery');
 
 const mod = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
-const { parallelEach, withTimeout, datasetFingerprint } = mod;
+const { parallelEach, withTimeout, datasetFingerprint, restorePendingRetries, retryCheckpointFields } = mod;
 
 // withTimeout: passes a fast promise through untouched.
 {
@@ -25,6 +25,44 @@ const { parallelEach, withTimeout, datasetFingerprint } = mod;
   } catch (err) {
     if (/acme\/board: timed out after/.test(err.message)) pass('withTimeout rejects with labeled timeout');
     else fail(`withTimeout error message: ${err.message}`);
+  }
+}
+
+// formatRate: a fractional rate stays visible in the Host pacing summary line.
+{
+  const got = [360, 45, 9.99, 0.5, 0.01, 0.0125].map(mod.formatRate);
+  const want = ['360', '45', '10', '0.5', '0.01', '0.013'];
+  if (JSON.stringify(got) === JSON.stringify(want)) pass('formatRate keeps fractional rates instead of rounding them to 0');
+  else fail(`formatRate gave ${JSON.stringify(got)}`);
+}
+
+// withTimeout: time reported through extraMs moves the deadline out, so a
+// board's host-pacing wait does not use up its budget.
+{
+  let extra = 0;
+  const started = Date.now();
+  const done = new Promise((resolve) => setTimeout(() => resolve('done'), 120));
+  setTimeout(() => { extra = 150; }, 20);
+  try {
+    const v = await withTimeout(done, 60, 'acme/board', null, () => extra);
+    if (v === 'done') pass('withTimeout: extraMs added during the run extends the deadline');
+    else fail(`withTimeout returned ${v}`);
+  } catch (err) {
+    fail(`withTimeout timed out after ${Date.now() - started}ms despite extraMs: ${err.message}`);
+  }
+}
+
+// withTimeout: extraMs still ends in a timeout once the extended deadline passes.
+{
+  let aborted = false;
+  const started = Date.now();
+  try {
+    await withTimeout(new Promise(() => {}), 40, 'acme/board', () => { aborted = true; }, () => 60);
+    fail('withTimeout resolved a never-settling promise');
+  } catch (err) {
+    const took = Date.now() - started;
+    if (/acme\/board: timed out after/.test(err.message) && aborted && took >= 95) pass('withTimeout: the extended deadline still times out and aborts');
+    else fail(`withTimeout: took ${took}ms, aborted=${aborted}, message ${err.message}`);
   }
 }
 
@@ -95,13 +133,16 @@ const { parallelEach, withTimeout, datasetFingerprint } = mod;
 }
 
 // ── Checkpoint compatibility rules (Task 3) ─────────────────────────
-const { loadCheckpoint, checkpointCompatible } = mod;
+const { loadCheckpoint, checkpointCompatible, checkpointMismatch } = mod;
 
 {
   const cp = { version: 1, cutoffMs: 1, ats: ['workday'], limit: null, includeUndated: false };
   const opts = { ats: ['workday'], limit: Infinity, includeUndated: false, shuffle: false };
   if (checkpointCompatible(cp, opts)) pass('checkpoint compatible with identical settings');
   else fail('identical settings judged incompatible');
+
+  if (checkpointMismatch(cp, opts) === null) pass('checkpointMismatch returns null on identical settings');
+  else fail(`expected null mismatch, got: ${checkpointMismatch(cp, opts)}`);
 
   if (!checkpointCompatible(cp, { ...opts, ats: ['greenhouse'] })) pass('ats mismatch rejected');
   else fail('ats mismatch accepted');
@@ -114,6 +155,126 @@ const { loadCheckpoint, checkpointCompatible } = mod;
 
   if (!checkpointCompatible(null, opts)) pass('null checkpoint rejected');
   else fail('null checkpoint accepted');
+
+  if (checkpointMismatch(null, opts) === 'missing checkpoint') pass('checkpointMismatch reports missing checkpoint');
+  else fail(`null checkpoint mismatch: ${checkpointMismatch(null, opts)}`);
+
+  // Edge cases for checkpointMismatch:
+  // 1. Added ATS sources
+  const addedMismatch = checkpointMismatch(cp, { ...opts, ats: ['workday', 'paylocity', 'join'] });
+  if (addedMismatch && addedMismatch.includes('added: paylocity, join') && !addedMismatch.includes('removed:')) {
+    pass('checkpointMismatch names added ATS sources');
+  } else {
+    fail(`added mismatch unexpected: ${addedMismatch}`);
+  }
+
+  // 2. Removed ATS sources
+  const cpMulti = { ...cp, ats: ['workday', 'lever', 'ashby'] };
+  const removedMismatch = checkpointMismatch(cpMulti, { ...opts, ats: ['workday'] });
+  if (removedMismatch && removedMismatch.includes('removed: lever, ashby') && !removedMismatch.includes('added:')) {
+    pass('checkpointMismatch names removed ATS sources');
+  } else {
+    fail(`removed mismatch unexpected: ${removedMismatch}`);
+  }
+
+  // 3. Both added and removed ATS sources
+  const bothMismatch = checkpointMismatch(cpMulti, { ...opts, ats: ['workday', 'greenhouse'] });
+  if (bothMismatch && bothMismatch.includes('added: greenhouse') && bothMismatch.includes('removed: lever, ashby')) {
+    pass('checkpointMismatch names both added and removed ATS sources');
+  } else {
+    fail(`both mismatch unexpected: ${bothMismatch}`);
+  }
+
+  // 4. Reordered ATS sources
+  const reorderMismatch = checkpointMismatch({ ...cp, ats: ['lever', 'workday'] }, { ...opts, ats: ['workday', 'lever'] });
+  if (reorderMismatch && reorderMismatch.includes('ATS sources order differed')) {
+    pass('checkpointMismatch detects ATS sources reordering');
+  } else {
+    fail(`reorder mismatch unexpected: ${reorderMismatch}`);
+  }
+
+  // 5. Limit differences
+  const limitToNumeric = checkpointMismatch(cp, { ...opts, limit: 200 });
+  if (limitToNumeric && limitToNumeric.includes('limit changed (was none, now 200)')) {
+    pass('checkpointMismatch explains limit added');
+  } else {
+    fail(`limitToNumeric unexpected: ${limitToNumeric}`);
+  }
+
+  const limitToNone = checkpointMismatch({ ...cp, limit: 150 }, { ...opts, limit: Infinity });
+  if (limitToNone && limitToNone.includes('limit changed (was 150, now none)')) {
+    pass('checkpointMismatch explains limit removed');
+  } else {
+    fail(`limitToNone unexpected: ${limitToNone}`);
+  }
+
+  const limitChanged = checkpointMismatch({ ...cp, limit: 100 }, { ...opts, limit: 250 });
+  if (limitChanged && limitChanged.includes('limit changed (was 100, now 250)')) {
+    pass('checkpointMismatch explains limit changed');
+  } else {
+    fail(`limitChanged unexpected: ${limitChanged}`);
+  }
+
+  // 6. includeUndated differences
+  const undatedMismatch = checkpointMismatch(cp, { ...opts, includeUndated: true });
+  if (undatedMismatch && undatedMismatch.includes('includeUndated changed (was false, now true)')) {
+    pass('checkpointMismatch explains includeUndated changed to true');
+  } else {
+    fail(`undatedMismatch unexpected: ${undatedMismatch}`);
+  }
+
+  const undatedReverse = checkpointMismatch({ ...cp, includeUndated: true }, { ...opts, includeUndated: false });
+  if (undatedReverse && undatedReverse.includes('includeUndated changed (was true, now false)')) {
+    pass('checkpointMismatch explains includeUndated changed to false');
+  } else {
+    fail(`undatedReverse unexpected: ${undatedReverse}`);
+  }
+
+  // 7. Shuffle flag passed
+  const shuffleMismatch = checkpointMismatch(cp, { ...opts, shuffle: true });
+  if (shuffleMismatch && shuffleMismatch.includes('--shuffle is set')) {
+    pass('checkpointMismatch explains shuffle set');
+  } else {
+    fail(`shuffleMismatch unexpected: ${shuffleMismatch}`);
+  }
+
+  // 8. Multiple differences combined
+  const multiMismatch = checkpointMismatch(cp, { ...opts, ats: ['workday', 'join'], limit: 50, shuffle: true });
+  if (multiMismatch
+    && multiMismatch.includes('--shuffle is set')
+    && multiMismatch.includes('added: join')
+    && multiMismatch.includes('limit changed (was none, now 50)')) {
+    pass('checkpointMismatch combines multiple differences separated by semicolons');
+  } else {
+    fail(`multiMismatch unexpected: ${multiMismatch}`);
+  }
+}
+
+// A checkpoint written by a --shuffle sweep (#8723). The resuming run passes no
+// --shuffle, so only the checkpoint can say the saved offset belongs to a
+// shuffled list.
+{
+  const list = Array.from({ length: 1000 }, (_, i) => `board-${i}`);
+  const run = { ats: ['greenhouse'], limit: 600, includeUndated: false };
+  const cp = { version: 1, ...run, shuffle: true, current: { name: 'greenhouse', resumeAt: 300, datasetLen: list.length, datasetHash: datasetFingerprint(list) } };
+
+  if (!checkpointCompatible(cp, { ...run, shuffle: false })) pass('a shuffled checkpoint is not resumed without --shuffle');
+  else fail('a shuffled checkpoint was accepted by an unshuffled resume');
+
+  if (!checkpointCompatible(cp, { ...run, shuffle: true })) pass('a shuffled checkpoint is not resumed with --shuffle either');
+  else fail('a shuffled checkpoint was accepted by a shuffled resume');
+
+  const why = checkpointMismatch(cp, { ...run, shuffle: false });
+  if (why && why.includes('written by a --shuffle sweep') && !why.includes('--shuffle is set')) {
+    pass('checkpointMismatch names the shuffled checkpoint, not the current flags');
+  } else {
+    fail(`shuffled checkpoint mismatch unexpected: ${why}`);
+  }
+
+  const beforeFix = { ...cp };
+  delete beforeFix.shuffle;
+  if (checkpointCompatible(beforeFix, { ...run, shuffle: false })) pass('a checkpoint without the shuffle field resumes as before');
+  else fail(`a checkpoint without the shuffle field was refused: ${checkpointMismatch(beforeFix, { ...run, shuffle: false })}`);
 }
 
 // Filter fingerprints: a portals.yml filter edited between a run and its
@@ -189,6 +350,8 @@ const { loadCheckpoint, checkpointCompatible } = mod;
     ['missing name', { resumeAt: 5, datasetLen: 10 }],
     ['non-array deferred', { name: 'workday', resumeAt: 5, datasetLen: 10, deferred: 3 }],
     ['non-integer deferred index', { name: 'workday', resumeAt: 5, datasetLen: 10, deferred: [1, 'x'] }],
+    ['non-array retries', { name: 'workday', resumeAt: 5, datasetLen: 10, retries: 3 }],
+    ['non-integer retries index', { name: 'workday', resumeAt: 5, datasetLen: 10, retries: [1, 'x'] }],
   ]) {
     writeFileSync(p, JSON.stringify({ version: 1, current }), 'utf-8');
     if (loadCheckpoint(p) === null) pass(`loadCheckpoint rejects malformed current (${label})`);
@@ -204,6 +367,38 @@ const { loadCheckpoint, checkpointCompatible } = mod;
   writeFileSync(p, JSON.stringify({ version: 1, current: { name: 'workday', resumeAt: 500, datasetLen: 12884, deferred: [12, 480] } }), 'utf-8');
   if (JSON.stringify(loadCheckpoint(p)?.current?.deferred) === '[12,480]') pass('loadCheckpoint keeps the deferred board indices');
   else fail('deferred board indices lost or rejected');
+
+  writeFileSync(p, JSON.stringify({ version: 1, current: { name: 'workday', resumeAt: 500, datasetLen: 12884, deferred: [12], retries: [12, 480] } }), 'utf-8');
+  if (JSON.stringify(loadCheckpoint(p)?.current?.retries) === '[12,480]') pass('loadCheckpoint keeps the pending retry indices');
+  else fail('pending retry indices lost or rejected');
+
+  const boards = [{ name: 'below' }, { name: 'deferred' }, { name: 'admitted' }, { name: 'ahead' }];
+  const restored = restorePendingRetries(boards, 3, { deferred: [1], retries: [1, 2, 3] });
+  const names = restored.truncated.map((entry) => entry.name).join(',');
+  const deferredNames = [...restored.deferred.keys()].map((entry) => entry.name).join(',');
+  if (names === 'deferred,admitted' && deferredNames === 'deferred' && restored.pendingRetries.get(boards[2]) === 2) {
+    pass('restorePendingRetries retries an admitted board below the offset and defers only the gate-deferred one');
+  } else {
+    fail(`restorePendingRetries mixed the queues: truncated=${names} deferred=${deferredNames}`);
+  }
+  const legacy = restorePendingRetries(boards, 3, { deferred: [1] });
+  if (legacy.truncated.length === 1 && legacy.truncated[0].name === 'deferred' && legacy.deferred.has(boards[1])) {
+    pass('restorePendingRetries still retries a checkpoint that stored only deferred indices');
+  } else {
+    fail('restorePendingRetries dropped a legacy deferred index');
+  }
+  const pending = new Map([[boards[2], 2], [boards[1], 1]]);
+  const deferred = new Map([[boards[1], { index: 1, jobs: null }]]);
+  const fields = retryCheckpointFields(pending, deferred);
+  if (JSON.stringify(fields.retries) === '[2,1]' && JSON.stringify(fields.deferred) === '[1]') {
+    pass('retryCheckpointFields keeps an admitted retry beside the deferred subset');
+  } else {
+    fail(`retryCheckpointFields ${JSON.stringify(fields)}`);
+  }
+  pending.delete(boards[2]);
+  const after = retryCheckpointFields(pending, deferred);
+  if (JSON.stringify(after.retries) === '[1]') pass('dropping a finished retry removes it from the next checkpoint');
+  else fail(`finished retry stayed in the checkpoint: ${JSON.stringify(after)}`);
 
   // current: null is the legitimate "source finished" marker, not malformed.
   writeFileSync(p, JSON.stringify({ version: 1, current: null }), 'utf-8');

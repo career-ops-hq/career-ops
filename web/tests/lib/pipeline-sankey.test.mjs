@@ -19,6 +19,14 @@ test("Assessment has its own engaged leaf and records a submitted application", 
     [{ num: 1, from: 'Assessment', to: 'Discarded' }]), 'discarded');
 });
 
+test("Speculative has its own leaf off Tracked and is not a submitted application", () => {
+  const graph = buildPipelineSankey([{ n: '1', status: 'Speculative' }]);
+  assert.equal(classifyLeaf({ n: '1', status: 'gambit' }, []), 'speculative');
+  assert.equal(graph.nodes.find(node => node.id === 'speculative')?.value, 1);
+  assert.ok(!graph.nodes.some(node => node.id === 'submitted'));
+  assert.ok(graph.links.some(link => link.source === 'tracked' && link.target === 'speculative' && link.value === 1));
+});
+
 test("statusToken uses canonStatus aliases (same map as Analytics)", () => {
   assert.equal(statusToken("Interview"), "INTERVIEW");
   assert.equal(statusToken("Interview 2026-08-20"), "INTERVIEW");
@@ -38,6 +46,99 @@ test("parseStatusLog skips header and reads Interview→Rejected rows", () => {
   assert.equal(rows[0].num, 13);
   assert.equal(rows[0].from, "Interview");
   assert.equal(rows[0].to, "Rejected");
+});
+
+test("a retracted Interview does not put a later Rejected on the interview path", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tInterview\tRejected\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedApply");
+});
+
+test("a retracted Applied does not make a later Discarded a submission", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+      "5\t2026-08-20\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-21\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, log), "discardedEarly");
+});
+
+test("retractions fold per tracker row, not across rows", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tApplied\tInterview\tset-status\t\n" +
+      "6\t2026-08-20\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tInterview\tRejected\tset-status\t\n" +
+      "6\t2026-08-22\tInterview\tRejected\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedApply");
+  assert.equal(classifyLeaf({ n: 6, status: "Rejected" }, log), "rejectedInterview");
+});
+
+test("double undo and re-entering the stage fold in order", () => {
+  const undone = parseStatusLog(
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, undone), "discardedEarly");
+  const reentered = parseStatusLog(
+    "5\t2026-08-20\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tInterview\tset-status\t\n" +
+      "5\t2026-08-23\tInterview\tRejected\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, reentered), "rejectedInterview");
+});
+
+test("undoing a same-stage rewrite keeps the stage for the next transition", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tApplied\tApplied\tset-status\t\n" +
+      "5\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+      "5\t2026-08-22\tApplied\tDiscarded\tset-status\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Discarded" }, log), "discarded");
+});
+
+test("a correction keeps the replaced observation's from", () => {
+  const log = parseStatusLog(
+    "5\t2026-08-20\tInterview\tRejected\tset-status\t\n" +
+      "5\t2026-08-21\t-\tRejected\tcorrection\t\n",
+  );
+  assert.equal(classifyLeaf({ n: 5, status: "Rejected" }, log), "rejectedInterview");
+});
+
+test("parseStatusLog folds the ledger like funnel-stages parseStatusLogStages", async () => {
+  const { parseStatusLogStages } = await import("../../../funnel-stages.mjs");
+  const tsv =
+    "5\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+    "5\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "6\t2026-08-21\tEvaluated\tApplied\tset-status\t\n" +
+    "5\t2026-08-21\tInterview\t-\tset-status\tundo\n" +
+    "5\t2026-08-22\tInterview\tRejected\tcorrection\t\n" +
+    "6\t2026-08-22\tApplied\t-\tset-status\tundo\n" +
+    "6\t2026-08-23\tApplied\tDiscarded\tset-status\t\n" +
+    "7\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "7\t\tInterview\t-\tset-status\t\n" +
+    "7\t2026-08-22\tInterview\tRejected\tset-status\t\n" +
+    "8\t2026-08-20\tEvaluated\tApplied\tset-status\t\n" +
+    "8\t2026-08-21\tApplied\tInterview\tset-status\t\n" +
+    "8\t2026-08-22\t Interview \t - \tset-status\tundo\n" +
+    "8\t2026-08-23\t Interview \tRejected\tset-status\t\n" +
+    "9\t2026-08-20\tEvaluated\tApp\rlied\tset-status\t\n" +
+    "10\t2026-08-20\tApplied\tApplied\tset-status\t\n" +
+    "10\t2026-08-21\tApplied\t-\tset-status\tundo\n" +
+    "10\t2026-08-22\tApplied\tDiscarded\tset-status\t\n" +
+    "11\t2026-08-20\tInterview\tRejected\tset-status\t\n" +
+    "11\t2026-08-21\t-\tRejected\tcorrection\t\n";
+  const shape = (rows) => rows.map(({ num, from, to }) => ({ num, from, to })).sort((a, b) => a.num - b.num);
+  assert.deepEqual(shape(parseStatusLog(tsv)), shape(parseStatusLogStages(tsv)));
 });
 
 test("rejected after interview stays on the interview path", () => {
@@ -217,9 +318,12 @@ test("Sankey and cumulative tiles read the same active tracker's ledger", { skip
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sankey-tracker-"));
   const priorRoot = process.env.CAREER_OPS_ROOT;
   const priorTracker = process.env.CAREER_OPS_TRACKER;
+  const priorCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
+  const codeRoot = path.resolve(import.meta.dirname, "../../..");
   const ledger = (num) => `${num}\t2026-08-26\tOffer\tRejected\tset-status\t\n`;
   try {
     process.env.CAREER_OPS_ROOT = root;
+    process.env.CAREER_OPS_CODE_ROOT = codeRoot;
     delete process.env.CAREER_OPS_TRACKER;
     for (const [dir, num] of [["", 1], ["data", 2], ["custom", 3]]) {
       fs.mkdirSync(path.join(root, dir), { recursive: true });
@@ -236,7 +340,7 @@ test("Sankey and cumulative tiles read the same active tracker's ledger", { skip
     const custom = path.join(root, "custom/applications.md");
     process.env.CAREER_OPS_TRACKER = custom;
     check(3);
-    process.env.CAREER_OPS_TRACKER = path.relative(process.cwd(), custom);
+    process.env.CAREER_OPS_TRACKER = path.relative(codeRoot, custom);
     check(3);
     // A FILE symlink needs a privilege a non-elevated Windows shell lacks, and
     // a junction only links directories, so this one leg has no stand-in there.
@@ -258,6 +362,8 @@ test("Sankey and cumulative tiles read the same active tracker's ledger", { skip
     else process.env.CAREER_OPS_ROOT = priorRoot;
     if (priorTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
     else process.env.CAREER_OPS_TRACKER = priorTracker;
+    if (priorCodeRoot === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+    else process.env.CAREER_OPS_CODE_ROOT = priorCodeRoot;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

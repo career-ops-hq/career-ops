@@ -21,6 +21,7 @@ export const NODE_DEFS = [
   { id: "tracked", label: "Tracked", rank: 0, tone: "neutral" },
   { id: "skip", label: "SKIP", rank: 1, tone: "danger" },
   { id: "evaluated", label: "Still evaluated", rank: 1, tone: "muted" },
+  { id: "speculative", label: "Speculative pitch", rank: 1, tone: "info" },
   { id: "other", label: "Other status", rank: 1, tone: "muted" },
   { id: "discardedEarly", label: "Discarded (no application recorded)", rank: 1, tone: "muted" },
   { id: "submitted", label: "Submitted", rank: 1, tone: "info" },
@@ -48,6 +49,7 @@ const SUBMITTED_OR_LATER = new Set(["APPLIED", "RESPONDED", "ASSESSMENT", "INTER
 const LEAVES = [
   "skip",
   "evaluated",
+  "speculative",
   "other",
   "discardedEarly",
   "waiting",
@@ -85,25 +87,59 @@ export function statusToken(raw) {
 
 /**
  * Parse data/status-log.tsv. Skips a header row (non-numeric col 0).
+ *
+ * The ledger is folded per tracker row the way funnel-stages.mjs
+ * parseStatusLogStages() folds it for the headline tiles, so the Sankey and
+ * the tiles read the same history: a `to` of `-` (set-status --undo) drops
+ * the row's latest observation, the next line's restated `from` proves
+ * nothing, and a `correction` row replaces the latest observation of the
+ * same stage. Mirrored rather than imported because this module is pure
+ * browser-side code and funnel-stages.mjs lives in the CLI root; a parity
+ * test keeps the two folds identical.
  * @param {string} tsv
  * @returns {Array<{num: number, date: string, from: string, to: string, source: string, note: string}>}
  */
 export function parseStatusLog(tsv) {
-  const rows = [];
-  for (const line of String(tsv ?? "").split(/\r?\n/)) {
+  const byNum = new Map();
+  const retracted = new Map();
+  for (const line of String(tsv ?? "").replace(/\r/g, "").split("\n")) {
     if (!line.trim()) continue;
-    const cols = line.split("\t");
+    const cols = line.split("\t").map((c) => c.trim());
     if (!/^\d+$/.test(cols[0] ?? "")) continue;
-    rows.push({
+    const row = {
       num: Number(cols[0]),
       date: cols[1] ?? "",
       from: cols[2] ?? "",
       to: cols[3] ?? "",
       source: cols[4] ?? "",
       note: cols[5] ?? "",
-    });
+    };
+    if (!row.date || !row.from || !row.to) continue;
+    if (!byNum.has(row.num)) byNum.set(row.num, []);
+    const observations = byNum.get(row.num);
+    if (row.to === "-") {
+      const dropped = observations.pop();
+      // A same-stage rewrite proves the stage either way, so undoing it
+      // retracts nothing.
+      if (dropped && dropped.from.toUpperCase() !== dropped.to.toUpperCase()) {
+        if (!retracted.has(row.num)) retracted.set(row.num, new Set());
+        retracted.get(row.num).add(dropped.to.toUpperCase());
+      }
+      continue;
+    }
+    const stale = retracted.get(row.num);
+    retracted.delete(row.num);
+    if (stale?.has(row.from.toUpperCase())) row.from = "-";
+    const corrected = row.source === "correction" ? observations.map((o) => o.to).lastIndexOf(row.to) : -1;
+    if (corrected === -1) observations.push(row);
+    else {
+      // A correction restates the date, not the history: it carries `-` as
+      // its from, so keep the replaced observation's (as funnel-velocity does).
+      row.from = observations[corrected].from;
+      observations[corrected] = row;
+    }
   }
-  return rows;
+  return [...byNum.values()].flat();
 }
 
 /**
@@ -145,6 +181,8 @@ export function classifyLeaf(app, log) {
 
   if (status === "SKIP") return "skip";
   if (status === "EVALUATED") return "evaluated";
+  // A create-a-role pitch: live, but nothing has been submitted to a posting.
+  if (status === "SPECULATIVE") return "speculative";
   if (status === "APPLIED") return "waiting";
   if (status === "RESPONDED") return "screening";
   if (status === "ASSESSMENT") return "assessment";
@@ -186,6 +224,7 @@ export function buildPipelineSankey(apps, log = []) {
     tracked: rows.length,
     skip: counts.skip,
     evaluated: counts.evaluated,
+    speculative: counts.speculative,
     other: counts.other,
     discardedEarly: counts.discardedEarly,
     submitted,
@@ -207,6 +246,7 @@ export function buildPipelineSankey(apps, log = []) {
   const rawLinks = [
     { source: "tracked", target: "skip", value: values.skip },
     { source: "tracked", target: "evaluated", value: values.evaluated },
+    { source: "tracked", target: "speculative", value: values.speculative },
     { source: "tracked", target: "other", value: values.other },
     { source: "tracked", target: "discardedEarly", value: values.discardedEarly },
     { source: "tracked", target: "submitted", value: values.submitted },

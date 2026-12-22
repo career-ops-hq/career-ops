@@ -36,11 +36,30 @@ const BOLD = `${BLOCKS}
 ---SCORE_SUMMARY---
 **COMPANY:** Marrowfield Grocers
 **ROLE:** Senior Data Analyst
-- **SCORE**: 4.3/5
+**SCORE**: 4.3/5
 **ARCHETYPE:** Data Analyst
 **LEGITIMACY:** High Confidence
 ---END_SUMMARY---
 `;
+const BULLET = `${BLOCKS}
+---SCORE_SUMMARY---
+• COMPANY: Marrowfield Grocers
+• ROLE: Senior Data Analyst
+• SCORE: 4.3
+• ARCHETYPE: Data Analyst
+• LEGITIMACY: High Confidence
+---END_SUMMARY---
+`;
+const BOLD_AND_BULLET = `${BLOCKS}
+---SCORE_SUMMARY---
+• **COMPANY:** Marrowfield Grocers
+• **ROLE:** Senior Data Analyst
+• **SCORE**: 4.3/5
+• **ARCHETYPE:** Data Analyst
+• **LEGITIMACY:** High Confidence
+---END_SUMMARY---
+`;
+
 const NO_BLOCK = `${BLOCKS}\n**Overall score: 4.3/5.** Worth applying.\n`;
 
 test('parseScoreSummary reads plain keys', () => {
@@ -52,6 +71,8 @@ test('parseScoreSummary reads plain keys', () => {
 
 test('parseScoreSummary drops bold and bullet marks and a trailing /5', () => {
   assert.deepEqual(parseScoreSummary(BOLD), parseScoreSummary(PLAIN));
+  assert.deepEqual(parseScoreSummary(BULLET), parseScoreSummary(PLAIN));
+  assert.deepEqual(parseScoreSummary(BOLD_AND_BULLET), parseScoreSummary(PLAIN));
 });
 
 test('parseScoreSummary drops a /5 that ends the sentence, and keeps any other scale', () => {
@@ -98,6 +119,9 @@ function evaluate(script, reply) {
     env: {
       PATH: process.env.PATH, HOME: dir, CAREER_OPS_ROOT: dir, MODEL_REPLY: reply,
       CAREER_OPS_REPORTS_DIR: join(dir, 'reports'),
+      // The canon no longer fits the 32768 default, which now stops the run
+      // before the request (#8698); this suite is about the summary parsing.
+      OLLAMA_NUM_CTX: '65536',
     },
   });
   assert.equal(r.status, 0, r.stderr);

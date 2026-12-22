@@ -66,6 +66,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { applyEntryResponseCap } from './lib/entry-response-cap.mjs';
+import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 
 // Anchored, not cwd-relative. Both paths below used to be bare relative
@@ -227,7 +228,7 @@ export async function auditCompanies(companies, {
   const worker = async () => {
     while (queue.length > 0) {
       const entry = queue.shift();
-      const name = typeof entry.name === 'string' ? entry.name : '(unnamed)';
+      const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name : '(unnamed)';
       let resolved = null;
       if (providers && providers.size > 0) {
         resolved = resolveProvider(entry, providers, { skipIds: ['local-parser'] });
@@ -273,8 +274,8 @@ export async function auditCompanies(companies, {
         try {
           // Same per-entry response cap scan.mjs applies, so a board that sets
           // max_response_mb is audited with the limit it is scanned with. The ctx is
-          // copied because the cap replaces its fetchers, and httpCtx is shared.
-          const ctx = applyEntryResponseCap({ ...(httpCtx || { ...makeHttpCtx(), maxPages: AUDIT_MAX_PAGES }) }, entry);
+          // copied because the cap and the timeout replace its fetchers, and httpCtx is shared.
+          const ctx = applyEntryTimeout(applyEntryResponseCap({ ...(httpCtx || { ...makeHttpCtx(), maxPages: AUDIT_MAX_PAGES }) }, entry), entry);
           result.jobs = (await resolved.provider.fetch(entry, ctx)) || [];
         } catch (err) {
           result.error = err?.message || String(err);
@@ -428,6 +429,20 @@ async function main() {
   // entirely — each of them silently, at exit 0, reporting on inputs nobody
   // asked for. `--small-threshold` keeps its own SHAPE check below (a
   // non-negative number); this only adds the presence check it lacked.
+  // An empty value (`--file ""`, a shell variable that expanded to nothing)
+  // passes requireOperand, which refuses only `--file=` and a swallowed flag.
+  // Read as absent, it did what the trailing flag did before requireOperand:
+  // `--file ""` audited the default portals.yml, `--company ""` audited every
+  // board, and `--baseline ""` skipped the comparison, all at exit 0.
+  // Checked before validateFlags, which exits 0 on --help: requireOperand
+  // reports an operand error ahead of help, so `--file "" --help` must fail as
+  // `--file= --help` does.
+  for (const flag of ['--file', '--company', '--baseline']) {
+    if (flagValue(args, flag) === '') {
+      console.error(`Error: ${flag} requires a value`);
+      process.exit(1);
+    }
+  }
   validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });
 
   const filePath = flagValue(args, '--file') || DEFAULT_PORTALS_PATH;
@@ -467,21 +482,12 @@ async function main() {
     return; // advisory even with --strict; no providers loaded or network calls
   }
 
-  const providers = await loadProviders(PROVIDERS_DIR);
-  // Fold in enabled provider plugins as scan.mjs does (#4026). Without them
-  // every `provider: <plugin-id>` entry audits as `no-provider` while the
-  // scanner scans it. No-op when config/plugins.yml is absent.
-  await mergeProviderPlugins(providers, { root: CODE_ROOT, dataRoot: ROOT });
-  const rows = await auditCompanies(companies, { providers, smallThreshold });
-
-  // From here on, a failure sets process.exitCode and returns instead of
-  // calling process.exit(1). On Windows, Node 24 aborts when process.exit()
-  // runs right after a request (nodejs/node#56645): it prints a libuv assertion
-  // and exits with a crash code instead of 1. Measured 2026-11-05 on Node
-  // 24.14.1: --strict on a Greenhouse, Ashby, SmartRecruiters or Workday board
-  // that does not exist aborted 4 times out of 4, and so did a missing
-  // --baseline file. Returning lets the process exit 1 once the event loop drains.
-  let drops = [];
+  // Read the --baseline file before any board is fetched. It used to be read
+  // after the audit, so a wrong path cost one request per board and then threw
+  // the audit away: 200 requests and 35 s on templates/portals.example.yml
+  // (measured 2026-11-22). A file without a rows array, such as another
+  // command's JSON, compared nothing and passed --strict.
+  let baseline = null;
   const baselinePath = flagValue(args, '--baseline');
   if (baselinePath) {
     if (!existsSync(baselinePath)) {
@@ -491,13 +497,41 @@ async function main() {
     }
     try {
       const prev = JSON.parse(readFileSync(baselinePath, 'utf-8'));
-      drops = diffAgainstBaseline(rows, Array.isArray(prev) ? prev : prev.rows, {});
+      baseline = Array.isArray(prev) ? prev : prev?.rows;
     } catch (err) {
       console.error(`Error: could not read baseline ${baselinePath}: ${err.message}`);
       process.exitCode = 1;
       return;
     }
+    if (!Array.isArray(baseline)) {
+      console.error(`Error: baseline ${baselinePath} has no rows: pass a file written by audit-portals.mjs --json`);
+      process.exitCode = 1;
+      return;
+    }
+    const invalidRow = baseline.findIndex((row) => !row || typeof row.name !== 'string'
+      || !row.name.trim() || (row.count !== null && (!Number.isInteger(row.count) || row.count < 0)));
+    if (invalidRow !== -1) {
+      console.error(`Error: baseline ${baselinePath} has invalid row ${invalidRow + 1}: expected a name and a non-negative count or null`);
+      process.exitCode = 1;
+      return;
+    }
   }
+
+  const providers = await loadProviders(PROVIDERS_DIR);
+  // Fold in enabled provider plugins as scan.mjs does (#4026). Without them
+  // every `provider: <plugin-id>` entry audits as `no-provider` while the
+  // scanner scans it. No-op when config/plugins.yml is absent.
+  await mergeProviderPlugins(providers, { root: CODE_ROOT, dataRoot: ROOT });
+  const rows = await auditCompanies(companies, { providers, smallThreshold });
+
+  // From here on, a failure sets process.exitCode instead of calling
+  // process.exit(1). On Windows, Node 24 aborts when process.exit()
+  // runs right after a request (nodejs/node#56645): it prints a libuv assertion
+  // and exits with a crash code instead of 1. Measured 2026-11-05 on Node
+  // 24.14.1: --strict on a Greenhouse, Ashby, SmartRecruiters or Workday board
+  // that does not exist aborted 4 times out of 4. The process then exits 1
+  // once the event loop drains.
+  const drops = baseline ? diffAgainstBaseline(rows, baseline, {}) : [];
 
   if (asJson) {
     console.log(JSON.stringify(drops.length ? { rows, drops } : rows, null, 2));

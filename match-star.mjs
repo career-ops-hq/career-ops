@@ -141,8 +141,15 @@ function score(story, queryTokens, jdTokens) {
 
 // A number with what makes it a figure: a currency sign before it, and a
 // magnitude, `%`, `+`, `x`, `h` or `/unit` rate after it ("$60/hr", "$40K",
-// "3.5x", "1,200+", "8h"). Not inside a word, so "Q3" and "B2B" stay.
-const FIGURE_RE = /(?<![\p{L}\p{N}])[$€£¥]?\d[\d,.]*(?:\s?(?:%|[kmbh]\b|x\b))?\+?(?:\/\p{L}+)?/giu;
+// "3.5x", "3×", "1,200+", "8h"). Not inside a word, so "Q3" and "B2B" stay.
+// Chinese, Japanese and Korean put a number straight after a word
+// ("売上を3倍", "매출을 3배"), so a letter of those scripts does not make it
+// part of a word; the scripts are read by Script_Extensions, so the kana
+// long-vowel mark ー (Script=Common) counts too ("ユーザー3000人"). Any
+// script's digits count, full-width ones ("３倍", "１２，０００") included.
+// A separator belongs to the figure only with a digit after it, so the
+// sentence's own punctuation stays ("in 2024.", "3，作業").
+const FIGURE_RE = /(?<!\p{N}|(?![\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}])\p{L})[$€£¥￥]?\p{Nd}(?:[,.，．]?\p{Nd})*(?:\s?(?:[%％]|[kmbh]\b|x\b|×))?\+?(?:\/\p{L}+)?/giu;
 
 /**
  * Replace every number in `text` with a placeholder, so a story the user
@@ -224,6 +231,35 @@ export { parseStories, tokenize, score, formatAts, STOPWORDS };
 // ── Main ─────────────────────────────────────────────────────────────
 
 if (isMainModule(import.meta.url)) {
+// `--jd ""` (a shell variable that expanded to nothing) passes requireOperand,
+// which refuses only `--jd=` and a swallowed flag. Read as absent, it ranked
+// the stories with no JD at exit 0, the run the JD was meant to steer. Checked
+// before validateFlags, which exits 0 on --help, so `--jd "" --help` fails as
+// `--jd= --help` does.
+if (jdPath === '') {
+  console.error('Error: --jd requires a value');
+  process.exit(1);
+}
+// safeIntFlag read anything that is not digits as the default, and `|| 1`
+// read 0 as 1, so `--top abc`, `--top 2.5`, `--top -3`, `--top 0` and
+// `--top ""` each printed one match at exit 0. Refused as interview-jd-terms
+// refuses its --top (#8260), and also before validateFlags. Only a swallowed
+// flag in the space form (`--top --list`, `--top -h`) is left to
+// requireOperand; `--top=--list` names its value, so it is checked here.
+const topRaw = flagValue(args, '--top');
+const topSwallowed = !args.some((arg) => arg.startsWith('--top='))
+  && typeof topRaw === 'string' && (topRaw.startsWith('--') || KNOWN_FLAGS.includes(topRaw.split('=')[0]));
+if (topRaw !== undefined && !topSwallowed) {
+  const text = topRaw.trim();
+  if (text === '') {
+    console.error('Error: --top requires a value');
+    process.exit(1);
+  }
+  if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+    console.error(`Error: --top must be a positive integer, got "${topRaw}"`);
+    process.exit(1);
+  }
+}
 // Before the story bank is read: a mistyped flag was dropped and its value
 // joined the question, and --help without a bank printed the missing-bank error.
 validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperand: true });

@@ -34,6 +34,8 @@
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { sleep } from './_http.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 const PAGE_SIZE = 25; // server default; verified OHB serves exactly 25/page
 const MAX_PAGES = 40; // safety cap on request count (40*25 = 1000 postings)
@@ -46,28 +48,31 @@ const PAGE_DELAY_MS = 120; // polite pacing between search requests
  * @returns {{origin: string, siteId: number, corpName: string, homeUrl: string, searchApi: string} | null}
  */
 export function resolveConfig(entry) {
-  const raw = entry.api || entry.careers_url || '';
+  const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
   // HTTPS only: the bootstrap Set-Cookie values are replayed on the search
   // request, so an http: entry would put session cookies on the wire in clear.
   if (u.protocol !== 'https:') return null;
-  const host = u.host.toLowerCase();
+  if (u.username || u.password || u.port) return null;
+  const host = u.hostname.toLowerCase();
   if (host !== 'csod.com' && !host.endsWith('.csod.com')) return null;
   const m = u.pathname.match(/\/ux\/ats\/careersite\/(\d+)\//i) || u.pathname.match(/\/ux\/ats\/careersite\/(\d+)$/i);
   if (!m) return null;
   const siteId = Number(m[1]);
   const corpName = u.searchParams.get('c') || host.split('.')[0];
+  const origin = `https://${host}`;
   return {
-    origin: u.origin,
+    origin,
     siteId,
     corpName,
-    homeUrl: `${u.origin}/ux/ats/careersite/${siteId}/home?c=${encodeURIComponent(corpName)}`,
-    searchApi: `${u.origin}/services/x/career-site/v1/search`,
+    homeUrl: `${origin}/ux/ats/careersite/${siteId}/home?c=${encodeURIComponent(corpName)}`,
+    searchApi: `${origin}/services/x/career-site/v1/search`,
   };
 }
 
@@ -144,13 +149,15 @@ export function parseRequisitions(json, cfg) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    const id = r.requisitionId != null ? String(r.requisitionId) : '';
-    const title = decodeEntities(String(r.displayJobTitle || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    const id = r.requisitionId != null ? String(r.requisitionId).trim() : '';
+    const title = decodeEntities(String(r.displayJobTitle || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!id || !title) continue;
+    const seg = safeEncodeURIComponent(id);
+    if (seg === null) continue;
     out.push({
       id,
       title,
-      url: `${cfg.origin}/ux/ats/careersite/${cfg.siteId}/home/requisition/${id}?c=${encodeURIComponent(cfg.corpName)}`,
+      url: `${cfg.origin}/ux/ats/careersite/${cfg.siteId}/home/requisition/${seg}?c=${encodeURIComponent(cfg.corpName)}`,
       location: cleanLocations(r.locations),
       postedAt: parseCsodDate(r.postingEffectiveDate),
     });
@@ -170,8 +177,9 @@ export default {
   id: 'csod',
 
   detect(entry) {
-    const url = entry.api || entry.careers_url || '';
-    if (typeof url !== 'string') return null;
+    const raw = [entry?.api, entry?.careers_url].find((v) => typeof v === 'string' && v.trim());
+    if (!raw) return null;
+    const url = raw.trim();
     // Host check (not a path substring) so evil.com/x.csod.com can't spoof it,
     // and the URL must carry the careersite path shape we know how to drive.
     return resolveConfig({ api: url }) ? { url } : null;
@@ -179,7 +187,7 @@ export default {
 
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
-    if (!cfg) throw new Error(`csod: cannot resolve careersite URL for ${entry.name}`);
+    if (!cfg) throw new Error(`csod: cannot resolve careersite URL for ${entry?.name}`);
 
     // The bootstrap page yields two things, not one: the anonymous bearer
     // token, and — on some tenants — the session cookies the search API
@@ -207,12 +215,16 @@ export default {
     const token = extractToken(html);
     if (!token) throw new Error(`csod: no anonymous token on ${cfg.homeUrl}`);
 
-    const maxPages = resolveMaxPages(entry);
+    const entryMaxPages = resolveMaxPages(entry);
+    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    const maxPages = Math.min(entryMaxPages, ctxCap);
     const jobs = [];
     const seen = new Set();
     let total = null;
+    let stopReason = 'complete';
+    let page = 1;
 
-    for (let page = 1; page <= maxPages; page++) {
+    for (; page <= maxPages; page++) {
       if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
       const json = await ctx.fetchJson(cfg.searchApi, {
         method: 'POST',
@@ -242,15 +254,15 @@ export default {
           customFieldRadios: [],
         }),
       });
-      if (total === null) {
-        total = typeof json?.data?.totalCount === 'number' ? json.data.totalCount : null;
+      if (total === null && Number.isFinite(json?.data?.totalCount) && json.data.totalCount >= 0) {
+        total = json.data.totalCount;
       }
       const rows = parseRequisitions(json, cfg);
       // Rows the source returned, before parseRequisitions() dropped any. The
       // short-page stop below must use this: a full page with one untitled
       // requisition would otherwise read as the last page.
       const rawCount = Array.isArray(json?.data?.requisitions) ? json.data.requisitions.length : 0;
-      if (rows.length === 0) break;
+      if (rawCount === 0) break;
 
       let fresh = 0;
       for (const row of rows) {
@@ -260,13 +272,22 @@ export default {
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
+        if (jobs.length >= MAX_JOBS) {
+          if (total === null || jobs.length < total) stopReason = 'job-cap';
+          break;
+        }
       }
-      // No new ids → server ignored the page number (or we've looped). Stop.
-      if (fresh === 0) break;
-      if (jobs.length >= MAX_JOBS) break;
+      if (stopReason !== 'complete') break;
+      // No new ids on a page that yielded rows → server ignored the page number (or we've looped). Stop.
+      if (rows.length > 0 && fresh === 0) break;
       if (total !== null && page * PAGE_SIZE >= total) break;
       if (rawCount < PAGE_SIZE) break;
+      if (page === maxPages && entryMaxPages < ctxCap && (total === null || page * PAGE_SIZE < total)) {
+        stopReason = 'page-cap';
+      }
+    }
+    if (stopReason !== 'complete') {
+      markTruncated(jobs, stopReason, { fetched: jobs.length, ...(total === null ? {} : { total }) });
     }
     return jobs;
   },

@@ -17,6 +17,7 @@ import { spawnSync } from 'child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, relative, sep } from 'path';
+import { parseTrackerRow, resolveColumns, trackerRowIdentity } from '../tracker-parse.mjs';
 
 console.log('\nweb → core argv contract');
 
@@ -69,8 +70,18 @@ const CALL_SITES = [
     source: 'web/src/lib/core-cli.ts',
     argvSource: 'web/src/app/api/status/route.ts',
     script: 'set-status.mjs',
+    // Both expectations match the fixture row. Stale identity and status
+    // behavior is covered in web/tests/lib/status-expect-route.test.mjs.
+    args: ['--row', '1', 'Responded', '--source', 'web', '--detach-jd-archive', '--json', '--expect-status', 'Applied', '--expect-row', '{{tracker-identity}}'],
+    probe: 'run',
+  },
+  {
+    source: 'web/src/lib/core-cli.ts',
+    argvSource: 'web/src/app/api/status/route.ts',
+    script: 'set-status.mjs',
     // The route builds ['--row', row, canon, '--source', 'web', '--detach-jd-archive', '--json'];
     // row 1 and Responded are the fixture tracker's row and a canonical state.
+    // Idempotent after the probe above, which already moved the row there.
     args: ['--row', '1', 'Responded', '--source', 'web', '--detach-jd-archive', '--json'],
     probe: 'run',
   },
@@ -137,11 +148,12 @@ const CALL_SITES = [
   {
     source: 'web/src/app/api/keyword-match/route.ts',
     script: 'keyword-match.mjs',
-    // {{report}} is replaced with the fixture report below. This script takes a
-    // FILE as its first argument, so unlike every other site here the argv is
-    // only meaningful against a real report — and `--help` exits 1, so
-    // 'flags-only' cannot stand in for it either.
-    args: ['{{report}}', '--json'],
+    // {{report}} and {{cv}} are replaced with the fixture files below. This
+    // script takes a FILE as its first argument, so unlike every other site
+    // here the argv is only meaningful against a real report — and `--help`
+    // exits 1, so 'flags-only' cannot stand in for it either. The route adds
+    // --cv when a tailored HTML sibling is on disk.
+    args: ['{{report}}', '--json', '--cv', '{{cv}}'],
     probe: 'run',
   },
   {
@@ -170,7 +182,26 @@ const CALL_SITES = [
     probe: 'json-any-exit',
   },
   {
+    source: 'web/src/app/api/answers/route.ts',
+    script: 'application-answers.mjs',
+    // The route stages the payload in a temp file, so a 'run' probe would
+    // write a section onto the fixture report for no assertion gain: --help
+    // stands in for the write. parseArgs() rejects an unrecognized flag
+    // before --help is honoured, so the probe still fails the day the script
+    // drops one of these flags.
+    args: ['--report', '{{report}}', '--input', 'answers.json', '--state', 'filled'],
+    probe: 'flags-only',
+  },
+  {
     source: 'web/src/lib/core/pipeline.ts',
+    script: null,
+    args: [],
+    probe: 'none',
+  },
+  {
+    // Like pipeline.ts: `node --input-type=module -e` with an inline module
+    // that imports captureJd() from capture-jd.mjs. No flags reach the script.
+    source: 'web/src/lib/core/capture.ts',
     script: null,
     args: [],
     probe: 'none',
@@ -307,11 +338,18 @@ export function runWebCoreArgvContract() {
       CAREER_OPS_PORTALS: join(sandbox, 'no-portals.yml'),
     };
 
+    const lines = readFileSync(tracker, 'utf8').split('\n');
+    const columns = resolveColumns(lines);
+    const row = lines.map((line) => parseTrackerRow(line, columns)).find((candidate) => candidate?.num === 1);
+    const fixtures = new Map([
+      ['{{report}}', reportFile],
+      ['{{cv}}', join(sandbox, 'cv.md')],
+      ['{{tracker-identity}}', trackerRowIdentity(row)],
+    ]);
+
     for (const site of CALL_SITES) {
       if (site.probe === 'none') continue;
-      // {{report}} is the only token: a couple of scripts take a FILE rather
-      // than flags, and the file only exists once the sandbox is built.
-      const resolved = site.args.map((a) => (a === '{{report}}' ? reportFile : a));
+      const resolved = site.args.map((arg) => fixtures.get(arg) ?? arg);
       const argv = site.probe === 'flags-only' ? [...resolved, '--help'] : resolved;
       // Label with the TOKEN, not the resolved temp path: a failure message
       // naming /var/folders/…/T/co-web-argv-xyz/reports/… is unreadable and
