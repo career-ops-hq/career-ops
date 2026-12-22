@@ -68,26 +68,36 @@ test('protected local images and styles retain browser base-URL semantics', {
   }
   const root = mkdtempSync(join(SANDBOX_DATA_ROOT, 'protected-resources-'));
   const inputDir = join(root, 'input');
-  const assets = join(root, 'assets');
-  const encodedAssets = join(root, 'a&b');
+  // Inside the CV directory: pdfRequestAllowed() only lets assets under baseDir
+  // load, so a base that leaves it is refused whether or not it resolves.
+  const assets = join(inputDir, 'assets');
+  const encodedAssets = join(inputDir, 'a&b');
   const resources = '<link rel="stylesheet" href="theme.css"><img id="photo" src="photo.svg"><p id="probe">CV</p>';
   const document = head => `<!doctype html><html><head>${head}</head><body>${resources}<script>window.ran = true</script></body></html>`;
   const cases = [
     ['default head', document(''), inputDir, 'CSS1Compat'],
-    ['relative base', document('<base href="../assets/">'), assets, 'CSS1Compat'],
-    ['unquoted relative base', document('<base href=../assets/>'), assets, 'CSS1Compat'],
+    ['relative base', document('<base href="assets/">'), assets, 'CSS1Compat'],
+    ['unquoted relative base', document('<base href=assets/>'), assets, 'CSS1Compat'],
     ['commented base', document('<!-- <base href="file:///missing/"> -->'), inputDir, 'CSS1Compat'],
     ['base-like raw text', document('<style>/* <base href="file:///missing/"> */</style>'), inputDir, 'CSS1Compat'],
     ['missing head and doctype', resources, inputDir, 'BackCompat'],
-    ['encoded base attribute', document('<base href="../a&amp;b/">'), encodedAssets, 'CSS1Compat'],
-    ['first base wins', document('<base href="../assets/"><base href="file:///missing/">'), assets, 'CSS1Compat'],
+    ['encoded base attribute', document('<base href="a&amp;b/">'), encodedAssets, 'CSS1Compat'],
+    ['first base wins', document('<base href="assets/"><base href="file:///missing/">'), assets, 'CSS1Compat'],
     ['absolute base', document(`<base href="${pathToFileURL(assets + '/').href}">`), assets, 'CSS1Compat'],
   ];
+  // Each directory looks different, so the loaded colour and image width show
+  // which directory the relative references resolved against. RENDER_CSP sets
+  // base-uri 'none', so a <base> element cannot show that through baseURI.
+  const looks = new Map([
+    [inputDir, { color: 'rgb(0, 128, 0)', width: 1 }],
+    [assets, { color: 'rgb(0, 0, 128)', width: 2 }],
+    [encodedAssets, { color: 'rgb(128, 0, 0)', width: 3 }],
+  ]);
   try {
-    for (const dir of [inputDir, assets, encodedAssets]) {
+    for (const [dir, { color, width }] of looks) {
       mkdirSync(dir);
-      writeFileSync(join(dir, 'theme.css'), '#probe { color: rgb(0, 128, 0); }');
-      writeFileSync(join(dir, 'photo.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red"/></svg>');
+      writeFileSync(join(dir, 'theme.css'), `#probe { color: ${color}; }`);
+      writeFileSync(join(dir, 'photo.svg'), `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${width}"><rect width="${width}" height="${width}" fill="red"/></svg>`);
     }
     for (const [index, [name, html, expectedDirectory, compatMode]] of cases.entries()) {
       await t.test(name, async () => {
@@ -119,10 +129,13 @@ test('protected local images and styles retain browser base-URL semantics', {
             async close() {}, // The suite owns this shared browser.
           }),
         });
-        assert.deepEqual(observed, {
-          base: pathToFileURL(expectedDirectory + '/').href,
-          image: 1, color: 'rgb(0, 128, 0)', compatMode, scriptRan: false,
-        });
+        const expected = looks.get(expectedDirectory);
+        assert.equal(observed.image, expected.width);
+        assert.equal(observed.color, expected.color);
+        assert.equal(observed.compatMode, compatMode);
+        assert.equal(observed.scriptRan, false);
+        // The document itself stays in the private scratch directory.
+        assert.match(observed.base, /career-ops-render-[^/]+\/\.career-ops-render-[0-9a-f-]+\.html$/);
         assert.equal(readFileSync(output).subarray(0, 5).toString(), '%PDF-');
       });
     }

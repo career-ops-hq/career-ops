@@ -2959,21 +2959,47 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     }
 
     if (renderDirectory) {
-      // Let the HTML parser distinguish real base elements from comments,
-      // script/style text and quoted attributes, including documents that omit
-      // an explicit head. Resolve an existing relative base before moving the
-      // document; only the first base with an href affects resource resolution.
+      // The scratch copy lives under tmpdir, so a relative reference would
+      // resolve beside it. RENDER_CSP sets base-uri 'none' (GHSA-m426): the
+      // browser ignores a <base> element, so the document's own references are
+      // made absolute here instead. The HTML parser tells a real <base href>
+      // from a comment, script/style text or a quoted attribute, and an
+      // omitted <head>; only the first base with an href counts.
       html = await page.evaluate(({ html, baseHref }) => {
         const parsed = new DOMParser().parseFromString(html, 'text/html');
-        let base = parsed.querySelector('base[href]');
+        let resolvedBase = baseHref;
+        const base = parsed.querySelector('base[href]');
         if (base) {
-          try { baseHref = new URL(base.getAttribute('href'), baseHref).href; }
+          try { resolvedBase = new URL(base.getAttribute('href'), baseHref).href; }
           catch { /* An invalid base falls back to the original document URL. */ }
-        } else {
-          base = parsed.createElement('base');
-          parsed.head.prepend(base);
+          base.remove();
         }
-        base.setAttribute('href', baseHref);
+        const absolute = (value) => {
+          const trimmed = String(value || '').trim();
+          if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+          try { return new URL(trimmed, resolvedBase).href; }
+          catch { return null; }
+        };
+        const rewriteCssUrls = (css, resolve) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (match, quote, raw) => {
+          const next = resolve(raw);
+          return next ? `url(${quote}${next}${quote})` : match;
+        });
+        for (const element of parsed.querySelectorAll('[href], [src], [poster], [srcset], [style]')) {
+          for (const attribute of ['href', 'src', 'poster']) {
+            const next = absolute(element.getAttribute(attribute));
+            if (next) element.setAttribute(attribute, next);
+          }
+          const srcset = element.getAttribute('srcset');
+          if (srcset) {
+            element.setAttribute('srcset', srcset.split(',').map((candidate) => {
+              const [url, ...descriptor] = candidate.trim().split(/\s+/);
+              return [absolute(url) || url, ...descriptor].join(' ');
+            }).join(', '));
+          }
+          const style = element.getAttribute('style');
+          if (style) element.setAttribute('style', rewriteCssUrls(style, absolute));
+        }
+        for (const style of parsed.querySelectorAll('style')) style.textContent = rewriteCssUrls(style.textContent, absolute);
         const doctype = parsed.doctype ? new XMLSerializer().serializeToString(parsed.doctype) + '\n' : '';
         return doctype + parsed.documentElement.outerHTML;
       }, { html, baseHref: pathToFileURL(baseDir + sep).href });
