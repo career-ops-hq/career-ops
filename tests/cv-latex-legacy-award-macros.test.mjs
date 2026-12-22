@@ -494,3 +494,38 @@ function minimalTex(body) {
     ? pass('a default the replacement text never reads with #1 is not a call')
     : fail('a discarded optional default was read as a call');
 }
+
+// --- Review round 6: conditional aliases and end-hook definitions
+{
+  const boxed = '\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}';
+
+  // \let\ifdraft\iftrue makes a conditional under another name: it opens a
+  // branch whose own \fi must be counted, or the skipped \iffalse arm ends
+  // early and the dormant definition reads as live.
+  const alias = `\\let\\ifdraft\\iftrue\n\\iffalse\n  \\ifdraft x\\fi\n  ${boxed}\n\\fi`;
+  !definesTexCommand(alias, 'resumeAwardHeading')
+    ? pass('a \\\\let alias of a conditional is counted when its \\\\fi is nested')
+    : fail('a \\\\let conditional alias was not counted, so the skipped arm ended early');
+
+  const ordinaryAlias = `\\let\\ifdraft\\relax\n\\iffalse\n  \\ifdraft x\\fi\n  ${boxed}\n\\fi`;
+  definesTexCommand(ordinaryAlias, 'resumeAwardHeading')
+    ? pass('a \\\\let of an ordinary command is not a conditional')
+    : fail('a \\\\let of \\\\relax was counted as a conditional');
+
+  // A definition inside \AtEndDocument runs after the body has called it, so
+  // it does not answer a body call.
+  const endHook = `\\begin{document}\n\\resumeAwardHeading{A}{B}\n\\AtEndDocument{${boxed}}\n\\end{document}\n`;
+  !definesTexCommand(endHook, 'resumeAwardHeading')
+    ? pass('a definition in \\\\AtEndDocument is not available to a body call')
+    : fail('an \\\\AtEndDocument definition answered a body call');
+
+  const endHookBoxed = `\\begin{document}\n\\resumeAwardHeading{A}{B}\n\\AtEndDocument{\\mbox{${boxed}}}\n\\end{document}\n`;
+  !definesTexCommand(endHookBoxed, 'resumeAwardHeading')
+    ? pass('a definition nested in an \\\\AtEndDocument argument is not available to a body call')
+    : fail('a nested definition in \\\\AtEndDocument answered a body call');
+
+  const beginHook = `\\begin{document}\n\\resumeAwardHeading{A}{B}\n\\AtBeginDocument{${boxed}}\n\\end{document}\n`;
+  definesTexCommand(beginHook, 'resumeAwardHeading')
+    ? pass('a definition in \\\\AtBeginDocument still answers a body call')
+    : fail('an \\\\AtBeginDocument definition stopped counting');
+}
