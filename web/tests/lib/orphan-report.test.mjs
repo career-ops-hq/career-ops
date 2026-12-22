@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { removeReportFile, reportInUse, reportPathInRoot, reportRemovalDecision } from "../../src/lib/orphan-report.mjs";
+import { removeReportFile, reportInUse, reportPathInRoot, reportRemovalDecision, trackerUnreadable } from "../../src/lib/orphan-report.mjs";
 
 function dataRoot() {
   // realpath: on macOS the temp folder is a link and paths start with /private.
@@ -159,4 +159,34 @@ test("a link inside a linked subfolder is refused, so nothing outside reports is
   assert.deepEqual(removeReportFile(root, "reports/linked/alias.md"), { removed: false, reason: "outside-reports" });
   assert.equal(fs.existsSync(victim), true, "the file outside reports survives");
   assert.equal(fs.existsSync(path.join(root, "reports", "linked", "alias.md")), true, "the link outside reports survives too");
+});
+
+test("a second report link in a Notes cell is seen, not just the first link of the cell", () => {
+  const markdown = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 44 | 2026-10-02 | Acme | Designer | 3.8/5 | Applied | — | [44](../reports/044-acme.md) | also evaluated in [2](../reports/002-acme.md) |",
+  ].join("\n");
+  assert.equal(reportInUse(markdown, "reports/044-acme.md", "/data"), true, "the Report cell links it");
+  assert.equal(reportInUse(markdown, "reports/002-acme.md", "/data"), true, "so does the Notes cell");
+  assert.equal(reportInUse(markdown, "reports/003-other.md", "/data"), false);
+});
+
+test("a tracker that could not be read is not an empty tracker", () => {
+  assert.equal(trackerUnreadable(null), true, "readTrackerFile answers null on ENOENT");
+  assert.equal(trackerUnreadable(undefined), true);
+  assert.equal(trackerUnreadable(""), false, "an empty tracker really has no rows");
+  assert.equal(trackerUnreadable("| # | Date |"), false);
+});
+
+test("a link whose parent folder resolves to reports/ itself is still removed", () => {
+  const root = dataRoot();
+  const reports = path.join(root, "reports");
+  fs.symlinkSync(reports, path.join(reports, "self"));
+  const alias = path.join(reports, "self", "alias.md");
+  fs.symlinkSync(path.join(reports, "original.pdf"), alias);
+  fs.writeFileSync(path.join(reports, "original.pdf"), "%PDF-1.4\n");
+  assert.equal(removeReportFile(root, "reports/self/alias.md").removed, true);
+  assert.equal(fs.existsSync(alias), false, "the link is gone");
+  assert.equal(fs.existsSync(path.join(reports, "original.pdf")), true, "the PDF it pointed at stays");
 });

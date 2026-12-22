@@ -3,7 +3,7 @@ import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
-import { removeReportFile, reportInUse, reportRemovalDecision } from "@/lib/orphan-report.mjs";
+import { removeReportFile, reportInUse, reportRemovalDecision, trackerUnreadable } from "@/lib/orphan-report.mjs";
 import { readTrackerFile } from "@/lib/core/tracker-files.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -144,7 +144,11 @@ export async function POST(req: Request) {
       let inUse = false;
       let unreadable = false;
       try {
-        inUse = !!orphan && reportInUse(readTrackerFile(root), orphan, root);
+        // readTrackerFile answers null for a missing tracker instead of throwing,
+        // and an unreadable tracker is not an empty one: keep the report.
+        const tracker = readTrackerFile(root);
+        if (trackerUnreadable(tracker)) unreadable = true;
+        else inUse = !!orphan && reportInUse(tracker, orphan, root);
       } catch {
         unreadable = true;
       }

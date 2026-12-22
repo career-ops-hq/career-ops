@@ -16,7 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { realInside } from "./safe-path.mjs";
-import { firstMarkdownLinkTarget } from "./posting-url.mjs";
+import { markdownLinkTargets } from "./posting-url.mjs";
 
 // Every value here arrives from a JSON body or a file, so nothing is coerced:
 // String({toString: null}) throws, and that would throw after the row is gone.
@@ -63,7 +63,7 @@ export function reportPathInRoot(root, report) {
  *   Injected so a test can prove the refusal paths never touch the filesystem.
  * @returns {{ removed: boolean, path?: string, reason?: "outside-reports" | "missing" | "no-permission" | "unreadable" | "unlink-failed" }}
  */
-export function removeReportFile(root, report, { unlink = fs.unlinkSync, lstat = fs.lstatSync, real = realInside } = {}) {
+export function removeReportFile(root, report, { unlink = fs.unlinkSync, lstat = fs.lstatSync, real = realInside, realpath = fs.realpathSync } = {}) {
   const target = reportPathInRoot(root, report);
   if (!target) return { removed: false, reason: "outside-reports" };
   let info;
@@ -78,7 +78,9 @@ export function removeReportFile(root, report, { unlink = fs.unlinkSync, lstat =
   // lets this unlink a link somewhere else.
   const parent = path.dirname(target);
   const parentInside =
-    parent === reports || real(reports, path.relative(reports, parent)) !== null;
+    parent === reports ||
+    samePath(realpath, parent, reports) ||
+    real(reports, path.relative(reports, parent)) !== null;
   const at = info.isSymbolicLink() ? (parentInside ? target : null) : real(reports, path.relative(reports, target));
   if (!at) return { removed: false, reason: "outside-reports" };
   try {
@@ -87,6 +89,16 @@ export function removeReportFile(root, report, { unlink = fs.unlinkSync, lstat =
   } catch (error) {
     const reason = readFailure(error);
     return { removed: false, reason: reason === "unreadable" ? "unlink-failed" : reason };
+  }
+}
+
+// Physical equality, which realInside deliberately rejects: a folder that
+// resolves to reports/ itself is inside it.
+function samePath(realpath, left, right) {
+  try {
+    return realpath(left) === realpath(right);
+  } catch {
+    return false;
   }
 }
 
@@ -113,7 +125,7 @@ function readFailure(error) {
  * @param {{ linkTarget?: (cell: string) => string | null }} [options]
  * @returns {boolean}
  */
-export function reportInUse(markdown, report, root = "", { linkTarget = firstMarkdownLinkTarget } = {}) {
+export function reportInUse(markdown, report, root = "", { linkTargets = markdownLinkTargets } = {}) {
   const resolve = (value) => {
     const named = stripDots(value);
     return named ? path.resolve(root || ".", named) : "";
@@ -121,12 +133,28 @@ export function reportInUse(markdown, report, root = "", { linkTarget = firstMar
   const wanted = resolve(report);
   if (!wanted) return false;
   for (const line of String(markdown ?? "").split(/\r?\n/)) {
+    // Every link in every cell: a Notes cell can name a report too, and a row
+    // that only links it there still uses it.
     for (const cell of line.split("|")) {
-      const target = linkTarget(cell);
-      if (target && resolve(target) === wanted) return true;
+      for (const target of linkTargets(cell)) {
+        if (target && resolve(target) === wanted) return true;
+      }
     }
   }
   return false;
+}
+
+/**
+ * Whether the tracker's contents can be used for the in-use check at all.
+ * readTrackerFile answers null when the file is not there (ENOENT) rather than
+ * throwing, and an unreadable tracker is not an empty one: the report has to be
+ * kept, because nothing can prove no other row uses it.
+ *
+ * @param {string | null | undefined} markdown
+ * @returns {boolean}
+ */
+export function trackerUnreadable(markdown) {
+  return markdown === null || markdown === undefined;
 }
 
 /**
