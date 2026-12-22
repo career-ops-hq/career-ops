@@ -76,3 +76,8 @@ test('a currency word between the cap or floor and the figure is part of the amo
   assert.deepEqual(read('bis zu 40 Stunden/Woche Euro 60.000'), exact(60000));
   assert.deepEqual(read('ab sofort, Euro 60.000'), exact(60000));
 });
+
+test('the end of a longer word is not a cap or floor, however far the figure is', () => {
+  assert.deepEqual(read(`Grab${' '.repeat(22)}€60.000`), exact(60000));
+  assert.deepEqual(read('Grab €60.000'), exact(60000));
+});
