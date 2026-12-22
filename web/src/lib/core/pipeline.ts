@@ -280,9 +280,11 @@ process.stdin.on("end", async () => {
     // again: it lands whole or writes nothing. Only the rows still open go —
     // a row an earlier target closed keeps its state and its undo handle.
     let appendedRows = append.map(formatPipelineOffer).filter(Boolean);
-    // true when those rows could not be taken back out: they may be left open
-    // in the file, and the caller says so. The failure that brought us here is
-    // still the one reported; a row left open is closable by skipping again.
+    // The sentence an error carries when those rows could not be taken back
+    // out: one may be left open in the file, and the user is told so. The
+    // failure that brought us here is still the one reported; a row left open
+    // is closable by skipping again.
+    const strandedNote = " A new row for this posting may remain open in the Inbox. Skip again to close it.";
     const dropAppended = () => {
       if (appendedRows.length === 0) return false;
       const mine = appendedRows;
@@ -312,12 +314,9 @@ process.stdin.on("end", async () => {
         const out = await setInboxSkip(PIPELINE_PATH, target, true, unlocked);
         if (!out.ok) {
           const stranded = dropAppended();
-          const notice = stranded
-            ? " A new row for this posting may remain open in the Inbox. Skip again to close it."
-            : "";
           const error = (out.error === "busy"
             ? "Your pipeline file is being updated. Try Skip again in a moment."
-            : "could not close " + target + ": " + out.error) + notice;
+            : "could not close " + target + ": " + out.error) + (stranded ? strandedNote : "");
           // Rows an earlier target closed stay undoable: they travel with the
           // error, so the notice can offer "Move to Inbox" for them.
           process.stdout.write(JSON.stringify({ skipped: closed + skipped, rows: rowsClosed, error, code: out.error }));
@@ -338,12 +337,14 @@ process.stdin.on("end", async () => {
         // travel with it.
         if (out.durabilityError) {
           // Rows appended for targets the loop has not reached stay open in
-          // the file: remove those, keep the closed one and its handle.
-          dropAppended();
+          // the file: remove those, keep the closed one and its handle — and
+          // say so when even that cannot be written.
+          const stranded = dropAppended();
           process.stdout.write(JSON.stringify({
             skipped: skipped + closed,
             rows: rowsClosed,
-            error: "closed " + target + " but the pipeline file could not be synced to disk: " + out.durabilityError,
+            error: "closed " + target + " but the pipeline file could not be synced to disk: "
+              + out.durabilityError + (stranded ? strandedNote : ""),
           }));
           return;
         }
@@ -354,14 +355,18 @@ process.stdin.on("end", async () => {
           skipped: 0,
           rows: [],
           error: "could not close " + offers[0].url + ": no Pending pipeline row to close"
-            + (stranded ? " A new row for this posting may remain open in the Inbox. Skip again to close it." : ""),
+            + (stranded ? strandedNote : ""),
         }));
         return;
       }
       process.stdout.write(JSON.stringify({ skipped: skipped + closed, rows: rowsClosed }));
     } catch (e) {
-      dropAppended();
-      throw e;
+      // A throw after the append may have left the new row in the file: take
+      // it back out, and say so when that cannot be written either.
+      if (!dropAppended()) throw e;
+      const error = e instanceof Error ? e : new Error(String(e));
+      error.message = String(error.message || error) + strandedNote;
+      throw error;
     }
   };
   try {

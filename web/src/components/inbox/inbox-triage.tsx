@@ -254,9 +254,13 @@ export function InboxTriage({
 
   const persistSkip = async (url: string, done: boolean) => {
     const unsynced = await queueInboxSkip(skipChain.current, url, done);
-    // The change committed: the caller's state moves on, and the warning from
-    // a write that could not be synced to disk is shown beside it.
-    setWriteWarning(durabilityNotice(unsynced));
+    // The change committed: the caller's state moves on. The warning from a
+    // write that could not be synced to disk is only ever added here — a
+    // restore answers one request per URL, and a clean answer (a row that was
+    // already in that state writes nothing) says nothing about another URL's
+    // warning. The warning is cleared when the operation starts.
+    const warning = durabilityNotice(unsynced);
+    if (warning) setWriteWarning(warning);
     router.refresh();
   };
   const handleUndo = async (notice: UndoNotice) => {

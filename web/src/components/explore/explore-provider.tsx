@@ -648,8 +648,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     };
     // A row that reopened in the file but could not be synced to disk is still
     // reopened: the undo stands, and the sentence travels with the notice
-    // instead of the notice claiming a clean success.
-    let warning = "";
+    // instead of the notice claiming a clean success. A retry starts from the
+    // warning the notice already carries, so a later clean row cannot erase it.
+    let warning = notice.warning ?? "";
     try {
       // A Skip queued for this posting before the hold finishes first: it may
       // close a row this undo is about to reopen.
@@ -676,7 +677,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       const error = e instanceof Error ? e.message : "Could not undo this skip. Please try again.";
       setSkipNotice((current) => (current && current.id === notice.id
-        ? { ...notice, rows: pending, busy: false, error, warning: undefined }
+        ? { ...notice, rows: pending, busy: false, error, warning: warning || undefined }
         : current));
       // Rows before the failure did reopen: the posting is back, so its card
       // returns to the list, and the Inbox and pipeline counts hear about the
