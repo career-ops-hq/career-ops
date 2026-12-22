@@ -97,12 +97,11 @@ const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUAR
 // A completed hire can say who filled the role ("filled with an internal
 // candidate", "filled with a highly experienced internal candidate"), and that
 // closes the posting. Live copy describes the work instead ("filled with
-// opportunities for candidates to learn"), so the person noun has to be the head
-// of a phrase that starts with a determiner or a hire adjective, not a noun
-// buried a few words later (CodeRabbit on #9675).
-const FILLED_WORD = String.raw`(?!(?:for|of|to|in|on|with|at|from|by|who|which|that|about)\b)(?![^\s]*[.!?;:\u2026])\S+\s+`;
-const FILLED_WITH_GUARD = String.raw`(?!\s+with\b(?!\s+(?:(?:a|an|the|another|one|our|their|his|her|this)\s+)?(?:${FILLED_WORD}){0,4}(?:candidates?|applicants?|hires?)\b))`;
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// opportunities for candidates to learn"). The words after "filled with" are
+// read by filledWithDescribesWork() below: the person noun has to head the phrase,
+// after an optional determiner and at most four words that are neither a
+// preposition nor the end of the sentence (#9675 review).
+const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
@@ -180,7 +179,9 @@ function firstStandaloneLineNotice(text) {
   let match;
   while ((match = re.exec(text)) !== null) {
     if (match.index === re.lastIndex) re.lastIndex += 1;
-    if (!continuesPreviousLine(text, match.index)) return match;
+    if (continuesPreviousLine(text, match.index)) continue;
+    if (filledWithDescribesWork(text.slice(match.index + match[0].length))) continue;
+    return match;
   }
   return null;
 }
@@ -844,11 +845,54 @@ const CLOSED_ON_DATE_RE = new RegExp(
 // patterns match on the joined text, as every other check here does, so a
 // banner broken over two lines still matches; only the clause test sees the
 // breaks.
+// The words after a matched "filled": does the phrase name who filled the role
+// ("filled with an internal candidate", "filled with a highly experienced
+// internal candidate") or describe the work ("filled with opportunities for
+// candidates to learn")? Only the first closes the posting. The person noun has
+// to head the phrase: after an optional determiner, at most four words that are
+// neither a preposition nor the end of a sentence, then candidate/applicant/hire.
+// A noun buried further along ("opportunities for candidates") is not a hire.
+//
+// A bare "filled." with no complement at all is a closure, so the answer is
+// only "describes the work" when there is a "with" complement that names no
+// hire within the window.
+//
+// @param {string} after - The text that follows the matched word.
+// @returns {boolean}
+function filledWithDescribesWork(after) {
+  const m = /^[ \t]*,?\s+with\b([^]*)$/i.exec(after);
+  if (!m) return false;
+  const words = m[1].trim().split(/\s+/);
+  let i = 0;
+  if (FILLED_DETERMINERS.has(words[0]?.toLowerCase())) i = 1;
+  for (let k = 0; k <= 4; k++) {
+    const word = words[i + k];
+    if (!word) return true;
+    if (FILLED_HIRE_NOUN.test(word)) return false;
+    if (/[.!?;:\u2026]/.test(word)) return true;
+    if (FILLED_BREAK_WORDS.has(word.toLowerCase().replace(/[^a-z]/g, ''))) return true;
+  }
+  return true;
+}
+
+const FILLED_DETERMINERS = new Set(['a', 'an', 'the', 'another', 'one', 'our', 'their', 'his', 'her', 'this']);
+// A preposition or a clause opener ends the noun phrase: "a place where
+// candidates grow" is the work, not a hire.
+const FILLED_BREAK_WORDS = new Set([
+  'for', 'of', 'to', 'in', 'on', 'with', 'at', 'from', 'by', 'about',
+  'who', 'whom', 'whose', 'which', 'that', 'where', 'when', 'while', 'what', 'how', 'why',
+  'and', 'or', 'but', 'so', 'because', 'if', 'as', 'than',
+]);
+const FILLED_HIRE_NOUN = /^(?:candidates?|applicants?|hires?)\b/i;
+
 function firstStatedMatch(patterns, lines = '', { datedClosure = true } = {}) {
   const text = lines.replace(/\n/g, ' ');
   const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
-      if (!opensTimeOrConditionClause(lines, match)) return true;
+      if (opensTimeOrConditionClause(lines, match)) continue;
+      // "filled with opportunities to learn" is live copy, not a hire.
+      if (filledWithDescribesWork(text.slice(match.index + match[0].length))) continue;
+      return true;
     }
     return false;
   });
