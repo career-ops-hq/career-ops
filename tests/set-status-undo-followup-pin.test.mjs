@@ -174,7 +174,7 @@ test('an undo stopped after any of its writes is finished by running it again', 
           const stopped = s.runPatched(stop, ['--row', '7', '--undo']);
           // That undo never writes follow-ups.md.
           if (options.chosen && file === 'follow-ups.md') continue;
-          assert.notEqual(stopped.status, 0, describeSpawn(stopped));
+          assert.ok(stopped.signal === 'SIGKILL' || stopped.status === 1, describeSpawn(stopped)); // 1 on Windows
           const again = s.run(['--row', '7', '--undo', '--json']);
           assert.equal(again.status, 0, describeSpawn(again));
           assert.equal(JSON.parse(again.stdout).newStatus, 'Evaluated');
