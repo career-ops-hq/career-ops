@@ -30,7 +30,7 @@ const MOVED = [
   ['### First Run — Onboarding', 'modes/_onboarding.md'],
   ['### TSV Format for Tracker Additions', 'modes/_tracker-tsv.md'],
   ['### Output Language vs Market Modes', 'modes/_markets.md'],
-  ['## Offer Verification -- MANDATORY', 'modes/_offer-verification.md'],
+  ['## Offer Verification', 'modes/_offer-verification.md'],
   ['### LinkedIn JD loading guard (#4121)', 'modes/_offer-verification.md'],
   ['### Aggregator Listings -- Confirm at the Employer', 'modes/_offer-verification.md'],
   ['## Community asks', 'modes/_community-asks.md'],

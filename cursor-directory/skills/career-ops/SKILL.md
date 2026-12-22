@@ -53,7 +53,7 @@ Run the career-ops tracker mode and summarize the current statuses.
 
 Determine the mode from `$mode`:
 
-If `$mode` is `help`, `menu`, or `all`, or the user asks for "all commands" or "more workflows", show the full command catalog below and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command.
+If `$mode` is `help`, `menu`, or `all`, or the user asks for help, the menu, "all commands" or "more workflows", show the full command catalog below and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command.
 
 | Input | Mode |
 |-------|------|
@@ -184,8 +184,6 @@ Show this menu by default:
 Ask for **all commands** to see every workflow. A pasted JD or job URL still starts the full pipeline.
 
 Show the full command catalog only when the user asks:
-
-If `$mode` is `help`, `menu`, or `all`, or the user asks for help, the menu, all commands, or more workflows, show the full catalog and stop. These are discovery requests, not workflow modes: do not load a mode file or run a command.
 
 ```
 career-ops -- AI Job Search Agent
