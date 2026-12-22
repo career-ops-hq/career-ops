@@ -9,7 +9,7 @@
  * Run: node tests/first-glance.test.mjs
  */
 
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
+import { chmodSync, mkdtempSync, mkdirSync, symlinkSync, statSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
@@ -278,6 +278,13 @@ const result = runFirstGlance({ pipelinePath, profilePath, outPath, quiet: true 
 eq('runFirstGlance succeeds', result.ok, true);
 eq('runFirstGlance counts', result.counts, { worth: 2, maybe: 3, skip: 1 });
 ok('shortlist file is written', existsSync(outPath));
+// Windows has no POSIX mode bits to check.
+if (process.platform !== 'win32') {
+  eq('a new shortlist is private', statSync(outPath).mode & 0o777, 0o600);
+  chmodSync(outPath, 0o640);
+  runFirstGlance({ pipelinePath, profilePath, outPath, quiet: true });
+  eq('an existing shortlist keeps its mode', statSync(outPath).mode & 0o777, 0o640);
+}
 
 // Pull the trailing URL of every row in one shortlist section, in order.
 // Exact-equality assertions on these lists pin both membership and sort.
@@ -325,6 +332,21 @@ const refusedLink = runFirstGlance({ pipelinePath, profilePath, outPath: join(li
 rmSync(linkedDir, { force: true });
 eq('nor through a linked directory',
   [refusedLink.reason, readFileSync(pipelinePath, 'utf-8') === queue], ['shortlist-is-pipeline', true]);
+
+// Any other file at the shortlist path stays: another lane's inbox, a tracker,
+// or the pipeline spelled through a link and "..", which no path check resolves.
+const foreign = join(tmp, 'foreign.md');
+writeFileSync(foreign, queue, 'utf-8');
+const refusedForeign = runFirstGlance({ pipelinePath, profilePath, outPath: foreign, quiet: true });
+eq('a file that is not a shortlist is never overwritten',
+  [refusedForeign.ok, refusedForeign.reason, readFileSync(foreign, 'utf-8') === queue], [false, 'not-a-shortlist', true]);
+writeFileSync(foreign, '## Worth a lookup\n', 'utf-8');
+eq('a heading that only starts the same is not a shortlist',
+  runFirstGlance({ pipelinePath, profilePath, outPath: foreign, quiet: true }).reason, 'not-a-shortlist');
+const promptShortlist = join(tmp, 'prompt.md');
+writeFileSync(promptShortlist, '## Worth a look   (title clearly matches)\n\n- Acme — AI Engineer — fits  https://x.com/j/1\n', 'utf-8');
+eq('a shortlist written by the prompt is replaced',
+  runFirstGlance({ pipelinePath, profilePath, outPath: promptShortlist, quiet: true }).ok, true);
 
 // Re-run with an emptied queue overwrites the stale shortlist.
 writeFileSync(pipelinePath, '## Pending\n\n## Processed\n', 'utf-8');
@@ -391,6 +413,16 @@ const missing = spawnSync(process.execPath, [join(ROOT, 'first-glance.mjs')],
 eq('a missing pipeline says the old shortlist was left unchanged',
   [missing.status, /left unchanged/.test(missing.stderr)], [0, true]);
 eq('an unknown flag is refused', node(join(ROOT, 'first-glance.mjs'), '--jsn').status, 1);
+
+// A caller that passes only a root gets that root's profile, not the checkout's.
+const savedProfile = process.env.CAREER_OPS_PROFILE;
+const savedPipeline = process.env.CAREER_OPS_PIPELINE;
+delete process.env.CAREER_OPS_PROFILE;
+delete process.env.CAREER_OPS_PIPELINE;
+eq('the default profile comes from the given root',
+  runFirstGlance({ root: dataRoot, quiet: true }).counts, { worth: 2, maybe: 3, skip: 1 });
+if (savedProfile !== undefined) process.env.CAREER_OPS_PROFILE = savedProfile;
+if (savedPipeline !== undefined) process.env.CAREER_OPS_PIPELINE = savedPipeline;
 
 // ── scan.mjs --first-glance ─────────────────────────────────────────────────
 

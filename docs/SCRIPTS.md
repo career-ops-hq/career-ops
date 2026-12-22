@@ -1318,7 +1318,8 @@ you live elsewhere, so check eligibility before evaluating.
 
 `data/shortlist.md` is rewritten on every successful run and safe to delete. An
 error leaves the previous one in place, and so does a missing pipeline file, which
-exits `0` with a note that the old shortlist was left unchanged.
+exits `0` with a note that the old shortlist was left unchanged. A file there with
+no `## Worth a look` heading is not a shortlist, so it is never overwritten.
 
 `CAREER_OPS_PIPELINE` and `CAREER_OPS_PROFILE` are honored, but parallel search
 lanes share the one shortlist: its header names the inbox and profile it came from.
@@ -1333,7 +1334,7 @@ node scan.mjs --first-glance     # chain it after a scan (for scheduled runs)
 
 **Exit codes:** `0` shortlist written (or no pipeline yet), `1` the profile is
 missing, invalid or names no `target_roles`, or the shortlist could not be written
-or would overwrite the pipeline file.
+or would overwrite a file that is not a shortlist.
 
 ---
 

@@ -283,8 +283,8 @@ Leave data/pipeline.md unchanged — this only reads it and writes data/shortlis
 ### Then evaluate
 
 Open `data/shortlist.md` and give `/career-ops` the URL of each "Worth a look" row
-you like. `/career-ops pipeline` evaluates every pending row, not only the
-shortlisted ones.
+you like. For a `local:` row, paste the text of the file it names instead.
+`/career-ops pipeline` evaluates every pending row, not only the shortlisted ones.
 
 ---
 

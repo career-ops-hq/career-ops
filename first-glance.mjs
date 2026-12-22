@@ -38,10 +38,10 @@
  */
 
 import { readFileSync, existsSync, mkdirSync } from 'fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { BASELINE_TOKENS } from './role-matcher.mjs';
 import { GENERIC_TITLE_NOUNS, normalizeRoleTitle } from './prescore.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -280,12 +280,13 @@ function byPostedDesc(a, b) {
 }
 
 const BUCKET_HEADINGS = { worth: 'Worth a look', maybe: 'Maybe', skip: 'Skip' };
+const SHORTLIST_RE = new RegExp(`^## ${BUCKET_HEADINGS.worth}(?!\\S)`, 'm');
 
 // Relative inside the data root, absolute outside it.
 function displayPath(path, root) {
   const absolute = resolve(path);
   const rel = relative(root, absolute);
-  return rel.startsWith('..') || isAbsolute(rel) ? absolute : rel.replaceAll('\\', '/');
+  return rel.startsWith('..') || isAbsolute(rel) ? absolute : rel.split(sep).join('/');
 }
 
 function formatShortlist(buckets, generatedAt, total, source) {
@@ -300,6 +301,7 @@ function formatShortlist(buckets, generatedAt, total, source) {
     `Profile: \`${source.profile}\``,
     '',
     'Next: give `/career-ops` the URL of each "Worth a look" row you like.',
+    'For a `local:` row, paste the text of the file it names instead.',
     '`/career-ops pipeline` evaluates every pending row, not only those.',
   ];
   for (const key of ['worth', 'maybe', 'skip']) {
@@ -329,7 +331,7 @@ function formatShortlist(buckets, generatedAt, total, source) {
 export function runFirstGlance({
   root = getCareerOpsRoot(),
   pipelinePath = resolvePipelinePath(root),
-  profilePath = getProfilePath(),
+  profilePath = hasProfileOverride() ? getProfilePath() : getProfilePath(root),
   outPath = join(root, 'data', 'shortlist.md'),
   quiet = false,
   json = false,
@@ -347,6 +349,15 @@ export function runFirstGlance({
   if (canonicalizeTrackerPath(outPath) === canonicalizeTrackerPath(pipelinePath)) {
     complain(`Error: the shortlist path ${outPath} is the pipeline file, and writing it would erase the queue. Set CAREER_OPS_PIPELINE to another file.`);
     return { ok: false, reason: 'shortlist-is-pipeline' };
+  }
+
+  // Another lane's inbox, a tracker or an alias the check above cannot see may
+  // sit at this path. Only a file with a shortlist's heading is replaced; the
+  // prompt in docs/AUTOMATION.md writes the same one.
+  const replacing = existsSync(outPath);
+  if (replacing && !SHORTLIST_RE.test(readFileSync(outPath, 'utf-8'))) {
+    complain(`Error: ${outPath} has no "## ${BUCKET_HEADINGS.worth}" heading, so it does not look like a shortlist and was left unchanged. Move or delete it, then run this again.`);
+    return { ok: false, reason: 'not-a-shortlist' };
   }
 
   if (!existsSync(profilePath)) {
@@ -385,7 +396,8 @@ export function runFirstGlance({
   const generatedAt = new Date().toISOString().slice(0, 10);
   mkdirSync(dirname(outPath), { recursive: true });
   const source = { pipeline: displayPath(pipelinePath, root), profile: displayPath(profilePath, root) };
-  writeFileAtomic(outPath, formatShortlist(buckets, generatedAt, rows.length, source));
+  // A new file is private, like the inbox scan.mjs creates; an existing one keeps its mode.
+  writeFileAtomic(outPath, formatShortlist(buckets, generatedAt, rows.length, source), replacing ? {} : { mode: 0o600 });
 
   if (json) {
     // JSON goes to stdout unconditionally — it IS the output when requested.
@@ -406,7 +418,7 @@ if (isMainModule(import.meta.url)) {
   --json  also print the buckets as JSON on stdout
   Exit status: 0 shortlist written (or no pipeline yet), 1 the profile is missing,
   invalid or names no target roles, or the shortlist could not be written or
-  would overwrite the pipeline file.`;
+  would overwrite a file that is not a shortlist.`;
   validateFlags(args, ['--json', '--help', '-h'], USAGE, { rejectPositionals: true });
   try {
     if (!runFirstGlance({ json: hasFlag(args, '--json') }).ok) process.exitCode = 1;
