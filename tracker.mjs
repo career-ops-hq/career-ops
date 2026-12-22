@@ -626,7 +626,11 @@ function parseMarkdownRows(text, diag) {
     // in URL, and sync still called the file clean. The legacy headerless
     // layout has no column after Notes, so its extra cells all land in Notes,
     // which is what the old notes-last-only guard did.
-    if (colmap.notes != null && parts.length > width) {
+    // A row below a second table's header belongs to that table, not to the
+    // layout this fold is sized on: folding it on the first table's Notes index
+    // would rewrite cells the row never had, and counting it as a stray pipe
+    // reports the user's second table as corruption (#9745 review).
+    if (secondaryFrom === null && colmap.notes != null && parts.length > width) {
       const trailing = (width - 2) - colmap.notes; // real cells right of Notes
       const tailStart = parts.length - 1 - trailing;
       if (trailing >= 0 && tailStart > colmap.notes) {
