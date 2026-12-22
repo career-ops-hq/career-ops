@@ -497,8 +497,9 @@ export default {
           try {
             altResult = await getPage(fallback, page);
           } catch (err) {
+            // A transient failure on one key still leaves the next key to try.
             if (!tolerates(err, page)) throw err;
-            break;
+            continue;
           }
           const altFresh = absorb(altResult.articles);
           absorbRejected(altResult);
@@ -506,6 +507,7 @@ export default {
             offsetParam = fallback;
             result = altResult;
             fresh = altFresh;
+            fetchError = null; // a later key advanced, so the walk is not partial
             break;
           }
         }

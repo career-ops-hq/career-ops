@@ -768,6 +768,33 @@ try {
   });
   if (jdQueryJobs.length === 14) pass('avature.fetch() heals a query-style Job-Description board to folderOffset');
   else fail(`avature.fetch() query-style Job-Description walk = ${jdQueryJobs.length} jobs`);
+
+  // A transient failure on the offset probe still lets folderOffset heal the walk,
+  // and the board is not tagged partial once it does.
+  const jdProbeFailure = (folderWorks) => async (url) => {
+    const params = new URL(url).searchParams;
+    if (params.has('offset')) throw http(503);
+    const at = Number(params.get('folderOffset') ?? 0);
+    if (params.has('folderOffset') && !folderWorks) return `<div class="list-controls"></div>${jobDescriptionCard(1)}`;
+    return `<div class="list-controls"></div>${Array.from({ length: Math.max(0, Math.min(6, 14 - at)) }, (_, i) => jobDescriptionCard(at + i + 1)).join('')}`;
+  };
+  let jdHealed;
+  const jdHealErr = console.error;
+  console.error = () => {};
+  try {
+    jdHealed = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, { sleep: async () => {}, fetchText: jdProbeFailure(true) });
+  } finally { console.error = jdHealErr; }
+  if (jdHealed.length === 14 && !jdHealed.truncated) pass('avature.fetch() tries folderOffset after a transient failure on the offset probe');
+  else fail(`avature.fetch() offset probe failure: ${jdHealed.length} jobs, truncated ${JSON.stringify(jdHealed.truncated)}`);
+
+  // When no fallback advances, the probe's failure still tags the board partial.
+  let jdStuck;
+  console.error = () => {};
+  try {
+    jdStuck = await avature.fetch({ name: 'X', careers_url: 'https://acme.avature.net/careers/SearchJobs' }, { sleep: async () => {}, fetchText: jdProbeFailure(false) });
+  } finally { console.error = jdHealErr; }
+  if (jdStuck.length === 6 && jdStuck.truncated?.reason === 'fetch-error') pass('avature.fetch() tags the board partial when a fallback probe failed and none advanced');
+  else fail(`avature.fetch() failed probe, no heal: ${jdStuck.length} jobs, truncated ${JSON.stringify(jdStuck.truncated)}`);
 } catch (e) {
   fail(`avature provider tests crashed: ${e.message}`);
 }
