@@ -20,9 +20,12 @@ const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\ter
 // localhost is refused by the JD prefetch guard, so nothing touches the network.
 const row = (id, status) => `${id}\thttp://localhost/${id}\t${status}\t-\t-\t00${id}\t4.2\t-\t0`;
 
+const noModes = (process.platform === 'win32' || process.getuid?.() === 0) && 'file modes do not apply';
+const ENTRY = '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n';
+
 // The fixture has no allocator, so the rerun stops at the report number: what is
 // checked is that the old attempt is out of the way before a new one starts.
-function rerun(status, { leftovers, report, linked = '', unreadable = false, aside = [], others = [] }, verify) {
+function rerun(status, { leftovers, report, linked = '', entry = ENTRY, unreadable = false, aside = [], others = [] }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-rerun-aside-'));
   try {
     const batch = join(root, 'batch');
@@ -38,9 +41,12 @@ function rerun(status, { leftovers, report, linked = '', unreadable = false, asi
     if (linked) {
       copyFileSync(join(ROOT, 'path-resolver.mjs'), join(root, 'path-resolver.mjs'));
       mkdirSync(join(root, linked, '..'), { recursive: true });
-      writeFileSync(join(root, linked), '| 1 | 2026-01-31 | Acme | Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-2026-01-31.md) | |\n');
+      writeFileSync(join(root, linked), entry);
     }
-    if (unreadable) chmodSync(join(root, unreadable), 0o000);
+    if (unreadable) {
+      if (unreadable === 'data') mkdirSync(join(root, 'data'), { recursive: true });
+      chmodSync(join(root, unreadable), 0o000);
+    }
     for (const name of aside) {
       mkdirSync(join(batch, 'logs', 'quarantine'), { recursive: true });
       writeFileSync(join(batch, 'logs', 'quarantine', name), 'an earlier attempt\n');
@@ -89,13 +95,19 @@ test('a row still waiting beside a report in the tracker is set aside without it
   });
 });
 
-test('a report stays when the tracker cannot be read', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'file modes do not apply' }, () => {
+test('a report stays when the tracker cannot be read', { skip: noModes }, () => {
   // The file itself, and the folder it is in, set by the user or by default.
   for (const [linked, unreadable] of [[DEFAULT_TRACKER, DEFAULT_TRACKER], ['private/applications.md', 'private'], [DEFAULT_TRACKER, 'data']]) {
     rerun('failed', { leftovers: ['1'], report: true, linked, unreadable }, (now) => {
       assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
     });
   }
+});
+
+test('an unreadable default tracker is ignored when another one is set', { skip: noModes }, () => {
+  rerun('failed', { leftovers: [], report: true, linked: 'private/applications.md', entry: '', unreadable: 'data' }, (now) => {
+    assert.deepEqual(now, { additions: [], reports: [], quarantine: ['1-rerun-001-001-acme-2026-01-31.md'] });
+  });
 });
 
 test('a file already in quarantine is not replaced', () => {

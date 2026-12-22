@@ -1420,8 +1420,10 @@ report_in_tracker() {
       const root = getCareerOpsRoot();
       const tracker = rawTrackerPath(root);
       // Only a file that is certainly not there counts as missing. The default
-      // one too: rawTrackerPath passes it over when data/ cannot be read.
-      for (const file of [tracker, `${root}/data/applications.md`]) {
+      // one too, when it is in use: rawTrackerPath passes it over when data/
+      // cannot be read.
+      const inUse = process.env.CAREER_OPS_TRACKER?.trim() ? [tracker] : [tracker, `${root}/data/applications.md`];
+      for (const file of inUse) {
         try { statSync(file); } catch (err) { if (err.code !== "ENOENT") throw err; }
       }
       process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
