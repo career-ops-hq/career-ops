@@ -1976,12 +1976,20 @@ process_offer() {
     } > "$task_file"
     launch_input=(--task-file "$task_file")
   fi
-  # NUL-separated, so a prompt with newlines or spaces stays one argument.
+  # NUL-separated, so a prompt with newlines or spaces stays one argument. The
+  # marker follows only a clean exit: without it the argv may be cut short, and
+  # a partial command must not run.
   local -a worker_argv=()
   local worker_arg
   while IFS= read -r -d '' worker_arg; do
     worker_argv+=("$worker_arg")
-  done < <(node "$PROJECT_DIR/lib/headless-launch.mjs" argv --worker batch --cli "$CLI" ${model_args[@]+"${model_args[@]}"} "${launch_input[@]}")
+  done < <(node "$PROJECT_DIR/lib/headless-launch.mjs" argv --worker batch --cli "$CLI" ${model_args[@]+"${model_args[@]}"} "${launch_input[@]}" && printf 'argv-complete\0')
+  local argv_last=$(( ${#worker_argv[@]} - 1 ))
+  if (( argv_last > 0 )) && [[ "${worker_argv[$argv_last]}" == "argv-complete" ]]; then
+    unset "worker_argv[$argv_last]"
+  else
+    worker_argv=()
+  fi
 
   # Qwen, gemini, and opencode run one attempt (break below). Claude and grok
   # share the rate-limit and session pause.
@@ -2388,7 +2396,8 @@ process_offer() {
     release_report_num "$report_num"
     echo "    ✅ Completed (score: $score, report: $report_num)"
   elif [[ "$terminal_failure_recorded" == "false" ]]; then
-    if (( retries < MAX_RETRIES )); then
+    # No worker ran without a launch command, so that is not an attempt.
+    if (( ${#worker_argv[@]} > 0 && retries < MAX_RETRIES )); then
       retries=$((retries + 1))
     fi
     local error_msg
