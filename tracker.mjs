@@ -676,7 +676,7 @@ function collectStructure(lines, consumed) {
 // Returns { removed, matches, selected, report, newContent }: `matches` lists
 // every row carrying the number as { identity, date, company, role } (identity
 // is null for a row too short to parse), `selected` counts those left after the
-// `expectRow` filter, and `report` is the removed row's Report cell so callers
+// `expectRow` filter, `identity` is the removed row's hash, and `report` is the removed row's Report cell so callers
 // can surface the now-orphaned report file.
 export function removeRowByNum(content, num, { expectRow = null } = {}) {
   const target = String(num).trim();
@@ -716,6 +716,7 @@ export function removeRowByNum(content, num, { expectRow = null } = {}) {
     removed: true,
     matches: listed,
     selected: 1,
+    identity: hit.identity,
     report: hit.report,
     newContent: lines.filter((_, i) => i !== hit.lineIdx).join('\n'),
   };
@@ -1586,6 +1587,9 @@ async function deleteApp(args, ctx) {
     if (!preview.removed) throw new TrackerExit(reportNoRemoval(preview, num, expectRow, ctx));
     const { report } = preview;
     ctx.error(`Would remove application ${num} from ${ctx.mdPath}.`);
+    // The hash that pins this exact row, so a caller that previews and then
+    // confirms (the dashboard) deletes the row it showed and no other.
+    if (preview.identity) ctx.error(`(row identity: ${preview.identity})`);
     if (report) ctx.error(`(report file would be orphaned: ${report})`);
     // Another row still carries the number: its follow-ups and contacts are not orphaned.
     if (!trackerRowNums(preview.newContent).has(Number(num))) {

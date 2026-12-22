@@ -20,6 +20,8 @@ export function DeleteFromTracker({ n }: { n: string }) {
   const [matches, setMatches] = useState<number | null>(null);
   // The tracker the refused run read, so the CLI hint names the same file.
   const [tracker, setTracker] = useState("");
+  // The previewed row's hash, sent with the confirm so only that row is deleted.
+  const [expectRow, setExpectRow] = useState<string | null>(null);
   // Each opening's dry run gets a number; a reply to an earlier opening is ignored.
   const attempt = useRef(0);
 
@@ -36,6 +38,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
     setErr("");
     setOrphan(null);
     setMatches(null);
+    setExpectRow(null);
     const current = ++attempt.current;
     try {
       const r = await fetch("/api/tracker/delete", {
@@ -51,6 +54,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
         return;
       }
       setOrphan(d.orphanReport ?? null);
+      setExpectRow(typeof d.expectRow === "string" ? d.expectRow : null);
     } catch {
       if (current === attempt.current) setErr(t("Couldn’t reach the tracker."));
     }
@@ -65,7 +69,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const r = await fetch("/api/tracker/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n }),
+        body: JSON.stringify(expectRow ? { n, expectRow } : { n }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {

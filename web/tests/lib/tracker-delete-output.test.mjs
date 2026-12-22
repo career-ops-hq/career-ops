@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { parseAmbiguousMatches, parseOrphanReport } from "../../src/lib/tracker-delete-output.mjs";
+import { parseAmbiguousMatches, parseOrphanReport, parseRowIdentity } from "../../src/lib/tracker-delete-output.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -117,4 +117,19 @@ test("parseAmbiguousMatches reads the row count from a refused delete", () => {
   assert.equal(parseAmbiguousMatches(DRY), null);
   assert.equal(parseAmbiguousMatches("No application numbered 99 in /x/applications.md."), null);
   assert.equal(parseAmbiguousMatches(undefined), null);
+});
+
+// A preview names the row it would delete, so the confirm can pin that row.
+test("parseRowIdentity reads the previewed row's hash", () => {
+  const hash = "b".repeat(64);
+  assert.equal(parseRowIdentity(`${DRY}(row identity: ${hash})\n`), hash);
+  assert.equal(parseRowIdentity(`(row identity: ${hash})\r\n`), hash);
+  assert.equal(parseRowIdentity(DRY), null);
+  assert.equal(parseRowIdentity("(row identity: ABC)"), null);
+  assert.equal(parseRowIdentity(undefined), null);
+});
+
+test("tracker.mjs still writes the row identity line this parser reads", () => {
+  const script = readFileSync(join(HERE, "..", "..", "..", "tracker.mjs"), "utf-8");
+  assert.ok(script.includes("`(row identity: ${preview.identity})`"), "row identity line changed in tracker.mjs");
 });

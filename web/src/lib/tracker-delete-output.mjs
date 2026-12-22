@@ -47,3 +47,15 @@ export function parseAmbiguousMatches(stderr) {
   const m = String(stderr ?? "").match(/^Application #\d+ is on (\d+) rows in (.+); nothing was removed\.\s*$/m);
   return m ? { matches: Number(m[1]), tracker: m[2] } : null;
 }
+
+/**
+ * Read the hash of the row a `tracker.mjs delete --dry-run` would remove, from
+ * its `(row identity: <sha256>)` line. Sent back as `--expect-row` on the real
+ * delete, it binds the write to the row the preview showed.
+ *
+ * @param {string | undefined | null} stderr - Everything the script wrote to stderr.
+ * @returns {string | null} The lowercase SHA-256 hex digest, or null when absent.
+ */
+export function parseRowIdentity(stderr) {
+  return String(stderr ?? "").match(/^\(row identity: ([a-f0-9]{64})\)\s*$/m)?.[1] ?? null;
+}

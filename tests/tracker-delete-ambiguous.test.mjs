@@ -84,6 +84,7 @@ ok('--expect-row --dry-run previews the named row and writes nothing', () => san
   assert.equal(r.status, 0, describeSpawn(r));
   assert.match(r.all, /Would remove application 42/);
   assert.match(r.all, /\(report file would be orphaned: \[42\]\(reports\/042-acme-2026-09-01\.md\)\)/);
+  assert.ok(r.all.includes(`(row identity: ${identityOf(ACME)})`), 'the preview does not name the row it would delete');
   assert.equal(readFileSync(tracker, 'utf-8'), TRACKER);
 }));
 

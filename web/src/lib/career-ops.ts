@@ -103,7 +103,9 @@ export function rootScript(nameNoExt: string): string {
 export function trackerCanDelete(): boolean {
   try {
     const src = fs.readFileSync(rootScript("tracker"), "utf8");
-    return src.includes("delete") && src.includes("--num");
+    // --expect-row is the duplicate-safe delete (#9081): a core without it removes
+    // every row sharing the number, so the dashboard does not delete through it.
+    return src.includes("delete") && src.includes("--num") && src.includes("--expect-row");
   } catch {
     return false;
   }
