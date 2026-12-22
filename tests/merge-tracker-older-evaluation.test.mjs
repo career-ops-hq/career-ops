@@ -662,6 +662,9 @@ ok('a replay whose note holds an unfinished "Report: [1](" still strips the repo
     writeFileSync(join(env.addDir, '7-fixture-co.tsv'), `${TSV_HEADER}\n${[7, '2026-12-07', 'Fixture Co', 'Platform Lead', 'Evaluated', '4.0/5', '❌',
       '[7](reports/007-fixture-co-2026-12-07.md)', 'Remote Report: [1](draft', URL].join('\t')}\n`);
     assert.equal(runMerge(env).status, 0);
+    const first = noReportNotes(rows(env)[0]);
+    assert.ok(first.includes('Remote Report: [1](draft'), `the user's text was not kept: ${first}`);
+    assert.match(first, /Report: \[7\]\([^)]*007-fixture-co-2026-12-07\.md\)\.$/);
     const once = readFileSync(env.tracker, 'utf-8');
     unarchive(env, '7-fixture-co.tsv');
     const again = runMerge(env);
@@ -685,5 +688,23 @@ ok('an older evaluation keeps its req number when the row\'s report file name re
     const line = rows(env)[0];
     assert.equal(extractReqNumber(noReportNotes(line)), 'R4455', `the row reads another req number: ${noReportNotes(line)}`);
     assert.match(line, /\| 4\.2\/5 \|/);
+  } finally { cleanup(env); }
+});
+
+ok('an older evaluation that links the row\'s own report file under another number records no superseded report', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(12, '2026-12-09', '4.2/5', 12).replace('reports/012-fixture-co-2026-12-09.md', 'reports/012-fixture-co.md')]);
+    writeFileSync(join(env.base, 'reports', '012-fixture-co.md'), '# Fixture Co — Platform Lead\n');
+    writeFileSync(join(env.addDir, '15-fixture-co.tsv'), `${TSV_HEADER}\n${[15, '2026-12-05', 'Fixture Co', 'Platform Lead', 'Evaluated', '3.0/5', '❌',
+      '[15](reports/012-fixture-co.md)', 'fixture note', ''].join('\t')}\n`);
+    const run = runMerge(env);
+    assert.equal(run.status, 0, run.output);
+    const all = rows(env);
+    assert.equal(all.length, 1, all.join('\n'));
+    const row = cells(all[0]);
+    assert.equal(row.score, '4.2/5');
+    assert.doesNotMatch(row.notes, /Superseded report \[15\]/);
+    assert.doesNotMatch(run.output, /report 15 was not linked/);
   } finally { cleanup(env); }
 });
