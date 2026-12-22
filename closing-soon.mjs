@@ -499,7 +499,8 @@ function readCaptureText(jdsDir, row) {
  */
 export function computeClosingSoon(trackerMd, { today, within = DEFAULT_WITHIN_DAYS, statuses, jdsDir = null, lookup = loadStateLookup() }) {
   const lines = String(trackerMd || '').replace(/\r\n/g, '\n').split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const wanted = new Set([...statuses].map(s => s.toLowerCase()));
 
   const closingSoon = [];
@@ -508,7 +509,7 @@ export function computeClosingSoon(trackerMd, { today, within = DEFAULT_WITHIN_D
   let rowsChecked = 0;
 
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (!row) continue;
     // Bold and a date (`**Applied** 2026-01-02`) are no part of the state.
     const rawStatus = stripStatusDecoration(row.status);

@@ -1,0 +1,89 @@
+// tests/tracker-indented-rows-readers-batch.test.mjs — an indented tracker is a
+// tracker for every report reader, not just for verify-pipeline and close-stale.
+//
+// set-status and merge-tracker preserve an indented layout (#9269), and those
+// two readers were fixed for it. The report readers called parseTrackerRow
+// without the same allowance, so on the same file they saw no rows: a search
+// answered "no matches", the funnel reported nothing, closing-soon found no
+// deadlines, and the company history, calibration, hired-share, interview-term,
+// LinkedIn-join and pattern readers all read an empty tracker.
+//
+// Run: node --test tests/tracker-indented-rows-readers-batch.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { loadTrackerRows as calibrateRows } from '../calibrate.mjs';
+import { loadTrackerRows as companyHistoryRows } from '../company-history.mjs';
+import { trackerLivenessTargets } from '../liveness-core.mjs';
+import { computeClosingSoon } from '../closing-soon.mjs';
+import { hiredRows } from '../hired-share.mjs';
+
+const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
+const SEPARATOR = '|---|---|---|---|---|---|---|---|---|---|';
+const row = (n, company, role, status = 'Applied') =>
+  `| ${n} | 2026-12-0${n} | ${company} | ${role} | 4.2/5 | ${status} | yes | [${n}](reports/${n}-${company.toLowerCase()}.md) | note${n} | https://x.test/${n} |`;
+
+const flush = [HEADER, SEPARATOR, row(1, 'Acme', 'Eng'), row(2, 'Beta', 'Dev')].join('\n');
+const indented = flush.split('\n').map((line) => `  ${line}`).join('\n');
+
+const tmp = mkdtempSync(join(tmpdir(), 'co-indented-readers-'));
+
+test('calibrate reads the same rows from an indented tracker', () => {
+  const flushFile = join(tmp, 'flush.md');
+  const indentedFile = join(tmp, 'indented.md');
+  writeFileSync(flushFile, flush);
+  writeFileSync(indentedFile, indented);
+  const shape = (rows) => rows.map((r) => [r.num, r.company, r.score, r.status]);
+  assert.deepEqual(shape(calibrateRows(indentedFile)), shape(calibrateRows(flushFile)));
+  assert.equal(calibrateRows(indentedFile).length, 2);
+});
+
+test('company-history reads the same rows from an indented tracker', () => {
+  const shape = (root) => {
+    const { rows, loaded } = companyHistoryRows(root);
+    assert.equal(loaded, true);
+    return rows.map((r) => [r.num, r.company, r.role, r.status]);
+  };
+  const a = join(tmp, 'h-flush');
+  const b = join(tmp, 'h-indented');
+  mkdirSync(join(a, 'data'), { recursive: true });
+  mkdirSync(join(b, 'data'), { recursive: true });
+  writeFileSync(join(a, 'data', 'applications.md'), flush);
+  writeFileSync(join(b, 'data', 'applications.md'), indented);
+  assert.deepEqual(shape(b), shape(a));
+  assert.equal(shape(b).length, 2);
+});
+
+test('liveness targets see the same rows in an indented tracker', () => {
+  const count = (text) => {
+    const { targets, noUrl } = trackerLivenessTargets(text, { statuses: ['applied'] });
+    return targets.length + noUrl.length;
+  };
+  assert.equal(count(indented), count(flush));
+  assert.equal(count(indented), 2);
+});
+
+test('closing-soon checks the same rows in an indented tracker', () => {
+  const today = new Date('2026-12-05T00:00:00Z');
+  const checked = (md) => computeClosingSoon(md, { today, statuses: new Set(['applied']), jdsDir: null }).rowsChecked;
+  assert.equal(checked(indented), checked(flush));
+  assert.equal(checked(indented), 2);
+});
+
+test('hired-share reads the same hired rows from an indented tracker', () => {
+  const hiredFlush = [HEADER, SEPARATOR, row(1, 'Acme', 'Eng', 'Hired'), row(2, 'Beta', 'Dev', 'Hired')].join('\n');
+  const hiredIndented = hiredFlush.split('\n').map((line) => `  ${line}`).join('\n');
+  assert.deepEqual(
+    hiredRows(hiredIndented).map((r) => r.company),
+    hiredRows(hiredFlush).map((r) => r.company),
+  );
+  assert.equal(hiredRows(hiredIndented).length, 2);
+});
+
+test('cleanup', () => {
+  rmSync(tmp, { recursive: true, force: true });
+});

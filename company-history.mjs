@@ -282,10 +282,11 @@ export function loadTrackerRows(rootDir = DATA_ROOT) {
   if (!existsSync(path)) return { rows: [], loaded: false };
   const content = readFileSync(path, 'utf-8');
   const lines = content.split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const rows = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (row) rows.push(row);
   }
   return { rows, loaded: true };
