@@ -48,17 +48,26 @@ try {
     ['Eat Just raises $200M', 'Eat Just'],
     ['Eat Just raised $200M', 'Eat Just'],
     ['Rent Now raised $5M', 'Rent Now'],
+    ['Eat Just in talks to raise money', 'Eat Just'],
+    ['Eat Just is in talks to raise money', 'Eat Just'],
+    ['Eat Just plans to raise $200M', 'Eat Just'],
+    ['Eat Just plans to raise prices, closes $50M round', 'Eat Just'],
+    ['Acme just in talks to raise money', 'Acme'],
+    ['Acme Just In Talks To Raise Money', 'Acme'],
     // A plan to raise something else is not a funding round.
     ['Netflix plans to raise prices', ''],
     ['Acme in union talks to raise wages', ''],
     ['Acme in advanced talks to raise wages', ''],
     ['Acme in talks to raise wages after $50M round', ''],
+    ['Acme in advanced talks to raise wages as funding dries up', ''],
+    ['Acme plans to raise prices as it closes $50M round', 'Acme'],
     ['Acme plans to raise $15 minimum wage', ''],
     ['Acme plans to raise funding', 'Acme'],
     ['Acme plans to raise $25M Series A', 'Acme'],
     ['Acme in talks to raise as much as $2 billion', 'Acme'],
     ['Acme in talks to raise from Sequoia', 'Acme'],
     ['Acme hopes to raise $750,000', 'Acme'],
+    ['Acme in talks to raise $750000', 'Acme'],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);
