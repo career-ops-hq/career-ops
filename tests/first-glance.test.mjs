@@ -9,7 +9,7 @@
  * Run: node tests/first-glance.test.mjs
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, rmSync, existsSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
@@ -75,6 +75,10 @@ eq('fitTokens folds the spelled-out QA and UX names',
 eq('fitTokens keeps C++ and C# apart from a bare developer',
   [fitTokens('C++ Developer'), fitTokens('C# Developer')],
   [['cpp', 'developer'], ['csharp', 'developer']]);
+eq('fitTokens keeps the C and R languages, and R&D apart from R',
+  ['C Developer', 'R Developer', 'R&D Engineer', 'R & D Engineer', 'C/C++ Developer'].map(fitTokens),
+  [['clang', 'developer'], ['rlang', 'developer'], ['rnd', 'engineer'], ['rnd', 'engineer'], ['clang', 'cpp', 'developer']]);
+ok('fitTokens finds no R language in "Régisseur"', !fitTokens('Régisseur général').some(t => t.includes('rlang')));
 
 // ── row shapes ──────────────────────────────────────────────────────────────
 
@@ -204,6 +208,12 @@ eq('a shared "backend" is worth a glance', level('Backend Engineer', 'Backend De
 eq('"engineer" alone is not overlap', level('Software Engineer', 'Backend Engineer'), 'none');
 eq('two thirds with a specific word is strong', level('AI/ML Engineer', 'ML Engineer'), 'strong');
 eq('a C++ target does not match every developer', level('C++ Developer', 'PHP Developer'), 'none');
+eq('a C, R or R&D target does not match every developer or engineer',
+  [level('C Developer', 'PHP Developer'), level('R Developer', 'PHP Developer'), level('R&D Engineer', 'R Engineer')],
+  ['none', 'none', 'none']);
+eq('a C, R or R&D target matches its own postings',
+  [level('C Developer', 'Senior C Developer'), level('R Developer', 'R Developer'), level('R&D Engineer', 'R & D Engineer')],
+  ['strong', 'strong', 'strong']);
 
 // ── assessLocation ──────────────────────────────────────────────────────────
 
@@ -296,6 +306,26 @@ eq('skip holds only the off-target title',
 // It must never touch the pipeline itself.
 eq('pipeline.md is left byte-identical', readFileSync(pipelinePath, 'utf-8'), queue);
 
+ok('the header names the inbox and profile', shortlist.includes(pipelinePath) && shortlist.includes(profilePath));
+
+const longUrl = `https://x.com/j/${'a'.repeat(600)}`;
+writeFileSync(pipelinePath, `## Pending\n\n- [ ] ${longUrl} | Acme | AI Engineer | Remote\n`, 'utf-8');
+runFirstGlance({ pipelinePath, profilePath, outPath, quiet: true });
+eq('a long URL is written whole', sectionUrls(readFileSync(outPath, 'utf-8'), 'Worth a look'), [longUrl]);
+
+// A shortlist path that is the pipeline, directly or through a link, is refused.
+writeFileSync(pipelinePath, queue, 'utf-8');
+const refused = runFirstGlance({ pipelinePath, profilePath, outPath: pipelinePath, quiet: true });
+eq('the pipeline is never overwritten',
+  [refused.ok, refused.reason, readFileSync(pipelinePath, 'utf-8') === queue], [false, 'shortlist-is-pipeline', true]);
+// A directory link, as a junction: Windows allows it without extra rights.
+const linkedDir = `${tmp}-link`;
+symlinkSync(tmp, linkedDir, 'junction');
+const refusedLink = runFirstGlance({ pipelinePath, profilePath, outPath: join(linkedDir, 'pipeline.md'), quiet: true });
+rmSync(linkedDir, { force: true });
+eq('nor through a linked directory',
+  [refusedLink.reason, readFileSync(pipelinePath, 'utf-8') === queue], ['shortlist-is-pipeline', true]);
+
 // Re-run with an emptied queue overwrites the stale shortlist.
 writeFileSync(pipelinePath, '## Pending\n\n## Processed\n', 'utf-8');
 const emptyResult = runFirstGlance({ pipelinePath, profilePath, outPath, quiet: true });
@@ -306,9 +336,11 @@ eq('stale shortlist is overwritten on empty queue',
   ['Worth a look', 'Maybe', 'Skip'].map(h => sectionUrls(rewritten, h)),
   [[], [], []]);
 
+const beforeNoop = readFileSync(outPath, 'utf-8');
 // Graceful degradation: missing pipeline is a no-op, missing profile is an error.
 const noPipeline = runFirstGlance({ pipelinePath: join(tmp, 'nope.md'), profilePath, outPath, quiet: true });
 eq('missing pipeline is a graceful no-op', { ok: noPipeline.ok, noop: noPipeline.noop }, { ok: true, noop: true });
+eq('a missing pipeline leaves the old shortlist alone', readFileSync(outPath, 'utf-8'), beforeNoop);
 
 const noProfile = runFirstGlance({ pipelinePath, profilePath: join(tmp, 'nope.yml'), outPath, quiet: true });
 eq('missing profile fails with guidance', noProfile.ok, false);
@@ -352,6 +384,12 @@ const cli = node(join(ROOT, 'first-glance.mjs'), '--json');
 eq('CLI reads and writes under CAREER_OPS_ROOT',
   { status: cli.status, counts: cli.status === 0 && JSON.parse(cli.stdout).counts, wrote: existsSync(rootShortlist) },
   { status: 0, counts: { worth: 2, maybe: 3, skip: 1 }, wrote: true });
+ok('the header shows paths relative to the data root',
+  /^Inbox: `data\/pipeline\.md`$/m.test(readFileSync(rootShortlist, 'utf-8')));
+const missing = spawnSync(process.execPath, [join(ROOT, 'first-glance.mjs')],
+  { cwd: tmp, env: { ...env, CAREER_OPS_PIPELINE: join(tmp, 'nope.md') }, encoding: 'utf-8' });
+eq('a missing pipeline says the old shortlist was left unchanged',
+  [missing.status, /left unchanged/.test(missing.stderr)], [0, true]);
 eq('an unknown flag is refused', node(join(ROOT, 'first-glance.mjs'), '--jsn').status, 1);
 
 // ── scan.mjs --first-glance ─────────────────────────────────────────────────
@@ -378,6 +416,21 @@ ok('scan --json keeps stdout to the one receipt',
   receipt.status === 0 && receipt.wrote && JSON.parse(receipt.stdout).version === 'careerops.scan.receipt@1');
 const dry = scan(online, '--dry-run');
 eq('a dry run writes no shortlist', [dry.status, dry.wrote], [0, false]);
+
+// The scan fixes its data root before it loads .env, so a root named there must
+// not send the first glance to other files. CAREER_OPS_ROOT is unset here,
+// so dotenv does set it.
+const otherRoot = join(tmp, 'other');
+mkdirSync(otherRoot);
+writeFileSync(join(dataRoot, '.env'), `CAREER_OPS_ROOT=${otherRoot}\n`);
+const viaDataDir = { ...env, CAREER_OPS_DATA_DIR: dataRoot };
+delete viaDataDir.CAREER_OPS_ROOT;
+rmSync(rootShortlist, { force: true });
+const splitRoot = spawnSync(process.execPath, ['--import', online, join(ROOT, 'scan.mjs'), '--first-glance'],
+  { cwd: tmp, env: viaDataDir, encoding: 'utf-8' });
+eq('scan --first-glance keeps the data root the scan used',
+  [splitRoot.status, existsSync(rootShortlist), existsSync(join(otherRoot, 'data', 'shortlist.md'))], [0, true, false]);
+rmSync(join(dataRoot, '.env'));
 
 writeFileSync(rootProfile, 'candidate: {location: X}\n');
 const failedGlance = scan(online);

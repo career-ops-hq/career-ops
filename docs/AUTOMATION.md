@@ -224,11 +224,15 @@ node first-glance.mjs            # sort the queue you already have
 node scan.mjs --first-glance     # or scan, then sort
 ```
 
-In the scheduled jobs above, add `--first-glance` after `scan.mjs`:
+In a fixed `scan.mjs` job (option A), add `--first-glance` after `scan.mjs`:
 
 ```cron
 0 9 * * * cd /path/to/career-ops && /usr/local/bin/node scan.mjs --first-glance >> data/scan.log 2>&1
 ```
+
+Jobs saved in the web scheduler (option B) build their own scan command and cannot
+take the flag. Run `node first-glance.mjs` by hand after them, or give it its own
+line in your scheduler.
 
 It never opens a URL, reads a JD or calls a model, and it leaves
 `data/pipeline.md` unchanged. Matching is literal, so a title worded differently

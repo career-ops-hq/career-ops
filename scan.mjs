@@ -7444,7 +7444,8 @@ async function main() {
       console.log('');
       try {
         const { runFirstGlance } = await import('./first-glance.mjs');
-        firstGlanceFailed = !runFirstGlance().ok;
+        // The .env loaded above may name another CAREER_OPS_ROOT; read the files this scan wrote.
+        firstGlanceFailed = !runFirstGlance({ root: DATA_ROOT, pipelinePath: PIPELINE_PATH, profilePath: PROFILE_PATH }).ok;
       } catch (err) {
         console.error(`Error: first-glance failed: ${err.message}`);
         firstGlanceFailed = true;
