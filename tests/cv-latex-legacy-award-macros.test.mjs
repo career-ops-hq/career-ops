@@ -529,3 +529,33 @@ function minimalTex(body) {
     ? pass('a definition in \\\\AtBeginDocument still answers a body call')
     : fail('an \\\\AtBeginDocument definition stopped counting');
 }
+
+// --- Review round 7: positional conditional aliases, global end-hook defs
+{
+  const boxed = '\\newcommand{\\resumeAwardHeading}[2]{\\resumeProjectHeading{#1}{#2}}';
+
+  // A \let written after the skipped branch does not act inside it: \ifdraft
+  // is not yet a conditional there, so its \fi closes the \iffalse and the
+  // definition after it is live.
+  const lateAlias = `\\documentclass{article}\n\\iffalse\\ifdraft ignored\\fi\n${boxed}\n\\let\\ifdraft\\iftrue\n\\begin{document}\n\\resumeAwardHeading{A}{B}\n\\end{document}\n`;
+  definesTexCommand(lateAlias, 'resumeAwardHeading')
+    ? pass('a \\\\let alias after a skipped branch does not count inside it')
+    : fail('a later \\\\let alias masked code before it');
+
+  // The alias still counts from where it is written.
+  const earlyAlias = `\\let\\ifdraft\\iftrue\n\\iffalse\n  \\ifdraft x\\fi\n  ${boxed}\n\\fi\n`;
+  !definesTexCommand(earlyAlias, 'resumeAwardHeading')
+    ? pass('an alias written before the skipped branch still counts')
+    : fail('an alias established before the branch stopped counting');
+
+  // A global definition in \AtEndDocument still runs after the body call.
+  const endHookGdef = `\\begin{document}\n\\resumeAwardHeading{A}{B}\n\\AtEndDocument{\\gdef\\resumeAwardHeading#1#2{#1#2}}\n\\end{document}\n`;
+  !definesTexCommand(endHookGdef, 'resumeAwardHeading')
+    ? pass('a \\\\gdef in \\\\AtEndDocument does not answer a body call')
+    : fail('an \\\\AtEndDocument \\\\gdef answered a body call');
+
+  const endHookGlobal = `\\begin{document}\n\\resumeAwardHeading{A}{B}\n\\AtEndDocument{\\global\\def\\resumeAwardHeading#1#2{#1#2}}\n\\end{document}\n`;
+  !definesTexCommand(endHookGlobal, 'resumeAwardHeading')
+    ? pass('a \\\\global\\\\def in \\\\AtEndDocument does not answer a body call')
+    : fail('an \\\\AtEndDocument \\\\global\\\\def answered a body call');
+}
