@@ -174,7 +174,8 @@ Options:
   --parallel N         Number of parallel workers (default: 3 for claude, 1 otherwise).
                        On a rate limit, the rest of the batch runs on 1 worker.
   --dry-run            Show what would be processed, don't execute
-  --retry-failed       Only retry offers marked as "failed" in state
+  --retry-failed       Only retry offers marked as "failed" in state,
+                       up to --max-retries
   --resume-paused      Resume offers paused by a session or rate limit
   --start-from N       Start from offer ID N (skip earlier IDs)
   --company A,B        Only process offers whose company matches (case- and
@@ -2767,7 +2768,7 @@ main() {
       local retries
       retries=$(get_retries "$id")
       if (( retries >= MAX_RETRIES )); then
-        echo "SKIP #$id: max retries ($MAX_RETRIES) reached"
+        echo "SKIP #$id: max retries reached ($retries used, limit $MAX_RETRIES; raise --max-retries to try again)"
         continue
       fi
     else
@@ -2779,12 +2780,12 @@ main() {
       if [[ "$status" == "paused_rate_limit" ]]; then
         continue
       fi
-      # Skip failed offers that hit retry limit (unless --retry-failed)
+      # Skip failed offers that hit the retry limit. --retry-failed applies the same limit.
       if [[ "$status" == "failed" ]]; then
         local retries
         retries=$(get_retries "$id")
         if (( retries >= MAX_RETRIES )); then
-          echo "SKIP #$id: failed and max retries reached (use --retry-failed to force)"
+          echo "SKIP #$id: failed and max retries reached ($retries used, limit $MAX_RETRIES; raise --max-retries to try again)"
           continue
         fi
       fi
