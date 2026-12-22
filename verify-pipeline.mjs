@@ -35,7 +35,7 @@ import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
-  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns, detectColumns, LEGACY_COLMAP,
+  looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns, detectColumns, parseTrackerRow, LEGACY_COLMAP,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
   extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
@@ -159,10 +159,12 @@ const lines = content.split('\n');
 //
 // The indented fallback is the tracker's OWN header, not any indented header in
 // the file: it has to be the first table row, with the separator directly under
-// it and a row under that. Otherwise a headerless tracker whose example table
-// sits elsewhere in the file would be read with the example's column order - the
-// rows have no header of their own, and the legacy order is what they are read
-// with everywhere else.
+// it, and the row under that has to be an APPLICATION rather than a sample. A
+// worked example is written exactly like a header (header, separator, one sample
+// row), so without the application check an example above headerless rows lends
+// its column order to the real rows. The application check is the one
+// resolveColumns() already applies with allowLegacyHeader: a row whose num cell
+// parses to a positive number.
 const indentedTrackerHeader = () => {
   const at = lines.findIndex(line => typeof line === 'string' && line.trimStart().startsWith('|'));
   if (at < 0) return null;
@@ -172,7 +174,10 @@ const indentedTrackerHeader = () => {
   const firstRow = lines[at + 2];
   if (typeof separator !== 'string' || !isSeparatorRow(separator.trim())) return null;
   if (typeof firstRow !== 'string' || !firstRow.trimStart().startsWith('|')) return null;
-  return detectColumns([header], { allowIndentation: true });
+  const map = detectColumns([header], { allowIndentation: true });
+  if (!map) return null;
+  const first = parseTrackerRow(firstRow.trim(), map, { allowIndentation: true });
+  return first && first.num > 0 ? map : null;
 };
 const COLMAP = detectColumns(lines) ?? indentedTrackerHeader() ?? LEGACY_COLMAP;
 const MAX_IDX = Math.max(...Object.values(COLMAP));

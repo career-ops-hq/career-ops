@@ -102,6 +102,23 @@ test('a headerless tracker with an indented example elsewhere keeps the legacy o
   assert.deepEqual(rowErrors(stdout), [], 'the live rows keep the legacy order');
 });
 
+test('an indented example above headerless rows does not lend them its column order', () => {
+  // santifer's second case on #9808: a worked example written exactly like a
+  // header (header, separator, one sample row) above two rows that have no header
+  // of their own. The example's order must not be lent to the real rows, or each
+  // of them reads status "4.2/5" and score "Evaluated".
+  const table = '# Applications Tracker\n\n'
+    + '    | # | Date | Company | Role | Status | Score | PDF | Report | Notes |\n'
+    + '    |---|---|---|---|---|---|---|---|---|\n'
+    + '    | – | 2026-12-01 | Example Co | Example Role | Evaluated | 3.0/5 | ❌ | — | example |\n'
+    + '\n'
+    + '| 1 | 2026-12-01 | Acme Corp | Senior Engineer | 4.2/5 | Evaluated | ❌ | — | note |\n'
+    + '| 2 | 2026-12-02 | Beta Ltd | Staff Eng | 3.8/5 | Evaluated | ❌ | — | note2 |\n';
+  const { status, stdout } = run(table);
+  assert.equal(status, 0, stdout.split('\n').filter(l => l.startsWith('❌')).join(' | '));
+  assert.deepEqual(rowErrors(stdout), [], 'the real rows keep the legacy order');
+});
+
 test('cleanup', () => {
   rmSync(tmp, { recursive: true, force: true });
 });
