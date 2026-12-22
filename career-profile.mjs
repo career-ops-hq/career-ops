@@ -117,6 +117,14 @@ function levelLabelledSkill(label, payload) {
   return `${name} (${value})`;
 }
 
+// A skill list: every item is a short name (at most four words outside
+// brackets) and none is a duration or a level word.
+function isSkillList(payload) {
+  const parts = splitSkills(payload.replace(/(?<!\.)\.\s*$/, ''));
+  return parts.length > 0 && parts.every((p) => !LEVEL_DETAIL.test(p)
+    && p.replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, ' ').trim().split(/\s+/).length <= 4);
+}
+
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const result = { candidate: {}, summary: [], experiences: [], projects: [], education: [], certifications: [], skills: [] };
@@ -204,9 +212,12 @@ function parseCv(text, source) {
       // separator inside brackets belongs to its skill: `Measurement (a, b)`.
       // A plain `Category: a, b` label is a label too: a label holds no
       // separator or bracket, and a colon with no space after it (`C++:20`,
-      // a URL) is not one.
-      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/)
-        ?? unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
+      // a URL) is not one. A plain label counts only when a skill list follows
+      // it: a level (`Rust: advanced`) or a list of short items, so `Rust: 3
+      // years` and a sentence (`Tools: I mostly use Python`) keep their words.
+      const plain = unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
+      const plainLabelled = plain && (levelLabelledSkill(plain[1], plain[2]) || isSkillList(plain[2])) ? plain : null;
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/) ?? plainLabelled;
       // Bold markers come off the chosen payload, labelled or not, before it is
       // split, and so does a period that ends the line (`AWS, GCP.`).
       const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');

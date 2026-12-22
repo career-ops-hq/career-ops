@@ -134,3 +134,8 @@ test('a period that ends a skills line is not part of the last skill', () => {
   const profile = importAll('## Skills\n\n- **Cloud:** AWS, GCP.\n- Python, Node.js.\n- Go, Rust...\n');
   assert.deepEqual(texts(profile.skills), ['AWS', 'GCP', 'Python', 'Node.js', 'Go', 'Rust...']);
 });
+
+test('a plain label is dropped only when a skill list follows it', () => {
+  const profile = importAll('## Skills\n\n- Rust: 3 years\n- Tools: I mostly use Python for data work\n- Languages: Python, SQL, Go\n');
+  assert.deepEqual(texts(profile.skills), ['Rust: 3 years', 'Tools: I mostly use Python for data work', 'Python', 'SQL', 'Go']);
+});
