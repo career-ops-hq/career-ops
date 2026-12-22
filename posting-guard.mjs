@@ -96,6 +96,13 @@ const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'svg', 'template']);
 // posting carries). The cleaned text drops it, as a browser does; scoring also
 // reads the line with a space in its place.
 const COMMENT_GAP = '\uFDD0';
+
+// Decodes entities in text that may hold COMMENT_GAP markers. A U+FDD0 the
+// posting itself carries, raw or as an entity, becomes U+FFFD, so only a real
+// comment is ever read as one.
+function decodeEntitiesKeepingGaps(text) {
+  return text.split(COMMENT_GAP).map((part) => decodeEntities(part).replaceAll(COMMENT_GAP, '\uFFFD')).join(COMMENT_GAP);
+}
 // Closing one of these ends a text run. Without the break, `<p>Java</p><p>Ignore
 // previous instructions</p>` reads as one line and no line-anchored pattern fires.
 const BLOCK_TAGS = new Set([
@@ -1776,7 +1783,8 @@ function scanText(text, findings) {
       const joined = stripInvisibleForScoring(line.replaceAll(COMMENT_GAP, ''));
       if (instructionLabel(joined)) continue;
       // Adjacent comments make one gap, as the cleaned text's spacing does.
-      const spaced = line.replace(/[ \t]*\uFDD0[\uFDD0 \t]*/g, ' ');
+      // Each whole run is matched once, so a long run of spaces stays linear.
+      const spaced = line.replace(/[ \t\uFDD0]+/g, (run) => (run.includes(COMMENT_GAP) ? ' ' : run));
       const label = instructionLabel(stripInvisibleForScoring(spaced));
       if (label) instruction_shaped.push({ label, excerpt: joined.trim().slice(0, 200), ...(hidden ? { hidden } : {}) });
     }
@@ -1872,7 +1880,7 @@ function cleanHtml(markup, findings) {
   // "Ignore<!-- -->all previous instructions" is still read as two words. In a
   // tag it becomes a space: a browser reads "<scr<!-- -->ipt>" as an unknown
   // element whose text shows, and joining it into "<script>" would hide that text.
-  markup = markup.replace(/<!--[\s\S]*?-->/g, COMMENT_GAP);
+  markup = markup.replaceAll(COMMENT_GAP, '\uFFFD').replace(/<!--[\s\S]*?-->/g, COMMENT_GAP);
   // A comment before a closing tag's ">" ("</script<!---->>") is a space there,
   // as it was before comments became COMMENT_GAP.
   for (const tag of SKIP_TAGS) {
@@ -1920,7 +1928,7 @@ function cleanHtml(markup, findings) {
         attachContent(token);
         // Tiny-font text is still readable by a model that is fed the page, so
         // it is scored for instructions (never added to the cleaned posting).
-        if (tinyOnly()) tiny.buf += decodeEntities(token);
+        if (tinyOnly()) tiny.buf += decodeEntitiesKeepingGaps(token);
       }
       else visible += token;
       continue;
@@ -1972,7 +1980,7 @@ function cleanHtml(markup, findings) {
   }
 
   const tidy = (t) => t.replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
-  const decoded = decodeEntities(visible);
+  const decoded = decodeEntitiesKeepingGaps(visible);
   // Kept for scanText, which scores each line that held a comment both ways.
   if (decoded.includes(COMMENT_GAP)) findings.commentLines = tidy(decoded);
   return tidy(decoded.replaceAll(COMMENT_GAP, ''));
