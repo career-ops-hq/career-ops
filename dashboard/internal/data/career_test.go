@@ -1040,8 +1040,8 @@ func TestParseApplicationsKeepsNumberOfTabRowWithOddOpening(t *testing.T) {
 
 // The number of a row that opens with a pipe and a tab is one tracker-parse.mjs
 // does not read, so such a row is read as it always was: at its place under any
-// column order, and not at all when it is a cell short. A tab behind the closing
-// pipe does not make up for a missing cell either.
+// column order, and not at all when it is a cell short. A tab at the end
+// does not make up for a missing cell in a row with a second pipe either.
 func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
 	tempDir, _ := writeTracker(t, strings.Join([]string{
 		"| Company | # | Role | Score | Status |",
@@ -1050,6 +1050,7 @@ func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
 		"|\u00a0\tOther Ltd\t9\tEngineer\t4/5\tApplied",
 		"|\tSample Inc\t8\tEngineer\t4/5\t",
 		"| Closed Corp\t10\tEngineer\t4/5|\t",
+		"| Stray Corp\t|11\tEngineer\t4/5\t",
 		"",
 	}, "\n"))
 	apps := mustParseApplications(t, tempDir)

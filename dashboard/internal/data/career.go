@@ -866,9 +866,9 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 //
 // Pass the line as read from the file: in a tab-delimited row a tab at the end
 // opens an empty last cell. Two shapes are trimmed at both ends, so the tab there
-// opens no cell: a tab right after the opening pipe, and one behind the closing
-// pipe. tracker-parse.mjs skips a row that is complete only with such a tab, and
-// set-status.mjs could not address it.
+// opens no cell: a tab right after the opening pipe, and a row with a second pipe.
+// tracker-parse.mjs reads no cell behind a closing pipe and keeps a stray one in
+// its cell, so set-status.mjs could not address a row complete only with that tab.
 func splitTrackerRow(line string) []string {
 	spaceNotTab := func(r rune) bool { return r != '\t' && unicode.IsSpace(r) }
 	line = strings.TrimRightFunc(strings.TrimLeftFunc(line, unicode.IsSpace), spaceNotTab)
@@ -877,7 +877,7 @@ func splitTrackerRow(line string) []string {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
 		if strings.HasPrefix(strings.TrimLeftFunc(line, spaceNotTab), "\t") ||
-			strings.HasSuffix(strings.TrimSpace(line), "|") {
+			strings.Contains(line, "|") {
 			line = strings.TrimSpace(line)
 		}
 		for _, p := range strings.Split(line, "\t") {
