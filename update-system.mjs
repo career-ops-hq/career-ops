@@ -3042,8 +3042,9 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
  * (DATA_CONTRACT.md), but they sit under `templates/`, a SYSTEM_PATHS entry, so
  * no USER_PATHS prefix can name them. The lock is read here and not through
  * lib/templates-install.mjs: mid-update, a module the target just replaced can
- * import one that is not checked out yet. A path outside its own
- * `templates/<id>/` is ignored, so a lock cannot hold back a system file.
+ * import one that is not checked out yet. An entry that is not a file path
+ * inside its own `templates/<id>/` is ignored, so a bad lock cannot hold back
+ * system files elsewhere.
  *
  * @param {{root?: string, dataRoot?: string}} [ctx]
  * @returns {string[]} repo-relative paths, whether or not each is on disk
@@ -3065,15 +3066,16 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
   if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
   const found = [];
   for (const [key, packs] of Object.entries(lock.checkouts)) {
-    // Records are grouped by the checkout's path from the data root.
+    // Records are grouped by the checkout's path from the data root. .native
+    // gives the on-disk letter case, which can differ from the one typed.
     let here = false;
-    try { here = realpathSync(resolve(realpathSync(dataRoot), key)) === realpathSync(root); } catch { /* that checkout is gone */ }
+    try { here = realpathSync.native(resolve(realpathSync(dataRoot), key)) === realpathSync.native(root); } catch { /* that checkout is gone */ }
     if (!here) continue;
     for (const [id, record] of Object.entries(packs)) {
       if (!isObject(record?.files)) throw refuse(`has an invalid record for pack "${id}"`);
       if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) continue;
       found.push(...Object.keys(record.files).filter((file) =>
-        file.startsWith(`templates/${id}/`) && pathPosix.normalize(file) === file));
+        file.startsWith(`templates/${id}/`) && !file.endsWith('/') && pathPosix.normalize(file) === file));
     }
   }
   return [...new Set(found)].sort();
