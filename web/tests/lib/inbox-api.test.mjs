@@ -286,3 +286,49 @@ test("inbox POST rejects stale delete or toggle when identical request text shif
     assert.equal((await validToggle.json()).items[0].done, true);
   });
 });
+
+test("inbox POST preserves flag-shaped exact-request, expect, and result operands", async () => {
+  await withTempRoot(async ({ inboxPath }) => {
+    writeFileSync(inboxPath, "# Agent Inbox\n\n- [ ] 2026-12-05 06:00 — --help\n");
+
+    const resolveOk = await postJson({
+      action: "resolve",
+      id: 1,
+      expectExact: "--help",
+      expectTimestamp: "2026-12-05 06:00",
+      result: "--dry-run",
+    });
+    assert.equal(resolveOk.status, 200);
+    const resolvedItems = (await resolveOk.json()).items;
+    assert.equal(resolvedItems[0].done, true);
+    assert.equal(resolvedItems[0].result, "--dry-run");
+
+    const reopenOk = await postJson({
+      action: "toggle",
+      id: 1,
+      done: false,
+      expectExact: "--help",
+      expectTimestamp: "2026-12-05 06:00",
+    });
+    assert.equal(reopenOk.status, 200);
+    assert.equal((await reopenOk.json()).items[0].done, false);
+
+    const resolveSubOk = await postJson({
+      action: "resolve",
+      id: 1,
+      expect: "--help",
+      expectTimestamp: "2026-12-05 06:00",
+    });
+    assert.equal(resolveSubOk.status, 200);
+    assert.equal((await resolveSubOk.json()).items[0].done, true);
+
+    const deleteOk = await postJson({
+      action: "delete",
+      id: 1,
+      expectExact: "--help",
+      expectTimestamp: "2026-12-05 06:00",
+    });
+    assert.equal(deleteOk.status, 200);
+    assert.equal((await deleteOk.json()).items.length, 0);
+  });
+});

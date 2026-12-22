@@ -159,18 +159,18 @@ export async function POST(req: Request) {
 
       if (targetDone) {
         cliArgs = ["resolve", String(id)];
-        if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
-        else if (expectText) cliArgs.push("--expect", expectText);
-        if (hasStampArg) cliArgs.push("--expect-stamp", stampCliArg);
+        if (exactGuard) cliArgs.push(`--expect-exact=${exactGuard}`);
+        else if (expectText) cliArgs.push(`--expect=${expectText}`);
+        if (hasStampArg) cliArgs.push(`--expect-stamp=${stampCliArg}`);
         if (typeof result === "string" && result.trim()) {
           const cleanResult = result.replace(/[\r\n\t]+/g, " ").trim();
-          if (cleanResult) cliArgs.push("--result", cleanResult);
+          if (cleanResult) cliArgs.push(`--result=${cleanResult}`);
         }
       } else {
         cliArgs = ["reopen", String(id)];
-        if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
-        else if (expectText) cliArgs.push("--expect", expectText);
-        if (hasStampArg) cliArgs.push("--expect-stamp", stampCliArg);
+        if (exactGuard) cliArgs.push(`--expect-exact=${exactGuard}`);
+        else if (expectText) cliArgs.push(`--expect=${expectText}`);
+        if (hasStampArg) cliArgs.push(`--expect-stamp=${stampCliArg}`);
       }
     } else if (action === "delete") {
       if (typeof id !== "number" || !Number.isInteger(id) || id < 1) {
@@ -187,8 +187,8 @@ export async function POST(req: Request) {
         }
       }
       cliArgs = ["delete", String(id)];
-      if (exactGuard) cliArgs.push("--expect-exact", exactGuard);
-      if (hasStampArg) cliArgs.push("--expect-stamp", stampCliArg);
+      if (exactGuard) cliArgs.push(`--expect-exact=${exactGuard}`);
+      if (hasStampArg) cliArgs.push(`--expect-stamp=${stampCliArg}`);
     } else if (action === "clear-resolved") {
       cliArgs = ["clear-resolved"];
     } else {
