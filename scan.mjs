@@ -141,7 +141,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -2557,10 +2557,18 @@ export function normalizeUrlForDedup(url) {
   return parsed.toString();
 }
 
+// The pipeline writer stores `|`, its cell separator, as `%7C`
+// (sanitizePipelineUrl), so a dedup key reads the two alike. A query already
+// keys them alike; this covers a `|` in the path.
+function pipeEncoded(url) {
+  return url.replace(/\|/g, '%7C');
+}
+
 /** Same-job key for a seen-set. Short ATS ids win; otherwise the URL-shaped key. */
 export function seenJobKey(url) {
   if (typeof url !== 'string' || !url) return url;
-  return canonicalJobKey(url) || normalizeUrlForDedup(url);
+  const encoded = pipeEncoded(url);
+  return canonicalJobKey(encoded) || normalizeUrlForDedup(encoded);
 }
 
 /**
@@ -3949,17 +3957,16 @@ export function sanitizeMarkdownField(value) {
     .replace(/\|/g, '/');
 }
 
-// The inverse of the escapes above, for a reader that matches a stored cell
-// against the text the scanner saw. The `|` → `/` swap cannot be undone.
-export function unescapeMarkdownField(value) {
-  return String(value ?? '').replace(/\\([\\[\]])/g, '$1');
-}
+// The inverse of the escapes above lives with the pipeline reader.
+export { unescapeMarkdownField };
 
 function sanitizePipelineUrl(value) {
-  // Percent-encode the three characters that can break the row's markdown cell:
-  // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
-  // keeps the value a URL (a server decodes it back) where HTML-escaping would
-  // turn it into markup the reader has to unescape.
+  // Percent-encode the characters that can break the row's markdown cell: a
+  // backtick opens inline code, `<`/`>` can be read as HTML, and `|` ends the
+  // cell. Encoding keeps the value a URL (a server decodes it back) where
+  // HTML-escaping would turn it into markup the reader has to unescape. `\`,
+  // `[` and `]` keep the markdown escape; entryUrl and entryPosting
+  // (lib/pipeline-md.mjs) drop it, and pipeEncoded keys `|` and `%7C` alike.
   // Tracking params come off first, so the row a person opens carries no click
   // or campaign ids. Dedup is unaffected: canonicalJobKey already ignores them.
   return stripTrackingParams(safePostingUrl(value))
@@ -4394,7 +4401,7 @@ function sameJobWriteKey(url) {
   // `|| url` fallback gave every `javascript:`/`file:`/placeholder value a
   // non-empty key, so it was written to pipeline.md and scan-history.tsv —
   // exactly the board-authored text the sanitizer above exists to keep out.
-  return canonicalJobKey(url);
+  return canonicalJobKey(pipeEncoded(url));
 }
 
 // An offer whose JD the plugin cached carries `url: local:jds/<file>.md` and the
