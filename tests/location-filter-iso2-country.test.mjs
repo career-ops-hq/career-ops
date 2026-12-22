@@ -25,6 +25,10 @@ const PLACES = [
   ['Chennai, TN, IN', 'India'],
   ['München, BY, DE', 'Deutschland'],
   ['Muenchen, Bavaria, DE', 'Germany'],
+  ['Muenchen, DE', 'Germany'],
+  ['Munchen, DE', 'Germany'],
+  ['Cologne, DE', 'Germany'],
+  ['Toronto, Ontario, CA', 'Canada'],
   ['Munchen, Bavaria, DE', 'Germany'],
   ['Cologne, North Rhine-Westphalia, DE', 'Germany'],
   ['Madrid, MD, ES', 'Spain'],
@@ -94,6 +98,7 @@ const US_PLACES = [
   // Nor is a city right before its own US state, with or without a ZIP code.
   ['Vancouver, WA, CA', 'Canada'],
   ['Vancouver, WA, 98660, CA', 'Canada'],
+  ['Vancouver, Washington, CA', 'Canada'],
   ['Vancouver, WA, 98660 (Hybrid), CA', 'Canada'],
   // DC, US and SF before the code are US too, not a foreign region.
   ['Remote - NY, DC, CA', 'Canada'],

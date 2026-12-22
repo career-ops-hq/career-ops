@@ -474,10 +474,14 @@ const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], [
   .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
   .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: word(name) })));
+// A country's well-known cities in every spelling boards print, as a pattern:
+// "Muenchen" and "Munchen" are Munich too.
+const citySpellings = (code) => [...new Set(PLACE_ALIASES.filter(([c]) => c === code)
+  .flatMap(([, name]) => locationNameVariants(name)).map(name => escape(fold(name))))].join('|');
 // Per country code, its known cities followed right there by that code: "Pune, IN",
 // "pune in". In "Pune or Indianapolis, IN" the IN belongs to Indianapolis.
 const CITY_BEFORE_OWN_CODE = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
-  const cities = PLACE_ALIASES.filter(([c]) => c === code).map(([, name]) => escape(name)).join('|');
+  const cities = citySpellings(code);
   const own = `(?:\\s*,\\s*|\\s+)${code.toLowerCase()}(?![\\p{L}\\p{N}])`;
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(${cities})(?:${own})+`, 'gu')];
 }));
@@ -524,10 +528,8 @@ export function withoutCityCountryCode(location, code) {
  * @returns {string[]}
  */
 // Per country code, its well-known cities anywhere in a place: "chennai, tn" for IN.
-// In every spelling boards print: "Muenchen" and "Munchen" are Munich too.
 const CITIES_OF_COUNTRY = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
-  const names = PLACE_ALIASES.filter(([c]) => c === code).flatMap(([, name]) => locationNameVariants(name));
-  const cities = [...new Set(names.map(name => escape(fold(name))))].join('|');
+  const cities = citySpellings(code);
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(?:${cities})(?![\\p{L}\\p{N}])`, 'u')];
 }));
 // Region codes that boards print before a slot that is also a US state code, and
@@ -550,9 +552,10 @@ function foreignSlotEvidence(slot, code) {
   });
   const region = withoutWorkModeWords(head.at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
-  // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA",
+  // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA" or "Vancouver, Washington, CA",
   // unless the slot's country has that region too: "Chennai, TN, IN" is Tamil Nadu.
   if (USPS_STATE_CODES.has(region) && !REGIONS_LIKE_US_STATES.get(code)?.has(region)) return false;
+  if (usStateName(region)) return false;
   // Only the address the slot ends: the city and its region, the two parts
   // before the code once a postcode is set aside. "Vancouver, WA, San
   // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
