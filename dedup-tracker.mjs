@@ -845,19 +845,21 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
-    // The moved cell goes first, unless Notes already holds an apply date:
+    // The moved cells go first, unless Notes already holds an apply date:
     // parseAppliedDate() takes the first one, and a date the user wrote in
-    // Notes outranks one copied from a Status cell. Loaded only when a dated
-    // cell moves, like the status hooks below.
-    const { parseAppliedDate } = datedCells.length ? await import('./followup-cadence.mjs') : {};
-    for (const cell of datedCells) {
-      if (hasNoteEntry(mergedNotes, cell)) continue;
+    // Notes outranks one copied from a Status cell. They stay in the cluster's
+    // score order as one block: prepending them one at a time reversed it, and
+    // a moved `Applied` cell then sent the cells after it to the end. Loaded
+    // only when a dated cell moves, like the status hooks below.
+    const moved = datedCells.filter(cell => !hasNoteEntry(mergedNotes, cell));
+    if (moved.length) {
+      const { parseAppliedDate } = await import('./followup-cadence.mjs');
       if (parseAppliedDate(mergedNotes)) {
         // A bare final link needs its terminator once it is no longer last.
         if (lastLink && mergedNotes.endsWith(lastLink)) mergedNotes += '.';
-        mergedNotes = `${mergedNotes}; ${cell}`;
+        mergedNotes = `${mergedNotes}; ${moved.join('; ')}`;
       } else {
-        mergedNotes = prependNote(mergedNotes, cell);
+        mergedNotes = prependNote(mergedNotes, moved.join('; '));
       }
     }
 

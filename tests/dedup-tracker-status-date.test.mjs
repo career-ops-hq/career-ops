@@ -76,7 +76,31 @@ ok('the kept row\'s own dated cell is kept when a promotion replaces it', () => 
   ]);
   assert.equal(rows.length, 1);
   assert.equal(cells(rows[0])[6], 'Interview');
-  assert.equal(cells(rows[0])[9], 'Applied 2026-09-03; first; second; **Interview** 2026-09-20');
+  assert.equal(cells(rows[0])[9], 'Applied 2026-09-03; **Interview** 2026-09-20; first; second');
+});
+
+// The moved cells keep the merge's score order (kept row first), as one block
+// ahead of the existing Notes. Prepending them one at a time reversed it.
+ok('two moved dated cells keep the score order', () => {
+  const { rows } = run([HEADER, SEP,
+    `| 1 | 2026-09-01 | Acme | Backend Engineer | 4.5/5 | Evaluated 2026-09-01 | ❌ | ${REPORT} | first |`,
+    `| 2 | 2026-09-02 | Acme | Backend Engineer | 3.0/5 | Interview 2026-09-20 | ❌ | ${REPORT} | |`,
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(cells(rows[0])[6], 'Interview');
+  assert.equal(cells(rows[0])[9], 'Evaluated 2026-09-01; Interview 2026-09-20; first');
+});
+
+ok('three moved dated cells keep the score order', () => {
+  const { rows } = run([HEADER, SEP,
+    `| 1 | 2026-09-03 | Acme | Backend Engineer | 3.0/5 | Interview 2026-09-20 | ❌ | ${REPORT} | |`,
+    `| 2 | 2026-09-01 | Acme | Backend Engineer | 4.5/5 | Evaluated 2026-09-01 | ❌ | ${REPORT} | first |`,
+    `| 3 | 2026-09-02 | Acme | Backend Engineer | 4.0/5 | Applied 2026-09-03 | ❌ | ${REPORT} | |`,
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(cells(rows[0])[1], '2');
+  assert.equal(cells(rows[0])[6], 'Interview');
+  assert.equal(cells(rows[0])[9], 'Evaluated 2026-09-01; Applied 2026-09-03; Interview 2026-09-20; first');
 });
 
 ok('an apply date already in Notes stays first', () => {
