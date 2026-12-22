@@ -621,6 +621,11 @@ function calledOff(body, index) {
 
 // The same in German: "abgesagt", "verschoben".
 const CALLED_OFF_GERMAN = /\b(?:abgesagt|absagen|verschoben|verschieben)\b/i;
+const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
+// "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
+const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
+// "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
+const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
 
 /**
  * The interview date `--apply` writes to the tracker. The date in the interview
@@ -636,8 +641,9 @@ const CALLED_OFF_GERMAN = /\b(?:abgesagt|absagen|verschoben|verschieben)\b/i;
 export function trackerInterviewDate(result, text) {
   const date = extractInterviewDate(text);
   if (date) return date;
-  const body = String(text ?? '').replace(NOT_CALLED_OFF, ' ');
-  if (CALLED_OFF.test(body) || CALLED_OFF_GERMAN.test(body)) return null;
+  const body = [NOT_CALLED_OFF, NOT_CALLED_OFF_GERMAN, CALL_OFF_CONDITION]
+    .reduce((rest, pattern) => rest.replace(pattern, ' '), String(text ?? ''));
+  if ([CALLED_OFF, CALLED_OFF_GERMAN, RESCHEDULED_FROM_DATE].some((pattern) => pattern.test(body))) return null;
   return result.inviteEvidence?.when?.slice(0, 10) || null;
 }
 
