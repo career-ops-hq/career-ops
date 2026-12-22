@@ -90,8 +90,8 @@ test('a row still waiting beside a report in the tracker is set aside without it
 });
 
 test('a report stays when the tracker cannot be read', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'file modes do not apply' }, () => {
-  // The file itself, and the folder it is in.
-  for (const [linked, unreadable] of [[DEFAULT_TRACKER, DEFAULT_TRACKER], ['private/applications.md', 'private']]) {
+  // The file itself, and the folder it is in, set by the user or by default.
+  for (const [linked, unreadable] of [[DEFAULT_TRACKER, DEFAULT_TRACKER], ['private/applications.md', 'private'], [DEFAULT_TRACKER, 'data']]) {
     rerun('failed', { leftovers: ['1'], report: true, linked, unreadable }, (now) => {
       assert.deepEqual(now, { additions: [], reports: ['001-acme-2026-01-31.md'], quarantine: ['1-rerun-001-1.tsv'] });
     });

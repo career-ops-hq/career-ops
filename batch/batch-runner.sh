@@ -1417,9 +1417,13 @@ report_in_tracker() {
       import { statSync } from "node:fs";
       import { pathToFileURL } from "node:url";
       const { getCareerOpsRoot, rawTrackerPath } = await import(pathToFileURL(process.argv[1]).href);
-      const tracker = rawTrackerPath(getCareerOpsRoot());
-      // Only a file that is certainly not there counts as missing.
-      try { statSync(tracker); } catch (err) { if (err.code !== "ENOENT") throw err; }
+      const root = getCareerOpsRoot();
+      const tracker = rawTrackerPath(root);
+      // Only a file that is certainly not there counts as missing. The default
+      // one too: rawTrackerPath passes it over when data/ cannot be read.
+      for (const file of [tracker, `${root}/data/applications.md`]) {
+        try { statSync(file); } catch (err) { if (err.code !== "ENOENT") throw err; }
+      }
       process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
     ' "$PROJECT_DIR/path-resolver.mjs" 2>/dev/null)" || return 0
   fi
