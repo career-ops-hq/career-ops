@@ -39,6 +39,18 @@ import { NOTES_START, NOTES_END, profilePath as profileMemoryPath, readProfileMe
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 
 /**
+ * The pipeline inbox the core writers use: CAREER_OPS_PIPELINE when set (a
+ * lane's own inbox, used as given — the core's resolvePipelinePath in
+ * path-resolver.mjs), else <root>/data/pipeline.md. scan.mjs and inbox-skip.mjs
+ * both follow that rule, so a web route that closes or reopens a pipeline row
+ * must resolve the same file the Skip it undoes wrote.
+ */
+export function pipelineInboxPath(root = careerOpsRoot(), env: NodeJS.ProcessEnv = process.env): string {
+  const lane = env.CAREER_OPS_PIPELINE?.trim();
+  return lane || path.join(root, "data", "pipeline.md");
+}
+
+/**
  * Resolve the career-ops DATA root — the directory holding the user's files
  * (cv.md, data/, reports/). Same precedence as the core: CAREER_OPS_ROOT →
  * CAREER_OPS_DATA_DIR → `.career-ops-data` marker → `~/career-ops-data` when the
@@ -96,18 +108,6 @@ export function rootScript(nameNoExt: string): string {
   // its path.join carries the Turbopack ignore: the core checkout is selected at
   // runtime and must not be bundled into the web server output.
   return resolveRootScript(resolveCodeRoot(process.cwd(), process.env), nameNoExt);
-}
-
-/**
- * The pipeline inbox the core writers use: CAREER_OPS_PIPELINE when set (a
- * lane's own inbox, used as given — the core's resolvePipelinePath in
- * path-resolver.mjs), else <root>/data/pipeline.md. scan.mjs and inbox-skip.mjs
- * both follow that rule, so a web route that closes or reopens a pipeline row
- * must resolve the same file the Skip it undoes wrote.
- */
-export function pipelineInboxPath(root = careerOpsRoot(), env: NodeJS.ProcessEnv = process.env): string {
-  const lane = env.CAREER_OPS_PIPELINE?.trim();
-  return lane || path.join(root, "data", "pipeline.md");
 }
 
 // Feature-detect the core's `tracker.mjs delete --num` row-delete (#1200) by probing
