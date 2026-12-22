@@ -136,6 +136,51 @@
         "—",
         "seed"
       ]
+    },
+    {
+      "name": "legacy tab row whose last cell is empty, without a closing pipe",
+      "line": "| 14\t2026-09-08\tTabCo\tEngineer\t4/5\tApplied\t❌\t—\t",
+      "cells": [
+        "14",
+        "2026-09-08",
+        "TabCo",
+        "Engineer",
+        "4/5",
+        "Applied",
+        "❌",
+        "—",
+        ""
+      ]
+    },
+    {
+      "name": "legacy tab row whose last cell is empty, with a closing pipe",
+      "line": "| 15\t2026-09-09\tTabCo\tEngineer\t4/5\tApplied\t❌\t—\t |",
+      "cells": [
+        "15",
+        "2026-09-09",
+        "TabCo",
+        "Engineer",
+        "4/5",
+        "Applied",
+        "❌",
+        "—",
+        ""
+      ]
+    },
+    {
+      "name": "legacy tab row whose # cell is empty",
+      "line": "| \t2026-09-10\tTabCo\tEngineer\t4/5\tApplied\t❌\t—\tseed",
+      "cells": [
+        "",
+        "2026-09-10",
+        "TabCo",
+        "Engineer",
+        "4/5",
+        "Applied",
+        "❌",
+        "—",
+        "seed"
+      ]
     }
   ]
 }

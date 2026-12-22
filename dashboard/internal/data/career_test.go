@@ -985,6 +985,78 @@ func TestParseApplicationsKeepsPipeRowWithTabInNotes(t *testing.T) {
 	}
 }
 
+// A legacy tab-delimited row with nothing in Notes ends in a tab. That tab is
+// the delimiter before the empty cell, so the row is complete and must not be
+// dropped, with LF and with CRLF line endings.
+func TestParseApplicationsKeepsTabRowWithEmptyNotes(t *testing.T) {
+	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, strings.Join([]string{
+				"# Applications Tracker",
+				"",
+				"| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+				"|---|------|---------|------|-------|--------|-----|--------|-------|",
+				"| 1\t2026-09-01\tExample Co\tEngineer\t4.2/5\tApplied\t❌\t—\tvia referral",
+				"| 2\t2026-09-02\tSample Inc\tEngineer\t4.0/5\tInterview\t❌\t—\t",
+				"",
+			}, eol))
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 2 {
+				t.Fatalf("expected 2 applications, got %d", len(apps))
+			}
+			got := apps[1]
+			if got.Number != 2 || got.Company != "Sample Inc" || got.Status != "Interview" || got.Notes != "" {
+				t.Errorf("row 2 parsed as #%d %q %q notes %q, want #2 Sample Inc / Interview with empty notes",
+					got.Number, got.Company, got.Status, got.Notes)
+			}
+		})
+	}
+}
+
+func TestParseApplicationsKeepsNumberOfTabRowWithOddOpening(t *testing.T) {
+	for name, open := range map[string]string{
+		"tab after the opening pipe":        "|\t",
+		"no-break space before the opening": "\u00a0| ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, strings.Join([]string{
+				"| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+				"|---|------|---------|------|-------|--------|-----|--------|-------|",
+				open + "7\t2026-09-01\tExample Co\tEngineer\t4.2/5\tApplied\t❌\t—\tvia referral",
+				"",
+			}, "\n"))
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 1 {
+				t.Fatalf("expected 1 application, got %d", len(apps))
+			}
+			got := apps[0]
+			if got.Number != 7 || got.TrackerNumberMissing || got.Company != "Example Co" || got.Status != "Applied" {
+				t.Errorf("row parsed as #%d (missing %v) %q %q, want #7 Example Co / Applied",
+					got.Number, got.TrackerNumberMissing, got.Company, got.Status)
+			}
+		})
+	}
+}
+
+// A pipe row with an empty # cell keeps its columns, also when the header has a
+// column of the user's own and the cell after # holds a number.
+func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {
+	tempDir, _ := writeTracker(t, strings.Join([]string{
+		"| # | Score | Company | Role | Status | Contact |",
+		"|---|-------|---------|------|--------|---------|",
+		"|  | 4 | Example Co | Engineer | Applied | Sam |",
+		"",
+	}, "\n"))
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 1 {
+		t.Fatalf("expected 1 application, got %d", len(apps))
+	}
+	if got := apps[0]; !got.TrackerNumberMissing || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d (missing %v) %q %q %q, want no number, Example Co / Engineer / Applied",
+			got.Number, got.TrackerNumberMissing, got.Company, got.Role, got.Status)
+	}
+}
+
 // describeTrackerLock reports whether a lock directory is still present, and
 // who owns it if so.
 //

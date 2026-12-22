@@ -239,8 +239,8 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	cols := resolveTrackerColumns(lines)
 	width := trackerRowWidth(cols)
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "# ") || reSeparatorRow.MatchString(line) || strings.HasPrefix(line, "| #") {
 			continue
 		}
@@ -253,7 +253,15 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			continue
 		}
 
-		fields := splitTrackerRow(line)
+		// The untrimmed line: in a tab-delimited row a tab at the end opens an
+		// empty last cell, and trimming it would leave the row one cell short.
+		fields := splitTrackerRow(rawLine)
+		// "|<tab>1<tab>2026-…": the tab only follows the opening pipe, and the
+		// number comes next, so the row has one cell more than the header.
+		if strings.HasPrefix(line, "|\t") && strings.Count(line, "|") <= 2 &&
+			len(fields) > width && cols["num"] == 0 && isDigits(fields[1]) {
+			fields = fields[1:]
+		}
 		// A complete row has a cell for every column the header maps, as
 		// parseTrackerRow in tracker-parse.mjs requires. The guard was a fixed 8,
 		// which got both directions wrong: a tracker narrower than that (a
@@ -285,7 +293,7 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 
 		num++
 		trackerNumber := num
-		missingNumber := rawNumber == "" || strings.IndexFunc(rawNumber, func(r rune) bool { return r < '0' || r > '9' }) >= 0
+		missingNumber := !isDigits(rawNumber)
 		if parsedNumber, err := strconv.Atoi(rawNumber); err == nil && !missingNumber {
 			trackerNumber = parsedNumber
 		} else {
@@ -845,6 +853,11 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 	return
 }
 
+// isDigits reports whether s is one or more ASCII digits and nothing else.
+func isDigits(s string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) < 0
+}
+
 // splitTrackerRow splits a tracker table line into trimmed cell values, using
 // the same delimiter logic as ParseApplications: a mixed "| " + tab-separated
 // body, or a pure pipe-delimited row. Field 0 is the first real column (num), so
@@ -854,13 +867,16 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 // tracker-parse.mjs trackerRowSeparator. In a pipe table a tab is note text that
 // set-status.mjs --note keeps verbatim, not a column delimiter.
 // test-fixtures/tracker-row-split-parity.json pins both readers to one table.
+//
+// Pass the line as read from the file. In a tab-delimited row the tabs are
+// delimiters at the edges too: one at the end opens an empty last cell, and one
+// right after the opening pipe closes an empty # cell.
 func splitTrackerRow(line string) []string {
-	line = strings.TrimSpace(line)
+	line = strings.TrimRight(strings.TrimLeftFunc(line, unicode.IsSpace), " \r\n")
 	var fields []string
 	if strings.Contains(line, "\t") && strings.Count(line, "|") <= 2 {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
-		line = strings.TrimSpace(line)
 		for _, p := range strings.Split(line, "\t") {
 			fields = append(fields, strings.TrimSpace(strings.Trim(p, "|")))
 		}
@@ -868,6 +884,7 @@ func splitTrackerRow(line string) []string {
 		// Pure pipe format. Only the two outer pipes come off: in a row ending in
 		// `||` the first of them closes an empty last cell, which parseTrackerRow
 		// keeps and the width guard counts.
+		line = strings.TrimSpace(line)
 		line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 		for _, p := range strings.Split(line, "|") {
 			fields = append(fields, strings.TrimSpace(p))
