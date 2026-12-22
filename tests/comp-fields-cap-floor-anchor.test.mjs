@@ -32,6 +32,8 @@ test('a floor word about something else leaves the pay exact', () => {
   assert.deepEqual(read('£45,000, minimum 2 years experience'), exact(45000));
   assert.deepEqual(read('£45,000 minimum term 12 months'), exact(45000));
   assert.deepEqual(read('$55/hr minimum 6 months'), exact(55));
+  assert.deepEqual(read('£45,000 min. 2 years experience'), exact(45000));
+  assert.deepEqual(read('£45,000 minimum of 2 years experience'), exact(45000));
 });
 
 test('a plus that leads to the next item, or follows another number, is not a floor', () => {
@@ -46,6 +48,8 @@ test('a cap said of the pay is still a cap', () => {
     'up to $150,000', 'Up to a maximum base salary of $150,000', 'up to a competitive $150,000',
     'up to USD 150,000', 'up to approx. $150,000', '**Up to:** $150,000', 'as high as $150,000',
     'Maximum base salary for this role is $150,000', 'Salary (max): $150,000', 'max. $150,000',
+    'up to an annual salary of $150,000', 'up to a yearly base of $150,000', '150,000 euros maximum',
+    '$150,000 maximum. 10% bonus', '$150,000 max, 25 days holiday',
     '$150,000 max', '$150,000 per year (maximum)', '$150,000 is the maximum',
     // What follows does not change it.
     'up to $150,000 + equity', 'up to $150,000, 5+ years', 'Base up to $150k, work from home',
@@ -56,6 +60,7 @@ test('a floor said of the pay is still a floor', () => {
   for (const text of [
     'from $120,000', 'Starting salary from $120,000', 'starting at a base salary of $120,000',
     'at least $120,000', 'a minimum of $120,000', 'min. $120,000', 'from only $120,000',
+    'from a yearly base of $120,000', '120,000 euros minimum', '120,000 euros (min)', '$120,000 minimum. 10% bonus',
     '$120,000 minimum', '$120,000 per year (min)', '$120,000+', '$120,000+ per year', '$120k +',
     '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', 'USD 120,000+', '$120,000+ equity', 'From $120,000, up to 25 days holiday',
   ]) assert.deepEqual(read(text), floor(120000), text);
