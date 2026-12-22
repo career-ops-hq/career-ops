@@ -82,6 +82,19 @@ test('only the note cell leaves the row; other cells, rows and CRLF endings are 
   assert.equal(readPipeline(root), before.replace('Engineer | note: url only', 'Engineer'));
 });
 
+test('the note leaves the row from behind optional columns too', async () => {
+  const url = 'https://acme.test/jobs/columns';
+  for (const [tail, left] of [
+    ['Remote | note: url only', 'Remote'],
+    ['Remote | note: url only\r', 'Remote\r'],
+    ['Remote | posted: 2026-11-01 | note: url only | rank: 4.1/5', 'Remote | posted: 2026-11-01 | rank: 4.1/5'],
+  ]) {
+    const root = scratch({ pipeline: `## Pending\n\n- [ ] ${url} | Acme | Engineer | ${tail}\n` });
+    await captureJd({ url, text: 'JD', dataRoot: root });
+    assert.equal(readPipeline(root), `## Pending\n\n- [ ] ${url} | Acme | Engineer | ${left}\n`);
+  }
+});
+
 test('a queued row with no note gets the archive and is not rewritten', async () => {
   const url = 'https://acme.test/jobs/scanned';
   const before = `# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | Engineer | Remote\n`;
@@ -190,8 +203,8 @@ test('--commit records the archive and the edited row; the CLI says the text was
   assert.equal(changed.length, 2, changed.join());
   assert.ok(changed.includes('data/pipeline.md') && changed.some((f) => /^jds\/.*\.md$/.test(f)));
 
-  // A description this call did not write may come from another tool: the retry
-  // repairs the row and commits that alone.
+  // A retry that only repairs the row saved nothing, so it commits nothing: the
+  // stored description may come from another tool and not be in Git.
   const stored = readdirSync(path.join(root, 'jds'))[0];
   writeFileSync(path.join(root, 'jds', stored), `${readFileSync(path.join(root, 'jds', stored), 'utf-8')}edited\n`);
   const pipelineFile = path.join(root, 'data', 'pipeline.md');
@@ -199,7 +212,7 @@ test('--commit records the archive and the edited row; the CLI says the text was
   git('commit', '-qm', 'interrupted', '--', 'data/pipeline.md');
   const retry = captureCli(root, ['--url', url, '--text-file', '-', '--commit'], { input: 'later text' });
   assert.equal(retry.status, 0, retry.stderr);
-  assert.match(retry.stdout, /commit\s+[0-9a-f]{7}/);
-  assert.doesNotMatch(retry.stdout, /^\s+jd\s/m);
-  assert.equal(git('show', '--name-only', '--format=', 'HEAD').stdout.trim(), 'data/pipeline.md');
+  assert.doesNotMatch(retry.stdout, /^\s+(?:jd|commit)\s/m);
+  assert.doesNotMatch(readPipeline(root), /url only/);
+  assert.equal(git('log', '-1', '--format=%s').stdout.trim(), 'interrupted');
 });

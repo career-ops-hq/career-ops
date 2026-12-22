@@ -632,8 +632,9 @@ export function urlAlreadyPresent(text, url) {
  * row is left alone. Caller must hold the pipeline lock.
  *
  * @returns {{capture: string|null, files: string[]}} the capture written now, if
- *   any, and the files this call wrote. A capture that was already stored is
- *   left out: another tool may have written it, so it is not ours to commit.
+ *   any, and the files a commit should include. None for a repaired row: the
+ *   stored capture may be another tool's and not in Git, and a commit of the
+ *   row alone would say otherwise.
  */
 function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
   const none = { capture: null, files: [] };
@@ -658,12 +659,15 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
     atomicWrite(capture, captureBody({ url: queuedUrl, company, role, date, text }), { followSymlinks: false });
   }
 
-  // Only the cell after URL, company and role: a role can read the same.
-  const line = lines[at].replace(/^((?:[^|]*\|){2}[^|]*?)\s*\|\s*note: url only(?=\s*(?:\||$))/, '$1');
-  if (line === lines[at]) return { capture, files: capture ? [capture] : [] };
-  lines[at] = line;
+  // Past URL, company and role only: a company or role can read the same.
+  const cells = lines[at].split('|');
+  const note = cells.findIndex((cell, i) => i >= 3 && cell.trim() === 'note: url only');
+  if (note < 0) return { capture, files: capture ? [capture] : [] };
+  const [removed] = cells.splice(note, 1);
+  if (note === cells.length) cells[note - 1] = cells[note - 1].trimEnd() + (removed.endsWith('\r') ? '\r' : '');
+  lines[at] = cells.join('|');
   atomicWrite(pipelinePath, lines.join('\n'));
-  return { capture, files: capture ? [pipelinePath, capture] : [pipelinePath] };
+  return { capture, files: capture ? [pipelinePath, capture] : [] };
 }
 
 /**
