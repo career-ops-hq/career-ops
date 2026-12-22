@@ -13,6 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -99,6 +101,36 @@ test('linkedin-join targets the same companies from an indented tracker', () => 
   const companies = (content) => parseTrackerTargets(content).targets.map((t) => t.company).sort();
   assert.deepEqual(companies(indented), ['Acme', 'Beta']);
   assert.deepEqual(companies(indented), companies(flush));
+});
+
+test('analyze-patterns reads an indented tracker instead of reporting an empty one', () => {
+  // analyze-patterns resolves its tracker at import time, so this one runs as a
+  // child process against a fixture tracker rather than through an import.
+  const script = fileURLToPath(new URL('../analyze-patterns.mjs', import.meta.url));
+  const run = (trackerPath) => {
+    const res = spawnSync(process.execPath, [script, '--min-threshold', '1'], {
+      encoding: 'utf-8',
+      timeout: 60000,
+      env: { ...process.env, CAREER_OPS_TRACKER: trackerPath },
+    });
+    assert.equal(res.status, 0, `analyze-patterns exited ${res.status}: ${res.stderr}`);
+    return JSON.parse(res.stdout);
+  };
+
+  const flushFile = join(tmp, 'ap-flush.md');
+  const indentedFile = join(tmp, 'ap-indented.md');
+  writeFileSync(flushFile, flush);
+  writeFileSync(indentedFile, indented);
+
+  const flushResult = run(flushFile);
+  const indentedResult = run(indentedFile);
+
+  assert.notEqual(flushResult.noData, true, 'the flush tracker produced no applications');
+  assert.notEqual(indentedResult.noData, true, 'the indented tracker read as an empty tracker');
+  assert.deepEqual(
+    indentedResult.archetypeBreakdown ?? [],
+    flushResult.archetypeBreakdown ?? [],
+  );
 });
 
 test('cleanup', () => {
