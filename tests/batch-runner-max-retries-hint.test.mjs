@@ -10,15 +10,15 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 // An offer that has used its tries was skipped with "use --retry-failed to
 // force", but --retry-failed applies the same limit. Only a higher
 // --max-retries starts it again, so that is what the message has to name.
-function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'batch-max-retries-'));
+function fixture(root) {
   const batch = join(root, 'batch');
   const bin = join(root, 'bin');
   mkdirSync(batch);
   mkdirSync(bin);
   copyFileSync(join(ROOT, 'batch/batch-runner.sh'), join(batch, 'batch-runner.sh'));
   writeFileSync(join(batch, 'batch-prompt.md'), 'Test prompt');
-  // localhost is refused by the JD prefetch guard before curl connects.
+  // The prefetch makes no request: its address check, lib/egress-pin.mjs, is not
+  // in this root, and the runner skips the prefetch when that check fails.
   writeFileSync(join(batch, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttp://localhost/jobs/1\ttest\tfirst\n');
   writeFileSync(join(batch, 'batch-state.tsv'),
     'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
@@ -30,7 +30,6 @@ function fixture() {
   const calls = join(root, 'calls.log');
   writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\necho call >> "$CALLS"\necho "API Error: 529 overloaded_error"\nexit 1\n', { mode: 0o755 });
   return {
-    root,
     calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0),
     run: (...args) => {
       const result = spawnSync(getBash(), [join(batch, 'batch-runner.sh'), '--model', 'test-model', ...args], {
@@ -45,8 +44,9 @@ function fixture() {
 }
 
 test('an offer out of tries is skipped with advice that works', () => {
-  const f = fixture();
+  const root = mkdtempSync(join(tmpdir(), 'batch-max-retries-'));
   try {
+    const f = fixture(root);
     for (const args of [[], ['--retry-failed']]) {
       const skip = f.run(...args).split('\n').find((line) => line.startsWith('SKIP #1'));
       assert.match(skip ?? '', /2 used, limit 2; raise --max-retries/, `args: ${args.join(' ') || '(none)'}`);
@@ -55,5 +55,5 @@ test('an offer out of tries is skipped with advice that works', () => {
     }
     f.run('--max-retries', '3');
     assert.equal(f.calls(), 1, 'the advice starts a worker');
-  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
