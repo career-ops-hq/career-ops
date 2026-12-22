@@ -5221,7 +5221,7 @@ function blankSpan(span) {
 function sourceFileLines(path, text) {
   let visible = String(text);
   if (LATEX_DOCUMENT_RE.test(visible)) {
-    visible = visible.replace(LATEX_COMMENT_RE, '');
+    visible = visible.replace(LATEX_COMMENT_RE, (token) => (token[0] === '%' ? '' : token));
     const body = LATEX_BODY_RE.exec(visible);
     if (body) {
       const start = body.index + body[0].indexOf('{document}') + '{document}'.length;

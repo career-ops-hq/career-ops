@@ -68,3 +68,16 @@ test('a figure in a comment after \\\\ in a source .tex is not evidence', () => 
   assert.ok(exitedNonZero(result), describeSpawn(result, 'verify-cv-facts on a .tex with a draft after a line break'));
   assert.match(result.stdout + result.stderr, /45%/);
 });
+
+test('--json cites the source .tex line of a claim next to \\item and \\%', () => {
+  const result = check({
+    'source.tex': tex('\\item Cut p99 latency by 30\\% on the payments API.'),
+    'gen.md': '# Jane Doe\n\n- Cut p99 latency by 30% on the payments API.\n',
+  }, ['gen.md', '--source', 'source.tex', '--json']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const metric = JSON.parse(result.stdout).evidence.find((e) => e.kind === 'metric' && /30/.test(e.value));
+  assert.ok(metric, result.stdout);
+  assert.match(metric.source ?? '', /source\.tex$/);
+  assert.equal(metric.line, 4);
+  assert.match(metric.text, /^\\item Cut p99 latency by 30\\% on the payments API\.$/);
+});
