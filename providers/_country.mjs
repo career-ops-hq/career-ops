@@ -594,6 +594,48 @@ export function withUsStateComma(hint) {
     USPS_STATE_CODES.has(code) && !isAssignedCountryCode(code.toUpperCase()) ? `${head}, ${code}` : whole);
 }
 
+// What is left of a place part once its work mode goes: "IN (Remote)" is "in", "Hybrid" is "".
+const withoutWorkModeWords = (part) => stripWorkMode(fold(part)).replace(/[()[\]|/-]+/g, ' ').trim();
+
+/**
+ * The country code that ends one place, and the text before it. Several ISO
+ * codes are also USPS codes, so "Bengaluru, Karnataka, IN" must not read as
+ * Indiana nor "Toronto, ON, CA" as California. The last part is the country
+ * slot when it is US or an assigned ISO code and two or more parts come before
+ * it. So is the last part of "Austin TX, US" or "Perth WA, AU", where a state
+ * code ends the city part. "Dublin, OH" and "Santa Fe, NM" end in their state.
+ * "LA, CA" is two state codes, and "Brooklyn, NY, NY" writes the state twice,
+ * so neither has a slot. A part that is only a work mode names no place and is
+ * not counted, wherever it stands: "Bengaluru, KA, IN, Remote" and "Toronto,
+ * ON, CA (Hybrid)" keep their slot, and "Remote, Los Angeles, CA" has none.
+ * @param {string} place - one place, any case
+ * @returns {{code: string, head: string} | null} the code in lower case and
+ *   the place before it, or null when the place has no country slot
+ */
+export function countrySlot(place) {
+  const text = String(place);
+  if (!text.includes(',')) return null;
+  // scan.mjs asks once per place for each of ~50 state codes: keep recent answers.
+  if (COUNTRY_SLOTS.has(text)) return COUNTRY_SLOTS.get(text);
+  if (COUNTRY_SLOTS.size >= 2000) COUNTRY_SLOTS.clear();
+  const slot = readCountrySlot(text);
+  COUNTRY_SLOTS.set(text, slot);
+  return slot;
+}
+const COUNTRY_SLOTS = new Map();
+function readCountrySlot(place) {
+  const parts = place.split(',').filter((part) => withoutWorkModeWords(part));
+  const code = parts.length >= 2 ? withoutWorkModeWords(parts.at(-1)) : '';
+  if (!/^\p{L}{2}$/u.test(code) || (code !== 'us' && !isAssignedCountryCode(code.toUpperCase()))) return null;
+  if (parts.length === 2) {
+    const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
+    if (!cityTail || !USPS_STATE_CODES.has(cityTail[1].toLowerCase()) || USPS_STATE_CODES.has(code)) return null;
+  } else if (USPS_STATE_CODES.has(code) && parts.at(-2).trim().toLowerCase() === code) {
+    return null;
+  }
+  return Object.freeze({ code, head: parts.slice(0, -1).join(',') });
+}
+
 /**
  * @param {unknown} location
  * @param {Set<string>} home ISO codes from homeCountryCodes
@@ -612,6 +654,19 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     if (GEORGIA.test(segment)) named.push(['GE', 'US']);
     const part = segment.replace(US_STATE_NAMES_WITH_COUNTRY_WORD, ' ');
     const ownRegions = withoutForeignRegionCode(part);
+    // "Toronto, ON, CA" ends in its country, so its CA is Canada. The slot and
+    // the region code before it ("Madrid, MD, ES") are no US state; the rest of
+    // the place is still read, so the CA in "San Francisco, CA or Toronto, ON,
+    // CA" stays California. A known city's own code goes first, as scan.mjs
+    // does: in "Pune, IN or Indianapolis, IN" the last IN is Indiana's.
+    const stateText = part.split(/[·|/]/).map((place) => {
+      const slot = countrySlot(place);
+      if (!slot || slot.code === 'us' || !countrySlot(withoutCityCountryCode(place, slot.code))) return place;
+      const code = isoCountryCode(slot.code);
+      if (code) named.push([code]);
+      return slot.head.replace(/,\s*\p{L}{2}\s*$/u, '');
+    }).join(' | ');
+    const stateRegions = withoutForeignRegionCode(stateText);
     // After a foreign region, "aus" in lower case is a country code too.
     if (ownRegions !== part) named.push(...trailingCountryCodes(part.toUpperCase()).map(code => [code]));
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
@@ -622,7 +677,7 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     if (loneCode) named.push(USPS_STATE_CODES.has(lone) ? [loneCode, 'US'] : [loneCode]);
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
     const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
-      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(ownRegions, code)));
+      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(stateRegions, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);
     else {

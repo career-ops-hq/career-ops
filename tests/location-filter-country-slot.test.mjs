@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildLocationFilter } from '../scan.mjs';
+import { countrySlot, homeCountryCodes, namesPlaceOutsideHome } from '../providers/_country.mjs';
 
 const filter = buildLocationFilter({
   always_allow: ['united states'],
@@ -48,4 +49,99 @@ test('US states still rescue City, ST and City, ST, Country forms', () => {
   const usBlock = buildLocationFilter({ always_allow: ['united states'], block: ['dublin'] });
   assert.equal(usBlock('Dublin, OH, US'), true);
   assert.equal(usBlock('Dublin, D, IE'), false);
+});
+
+// A work mode after the country slot (", Remote", ", Hybrid", " (Remote)",
+// " - Remote") hid the slot: "Bengaluru, Karnataka, IN, Remote" read IN as
+// Indiana and beat block again. SmartRecruiters appends ", Hybrid" itself and
+// prints the country code in lower case.
+test('a work mode after the country slot does not hide it', () => {
+  for (const location of [
+    'Bengaluru, Karnataka, IN, Remote',
+    'Bengaluru, Karnataka, IN, Hybrid',
+    'Bengaluru, KA, IN, Remote',
+    'Bengaluru, Karnataka, IN (Remote)',
+    'Bengaluru, Karnataka, IN - Remote',
+    'Toronto, ON, CA, Hybrid/Remote',
+    'Toronto, ON, ca, Remote',
+    'Berlin, BE, DE, Hybrid',
+    'Berlin, BE, de, Remote',
+    'Bengaluru, Karnataka, IN, Remote; Toronto, ON, CA, Hybrid',
+  ]) {
+    assert.equal(filter(location), false, `${location} stays blocked`);
+  }
+  // block: [remote] rejects every one of these unless a US state wins.
+  const remoteBlocked = buildLocationFilter({ always_allow: ['united states'], block: ['remote', 'hybrid'] });
+  for (const location of ['Dublin, OH, Remote', 'LA, CA, Remote', 'Austin TX, US, Remote', 'Austin, TX, US (Remote)', 'Brooklyn, NY, NY, Hybrid', 'Columbus, OH - Remote']) {
+    assert.equal(remoteBlocked(location), true, `${location} keeps its state`);
+  }
+  for (const location of ['Bengaluru, Karnataka, IN, Remote', 'Toronto, ON, CA (Hybrid)', 'Perth WA, AU, Remote']) {
+    assert.equal(remoteBlocked(location), false, `${location} has no US state`);
+  }
+});
+
+// The home check behind a Remote allow token or a remote title read the
+// region and country codes of "City, Region, CC" as US states: CA, DE, IN,
+// and MD in "Madrid, MD, ES". A US list with a Remote token therefore let in
+// Canadian, German, Indian and Spanish postings it never named.
+test('a foreign country slot is outside a US home', () => {
+  const usRemote = buildLocationFilter({
+    always_allow: ['United States', 'New York'],
+    allow: ['Remote', 'United States', 'USA', 'Atlanta', 'New York'],
+    block: ['India', 'Bengaluru', 'UK', 'London', 'Germany', 'France'],
+  });
+  const remoteTitle = 'Senior Engineer - Remote';
+  for (const location of ['Toronto, ON, CA', 'Vancouver, BC, CA', 'Montreal, QC, CA', 'Pune, Maharashtra, IN', 'Hyderabad, TS, IN', 'Berlin, BE, DE', 'Madrid, MD, ES']) {
+    assert.equal(usRemote(location, undefined, remoteTitle), false, `${location} with a remote title`);
+  }
+  for (const location of ['Remote - Toronto, ON, CA', 'Toronto, ON, CA, Remote', 'Toronto, ON, ca, Remote', 'Madrid, MD, ES, Remote']) {
+    assert.equal(usRemote(location, undefined, 'Senior Engineer'), false, location);
+  }
+  for (const location of ['Austin, TX, US', 'Remote - Austin, TX, US', 'Dublin, OH, Remote', 'LA, CA', 'Baltimore, MD, US', 'Brooklyn, NY, NY']) {
+    assert.equal(usRemote(location, undefined, remoteTitle), true, `${location} is in the US`);
+  }
+  const home = homeCountryCodes(['United States']);
+  for (const location of ['Toronto, ON, CA', 'Madrid, MD, ES', 'Berlin, BE, DE, Hybrid', 'Pune, Maharashtra, IN (Remote)']) {
+    assert.equal(namesPlaceOutsideHome(location, home), true, location);
+  }
+  for (const location of ['LA, CA', 'Dublin, OH, Remote', 'Austin TX, US', 'Baltimore, MD, US']) {
+    assert.equal(namesPlaceOutsideHome(location, home), false, location);
+  }
+  // The same place is home for its own country.
+  assert.equal(namesPlaceOutsideHome('Toronto, ON, CA', homeCountryCodes(['Canada'])), false);
+  assert.equal(namesPlaceOutsideHome('Madrid, MD, ES', homeCountryCodes(['Spain'])), false);
+});
+
+test('countrySlot reads the country code that ends a place', () => {
+  assert.deepEqual(countrySlot('Bengaluru, Karnataka, IN'), { code: 'in', head: 'Bengaluru, Karnataka' });
+  assert.deepEqual(countrySlot('Toronto, ON, CA, Hybrid'), { code: 'ca', head: 'Toronto, ON' });
+  assert.deepEqual(countrySlot('Austin TX, US (Remote)'), { code: 'us', head: 'Austin TX' });
+  assert.deepEqual(countrySlot('Perth WA, AU'), { code: 'au', head: 'Perth WA' });
+  for (const place of ['Dublin, OH', 'LA, CA', 'Brooklyn, NY, NY', 'Dublin, OH, Remote', 'Remote, IN', 'IN', 'Remote', '', 'Indianapolis, IN - Remote', 'Remote, Los Angeles, CA', 'Downtown, Austin, TX', 'Arlington, VA, DC']) {
+    assert.equal(countrySlot(place), null, JSON.stringify(place));
+  }
+});
+
+// A work mode before the place is no part of it, and a foreign slot hides only
+// itself and its region: the US places beside it keep their state.
+test('a foreign slot does not take a US state written beside it', () => {
+  const home = homeCountryCodes(['United States']);
+  const usRemote = buildLocationFilter({ always_allow: ['United States'], allow: ['Remote', 'United States', 'USA'] });
+  for (const location of [
+    'Remote, Los Angeles, CA', 'Remote, Indianapolis, IN', 'Remote, Baltimore, MD', 'Hybrid, Columbus, OH',
+    'Downtown, Austin, TX', 'Midtown, New York, NY',
+    'San Francisco, CA or Toronto, ON, CA', 'Austin, TX or Madrid, MD, ES', 'Seattle, WA or Perth, WA, AU',
+    'Indianapolis, IN or Bengaluru, KA, IN', 'San Francisco, CA & Toronto, ON, CA', 'Pune, IN or Indianapolis, IN',
+  ]) {
+    assert.equal(namesPlaceOutsideHome(location, home), false, location);
+    assert.equal(usRemote(location, undefined, 'Senior Engineer - Remote'), true, location);
+  }
+  const remoteBlocked = buildLocationFilter({ always_allow: ['united states'], block: ['remote', 'hybrid'] });
+  for (const location of ['Remote, Los Angeles, CA', 'Hybrid, Columbus, OH', 'Downtown, Austin, TX']) {
+    assert.equal(remoteBlocked(location), true, `${location} keeps its state`);
+  }
+  for (const location of ['Remote, Toronto, ON, CA', 'Hybrid, Bengaluru, KA, IN']) {
+    assert.equal(namesPlaceOutsideHome(location, home), true, location);
+    assert.equal(filter(location), false, `${location} stays blocked`);
+  }
 });
