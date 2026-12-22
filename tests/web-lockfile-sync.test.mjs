@@ -61,12 +61,34 @@ const parseVersion = (value) => {
   return { nums: [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)], pre: m[4] ?? null };
 };
 
+// Semver precedence for prerelease identifiers: dot-separated, numeric ones
+// compared as numbers (beta.2 < beta.10), numeric before alphanumeric, and a
+// shorter set is lower when all its identifiers match ("beta" < "beta.1").
+const cmpPre = (a, b) => {
+  const x = a.split('.');
+  const y = b.split('.');
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if (i === x.length) return -1;
+    if (i === y.length) return 1;
+    const nx = /^\d+$/.test(x[i]);
+    const ny = /^\d+$/.test(y[i]);
+    if (nx && ny) {
+      if (Number(x[i]) !== Number(y[i])) return Number(x[i]) < Number(y[i]) ? -1 : 1;
+    } else if (nx !== ny) {
+      return nx ? -1 : 1;
+    } else if (x[i] !== y[i]) {
+      return x[i] < y[i] ? -1 : 1;
+    }
+  }
+  return 0;
+};
+
 const cmpVersion = (a, b) => {
   for (let i = 0; i < 3; i++) if (a.nums[i] !== b.nums[i]) return a.nums[i] < b.nums[i] ? -1 : 1;
   if (a.pre === b.pre) return 0;
   if (a.pre === null) return 1;
   if (b.pre === null) return -1;
-  return a.pre < b.pre ? -1 : 1;
+  return cmpPre(a.pre, b.pre);
 };
 
 // One comparator: true / false, or null for a form this does not read ("1.2.3 - 2.0.0").
@@ -86,7 +108,9 @@ const compareOne = (v, comparator) => {
       ? (minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0])
       : major > 0 ? [major + 1, 0, 0]
         : minor !== null && minor > 0 ? [0, minor + 1, 0]
-          : minor !== null ? [0, 0, (patch ?? 0) + 1] : [1, 0, 0];
+          // ^0.0 and ^0.0.x are >=0.0.0 <0.1.0; only an explicit patch
+          // (^0.0.84) stops at the next patch.
+          : minor !== null ? (patch === null ? [0, 1, 0] : [0, 0, patch + 1]) : [1, 0, 0];
     return cmpVersion(v, { nums: upper, pre: null }) < 0;
   }
   if (op === '') {
@@ -102,22 +126,67 @@ const compareOne = (v, comparator) => {
   return r === 0;
 };
 
+// "1.2.3 - 2.0.0" is ">=1.2.3 <=2.0.0"; a partial upper bound stops before the
+// next minor/major ("1.2.3 - 2.3" is ">=1.2.3 <2.4.0", "1.2.3 - 2" <3.0.0).
+const hyphenRange = (text) => {
+  const m = /^(\S+)\s+-\s+(\S+)$/.exec(text);
+  if (!m) return text;
+  const part = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$/;
+  const lo = part.exec(m[1]);
+  const hi = part.exec(m[2]);
+  if (!lo || !hi) return text;
+  const lower = `>=${lo[1]}.${lo[2] ?? 0}.${lo[3] ?? 0}${lo[4]}`;
+  const upper = hi[3] !== undefined ? `<=${m[2].replace(/^v/, '')}`
+    : hi[2] !== undefined ? `<${hi[1]}.${Number(hi[2]) + 1}.0`
+      : `<${Number(hi[1]) + 1}.0.0`;
+  return `${lower} ${upper}`;
+};
+
+// npm lets a prerelease match only a comparator set that names a prerelease on
+// the same major.minor.patch: 0.35.7-beta.1 does not satisfy ^0.35.6.
+const allowsPre = (v, comparator) => {
+  const m = /^(?:>=|<=|>|<|=|\^|~)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$/.exec(comparator);
+  return !!m && m[4] !== undefined
+    && Number(m[1]) === v.nums[0] && Number(m[2] ?? 0) === v.nums[1] && Number(m[3] ?? 0) === v.nums[2];
+};
+
 // true / false, or null when any part of the range is a form this does not read.
 const satisfies = (version, range) => {
   const v = parseVersion(version);
   if (!v) return null;
   let unknown = false;
-  const ok = range.replace(/(>=|<=|>|<|=|\^|~)\s+/g, '$1').split('||').some((part) => {
-    const text = part.trim();
+  // An alias ("npm:pkg@^1") is compared by the range after the package name.
+  const clean = range.trim().replace(/^npm:(?:@[^/]+\/)?[^@]+@/, '').replace(/(>=|<=|>|<|=|\^|~)\s+/g, '$1');
+  const ok = clean.split('||').some((part) => {
+    let text = part.trim();
     if (text === '' || text === '*' || text === 'latest') return true;
-    return text.split(/\s+/).filter(Boolean).every((c) => {
+    text = hyphenRange(text);
+    const comparators = text.split(/\s+/).filter(Boolean);
+    let unknownHere = false;
+    const matched = comparators.every((c) => {
       const r = compareOne(v, c);
-      if (r === null) unknown = true;
+      if (r === null) unknownHere = true;
       return r === true;
     });
+    if (unknownHere) unknown = true;
+    if (!matched) return false;
+    return v.pre === null || comparators.some((c) => allowsPre(v, c));
   });
   return ok ? true : unknown ? null : false;
 };
+
+// The range reader itself, on the forms the lock has used or could use.
+ok(satisfies('1.0.0-beta.10', '>=1.0.0-beta.2 <1.0.0') === true, 'beta.10 sorts after beta.2');
+ok(satisfies('1.0.0-beta.2', '>=1.0.0-beta.10') === false, 'beta.2 does not sort after beta.10');
+ok(satisfies('0.35.7-beta.1', '^0.35.6') === false, 'a prerelease is not matched by a range that names none');
+ok(satisfies('0.35.7', '^0.35.6') === true, 'a release still matches its caret range');
+ok(satisfies('1.5.0', '1.2.3 - 2.0.0') === true, 'a hyphen range reads as >=low <=high');
+ok(satisfies('2.1.0', '1.2.3 - 2.0.0') === false, 'a hyphen range stops at its upper bound');
+ok(satisfies('2.3.9', '1.2.3 - 2.3') === true, 'a partial hyphen upper bound stops before the next minor');
+ok(satisfies('0.0.84', '^0.0') === true, '^0.0 allows any 0.0.x');
+ok(satisfies('0.0.84', '^0.0.x') === true, '^0.0.x allows any 0.0.x');
+ok(satisfies('0.0.84', '^0.0.84') === true && satisfies('0.0.85', '^0.0.84') === false, '^0.0.84 stops at the next patch');
+ok(satisfies('1.5.0', 'npm:pkg@^1') === true, 'an npm alias is compared by the range after the name');
 
 // npm's lookup: nested node_modules first, then each parent, then the root.
 const installedFor = (from, name) => {
@@ -140,9 +209,15 @@ for (const [key, entry] of Object.entries(lock.packages ?? {})) {
   for (const field of ['dependencies', 'optionalDependencies']) {
     for (const [name, range] of Object.entries(entry[field] ?? {})) {
       if (overridden.has(name)) continue;
-      // A missing optional (another platform's binary) is not installed here.
       const installed = installedFor(key, name);
-      if (!installed) continue;
+      if (!installed) {
+        // A missing optional (another platform's binary, or a name the same
+        // entry lists as optional) is not installed here. A required one is.
+        if (field === 'dependencies' && !(name in (entry.optionalDependencies ?? {}))) {
+          fail(`${key} requires ${name}@${range} but web/package-lock.json has no installed entry`);
+        }
+        continue;
+      }
       compared++;
       const verdict = satisfies(installed.version, range);
       if (verdict === null) { unsupported++; continue; }
