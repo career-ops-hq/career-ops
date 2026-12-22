@@ -72,12 +72,41 @@ function normalizeUrl(v) {
 // x.com/<handle> must also match twitter.com/<handle>, and the other way round.
 // The lookbehind keeps a short host like "x.com" from matching inside "box.com".
 const X_HOST = /^(?:x|twitter)\.com(?=\/|$)/i;
+const X_HOST_START = '(?<=(?:^|[^\\w.-])(?:www\\.)?)';
 
-function urlPattern(normalized) {
-  if (X_HOST.test(normalized)) {
-    return `(?<![\\w.-])${URL_PREFIX}(?:x|twitter)\\.com${escapeRegex(normalized.replace(X_HOST, ''))}`;
-  }
-  return `${URL_PREFIX}${escapeRegex(normalized)}`;
+/**
+ * The URLs one configured link stands for, the configured one first. An X profile has two, and as
+ * `twitter` each keeps its own host in the placeholder; any other link has one.
+ */
+function urlForms(kind, url) {
+  const placeholder = PLACEHOLDERS[kind] || 'candidate.example';
+  const host = X_HOST.exec(normalizeUrl(url))?.[0].toLowerCase();
+  if (!host) return [{ placeholder, original: url }];
+  return [host, host === 'x.com' ? 'twitter.com' : 'x.com'].map((form) => ({
+    placeholder: placeholder.replace(X_HOST, form),
+    original: url.replace(/(?:x|twitter)\.com/i, form),
+  }));
+}
+
+// The configured URL without its scheme, and without "www.": the part that names the person, and
+// all that is replaced. What stands around it in the text ("https://www.", "/billing-engine")
+// stays, so the link still works when the part is put back.
+function urlPattern(value) {
+  return `${X_HOST.test(value) ? X_HOST_START : ''}${escapeRegex(value)}(?![\\w-])`;
+}
+
+/** Put a configured URL back where its placeholder stands. */
+function restoreUrl(text, { placeholder, original }) {
+  const bare = normalizeUrl(original);
+  const query = /[?#].*$/.exec(original)?.[0] ?? '';
+  const find = new RegExp(`(${URL_PREFIX})${urlPattern(placeholder)}(?=(\\/)?)`, 'gi');
+  return text.replace(find, (match, prefix, slash, offset) => {
+    // A placeholder with no scheme gets the configured one, unless it is part of a longer address
+    // ("blog.candidate.example", "me@candidate.example").
+    const whole = /^https?:/i.test(original) && !/^https?:/i.test(prefix) && !/[\w.@/-]/.test(text[offset - 1] ?? '');
+    if (slash) return whole ? original.replace(/[?#].*$/, '').replace(/\/+$/, '') : prefix + bare;
+    return whole ? original : prefix + bare + query;
+  });
 }
 
 /**
@@ -146,18 +175,19 @@ function buildRules(profileYmlText) {
   for (const kind of URL_KINDS) {
     const url = cleanString(candidate[kind]);
     if (!url || !normalizeUrl(url)) continue; // e.g. "https://": an empty pattern would match everywhere
-    rules.push({
-      kind,
-      placeholder: PLACEHOLDERS[kind] || 'candidate.example',
-      original: url,
-      // Canonical profile path, plus any ?query / #fragment that follows it in the text.
-      // Uses disjoint character classes for query chars vs trailing sentence punctuation
-      // to avoid catastrophic / polynomial ReDoS (CodeQL js/polynomial-redos).
-      find: new RegExp(
-        `${urlPattern(normalizeUrl(url))}(?![\\w-])\\/?(?:[?#][^\\s)\\]>"'.,;:!?]+(?:[.,;:!?]+[^\\s)\\]>"'.,;:!?]+)*)?`,
-        'gi'
-      ),
-    });
+    for (const form of urlForms(kind, url)) {
+      rules.push({
+        kind,
+        ...form,
+        // Canonical profile path, plus any ?query / #fragment that follows it in the text.
+        // Uses disjoint character classes for query chars vs trailing sentence punctuation
+        // to avoid catastrophic / polynomial ReDoS (CodeQL js/polynomial-redos).
+        find: new RegExp(
+          `${urlPattern(normalizeUrl(form.original))}(?:\\/?[?#][^\\s)\\]>"'.,;:!?]+(?:[.,;:!?]+[^\\s)\\]>"'.,;:!?]+)*)?`,
+          'gi'
+        ),
+      });
+    }
   }
 
   if (name) {
@@ -208,12 +238,9 @@ export function restoreCandidatePII(text, profileYmlText) {
     const placeholder = rule.placeholder || PLACEHOLDERS[rule.kind];
     if (seen.has(placeholder)) continue; // phone variants share one placeholder
     seen.add(placeholder);
-    const isUrl = URL_KINDS.includes(rule.kind);
-    const escaped = escapeRegex(placeholder);
-    const re = isUrl
-      ? new RegExp(`${URL_PREFIX}${escaped}(?![\\w-])`, 'gi')
-      : new RegExp(escaped, 'gi');
-    out = out.replace(re, () => rule.original);
+    out = URL_KINDS.includes(rule.kind)
+      ? restoreUrl(out, rule)
+      : out.replace(new RegExp(escapeRegex(placeholder), 'gi'), () => rule.original);
   }
   return out;
 }
