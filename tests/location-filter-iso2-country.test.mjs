@@ -26,6 +26,9 @@ const PLACES = [
   ['München, BY, DE', 'Deutschland'],
   ['Madrid, MD, ES', 'Spain'],
   ['Perth WA, AU', 'Australia'],
+  ['Toronto, ON, CA - Austin, TX', 'Canada'],
+  ['Chennai, TN, 600001, IN', 'India'],
+  ['Toronto, ON, M5V 2T6, CA', 'Canada'],
 ];
 
 // Each of these names a US place, so a foreign country's entry leaves it alone.
@@ -52,6 +55,7 @@ const US_PLACES = [
   ['Wilmington, New Castle, DE', 'Germany'],
   // A known foreign city in an earlier US address is not the slot's city.
   ['Vancouver, WA, San Francisco, CA', 'Canada'],
+  ['Vancouver, WA - San Francisco, CA', 'Canada'],
   // DC, US and SF before the code are US too, not a foreign region.
   ['Remote - NY, DC, CA', 'Canada'],
   ['Remote (TX, DC, DE)', 'Germany'],

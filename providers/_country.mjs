@@ -534,17 +534,25 @@ const SLOT_REGIONS = new Map(Object.entries({
   DE: 'bw by be bb hb hh he mv ni nw rp sl sn st sh th',
   IN: 'an ap br cg ch dl dn gj hp hr jh jk ka kl ld mh ml mz od pb py rj sk tg ts tr up uk wb',
 }).map(([country, regions]) => [country, new Set(regions.split(' '))]));
+// A part that is only a postcode: digits ("600001", "560 001"), or the Canadian
+// ("M5V 2T6") or British ("SW1A 1AA") shape.
+const POSTCODE_PART = /^\s*(?:\d[\d -]{2,9}|[a-z]\d[a-z] ?\d[a-z]\d|[a-z]{1,2}\d[a-z\d]? ?\d[a-z]{2})\s*$/i;
 function foreignSlotEvidence(slot, code) {
-  const region = withoutWorkModeWords(slot.head.split(',').at(-1) ?? '');
+  const head = slot.head.split(',').filter((part) => !POSTCODE_PART.test(part));
+  const region = withoutWorkModeWords(head.at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
   // Only the address the slot ends: the city and its region, the two parts
-  // before the code. "Vancouver, WA, San Francisco, CA" names a US Vancouver.
-  return CITIES_OF_COUNTRY.get(code)?.test(fold(slot.head.split(',').slice(-2).join(','))) ?? false;
+  // before the code once a postcode is set aside. "Vancouver, WA, San
+  // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
+  return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
 }
 export function placeCountryCodes(location) {
   if (typeof location !== 'string') return [];
   const codes = new Set(trailingCountryCodes(location));
-  for (const segment of location.split(/[;·|/]|\s(?:or|and|&)\s/)) {
+  // A spaced dash between two addresses ends a place, as in REGION_BEFORE_COUNTRY:
+  // "Toronto, ON, CA - Austin, TX" is two places, and "Toronto, ON, CA - Hybrid"
+  // keeps its slot in the first.
+  for (const segment of location.split(/[;·|/]|\s(?:or|and|&)\s|\s[–—-]\s/)) {
     const slot = countrySlot(segment);
     if (!slot) continue;
     const code = slot.code.toUpperCase();
