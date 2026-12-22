@@ -1,0 +1,147 @@
+// The answers panel saves its whole list. A page that loaded before another tab
+// (or the CLI) saved must not replace answers it never showed.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import { register } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import "../helpers/web-ts-alias-loader.mjs";
+
+// No AI tool runs here: the planner answers with what globalThis.__planner returns.
+const stubs = {
+  "@/lib/clis": `export const resolveCli = () => ({ spec: {}, binPath: "/fixture/never-run" });`,
+  "@/lib/apply/planner": `export const runPlanner = async () => ({ buf: JSON.stringify(await globalThis.__planner()), code: 0, signal: null });`,
+};
+register(`data:text/javascript,${encodeURIComponent(`
+  export function resolve(specifier, context, nextResolve) {
+    const stubs = ${JSON.stringify(stubs)};
+    if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
+    return nextResolve(specifier, context);
+  }
+`)}`, import.meta.url);
+
+const codeRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const dataRoot = mkdtempSync(join(tmpdir(), "co-answers-tabs-"));
+const report = join(dataRoot, "reports", "001-acme-2026-12-01.md");
+mkdirSync(join(dataRoot, "reports"));
+Object.assign(process.env, { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: dataRoot });
+after(() => rmSync(dataRoot, { recursive: true, force: true }));
+beforeEach(() => writeFileSync(report, "# Acme - Engineer\n\nReport body.\n"));
+
+const { GET, POST } = await import("../../src/app/api/answers/route.ts");
+const core = await import(pathToFileURL(join(codeRoot, "application-answers.mjs")).href);
+
+const load = async () => (await GET(new Request("http://127.0.0.1/api/answers?n=1"))).json();
+const save = async (questions, base, extra = {}) => {
+  const res = await POST(new Request("http://127.0.0.1/api/answers", { method: "POST", body: JSON.stringify({ n: "1", questions, base, ...extra }) }));
+  return { status: res.status, ...(await res.json()) };
+};
+const saved = async () => (await load()).freeText.map((q) => [q.question, q.answer]);
+const WHY = { question: "Why us?", answer: "The product." };
+const WHEN = { question: "When can you start?", answer: "In March." };
+
+test("a second tab's save does not replace the first tab's answers", async () => {
+  const [one, two] = [await load(), await load()];
+  assert.equal((await save([WHY], one.revision)).status, 200);
+  const refused = await save([WHEN], two.revision);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.code, "answers-changed");
+  assert.deepEqual(await saved(), [["Why us?", "The product."]]);
+
+  const again = await load();
+  assert.equal((await save([...again.freeText, WHEN], again.revision)).status, 200, "a reloaded page saves");
+  assert.equal((await saved()).length, 2);
+});
+
+test("one tab can save again and again", async () => {
+  let { revision } = await load();
+  for (const answer of ["one", "two", "three\n\nwith a second paragraph", "  spaces around  ", ""]) {
+    const res = await save([{ question: "Why us?", answer }, WHEN], revision);
+    assert.equal(res.status, 200, JSON.stringify(answer));
+    assert.equal(res.revision, (await load()).revision, "the reply names what the report holds");
+    revision = res.revision;
+  }
+});
+
+test("a retry after a lost reply is not a conflict", async () => {
+  const { revision } = await load();
+  const list = [{ question: "Why us?", answer: "First line\n\n- a point\n> quoted" }, { question: "Anything else?", answer: "" }];
+  assert.equal((await save(list, revision)).status, 200);
+  assert.equal((await save(list, revision)).status, 200);
+});
+
+test("answers the CLI saved meanwhile are kept", async () => {
+  const { revision } = await load();
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), { state: "submitted", freeText: [WHY] }));
+  const before = readFileSync(report, "utf8");
+  assert.equal((await save([WHEN], revision)).status, 409);
+  assert.equal(readFileSync(report, "utf8"), before);
+});
+
+const BLANK = { question: "What did you build?", answer: "" };
+const draft = (questions, base, during = async () => {}) => {
+  globalThis.__planner = async () => {
+    await during();
+    return { q0: { value: "Drafted.", needs_confirmation: false } };
+  };
+  return save(questions, base, { draft: true, cliId: "claude" });
+};
+
+test("a draft saves, and the page can save again after it", async () => {
+  const res = await draft([WHY, BLANK], (await load()).revision);
+  assert.equal(res.status, 200);
+  assert.equal(res.drafted, 1);
+  assert.equal(res.revision, (await load()).revision);
+  assert.equal((await save([WHY, { ...BLANK, answer: "Edited." }], res.revision)).status, 200);
+});
+
+test("answers saved while a draft runs are kept, and the drafts go back to the page", async () => {
+  const { revision } = await load();
+  const res = await draft([BLANK], revision, () => save([WHY], revision));
+  assert.equal(res.status, 409);
+  assert.equal(res.questions[0].answer, "Drafted.");
+  assert.deepEqual(await saved(), [["Why us?", "The product."]]);
+});
+
+test("a draft is not started from answers the report no longer holds", async () => {
+  const { revision } = await load();
+  await save([WHY], revision);
+  const res = await draft([BLANK], revision, () => assert.fail("the planner must not run"));
+  assert.equal(res.status, 409);
+});
+
+test("a draft after a lost reply is saved", async () => {
+  const { revision } = await load();
+  await save([WHY, BLANK], revision);
+  assert.equal((await draft([WHY, BLANK], revision)).status, 200);
+});
+
+test("a report that lost its saved answers takes them back from an open page", async () => {
+  const { revision } = await save([WHY], (await load()).revision);
+  writeFileSync(report, "# Acme - Engineer\n\nEvaluated again.\n");
+  assert.equal((await save([WHY, WHEN], revision)).status, 200);
+  assert.equal((await saved()).length, 2);
+});
+
+test("the panel sends the revision it loaded and takes the new one from each reply", () => {
+  const src = readFileSync(new URL("../../src/components/answers/application-questions.tsx", import.meta.url), "utf8");
+  assert.match(src, /JSON\.stringify\(\{ n, questions: sent, base: base\.current,/);
+  assert.equal(src.match(/base\.current = .*j\.revision/g)?.length, 2);
+});
+
+test("of two saves sent together, one is refused", async () => {
+  const { revision } = await load();
+  const codes = (await Promise.all([save([WHY], revision), save([WHEN], revision)])).map((r) => r.status);
+  assert.deepEqual(codes.sort(), [200, 409]);
+  assert.equal((await saved()).length, 1);
+});
+
+test("a caller that sends no base is not checked, and an unusable one is refused", async () => {
+  await save([WHY], undefined);
+  assert.equal((await save([WHEN], undefined)).status, 200);
+  assert.equal((await save([WHY], 7)).status, 400);
+  assert.deepEqual(await saved(), [["When can you start?", "In March."]]);
+});

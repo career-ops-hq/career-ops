@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Plus, Sparkles, Trash2, Check } from "lucide-react";
 import { splitQuestions, wordCapFrom } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
@@ -70,6 +70,9 @@ export function ApplicationQuestions({ n }: { n: string }) {
   // been written. "Saved" is then a comparison rather than a flag, so no edit
   // path can forget to clear it and an edit typed and undone goes back to saved.
   const [onDisk, setOnDisk] = useState<Q[] | null>(null);
+  // Which saved answers this page started from. The route refuses a save when
+  // another tab or the CLI has changed them since.
+  const base = useRef<string | undefined>(undefined);
 
   const load = useCallback(async () => {
     try {
@@ -83,6 +86,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
         if (j.source === "saved") setOnDisk(j.freeText);
       }
       if (j.source === "saved" || j.source === "block-h") setSource(j.source);
+      base.current = typeof j.revision === "string" ? j.revision : undefined;
       setLoadedOk(true);
       setError(null);
     } catch {
@@ -116,11 +120,13 @@ export function ApplicationQuestions({ n }: { n: string }) {
       const r = await fetch("/api/answers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n, questions: sent, ...body }),
+        body: JSON.stringify({ n, questions: sent, base: base.current, ...body }),
       });
       const j = await r.json();
       if (!r.ok || j.error) {
         setError(typeof j.error === "string" ? j.error : "That did not work.");
+        // Drafts that could not be saved are still shown, so they can be copied.
+        if (Array.isArray(j.questions)) setQuestions((prev) => mergeDraftedAnswers({ sent, current: prev, incoming: j.questions }) as Q[]);
         return;
       }
       if (!Array.isArray(j.questions)) return;
@@ -128,6 +134,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
       // What the route wrote is what the report now holds, whether or not the
       // screen has moved past it.
       setOnDisk(incoming);
+      if (typeof j.revision === "string") base.current = j.revision;
       setQuestions((prev) => mergeDraftedAnswers({ sent, current: prev, incoming }) as Q[]);
       setSource("saved");
     } catch {
