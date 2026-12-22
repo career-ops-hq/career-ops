@@ -35,12 +35,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { trackedFiles } from '../lib/mjs-files.mjs';
+import { listTree } from '../lib/walk-tree.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const lines = (...l) => l.join('\n');
@@ -62,9 +63,8 @@ function sandbox(t, prefix, files = {}) {
 
 /** Every file under `dir`, relative, sorted. */
 function listing(dir) {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile())
-    .map((e) => join(e.parentPath ?? e.path, e.name).slice(dir.length + 1).split('\\').join('/'))
+  return listTree(dir, { allowNestedCheckouts: true })
+    .map((file) => file.slice(dir.length + 1).split('\\').join('/'))
     .sort();
 }
 
@@ -300,7 +300,7 @@ const SCRIPTS = [
     probe(`report([...(await import(${mod('scan.mjs')})).loadBlacklist().keys()]);`,
       { files: { 'data/blacklist.md': blacklist('RealCo') }, cwdFiles: { 'data/blacklist.md': blacklist('DecoyCo') } }),
     (r) => assert.deepEqual(r.value, ['realco'])],
-  ['scan: the run summary lands where stats.mjs reads it',
+  ['scan: the run summary lands in data/scan-runs.tsv',
     probe(`(await import(${mod('scan.mjs')})).appendScanRunSummary({ companies: 1, boards: 1, found: 0 }); report(true);`),
     (r) => assert.ok(r.read('data/scan-runs.tsv').length > 0)],
   ['scan: the exported pipeline and portals paths',
@@ -458,13 +458,13 @@ test('verify-cv-facts: --source overrides cv.md; a relative one is cwd-relative 
   assert.match(r.out, /passed/i, r.out.slice(0, 400));
   const probe = `
     const { verifyFacts } = await import(${JSON.stringify(new URL('../verify-cv-facts.mjs', import.meta.url).href)});
-    const result = verifyFacts('- Led a team of 12 engineers.\\n', { sourcePaths: ['cv.md'], configPath: process.argv[1] });
+    const result = verifyFacts('- Led a team of 12 engineers.\\n', { sourcePaths: ['cv.md'], configPath: ${JSON.stringify(join(r.data, 'none.json'))} });
     console.log('RESULT ' + result.verdict);
   `;
   writeFileSync(join(r.data, 'cv.md'), '# CV\n\n- Led a team of 12 engineers.\n');
   rmSync(join(r.cwd, 'cv.md'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !OWNED.test(k)));
-  const lib = spawnSync(process.execPath, ['--input-type=module', '-e', probe, join(r.data, 'none.json')], { cwd: r.cwd, encoding: 'utf-8', timeout: 60_000, env: { ...env, CAREER_OPS_ROOT: r.data } });
+  const lib = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: r.cwd, encoding: 'utf-8', timeout: 60_000, env: { ...env, CAREER_OPS_ROOT: r.data } });
   assert.match(lib.stdout, /RESULT pass/, describeSpawn(lib, 'the library looked up a relative source outside the data root\n\n'));
 });
 
