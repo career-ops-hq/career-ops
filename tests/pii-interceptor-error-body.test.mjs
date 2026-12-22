@@ -53,8 +53,16 @@ process.env.OPENROUTER_API_KEY = 'test-key';
 process.env.PRIVACY_REDACT = '1';
 
 // The interceptor wraps whatever global fetch is present when it is first
-// imported, and only once, so the scripted provider goes in before any import.
-// Each runner case swaps the reply behind it and records what was sent.
+// installed, and only once. `node test-all.mjs --jobs 1` runs every suite in
+// one process, so an earlier suite may already have installed it over the real
+// fetch and loaded the privacy config from another data root. The install
+// marker is cleared here and the interceptor installed again over the scripted
+// provider below, and the default guard is reloaded from this file's data
+// root; all three are restored at the end. Each runner case swaps the reply
+// behind the scripted provider and records what was sent.
+const INSTALLED = Symbol.for('career-ops.pii-interceptor.installed');
+const previousInstall = globalThis[INSTALLED];
+delete globalThis[INSTALLED];
 let reply = null;
 let sentBody = '';
 const realFetch = globalThis.fetch;
@@ -66,8 +74,10 @@ globalThis.fetch = async (url, init) => {
   return reply(init);
 };
 
-const { wrapFetch } = await import('../lib/pii-interceptor.mjs');
-const { PrivacyGuard } = await import('../lib/privacy-guard.mjs');
+const { wrapFetch, installPiiInterceptor } = await import('../lib/pii-interceptor.mjs');
+const { PrivacyGuard, resetDefaultGuard } = await import('../lib/privacy-guard.mjs');
+installPiiInterceptor();
+resetDefaultGuard();
 
 const ok = async (name, fn) => { try { await fn(); pass(name); } catch (e) { fail(`${name} — ${e.message}`); } };
 
@@ -164,7 +174,9 @@ try {
   });
 } finally {
   globalThis.fetch = realFetch;
-  delete globalThis[Symbol.for('career-ops.pii-interceptor.installed')];
+  if (previousInstall === undefined) delete globalThis[INSTALLED];
+  else globalThis[INSTALLED] = previousInstall;
+  resetDefaultGuard();
   for (const n of ENV_NAMES) {
     if (previousEnv[n] === undefined) delete process.env[n];
     else process.env[n] = previousEnv[n];
