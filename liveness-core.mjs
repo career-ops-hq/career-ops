@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbers, trackerRowIdentity, stripStatusDecoration, stateTextAfterDate } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, trackerRowPostingUrl, trackerRowIdentity, stripStatusDecoration, stateTextAfterDate } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -1109,9 +1109,6 @@ function afterDateNamesState(cell, states) {
 
 const isWebUrl = (url) => /^https?:\/\//i.test(url);
 
-const rowPostingUrl = (row, reportsRoot) => (isWebUrl(row.url) ? row.url
-  : reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, isWebUrl));
-
 // Read rows as set-status.mjs does, so an --expect-row hash planned here matches
 // the row it re-reads under the lock.
 const TRACKER_PARSE = { allowTabs: true, allowIndentation: true };
@@ -1149,7 +1146,7 @@ export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER
     // A second state behind the date is the row's real state, and it is not the
     // one this sweep checks for.
     if (afterDateNamesState(row.status, states)) { superseded.push(row.num); continue; }
-    const url = rowPostingUrl(row, reportsRoot);
+    const url = trackerRowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
     const entry = { num: row.num, company: row.company, role: row.role, status };
     if (rowsByUrl.has(url)) { rowsByUrl.get(url).push(entry); continue; }
@@ -1232,7 +1229,7 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
     // `Evaluated 2026-12-01, Rejected` is a terminal row, not an Evaluated one
     // to discard.
     if (afterDateNamesState(row.status, states)) continue;
-    const url = rowPostingUrl(row, reportsRoot);
+    const url = trackerRowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
     rows.push({ num: row.num, company: row.company, role: row.role, status, url, rowIdentity: trackerRowIdentity(row) });
   }

@@ -2308,6 +2308,7 @@ A bare number or company name is convenient, but becomes ambiguous when multiple
 - `--on <date>`: Specifies an explicit transition date (YYYY-MM-DD) for status logs and notes.
 - `--json`: Formats command output as structured JSON.
 - `--expect-row <hash>` / `--expect-status <state>`: For a caller that showed the row to a person before writing (`reply-watch.mjs`). Under the lock, refuse the write if any cell but Status differs from the reviewed row (`trackerRowIdentity` in `tracker-parse.mjs`), or if the status is no longer the reviewed one and not already `<state>`. Unlike `--expect-tracker`, a write to another row does not trip them.
+- `--expect-posting-url <url>`: For a caller whose yes is about one posting (the `liveness` mode). Under the lock, refuse the write unless the row's posting, its URL cell, else its report's `**URL:**`, is still `<url>`.
 
 ### Undo a status change
 

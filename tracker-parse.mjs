@@ -969,6 +969,19 @@ export function reportUrlForNumbers(reportNumbers, reportsRoot, accept) {
   return null;
 }
 
+/**
+ * The posting a tracker row stands for: its URL cell, else the **URL:** of its
+ * report. The liveness planner picks what to check with this, and
+ * set-status.mjs --expect-posting-url reads it again under the tracker lock, so
+ * both judge a row the same way.
+ */
+export function trackerRowPostingUrl(row, reportsRoot) {
+  if (WEB_URL_RE.test(row.url)) return row.url;
+  return reportUrlForNumbers(linkedReportNumbers(row.report, row.notes), reportsRoot, (url) => WEB_URL_RE.test(url));
+}
+
+const WEB_URL_RE = /^https?:\/\//i;
+
 // A date in a Status cell and whatever joins it to the state: `Applied 2026-01-02`,
 // `Applied - 2026-01-02`, `Applied: 2026-01-02`, `Applied (2026-01-02)`,
 // `Applied on 2026-01-02`. Group 1 is the text after it.

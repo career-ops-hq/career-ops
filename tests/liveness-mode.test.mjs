@@ -34,7 +34,7 @@ test('liveness mode sweeps the inbox through check-liveness.mjs --file and skips
 
 test('liveness mode dry-runs the tracker sweep before applying it', () => {
   assert.match(MODE, /node check-liveness\.mjs --tracker --status=Evaluated,Applied,Responded,Assessment,Interview,Offer --discard-expired --skip-linkedin --no-record\n/);
-  assert.match(MODE, /node set-status\.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated --expect-row <hash>/);
+  assert.match(MODE, /node set-status\.mjs --row <num> Discarded --note "posting closed YYYY-MM-DD" --expect-status Evaluated --expect-row <hash> --expect-posting-url '<url>'/);
   assert.match(MODE, /Do not re-run the tracker sweep with `--apply`/);
   assert.match(MODE, /Dry run first/);
 });
@@ -67,10 +67,8 @@ test('the inbox writer and the history record the mode relies on still exist', (
   assert.ok(CHECKER.includes('skipped_expired'), 'check-liveness.mjs no longer records skipped_expired');
 });
 
-test('a report-backed row is re-read before its discard, and an unattended approval names its items', () => {
-  assert.match(MODE, /read the report's `\*\*URL:\*\*` header again/);
-  assert.ok(MODE.includes("grep -m1 -o '\\*\\*URL:\\*\\*[[:space:]]*[^[:space:]]*'"), 'the recheck is not anchored to the start of the line');
-  assert.doesNotMatch(MODE, /grep -m1 '\^/, 'an anchored grep misses `**Score:** 4.1/5 | **URL:** …`');
+test('a report-backed row is checked under the lock, and an unattended approval names its items', () => {
+  assert.match(MODE, /`--expect-posting-url` makes `set-status\.mjs` read the report's `\*\*URL:\*\*` again under the same lock/);
   assert.match(MODE, /the approval covers only those items/);
   assert.match(MODE, /^needs_confirmation: liveness inbox \{url\} \{url\} in \{INBOX\}; rows #\{num\} #\{num\} read as closed/m);
 });
@@ -83,7 +81,7 @@ test('liveness mode holds a suspect mass expiry and names its unattended default
 
 test('the set-status flags the mode relies on still exist', () => {
   const setStatus = read('set-status.mjs');
-  for (const flag of ['--row', '--note', '--expect-status', '--expect-row']) {
+  for (const flag of ['--row', '--note', '--expect-status', '--expect-row', '--expect-posting-url']) {
     assert.ok(setStatus.includes(`'${flag}'`), `set-status.mjs no longer knows ${flag}`);
   }
 });

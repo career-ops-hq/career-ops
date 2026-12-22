@@ -119,7 +119,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'node:crypto';
-import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, trackerRowSeparator, trackerRowIdentity } from './tracker-parse.mjs';
+import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, resolveColumns, parseTrackerRow, normalizeTextKey, splitTrackerCells, trackerRowSeparator, trackerRowIdentity, trackerRowPostingUrl } from './tracker-parse.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
@@ -177,6 +177,8 @@ const USAGE = `Usage: node set-status.mjs <tracker#|company> <state> [--note "..
   --expect-row HASH  Require the selected row, every cell but Status, to match this
                      hash (trackerRowIdentity in tracker-parse.mjs); checked under
                      the writer lock
+  --expect-posting-url URL  Require the row's posting (its URL cell, else its
+                     report's **URL:**) to be URL; checked under the writer lock
   --keep-status     Append a --note and preserve the status cell. Omit the state.
   --expect-status STATE  Require the row's current status to be STATE, unless it
                      is already <state>; checked under the writer lock
@@ -242,8 +244,8 @@ function renderStatesSection() {
 
 const rawArgs = process.argv.slice(2);
 const positional = [];
-const flags = { note: null, replaceNote: null, role: null, on: null, row: null, report: null, reportLink: null, source: null, force: false, dryRun: false, undo: false, keepStatus: false, repairStatusLog: false, repairFollowup: false, detachJdArchive: false, json: false, expectTracker: null, expectRow: null, expectStatus: null };
-const VALUE_FLAGS = { '--note': 'note', '--replace-note': 'replaceNote', '--role': 'role', '--on': 'on', '--row': 'row', '--report': 'report', '--report-link': 'reportLink', '--source': 'source', '--expect-tracker': 'expectTracker', '--expect-row': 'expectRow', '--expect-status': 'expectStatus' };
+const flags = { note: null, replaceNote: null, role: null, on: null, row: null, report: null, reportLink: null, source: null, force: false, dryRun: false, undo: false, keepStatus: false, repairStatusLog: false, repairFollowup: false, detachJdArchive: false, json: false, expectTracker: null, expectRow: null, expectStatus: null, expectPostingUrl: null };
+const VALUE_FLAGS = { '--note': 'note', '--replace-note': 'replaceNote', '--role': 'role', '--on': 'on', '--row': 'row', '--report': 'report', '--report-link': 'reportLink', '--source': 'source', '--expect-tracker': 'expectTracker', '--expect-row': 'expectRow', '--expect-status': 'expectStatus', '--expect-posting-url': 'expectPostingUrl' };
 
 /**
  * Is the caller asking for help, rather than passing "--help" as a VALUE?
@@ -811,6 +813,14 @@ if (flags.reportLink !== null && !resolveCanonicalState(stripStatusDecoration(ol
 // new status, because the consent was never about that row.
 if (flags.expectRow !== null && trackerRowIdentity(target) !== flags.expectRow) {
   failWith(EXIT_AMBIGUOUS, 'row-changed', `Tracker #${target.num} changed since review; review it again before retrying`);
+}
+// The row hash covers the report cell, not the report's text, and a row with no
+// URL cell has its posting only there. A liveness verdict is about one posting,
+// so re-read it here rather than trust a read made before the lock.
+if (flags.expectPostingUrl !== null
+    && trackerRowPostingUrl(target, join(DATA_ROOT, 'reports')) !== flags.expectPostingUrl) {
+  failWith(EXIT_AMBIGUOUS, 'posting-changed',
+    `Tracker #${target.num} no longer points at ${flags.expectPostingUrl}; review it again before retrying`);
 }
 // A hand edit can put a second state behind the date: `Evaluated 2026-12-01,
 // Rejected` strips to `Evaluated`, while the row's real state is the later one.
