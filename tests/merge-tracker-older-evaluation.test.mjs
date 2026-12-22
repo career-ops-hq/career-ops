@@ -723,3 +723,23 @@ ok('an older evaluation matched by URL that links the row\'s own report file und
     assert.doesNotMatch(row.notes, /Superseded report \[15\]/);
   } finally { cleanup(env); }
 });
+
+ok('with no Report column, a URL-matched older evaluation of the row\'s own report file records nothing, and a different file is still recorded', () => {
+  for (const [file, recorded] of [['012-fixture-co.md', false], ['015-fixture-co.md', true]]) {
+    const env = makeEnv();
+    try {
+      writeFileSync(env.tracker, ['# Applications Tracker', '', ...NO_REPORT_HEADER,
+        `| 12 | 2026-12-09 | Fixture Co | Platform Lead | 4.2/5 | Evaluated | ❌ | fixture note Report: [12](reports/012-fixture-co.md). | ${URL} |`, ''].join('\n'));
+      writeFileSync(join(env.base, 'reports', '012-fixture-co.md'), '# Fixture Co — Platform Lead\n');
+      writeFileSync(join(env.base, 'reports', '015-fixture-co.md'), '# Fixture Co — Platform Lead\n');
+      writeFileSync(join(env.addDir, '15-fixture-co.tsv'), `${TSV_HEADER}\n${[15, '2026-12-05', 'Fixture Co', 'Platform Lead', 'Evaluated', '3.0/5', '❌',
+        `[15](reports/${file})`, 'fixture note', URL].join('\t')}\n`);
+      const run = runMerge(env);
+      assert.equal(run.status, 0, run.output);
+      const line = rows(env)[0];
+      assert.match(line, /\| 4\.2\/5 \|/, line);
+      if (recorded) assert.match(noReportNotes(line), /Superseded report \[15\]/, `${file}: ${line}`);
+      else assert.doesNotMatch(noReportNotes(line), /Superseded report \[15\]/, `${file}: ${line}`);
+    } finally { cleanup(env); }
+  }
+});

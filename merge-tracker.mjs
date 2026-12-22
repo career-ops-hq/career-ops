@@ -2840,8 +2840,10 @@ export async function mergeTracker(options = {}) {
           // then lists it as an orphan, where it can be reviewed.
           // A URL match is found before the report-file tier runs, so the same
           // file under another number is checked here too.
-          const additionTarget = resolveReportTarget(addition.report);
-          const sameReportFile = Boolean(additionTarget) && additionTarget === resolveReportTarget(duplicate.report);
+          // On a layout with no Report column the row's link is in Notes.
+          const additionTarget = resolveReportTarget(reportFieldForMetadata(addition));
+          const sameReportFile = Boolean(additionTarget)
+            && additionTarget === resolveReportTarget(reportFieldForMetadata(duplicate));
           const writeNote = recordsReport && !recorded && dupReason === 'url' && !sameReportFile;
           if (recordsReport && !recorded && !provenMatch) {
             console.warn(
