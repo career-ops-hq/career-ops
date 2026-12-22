@@ -391,6 +391,19 @@ test('index: a recheck list that cannot be read keeps the searches where they we
   assert.deepEqual(Object.values(real.savedState.searches), [{ since: firstSince(real.indexRequests) }], 'no bound moved: the next scan asks for this read again');
 });
 
+test('index: a read that keeps its place leaves the places other scans saved', () => {
+  const others = { '[["query","Nurse*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'c1', cursor_built_at: BUILT } };
+  const dirs = ['data/.career-ops-map-recheck.jsonl'];
+  const first = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: others } });
+  assert.equal(first.result.status, 0, describeSpawn(first.result));
+  assert.equal(first.savedState.consent, 'yes');
+  assert.deepEqual(first.savedState.searches, { ...others, '[["query","Engineer*"]]': { since: firstSince(first.indexRequests) } });
+  // A search that has a place already is left alone too.
+  const own = { ...others, '[["query","Engineer*"]]': { since: '2026-11-20T00:00:00Z' } };
+  const again = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: own } });
+  assert.deepEqual(again.savedState, { consent: 'yes', searches: own });
+});
+
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
   const dry = runScan({ index: 'on', args: ['--dry-run'] });
   const out = dry.result.stdout;

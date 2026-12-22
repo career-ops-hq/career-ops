@@ -6929,8 +6929,12 @@ async function main() {
     console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed ? INDEX_RECHECK_FILE : INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
     try {
       // A first read starts a week back from now. Keep that day, or a later
-      // retry would start later and miss the oldest offers.
-      writeIndexState(DATA_ROOT, { searches: nextIndexProgress(indexPlan.searches, [], null, indexState.searches) });
+      // retry would start later and miss the oldest offers. Only searches with
+      // no place yet are added, to the file as it is now: another scan may have
+      // saved its own since this one started.
+      const stored = readIndexState(DATA_ROOT).searches ?? {};
+      const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
+      if (Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...stored, ...kept } });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
