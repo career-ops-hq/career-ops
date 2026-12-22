@@ -46,7 +46,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -994,6 +994,31 @@ const INVITE_PHRASES_WEAK = [
   'book a time',
 ];
 
+/** Every invite-phrase match in `text`, with its span. */
+const invitePhraseHits = (text) => [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_WEAK].flatMap(phrase =>
+  [...text.matchAll(new RegExp(`\\b${phrase}\\b`, 'gi'))].map(m => ({ phrase, start: m.index, end: m.index + m[0].length })));
+
+// A reply keeps the thread's "Subject: Invitation to interview" after the body
+// refuses it, so a phrase only in the subject does not outvote that refusal.
+const subjectSpan = (text) => {
+  const m = /^[ \t]*(?:subject|betreff|тема)[ \t]*:.*$/im.exec(text);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+};
+const within = (span, h) => Boolean(span) && h.start >= span.start && h.end <= span.end;
+
+/** The invite phrases that occur in `text` at least once as an actual invite. */
+function invitePhrasesIn(text) {
+  const hits = invitePhraseHits(text);
+  // A phrase inside a refusal's clause is refused with it: "not able to invite
+  // you to a phone screen" also contains "phone screen".
+  const refused = refusedInviteSpans(text, hits);
+  const subject = subjectSpan(text);
+  const bodyRefuses = refused.some(r => !within(subject, r));
+  return new Set(outsideSpans(hits, refused)
+    .filter(h => !(bodyRefuses && within(subject, h)))
+    .map(h => h.phrase));
+}
+
 /**
  * Classify pasted email text as `invite`, `rejection`, or `unknown`, and
  * report which phrase(s) drove the call — so a human/agent can sanity-check
@@ -1035,8 +1060,9 @@ export function classifyEmail(text) {
     };
   }
 
-  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
-  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
+  const invitePhrases = invitePhrasesIn(text);
+  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => invitePhrases.has(p));
+  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => invitePhrases.has(p));
   const isStrongInvite = strongInviteMatches.length > 0;
   const isInvite = isStrongInvite || weakInviteMatches.length > 0;
   if (isInvite) {
@@ -1398,7 +1424,12 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // stops a confirmation reading as one. A rejection stays a rejection.
   // A pasted email often keeps its headers: the Subject line is evidence too.
   const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
-  const evidence = inviteEvidence({ subject: subject.trim(), text });
+  // The evidence pass reads this module's invite phrases for refusals too: a
+  // body that refuses the interview and invites nowhere else stays a refusal,
+  // whatever the subject or calendar markers promote ("Subject: Invitation to
+  // interview" over "we have decided not to move you forward to the next round").
+  const body = String(text || '');
+  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
