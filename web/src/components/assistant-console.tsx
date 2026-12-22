@@ -1266,7 +1266,7 @@ export function AssistantConsole() {
               {t("Delete conversation?")}
             </h3>
           </div>
-          <p className="text-xs text-muted">
+          <p className="break-words text-xs text-muted">
             {rich(t("This will permanently remove <b>“</b>{title}<b>”</b> from disk. This cannot be undone."), {
               title: (
                 <span className="font-medium text-foreground">

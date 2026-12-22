@@ -102,3 +102,39 @@ test("conversation controls restore focus without stealing Tab or later focus", 
     fail = false;
   }
 });
+
+// A conversation's title is the first 80 characters of its first message, so a
+// pasted link or file name can be one word with no break point. The delete
+// confirm quotes it and must wrap it inside the dialog (#9774).
+test("the delete confirm wraps a long unbroken conversation title", { skip: liveServerSkip("ASSISTANT_CONVERSATION_FOCUS_TEST_URL"), timeout: 120_000 }, async t => {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(() => browser.close());
+  const title = "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGh";
+  const chat = { id: "22222222-2222-4222-8222-222222222222", revision: 1, title, messages: [{ role: "user", parts: [{ type: "text", text: title }] }] };
+  for (const width of [1280, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    await page.route("**/api/**", route => route.request().method() === "GET" ? route.continue() : route.abort());
+    await page.route("**/api/assistant/chats**", route => route.request().method() === "GET"
+      ? route.fulfill({ json: new URL(route.request().url()).searchParams.has("id") ? chat : { chats: [chat], errors: [] } })
+      : route.abort());
+    await page.goto(`${process.env.ASSISTANT_CONVERSATION_FOCUS_TEST_URL}/pipeline?tab=ALL`);
+    await page.getByRole("button", { name: "Ask the assistant", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Assistant", exact: true });
+    await panel.getByRole("button", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Delete conversation?" });
+    const sentence = dialog.getByText("This will permanently remove");
+    await sentence.waitFor();
+    assert.match(await sentence.innerText(), /AbCdEfGh/);
+    const fit = await sentence.evaluate(p => {
+      const box = p.closest('[role="dialog"]').getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(p);
+      const rights = [...text.getClientRects()].map(r => r.right);
+      return { scroll: p.scrollWidth, client: p.clientWidth, right: Math.max(...rights), edge: box.right };
+    });
+    assert.ok(fit.scroll <= fit.client, `the title overflows the sentence at ${width}px: ${fit.scroll} > ${fit.client}`);
+    assert.ok(fit.right <= fit.edge, `the title runs past the dialog at ${width}px: ${fit.right} > ${fit.edge}`);
+    await page.close();
+  }
+});
