@@ -81,7 +81,15 @@ export function DeleteFromTracker({ n }: { n: string }) {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
         // A duplicate can appear after the dry run: show the same guidance.
-        if (!showAmbiguous(d)) setErr(d.error || t("Delete failed."));
+        if (!showAmbiguous(d)) {
+          if (r.status === 409 && d.stale === true) {
+            // The hash no longer matches, so a retry can't work: preview again first.
+            setExpectRow(null);
+            setErr(t("This row changed after you opened this dialog, so nothing was removed. Cancel and try again."));
+          } else {
+            setErr(d.error || t("Delete failed."));
+          }
+        }
         setBusy(false);
         return;
       }

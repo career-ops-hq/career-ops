@@ -131,9 +131,9 @@ export async function POST(req: Request) {
       // the count on so the dialog can say how many rows carry it.
       const ambiguous = parseAmbiguousMatches(result.err);
       if (ambiguous !== null) return Response.json({ error, ...ambiguous }, { status: 409 });
-      // Exit 3 without a row count: the previewed row changed or gained a
-      // Status-only twin since the dry run. Nothing was removed.
-      if (result.code === 3) return Response.json({ error }, { status: 409 });
+      // Exit 3 without a row count: the previewed row changed since the dry
+      // run. Nothing was removed.
+      if (result.code === 3) return Response.json({ error, stale: true }, { status: 409 });
       const notFound = /No application numbered/i.test(result.err);
       return Response.json({ error }, { status: notFound ? 404 : 400 });
     }

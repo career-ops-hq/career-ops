@@ -55,7 +55,18 @@ test("a stale --expect-row refusal (exit 3) is a 409", async () => {
 process.exit(3);`);
   const { status, json } = await post({ n: "42", expectRow: HASH });
   assert.equal(status, 409);
+  assert.equal(json.stale, true);
   assert.match(json.error, /^No row numbered 42/);
+});
+
+test("a Status-only twin (exit 3) is a 409 with the row count, so the dialog shows its guidance", async () => {
+  standIn(`console.error("2 rows numbered 42 in /t/applications.md match --expect-row (they differ only in Status); nothing was removed.");
+process.exit(3);`);
+  const { status, json } = await post({ n: "42", expectRow: HASH });
+  assert.equal(status, 409);
+  assert.equal(json.matches, 2);
+  assert.equal(json.tracker, "/t/applications.md");
+  assert.equal(json.stale, undefined);
 });
 
 test("a dry run returns the previewed row's hash", async () => {

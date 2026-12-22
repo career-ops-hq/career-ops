@@ -133,3 +133,11 @@ test("tracker.mjs still writes the row identity line this parser reads", () => {
   const script = readFileSync(join(HERE, "..", "..", "..", "tracker.mjs"), "utf-8");
   assert.ok(script.includes("`(row identity: ${preview.identity})`"), "row identity line changed in tracker.mjs");
 });
+
+test("tracker.mjs still writes the Status-only twin refusal this parser reads", () => {
+  const script = readFileSync(join(HERE, "..", "..", "..", "tracker.mjs"), "utf-8");
+  assert.ok(
+    script.includes("`${selected} rows numbered ${num} in ${ctx.mdPath} match --expect-row (they differ only in Status); nothing was removed.`"),
+    "Status-only twin refusal changed in tracker.mjs",
+  );
+});
