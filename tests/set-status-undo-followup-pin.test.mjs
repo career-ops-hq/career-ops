@@ -235,7 +235,11 @@ test('a repeat that cannot read the pin stops instead of stepping back an earlie
 test('an undo stopped before the retraction still removes the pin when repeated', () => {
   // The first run had put the old cell's text at the front of Notes; the pin
   // was set from the Applied date behind it.
-  for (const [notes, due] of [['', '2026-02-10'], ['Applied 2026-01-30 via portal; Applied 2026-01-28', '2026-02-04']]) {
+  for (const [notes, due] of [
+    ['', '2026-02-10'],
+    ['Applied 2026-01-30 via portal; Applied 2026-01-28', '2026-02-04'],
+    ['Applied 2026-01-30; via portal; Applied 2026-01-28', '2026-02-04'],
+  ]) {
     const s = sandbox({
       status: 'Evaluated', notes, ledger: '7\t2026-02-03\tEvaluated\tApplied\tset-status\t\n',
       followups: `- next #7 ${due} (set 2026-02-03)\n`,

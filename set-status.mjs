@@ -774,12 +774,13 @@ async function notesForRepair(num, notes) {
 // Take back the pin of an undone move into Applied. An undo that was stopped
 // part-way may already have moved the old Status cell's text to the front of
 // Notes, where it reads as the user's own Applied date and hides a later one
-// the pin was set from. So a pin the whole Notes do not explain is tried once
-// more without that entry.
-async function retractUndonePin(notes, options) {
+// the pin was set from. So when a repeated undo finds no pin the whole Notes
+// explain, it looks once more without that entry.
+async function retractUndonePin(notes, { repeated, ...options }) {
   const result = await retractFollowupOnUndo(target.num, { trackerPath: APPS_FILE, authoredNotes: notes, ...options });
   const first = String(notes ?? '').trim().split('; ')[0];
-  if (result.retracted || result.reason || !statusTextAfterDate(first)) return result;
+  if (!repeated || result.retracted || result.reason
+      || resolveCanonicalState(stripStatusDecoration(first), states) !== 'Applied') return result;
   return retractFollowupOnUndo(target.num, { trackerPath: APPS_FILE, authoredNotes: dropLeadingNote(notes, first), ...options });
 }
 
@@ -808,11 +809,11 @@ if (flags.undo) {
   const retracted = observations.at(-1)?.to === '-'
     ? replayObservations(observations.slice(0, -1)).get(target.num)?.at(-1) : null;
   if (retracted?.to === 'Applied' && retracted.from !== 'Applied' && statusKey(oldStatus) === retracted.from) {
-    const probe = await retractUndonePin(target.notes, { since: retracted.date, dryRun: true, quiet: true });
+    const probe = await retractUndonePin(target.notes, { repeated: true, since: retracted.date, dryRun: true, quiet: true });
     // Unread, the pin may be there, and going one change further would hide it for good.
     if (probe.reason === 'error') {
       failWith(EXIT_USAGE, 'undo-not-finished',
-        `Cannot tell whether the last undo of #${target.num} left its follow-up pin: ${probe.error}`);
+        `Cannot tell whether the last undo of #${target.num} left its follow-up pin: the follow-ups file could not be read`);
     }
     if (probe.retracted) unfinishedUndo = retracted;
   }
@@ -863,7 +864,7 @@ if (unfinishedUndo) {
   const { from, to, date } = unfinishedUndo;
   // The removal takes the follow-ups lock and reads the row again itself.
   lock?.release();
-  const followupRetracted = await retractUndonePin(target.notes, { since: date, dryRun: flags.dryRun, quiet: true });
+  const followupRetracted = await retractUndonePin(target.notes, { repeated: true, since: date, dryRun: flags.dryRun, quiet: true });
   if (!followupRetracted.retracted) {
     failWith(EXIT_USAGE, 'undo-not-finished',
       `The last undo of #${target.num} left its follow-up pin, and it could not be removed now (${followupRetracted.reason ?? 'already gone'})`,
@@ -1199,6 +1200,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
 let followupRetracted = null;
 if (undone && undone.to === 'Applied' && newStatus !== 'Applied') {
   followupRetracted = await retractUndonePin(authoredNotes, {
+    repeated: !statusChanged,
     since: undone.date,
     dryRun: flags.dryRun,
     quiet: flags.json,
