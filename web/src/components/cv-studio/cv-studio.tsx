@@ -109,16 +109,19 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
 
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const send = useCallback(
-    (method: "PUT" | "POST", body: object, keepalive = false) => {
-      const payload = JSON.stringify(body);
-      const bytes = new TextEncoder().encode(payload).length;
-      const start = () =>
-        fetch(`/api/cv-studio/${encodeURIComponent(n)}`, {
+    (method: "PUT" | "POST", body: object | Promise<object>, keepalive = false) => {
+      const post = (ready: object) => {
+        const payload = JSON.stringify(ready);
+        const bytes = new TextEncoder().encode(payload).length;
+        return fetch(`/api/cv-studio/${encodeURIComponent(n)}`, {
           method,
           headers: { "Content-Type": "application/json" },
           body: payload,
           keepalive: keepalive && bytes < KEEPALIVE_BYTES,
         });
+      };
+      // A body that needs an earlier reply still takes its place in line now.
+      const start = () => (body instanceof Promise ? body.then(post) : post(body));
       // A keepalive request is the page-exit flush. It starts now: queued
       // behind an autosave, it might never start before the page is gone.
       // The server drops it if an older PUT from this tab lands after it.
@@ -147,25 +150,26 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     setAutosaveError(CHANGED);
   }, []);
 
+  // Resolves to the server's answer, or to {} when nothing was sent or no answer came.
   const putEdits = useCallback(
-    (payload: StudioEdits, keepalive: boolean) => {
+    async (payload: StudioEdits, keepalive: boolean, always = false): Promise<{ error?: string; revision?: string }> => {
       const serialized = JSON.stringify(payload);
       const inflight = inflightEdits(savingJsonRef.current, postingJsonRef.current, serialized);
-      if (!shouldSendEdits(savedJsonRef.current, serialized, inflight, keepalive, autosaveUncertainRef.current)) return;
+      if (!always && !shouldSendEdits(savedJsonRef.current, serialized, inflight, keepalive, autosaveUncertainRef.current)) return {};
       savingJsonRef.current = serialized;
       showStatus();
       revRef.current += 1;
-      send("PUT", { edits: payload, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current }, keepalive)
+      return send("PUT", { edits: payload, tab: tabRef.current, rev: revRef.current, revision: revisionRef.current }, keepalive)
         .then(async (r) => {
           const body = (await r.json().catch(() => ({}))) as { error?: string; revision?: string };
           if (body.revision) revisionRef.current = body.revision;
-          if (savingJsonRef.current !== serialized) return;
+          if (savingJsonRef.current !== serialized) return body;
           savingJsonRef.current = null;
           if (!r.ok) {
             if (body.error === "changed") showChanged();
             else setAutosaveError(SAVE_ERRORS[body.error ?? ""] ?? "Autosave failed. Your latest changes are not saved yet.");
             showStatus();
-            return;
+            return body;
           }
           // The server now holds this payload. If the edits moved on, even back
           // to what was saved before it, send them.
@@ -175,6 +179,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
           autosaveUncertainRef.current = false;
           if (latest !== serialized) putEdits(editsRef.current, keepalive);
           showStatus();
+          return body;
         })
         .catch(() => {
           if (savingJsonRef.current === serialized) savingJsonRef.current = null;
@@ -183,6 +188,7 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
           autosaveUncertainRef.current = true;
           setAutosaveError("Autosave failed. Is the dashboard still running?");
           showStatus();
+          return {};
         });
     },
     [showChanged, showStatus, send],
@@ -286,10 +292,14 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
     const epoch = statusEpoch.current;
     recordEdit({ type: "reset" });
     setSave({ kind: "idle" });
-    // Requests go out one after the other, so the cleared edits are stored before
-    // the PDF changes. If another tab has saved, both are refused.
-    putEdits(editsRef.current, false);
-    void send("POST", { op: "restore-full-pdf", tab: tabRef.current, revision: revisionRef.current }).then(async (r) => {
+    // The PDF changes only after the cleared edits are stored, and only while
+    // they are still the stored ones. Another tab's save in between stops it.
+    const cleared = putEdits(editsRef.current, false, true);
+    const restore = cleared.then(({ revision }) => {
+      if (!revision) throw new Error("the cleared edits were not stored");
+      return { op: "restore-full-pdf", tab: tabRef.current, revision };
+    });
+    void send("POST", restore).then(async (r) => {
       if (!ownsStatus(epoch, statusEpoch.current)) return;
       const body = (await r.json().catch(() => ({}))) as { restored?: boolean; reason?: string; error?: string };
       if (!ownsStatus(epoch, statusEpoch.current)) return;
@@ -304,8 +314,9 @@ function Studio({ n, data, reference }: { n: string; data: Loaded; reference: St
       }
       setPdfRejected(false);
       setSave({ kind: "idle" });
-    }).catch(() => {
-      if (!ownsStatus(epoch, statusEpoch.current)) return;
+    }).catch(async () => {
+      const refused = (await cleared).error === "changed"; // that notice is already up
+      if (refused || !ownsStatus(epoch, statusEpoch.current)) return;
       setSave({ kind: "failed", error: "Reset cleared the preview. Apply may still have the shortened PDF." });
     });
   }, [putEdits, recordEdit, send, showChanged]);

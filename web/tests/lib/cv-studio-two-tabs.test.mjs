@@ -144,21 +144,41 @@ test("a save from another tab while Reset waits for the index keeps its edits an
   assert.deepEqual(hidden(), ["s0i0b2"]);
 });
 
-test("Reset clears the edits, then the PDF, and both are refused when another tab has saved", async (t) => {
+test("a CV regenerated and edited in another tab while Reset waits keeps its edits and its PDF", async (t) => {
+  const { root, html, hidden, usesEdited } = indexedStudio(t);
+  const a = await openTab();
+  const reply = await whileResetWaits(root,
+    () => POST(request("POST", { op: "restore-full-pdf", tab: a.id, revision: a.loaded.revision }), context),
+    async () => {
+      fs.writeFileSync(html, cvHtml("Rebuilt the order ledger"));
+      const b = await openTab();
+      assert.equal((await b.hide(["s0i0b2"], b.loaded.revision)).status, 200);
+    });
+  assert.equal(reply.status, 409);
+  assert.deepEqual(await reply.json(), { error: "changed" });
+  assert.equal(usesEdited(), true);
+  assert.deepEqual(hidden(), ["s0i0b2"]);
+});
+
+test("Reset clears the edits, then the PDF, unless another tab saved in between", async (t) => {
   const { hidden, usesEdited } = indexedStudio(t);
   const a = await openTab();
-  const b = await openTab();
   const { revision } = await (await a.hide(["s0i0b0"], a.loaded.revision)).json();
-  // The page sends both without waiting for the first reply, so both name the same revision.
-  const reset = async (tab, seen) => {
-    const put = await tab.hide([], seen);
-    const pdf = await POST(request("POST", { op: "restore-full-pdf", tab: tab.id, revision: seen }), context);
-    return [put.status, pdf.status];
-  };
-  assert.deepEqual(await reset(b, b.loaded.revision), [409, 409]);
+  const restore = (seen) => POST(request("POST", { op: "restore-full-pdf", tab: a.id, revision: seen }), context);
+  const cleared = await (await a.hide([], revision)).json();
+
+  // The other tab puts back exactly what Reset cleared, so the content is the old one again.
+  const b = await openTab();
+  const again = await (await b.hide(["s0i0b0"], b.loaded.revision)).json();
+  assert.equal(again.revision, revision);
+  assert.equal((await restore(cleared.revision)).status, 409);
   assert.deepEqual(hidden(), ["s0i0b0"]);
   assert.equal(usesEdited(), true);
-  assert.deepEqual(await reset(a, revision), [200, 200]);
+
+  const c = await openTab();
+  const last = await (await c.hide([], c.loaded.revision)).json();
+  const done = await POST(request("POST", { op: "restore-full-pdf", tab: c.id, revision: last.revision }), context);
+  assert.deepEqual(await done.json(), { restored: true });
   assert.deepEqual(hidden(), []);
   assert.equal(usesEdited(), false);
 });

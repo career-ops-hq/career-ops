@@ -98,11 +98,20 @@ test("a Studio tab that missed another tab's edit says so and does not replace i
   // An undo clicked while Reset is still on its way is the last word.
   useEdited();
   let release;
-  const undone = new Promise((resolve) => { release = resolve; });
+  let held;
+  const holdRestore = () => { held = new Promise((resolve) => { release = resolve; }); };
+  let failPut = false;
+  let restores = 0;
   await second.route("**/api/cv-studio/**", async (route) => {
-    if (route.request().method() === "POST") await undone;
-    await route.continue();
+    const method = route.request().method();
+    if (method === "PUT" && failPut) return route.fulfill({ status: 500, json: { error: "disk full" } });
+    if (method === "POST") {
+      restores += 1;
+      await held;
+    }
+    return route.continue();
   });
+  holdRestore();
   answer = restored();
   const cleared = saved(second);
   await reset.click();
@@ -116,6 +125,40 @@ test("a Studio tab that missed another tab's edit says so and does not replace i
 
   assert.equal(await notice(second).count(), 0);
 
+  // When the cleared edits cannot be stored, Apply keeps the PDF that matches the stored ones.
+  useEdited();
+  restores = 0;
+  failPut = true;
+  reply = saved(second);
+  await reset.click();
+  assert.equal((await reply).status(), 500);
+  await second.getByText("Apply may still have the shortened PDF", { exact: false }).waitFor();
+  failPut = false;
+  assert.equal(restores, 0);
+  assert.deepEqual(stored().hidden, ["s0i0b0"]);
+  assert.match(fs.readFileSync(index, "utf8"), /-edited\.pdf/);
+  await second.getByRole("button", { name: "Undo", exact: true }).click();
+  await settled(["s0i0b0"]);
+
+  // Another tab puts the cleared edits back while Reset is on its way to the PDF.
+  holdRestore();
+  answer = restored();
+  reply = saved(second);
+  await reset.click();
+  assert.equal((await reply).status(), 200);
+  await first.reload();
+  await first.getByRole("button", { name: "Hide bullet", exact: true }).waitFor();
+  reply = saved(first);
+  await first.getByRole("button", { name: "Hide bullet", exact: true }).click();
+  assert.equal((await reply).status(), 200);
+  release();
+  assert.equal((await answer).status(), 409);
+  await notice(second).waitFor();
+  assert.deepEqual(stored().hidden, ["s0i0b0"]);
+  assert.match(fs.readFileSync(index, "utf8"), /-edited\.pdf/);
+  await second.reload();
+  await second.getByRole("button", { name: "Show bullet", exact: true }).waitFor();
+
   // A Reset refused because another tab saved leaves that tab's edits and the PDF alone.
   useEdited();
   await first.reload();
@@ -124,10 +167,12 @@ test("a Studio tab that missed another tab's edit says so and does not replace i
   await first.getByRole("button", { name: "Show bullet", exact: true }).click();
   assert.equal((await reply).status(), 200);
   const theirs = stored();
-  answer = restored();
+  restores = 0;
+  reply = saved(second);
   await reset.click();
-  assert.equal((await answer).status(), 409);
+  assert.equal((await reply).status(), 409);
   await notice(second).waitFor();
+  assert.equal(restores, 0);
   assert.deepEqual(stored(), theirs);
   assert.match(fs.readFileSync(index, "utf8"), /-edited\.pdf/);
 });
