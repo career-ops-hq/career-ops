@@ -91,6 +91,65 @@ try {
     }
   }
 
+  // ── a tracker cell with a legal suffix still names the employer ───────────
+  // Tracker company cells often carry the legal form ("Datadog, Inc.",
+  // "Snowflake Inc."), while the skill token is the bare name. A plain
+  // lowercase key never matched the two, so the user's own employers came back
+  // as skills to learn.
+  {
+    const reports = [
+      { num: 1, score: 3.0, gapText: 'Seen before at Datadog and Snowflake' },
+      { num: 2, score: 3.2, gapText: 'again Datadog, Snowflake' },
+    ];
+    const { gaps, excludedAsCompanyName } = aggregateGaps(
+      reports,
+      new Set(),
+      new Set(['Datadog, Inc.', 'Snowflake Inc.']),
+    );
+    const names = gaps.map(g => g.skill);
+    const excluded = excludedAsCompanyName.map(e => `${e.skill}:${e.reports}`).sort();
+    if (!names.includes('Datadog') && !names.includes('Snowflake')
+        && excluded.join(',') === 'Datadog:2,Snowflake:2') {
+      pass('a tracker cell with a legal suffix excludes the bare employer name');
+    } else {
+      fail(`legal-suffix company match => gaps=${names.join(',')} excluded=${excluded.join(',')}`);
+    }
+  }
+
+  // ── only legal forms may differ, not other words ─────────────────────────
+  // "Snowflake Computing" and "Kafka Solutions" are names with a substantive or
+  // descriptive extra word; neither proves the bare token is that employer.
+  {
+    const { gaps, excludedAsCompanyName } = aggregateGaps(
+      [{ num: 1, score: 3.0, gapText: 'Needs Snowflake and Kafka' }],
+      new Set(),
+      new Set(['Snowflake Computing Ltd', 'Kafka Solutions']),
+    );
+    const names = gaps.map(g => g.skill);
+    if (names.includes('Snowflake') && names.includes('Kafka') && excludedAsCompanyName.length === 0) {
+      pass('an extra word that is not a legal form keeps the skill a gap');
+    } else {
+      fail(`non-legal extra word => gaps=${names.join(',')} excluded=${JSON.stringify(excludedAsCompanyName)}`);
+    }
+  }
+
+  // ── a legal suffix never widens the exact spelling ───────────────────────
+  // Bare "NET" and "Rüst" exclude nothing, so the same cells with a legal
+  // suffix must not exclude ".NET" or "Rust" either.
+  {
+    const { gaps, excludedAsCompanyName } = aggregateGaps(
+      [{ num: 1, score: 3.0, gapText: 'needs .NET and Rust' }],
+      new Set(),
+      new Set(['NET Inc', 'Rüst AG']),
+    );
+    const names = gaps.map(g => g.skill);
+    if (names.includes('.NET') && names.includes('Rust') && excludedAsCompanyName.length === 0) {
+      pass('a legal-suffixed cell matches only the exact spelling of the name');
+    } else {
+      fail(`suffix widened spelling => gaps=${names.join(',')} excluded=${JSON.stringify(excludedAsCompanyName)}`);
+    }
+  }
+
   // ── known-skill exclusion still wins, and stays in its own bucket ─────────
   // A company that is ALSO a genuine known skill must be reported as known, not
   // as a company — the two buckets answer different questions ("you have this"
