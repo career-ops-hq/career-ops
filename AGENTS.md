@@ -9,7 +9,7 @@ Two layers (full list in `DATA_CONTRACT.md`):
 
 **THE RULE:** Facts and targeting the user asks to customize (archetypes, narrative, negotiation scripts, proof points, location policy, comp targets) go in `modes/_profile.md` or `config/profile.yml`. Procedural house rules, custom workflows, output preferences and automations go in `modes/_custom.md` (copy it from `modes/_custom.template.md` if missing). NEVER edit `modes/_shared.md` for user-specific content: a system update overwrites it.
 
-**Read `modes/_custom.md` (if it exists) after `modes/_profile.md` and honor its house rules in every mode, every language and every batch item.** It can override workflow, style and procedural defaults, but it never introduces factual claims about the candidate.
+**Read `modes/_custom.md` (if it exists) after `modes/_profile.md` and honor its house rules in every mode, every language and every batch item (`--mode match` reads neither).** It can override workflow, style and procedural defaults, but it never introduces factual claims about the candidate.
 
 **Data root:** the User Layer lives under the data root, which `node doctor.mjs --json` reports as `data_root`. `DATA_CONTRACT.md` → "Custom Data Directory" has how it resolves (`CAREER_OPS_ROOT` or `CAREER_OPS_DATA_DIR`, the `.career-ops-data` marker, the plugin-install default) and where the tracker is read and written (`{DATA_ROOT}/data/applications.md`, or `CAREER_OPS_TRACKER`). A new script resolves both through `path-resolver.mjs`, never `__dirname`: see `modes/_files.md` → "Data root in scripts".
 
@@ -157,7 +157,7 @@ language:
 | Pastes JD or URL | auto-pipeline (evaluate + report + PDF + tracker) |
 | Asks to evaluate offer | `oferta` |
 | Asks to compare offers | `ofertas` |
-| Wants an application calibrated for a European SWE role | `eu-swe`: advisory, `modes/regional/eu-swe.md` |
+| Wants an application calibrated for a European SWE role | `eu-swe`: advisory |
 | Wants LinkedIn outreach to a hiring manager, recruiter or team peer | `contacto` |
 | Wants a formal application email | `email`: draft only; never sends, submits or clicks anything |
 | Wants a job or Upwork proposal drafted | `proposal`: draft only; never submits |
