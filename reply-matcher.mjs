@@ -868,7 +868,19 @@ const FRENCH_SENTENCE_END_RE = /[!?;]|(?<!(?:^|[\s(])(?:mme|mlle|mm|mr|dr|pr|me|
 // `window`, when given, caps how far after the match the sentence is read
 // (`clauseAfter`); liveFrenchInvite() reads only the end of `prefix`. So one
 // very long sentence of refusals costs the same as a short one.
-function frenchSentence(text, start, end, ends = [...text.matchAll(FRENCH_SENTENCE_END_RE)].map((m) => m.index), window = Infinity) {
+// The first value in a sorted list that is at least `at`, or Infinity.
+function firstFrom(sorted, at) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < sorted.length ? sorted[lo] : Infinity;
+}
+
+function frenchSentence(text, start, end, ends = [...text.matchAll(FRENCH_SENTENCE_END_RE)].map((m) => m.index), window = Infinity, marks = null) {
   let lo = 0;
   let hi = ends.length;
   while (lo < hi) {
@@ -878,24 +890,40 @@ function frenchSentence(text, start, end, ends = [...text.matchAll(FRENCH_SENTEN
   }
   const from = lo > 0 ? ends[lo - 1] + 1 : 0;
   while (lo < ends.length && ends[lo] < end) lo++;
-  const to = Math.min(lo < ends.length ? ends[lo] : text.length, end + window);
+  const sentenceEnd = lo < ends.length ? ends[lo] : text.length;
+  const to = Math.min(sentenceEnd, end + window);
   const rest = text.slice(end, to);
   const comma = rest.indexOf(',');
-  return {
+  const ctx = {
     sentence: text.slice(from, to),
     prefix: text.slice(from, start),
     clauseAfter: comma === -1 ? rest : rest.slice(0, comma),
   };
+  // `window` shortens clauseAfter, not the clause: a condition further on in
+  // it ("un entretien avec ... si votre profil correspond") still governs the
+  // match. `marks` holds the commas and conditions of `text`, found once.
+  if (marks) {
+    const clauseEnd = Math.min(firstFrom(marks.commas, end), sentenceEnd);
+    ctx.conditionAfter = firstFrom(marks.conditions, end) < clauseEnd;
+  }
+  return ctx;
 }
 
 // The first match of each pattern that passes `keep`, as matched text.
 function frenchMatches(patterns, folded, keep = () => true, window = Infinity) {
   const hits = [];
   let ends = null;
+  let marks = null;
   for (const re of patterns) {
     for (const m of folded.matchAll(new RegExp(re.source, `${re.flags}g`))) {
       ends ??= [...folded.matchAll(FRENCH_SENTENCE_END_RE)].map((e) => e.index);
-      if (keep(frenchSentence(folded, m.index, m.index + m[0].length, ends, window))) {
+      if (window !== Infinity) {
+        marks ??= {
+          commas: [...folded.matchAll(/,/g)].map((e) => e.index),
+          conditions: [...folded.matchAll(new RegExp(FRENCH_CONDITIONAL.source, 'g'))].map((e) => e.index),
+        };
+      }
+      if (keep(frenchSentence(folded, m.index, m.index + m[0].length, ends, window, marks))) {
         hits.push(m[0]);
         break;
       }
@@ -904,7 +932,8 @@ function frenchMatches(patterns, folded, keep = () => true, window = Infinity) {
   return hits;
 }
 
-const outsideCondition = ({ prefix, clauseAfter }) => !FRENCH_CONDITIONAL.test(prefix) && !FRENCH_CONDITIONAL.test(clauseAfter);
+const outsideCondition = ({ prefix, clauseAfter, conditionAfter }) => !FRENCH_CONDITIONAL.test(prefix)
+  && !(conditionAfter ?? FRENCH_CONDITIONAL.test(clauseAfter));
 const affirmed = ({ prefix }) => !FRENCH_NEGATION.test(prefix);
 const negated = ({ prefix }) => FRENCH_NEGATION.test(prefix);
 
@@ -940,7 +969,8 @@ const FRENCH_REFUSED_TAIL = new RegExp(String.raw`(?:` + [
 ].join('|') + String.raw`)(?:,? ${FRENCH_ADVERB})?${FRENCH_ASIDE}(?: pouvoir| etre en mesure)?(?: en mesure| possible)?${FRENCH_ASIDE}(?: de| d')?(?: vous)?`
   // "ne pouvons pas vous proposer un entretien téléphonique": the format
   // phrase sits after the refused verb.
-  + String.raw`(?: (?:proposer|organiser|planifier|fixer|programmer|accorder) (?:un |d'|de )(?:premier )?)? ?$`);
+  // "ne pouvons pas vous rencontrer en entretien téléphonique" too.
+  + String.raw`(?: (?:proposer|organiser|planifier|fixer|programmer|accorder) (?:un |d'|de )(?:premier )?| (?:rencontrer|recevoir) (?:en|par|pour un|lors d'un))? ?$`);
 // A later role, as invite-evidence.mjs reads English: right after the
 // invitation ("un entretien pour un futur poste", "... à l'avenir"), or right
 // before it under a conditional ("nous pourrions vous recontacter
@@ -984,24 +1014,30 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * generic anchors ("invite you", "invitation") and from the places `keywords`
  * occur in `text` (matched case-insensitively), and each refusal covers the rest of its
  * clause, so "not able to invite you to a phone screen" refuses "phone screen"
- * as well. When a refusal sits outside `subject` ({start, end} in `text`), the
- * subject is blanked too: a reply keeps the "Interview invitation" subject of
- * the email it refuses, as invite-match.mjs reads it. The callers below
+ * as well. When a refused invitation sits outside `subject` ({start, end} in
+ * `text`), the subject is blanked too: a reply keeps the "Interview invitation"
+ * subject of the email it refuses, as invite-match.mjs reads it. Only an
+ * invitation counts for that, an anchor or a `subjectKeywords` hit: "there is
+ * no deadline" refuses an action word, and the subject "Please complete the
+ * assessment" still asks for something. The callers below
  * match with substring checks (a bare "schedule" among them), so the refusals
  * are blanked out of the text rather than filtered from a list of hits.
  *
  * @param {string} text
  * @param {string[]} keywords
  * @param {{start: number, end: number}} subject
+ * @param {string[]} [subjectKeywords] the keywords whose refusal drops the subject
  * @returns {string}
  */
-function withoutRefusedInvites(text, keywords, subject) {
-  const hits = keywords.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
+function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywords) {
+  const find = (kws) => kws.flatMap((kw) => [...text.matchAll(new RegExp(escapeRegExp(kw), 'gi'))]
     .map((m) => ({ start: m.index, end: m.index + m[0].length })));
-  const refused = refusedInviteSpans(text, hits);
+  const refused = refusedInviteSpans(text, find(keywords));
   if (!refused.length) return text;
   const inSubject = (r) => r.start >= subject.start && r.end <= subject.end;
-  const blank = refused.some((r) => !inSubject(r)) ? [...refused, subject] : refused;
+  const refusedInvitation = refused.some((r) => !inSubject(r))
+    && refusedInviteSpans(text, find(subjectKeywords)).some((r) => !inSubject(r));
+  const blank = refusedInvitation ? [...refused, subject] : refused;
   let out = '';
   let at = 0;
   for (const { start, end } of blank.sort((a, b) => a.start - b.start)) {
@@ -1057,7 +1093,12 @@ export function classifyReply(cand) {
   // new one ("Entretien reporté - seriez-vous disponible jeudi ?") still counts.
   const keptSubject = FRENCH_REPLY_SUBJECT.test(foldFrench(subject));
   const foldedInvite = frenchBodyRefuses && keptSubject ? foldFrench(`${cand.from || ''} ${body}`) : folded;
-  const frenchInvitation = frenchMatches(FRENCH_INVITATION, foldedInvite, liveFrenchInvite, FRENCH_INVITE_WINDOW).length > 0;
+  // The new-slot invitation counts before the receipt and action checks, as
+  // FRENCH_INVITATION does.
+  const frenchNewSlot = frenchBodyRefuses
+    && frenchMatches(FRENCH_INVITATION_NEW_SLOT, foldedInvite, liveFrenchInvite, FRENCH_INVITE_WINDOW).length > 0;
+  const frenchInvitation = frenchNewSlot
+    || frenchMatches(FRENCH_INVITATION, foldedInvite, liveFrenchInvite, FRENCH_INVITE_WINDOW).length > 0;
 
   // 1. Noise keywords (checked first to separate alerts/leads from actual interviews)
   const noiseKeywords = [
@@ -1149,7 +1190,7 @@ export function classifyReply(cand) {
   // subject ends with it instead of running on into the body; offsets match
   // `text`, whose separators are one character too.
   const live = withoutRefusedInvites(`${cand.from || ''}\n${subject}\n${body}`,
-    [...interviewKeywords, ...actionKeywords], { start: subjectAt, end: subjectAt + subject.length });
+    [...interviewKeywords, ...actionKeywords], { start: subjectAt, end: subjectAt + subject.length }, interviewKeywords);
   const liveLower = live.toLowerCase();
 
   // Evidence pass (#6167): a real invite often opens with "thank you for your
@@ -1176,7 +1217,10 @@ export function classifyReply(cand) {
   // A French receipt that goes on to invite ("bien reçu votre candidature et
   // aimerions vous proposer un entretien") is the invite, and one that asks for
   // something ("merci de compléter le questionnaire") is a Need Action.
-  const isAuto = check(autoKeywords) || (!frenchInvitation && !isAction && checkFrench(FRENCH_AUTO));
+  // A caller's interview signal outranks French receipt wording, as a French
+  // invitation does.
+  const isAuto = check(autoKeywords)
+    || (!frenchInvitation && signal !== 'interview_invite' && !isAction && checkFrench(FRENCH_AUTO));
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',

@@ -244,3 +244,40 @@ for (const body of [
 ]) {
   expectNotInterview(`a French receipt describing the process is not an Interview: ${body.slice(0, 50)}…`, { body_snippet: body });
 }
+
+// A condition later in the same clause still governs a French invitation,
+// however far it is from the match.
+{
+  const body = `Nous avons bien reçu votre candidature. Nous vous contacterons pour organiser un entretien ${'avec notre équipe et votre futur responsable '.repeat(10)}si votre profil correspond.`;
+  expectNotInterview('French invitation under a condition far on in its clause', { from: 'rh@acme.fr', subject: 'Votre candidature', body_snippet: body });
+}
+
+expectNotInterview('French refusal: a format phrase after a refused "rencontrer"', {
+  from: 'rh@acme.fr', subject: 'Votre candidature',
+  body_snippet: 'Nous ne pouvons pas vous rencontrer en entretien téléphonique.',
+});
+
+// A body that negates an action word does not drop the subject's request.
+{
+  const r = classifyReply({ from: FROM, subject: 'Please complete the assessment', body_snippet: 'There is no deadline for this task.' });
+  if (r.type === 'Need Action') pass('"no deadline" keeps the subject\'s assessment request');
+  else fail(`"no deadline" keeps the subject's assessment request: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+
+// A caller's interview signal outranks French receipt wording.
+{
+  const r = classifyReply({ from: 'rh@acme.fr', subject: 'Votre candidature', signal: 'interview_invite',
+    body_snippet: 'Votre candidature a bien été enregistrée. Nous ne pouvons pas vous rencontrer.' });
+  if (r.suggestedTrackerUpdate === 'Interview') pass('an interview_invite signal outranks a French receipt');
+  else fail(`an interview_invite signal outranks a French receipt: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+
+// A new slot after a refused one counts before the receipt and action checks.
+expectInterview('French new slot after a receipt opener', {
+  from: 'rh@acme.fr', subject: 'Votre candidature',
+  body_snippet: 'Votre candidature a bien été enregistrée. Nous ne pourrons pas vous rencontrer lundi. Nous vous proposons un entretien mardi.',
+});
+expectInterview('French new slot beside a request', {
+  from: 'rh@acme.fr', subject: 'Votre candidature',
+  body_snippet: 'Nous ne pourrons pas vous rencontrer lundi. Nous vous proposons un entretien mardi. Merci de compléter ce formulaire.',
+});
