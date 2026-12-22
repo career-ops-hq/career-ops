@@ -61,6 +61,13 @@ for (const [status, urgency] of [['Responded', 'urgent'], ['Assessment', 'urgent
   });
 }
 
+for (const [status, on] of [['Responded', -1], ['Responded', -2], ['Assessment', -2], ['Interview', -1]]) {
+  test(`${status} ${-on} day(s) ago with no follow-up since: due, as its next date says`, () => {
+    const dir = workspace(['Applied', -30], [status, on]);
+    assert.deepEqual(entry(dir), { urgency: 'overdue', next: day(on + 1), daysSinceApplication: 30 });
+  });
+}
+
 test('a follow-up sent before the reply does not count as an answer to it', () => {
   const dir = workspace(['Applied', -30], ['Responded', -5]);
   addToFollowups(dir, `| 1 | 7 | ${day(-20)} | Acme | Engineer | email | — | — |`);

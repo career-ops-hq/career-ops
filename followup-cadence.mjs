@@ -1131,9 +1131,8 @@ export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, foll
     if (daysSinceLastFollowup !== null) {
       return daysSinceLastFollowup >= CADENCE.responded_subsequent ? due : 'waiting';
     }
-    if (daysSinceApp < CADENCE.responded_initial) return 'urgent';
-    if (daysSinceApp >= CADENCE.responded_subsequent) return due;
-    return 'waiting';
+    // Due from the day computeNextFollowupDate gives for the first follow-up.
+    return daysSinceApp >= CADENCE.responded_initial ? due : 'urgent';
   }
   if (status === 'interview') {
     if (CADENCE.interview_followups === false) return 'waiting';
