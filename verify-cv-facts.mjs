@@ -496,18 +496,20 @@ const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
 // Local units, folded onto their code. Bare "kr" is left out on purpose: it is
 // SEK, NOK, DKK and ISK alike.
 const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]';
-// A unit between two figures belongs to one of them. It opens the second when
-// the first only numbers a phase ("Phase 2 Kč 2024"), or is a small number or a
-// year in front of a large amount ("In 2023 zł 900 000"): read as PLN 2, the
-// phase number in a source would back an invented amount. A unit that touches
-// the first figure ("2Kč 900") closes it.
-const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část');
-const LARGE_AMOUNT = String.raw`(?:(?!(?:19|20)\d{2}(?![\d,.]*\d))\d{4}|\d{1,3}[,.]\d{3}|\d[\d,.]*${MAGNITUDE_ALT})`;
-const OPENS_AMOUNT = String.raw`(?:(?<=(?<!\p{L})(?:${PHASE_ALT})\s?\d{1,2}\s)(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d` +
-  String.raw`|(?<=(?<![\p{L}\d.,])(?:\d{1,2}|(?:19|20)\d{2})\s)(?:${LOCAL_CURRENCY_ALT})[^\S\n]?(?=${LARGE_AMOUNT})(?!\d[\d,.]*${MAGNITUDE_ALT}?\s?(?:${LOCAL_CURRENCY_ALT}|${CURRENCY_CODE_ALT})))`;
-// Otherwise a unit that closes an amount does not open another with the grosze
-// or haléře, the year or the line that follows it: "30 zł 40 gr", "30 zł 2023".
-const CLOSED_AMOUNT = String.raw`(?<=\d${MAGNITUDE_ALT}?\s?)(?:${LOCAL_CURRENCY_ALT})(?:\n|\s?(?:\d{1,2}\s?(?:gr|hal)|(?:19|20)\d{2}(?![\d,.]*\d)))`;
+// A unit between two figures belongs to one of them. It closes the first, as
+// Polish and Czech write it ("30 zł 5000 times"), unless that figure numbers a
+// phase or is a year ("Phase 2 zł 900 000", "In 2023 Kč 900 000"): read as
+// PLN 2, the phase number in a source would back an invented amount. "od" and
+// "from" are not listed for years, because "od 2000 zł" is a price. A second
+// figure with a currency or a subunit of its own does not need the unit
+// ("step 2 zł 40 gr"), and a unit that touches the first one closes it.
+const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
+const YEAR_ALT = anyCase('in|since|w|v|ve|rok|roku|roce');
+const NUMBERED = String.raw`(?<=(?<!\p{L}|\b[Pp]er\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}\s)))[\d.]{1,6}`;
+const OWN_UNIT = String.raw`\s?-?\s?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|[Dd]ollars?|[Ee]uros?|${LOCAL_CURRENCY_ALT}|gr|grosz[ey]?|hal|haléř[eů]?)(?!\p{L}))`;
+const LOCAL_AMOUNT_RE = new RegExp(
+  String.raw`\b(?!${NUMBERED}\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
+  String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
 // Case-sensitive, so "MS" (a degree) and "tb" are not read; a magnitude before
@@ -522,8 +524,8 @@ const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b|(?!${OPENS_AMOUNT})(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'gu'),
-  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?=${OPENS_AMOUNT})|(?!${CLOSED_AMOUNT}))(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
+  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  LOCAL_AMOUNT_RE,
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
   // so the x branch's \b cannot end it; a letter after it, or a number after

@@ -98,31 +98,43 @@ test('a figure before a prefixed unit does not hide the amount', () => {
     assert.deepEqual(claims(text), ['czk900000'], text);
     assert.deepEqual(invented(text, text.replace('900', '700')), ['czk900000'], text);
   }
-  assert.ok(claims('<td>Kč 500</td><td>Kč 900 000</td>').includes('czk900000'));
+  assert.deepEqual(claims('<td>Kč 500</td><td>Kč 900 000</td>'), ['czk500', 'czk900000']);
 });
 
-test('a phase number is not an amount, and does not back one', () => {
+test('a phase number or a year is not an amount, and does not back one', () => {
   for (const [text, key] of [
     ['Phase 2 zł 900000', 'pln900000'], ['Etap 2 zł 900 000', 'pln900000'], ['PHASE 2 ZŁ 900000', 'pln900000'],
-    ['Project 7 zł 900 000', 'pln900000'], ['Phase 2 zł 3 mln', 'pln3m'], ['In 2023 zł 3 mln', 'pln3m'], ['Phase 2 zł 40', 'pln40'],
-    ['Phase 2 Kč 2024', 'czk2024'], ['Fáze 2 Kč 2024', 'czk2024'], ['Phase 2 Kč 1,234', 'czk1234'],
+    ['Phase 200 zł 900 000', 'pln900000'], ['Phase 2.1 zł 900 000', 'pln900000'], ['Project 7 zł 900 000', 'pln900000'],
+    ['Phase 2 zł 3 mln', 'pln3m'], ['Phase 2 zł 40', 'pln40'], ['Phase 2 Kč 2024', 'czk2024'],
+    ['Fáze 2 Kč 2024', 'czk2024'], ['Phase 2 Kč 1,234', 'czk1234'], ['w 2023 zł 900 000', 'pln900000'],
   ]) {
     assert.deepEqual(claims(text), [key], text);
   }
   assert.deepEqual(invented('Managed PLN 2', 'Phase 2 zł 900000'), ['pln2']);
+  assert.deepEqual(invented('Managed PLN 200', 'Phase 200 zł 900 000'), ['pln200']);
   assert.deepEqual(invented('Managed CZK 2', 'Phase 2 Kč 900 000'), ['czk2']);
   assert.deepEqual(invented('Phase 2 Kč 2024', 'Phase 2 cost 2 Kč.'), ['czk2024']);
 });
 
-test('a unit after a real amount still closes it', () => {
+test('a unit after an amount closes it, and is not read again with the next figure', () => {
   for (const [text, keys] of [
     ['Cena 30 zł 2023', ['pln30']], ['Cena 2000 zł 40 gr', ['pln2000']], ['Phase 2 cost 2 Kč.', ['czk2']],
-    ['Phase 2 zł', ['pln2']], ['Phase 2 zł\n900000', ['pln2']], ['30 zł 4000 zł', ['pln30', 'pln4000']],
-    ['30 zł 4000 PLN', ['pln30', 'pln4000']], ['300 zł 900 000', ['pln300', 'pln900000']],
+    ['Phase 2 zł', ['pln2']], ['Phase 2 zł\n900000', ['pln2']], ['300 zł 900 000', ['pln300']],
     ['Cena 2Kč 900 000', ['czk2']], ['Phase 2zł 900 000', ['pln2']],
+    ['Charged 30 zł 5000 times', ['pln30']], ['Ceny od 2000 zł 5000 razy', ['pln2000']],
+    ['Paid in 30 zł 5000 times', ['pln30']],
+    ['Cost per step 2 Kč 40 hal', ['czk2']], ['Step 2 Kč 40 hal', ['czk2']], ['Phase 2 zł 40 gr', ['pln2']],
+    ['Cost per step 2 zł 5000 times', ['pln2']],
+    ['30 zł 4000 zł', ['pln30', 'pln4000']], ['30 zł 4000 CZK', ['czk4000', 'pln30']],
+    ['Phase 2 zł 4000 CZK', ['czk4000', 'pln2']], ['Phase 2 zł 4000 €', ['pln2']],
+    ['Phase 2 zł 3 mln Kč', ['czk3m', 'pln2']],
+    ['30 zł 40 zł 50 zł', ['pln30', 'pln40', 'pln50']], ['Kč 30 Kč 40 Kč 50', ['czk30', 'czk40', 'czk50']],
   ]) {
     assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
   }
+  assert.deepEqual(invented('Managed PLN 5000', 'Charged 30 zł 5000 times'), ['pln5000']);
+  assert.deepEqual(invented('Charged PLN 30', 'Charged 30 zł 5000 times'), []);
+  assert.deepEqual(invented('Managed PLN 4000', '30 zł 4000 CZK'), ['pln4000']);
 });
 
 test('a unit is read only as a whole word, and only once', () => {
