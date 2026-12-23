@@ -127,3 +127,15 @@ test('a period word between the cue and the figure breaks the cue', () => {
   // Without a word in between the cue still reads.
   assert.deepEqual(flat('ab 5.000 € monatlich'), [60000, null, 'EUR', false, true]);
 });
+
+test('a removed schedule does not shift the pcm check', () => {
+  // The sentinel-free view keeps a stripped span's width so the offset of a
+  // later "pcm" is still the one in the original text.
+  assert.deepEqual(flat('£2,000 40 hours per week pcm - £2,500 pcm'), [24000, 30000, 'GBP', false, false]);
+});
+
+test('a currency code between a localized cue and the figure is a designation', () => {
+  assert.deepEqual(flat('ab EUR 50.000'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('bis zu USD 60.000'), [null, 60000, 'USD', true, false]);
+  assert.deepEqual(flat('EUR 60.000'), [60000, 60000, 'EUR', false, false]);
+});
