@@ -1255,10 +1255,9 @@ export function classifyReply(cand) {
     };
   }
 
-  // An email that only refuses to set up a call names an interview, but offers none.
-  const hasInterviewKeywords = !invite.refusedCall && (check(interviewKeywords, liveLower)
+  const hasInterviewKeywords = check(interviewKeywords, liveLower)
     || checkFrench(frenchInvitePatterns, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)
-    || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW)));
+    || (frenchBodyRefuses && checkFrench(FRENCH_INVITATION_NEW_SLOT, liveFrenchInvite, foldedInvite, FRENCH_INVITE_WINDOW));
   const isInterview = signal === 'interview_invite' || hasInterviewKeywords || invite.invite;
   if (isInterview) {
     if (signal === 'interview_invite' && !evidence.includes('interview_invite')) evidence.push('interview_invite');

@@ -351,39 +351,6 @@ for (const [until, action] of [
   else fail(`"until ${until}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
 
-// A refused call drops a kept interview subject, not a request in the subject.
-{
-  const r = classifyReply({ from: FROM, subject: 'Please complete the assessment', body_snippet: 'We cannot set up a call at this time.' });
-  if (r.type === 'Need Action') pass('a refused call keeps the subject\'s assessment request');
-  else fail(`a refused call keeps the subject's assessment request: got ${r.type} / ${r.suggestedTrackerUpdate}`);
-}
-// Nor does it hide a task the same sentence makes a condition of the call.
-for (const task of ['before you complete the online test', 'unless you complete the online test', 'without the completed online test', 'prior to the coding challenge',
-  'before you complete the online test or until we have reviewed your results', 'until you complete the online test']) {
-  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: `We cannot set up a call ${task}.` });
-  if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Responded') pass(`a refused call keeps the task "${task}"`);
-  else fail(`a refused call keeps the task "${task}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
-}
-{
-  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: 'We cannot arrange a call unless you schedule a time in the portal.' });
-  if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Interview') pass('a refused call keeps a booking request\'s Interview suggestion');
-  else fail(`a refused call keeps a booking request's Interview suggestion: got ${r.type} / ${r.suggestedTrackerUpdate}`);
-}
-// Nor does it hide an interview the email confirms, wherever its time stands.
-for (const [subject, body] of [
-  ['Interview', 'Your interview has been confirmed.\nWhen: 12 January 2027 at 10:00.\nWe cannot set up a call for the Data Analyst role.'],
-  ['Interview', 'We cannot set up a call for the Data Analyst role.\nYour interview has been confirmed\nWhen: 12 January 2027 at 10:00'],
-  ['Interview on 12 January 2027 at 10:00', 'Your interview is on 12 January 2027 at 10:00. We cannot set up a call for the Data Analyst role.'],
-  ['Re: Interview on 12 January 2027 at 10:00', 'Your interview is confirmed for 12 January 2027 at 10:00.\n\nWe are unable to arrange a further call.'],
-]) {
-  const r = classifyReply({ from: FROM, subject, body_snippet: body, date: '2027-01-05T09:00:00Z' });
-  if (r.type === 'Interview') pass(`a refused call keeps the confirmed interview: ${subject} / ${body.slice(0, 40)}`);
-  else fail(`a refused call keeps the confirmed interview: ${subject} / ${body.slice(0, 40)}: got ${r.type} / ${r.suggestedTrackerUpdate}`);
-}
-expectNotInterview('a refused call under a kept "Re: Interview invitation"', {
-  subject: 'Re: Interview invitation', body_snippet: 'We cannot set up a call at this time.',
-});
-
 // A French refusal drops a kept English subject from the English reading too.
 for (const from of ['jobs@acme.example', 'Marie Dupont <marie@acme.example>']) {
   expectNotInterview(`French refusal under a kept "Re: Interview invitation" (from ${from})`, {

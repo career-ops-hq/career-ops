@@ -59,13 +59,10 @@ for (const text of [
   'We cannot set up a phone screen or schedule your interview.',
   'We cannot set up a phone screen as we have selected another candidate.',
   "We're not able to set up a phone screen with you at this time.",
-  'We will not be arranging a video interview with you.',
   'We cannot book you in for an interview with the team.',
-  'We are not able to schedule a further phone screen with you.',
   // Polite wording around it, and the usual reasons, change nothing.
-  "Hi Sam,\n\nThank you for your interest in the Product Designer role at Acme. Unfortunately, we cannot set up a phone screen with you as we have selected another candidate.\nWe wish you the best of luck in your search.\n\nKind regards,\nJordan Reyes\nTalent Team, Acme",
+  "From: Jordan Reyes <jordan@acme.example>\nSubject: Your application to Acme\n\nHi Sam,\n\nThank you for your interest in the Product Designer role at Acme. Unfortunately, we cannot set up a phone screen with you as we have selected another candidate.\nWe wish you the best of luck in your search.\n\nKind regards,\nJordan Reyes\nTalent Team, Acme",
   'We would like to inform you that we cannot schedule an interview with you.',
-  'We cannot schedule an interview with you as other candidates are still being considered.',
   'We cannot set up a phone screen as the position is no longer available.',
   'We cannot schedule an interview with you but will keep your resume on file.',
 ]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
@@ -149,6 +146,15 @@ for (const [text, strength] of [
   ['We cannot set up a phone screen for the Data Analyst role.', 'weak'],
   ['I understand you cannot set up a phone screen this week. No problem, we are flexible.', 'weak'],
   ['We cannot set up a phone screen soon enough!', 'weak'],
+  // Refusing a format, one more round or a time leaves an interview standing.
+  ['We will not be arranging a video interview with you.', 'weak'],
+  ['We are unable to schedule another interview with you.', 'weak'],
+  ['We will not be scheduling a technical interview with you.', 'weak'],
+  ['We cannot schedule an interview with you as other candidates are still being considered.', 'weak'],
+  ['We cannot schedule an interview with you as the role is on hold.', 'weak'],
+  ['We are not able to schedule a further phone screen with you.', 'weak'],
+  ['We cannot set up a phone screen at the moment.', 'weak'],
+  ['We cannot set up a phone screen at this time. Thank you for your patience.', 'weak'],
   ['We cannot schedule an interview until you complete the assessment for the phone screen.', 'weak'],
   ['We cannot set up your phone screen right now. Thank you for your patience.', 'weak'],
   ['We cannot set up a phone screen with you.\n\nKind regards,\nJordan\nSchedule Your Next Interview', 'weak'],
@@ -204,23 +210,87 @@ for (const [text, strength] of [
   if (r.classification === 'invite' && r.phraseStrength === 'strong') pass('a refused call keeps a dated invitation strong');
   else fail(`a refused call keeps a dated invitation strong: got ${r.classification}/${r.phraseStrength}`);
 }
-// The subject counts too: a kept "Re:" one belongs to the email this one answers,
-// a fresh one may be the invitation itself.
+// The subject counts too: one that names an interview may be about a live one,
+// kept in a reply or not.
 for (const [subject, expected] of [
   ['Your application to Acme', 'unknown'],
-  ['Re: Invitation to interview', 'unknown'],
-  ['Re: Phone screen', 'unknown'],
+  ['Re: Your application', 'unknown'],
+  ['Re: Invitation to interview', 'invite'],
+  ['Re: Your interview', 'invite'],
+  ['Re: Phone screen', 'invite'],
   ['Re: Your onsite interview', 'invite'],
   ['Re: Schedule your interview with Acme', 'invite'],
+  ['Your application for the Platform Engineer role', 'unknown'],
   ['Your application at Acme - Second Round', 'invite'],
+  ['Your application at Reserve A Slot', 'invite'],
   ['Onsite interview Tuesday 10:00', 'invite'],
   ['Invitation to interview for the Platform Engineer role', 'invite'],
   ['Updated invitation: Interview @ Tue Jan 12, 2027 10am - 11am (CET)', 'invite'],
   ['Would you come to our office next week?', 'invite'],
 ]) {
-  const r = analyzeInvite(`From: Acme Talent <talent@acme.example>\nSubject: ${subject}\n\nHi Sam,\n\nWe cannot set up a phone screen with you.\n\nBest,\nJordan`, [], { clarificationDraft: false });
+  const r = analyzeInvite(`From: Jordan Reyes <talent@acme.example>\nSubject: ${subject}\n\nHi Sam,\n\nWe cannot set up a phone screen with you.\n\nBest,\nJordan`, [], { clarificationDraft: false });
   if (r.classification === expected) pass(`a refused call under "${subject}" is ${expected}`);
   else fail(`a refused call under "${subject}": expected ${expected}, got ${r.classification}`);
+}
+// A name counts only when the From: line gives it. Anything else where a name goes
+// may be a button or an offer, whatever words it uses.
+for (const [body, expected] of [
+  ['We cannot set up a phone screen with you.\n\nThanks,\nJordan', 'unknown'],
+  ['We cannot set up a phone screen with you\n\nBest regards,\nJordan Reyes\nTalent Acquisition Partner, Acme', 'unknown'],
+  ['We cannot set up a phone screen with you.\n\nBest regards,\nThe Acme Recruiting Team', 'unknown'],
+  ['Thank you for your interest in Acme. We cannot set up a phone screen with you.', 'unknown'],
+  ['Thank you for applying for the Platform Engineer role at Acme. We cannot set up a phone screen with you.', 'unknown'],
+  ['We cannot set up a phone screen with you.\n\nThanks,\nReserve A Slot', 'invite'],
+  ['We cannot set up a phone screen with you.\n\nThanks,\nReschedule', 'invite'],
+  ['We cannot set up a phone screen with you.\n\nThanks,\nJordan\nReserve A Slot', 'invite'],
+  ['We cannot set up a phone screen with you.\n\nThanks,\nJordan Will Ring Shortly', 'invite'],
+  ['We cannot set up a phone screen with you.\n\nThanks,\nTalent Team\nView Available Times', 'invite'],
+  ['We cannot set up a phone screen with you.\n\nThanks,\nDana', 'invite'],
+  ['Thank you for your interest in the Second Round. We cannot set up a phone screen with you.', 'invite'],
+  ['Hi Sam Great News!\nWe cannot set up a phone screen with you.', 'invite'],
+  // Text that was cut off: the rest may hold the offer.
+  ['We cannot set up a phone screen with you', 'invite'],
+  ['We cannot set up a phone screen with you...', 'invite'],
+  ['We cannot set up a phone screen with you.\n\n[Message clipped]  View entire message', 'invite'],
+]) {
+  const r = analyzeInvite(`From: Jordan Reyes <jordan@acme.example>\nSubject: Your application\n\n${body}`, [], { clarificationDraft: false });
+  const said = body.replace(/\n+/g, ' / ');
+  if (r.classification === expected) pass(`${expected}: ${said}`);
+  else fail(`${said}: expected ${expected}, got ${r.classification}`);
+}
+// The headers of a pasted email hold names, addresses and dates, or it is not read.
+for (const [headers, expected] of [
+  ['From: "Jordan Reyes" <jordan@acme.example>\nTo: Sam Taylor <sam@mail.example>, hr@acme.example\nDate: Tue, 5 Jan 2027 10:00:00 +0000\nSubject: Your application', 'unknown'],
+  ['From: Jordan Reyes <jordan@acme.example>\nDate: Tue, 5 Jan 2027 10:00:00 +0000', 'invite'],
+  ['From: Interview confirmed Friday <jobs@acme.example>\nSubject: Your application', 'invite'],
+  ['From: Jordan Reyes <jordan@acme.example>\nTo: book your onsite, write to dana@acme.example\nSubject: Your application', 'invite'],
+  ['From: Jordan Reyes <jordan@acme.example>\nDate: 12 January 2027, onsite in Berlin\nSubject: Your application', 'invite'],
+]) {
+  const r = analyzeInvite(`${headers}\n\nWe cannot set up a phone screen with you.`, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`${expected} under ${headers.split('\n').join(' / ')}`);
+  else fail(`under ${headers.split('\n').join(' / ')}: expected ${expected}, got ${r.classification}`);
+}
+// A word of the sender's domain is a name after "at" or a comma, not on its own.
+for (const [domain, signature, expected] of [['fabrikam.example', 'Talent Team, Fabrikam', 'unknown'], ['join.example', 'Join The Team', 'invite'], ['schedule.example', 'Schedule', 'invite']]) {
+  const r = analyzeInvite(`From: talent@${domain}\nSubject: Your application\n\nWe cannot set up a phone screen with you.\n\nBest,\n${signature}`, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`${expected}: signed "${signature}" from ${domain}`);
+  else fail(`signed "${signature}" from ${domain}: expected ${expected}, got ${r.classification}`);
+}
+// A long recipient list is read in one pass, not once per way to split it.
+{
+  const to = Array.from({ length: 40 }, (_, i) => `Sam Taylor <sam${i}@mail.example>`).join(', ');
+  const started = Date.now();
+  analyzeInvite(`From: Jordan Reyes <jordan@acme.example>\nTo: ${to},\nSubject: Your application\n\nWe would like to invite you to an interview. Details to follow.`, [], { clarificationDraft: false });
+  if (Date.now() - started < 5000) pass('a long recipient list is read quickly');
+  else fail(`a long recipient list took ${Date.now() - started} ms`);
+}
+// An excerpt cannot show that the rest of the email offers nothing, so only a
+// caller that holds the whole email is told that the call is refused.
+{
+  const text = 'We cannot set up a phone screen with you.';
+  const [excerpt, whole] = [false, true].map((wholeEmail) => inviteEvidence({ subject: 'Your application', text, wholeEmail }).refusedCall);
+  if (!inviteEvidence({ subject: 'Your application', text }).refusedCall && !excerpt && whole) pass('only a whole email is read as a refused call');
+  else fail(`only a whole email is read as a refused call: got excerpt=${excerpt} whole=${whole}`);
 }
 // A refused call leaves the time to the reading it always had: a past interview
 // the body mentions does not replace the one the subject confirms.

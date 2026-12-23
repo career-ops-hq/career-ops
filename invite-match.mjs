@@ -1015,7 +1015,7 @@ function invitePhrasesIn(text) {
   const subject = subjectSpan(text);
   // An email that only refuses to set up a call holds no invite phrase.
   const subjectText = subject ? text.slice(subject.start, subject.end).replace(/^[^:]*:/, '').trim() : '';
-  if (hits.length && inviteEvidence({ subject: subjectText, text }).refusedCall) return new Set();
+  if (hits.length && inviteEvidence({ subject: subjectText, text, wholeEmail: true }).refusedCall) return new Set();
   const bodyRefuses = refused.some(r => !within(subject, r));
   return new Set(outsideSpans(hits, refused)
     .filter(h => !(bodyRefuses && within(subject, h)))
@@ -1432,7 +1432,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // whatever the subject or calendar markers promote ("Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round").
   const body = String(text || '');
-  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
+  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body), wholeEmail: true });
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
