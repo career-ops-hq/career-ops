@@ -10,7 +10,8 @@
 // the location before matching, and an unaccented spelling is listed next to
 // each accented one because boards drop diacritics too ("Munchen", "Zurich").
 // Only names that cannot mean another place are listed: "Georgia", "Paris,
-// TX" and the like are left to the English matcher.
+// TX" and the like are left to the English matcher. "UK" and "UAE" are here
+// because boards print them anywhere in a place ("UK - London", "Remote - UAE").
 
 /** @type {ReadonlyArray<readonly string[]>} */
 export const LOCATION_NAME_GROUPS = Object.freeze([
@@ -31,7 +32,8 @@ export const LOCATION_NAME_GROUPS = Object.freeze([
   ['finland', 'finnland', 'finlandia', 'finlande', 'finlândia', 'finlandia', 'finland', 'suomi', 'finlandia'],
   ['ireland', 'irland', 'irlanda', 'irlande', 'ierland', 'irlandia'],
   ['czech republic', 'czechia', 'tschechien', 'república checa', 'republica checa', 'république tchèque', 'republique tcheque', 'repubblica ceca', 'tsjechië', 'tsjechie', 'tjeckien', 'czechy', 'česko', 'cesko'],
-  ['united kingdom', 'vereinigtes königreich', 'vereinigtes konigreich', 'reino unido', 'royaume-uni', 'royaume uni', 'regno unito', 'verenigd koninkrijk', 'storbritannien', 'wielka brytania'],
+  ['united kingdom', 'vereinigtes königreich', 'vereinigtes konigreich', 'reino unido', 'royaume-uni', 'royaume uni', 'regno unito', 'verenigd koninkrijk', 'storbritannien', 'wielka brytania', 'uk', 'u.k.'],
+  ['united arab emirates', 'uae', 'u.a.e.'],
   ['greece', 'griechenland', 'grecia', 'grèce', 'grece', 'griekenland', 'grekland', 'grecja', 'grécia'],
   ['hungary', 'ungarn', 'hungría', 'hungria', 'hongrie', 'ungheria', 'hongarije', 'ungern', 'węgry', 'wegry', 'magyarország', 'magyarorszag'],
   ['romania', 'rumänien', 'rumanien', 'rumania', 'roumanie', 'romênia', 'romenia', 'roemenië', 'roemenie', 'rumänien', 'rumunia', 'românia'],
