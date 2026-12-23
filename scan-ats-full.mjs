@@ -70,7 +70,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
-import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
+import { makeHttpCtx, httpReplyCount, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
 import { createPaceMeter, paceMeterWaitedMs, withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
 import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
@@ -510,11 +510,6 @@ export function formatRate(perMinute) {
 
 function isRateLimitedBoardError(err) {
   return err?.status === 429 || err?.rateLimited === true;
-}
-
-/** No reply at all, as in an outage. A 404, a 429 or a first page is a reply. */
-function isUnansweredBoardError(err) {
-  return !Number.isInteger(err?.status) && !isRateLimitedBoardError(err) && err?.firstPage !== false;
 }
 
 /**
@@ -1707,21 +1702,26 @@ export async function probeSeedBoards(candidates, providers, fetchBoard) {
  * @param {Set}      seenUrls    Shared dedup set (mutated in place).
  * @param {string}   label       Human-readable source label for logs.
  * @param {object}   [idCaches]  Store from openProviderIdCache(); each provider gets its slice as ctx.idCache.
- * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number, unanswered: number }} [progress]  Mutable live counters published while the pass is in flight.
+ * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number }} [progress]  Mutable live counters published while the pass is in flight.
+ * @param {{ replies: number, failedSeeds: string[] }} [listFetches]  Gets the replies to the portfolio download, and this seed when that download failed.
  * @returns {Promise<object[]>}  New job offers (same shape as ATS scan offers).
  */
 // `sink`, when given, receives matches as they are found (a stop signal mid-pass
 // still sees them) and is returned as `offers`.
-export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress) {
+export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, sink, progress, listFetches) {
   const source = SEED_SOURCES[seedId];
   if (!source) throw new Error(`runSeedScan: unknown seed "${seedId}"`);
 
   let companies;
+  const repliesBefore = httpReplyCount();
   try {
     companies = await source.fetch();
   } catch (err) {
     console.error(`⚠️  ${seedId}: could not fetch portfolio — ${err.message}`);
+    listFetches?.failedSeeds.push(seedId);
     return [];
+  } finally {
+    if (listFetches) listFetches.replies += httpReplyCount() - repliesBefore;
   }
 
   // Apply the --limit cap here too (by slug, consistent with sampleCompanies).
@@ -1755,7 +1755,6 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
     } catch (err) {
       errors++;
       if (progress) progress.errors++;
-      if (progress && isUnansweredBoardError(err)) progress.unanswered++;
       if (isRateLimitedBoardError(err)) {
         rateLimitedBoards++;
         if (progress) progress.rateLimitedBoards++;
@@ -1855,7 +1854,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       return withConnectionScope(async () => {
       if (quarantinedHosts.has(hostKey)) {
         errors++;
-        if (progress) { progress.errors++; progress.unanswered++; }
+        if (progress) progress.errors++;
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: host skipped after an earlier timeout`);
         return;
       }
@@ -1877,7 +1876,6 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         if (timedOut) quarantinedHosts.add(hostKey);
         errors++;
         if (progress) progress.errors++;
-        if (progress && isUnansweredBoardError(err)) progress.unanswered++;
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           if (progress) progress.rateLimitedBoards++;
@@ -2285,6 +2283,19 @@ async function main() {
   // the two sides of that comparison on different clocks.
   const date = localToday();
 
+  // The exit code needs to know whether any board replied, so replies to a
+  // company-list download are counted apart. Lists load one at a time, never
+  // while boards are being read.
+  const listFetches = { replies: 0, failedSeeds: [] };
+  const loadingList = async (load) => {
+    const before = httpReplyCount();
+    try {
+      return await load();
+    } finally {
+      listFetches.replies += httpReplyCount() - before;
+    }
+  };
+
   // Same defensive default as completedSources/counters below: a version-1
   // checkpoint that lost its offers array would otherwise set this to undefined
   // and throw on the next line, instead of degrading to an empty resume.
@@ -2308,7 +2319,7 @@ async function main() {
   if (checkpointComparesCompanyList(checkpoint, SOURCES)) {
     const sourceName = checkpoint.current.name;
     const source = SOURCES[sourceName];
-    const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
+    const loaded = await loadingList(() => loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl }));
     comparedList = { name: sourceName, loaded };
     // A failed download with no cache is an empty list. That is not a new
     // dataset. Comparing it discards the checkpoint, and the empty sweep
@@ -2359,9 +2370,6 @@ async function main() {
   let totalCompaniesScanned = cc.totalCompaniesScanned || 0;
   let totalCompaniesAvailable = 0;
   let totalErrors = cc.totalErrors || 0;
-  // Not in the checkpoint: boards an earlier run tried count as answered. The
-  // seed passes count theirs in liveSeedCounters.unanswered, never reset.
-  let totalUnanswered = 0;
   let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   let droppedNoDate = cc.droppedNoDate || 0;
@@ -2403,7 +2411,7 @@ async function main() {
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
-  const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0, unanswered: 0 };
+  const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0 };
   const restingCounters = () => stoppedScanCounts({
     totalCompaniesScanned: totalCompaniesScanned + liveSeedCounters.companiesScanned,
     totalErrors: totalErrors + liveSeedCounters.errors,
@@ -2663,7 +2671,7 @@ async function main() {
     // directory cache.
     const { list, status } = comparedList?.name === name
       ? comparedList.loaded
-      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
+      : await loadingList(() => loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter }));
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
@@ -2930,7 +2938,6 @@ async function main() {
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
         count('errors');
-        if (isUnansweredBoardError(err)) totalUnanswered++;
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           count('rateLimited');
@@ -3164,7 +3171,7 @@ async function main() {
       const seedSource = SEED_SOURCES[seedId];
       log(`\n🌱 ${seedSource.label} (${seedId}-seed) — fetching portfolio...`);
       const before = newOffers.length;
-      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters);
+      const result = await runSeedScan(seedId, opts, ctx, seenUrls, seedSource.label, idCaches, newOffers, liveSeedCounters, listFetches);
       if (result && result.offers) {
         totalCompaniesScanned += result.total || 0;
         totalErrors += result.errors || 0;
@@ -3286,18 +3293,19 @@ async function main() {
 
   // A sweep that reached nothing exits 2, as scan.mjs does when every target
   // failed: exiting 0 told cron and the web scheduler that an outage was a
-  // clean run with no matches. A board that replied, even with a 404, means the
-  // network works. A stopped sweep says so itself and keeps its checkpoint. The
-  // line goes to stderr last, where a scheduler reads the cause.
-  const lists = Object.entries(datasetStatus);
+  // clean run with no matches. Any reply from a board, even a 404 or a page it
+  // could not read, means the network works. A stopped sweep says so itself and
+  // keeps its checkpoint, and boards tried before a --resume count as answered.
+  // The line goes to stderr last, where a scheduler reads the cause.
+  const failedLists = [...Object.keys(datasetStatus).filter((name) => datasetStatus[name] === 'empty'), ...listFetches.failedSeeds];
   const nothingReached = !stoppedByOutage && (totalCompaniesScanned > 0
-    ? totalUnanswered + liveSeedCounters.unanswered >= totalCompaniesScanned
-    : lists.length > 0 && lists.every(([, status]) => status === 'empty'));
+    ? !cc.totalCompaniesScanned && totalErrors >= totalCompaniesScanned && httpReplyCount() === listFetches.replies
+    : failedLists.length > 0 && failedLists.length === Object.keys(datasetStatus).length + opts.seeds.length);
   const exitCode = nothingReached ? 2 : 0;
   if (nothingReached) {
     console.error(totalCompaniesScanned > 0
       ? `Error: no board answered (${totalCompaniesScanned} tried), so nothing was read. --verbose lists the errors.`
-      : `Error: no company list could be downloaded (${lists.map(([name]) => name).join(', ')}), so nothing was read. See the errors above.`);
+      : `Error: no company list could be downloaded (${failedLists.join(', ')}), so nothing was read. See the errors above.`);
   }
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
