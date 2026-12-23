@@ -1348,7 +1348,8 @@ has_report_file() {
 # addition is {id}.tsv (the full prompt) or {report_num}-*.tsv (the match
 # prompt). The report-number name is read first: a failed attempt keeps its
 # {id}.tsv, and report numbers are never reused, so only {report_num}-*.tsv is
-# certain to be this attempt's.
+# certain to be this attempt's. An {id}.tsv that links another report is an
+# earlier attempt's, so it gives this report no row.
 # merge-tracker.mjs stays the judge of the values; this only catches a file
 # that is missing or that the merge would refuse on its shape, so the offer is
 # not reported as a clean completion while its report never gets a row. The
@@ -1370,7 +1371,7 @@ tracker_addition_problem() {
   import { readFileSync } from "node:fs";
   import { basename } from "node:path";
   import { pathToFileURL } from "node:url";
-  const [file, parser] = process.argv.slice(1);
+  const [file, parser, reportNum] = process.argv.slice(1);
   const { looksLikeTsvHeaderRow, resolveTsvColumns, TSV_REQUIRED_FIELDS } = await import(pathToFileURL(parser).href);
   // Splits a row as merge-tracker.mjs splitAdditionCells does.
   const cells = (line) => line.startsWith("|")
@@ -1386,10 +1387,12 @@ tracker_addition_problem() {
     if (lines.length !== 2) return `tracker addition has ${lines.length - 1} data rows, not 1`;
     const row = cells(lines[1]);
     const empty = TSV_REQUIRED_FIELDS.filter((k) => !String(row[map[k]] ?? "").trim());
-    return empty.length ? `tracker addition leaves ${empty.join(", ")} empty` : "";
+    if (empty.length) return `tracker addition leaves ${empty.join(", ")} empty`;
+    const linked = /reports\/(\d+)-/.exec(row[map.report] ?? "")?.[1];
+    return linked && Number(linked) !== Number(reportNum) ? `tracker addition links report ${linked}, not ${reportNum}` : "";
   })();
   if (problem) console.log(`${problem} (${basename(file)})`);
-' "$addition" "$PROJECT_DIR/tracker-parse.mjs" 2>/dev/null || true
+' "$addition" "$PROJECT_DIR/tracker-parse.mjs" "$report_num" 2>/dev/null || true
 }
 
 # Fill a report's comp_* fields from the scanner's ATS salary, which

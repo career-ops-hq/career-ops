@@ -133,6 +133,20 @@ handle_result
     assert.match(output, /✅ Completed \(score: 4\.1, report: 042\)/);
   });
 
+  check('an id-named file an earlier attempt left does not count for this attempt\'s report', () => {
+    const stale = `${HEADER}\n${row({ num: '41', report: '[41](reports/041-acme-example-2026-01-30.md)' })}\n`;
+    const { status, fields, output } = handle({ tsv: stale });
+    assert.equal(status, 0, output);
+    assert.equal(fields[2], 'completed', output);
+    assert.equal(fields[7], 'no valid tracker addition: tracker addition links report 041, not 042 (1.tsv)');
+    assert.doesNotMatch(output, /✅/);
+  });
+
+  check('a report link without the leading zeros is still this attempt\'s', () => {
+    const { fields, output } = handle({ tsv: `${HEADER}\n${row({ report: `[42](reports/${REPORT.slice(1)})` })}\n` });
+    assert.equal(fields[7], '-', output);
+  });
+
   const bad = [
     ['no addition at all', undefined, /^no tracker addition file \(1\.tsv or 042-\*\.tsv\)$/],
     ['an addition with no header row', `${row()}\n`, /^tracker addition has no header row \(1\.tsv\)$/],
