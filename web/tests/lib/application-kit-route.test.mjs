@@ -637,6 +637,7 @@ test("finishing two interrupted saves writes both missing reports, each with its
     const { reportLink } = await syncKitToTracker({ ...kit, appliedAt: "2026-12-16" });
     assert.equal(reportLink, "reports/002-retry-co-2026-12-15.md");
     assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md", "002-retry-co-2026-12-15.md"]);
+    assert.match(await readFile(join(altRoot, "reports", "001-retry-co-2026-12-14.md"), "utf8"), /\*\*Date:\*\* 2026-12-14/);
     assert.match(await readFile(join(altRoot, reportLink), "utf8"), /\*\*Date:\*\* 2026-12-15/);
     assert.equal((await rows()).length, 1);
   });
@@ -658,5 +659,27 @@ test("a save stops before writing anything when the waiting additions cannot be 
 
     const { reportLink } = await syncKitToTracker({ ...kit });
     assert.equal(reportLink, "reports/001-retry-co-2026-12-14.md");
+  });
+});
+
+test("a kit with a tracker row is saved when the waiting additions cannot be listed", async (t) => {
+  const kit = { id: "kit-has-row", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ additionsDir, reports, rows, trackerPath }) => {
+    await syncKitToTracker({ ...kit });
+    await writeFile(trackerPath, (await readFile(trackerPath, "utf8")).replace("| Applied |", "| Evaluated |"));
+    const readdirSync = fs.readdirSync;
+    const listing = t.mock.method(fs, "readdirSync", (dir, ...args) => {
+      if (dir === additionsDir) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      return readdirSync(dir, ...args);
+    });
+    const { rowNum, reportLink } = await syncKitToTracker({ ...kit });
+    assert.ok(listing.mock.calls.some(({ arguments: [dir] }) => dir === additionsDir));
+    listing.mock.restore();
+    assert.equal(rowNum, 1);
+    assert.match(reportLink, /reports\/001-retry-co-2026-12-14\.md/);
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| Applied \|/);
   });
 });

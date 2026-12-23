@@ -201,7 +201,7 @@ export function applicationDate(appliedAt: unknown) {
  * The tracker additions earlier saves of this kit left waiting. Such a save
  * wrote its report and its addition, then stopped before the merge took them.
  * A file that cannot be read is left to merge-tracker, which reports it. A
- * folder that cannot be listed fails the save: it may hold one of them.
+ * folder that cannot be listed throws: it may hold one of them.
  */
 function waitingAdditions(additionsDir: string, id: string) {
   let files: string[] = [];
@@ -282,14 +282,22 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   // Read before the tracker, so an addition another merge takes in between is
-  // seen in one of the two.
+  // seen in one of the two. A folder that cannot be listed stops only a kit with
+  // no row: saving it as new could repeat an addition that is waiting there.
   const additionsDir = path.join(root, "batch", "tracker-additions");
-  const waiting = waitingAdditions(additionsDir, String(kit.id));
+  let waiting: ReturnType<typeof waitingAdditions> = [];
+  let listingError: unknown;
+  try {
+    waiting = waitingAdditions(additionsDir, String(kit.id));
+  } catch (err) {
+    listingError = err;
+  }
   let selected = findRow();
+  if (!selected && listingError) throw listingError;
   if (!selected && waiting.length) {
     // Finish the save that was cut short. A second report and addition would
-    // merge as a re-evaluation of the first. An addition the merge refuses or
-    // skips leaves no row, and the kit is then saved as new below.
+    // merge as a re-evaluation of the first. An addition the merge refuses
+    // leaves no row, and the kit is then saved as new below.
     // With several waiting, the row keeps the report of the last one merged, so
     // every missing report is put back.
     const missing = waiting
