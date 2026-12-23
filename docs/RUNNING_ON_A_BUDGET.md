@@ -486,6 +486,15 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. The example as written does not ask for a zero-data-retention route, so the serving provider may retain them. `GET https://api.fluence.cloud/v1/models?zdr=true` lists the models that offer zero-data-retention routes (`zdr_available`); confirm the retention terms with Fluence if that matters to you.
 >
+> Flatkey (`https://router.flatkey.ai/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids have no prefix, for example `deepseek-v4-1-flash-1214` or `glm-5.4`. It is prepaid and pay-as-you-go, with no free tier. Models and prices are public at `https://flatkey.ai/models`:
+> ```bash
+> OPENAI_BASE_URL=https://router.flatkey.ai/v1 \
+> OPENAI_MODEL=deepseek-v4-1-flash-1214 \
+> OPENAI_API_KEY=your_flatkey_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Flatkey passes each request on to the service that runs the model; sections 3, 8 and 9 of its privacy policy (`https://flatkey.ai/privacy`) describe what happens to the content.
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
