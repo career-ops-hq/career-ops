@@ -130,9 +130,13 @@ const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-
 // User Layer files that DATA_CONTRACT.md lists and USER_PATHS does not. The last
 // two are the tracker and its status log in the original root layout, which
 // resolveTrackerPath() still reads when data/applications.md does not exist.
+// batch/tracker-additions/ stays out: its rows wait only for the next
+// merge-tracker.mjs run, whose result is in the tracker, and the destination
+// never deletes, so a restore would put rows merged long ago back in the queue
+// for merge-tracker.mjs to apply over newer scores.
 const MORE_USER_FILES = [
   'config/cv-facts.json', 'config/benchmarks.yml', 'config/system-overlay.txt',
-  'batch/tracker-additions/', 'applications.md', 'status-log.tsv',
+  'applications.md', 'status-log.tsv',
 ];
 
 /**

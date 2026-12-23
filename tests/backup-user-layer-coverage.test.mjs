@@ -2,10 +2,11 @@
 // file DATA_CONTRACT.md lists.
 //
 // backup.mjs took its file list from USER_PATHS alone. That list leaves out
-// config/cv-facts.json, config/benchmarks.yml, config/system-overlay.txt and the
-// pending rows in batch/tracker-additions/, so the run printed "Copied" and exited
-// 0 without them. All four are gitignored: the backup is their only other copy.
-// The same went for a tracker in the original root layout.
+// config/cv-facts.json, config/benchmarks.yml and config/system-overlay.txt, so
+// the run printed "Copied" and exited 0 without them. All three are gitignored:
+// the backup is their only other copy. The same went for a tracker in the
+// original root layout. batch/tracker-additions/ is the one path left out on
+// purpose (see MORE_USER_FILES in backup.mjs).
 //
 // Run: node --test tests/backup-user-layer-coverage.test.mjs
 
@@ -50,7 +51,6 @@ test('files outside USER_PATHS that the data contract calls yours are copied', (
     'config/cv-facts.json': '{"allow":[]}\n',
     'config/benchmarks.yml': 'response_rate: 1\n',
     'config/system-overlay.txt': 'modes/pdf.md\n',
-    'batch/tracker-additions/001-acme.tsv': 'num\tcompany\n1\tAcme\n',
   };
   const dest = backup('contract', files);
   for (const [rel, content] of Object.entries(files)) {
@@ -67,6 +67,16 @@ test('a tracker in the root layout is copied with its status log', () => {
   });
   assert.ok(existsSync(join(dest, 'applications.md')));
   assert.ok(existsSync(join(dest, 'status-log.tsv')));
+});
+
+test('pending tracker rows are not copied, so a restore cannot merge them again', () => {
+  const dest = backup('additions', {
+    'cv.md': '# CV\n',
+    'batch/tracker-additions/001-acme.tsv': 'num\tcompany\n1\tAcme\n',
+    'batch/tracker-additions/merged/000-globex.tsv': 'num\tcompany\n1\tGlobex\n',
+  });
+  assert.ok(existsSync(join(dest, 'cv.md')));
+  assert.ok(!existsSync(join(dest, 'batch')));
 });
 
 test('system files next to them are not copied', () => {
@@ -89,6 +99,8 @@ test('every path in the User Layer table is covered', () => {
   const missing = rows
     // Files under templates/ are found by name, not by path (tests/backup.test.mjs).
     .filter((row) => !row.startsWith('templates/'))
+    // Left out on purpose: a restore would merge these rows again (backup.mjs).
+    .filter((row) => !row.startsWith('batch/tracker-additions/'))
     .filter((row) => {
       const path = row.replace(/\/?\*.*$/, '').replace(/\/+$/, '');
       return !covered.some((p) => path === p || path.startsWith(`${p}/`));
