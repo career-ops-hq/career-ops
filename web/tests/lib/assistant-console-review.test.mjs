@@ -29,6 +29,7 @@ test("a card's saved result is translated when it is shown, so it follows a lang
   assert.equal(NB_MESSAGES["✓ saved"], "✓ lagret");
 });
 
-test("a finished save is announced, not only shown", () => {
-  assert.match(source, /role=\{part\.state === "failed" \? "alert" : part\.state === "saving" \|\| part\.saved \? "status" : undefined\}/);
+test("a finished save is announced with its summary, once", () => {
+  assert.match(source, /if \(previousState\.current === part\.state\) return;\s+previousState\.current = part\.state;\s+setAnnouncement\(part\.saved \? `\$\{part\.summary\} \$\{t\("✓ saved"\)\}` : ""\)/);
+  assert.match(source, /<span role="status" className="sr-only">\{announcement\}<\/span>/);
 });
