@@ -384,8 +384,13 @@ LOCK_GUARD_OWNED=0
 # Returns 1 when the lock already exists. Exits when it cannot be created at all.
 create_lock() {
   # A leftover temp file may be a second name for a lock: unlink, don't rewrite.
-  rm -f "$LOCK_TEMP_FILE"
-  printf '%s\n' "$MAIN_PID" > "$LOCK_TEMP_FILE"
+  # set -e is off here (every caller tests the result), so check the write: a
+  # linked temp file without a PID would be an empty lock that reads as stale.
+  if ! rm -f "$LOCK_TEMP_FILE" || ! printf '%s\n' "$MAIN_PID" > "$LOCK_TEMP_FILE"; then
+    rm -f "$LOCK_TEMP_FILE"
+    echo "ERROR: Cannot create $LOCK_FILE: writing $LOCK_TEMP_FILE failed"
+    exit 1
+  fi
   local result=0
   if ! ln "$LOCK_TEMP_FILE" "$LOCK_FILE" 2>/dev/null; then
     result=1
@@ -427,8 +432,14 @@ acquire_lock() {
   # Read again under the guard: another runner may have replaced the lock since.
   refuse_if_lock_held
 
-  echo "WARN: Stale lock file found (PID $LOCK_HOLDER_PID not running). Removing."
-  rm -f "$LOCK_FILE"
+  # The holder may have released the lock, and another runner taken it, between
+  # that read and the liveness test. Remove it only if it still names the same
+  # dead holder: nothing but the guard holder can change it from here.
+  local current
+  if current=$(cat "$LOCK_FILE" 2>/dev/null) && [[ "$current" == "$LOCK_HOLDER_PID" ]]; then
+    echo "WARN: Stale lock file found (PID $LOCK_HOLDER_PID not running). Removing."
+    rm -f "$LOCK_FILE"
+  fi
   if ! create_lock; then
     echo "ERROR: Another batch-runner took the lock first"
     exit 1
@@ -438,8 +449,12 @@ acquire_lock() {
 
 release_lock_guard() {
   if (( LOCK_GUARD_OWNED )); then
-    rmdir "$LOCK_GUARD_DIR" 2>/dev/null || true
-    LOCK_GUARD_OWNED=0
+    # Stay the owner when removal fails, so the EXIT trap tries again.
+    if rmdir "$LOCK_GUARD_DIR" 2>/dev/null || [[ ! -d "$LOCK_GUARD_DIR" ]]; then
+      LOCK_GUARD_OWNED=0
+    else
+      echo "WARN: Could not remove $LOCK_GUARD_DIR. If it stays, remove it by hand once no batch run is active." >&2
+    fi
   fi
 }
 

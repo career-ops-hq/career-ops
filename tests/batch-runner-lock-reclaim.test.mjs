@@ -66,6 +66,53 @@ if (!bash) {
     } else {
       fail(`a failing ln was not reported (exit ${noLinks.status}, left ${leftovers()}): ${noLinks.stdout}${noLinks.stderr}`);
     }
+
+    const noWrite = run('printf() { [[ "${2:-}" != "$BASHPID" ]] || return 1; builtin printf "$@"; }; export -f printf; ');
+    if (noWrite.status === 1 && /writing .* failed/.test(noWrite.stdout ?? '') && leftovers().length === 0) {
+      pass('a lock is not published when its PID cannot be written');
+    } else {
+      fail(`a failed PID write was not rejected (exit ${noWrite.status}, left ${leftovers()}): ${noWrite.stdout}${noWrite.stderr}`);
+    }
+
+    // Another, live run takes the lock while this one is replacing a stale one.
+    // Each stub publishes it from inside one of the gaps before the removal.
+    const takenInGap = (stub) => {
+      writeFileSync(lock, '2147483646\n');
+      const result = run('sleep 60 >/dev/null 2>&1 & export LIVE=$!; echo "$LIVE" > live.pid; '
+        + `trap 'builtin kill "$LIVE"' EXIT; ${stub}`);
+      const survived = read('batch-runner.pid') === read('live.pid');
+      if (result.status === 1 && /took the lock first/.test(result.stdout ?? '') && survived
+        && leftovers().join() === 'batch-runner.pid') {
+        return true;
+      }
+      fail(`another run's lock was not kept (exit ${result.status}, survived ${survived}, left ${leftovers()}): ${result.stdout}${result.stderr}`);
+      return false;
+    };
+
+    // The old holder releases the lock, so the reread under the guard finds none.
+    if (takenInGap('mkdir() { [[ "${!#}" != *.recover ]] || command rm -f "$LOCK_FILE"; command mkdir "$@"; }; '
+      + 'cat() { local rc=0; command cat "$@" || rc=$?; '
+      + 'if [[ "${1:-}" == "${LOCK_FILE:-}" && -d "$LOCK_GUARD_DIR" && ! -e "$LOCK_FILE" ]]; '
+      + 'then echo "$LIVE" > "$LOCK_FILE"; fi; return "$rc"; }; export -f mkdir cat; ')) {
+      pass('a lock taken after the reread found none is kept');
+    }
+    rmSync(lock, { force: true });
+
+    // The holder exits between the reread and the liveness test.
+    if (takenInGap('kill() { if [[ "${1:-}" == -0 && "${2:-}" == 2147483646 && -d "$LOCK_GUARD_DIR" ]]; '
+      + 'then echo "$LIVE" > "$LOCK_FILE"; return 1; fi; builtin kill "$@"; }; export -f kill; ')) {
+      pass('a lock taken before the liveness test is kept');
+    }
+    rmSync(lock, { force: true });
+
+    writeFileSync(lock, '2147483646\n');
+    const stuck = run('rmdir() { [[ "${!#}" != *.recover ]] || return 1; command rmdir "$@"; }; export -f rmdir; ');
+    if (stuck.status === 0 && /Could not remove .*\.recover/.test(stuck.stderr ?? '')) {
+      pass('a guard that cannot be removed is reported');
+    } else {
+      fail(`a stuck guard was not reported (exit ${stuck.status}): ${stuck.stdout}${stuck.stderr}`);
+    }
+    rmSync(join(batchDir, 'batch-runner.pid.recover'), { recursive: true, force: true });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
