@@ -181,7 +181,7 @@ test('a figure with its own currency leaves the unit to the next one', () => {
   for (const source of ['500 EUR 900 Kč 40 zł', '500-EUR 900 Kč 40 zł', '500 EUR 900 CZK', 'Paid 2000 EUR 900 Kč 40 zł']) {
     assert.deepEqual(invented('Managed EUR 900', source), ['€900'], source);
   }
-  for (const source of ['Q3 EUR 500 Kč 900', 'COVID-19 EUR 500 zł 900', '#3 EUR 500 zł 900', '24/7 EUR 500 zł 900', 'Q3 2023 EUR 500 zł 900', 'December 2023 EUR 500 zł 900']) {
+  for (const source of ['Q3 EUR 500 Kč 900', 'COVID-19 EUR 500 zł 900', '#3 EUR 500 zł 900', '24/7 EUR 500 zł 900', 'Q3 2023 EUR 500 zł 900', 'December 2023 EUR 500 zł 900', 'Mrz. 2023 EUR 500 zł 900', 'Jänner 2023 EUR 500 zł 900', 'Paź. 2023 EUR 500 zł 900']) {
     assert.deepEqual(invented('Managed EUR 500', source), [], source);
     assert.deepEqual(invented('Managed PLN 500', source), ['pln500'], source);
   }

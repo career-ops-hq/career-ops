@@ -518,7 +518,8 @@ const MONTH_ALT = anyCase([
   'lipiec|lipca|lipcu|sierpień|sierpnia|sierpniu|wrzesień|września|wrześniu|październik|października|październiku|listopad|listopada|listopadzie|grudzień|grudnia|grudniu',
   'leden|ledna|lednu|únor|února|únoru|březen|března|březnu|duben|dubna|dubnu|květen|května|květnu|červen|června|červnu|červenec|července|červenci',
   'srpen|srpna|srpnu|září|říjen|října|říjnu|listopadu|prosinec|prosince|prosinci',
-  'januar|februar|märz|mai|juni|juli|oktober|dezember|okt|dez',
+  'januar|jänner|februar|feber|märz|mrz|mai|juni|juli|oktober|dezember|okt|dez',
+  'sty|lut|kwi|cze|lip|sierp|wrz|paź|lis|gru',
 ].join('|'));
 const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT}|[QqHh][1-4]|(?:${MONTH_ALT})\.?)\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
 const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
