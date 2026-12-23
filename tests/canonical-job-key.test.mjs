@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { canonicalJobKey } from '../url-key.mjs';
+import { canonicalJobKey, postingUrlRelation } from '../url-key.mjs';
 import { ROOT } from './helpers.mjs';
 
 const WEB_MIRROR = join(ROOT, 'web', 'src', 'lib', 'core', 'url-key.mjs');
@@ -219,6 +219,40 @@ const SAME = [
     ],
     'https://careers.example.com/jobs/77',
   ],
+  [
+    'a stray gh_jid does not replace the posting id of SmartRecruiters',
+    [
+      'https://jobs.smartrecruiters.com/Acme/744000000000001-analyst',
+      'https://jobs.smartrecruiters.com/Acme/744000000000001-analyst?gh_jid=42',
+    ],
+    'smartrecruiters:acme/744000000000001',
+  ],
+  [
+    'a stray gh_jid does not replace the posting id of Personio',
+    [
+      'https://aerowest.jobs.personio.de/job/1234567',
+      'https://aerowest.jobs.personio.com/job/1234567?gh_jid=42',
+    ],
+    'personio:aerowest/1234567',
+  ],
+];
+
+// Two postings on a board that names each one itself, both tagged with one
+// Greenhouse id.
+const STRAY_GREENHOUSE_ID = [
+  ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13'],
+  ['https://jobs.eu.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902', 'https://jobs.eu.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13'],
+  ['https://jobs.ashbyhq.com/acme/7458d4e9-da2e-47bd-98cb-adfda43d42b2', 'https://jobs.ashbyhq.com/acme/86a60834-ba64-484d-9658-afa1bc97a957'],
+  ['https://apply.workable.com/acme/j/81B46579FE/', 'https://apply.workable.com/acme/j/19A136F8E2/'],
+  ['https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1', 'https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R2'],
+  ['https://wd5.myworkdaysite.com/recruiting/acme/external/job/Remote/Eng_R1', 'https://wd5.myworkdaysite.com/recruiting/acme/external/job/Remote/Eng_R2'],
+  ['https://jobs.jobvite.com/acme/job/oAAA', 'https://jobs.jobvite.com/acme/job/oBBB'],
+  ['https://acme.teamtailor.com/jobs/1-a', 'https://acme.teamtailor.com/jobs/2-a'],
+  ['https://acme.recruitee.com/o/a', 'https://acme.recruitee.com/o/b'],
+  ['https://careers-acme.icims.com/jobs/4412/data-engineer/job', 'https://careers-acme.icims.com/jobs/4413/data-engineer/job'],
+  ['https://jobs.smartrecruiters.com/Acme/744000000000001-analyst', 'https://jobs.smartrecruiters.com/Acme/744000000000002-analyst'],
+  ['https://api.smartrecruiters.com/v1/companies/Acme/postings/744000000000001', 'https://api.smartrecruiters.com/v1/companies/Acme/postings/744000000000002'],
+  ['https://aerowest.jobs.personio.de/job/1234567', 'https://aerowest.jobs.personio.de/job/1234568'],
 ];
 
 const DIFFERENT = [
@@ -278,6 +312,27 @@ test('two postings do not share a key', () => {
     assertWeb(a, canonicalJobKey(a), a);
     assertWeb(b, canonicalJobKey(b), b);
   }
+});
+
+test('one gh_jid on two postings of another job board does not make them one', () => {
+  for (const pair of STRAY_GREENHOUSE_ID) {
+    const [a, b] = pair.map((url) => `${url}?gh_jid=42`);
+    assert.notEqual(canonicalJobKey(a), canonicalJobKey(b), `${a} vs ${b}`);
+    assert.equal(postingUrlRelation(a, b), 'distinct', `${a} vs ${b}`);
+    assert.equal(postingUrlRelation(a, a), 'same', a);
+    // A Greenhouse posting with that id is a third posting.
+    assert.equal(postingUrlRelation(a, 'https://boards.greenhouse.io/acme/jobs/42'), 'distinct', a);
+    assertWeb(a, canonicalJobKey(a), a);
+    assertWeb(b, canonicalJobKey(b), b);
+  }
+  // Kept as two keys: a duplicate that shows beats a merge that does not.
+  const [lever] = STRAY_GREENHOUSE_ID[0];
+  assert.equal(postingUrlRelation(lever, `${lever}?gh_jid=42`), 'distinct');
+  // A company's own page embeds the Greenhouse posting its gh_jid names.
+  assert.equal(
+    postingUrlRelation('https://careers.acme.example/open?gh_jid=42', 'https://boards.greenhouse.io/acme/jobs/42'),
+    'same',
+  );
 });
 
 test('a LinkedIn title that ends in a year is not a job id', () => {
