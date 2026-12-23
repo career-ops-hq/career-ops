@@ -50,6 +50,7 @@ import { makeHttpCtx } from './providers/_http.mjs';
 import { resolveTenant as resolveInrecruitingTenant } from './providers/inrecruiting.mjs';
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
+import { EXCLUDED_ATS, loadRegistryRows } from './employers-pick.mjs';
 import { buildBoardUrl } from './lib/ats-board-url.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -210,6 +211,25 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
     if (board) out.add(board);
   });
   return [...out];
+}
+
+// The registry ships with the code, not with the user's data.
+const REGISTRY_DIR = fileURLToPath(new URL('./employers/boards', import.meta.url));
+
+/**
+ * Boards the employer registry lists for a company of exactly this name. A name
+ * match is a lead, not proof: two employers can share a name. Retired rows and
+ * the systems employers-pick never picks are skipped. An unreadable registry
+ * only means no hint from it.
+ */
+export function registryBoards(company, { boardsDir = REGISTRY_DIR } = {}) {
+  const key = companyKey(company);
+  if (!key) return [];
+  let rows;
+  try { rows = loadRegistryRows(boardsDir); } catch { return []; }
+  const hits = rows.filter((r) => r?.careers_url && r.retired !== true
+    && !Object.hasOwn(EXCLUDED_ATS, r.ats) && companyKey(r.name) === key);
+  return [...new Set(hits.map((r) => r.careers_url))];
 }
 
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
