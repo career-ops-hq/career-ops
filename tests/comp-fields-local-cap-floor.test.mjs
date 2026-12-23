@@ -87,3 +87,16 @@ test('a word of a removed bonus does not become a pay cue', () => {
   // A cue written after the bonus still counts.
   assert.deepEqual(flat('5.000 € Einstiegsprämie ab 60.000 €'), [60000, null, 'EUR', false, true]);
 });
+
+test('an opening quotation mark before the cue still counts', () => {
+  assert.deepEqual(flat('Gehalt \u201eab 50.000 \u20ac\u201c'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('Gehalt \u201ebis zu 60.000 \u20ac\u201c'), [null, 60000, 'EUR', true, false]);
+  assert.deepEqual(flat("Salaire 'ab 50.000 \u20ac'"), [50000, null, 'EUR', false, true]);
+});
+
+test('the band consistency check reads a range across a removed bonus span', () => {
+  // Both segments are ranges; the first is yearly, the second monthly, so the
+  // two cannot be one posting's alternatives. The sentinel left by the bonus
+  // must not hide either range from the check.
+  assert.equal(parseCompText('$80,000 + $5,000 signing bonus - $90,000 per year; $5,000 + $1,000 signing bonus - $6,000 per month'), null);
+});
