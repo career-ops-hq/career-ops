@@ -121,5 +121,5 @@ test('lister: an explicit provider reads a board its URL does not identify', asy
   assert.equal(requested.length, 0);
   await listBoard(BRANDED, 'Branded Co', 'phenom');
   assert.ok(requested.length > 0);
-  assert.ok(requested.every((u) => u.startsWith(BRANDED)));
+  assert.ok(requested.every((u) => new URL(u).origin === BRANDED));
 });
