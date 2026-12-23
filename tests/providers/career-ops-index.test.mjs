@@ -685,10 +685,34 @@ test('doctor: on checks /status with a short timeout, OK or a warning', async ()
 test('buildIndexSearches sends up to one search per request, in the user\'s order', () => {
   assert.equal(INDEX_MAX_SEARCHES, INDEX_MAX_REQUESTS, 'every search sent can get its first page');
   const positives = ['AI', 'ML', ...Array.from({ length: 30 }, (_, i) => `Role${String(i).padStart(2, '0')} Lead`)];
-  const { searches, notSent } = buildIndexSearches({ title_filter: { positive: positives } }, { firstSeenSince: SINCE });
+  const { searches, notSent } = buildIndexSearches({ title_filter: { positive: positives } }, { firstSeenSince: SINCE, rotationOffset: 0 });
   assert.equal(searches.length, INDEX_MAX_SEARCHES);
   assert.deepEqual(searches.slice(0, 3).map((s) => s.query), ['AI', 'ML', 'Role00* Lead*'], 'the head of the list is sent');
   assert.deepEqual(notSent, positives.slice(INDEX_MAX_SEARCHES), 'the tail is what is left out, and it is named');
+});
+
+test('buildIndexSearches rotates keyword batches by Hong Kong day so the tail is searched too', () => {
+  const positives = Array.from({ length: 50 }, (_, i) => `Keyword${String(i).padStart(2, '0')} Role`);
+  const config = { title_filter: { positive: positives } };
+  const day1 = buildIndexSearches(config, { firstSeenSince: SINCE, now: Date.parse('2026-12-23T01:00:00Z') });
+  const day2 = buildIndexSearches(config, { firstSeenSince: SINCE, now: Date.parse('2026-12-24T01:00:00Z') });
+  const queryFor = (kw) => kw.split(' ').map((w) => `${w}*`).join(' ');
+  assert.equal(day1.coverage.batches, 3);
+  const start1 = day1.coverage.rotationOffset * INDEX_MAX_SEARCHES;
+  const expectedDay1 = positives.slice(start1, start1 + INDEX_MAX_SEARCHES);
+  assert.equal(day1.searches.length, expectedDay1.length);
+  assert.deepEqual(day1.searches.map((s) => s.query), expectedDay1.map(queryFor));
+  assert.equal(day2.coverage.rotationOffset, (day1.coverage.rotationOffset + 1) % 3, 'the next Hong Kong day moves to the next batch');
+  assert.notDeepEqual(day2.searches.map((s) => s.query), day1.searches.map((s) => s.query));
+  // Across one full rotation every keyword gets sent at least once; none is removed from the config.
+  const seen = new Set();
+  for (let offset = 0; offset < day1.coverage.batches; offset++) {
+    const plan = buildIndexSearches(config, { firstSeenSince: SINCE, rotationOffset: offset });
+    for (const s of plan.searches) seen.add(s.query);
+    assert.equal(plan.coverage.thisScan + plan.notSent.length, positives.length);
+  }
+  assert.equal(seen.size, positives.length, 'all 50 keywords are reached across the batches');
+  assert.equal(day1.coverage.totalKeywords, positives.length);
 });
 
 test('the walk reads the first page of every search before any second page', async () => {
@@ -779,8 +803,15 @@ test('per-search progress: plan from where each search stands, then move only wh
     [indexSearchKey(b)]: { since: '2026-12-14T01:45:00Z', cursor: 'b-d', cursorBuiltAt: built },
     [indexSearchKey(c)]: { since: '2026-12-08T12:00:00Z' },
   });
-  assert.deepEqual(nextIndexProgress([a], [], null, progress), { [indexSearchKey(a)]: progress[indexSearchKey(a)] }, 'no catalog time: nothing moves');
-  assert.ok(!(indexSearchKey({ query: 'gone' }) in next), 'searches no longer planned are dropped');
+  assert.deepEqual(nextIndexProgress([a], [], null, progress), {
+    [indexSearchKey(a)]: progress[indexSearchKey(a)],
+    [indexSearchKey(b)]: progress[indexSearchKey(b)],
+  }, 'no catalog time: nothing moves, and an unplanned search keeps its saved place');
+  assert.ok(!(indexSearchKey({ query: 'gone' }) in next), 'a search that was never stored is not invented');
+  assert.deepEqual(nextIndexProgress([a], [], null, progress), {
+    [indexSearchKey(a)]: progress[indexSearchKey(a)],
+    [indexSearchKey(b)]: progress[indexSearchKey(b)],
+  }, 'unplanned searches survive a scan whose own searches return no rows');
 });
 
 test('per-search progress survives the state file and broken values are dropped', () => {

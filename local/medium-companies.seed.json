@@ -1,0 +1,155 @@
+{
+  "updated_at": "2026-12-23",
+  "note": "Seed watchlist for Aidan's medium-company springboard line (approx. 50-1,000 people, or a local/regional company with a real product/security/engineering team). Evidence is from the 2026-12-23 pipeline/JD review; headcount bands still need checking, and individual roles keep their own JD requirements.",
+  "companies": [
+    {
+      "name": "CITIC Telecom CPC",
+      "aliases": [
+        "CITIC Telecom"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "rotation",
+        "mentorship",
+        "production",
+        "internal mobility"
+      ],
+      "evidence": "2026-12-23 JD review: one-year Management Trainee rotation across product development, pre-sales, and network/security delivery and operation; mentor provided."
+    },
+    {
+      "name": "HKICL",
+      "aliases": [
+        "Hong Kong Interbank Clearing Limited"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "structured training",
+        "production",
+        "internal mobility"
+      ],
+      "evidence": "2026-12-23 JD review: two-year Analyst (Information Security) programme covering IAM, SOC alert triage, vulnerability scanning and scripting; JD states shift work."
+    },
+    {
+      "name": "HKPC",
+      "aliases": [
+        "Hong Kong Productivity Council"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "production",
+        "training"
+      ],
+      "evidence": "2026-12-23 JD review: AI and Data Science team works on GenAI/LLM/RAG/AI agents; some roles are 12-month fixed-term contracts."
+    },
+    {
+      "name": "Mox Bank",
+      "aliases": [
+        "Mox"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "product",
+        "security engineering"
+      ],
+      "evidence": "2026-12-23 pipeline review: Hong Kong virtual bank with an in-house product/security engineering team; check each role's JD."
+    },
+    {
+      "name": "Wizpresso",
+      "aliases": [],
+      "tier": "medium_springboard",
+      "signals": [
+        "product",
+        "engineering"
+      ],
+      "evidence": "2026-12-23 pipeline review: Hong Kong fintech with a product/engineering team; check each role's JD."
+    },
+    {
+      "name": "Blackpanda",
+      "aliases": [
+        "Blackpanda Pte Ltd"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "incident response",
+        "digital forensics",
+        "production",
+        "regional"
+      ],
+      "evidence": "2026-12-23 board check: regional cyber incident response/DFIR firm with live roles in Hong Kong, Singapore, Japan, Malaysia, Philippines and remote."
+    },
+    {
+      "name": "WeLab",
+      "aliases": [
+        "WeLab Bank"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "digital banking",
+        "product",
+        "engineering"
+      ],
+      "evidence": "2026-12-23 board check: Hong Kong virtual bank group (WeLab Bank) with 36 live roles across product, data, risk and engineering; check each JD."
+    },
+    {
+      "name": "Group-IB",
+      "aliases": [
+        "Group IB"
+      ],
+      "tier": "medium_springboard",
+      "signals": [
+        "cyber security",
+        "threat intelligence",
+        "DFIR",
+        "regional"
+      ],
+      "evidence": "2026-12-23 board check: regional cyber security/threat intelligence/DFIR vendor with APAC roles and remote postings."
+    },
+    {
+      "name": "Thunes",
+      "aliases": [],
+      "tier": "medium_springboard",
+      "signals": [
+        "fintech",
+        "payments",
+        "engineering",
+        "regional"
+      ],
+      "evidence": "2026-12-23 board check: Singapore-headquartered cross-border payments platform with 39 live roles including AI engineering and compliance."
+    },
+    {
+      "name": "Nium",
+      "aliases": [],
+      "tier": "medium_springboard",
+      "signals": [
+        "fintech",
+        "payments",
+        "engineering",
+        "regional"
+      ],
+      "evidence": "2026-12-23 board check: Singapore/global payments platform with 39 live roles; check location and work authorisation per role."
+    },
+    {
+      "name": "Airalo",
+      "aliases": [],
+      "tier": "medium_springboard",
+      "signals": [
+        "product",
+        "engineering",
+        "remote"
+      ],
+      "evidence": "2026-12-23 board check: remote-first eSIM marketplace with a small product and engineering team; 7 live roles."
+    },
+    {
+      "name": "Xendit",
+      "aliases": [],
+      "tier": "medium_springboard",
+      "signals": [
+        "fintech",
+        "payments",
+        "engineering",
+        "regional"
+      ],
+      "evidence": "2026-12-23 board check: Southeast Asia payments infrastructure company with 16 live roles."
+    }
+  ]
+}
