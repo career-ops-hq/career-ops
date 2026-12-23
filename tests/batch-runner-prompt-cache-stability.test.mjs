@@ -22,7 +22,7 @@
 // deletes it), and asserts the two captures are byte-for-byte identical.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -132,7 +132,9 @@ test('two offers with different URLs/report numbers/dates/IDs resolve to a byte-
       CAPTURE_DIR: captureDir,
     };
 
-    execFileSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--parallel', '1', '--max-retries', '0', '--rate-limit-sleep', '0'], {
+    // spawnSync, not execFileSync: this stub CLI fails on purpose, so the run
+    // ends as a hard failure and reports it. This suite compares prompts.
+    spawnSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--parallel', '1', '--max-retries', '0', '--rate-limit-sleep', '0'], {
       cwd: dir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

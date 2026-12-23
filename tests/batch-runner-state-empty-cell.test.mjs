@@ -52,7 +52,10 @@ test('a worker that fails without output keeps the retry count of every state ro
   try {
     const result = f.run(['--model', 'test-model']);
     assert.ifError(result.error);
-    assert.equal(result.status, 0, describeSpawn(result, `\n`));
+    // The stub worker exits 1 on purpose, so this run is a hard failure and
+    // the runner reports that in its status. What this test is about is the
+    // state file below.
+    assert.equal(result.status, 1, describeSpawn(result, `\n`));
 
     const state = readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8');
     // On ubuntu-latest this has seen 3 rows for 2 offers, with no way to tell
