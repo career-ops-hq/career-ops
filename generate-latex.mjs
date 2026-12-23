@@ -252,14 +252,18 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
 
   report.engine = engine;
 
-  let compilePath = absPath;
-  if (engine === 'tectonic') {
-    const patched = content
+  // Compile a private snapshot of the checked content on every engine. The
+  // fact check read `content`; reopening absPath lets a concurrent rebuild
+  // replace it between the check and the engine's passes (pdfLaTeX reads its
+  // input twice), so a passed verdict would not pin what gets compiled.
+  const patched = engine === 'tectonic'
+    ? content
       .replace(/\\pdfgentounicode\s*=\s*\d+[^\n]*\n?/g, '')
-      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '');
-    compilePath = join(texDir, `${texBase}._tectonic.${process.pid}.${randomUUID()}.tex`);
-    await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
-  }
+      .replace(/\\input\{glyphtounicode\}[^\n]*\n?/g, '')
+    : content;
+  const suffix = engine === 'tectonic' ? '_tectonic' : '_pdflatex';
+  const compilePath = join(texDir, `${texBase}.${suffix}.${process.pid}.${randomUUID()}.tex`);
+  await writeFile(compilePath, patched, { encoding: 'utf-8', flag: 'wx' });
 
   const compileBase = basename(compilePath, '.tex');
   try {
@@ -275,7 +279,7 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
         '-interaction=nonstopmode',
         '-halt-on-error',
         `-output-directory=${texDir}`,
-        absPath,
+        compilePath,
       ];
       execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
       execFileSync('pdflatex', pdflatexArgs, { cwd: texDir, stdio: 'pipe', timeout: 120_000 });
@@ -301,12 +305,10 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   } finally {
     // The patched copy and its intermediate logs belong only to this compile;
     // leave neither behind on failure.
-    if (engine === 'tectonic') {
-      await rm(compilePath, { force: true }).catch(() => {});
-      if (!report.compiled) {
-        for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
-          await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
-        }
+    await rm(compilePath, { force: true }).catch(() => {});
+    if (!report.compiled) {
+      for (const ext of ['.aux', '.log', '.out', '.fls', '.fdb_latexmk', '.synctex.gz', '.pdf']) {
+        await rm(join(texDir, `${compileBase}${ext}`), { force: true }).catch(() => {});
       }
     }
   }
