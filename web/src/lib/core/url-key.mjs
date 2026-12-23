@@ -356,6 +356,13 @@ function linkedInCanonicalKey(raw) {
   return id ? `linkedin.com:${id}` : "";
 }
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === "jobs.smartrecruiters.com" || host === "api.smartrecruiters.com";
+}
+
 function greenhouseJobId(url) {
   let pathId = null;
   if (GREENHOUSE_BOARD_HOSTS.has(url.hostname)) {
@@ -364,7 +371,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get("gh_jid");
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get("gh_jid");
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
