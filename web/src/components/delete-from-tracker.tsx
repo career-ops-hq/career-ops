@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Trash2, Loader2 } from "lucide-react";
 import { useT } from "@/components/i18n-provider";
-import { deleteOutcome, reportLeftMessage } from "@/lib/report-left-message.mjs";
+import { deleteOutcome, otherReportsMessage, reportLeftMessage } from "@/lib/report-left-message.mjs";
 
 // disc#9: remove a bogus tracker row (e.g. a job marked Evaluated after the CLI
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →
@@ -16,7 +16,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
   const [open, setOpen] = useState(false);
   const [orphan, setOrphan] = useState<string | null>(null);
   const [removeReport, setRemoveReport] = useState(false);
-  const [left, setLeft] = useState<{ reason: string; files: string[] } | null>(null);
+  const [left, setLeft] = useState<{ reason: string; files: string[]; others: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -90,6 +90,7 @@ export function DeleteFromTracker({ n }: { n: string }) {
             file: left.files.length > 1 ? left.files.join(", ") : left.files[0] ?? orphan ?? "",
           })}
         </p>
+        {left.others.length > 0 && <p className="mt-1 text-muted">{t(otherReportsMessage(), { file: left.others.join(", ") })}</p>}
         <button
           onClick={() => {
             router.push("/pipeline");

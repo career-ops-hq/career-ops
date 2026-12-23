@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deleteOutcome, reportLeftMessage } from "../../src/lib/report-left-message.mjs";
+import { deleteOutcome, otherReportsMessage, reportLeftMessage } from "../../src/lib/report-left-message.mjs";
 
 const REASONS = ["missing", "changed", "in-use", "no-permission", "outside-reports", "tracker-unreadable", "unlink-failed"];
 
@@ -47,19 +47,33 @@ test("an unticked box leaves for the pipeline, whatever stayed on disk", () => {
 
 test("a ticked box that kept the report says why, and a report that merely stayed gets the neutral sentence", () => {
   assert.deepEqual(
-    deleteOutcome({ removeReport: true, reportRemoved: false, reportRemoveReason: "in-use", reportsKept: ["reports/044-acme.md"] }),
-    { panel: { reason: "in-use", files: ["reports/044-acme.md"] } },
+    deleteOutcome({ removeReport: true, reportRemoved: false, reportRemoveReason: "in-use", reportsKept: ["reports/044-acme.md"], orphan: "reports/044-acme.md" }),
+    { panel: { reason: "in-use", files: ["reports/044-acme.md"], others: [] } },
   );
   assert.deepEqual(
     deleteOutcome({ removeReport: true, reportRemoved: false, orphan: "reports/044-acme.md" }),
-    { panel: { reason: "unlink-failed", files: ["reports/044-acme.md"] } },
+    { panel: { reason: "unlink-failed", files: ["reports/044-acme.md"], others: [] } },
     "no reason from the route falls back to the generic one",
   );
   assert.deepEqual(
-    deleteOutcome({ removeReport: true, reportRemoved: true, reportsKept: ["reports/002-acme.md"] }),
-    { panel: { reason: "kept-others", files: ["reports/002-acme.md"] } },
+    deleteOutcome({ removeReport: true, reportRemoved: true, reportsKept: ["reports/002-acme.md"], orphan: "reports/044-acme.md" }),
+    { panel: { reason: "kept-others", files: ["reports/002-acme.md"], others: [] } },
     "nothing failed, so the neutral sentence is used",
   );
-  assert.match(reportLeftMessage("kept-others"), /its report was deleted/);
-  assert.deepEqual(deleteOutcome({ removeReport: true, reportRemoved: true, reportsKept: [] }), { navigate: true });
+  assert.deepEqual(deleteOutcome({ removeReport: true, reportRemoved: true, reportsKept: [], orphan: "reports/044-acme.md" }), { navigate: true });
+});
+
+test("the reason names the report that was asked for, and the other reports get their own sentence", () => {
+  const outcome = deleteOutcome({
+    removeReport: true,
+    reportRemoved: false,
+    reportRemoveReason: "in-use",
+    reportsKept: ["reports/044-acme.md", "reports/002-acme.md"],
+    orphan: "reports/044-acme.md",
+  });
+  assert.deepEqual(outcome, { panel: { reason: "in-use", files: ["reports/044-acme.md"], others: ["reports/002-acme.md"] } });
+  assert.match(reportLeftMessage(outcome.panel.reason, outcome.panel.files), /still linked from another row/, "the reason is about the file it happened to");
+  assert.match(reportLeftMessage(outcome.panel.reason, outcome.panel.files), /\{file\}/);
+  assert.equal(otherReportsMessage(), "Other reports from this row are still on disk: {file}.");
+  assert.doesNotMatch(otherReportsMessage(), /removed|deleted/, "the secondary sentence reports no failure");
 });

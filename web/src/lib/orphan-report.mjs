@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { realInside } from "./safe-path.mjs";
 import { markdownLinkTargets } from "./posting-url.mjs";
-import { parseApplications } from "./tracker-table.mjs";
+import { parseApplications, trackerRowCells } from "./tracker-table.mjs";
 
 // Every value here arrives from a JSON body or a file, so nothing is coerced:
 // String({toString: null}) throws, and that would throw after the row is gone.
@@ -197,19 +197,31 @@ export function reportRemovalDecision({ orphan, previewed, deleteReport }) {
  *   one cannot be mapped.
  * @returns {string[]} The paths the row links, without a leading `../`.
  */
-export function reportLinksInRow(markdown, n, { roots = [], parse = parseApplications, linkTargets = markdownLinkTargets } = {}) {
+export function reportLinksInRow(markdown, n, { roots = [], parse = parseApplications, rowCells = trackerRowCells, linkTargets = markdownLinkTargets } = {}) {
   const wanted = String(n ?? "").trim();
   if (!wanted) return [];
-  let rows;
+  // The row's own cells, not the parsed row: parseApplications emits only the
+  // columns the web shape names, so a report linked from an unmapped column (a
+  // trailing `Archive`) would be dropped and the panel would never name it.
+  let values = null;
   try {
-    rows = parse(String(markdown ?? ""), ...roots);
+    values = rowCells(String(markdown ?? ""), wanted, ...roots);
   } catch {
-    return [];
+    values = null;
   }
-  const row = (Array.isArray(rows) ? rows : []).find((candidate) => String(candidate?.n ?? "").trim() === wanted);
-  if (!row) return [];
+  if (!values) {
+    let rows;
+    try {
+      rows = parse(String(markdown ?? ""), ...roots);
+    } catch {
+      return [];
+    }
+    const row = (Array.isArray(rows) ? rows : []).find((candidate) => String(candidate?.n ?? "").trim() === wanted);
+    if (!row) return [];
+    values = Object.values(row);
+  }
   const links = [];
-  for (const value of Object.values(row)) {
+  for (const value of values) {
     if (typeof value !== "string") continue;
     for (const target of linkTargets(value)) {
       const named = stripDots(target);
@@ -229,7 +241,20 @@ export function reportLinksInRow(markdown, n, { roots = [], parse = parseApplica
  * @param {{ exists?: (file: string) => boolean }} [options]
  * @returns {string[]}
  */
-export function keptReportFiles(root, links, { exists = fs.existsSync } = {}) {
+function reportFileExists(file) {
+  // existsSync answers false for a file it cannot stat, not only for one that is
+  // not there, so a report under a directory without search permission would be
+  // dropped from the kept list. Only absence is absence. Stat through the link,
+  // so a dangling symlink stays excluded, as the contract above requires.
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (err) {
+    return err?.code !== "ENOENT" && err?.code !== "ENOTDIR";
+  }
+}
+
+export function keptReportFiles(root, links, { exists = reportFileExists } = {}) {
   const kept = [];
   for (const link of Array.isArray(links) ? links : []) {
     const target = reportPathInRoot(root, link);

@@ -249,6 +249,37 @@ export function parseApplications(md, rootDir, systemRootDir) {
  * @param {string} [systemRootDir]
  * @returns {"missing" | "empty" | "malformed" | "rows"}
  */
+/**
+ * The raw cells of one tracker row, selected by its mapped `#`.
+ *
+ * parseApplications emits only the columns the web shape names, so a link in a
+ * column it does not know about (a trailing `Archive`, say) is dropped on the
+ * way out. Reading the row's own cells keeps every column the file carries,
+ * while still using the header map so a moved `#` column and a row without a
+ * closing pipe are found the same way the rest of the app finds them.
+ *
+ * @param {string} md - content of data/applications.md.
+ * @param {string | number} n - The application number the row carries.
+ * @param {string} [rootDir]
+ * @param {string} [systemRootDir]
+ * @returns {string[] | null} The row's cells, or null when no row carries that number.
+ */
+export function trackerRowCells(md, n, rootDir, systemRootDir) {
+  const wanted = String(n ?? "").trim();
+  if (!wanted) return null;
+  const lines = String(md ?? "").split("\n");
+  const header = detectHeader(lines, loadHeaderAliases(rootDir, systemRootDir));
+  const map = header?.map ?? null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line.startsWith("|")) continue;
+    const cells = trackerCells(line);
+    const cell = map ? (map.n == null ? "" : cells[map.n] ?? "") : cells[0] ?? "";
+    if (String(cell).trim() === wanted && /^\d+$/.test(String(cell).trim())) return cells;
+  }
+  return null;
+}
+
 export function classifyTracker(md, rootDir, systemRootDir) {
   if (md == null) return "missing";
   const text = String(md).replace(/\r\n/g, "\n").replace(/\r/g, "\n");

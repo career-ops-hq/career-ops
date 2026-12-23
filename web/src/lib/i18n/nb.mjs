@@ -956,6 +956,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "These have a next date and are not due yet.": "Disse har en neste dato og har ikke forfall ennå.",
   "thinking…": "tenker…",
   "Thinking…": "Tenker…",
+  "Other reports from this row are still on disk: {file}.": "Andre rapporter fra denne raden ligger fortsatt på disk: {file}.",
   "This can’t be undone.": "Dette kan ikke angres.",
   "this conversation": "denne samtalen",
   "This needs analyze-patterns.mjs in the career-ops checkout. Everything else on this page still works.": "Dette krever analyze-patterns.mjs i career-ops-kassen. Alt annet på denne siden fungerer fortsatt.",

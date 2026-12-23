@@ -242,3 +242,37 @@ test("only files that still exist under reports/ count as kept", () => {
   ]);
   assert.deepEqual(kept, ["reports/044-acme.md"]);
 });
+
+test("a report linked from a column the web shape does not name is still seen", () => {
+  const roots = [path.resolve(import.meta.dirname, "../../..")];
+  const tracker = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | Archive |",
+    "|---|---|---|---|---|---|---|---|---|---|",
+    "| 7 | 2026-12-01 | Acme | Eng | 4.2/5 | Applied | x | [r](../reports/007-acme.md) | note | [a](../reports/archive.md) |",
+  ].join("\n");
+  const links = reportLinksInRow(tracker, 7, { roots });
+  assert.ok(links.includes("reports/007-acme.md"), `links: ${JSON.stringify(links)}`);
+  assert.ok(links.includes("reports/archive.md"), "a link in an unmapped column is still the row's report");
+});
+
+test("a dangling report link is not counted as kept, an unreadable one is", (t) => {
+  const root = dataRoot();
+  fs.symlinkSync(path.join(root, "reports", "nope.md"), path.join(root, "reports", "dangling.md"));
+  assert.deepEqual(keptReportFiles(root, ["reports/dangling.md"]), [], "a link whose target is gone is not a kept report");
+  fs.writeFileSync(path.join(root, "reports", "there.md"), "# there\n");
+  assert.deepEqual(keptReportFiles(root, ["reports/there.md"]), ["reports/there.md"]);
+
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("a root user can stat through any directory, so EACCES cannot be provoked here");
+    return;
+  }
+  const locked = path.join(root, "reports", "locked");
+  fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked, "hidden.md"), "# hidden\n");
+  fs.chmodSync(locked, 0o000);
+  try {
+    assert.deepEqual(keptReportFiles(root, ["reports/locked/hidden.md"]), ["reports/locked/hidden.md"], "a report it cannot stat is kept, not dropped");
+  } finally {
+    fs.chmodSync(locked, 0o755);
+  }
+});

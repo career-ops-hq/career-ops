@@ -54,14 +54,30 @@ export function reportLeftMessage(reason, files = []) {
 export function deleteOutcome({ removeReport, reportRemoved, reportRemoveReason, reportsKept, orphan }) {
   const kept = Array.isArray(reportsKept) ? reportsKept.filter((value) => typeof value === "string") : [];
   if (!removeReport) return { navigate: true };
+  // The reason is about the report the dialog asked for, so it names that one;
+  // any other report the same row linked is a separate sentence, because
+  // nothing went wrong with it.
+  const asked = typeof orphan === "string" && orphan.trim() ? [orphan] : [];
+  const others = asked.length ? kept.filter((file) => file !== asked[0] && file !== `../${asked[0]}`) : [];
   if (!reportRemoved) {
     return {
       panel: {
         reason: typeof reportRemoveReason === "string" ? reportRemoveReason : "unlink-failed",
-        files: kept.length ? kept : orphan ? [orphan] : [],
+        files: asked.length ? asked : kept,
+        others,
       },
     };
   }
-  if (kept.length) return { panel: { reason: "kept-others", files: kept } };
+  if (kept.length) return { panel: { reason: "kept-others", files: kept, others: [] } };
   return { navigate: true };
+}
+
+/**
+ * The sentence for reports a row linked that are still on disk after the one the
+ * dialog asked for was removed. Its own key so it reads as a statement, not as a
+ * failure of the report the reason names.
+ * @returns {string} An i18n key with the `{file}` placeholder.
+ */
+export function otherReportsMessage() {
+  return "Other reports from this row are still on disk: {file}.";
 }
