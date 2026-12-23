@@ -65,6 +65,11 @@ for (const text of [
   'We would like to thank you for your time on Monday, but we cannot set up a phone screen with you.',
   'We would like to inform you that we cannot schedule an interview with you.',
   'We cannot schedule an interview with you as other candidates are still being considered.',
+  'We are still reviewing applications; regrettably we cannot set up a phone screen with you.',
+  'We cannot set up a phone screen as no interviewers are available.',
+  'We cannot set up a phone screen because our interviewers aren\u2019t available.',
+  'We cannot set up a phone screen as the position is no longer available.',
+  'We cannot set up a phone screen as our panel sat with other candidates.',
   'We would like to have your feedback by 12 January, but cannot set up a phone screen with you.',
   'We would like to hold your application until 12 January, but cannot set up a phone screen with you.',
   // "still" belongs to another clause than the negation.
@@ -127,6 +132,11 @@ for (const [text, strength] of [
   ['We cannot schedule an interview with you on the 12th of January.', 'weak'],
   ['We cannot set up a phone screen with you yet.', 'weak'],
   ['We cannot set up a phone screen with you on Jan. 12.', 'weak'],
+  ['We cannot set up a phone screen on Mon.', 'weak'],
+  ['We cannot set up a phone screen on Thu, Fri works for us.', 'weak'],
+  ['We cannot set up a phone screen as no slot is booked, please send your availability.', 'weak'],
+  ['We cannot set up a phone screen as we have not received your availability.', 'weak'],
+  ['We cannot set up a phone screen on the portal but we are available for a chat.', 'weak'],
   ['We would like to hold the interview on Jan. 12, but cannot set up a phone screen with the team.', 'weak'],
   ['We still cannot set up a phone screen with you.', 'weak'],
   ['We still, unfortunately, cannot set up a phone screen with you.', 'weak'],
@@ -146,6 +156,9 @@ for (const text of [
   'We would like to hold the interview on 12.01.2027 at 10:00, but cannot set up a phone screen with the team.',
   'We can hold the interview on 12.01.2027 at 10:00, but cannot set up a phone screen with the team.',
   'We would like to have a call on 12.01.2027 at 10:00, but cannot set up a phone screen with the team.',
+  // So may a confirmed meeting, with its time on either side.
+  'Your interview is confirmed for 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Your interview on 12.01.2027 at 10:00 is confirmed, but we cannot set up a phone screen.',
   'We propose an interview on 12.01.2027 at 10:00 as we cannot set up a phone screen with the team.',
 ]) {
   const e = inviteEvidence({ subject: 'Interview', from: 'Jordan Reyes <jordan@acme.example>', text, date: new Date('2027-01-05T09:00:00Z') });
