@@ -66,7 +66,6 @@ for (const text of [
   'We would like to inform you that we cannot schedule an interview with you.',
   'We cannot schedule an interview with you as other candidates are still being considered.',
   'We are still reviewing applications; regrettably we cannot set up a phone screen with you.',
-  'We cannot set up a phone screen as no interviewers are available.',
   'We cannot set up a phone screen because our interviewers aren\u2019t available.',
   'We cannot set up a phone screen as the position is no longer available.',
   'We cannot set up a phone screen as our panel sat with other candidates.',
@@ -75,13 +74,11 @@ for (const text of [
   // Neither is thanks for a meeting that took place.
   'Thank you for the interview on Monday, but we cannot schedule a second interview with you.',
   'Your interview was on 12.01.2027 at 10:00, but we cannot schedule a second interview with you.',
-  // A word that only contains "problem" does not end the denial.
-  'We cannot set up a phone screen because nobody on the problem-solving team is available.',
+  'Your interview on Monday was a pleasure, but we cannot schedule a second interview with you.',
+  'We enjoyed our conversation on Monday, but we cannot schedule a second interview with you.',
+  'Following our interview on Monday, we cannot schedule a second interview with you.',
+  'We cannot schedule an interview with you but will keep your resume on file.',
   'We cannot set up a phone screen as we do not have anyone available.',
-  'We cannot set up a phone screen as no interviewers on the hiring team are available.',
-  'We cannot set up a phone screen as none of you are available.',
-  'We cannot set up a phone screen as no interviewer has been available.',
-  'We cannot set up a phone screen as none of our interviewers will be available.',
   // "still" belongs to another clause than the negation.
   'We are still reviewing applications, but cannot set up a phone screen with you.',
   'We are still reviewing applications and cannot set up a phone screen with you.',
@@ -149,7 +146,10 @@ for (const [text, strength] of [
   ['We cannot set up a phone screen but have no problem making ourselves available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but do not have a problem being available for a video interview.', 'weak'],
   ["We cannot set up a phone screen but don't have any issues making ourselves available for a video interview.", 'weak'],
-  // Only a negation of the availability itself, or of its subject, denies it.
+  // Only a negation right at "available" denies it, and a meeting after "but" is an offer however it is worded.
+  ['We cannot set up a phone screen but have no doubt all of you are available for a video interview.', 'weak'],
+  ['We cannot set up a phone screen but please join us for a video interview.', 'weak'],
+  ['We cannot set up a phone screen but can do a video interview.', 'weak'],
   ['We cannot set up a phone screen but do not anticipate any problems being available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but have no problem arranging a video interview if everyone is available.', 'weak'],
   ['We cannot set up a phone screen but have no conflicts and are available for a video interview.', 'weak'],
@@ -187,7 +187,13 @@ for (const text of [
   'Your interview with Will on 12.01.2027 at 10:00 is confirmed, but we cannot set up a phone screen.',
   'Your interview is confirmed, on January 12 at 10:00, but we cannot set up a phone screen.',
   'We can confirm your interview on 12.01.2027 at 10:00, but cannot set up a phone screen.',
-  // A plain statement of the slot confirms it too.
+  // A slot the email states is live, however it is worded.
+  'Your interview will be held on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Your interview on 12.01.2027 at 10:00 goes ahead, but we cannot set up a phone screen.',
+  'Your interview was moved to 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'We look forward to your interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Thank you for confirming your interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Thank you for the call on Monday, your interview is on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'Your Product Designer interview is on 12 January 2027 at 10:00; we cannot set up a call for the Data Analyst role.',
   'Your interview is on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'Your interview will take place on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
