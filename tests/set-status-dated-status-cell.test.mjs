@@ -195,3 +195,14 @@ test('an undated cell has no later state, and is logged as the state it names', 
   assert.equal(undo.status, 0, describeSpawn(undo));
   assert.equal(statusCell(f), 'Rejected');
 });
+
+test('a repeated --undo does not treat "Evaluated <date>, Interview" as already back at Evaluated', t => {
+  const f = fixture(t, 'Evaluated');
+  const first = setStatus(f, ['--row', '42', 'Applied', '--json']);
+  assert.equal(first.status, 0, describeSpawn(first));
+  writeFileSync(f.tracker, readFileSync(f.tracker, 'utf-8').replace('| Applied |', '| Evaluated 2026-12-01, Interview |'));
+  const r = setStatus(f, ['--row', '42', '--undo', '--expect-status', 'Applied', '--json']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /undo-stale/);
+  assert.equal(statusCell(f), 'Evaluated 2026-12-01, Interview');
+});
