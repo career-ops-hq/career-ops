@@ -1019,8 +1019,7 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * subject of the email it refuses, as invite-match.mjs reads it. Only an
  * invitation counts for that, an anchor or a `subjectKeywords` hit: "there is
  * no deadline" refuses an action word, and the subject "Please complete the
- * assessment" still asks for something. That subject also outlives a refused
- * call or screen ("we cannot set up a call at this time"). The callers below
+ * assessment" still asks for something. The callers below
  * match with substring checks (a bare "schedule" among them), so the refusals
  * are blanked out of the text rather than filtered from a list of hits.
  *
@@ -1036,10 +1035,8 @@ function withoutRefusedInvites(text, keywords, subject, subjectKeywords = keywor
   const refused = refusedInviteSpans(text, find(keywords), options);
   if (!refused.length) return text;
   const inSubject = (r) => r.start >= subject.start && r.end <= subject.end;
-  const subjectText = text.slice(subject.start, subject.end).toLowerCase();
-  const subjectAsks = keywords.some((kw) => !subjectKeywords.includes(kw) && subjectText.includes(kw.toLowerCase()));
   const refusedInvitation = refused.some((r) => !inSubject(r))
-    && refusedInviteSpans(text, find(subjectKeywords), { ...options, scheduling: !subjectAsks }).some((r) => !inSubject(r));
+    && refusedInviteSpans(text, find(subjectKeywords), options).some((r) => !inSubject(r));
   const blank = refusedInvitation ? [...refused, subject] : refused;
   let out = '';
   let at = 0;
@@ -1203,11 +1200,10 @@ export function classifyReply(cand) {
   const liveLower = live.toLowerCase();
   // Requests are read with each refusal cut at "until": a prerequisite about an
   // interview is not an invitation, but "until you complete the assessment for
-  // the phone screen" still asks for the assessment. A refused scheduling covers
-  // only its own words there, so "we cannot set up a call before you complete the
-  // online test" still asks for the test.
+  // the phone screen" still asks for the assessment. A refused scheduling hides no
+  // request: "we cannot set up a call before you complete the online test".
   const requestLower = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
-    interviewKeywords, { prerequisite: false }).toLowerCase();
+    interviewKeywords, { prerequisite: false, scheduling: false }).toLowerCase();
 
   // Evidence pass (#6167): a real invite often opens with "thank you for your
   // application". A calendar invite, booking link or proposed time outranks

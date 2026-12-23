@@ -171,6 +171,14 @@ for (const [text, strength] of [
   else fail(`invite kept (${strength}): ${text}: got ${r.classification}/${r.phraseStrength}`);
 }
 
+// A refused call leaves the time to the reading it always had: a past interview
+// the body mentions does not replace the one the subject confirms.
+{
+  const e = inviteEvidence({ subject: 'Your interview on 12 January 2027 at 10:00', from: 'Jordan Reyes <jordan@acme.example>',
+    text: 'Thank you for the interview on 4 January 2027 at 14:00. We cannot set up a call for the Data Analyst role.', date: new Date('2027-01-05T09:00:00Z') });
+  if (e.invite && e.when === '2027-01-12T10:00') pass('a refused call keeps the time in the subject');
+  else fail(`a refused call keeps the time in the subject: got invite=${e.invite} when=${e.when}`);
+}
 // A rescheduling keeps its proposed time: the scheduling it calls off is not
 // a refusal of the call it proposes.
 for (const text of [

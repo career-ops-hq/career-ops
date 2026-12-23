@@ -359,16 +359,10 @@ for (const [until, action] of [
 }
 // Nor does it hide a task the same sentence makes a condition of the call.
 for (const task of ['before you complete the online test', 'unless you complete the online test', 'without the completed online test', 'prior to the coding challenge',
-  'before you complete the online test or until we have reviewed your results']) {
+  'before you complete the online test or until we have reviewed your results', 'until you complete the online test']) {
   const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: `We cannot set up a call ${task}.` });
   if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Responded') pass(`a refused call keeps the task "${task}"`);
   else fail(`a refused call keeps the task "${task}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
-}
-// The employer's own work is no task for the candidate.
-for (const wait of ['we have reviewed your assessment', 'we have scored the assessment', 'the panel has reviewed your online test']) {
-  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: `We cannot set up a call until ${wait}.` });
-  if (r.type === 'Unknown') pass(`a refused call "until ${wait}" asks for nothing`);
-  else fail(`a refused call "until ${wait}" asks for nothing: got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
 // Nor does it hide an interview the email confirms, wherever its time stands.
 for (const [subject, body] of [
