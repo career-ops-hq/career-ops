@@ -45,6 +45,12 @@ test('a character outside the basic plane is one token, not two UTF-16 units', (
 
 test('an emoji and the Japanese length mark are a token each', () => {
   assert.equal(estimateTokens('\u{1f600}'.repeat(100)), 100);
+  // A heart, an aeroplane and a warning sign are drawn in colour only behind U+FE0F. The three
+  // tokenizers measured need one to four tokens for the pair.
+  for (const char of ['\u2764', '\u2708', '\u26a0']) {
+    assert.equal(estimateTokens(char.repeat(100)), 100, char);
+    assert.equal(estimateTokens(`${char}\ufe0f`.repeat(100)), 150, char);
+  }
   assert.equal(estimateTokens('スーパー'.repeat(100)), 400);
 });
 
