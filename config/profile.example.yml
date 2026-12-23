@@ -527,6 +527,12 @@ cover_letter:
 #
 # Define cooldown windows for companies where you've recently applied.
 # The scanner will skip new postings at these companies during the window.
+# `applied_to` roles and the words of `cross_role_bucket` match a posting title
+# as a single title_filter keyword does: case and accents are ignored and runs
+# of spaces count as one. A word of two or three letters (PM, AI, EM) matches
+# only as a whole word, so `all_ops_roles` does not hold back "DevOps Engineer"
+# and `applied_to: ["PM"]` does not hold back "PMs" or "TPM"; list those words
+# too. A `word:` or `stem:` prefix works as it does in title_filter.
 #
 # re_apply_windows:
 #   CompanyA:

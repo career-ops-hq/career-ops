@@ -43,3 +43,39 @@ ok('rows sharing one report add no link', () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].split('|')[9].trim(), 'Remote US');
 });
+
+ok('a Report column whose cells are placeholders still keeps the removed link as history', () => {
+  // #9720: the column exists but neither row names a report there — the
+  // active report is the Report: marker in Notes, so the removed row's
+  // marker must become history instead of being appended as the last marker.
+  const rows = dedup([
+    '| 1 | 2026-03-02 | ExampleCorp | Platform Engineer | 4.2/5 | Evaluated | ❌ | — | Report: [1](../reports/001-acme.md). |',
+    '| 2 | 2026-03-02 | ExampleCorp | Platform Engineer | 3.8/5 | Evaluated | ❌ | — | Report: [2](../reports/002-acme.md). |',
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].split('|')[9].trim(),
+    'Report: [1](../reports/001-acme.md).; also evaluated in [2](../reports/002-acme.md)');
+});
+
+ok('a bare Report marker at the end of Notes gets its period before the history is appended', () => {
+  // The reader accepts a final `Report: [1](…)` without a period, but once
+  // `also evaluated in …` follows it the marker needs the period or it stops
+  // matching — and the keeper's active report disappears.
+  const rows = dedup([
+    '| 1 | 2026-03-02 | ExampleCorp | Platform Engineer | 4.2/5 | Evaluated | ❌ | — | Report: [1](../reports/001-acme.md) |',
+    '| 2 | 2026-03-02 | ExampleCorp | Platform Engineer | 3.8/5 | Evaluated | ❌ | [2](../reports/002-acme.md) | |',
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].split('|')[9].trim(),
+    'Report: [1](../reports/001-acme.md).; also evaluated in [2](../reports/002-acme.md)');
+});
+
+ok('a Report marker that already ends in a period is not given a second one', () => {
+  const rows = dedup([
+    '| 1 | 2026-03-02 | ExampleCorp | Platform Engineer | 4.2/5 | Evaluated | ❌ | — | Report: [1](../reports/001-acme.md). |',
+    '| 2 | 2026-03-02 | ExampleCorp | Platform Engineer | 3.8/5 | Evaluated | ❌ | [2](../reports/002-acme.md) | |',
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].split('|')[9].trim(),
+    'Report: [1](../reports/001-acme.md).; also evaluated in [2](../reports/002-acme.md)');
+});
