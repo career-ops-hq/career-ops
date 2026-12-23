@@ -12,8 +12,7 @@
  *
  *   A story-bank.md numeric claim is used ONLY if the same number, with a
  *   matching unit, ALSO appears verbatim in cv.md — for a before/after claim,
- *   both numbers in the SAME cv.md sentence, where the second may leave its
- *   unit out ("8 hours to 2"). If it doesn't, the claim is
+ *   both numbers in the SAME cv.md sentence. If it doesn't, the claim is
  *   EXCLUDED from output entirely — not flagged, not included with a
  *   caveat. Pulling an unverified figure into words a candidate will say out
  *   loud in a negotiation is a higher-stakes place for a fabrication to land
@@ -21,6 +20,12 @@
  *   damage is to credibility and the offer, not just to one interview
  *   answer. This is deliberately the narrowest possible check — direct
  *   substring match, no fuzzy scoring, no new infrastructure.
+ *
+ *   cv.md must state the unit on both numbers. When it states the same two
+ *   numbers with no unit on the second ("8 hours to 2"), the claim stays
+ *   excluded, and a warning quotes that cv.md line and says to write the unit
+ *   there if the number is a duration. The warning quotes cv.md, never the
+ *   story.
  *
  *   A story whose `**Provenance:**` marker reads `user-cannot-confirm` is
  *   excluded before that check runs, whatever cv.md says: the user has said
@@ -101,9 +106,7 @@ const FREQUENCY_MAP = {
 // The count check guards every row and every form of a cadence ("twice every
 // week", "three times every two weeks", "a couple of times daily"). It names the count words rather than any word before
 // "times", so "we review response times weekly" still reads weekly.
-// A count in words ("three", "a dozen" without its "a").
-const NUMBER_WORD = String.raw`(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)`;
-const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|${NUMBER_WORD})(?:\s+of)?\s+times)[\s-]*)`;
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)(?:\s+of)?\s+times)[\s-]*)`;
 const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
   { re: counted(/\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/), key: 'biweekly' },
@@ -129,30 +132,13 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 // short so unrelated numbers elsewhere in the sentence aren't bridged.
 const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
 
-// The same phrase in cv.md with no unit on the second number ("8 hours to 2").
-// The gate reads that number as hours only when nothing in the rest of the
-// sentence can make it count something else:
-// - the clause ends right after it, or a connecting word follows ("by", "with").
-//   "8 hours to 2 engineers", "to 2,000 requests" and "to 2:30" fail;
-// - no fraction follows it: "to 2 and a half", "to 2 and 3/4" are not 2;
-// - no count follows "and" right after it: "to 2 and 30 minutes" is 2.5 hours,
-//   and "to 2 and 3 person teams" counts teams;
-// - no other count comes later in the sentence ("to 2 with 3 engineers", "to 2
-//   and another 3 engineers", "to 2, 3 and 4 person teams"), except a span of
-//   time ("every 12 hours", "every 1.5 days", "every one-and-a-half days",
-//   "every 2-3 days", "a three-day sprint"), a percentage or an amount of money.
-// A sentence that fails reads as it did before, when the second unit was
-// required. Counts are read whole, so "1.5" and "twenty-one" are not cut to "1"
-// and "twenty", and a count is a word of its own: "3D printing" holds none,
-// while "three-person teams" does.
-const WHOLE_COUNT = String.raw`(?:\d+(?:[.,]\d+)*(?![.,]?\d)\b|${NUMBER_WORD}(?:-${NUMBER_WORD})*\b(?!-${NUMBER_WORD}\b))`;
-const FRACTION_TAIL = String.raw`(?:[\s-]+and[\s-]+(?:(?:an?|one|two|three|\d+)[\s-]+(?:half|halves|quarters?|thirds?)\b|\d+\s*[/⁄]\s*\d+|[½¼¾⅓⅔⅛])|\s*[/⁄]\s*\d+|\s*[½¼¾⅓⅔⅛])`;
-const RANGE_TAIL = String.raw`(?:\s*[-–—]\s*|\s+(?:to|or)\s+)${WHOLE_COUNT}`;
-const TIME_SPAN = String.raw`(?:minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|quarters?|years?)`;
-// A count that is not a span of time, a percentage or money, anywhere later in
-// the sentence: the regex runs on one sentence of cvSentences() at a time.
-const OTHER_COUNT_LATER = String.raw`[^\n]*?(?<![\w.,/⁄$€£¥–—-])${WHOLE_COUNT}(?!(?:${FRACTION_TAIL}|${RANGE_TAIL})?(?:(?:\s+of)?[\s-]+${TIME_SPAN}\b|\s*%|\s+per\s*cent\b|\s+percent\b))`;
-const CV_BARE_HOURS_RE = new RegExp(String.raw`(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?!${FRACTION_TAIL}|\s+and\s+(?:an?\s+)?${WHOLE_COUNT})(?=\s*(?:$|[;!?)]|:(?!\d)|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and)\b)(?!${OTHER_COUNT_LATER})`, 'gi');
+// A time reduction in cv.md with no unit on its second number ("8 hours to
+// 2"). The gate wants the unit on both numbers, so this phrase verifies
+// nothing: unitHints() only uses it to tell the user which cv.md line to edit.
+// It reads loosely on purpose, since "to 2 engineers" matches as well, and the
+// warning leaves the judgement to the user. A longer number ("2.5", "2,000",
+// "2:30", "20") is another number, not this one.
+const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -251,8 +237,6 @@ function cvSentences(text) {
 
 /**
  * Verify a claim's number(s) appear verbatim (with a matching unit) in cv.md.
- * The second number of a time reduction may leave its unit out, as in the story
- * bank: "8 hours to 2" in cv.md backs the same words there (CV_BARE_HOURS_RE).
  * A time reduction needs both numbers in ONE cv.md sentence: "8 hours of
  * on-call coverage" in one bullet and "a 2 hours workshop" in another are two
  * unrelated facts, not a reduction from 8 hours to 2.
@@ -266,10 +250,8 @@ export function verifyClaim(claim, cvText) {
   if (claim.type === 'time-reduction') {
     const beforeVariants = numberVariants(claim.before.value, HOUR_UNIT_FAMILY);
     const afterVariants = numberVariants(claim.after.value, isMinutes(claim.after.unit) ? MINUTE_UNIT_FAMILY : HOUR_UNIT_FAMILY);
-    const statesBareHours = (sentence) => !isMinutes(claim.after.unit)
-      && [...sentence.matchAll(CV_BARE_HOURS_RE)].some((m) => Number(m[1]) === claim.before.value && Number(m[2]) === claim.after.value);
     const verified = cvSentences(text).some((sentence) =>
-      (anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence)) || statesBareHours(sentence));
+      anyVariantInText(beforeVariants, sentence) && anyVariantInText(afterVariants, sentence));
     return { verified, checkedVariants: [...beforeVariants, ...afterVariants] };
   }
   if (claim.type === 'percent-reduction') {
@@ -277,6 +259,22 @@ export function verifyClaim(claim, cvText) {
     return { verified: anyVariantInText(variants, text), checkedVariants: variants };
   }
   return { verified: false, checkedVariants: [] };
+}
+
+/**
+ * The cv.md sentences that state an unverified time reduction's two numbers
+ * with no unit on the second ("from 8 hours to 2"), for the warning that says
+ * to write the unit there. Verifies nothing: the claim stays excluded.
+ * @param {object} claim
+ * @param {string} cvText
+ * @returns {string[]}
+ */
+export function unitHints(claim, cvText) {
+  if (claim.type !== 'time-reduction') return [];
+  return cvSentences(String(cvText || ''))
+    .filter((sentence) => [...sentence.matchAll(CV_NO_SECOND_UNIT_RE)]
+      .some((m) => Number(m[1]) === claim.before.value && Number(m[2]) === claim.after.value))
+    .map((sentence) => sentence.trim().replace(/^[-*+]\s+/, ''));
 }
 
 // ── ROI calculation ───────────────────────────────────────────────────
@@ -404,6 +402,7 @@ export function analyze(storyBankText, cvText, opts = {}) {
   let claimsFound = 0;
   let excludedUnverified = 0;
   let excludedCannotConfirm = 0;
+  const missingUnit = new Map(); // cv.md sentence -> the unit to write there
   const calculable = [];
   const uncalculable = [];
 
@@ -423,7 +422,13 @@ export function analyze(storyBankText, cvText, opts = {}) {
 
     for (const claim of claims) {
       const { verified } = verifyClaim(claim, cvText);
-      if (!verified) { excludedUnverified += 1; continue; } // v1 safety gate — silently excluded, not flagged
+      if (!verified) { // v1 safety gate — silently excluded, not flagged
+        excludedUnverified += 1;
+        for (const sentence of unitHints(claim, cvText)) {
+          if (!missingUnit.has(sentence)) missingUnit.set(sentence, `${claim.after.value} ${isMinutes(claim.after.unit) ? 'minutes' : 'hours'}`);
+        }
+        continue;
+      }
 
       const { calculation, reason } = computeCalculation(claim, storyText, opts);
       if (calculation) {
@@ -442,6 +447,10 @@ export function analyze(storyBankText, cvText, opts = {}) {
 
   if (excludedUnverified > 0) {
     warnings.push(`${excludedUnverified} quantified claim${excludedUnverified === 1 ? '' : 's'} found in story-bank.md ${excludedUnverified === 1 ? 'was' : 'were'} excluded: no matching figure found verbatim in cv.md (v1 safety gate).`);
+  }
+  for (const [sentence, withUnit] of missingUnit) {
+    const quoted = sentence.length > 160 ? `${sentence.slice(0, 157)}...` : sentence;
+    warnings.push(`cv.md states the same two numbers with no unit on the second: "${quoted}" The gate needs a unit on both. If the second number is a duration too, write its unit in that line of cv.md (for example "${withUnit}") and run this again.`);
   }
   if (excludedCannotConfirm > 0) {
     warnings.push(`${excludedCannotConfirm} quantified claim${excludedCannotConfirm === 1 ? '' : 's'} ${excludedCannotConfirm === 1 ? 'was' : 'were'} excluded: the story is marked **Provenance:** user-cannot-confirm, so its figures are never used as a talking point.`);
