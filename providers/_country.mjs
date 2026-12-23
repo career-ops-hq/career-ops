@@ -580,12 +580,16 @@ const REGION_SEATS = [
 ];
 // The names of each country's regions, in the order of REGION_SEATS, as a board prints
 // them between the city and the code: "Firenze, Toscana, FI", "Aarau, Kanton Aargau,
-// AG". A canton with its city's own name needs no entry.
+// AG". A canton with its city's own name needs no entry; one that adds a word to it
+// ("Basel-Stadt", "Appenzell Innerrhoden") does.
 const SEAT_REGION_NAMES = [
   'abruzzo|basilicata|calabria|campania|emilia romagna|friuli venezia giulia|lazio|latium|liguria|lombardia'
   + '|lombardy|marche|molise|piemonte|piedmont|puglia|apulia|sardegna|sardinia|sicilia|sicily|toscana|tuscany'
   + '|trentino|alto adige|south tyrol|sudtirol|suedtirol|umbria|valle d aosta|aosta valley|veneto',
-  'aargau|basel landschaft|baselland|graubunden|graubuenden|grisons|thurgau',
+  'aargau|argovie|argovia|appenzell innerrhoden|appenzell inner rhodes|appenzell rhodes interieures|appenzello interno'
+  + '|basel stadt|bale ville|basel landschaft|baselland|basel land|basel country|bale campagne|basilea campagna'
+  + '|glaris|glarona|graubunden|graubuenden|grisons|grigioni|grischun|saint gall|st gall|san gallo|schaffhouse|sciaffusa'
+  + '|schwytz|svitto|soletta|thurgau|thurgovie|turgovia',
   'amazonas|bahia|minas gerais|parana|pernambuco|rio grande do sul|rondonia|sergipe|tocantins',
 ].map((names) => names.split('|'));
 // The words a board writes around a region's name: "Canton of Geneva", "Provincia di Firenze".
@@ -604,7 +608,9 @@ REGION_SEATS.forEach((codes, country) => {
     const cities = names.split('|').flatMap(locationNameVariants).map(plainName);
     // A label is region names and those words only, "Trentino-Alto Adige" with two names
     // included. "Rue de Frosinone" is a street that has the name in it.
-    const regions = [...cities, ...SEAT_REGION_NAMES[country]].join('|');
+    // Two spellings of a city can fold to one name. Each is in the pattern once, so a long
+    // label that repeats it cannot make the match slow.
+    const regions = [...new Set([...cities, ...SEAT_REGION_NAMES[country]])].join('|');
     const entry = { cities, region: new RegExp(`^(?:(?:${REGION_WORDS}) )*(?:${regions})(?: (?:${regions}|${REGION_WORDS}))*$`) };
     SEATS_BY_CODE.set(code, [...(SEATS_BY_CODE.get(code) ?? []), entry]);
   }
