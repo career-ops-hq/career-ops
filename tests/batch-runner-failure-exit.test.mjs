@@ -146,3 +146,33 @@ test('a completed run whose merge succeeds still exits 0', () => {
     assert.equal(r.status, 0, `expected a clean merge to exit 0, got ${r.status}\n${r.stdout}\n${r.stderr}`);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// The writer keeps an empty cell in place: it sanitises tabs and newlines out of
+// the error text and splits rows on \x1f, with a comment recording that a
+// tab-IFS read shifted every later cell. The summary read the rows with
+// IFS=$'\t', so an empty cell moved every field after it one to the left.
+test('a row with an empty cell is read on the right fields', () => {
+  // completed_at is empty and the error is a rate limit. Collapsed, the read
+  // hands the summary "9" as the error and the retries value as the report
+  // number, so a resumable row counts as a hard failure.
+  const f = fixture({ stateRows: HEADER
+    + '1\thttp://localhost/jobs/1\tfailed\t-\t\t-\t-\trate limit; retrying\t9\n' });
+  try {
+    const r = f.run();
+    assert.match(r.stdout, /Resumable rows: 1 \(rate limit, pause or retryable\)/);
+    assert.doesNotMatch(r.stdout, /Hard failures/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('an empty error is a hard failure, not a resumable one', () => {
+  // The runner writes a message with every failed row it records; the row it
+  // can write without one is a worker that died without output, which a rerun
+  // does not pick up by design.
+  const f = fixture({ stateRows: HEADER
+    + '1\thttp://localhost/jobs/1\tfailed\t-\t-\t-\t-\t\t9\n'
+    + '2\thttp://localhost/jobs/2\tfailed\t-\t-\t-\t-\trate limit; retrying\t9\n' });
+  try {
+    const r = f.run();
+    assert.match(r.stdout, /Hard failures: 1 — this run failed; 1 resumable row\(s\) picked up next run/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

@@ -1244,10 +1244,10 @@ is_rate_limit_log() {
 # exit status have to read that string to tell them apart.
 is_resumable_failure() {
   local error_text="$1"
-  # Every failed row this runner writes carries a message, so an empty one came
-  # from a hand-written or older state file: it is left out of the hard count
-  # rather than failing a run over a row this runner did not record.
-  [[ -z "$error_text" || "$error_text" == "-" ]] && return 0
+  # No message is a hard failure: the runner writes a message with every failed
+  # row, and the one it can write without one is a worker that died without
+  # output, which is not something a rerun picks up by design.
+  [[ -z "$error_text" || "$error_text" == "-" ]] && return 1
   printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|retryable|timed out|timeout)'
 }
 
@@ -2590,7 +2590,12 @@ merge_tracker() {
   # another evaluation may have reserved it since.
   local mid mstatus mnum merror held="" merge_rc=0
   if [[ -f "$STATE_FILE" ]]; then
-    while IFS=$'\t' read -r mid _ mstatus _ _ mnum _ merror _; do
+    while IFS= read -r mline || [[ -n "$mline" ]]; do
+      [[ -z "$mline" ]] && continue
+      # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+      # cell) collapses and every later field shifts. The writer preserves empty
+      # cells on purpose, so the readers have to as well.
+      IFS=$'\x1f' read -r mid _ mstatus _ _ mnum _ merror _ <<< "${mline//$'\t'/$'\x1f'}"
       if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
         held+="$mid"$'\t'"$mnum"$'\n'
       fi
@@ -2640,7 +2645,12 @@ print_summary() {
   local -a dealbreaker_lines=()
   local -a dead_lines=()
 
-  while IFS=$'\t' read -r sid surl sstatus _ _ _ sscore serror _; do
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    [[ -z "$sline" ]] && continue
+    # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+    # cell) collapses and every later field shifts. The writer preserves empty
+    # cells on purpose, so the readers have to as well.
+    IFS=$'\x1f' read -r sid surl sstatus _ _ _ sscore serror _ <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
@@ -2727,7 +2737,12 @@ print_status_table() {
 
   # Read first line to skip header
   local header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    [[ -z "$sline" ]] && continue
+    # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+    # cell) collapses and every later field shifts. The writer preserves empty
+    # cells on purpose, so the readers have to as well.
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     if [[ "$header" == "true" ]]; then
       header=false
       continue
@@ -2777,7 +2792,12 @@ print_status_table() {
   printf "%-4s+%-19s+%-8s+%-7s+%-42s\n" "----" "-------------------" "--------" "-------" "------------------------------------------"
 
   header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    [[ -z "$sline" ]] && continue
+    # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+    # cell) collapses and every later field shifts. The writer preserves empty
+    # cells on purpose, so the readers have to as well.
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     if [[ "$header" == "true" ]]; then
       header=false
       continue
