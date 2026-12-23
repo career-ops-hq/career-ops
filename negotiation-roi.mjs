@@ -137,9 +137,11 @@ const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:
 // nothing: unitHints() only uses it to tell the user which cv.md line to edit.
 // It reads loosely on purpose, since "to 2 engineers" matches as well, and the
 // warning leaves the judgement to the user. A longer number ("2.5", "2,000",
-// "2:30", "20") or a fraction after it ("2/3", "2½", "2 1/2", "2 and a half")
-// is another number, not this one.
-const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*[/⁄½¼¾⅓⅔⅛]|\s+\d+\s*[/⁄]\s*\d|[\s-]+and[\s-]+(?:\w+[\s-]+(?:half|halves|quarters?|thirds?)\b|\d|[½¼¾⅓⅔⅛]))(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/gi;
+// "2:30", "20") or a fraction after it ("2/3", "2½", "2⅜", "2 1/2", "2 and a
+// half", "2 and one eighth") is another number, not this one. Any fraction
+// character counts (\p{No}), and so does "and" before "a", a digit or a number
+// word, whatever follows: a missing hint costs nothing.
+const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*[/⁄\p{No}]|\s+\d+\s*[/⁄]\s*\d|[\s-]+and[\s-]+(?:(?:an?|one|two|three|four|five|six|seven|eight|nine)\b|\d|\p{No}))(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/giu;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
