@@ -280,7 +280,7 @@ const PATH_FOLD_HOSTS = /^(?:jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.
 /**
  * Two normalizeUrl() keys that canonicalJobKey() reads as one posting: an
  * extracted id, whatever the rest of the query says, or one path on an ATS
- * host whose spellings it folds, with the same query.
+ * host whose spellings it folds (sameFoldedPosting()).
  *
  * @param {string} a
  * @param {string} b
@@ -290,7 +290,7 @@ function sameJobSpelling(a, b) {
   const job = canonicalJobKey(a);
   if (!job || job !== canonicalJobKey(b)) return false;
   if (!job.includes("://")) return true;
-  return PATH_FOLD_HOSTS.test(new URL(job).hostname) && new URL(a).search === new URL(b).search;
+  return sameFoldedPosting(new URL(job).hostname, a, b);
 }
 
 const SAME_JOB_TRACKING = [
@@ -298,6 +298,37 @@ const SAME_JOB_TRACKING = [
   // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
   /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
+
+const ICIMS_HOST = /\.icims\.com$/;
+const ICIMS_FRAME_PARAMS = /^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i;
+
+function postingQuery(key, host) {
+  const u = new URL(key);
+  for (const name of [...u.searchParams.keys()]) {
+    if (SAME_JOB_TRACKING.some((re) => re.test(name)) || (ICIMS_HOST.test(host) && ICIMS_FRAME_PARAMS.test(name))) {
+      u.searchParams.delete(name);
+    }
+  }
+  return u.search;
+}
+
+/**
+ * Two keys of one canonicalJobKey() posting on `host` are one page: on a
+ * path-fold ATS host, the same query apart from channel params; on iCIMS, the
+ * same path as written and the same query apart from channel and frame params.
+ *
+ * @param {string} host
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+function sameFoldedPosting(host, a, b) {
+  if (PATH_FOLD_HOSTS.test(host)) return postingQuery(a, host) === postingQuery(b, host);
+  if (ICIMS_HOST.test(host)) {
+    return new URL(a).pathname === new URL(b).pathname && postingQuery(a, host) === postingQuery(b, host);
+  }
+  return false;
+}
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
   "boards.greenhouse.io",
@@ -325,6 +356,13 @@ function linkedInCanonicalKey(raw) {
   return id ? `linkedin.com:${id}` : "";
 }
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === "jobs.smartrecruiters.com" || host === "api.smartrecruiters.com";
+}
+
 function greenhouseJobId(url) {
   let pathId = null;
   if (GREENHOUSE_BOARD_HOSTS.has(url.hostname)) {
@@ -333,7 +371,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get("gh_jid");
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get("gh_jid");
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
@@ -430,9 +468,9 @@ export function canonicalJobKey(raw) {
   const google = googleCareersId(u);
   if (google) return `google-careers:${google}`;
 
-  if (/\.icims\.com$/.test(u.hostname)) {
+  if (ICIMS_HOST.test(u.hostname)) {
     for (const key of [...u.searchParams.keys()]) {
-      if (/^(?:in_iframe|mobile|width|height|bga|wga|needsRedirect|jan1offset|jun1offset|hashed)$/i.test(key)) u.searchParams.delete(key);
+      if (ICIMS_FRAME_PARAMS.test(key)) u.searchParams.delete(key);
     }
   }
 
