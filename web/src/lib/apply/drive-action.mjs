@@ -297,7 +297,11 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  @param {{ always: RegExp[], inForm: RegExp[] }} wording */
 export const armSubmitBlock = (el, wording) => {
   const win = /** @type {any} */ (el.ownerDocument.defaultView);
-  win.__coSubmitBlock?.release();
+  // A stop nobody has reported yet belongs to the step before, so it is carried
+  // apart from this action's own count.
+  const previous = win.__coSubmitBlock;
+  const late = previous ? previous.late + previous.stopped - previous.read : 0;
+  previous?.release();
   const field = /** @type {HTMLInputElement} */ (el);
   const reading = () => [
     el.getAttribute("aria-label"),
@@ -322,7 +326,6 @@ export const armSubmitBlock = (el, wording) => {
   };
   const proto = win.HTMLFormElement.prototype;
   const { submit, requestSubmit } = proto;
-  let blocking = true;
   const stop = (/** @type {Event} */ event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -334,20 +337,25 @@ export const armSubmitBlock = (el, wording) => {
     // click on its button does.
     if ((path.includes(el) && becameSubmit()) || (event.type === "click" && path.some(submitsForm))) stop(event);
   };
-  // A page can wrap the method while the block is on and keep the wrapper, so
-  // after the release these pass the call on instead of swallowing it for good.
+  // A page can keep one of these from an earlier action. So each asks whether ANY
+  // block is on now, not whether its own is: it stops during a later action, and
+  // passes the call on once the human has the page.
   const guarded = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
-    if (!blocking) return original.apply(this, args);
-    block.stopped++;
+    const current = win.__coSubmitBlock;
+    if (!current) return original.apply(this, args);
+    current.stopped++;
   };
   const heldSubmit = guarded(submit);
   const heldRequest = guarded(requestSubmit);
   const gesture = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
   const block = {
     stopped: 0,
-    armedAt: Date.now(),
+    // How many of `stopped` an outcome has already reported, and the unreported
+    // ones of earlier blocks.
+    read: 0,
+    late,
+    actedAt: Date.now(),
     release: () => {
-      blocking = false;
       for (const type of gesture) win.removeEventListener(type, onGesture, true);
       win.removeEventListener("submit", stop, true);
       if (proto.submit === heldSubmit) proto.submit = submit;
@@ -372,25 +380,45 @@ export const armSubmitBlock = (el, wording) => {
   }
 };
 
-/** How many submissions the block stopped since it was armed. Runs in the page.
- *  Waits `ms` first when there are none yet, for a handler that submits from a
- *  later task.
+/** How many submissions the block stopped since it was armed. Runs in the page,
+ *  when the action is over, so it also starts the settling time: Playwright can
+ *  wait seconds before it clicks. Waits `ms` first when there are none yet, for a
+ *  handler that submits from a later task.
  *
  *  @param {Element} el
  *  @param {number} ms
  *  @returns {Promise<number>} */
 export const stoppedSubmits = async (el, ms) => {
   const block = /** @type {any} */ (el.ownerDocument.defaultView)?.__coSubmitBlock;
-  if (block && !block.stopped && ms) await new Promise((resolve) => setTimeout(resolve, ms));
-  return block?.stopped ?? 0;
+  if (!block) return 0;
+  block.actedAt = Date.now();
+  if (!block.stopped && ms) await new Promise((resolve) => setTimeout(resolve, ms));
+  block.read = block.stopped;
+  return block.stopped;
 };
 
-/** How long after the last action the block stays on. A page that validates over
+/** Submissions stopped after the outcome of the action behind them was read.
+ *  Each one is returned once.
+ *
+ *  @param {import("playwright-core").Frame} frame
+ *  @returns {Promise<number>} */
+export async function takeLateStops(frame) {
+  return await frame.evaluate(() => {
+    const block = /** @type {any} */ (window).__coSubmitBlock;
+    if (!block) return 0;
+    const count = block.late + block.stopped - block.read;
+    block.late = 0;
+    block.read = block.stopped;
+    return count;
+  }).catch(() => 0);
+}
+
+/** How long after the end of the last action the block stays on. A page that validates over
  *  the network submits a moment after the click. */
 const SETTLE_MS = 3000;
 
 /** Lift the block. The human submits from this same page, so this has to run on
- *  every way out of the drive.
+ *  every way out of the drive: see endDrive().
  *
  *  @param {import("playwright-core").Frame} frame
  *  @param {number} [settleMs]
@@ -398,13 +426,53 @@ const SETTLE_MS = 3000;
 export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
   const left = await frame.evaluate((ms) => {
     const block = /** @type {any} */ (window).__coSubmitBlock;
-    return block ? block.armedAt + ms - Date.now() : 0;
+    return block ? block.actedAt + ms - Date.now() : 0;
   }, settleMs).catch(() => 0);
   if (left > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(left, settleMs)));
   const lift = () => /** @type {any} */ (window).__coSubmitBlock?.release();
   // A navigation can interrupt the first try. The new page has no block, but the
   // navigation may also have been abandoned, so look once more.
   await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => {}));
+}
+
+/** The drive that owns each page. On globalThis for the reason session.ts keeps
+ *  its sessions there: the drive and fill routes can load separate copies of this
+ *  module.
+ *
+ *  @typedef {{ ended: boolean, acting: Promise<unknown>, released?: Promise<void> }} DriveRun
+ *  @type {WeakMap<object, DriveRun>} */
+const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
+
+/** Make the caller the only drive on this page. A client that lost its stream can
+ *  start a second one while the first still runs, and the first to finish would
+ *  lift the block from under the other. The older one ends here: it does not act
+ *  again, and its cleanup leaves the block to its successor.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @returns {Promise<DriveRun>} */
+export async function takeDrive(page) {
+  const previous = RUNS.get(page);
+  const run = { ended: false, acting: previous?.acting ?? Promise.resolve() };
+  RUNS.set(page, run);
+  if (previous) previous.ended = true;
+  await run.acting;
+  return run;
+}
+
+/** End the drive on this page and give the page to the human. With `run`, only if
+ *  that drive still owns it. Resolves once the block is off, also when another
+ *  caller is already taking it off.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @param {DriveRun} [run]
+ *  @returns {Promise<void>} */
+export async function endDrive(page, run) {
+  const owner = RUNS.get(page);
+  if (!owner || (run && owner !== run)) return;
+  owner.ended = true;
+  owner.released ??= owner.acting.then(() => releaseSubmitBlock(page.mainFrame()));
+  await owner.released;
+  if (RUNS.get(page) === owner) RUNS.delete(page);
 }
 
 /**

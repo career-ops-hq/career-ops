@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { liveServerSkip } from "../helpers/live-server.mjs";
-import { executeAction, factsOf, releaseSubmitBlock } from "../../src/lib/apply/drive-action.mjs";
+import { executeAction, factsOf, releaseSubmitBlock, takeLateStops } from "../../src/lib/apply/drive-action.mjs";
 
 const url = process.env.APPLY_DRIVE_BLOCK_TEST_URL;
 
@@ -34,7 +34,7 @@ const CASES = [
   ["the pager's handler does that in a microtask, as React does", "pager.onclick = () => queueMicrotask(becomeSubmit);", "", true],
   ["the pager's handler calls requestSubmit()", "pager.onclick = () => form.requestSubmit();", "", true],
   ["the pager's handler calls submit()", "pager.onclick = () => form.submit();", "", true],
-  // Still stopped, but after the step was reported.
+  // Still stopped, but after the step was reported: takeLateStops has it.
   ["the pager's handler validates first and submits later", "pager.onclick = () => setTimeout(() => form.requestSubmit(), 1200);", "", false],
   ["the pager clicks a submit button inside a shadow root", `const host = document.createElement("div"); document.body.append(host); const root = host.attachShadow({ mode: "open" });
     root.innerHTML = '<form method="post" action="/__fixture-submit"><button>Send</button></form>'; pager.onclick = () => root.querySelector("button").click();`, "", true],
@@ -85,6 +85,7 @@ test("the drive never submits, and the human still can", { skip: liveServerSkip(
       await page.waitForTimeout(reported ? 400 : 1500);
       assert.equal(seen.posts, 0, "nothing was submitted");
       assert.equal(outcome.refusal, reported ? "submit-control" : undefined, outcome.detail);
+      assert.equal(await takeLateStops(page.mainFrame()), reported ? 0 : 1);
       await page.close();
     }));
   }
@@ -94,6 +95,24 @@ test("the drive never submits, and the human still can", { skip: liveServerSkip(
     await act("pager", { action: "click" });
     await releaseSubmitBlock(page.mainFrame());
     await page.waitForTimeout(400);
+    assert.equal(seen.posts, 0);
+    await page.close();
+  }));
+
+  cases.push(t.test("the settling time starts when a slow click is over, not when it began", async () => {
+    const { page, seen, act } = await open("pager.disabled = true; pager.onclick = () => setTimeout(() => form.requestSubmit(), 1500);");
+    // Timed from the guard's read, so the wait falls inside the action.
+    await act("pager", { action: "click" }, "setTimeout(() => { pager.disabled = false; }, 2200)");
+    await releaseSubmitBlock(page.mainFrame());
+    await page.waitForTimeout(2000);
+    assert.equal(seen.posts, 0);
+    await page.close();
+  }));
+
+  cases.push(t.test("a submit the page kept during one action is stopped during the next", async () => {
+    const { page, seen, act } = await open("pager.onclick = () => { if (window.kept) window.kept.call(form); else window.kept = HTMLFormElement.prototype.submit; };");
+    await act("pager", { action: "click" });
+    assert.equal((await act("pager", { action: "click" })).refusal, "submit-control");
     assert.equal(seen.posts, 0);
     await page.close();
   }));

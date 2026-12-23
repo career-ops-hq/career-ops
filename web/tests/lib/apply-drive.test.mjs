@@ -27,7 +27,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { executeAction, factsOf, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine } from "../../src/lib/apply/drive-action.mjs";
+import { endDrive, executeAction, factsOf, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops } from "../../src/lib/apply/drive-action.mjs";
 import { isSubmitControl, snapshotLabel } from "../../src/lib/apply/submit-guard.mjs";
 
 // ── The fake page ──
@@ -444,6 +444,81 @@ test("releasing the block gives the form back to the human", async () => {
   assert.equal(page.window.__coSubmitBlock, undefined);
   page.form.submit();
   assert.equal(page.form.submits, 1);
+});
+
+/** The fake page as the frame that takeLateStops and releaseSubmitBlock evaluate
+ *  in: their functions read the page's `window`. */
+const frameOf = (page) => ({
+  evaluate: async (fn, arg) => {
+    globalThis.window = page.window;
+    try { return fn(arg); } finally { delete globalThis.window; }
+  },
+});
+
+test("a submit kept from an earlier action is stopped during a later one, and works after the release", async () => {
+  const page = applicationForm();
+  await act(page, { action: "click", ref: page.ref("next") });
+  const kept = page.window.HTMLFormElement.prototype.submit;
+  await act(page, { action: "type", ref: page.ref("name"), text: "Jane Doe" });
+  kept.call(page.form);
+  assert.equal(page.form.submits, 0);
+  await releaseSubmitBlock(frameOf(page), 0);
+  kept.call(page.form);
+  assert.equal(page.form.submits, 1);
+});
+
+test("a stop that comes after its step was reported is reported once, and not as the next action's", async () => {
+  // Given a page that submits after the click's outcome was read
+  const page = applicationForm();
+  assert.equal((await act(page, { action: "click", ref: page.ref("next") })).refusal, undefined);
+  page.form.requestSubmit();
+
+  // When the next action runs before anyone asked
+  const next = await act(page, { action: "type", ref: page.ref("name"), text: "Jane Doe" });
+
+  // Then that action is not blamed, and the stop is still there to report
+  assert.equal(next.refusal, undefined);
+  assert.equal(await takeLateStops(frameOf(page)), 1);
+  assert.equal(await takeLateStops(frameOf(page)), 0);
+});
+
+test("a second drive on the page ends the first, whose cleanup leaves the block on", async () => {
+  // Given a drive that has acted
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  const first = await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+
+  // When a second one starts and the first cleans up
+  const second = await takeDrive(page);
+  await endDrive(page, first);
+
+  // Then the first may not act again, and the page still cannot submit
+  assert.equal(first.ended, true);
+  assert.equal(second.ended, false);
+  page.form.submit();
+  assert.equal(page.form.submits, 0);
+
+  // And handing the page over ends the second and lifts the block
+  page.window.__coSubmitBlock.actedAt = 0;
+  await endDrive(page);
+  assert.equal(second.ended, true);
+  page.form.submit();
+  assert.equal(page.form.submits, 1);
+});
+
+test("a drive that takes over waits for the action still in flight", async () => {
+  const page = {};
+  const first = await takeDrive(page);
+  let finish;
+  first.acting = new Promise((resolve) => { finish = resolve; });
+  let started = 0;
+  const later = [takeDrive(page).then(() => started++), takeDrive(page).then(() => started++)];
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(started, 0);
+  finish();
+  await Promise.all(later);
+  assert.equal(started, 2);
 });
 
 // ── The other two refusals ──
@@ -993,7 +1068,7 @@ test("driveSession hands every action to executeAction, with this turn's actiona
   assert.match(DRIVE, /import\s*\{[^}]*\bexecuteAction\b[^}]*\}\s*from\s*"\.\/drive-action\.mjs"/);
   const calls = DRIVE_CODE.match(/\bexecuteAction\(/g) ?? [];
   assert.equal(calls.length, 1, "drive.ts must execute planner actions in exactly one place");
-  assert.match(DRIVE_CODE, /await executeAction\(page, frame, act, snap\.actionable\)/);
+  assert.match(DRIVE_CODE, /= executeAction\(page, frame, act, snap\.actionable\)/);
   // The goal text lives in drive-goal.mjs (#7193); drive.ts must still use it.
   assert.match(DRIVE_CODE, /driveGoalText\(goal, answers\)/);
   const DRIVE_GOAL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/lib/apply/drive-goal.mjs"), "utf8");
@@ -1012,11 +1087,15 @@ test("driveSession hands every action to executeAction, with this turn's actiona
 
 test("driveSession lifts the submit block on every way out", () => {
   // Left on, the block would stop the human's own submit.
-  assert.match(DRIVE_CODE, /try \{\s*return await driveLoop\(\.\.\.args\);\s*\} finally \{\s*await releaseSubmitBlock\(args\[0\]\.mainFrame\(\)\);/);
+  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);\s*try \{\s*return await driveLoop\(run, page, \.\.\.rest\);\s*\} finally \{\s*await endDrive\(page, run\);/);
   assert.equal((DRIVE_CODE.match(/\bdriveLoop\(/g) ?? []).length, 2, "the loop is defined once and called once");
   assert.doesNotMatch(DRIVE_CODE, /export async function driveLoop/);
   // A planner that is not told would repeat the stopped click until the budget ends.
-  assert.match(DRIVE_CODE, /steps\.at\(-1\)\?\.refusal === "submit-control"/);
+  assert.match(DRIVE_CODE, /await reportLateStops\(turn - 1\);\s*const stopped = steps\.slice\(told\)\.some\(\(s\) => s\.refusal === "submit-control"\);/);
+  // The planner takes seconds, and the page can change hands meanwhile.
+  assert.match(DRIVE_CODE, /if \(run\.ended\) return ended\(turn - 1\);\s*const acting = executeAction\(/);
+  const session = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/lib/apply/session.ts"), "utf8");
+  assert.match(session, /await endDrive\(s\.page\);\s*try \{\s*const cdp/, "the human gets the page only once the drive is off it");
 });
 
 test("drive.ts does nothing to an element itself", () => {
