@@ -2791,6 +2791,20 @@ export async function mergeTracker(options = {}) {
           );
           const recordsReport = reportNum != null && reportNum !== oldReportNum;
           const provenMatch = reportNumMatched || dupReason === 'url';
+          // With no report link and a match that is a guess, the TSV may be the
+          // only record of a different opening, and archiving it would leave
+          // nothing for verify-pipeline to flag. It stays in the additions
+          // folder, like any refused addition, until someone decides.
+          if (reportNum == null && !provenMatch) {
+            console.warn(
+              `⚠️  ${file}: left in place for review. It is older than #${duplicate.num}'s evaluation, has no `
+              + 'report link, and did not match by URL, so it may be a different opening. Delete it if it is '
+              + `#${duplicate.num}'s posting; otherwise add its URL or report link and run merge-tracker again`,
+            );
+            skipped++;
+            refusedAdditions.push(file);
+            continue;
+          }
           // The cell must read back as the same posting: cell() rewrites a `|`
           // in a URL to ` / `, and a key that changes on the way in is worse
           // than the one the row has.

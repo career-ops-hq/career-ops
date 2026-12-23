@@ -743,3 +743,20 @@ ok('with no Report column, a URL-matched older evaluation of the row\'s own repo
     } finally { cleanup(env); }
   }
 });
+
+ok('an older evaluation with no report link and no URL match is left in place for review, not archived', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [noUrlRow(9, '2026-12-09', '4.2/5', 9)]);
+    addTsv(env, '5-fixture-co.tsv', { num: 5, date: '2026-12-05', score: '3.0/5', report: null, url: '' });
+    const before = readFileSync(env.tracker, 'utf-8');
+    for (const pass of [1, 2]) {
+      const run = runMerge(env);
+      assert.equal(run.status, 0, run.output);
+      assert.match(run.output, /5-fixture-co\.tsv: left in place for review/, `run ${pass}`);
+      assert.ok(existsSync(join(env.addDir, '5-fixture-co.tsv')), `run ${pass}: the TSV was archived`);
+      assert.deepEqual(archived(env), []);
+      assert.equal(readFileSync(env.tracker, 'utf-8'), before, `run ${pass}: the row changed`);
+    }
+  } finally { cleanup(env); }
+});
