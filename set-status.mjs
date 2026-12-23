@@ -785,10 +785,15 @@ async function notesForRepair(num, notes) {
   return parseAppliedDate(rest) ? rest : kept;
 }
 
+// The ledger and the follow-ups know a row by its number only. When two rows
+// share it, neither can show which of them is missing something.
+const numberShared = rows.filter(row => row.num === target.num).length > 1;
+
 // The change --undo takes back is the one a retraction line would pop: the
 // last surviving entry of this row's ledger replay. Read under the lock, so no
 // writer can append between this read and the retraction below.
 let undone = null;
+let undoneAlready = false;
 if (flags.undo) {
   let ledger = '';
   try {
@@ -802,8 +807,10 @@ if (flags.undo) {
   }
   // The prior status is accepted too: the row is already back there, after an
   // undo stopped before it logged the retraction or a hand edit, and the logged
-  // change is what is left to take back.
-  if (![undone.to, undone.from].includes(statusKey(oldStatus))) {
+  // change is what is left to take back. Not when two rows share the number:
+  // the change may be the other row's, and this one shows no sign of it.
+  undoneAlready = statusKey(oldStatus) === undone.from && undone.from !== undone.to;
+  if (statusKey(oldStatus) !== undone.to && (!undoneAlready || numberShared)) {
     failWith(EXIT_AMBIGUOUS, 'undo-stale',
       `#${target.num} is ${oldStatus}, but its last logged change was to ${undone.to}. Set the status you want instead.`,
       { currentStatus: oldStatus, lastLogged: undone.to });
@@ -877,9 +884,6 @@ let statusLogRepaired = false;
 let statusLogRepair = null;
 let followupRetracted = null;
 let retriedApplied = false;
-// The ledger and the follow-ups know a row by its number only. When two rows
-// share it, neither can show which of them is missing something.
-const numberShared = rows.filter(row => row.num === target.num).length > 1;
 let statusLogMissing = false;
 let loggedAppliedDate = null;
 const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null;
@@ -903,7 +907,8 @@ try {
     }
   };
 
-  statusChanged = !flags.keepStatus && parts[colmap.status].trim() !== newStatus;
+  // A cell already back at the prior status keeps what else it holds, like a date.
+  statusChanged = !flags.keepStatus && !undoneAlready && parts[colmap.status].trim() !== newStatus;
   if (statusChanged) replaceCellValue(colmap.status, newStatus);
 
   // Text after a date in the old cell is no part of any state, and replacing the
