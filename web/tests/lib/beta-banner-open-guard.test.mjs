@@ -33,12 +33,19 @@ test("only one Report a bug open is in flight at a time", () => {
 test("the pill shows the pending open instead of looking inert", () => {
   assert.match(banner, /const \[opening, setOpening\] = useState\(false\);/);
   const button = banner.slice(banner.indexOf("<button onClick={openReport}"), banner.indexOf("</aside>"));
-  // aria-disabled, not disabled: a disabled button drops focus to <body>,
-  // so the dialog would not return focus to the pill when it closes.
   assert.match(button, /aria-disabled=\{opening \|\| undefined\}/);
-  assert.doesNotMatch(button, /\sdisabled=\{opening\}/);
   assert.match(button, /aria-busy=\{opening \|\| undefined\}/);
   assert.match(button, /opening \? <Loader2/);
   // Spinner respects prefers-reduced-motion, as the other spinners do.
   assert.match(button, /motion-safe:animate-spin/);
+});
+
+test("the busy pill stays focusable so the dialog can hand focus back", () => {
+  // `disabled` on the focused pill blurs it to <body> before the dialog mounts,
+  // so Modal's previousFocus is body and Escape leaves focus nowhere near the
+  // opener. aria-disabled shows the same state without moving focus; the
+  // openingRef guard is what actually blocks a second open.
+  const button = banner.slice(banner.indexOf("<button onClick={openReport}"), banner.indexOf("</aside>"));
+  assert.doesNotMatch(button, /\sdisabled=\{/);
+  assert.match(button, /aria-disabled:opacity-60/);
 });
