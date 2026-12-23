@@ -262,22 +262,34 @@ export function parseApplications(md, rootDir, systemRootDir) {
  * @param {string | number} n - The application number the row carries.
  * @param {string} [rootDir]
  * @param {string} [systemRootDir]
- * @returns {string[] | null} The row's cells, or null when no row carries that number.
+ * @returns {string[][] | null} Every row carrying that number, or null when
+ *   none does.
  */
 export function trackerRowCells(md, n, rootDir, systemRootDir) {
   const wanted = String(n ?? "").trim();
   if (!wanted) return null;
   const lines = String(md ?? "").split("\n");
-  const header = detectHeader(lines, loadHeaderAliases(rootDir, systemRootDir));
-  const map = header?.map ?? null;
+  // No alias table (a data root without tracker-aliases.json, a unit test with no
+  // roots) falls back to the legacy positions the way parseApplications does,
+  // rather than throwing out of the header scan.
+  let map = null;
+  try {
+    map = detectHeader(lines, loadHeaderAliases(rootDir, systemRootDir))?.map ?? null;
+  } catch {
+    map = null;
+  }
+  const rows = [];
   for (const raw of lines) {
     const line = raw.trim();
     if (!line.startsWith("|")) continue;
     const cells = trackerCells(line);
     const cell = map ? (map.n == null ? "" : cells[map.n] ?? "") : cells[0] ?? "";
-    if (String(cell).trim() === wanted && /^\d+$/.test(String(cell).trim())) return cells;
+    const value = String(cell).trim();
+    // Every row carrying that number: `tracker.mjs delete` removes all of them,
+    // so a report linked only by the second one has to be read too.
+    if (value === wanted && /^\d+$/.test(value)) rows.push(cells);
   }
-  return null;
+  return rows.length ? rows : null;
 }
 
 export function classifyTracker(md, rootDir, systemRootDir) {

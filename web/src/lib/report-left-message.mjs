@@ -49,7 +49,7 @@ export function reportLeftMessage(reason, files = []) {
  *   sentence, because nothing failed.
  *
  * @param {{ removeReport: boolean, reportRemoved?: boolean, reportRemoveReason?: unknown, reportsKept?: unknown, orphan?: string | null }} result
- * @returns {{ navigate: true } | { panel: { reason: string, files: string[] } }}
+ * @returns {{ navigate: true } | { panel: { reason: string, files: string[], others: string[] } }}
  */
 export function deleteOutcome({ removeReport, reportRemoved, reportRemoveReason, reportsKept, orphan }) {
   const kept = Array.isArray(reportsKept) ? reportsKept.filter((value) => typeof value === "string") : [];

@@ -276,3 +276,15 @@ test("a dangling report link is not counted as kept, an unreadable one is", (t) 
     fs.chmodSync(locked, 0o755);
   }
 });
+
+test("every row carrying the number contributes its links, because the delete removes them all", () => {
+  const roots = [path.resolve(import.meta.dirname, "../../..")];
+  const tracker = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 7 | 2026-12-01 | Acme | Eng | 4.2/5 | Applied | x | [r](../reports/007-acme.md) | |",
+    "| 7 | 2026-12-02 | Acme | Eng | 4.0/5 | Applied | x | [r](../reports/007-acme-2.md) | duplicate number |",
+  ].join("\n");
+  const links = reportLinksInRow(tracker, 7, { roots });
+  assert.deepEqual(links, ["reports/007-acme.md", "reports/007-acme-2.md"], "both rows are read");
+});

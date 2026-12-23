@@ -66,7 +66,10 @@ export function DeleteFromTracker({ n }: { n: string }) {
         reportRemoved: !!d.reportRemoved,
         reportRemoveReason: d.reportRemoveReason,
         reportsKept: d.reportsKept,
-        orphan,
+        // The route names the report from the delete itself. The row can have
+        // changed since the dialog previewed it, and the panel has to name the
+        // file that is really there; the previewed path stays the consent.
+        orphan: typeof d.orphanReport === "string" ? d.orphanReport : orphan,
       });
       if ("panel" in outcome) {
         setBusy(false);

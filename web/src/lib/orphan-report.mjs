@@ -203,29 +203,34 @@ export function reportLinksInRow(markdown, n, { roots = [], parse = parseApplica
   // The row's own cells, not the parsed row: parseApplications emits only the
   // columns the web shape names, so a report linked from an unmapped column (a
   // trailing `Archive`) would be dropped and the panel would never name it.
-  let values = null;
+  let rows = null;
   try {
-    values = rowCells(String(markdown ?? ""), wanted, ...roots);
+    rows = rowCells(String(markdown ?? ""), wanted, ...roots);
   } catch {
-    values = null;
+    rows = null;
   }
-  if (!values) {
-    let rows;
+  if (!rows) {
+    // Injected parsers in tests hand back parsed rows instead of cells.
+    let parsed;
     try {
-      rows = parse(String(markdown ?? ""), ...roots);
+      parsed = parse(String(markdown ?? ""), ...roots);
     } catch {
       return [];
     }
-    const row = (Array.isArray(rows) ? rows : []).find((candidate) => String(candidate?.n ?? "").trim() === wanted);
+    const row = (Array.isArray(parsed) ? parsed : []).find((candidate) => String(candidate?.n ?? "").trim() === wanted);
     if (!row) return [];
-    values = Object.values(row);
+    rows = [Object.values(row)];
   }
   const links = [];
-  for (const value of values) {
-    if (typeof value !== "string") continue;
-    for (const target of linkTargets(value)) {
-      const named = stripDots(target);
-      if (named && !/^https?:\/\//i.test(named) && !links.includes(named)) links.push(named);
+  // Every row carrying that number: `tracker.mjs delete` removes all of them, so
+  // a report linked only by the second one would otherwise stay on disk unnamed.
+  for (const cells of rows) {
+    for (const value of cells) {
+      if (typeof value !== "string") continue;
+      for (const target of linkTargets(value)) {
+        const named = stripDots(target);
+        if (named && !/^https?:\/\//i.test(named) && !links.includes(named)) links.push(named);
+      }
     }
   }
   return links;
