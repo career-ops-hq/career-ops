@@ -635,7 +635,7 @@ test("saving a kit marks its row Applied only before that stage", async () => {
   assert.deepEqual([...applied, ...kept].sort(), states.map(({ label }) => label).sort(), "every state is listed here");
   // Cells older trackers hold: no status, a date beside it, bold.
   const cases = [
-    ...[...applied, "", "—"].map((status) => [status, "Applied"]),
+    ...[...applied, "", "—", "--"].map((status) => [status, "Applied"]),
     ...[...kept, "Interview 2026-12-10", "**Offer**"].map((status) => [status, status]),
   ];
   const kit = { id: "kit-stage", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
@@ -655,14 +655,14 @@ test("saving a kit marks its row Applied only before that stage", async () => {
   });
 });
 
-test("a status that moves on while a save waits for the tracker is not taken back", async () => {
+for (const before of ["Evaluated", ""]) test(`a status that moves on from "${before}" while a save waits for the tracker is not taken back`, async () => {
   const { acquireTrackerLock, canonicalizeTrackerPath, trackerLockDirFor } = await import(pathToFileURL(join(repoRoot, "tracker-utils.mjs")).href);
   const kit = { id: "kit-stage-race", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
   await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
     const header = await readFile(trackerPath, "utf8");
     await rm(join(altRoot, "batch", "tracker-additions"), { recursive: true });
     const tracker = (status) => `${header}| 1 | 2026-12-01 | Retry Co | Engineer | 3/5 | ${status} | ❌ | — | Existing |\n`;
-    await writeFile(trackerPath, tracker("Evaluated"));
+    await writeFile(trackerPath, tracker(before));
     const lock = await acquireTrackerLock(trackerLockDirFor(canonicalizeTrackerPath(trackerPath)), { timeoutMs: 5000, retryMs: 50, staleMs: 600000, tracker: trackerPath });
     let saving;
     try {
@@ -674,7 +674,7 @@ test("a status that moves on while a save waits for the tracker is not taken bac
       lock.release();
     }
     const error = await saving;
-    if (error) assert.match(error.message, /is now Interview, not Evaluated/);
+    if (error) assert.match(error.message, /is now Interview, not/);
     assert.match((await rows())[0], /\| Interview \|/);
     // Saving again adds the marker and leaves the new status.
     await syncKitToTracker({ ...kit });

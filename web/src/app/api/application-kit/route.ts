@@ -178,7 +178,9 @@ async function markKitRow(row: TrackerRow, marker: string, today: string) {
     String(row.number),
     ...(kept ? ["--keep-status"] : ["Applied", "--on", today, "--source", "web", "--detach-jd-archive"]),
     // The row was read without the tracker lock: refuse if its status has moved.
-    ...(row.status.trim() ? ["--expect-status", row.status] : []),
+    // set-status takes no flag value that starts with "--", so a cell holding
+    // such a placeholder is written without this check.
+    ...(row.status.startsWith("--") ? [] : ["--expect-status", row.status]),
     "--note",
     marker,
     "--json",
