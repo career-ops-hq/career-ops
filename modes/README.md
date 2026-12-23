@@ -43,6 +43,7 @@ table in `AGENTS.md` (mirrored in `CLAUDE.md`).
 | `offer-prep.md` | `offer-prep` | Contract reading companion (offer stage) |
 | `followup.md` | `followup` | Follow-up cadence tracker |
 | `reply-watch.md` | `reply-watch` | Classify employer replies, reconcile tracker |
+| `mailbox.md` | `mailbox` | Sort application mail in Gmail, propose tracker updates, list to-dos |
 | `outcome.md` | `outcome` | Record application outcome & archive artifacts |
 | `tracker.md` | `tracker` | Applications tracker overview |
 | `patterns.md` | `patterns` | Rejection pattern detector |
