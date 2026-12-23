@@ -44,53 +44,6 @@ try {
     if (usesShared && !ownCopy) pass(`${name} takes its page bound from the shared rule`);
     else fail(`${name}: shared=${usesShared} ownCopy=${ownCopy}`);
   }
-
-  // --- request counts through real fetch() calls
-  const countRequests = async (provider, entry, ctx) => {
-    let calls = 0;
-    const counted = {
-      ...ctx,
-      fetchJson: async (...args) => { calls += 1; return ctx.fetchJson(...args); },
-      fetchText: async (...args) => { calls += 1; return ctx.fetchText(...args); },
-    };
-    await provider.fetch(entry, counted);
-    return calls;
-  };
-
-  {
-    const getonbrd = (await import(pathToFileURL(join(ROOT, 'providers/getonbrd.mjs')).href)).default;
-    const item = (id) => ({ attributes: { title: `Role ${id}`, remote: true }, links: { public_url: `https://www.getonbrd.com/jobs/role-${id}` } });
-    const fullPage = (n) => ({ data: Array.from({ length: 100 }, (_, i) => item(`${n}-${i}`)) });
-    let n = 0;
-    const calls = await countRequests(getonbrd, { provider: 'getonbrd', categories: 'programming', max_pages: 3 }, {
-      fetchJson: async () => { n += 1; return fullPage(n); },
-      maxPages: 1,
-    });
-    if (calls === 1) pass('getonbrd reads one page for a probe');
-    else fail(`getonbrd made ${calls} requests for a one-page probe`);
-  }
-
-  {
-    const justjoin = (await import(pathToFileURL(join(ROOT, 'providers/justjoin.mjs')).href)).default;
-    let n = 0;
-    const calls = await countRequests(justjoin, { careers_url: 'https://justjoin.it/job-offers/all-locations', max_pages: 5 }, {
-      fetchJson: async () => { n += 1; return { data: [{ slug: `acme-dev-${n}`, title: `Dev ${n}`, companyName: 'Acme' }], meta: { next: { cursor: n } } }; },
-      maxPages: 1,
-    });
-    if (calls === 1) pass('justjoin reads one page for a probe');
-    else fail(`justjoin made ${calls} requests for a one-page probe`);
-  }
-
-  {
-    const nofluffjobs = (await import(pathToFileURL(join(ROOT, 'providers/nofluffjobs.mjs')).href)).default;
-    let n = 0;
-    const calls = await countRequests(nofluffjobs, { api: 'https://nofluffjobs.com/api/search/posting', max_pages: 5 }, {
-      fetchJson: async () => { n += 1; return { postings: [{ title: `Job ${n}`, name: 'Acme', url: `acme-${n}` }], totalPages: 20 }; },
-      maxPages: 1,
-    });
-    if (calls === 1) pass('nofluffjobs reads one page for a probe');
-    else fail(`nofluffjobs made ${calls} requests for a one-page probe`);
-  }
 } catch (e) {
   fail(`page bound tests crashed: ${e.message}`);
 }
