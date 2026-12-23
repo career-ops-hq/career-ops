@@ -949,33 +949,89 @@ function headingTitle(line) {
 }
 
 // The names a CV gives a group of skills under its skills heading
-// ("### Languages", "#### Cloud & DevOps"). English only: a group named in
-// another language ends the section, as every heading did before.
+// ("### Languages", "#### Cloud & DevOps", "### Proficient"). English only: a
+// group named in another language ends the section, as every heading did
+// before. Skills the extractor knows ("C++", "CI/CD") need no entry here.
 const SKILL_GROUP_NAMES = new Set([
   'languages', 'programming languages', 'frameworks', 'libraries', 'tools', 'tooling',
   'technologies', 'tech stack', 'stack', 'platforms', 'databases', 'data', 'data engineering',
-  'data science', 'cloud', 'infrastructure', 'devops', 'ci/cd', 'frontend', 'front-end',
-  'front end', 'backend', 'back-end', 'back end', 'mobile', 'web', 'testing', 'messaging',
-  'streaming', 'observability', 'monitoring', 'security', 'networking', 'machine learning',
-  'ml', 'ai', 'analytics', 'operating systems', 'version control', 'scripting',
+  'data science', 'big data', 'cloud', 'infrastructure', 'devops', 'ci/cd', 'frontend',
+  'front-end', 'front end', 'backend', 'back-end', 'back end', 'mobile', 'web', 'testing', 'qa',
+  'automation', 'messaging', 'streaming', 'observability', 'monitoring', 'security',
+  'networking', 'machine learning', 'ml', 'ai', 'analytics', 'operating systems',
+  'version control', 'scripting', 'shell', 'apis', 'architecture', 'design', 'ui', 'ux',
+  'ui/ux', 'methodologies', 'practices', 'c', 'r', 'nosql',
+  // Groups by level, and the catch-all groups.
+  'proficient', 'familiar', 'expert', 'advanced', 'intermediate', 'beginner', 'basic',
+  'experienced', 'expertise', 'exposure', 'working knowledge', 'proficient in',
+  'familiar with', 'experienced in', 'experienced with', 'exposure to', 'knowledge of',
+  'working knowledge of', 'other', 'core', 'additional', 'general',
 ]);
+// A word before a group name ("Other Tools", "Core Languages"), and a noun
+// after one ("CI/CD Tools", "Cloud Platforms").
+const GROUP_QUALIFIER_RE = /^(?:other|core|key|main|primary|secondary|additional|general|technical|familiar|proficient|advanced|intermediate|basic|expert|spoken|programming|scripting)\s+(?=\S)/i;
+const GROUP_NOUN_RE = /(?<=\S)\s+(?:tools|tooling|frameworks|libraries|platforms|technologies|languages|stack|services|ecosystem|concepts|practices|methodologies)$/i;
+// Where a heading title lists its groups: "Cloud & DevOps", "Python, Go",
+// "DevOps / CI/CD", "Backend — Go". An unspaced "/" or "+" is not one of them,
+// so that "CI/CD" and "C++" stay whole (namesSkills()).
+const GROUP_SEPARATOR_RE = /\s*(?:[,&|·;:：、，]|\band\b|[–—])\s*|\s+(?:[/+]|-+)\s+/i;
+
+/**
+ * Whether `name` is a group name or a skill the extractor knows by that name.
+ * @param {string} name
+ */
+function isGroupOrSkill(name) {
+  return Boolean(name) && (SKILL_GROUP_NAMES.has(name.toLowerCase()) || extractSkills(name).has(canonicalize(name)));
+}
+
+/**
+ * Whether `name` is a group name or a skill, or several joined by an unspaced
+ * "/" or "+" ("Python/Go", "C/C++", "DevOps/CI/CD"). Every way of grouping the
+ * pieces is tried, so "C++" and "CI/CD" are read whole as well as split.
+ * @param {string} name
+ */
+function namesSkills(name) {
+  const pieces = name.split(/([/+])/); // names at even indexes, separators at odd
+  const count = (pieces.length + 1) / 2;
+  const readsUpTo = [true];
+  for (let end = 1; end <= count; end++) {
+    readsUpTo[end] = false;
+    for (let start = 0; start < end && !readsUpTo[end]; start++) {
+      readsUpTo[end] = readsUpTo[start] && isGroupOrSkill(pieces.slice(2 * start, 2 * end - 1).join('').trim());
+    }
+  }
+  return readsUpTo[count];
+}
+
+/**
+ * Whether one part of a heading title names skills, also with a word before it
+ * ("Other Tools") or a noun after it ("CI/CD Tools").
+ * @param {string} part
+ */
+function partNamesSkills(part) {
+  const bare = part.replace(GROUP_QUALIFIER_RE, '');
+  return [part, bare, part.replace(GROUP_NOUN_RE, ''), bare.replace(GROUP_NOUN_RE, '')].some(namesSkills);
+}
 
 /**
  * Whether a heading below a skills heading names a group of its skills, and so
  * keeps the section open: every part of its title ("Cloud & DevOps", "Python /
- * Go", "Languages (proficient)") is a group name or a skill. Anything else ends
- * the section, as every heading did before sub-headings were read: "Projects
- * (selected)", "Education & Training", a job entry, a name this list lacks.
+ * Go", "C++", "CI/CD Tools", "Languages (proficient)") is a group name or a
+ * skill. Anything else ends the section, as every heading did before
+ * sub-headings were read: "Projects (selected)", "Education & Training", a job
+ * entry, a name this list lacks.
  * @param {string} line
  */
 function isSkillGroupHeading(line) {
   if (isJobEntry(line)) return false;
-  const title = headingTitle(line).replace(/\s*[(（][^)）]*[)）]$/, '').trim();
+  const title = headingTitle(line)
+    .replace(/^(?:[\p{Extended_Pictographic}\u200d\ufe0f]+\s*)+/u, '') // "🛠️ Tools"
+    .replace(/^\d{1,2}[.)]\s+/, '') // "1. Languages"
+    .replace(/\s*[(（][^)）]*[)）]$/, '')
+    .trim();
   if (!title || isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title))) return false;
-  if (SKILL_GROUP_NAMES.has(title.toLowerCase())) return true;
-  const parts = title.split(/\s*(?:[,/&+|·;]|\band\b)\s*/i).filter(Boolean);
-  return parts.length > 0 && parts.every((part) => SKILL_GROUP_NAMES.has(part.toLowerCase())
-    || extractSkills(part).has(canonicalize(part)));
+  const parts = title.split(GROUP_SEPARATOR_RE).map((part) => part.trim());
+  return parts.every(Boolean) ? parts.every(partNamesSkills) : partNamesSkills(title);
 }
 
 /**

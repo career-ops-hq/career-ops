@@ -94,6 +94,7 @@ test('a sub-heading that does not name a group of skills ends the section', () =
   for (const heading of [
     'Projects (selected)', '1. Projects', 'Education & Training', 'Certifications and Licenses',
     '教育背景：', '项目：', 'Notes', 'Volunteering', 'Kubernetes Migration Project',
+    'Projects & C++', 'C++ Projects', 'Tools & Certifications', 'R&D', 'Other Projects', 'Experience & Tools',
   ]) {
     const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
     assert.deepEqual(result.existing, ['Python'], heading);
@@ -103,6 +104,26 @@ test('a sub-heading that does not name a group of skills ends the section', () =
 
 test('a group of skills may be named in parts', () => {
   for (const heading of ['Cloud & DevOps', 'Frontend / Backend', 'Languages (proficient)', 'Python & Go', 'Languages and Frameworks', '**Databases**', 'CI/CD']) {
+    const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
+    assert.deepEqual(result.existing, ['Python', 'Kubernetes'], heading);
+  }
+});
+
+test('a skill with "/" or "+" in its name stays whole', () => {
+  for (const heading of [
+    'C++', 'C/C++', 'C++ & Go', 'Python, C++', 'CI/CD & Cloud', 'DevOps / CI/CD', 'DevOps/CI/CD',
+    'Python/Go', 'Python+Go', 'C# / .NET', 'UI/UX',
+  ]) {
+    const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
+    assert.deepEqual(result.existing, ['Python', 'Kubernetes'], heading);
+  }
+});
+
+test('a group may be qualified, numbered or marked', () => {
+  for (const heading of [
+    'CI/CD Tools', 'Cloud Platforms', 'Cloud Platforms (AWS, GCP)', 'Other Tools', 'Spoken Languages',
+    'Python Libraries', 'Proficient', 'Familiar with', '1. Languages', '🛠️ Tools', 'Languages: Python, Go',
+  ]) {
     const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
     assert.deepEqual(result.existing, ['Python', 'Kubernetes'], heading);
   }
