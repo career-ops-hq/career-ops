@@ -409,7 +409,7 @@ cp.execSync = function (command) {
       writeFileSync(join(moved, 'cv-template.e2e.html'), mine);
       symlinkSync(moved, join(inst, PACK_DIR));
       const linked = forceApply(inst);
-      if (linked.status !== 0 && /Cannot check out .*symlinked folder/.test(linked.stdout + linked.stderr)
+      if (linked.status !== 0 && /Cannot check out .*symlinked folder/.test(linked.stdout + linked.stderr) && !/remove the pack/.test(linked.stdout + linked.stderr)
         && lstatSync(join(inst, PACK_DIR)).isSymbolicLink() && readFileSync(join(inst, PACK_FILE), 'utf-8') === mine && versionOf(inst) === installedVersion) {
         pass('a release that writes into a symlinked pack folder is refused, and the link stays (#5951)');
       } else {

@@ -3064,12 +3064,17 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
     throw refuse(`could not be read (${err.message})`, err);
   }
   if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
+  // .native gives the on-disk letter case, which can differ from the one typed,
+  // but not every volume supports it.
+  const real = (p) => { try { return realpathSync.native(p); } catch { return realpathSync(p); } };
+  // Resolved outside the loop's catch: failing here must stop the update.
+  const checkout = real(root);
+  const base = realpathSync(dataRoot);
   const found = [];
   for (const [key, packs] of Object.entries(lock.checkouts)) {
-    // Records are grouped by the checkout's path from the data root. .native
-    // gives the on-disk letter case, which can differ from the one typed.
+    // Records are grouped by the checkout's path from the data root.
     let here = false;
-    try { here = realpathSync.native(resolve(realpathSync(dataRoot), key)) === realpathSync.native(root); } catch { /* that checkout is gone */ }
+    try { here = real(resolve(base, key)) === checkout; } catch { /* not a folder that resolves, so not this one */ }
     if (!here) continue;
     for (const [id, record] of Object.entries(packs)) {
       if (!isObject(record?.files)) throw refuse(`has an invalid record for pack "${id}"`);
@@ -3097,7 +3102,14 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
  */
 export function protectedPackFiles(packFiles, otherPaths, root = ROOT) {
   const stat = (file) => lstatSync(join(root, ...file.split('/')), { bigint: true, throwIfNoEntry: false });
-  const existing = packFiles.filter((file) => stat(file));
+  const existing = packFiles.filter((file) => {
+    try {
+      return stat(file);
+    } catch (err) {
+      if (err?.code === 'ENOTDIR') return false; // the pack folder is a file now
+      throw err;
+    }
+  });
   if (existing.length === 0) return { existing, aliases: [] };
   const known = new Set(existing);
   // A filesystem without file ids reports 0 for all of them, which identifies nothing.
@@ -3131,7 +3143,7 @@ export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles,
     const below = `${foldedPath(link)}/`;
     const written = upstreamFiles.find((file) => !preserved.has(file) && foldedPath(file).startsWith(below));
     if (written) {
-      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, or remove the pack, then run the update again.`;
+      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, then run the update again.`;
     }
   }
   return null;
