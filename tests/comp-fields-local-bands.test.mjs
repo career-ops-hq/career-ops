@@ -57,6 +57,9 @@ test('a period after a plus belongs to the next item', () => {
   // A plus set against the figure does not separate it from its period.
   assert.equal(parseCompText('€3.000+ al mes').min, 36000);
   assert.equal(parseCompText('€3.000+ brutto pro Monat').min, 36000);
+  // Nor does a spaced one when nothing but the period follows it.
+  assert.equal(parseCompText('€3.000 + al mes, paid weekly').min, 36000);
+  assert.equal(parseCompText('€45.000 + al año, paid monthly').min, 45000);
 });
 
 test('"pcm" follows a figure grouped with a space that has decimals, or with a thin space', () => {
