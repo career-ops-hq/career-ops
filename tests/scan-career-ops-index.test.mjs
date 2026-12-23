@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import {
   INDEX_MAX_SEARCHES, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
 } from '../lib/career-ops-index.mjs';
@@ -755,7 +755,9 @@ test('--verify: an undecided offer goes on the recheck list even when the held l
 
 test('--verify: a scan stopped while it waits for the held list loses no undecided or held offer', () => {
   const { result, recheck } = runVerify({ FAKE_AT_HELD_LOCK: 'stop' });
-  assert.notEqual(result.status, 0, describeSpawn(result));
+  // Windows reports a killed process as exit 1, with no signal.
+  if (process.platform === 'win32') assert.ok(exitedNonZero(result), describeSpawn(result));
+  else assert.equal(result.signal, 'SIGKILL', describeSpawn(result));
   assert.deepEqual(recheckUrls(recheck), [STORED.url, UNDECIDED_URL], describeSpawn(result));
 });
 
