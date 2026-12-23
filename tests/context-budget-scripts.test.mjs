@@ -39,6 +39,13 @@ test('a character outside the basic plane counts once', () => {
   // U+20000 is a Han character and U+10400 a letter; each is two UTF-16 units.
   assert.equal(estimateTokens('\u{20000}'.repeat(100)), 100);
   assert.equal(estimateTokens('\u{10400}'.repeat(100)), 50);
+  // A musical symbol, neither a letter nor an emoji.
+  assert.equal(estimateTokens('\u{1d11e}'.repeat(100)), 25);
+});
+
+test('an emoji and the Japanese length mark are a token each', () => {
+  assert.equal(estimateTokens('\u{1f600}'.repeat(100)), 100);
+  assert.equal(estimateTokens('スーパー'.repeat(100)), 400);
 });
 
 test('a Chinese prompt that does not fit is over budget, and the window named is enough', () => {
