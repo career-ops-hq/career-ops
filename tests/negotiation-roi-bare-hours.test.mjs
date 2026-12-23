@@ -56,6 +56,9 @@ test('the second unit may be left out wherever the clause ends or goes on', () =
     'Cut processing from 8 hours to 2 every 2-3 days.',
     'Cut processing from 8 hours to 2 every two to three weeks.',
     'Cut processing from 8 hours to 2 every 2 or 3 days.',
+    'Cut triage from 8 hours to 2, a 75% cut.',
+    'Cut triage from 8 hours to 2, saving $3,000 a month.',
+    'Cut triage from 8 hours to 2 with 3x faster deploys.',
   ]) {
     assert.equal(verifyClaim(claim, line).verified, true, line);
   }
@@ -83,6 +86,17 @@ test('a bare second number that counts something else is not hours', () => {
     'Cut triage from 8 hours to 2-and-a-half.',
     'Cut triage from 8 hours to 2½.',
     'Cut triage from 8 hours to 2 1/2.',
+    'Cut triage from 8 hours to 2 and 3/4 hours.',
+    'Cut triage from 8 hours to 2 and three quarters.',
+    'Cut triage from 8 hours to 2 and 30 minutes.',
+    'Cut triage from 8 hours to 2 and ¾ hours.',
+    'Moved 8 hours of work to 2; three engineers took the rest.',
+    'Moved 8 hours of work to 2 and another 3 engineers.',
+    'Moved 8 hours of work to 2 and then 3 engineers.',
+    'Moved 8 hours of work to 2, 3 and 4 person teams.',
+    'Moved 8 hours of on-call to 2 with over a dozen engineers.',
+    'Moved 8 hours of on-call to 2 every week across 3 teams.',
+    'Moved 8 hours of on-call to 2 every 1.5 days with 3 engineers.',
     'Cut triage from 8 hours to 2:30.',
     'Cut triage from 8 hours to 2 days.',
     'Cut triage from 8 hours to 2 minutes.',

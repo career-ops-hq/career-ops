@@ -130,23 +130,29 @@ const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)?\b/gi;
 
 // The same phrase in cv.md with no unit on the second number ("8 hours to 2").
-// The gate reads that number as hours only when nothing after it says what else
-// it counts: the clause ends there, or a connecting word follows. "8 hours to 2
-// engineers" and "8 hours to 2,000 requests" are not a reduction to 2 hours, nor
-// is "to 2:30". A count after the connecting word ("to 2 with 3 engineers", "to 2
-// and three person teams") can mean the 2 counts the same things, so it fails
-// too, unless a span of time follows it ("to 2 every two weeks", "every 12
-// hours", "every 1.5 days", "every one-and-a-half days", "every 2-3 days", "a
-// three-day sprint"). The count is read whole, so "1.5" and "twenty-one" are
-// not cut to "1" and "twenty" with ".5" or "-one" left over, and it is a word of
-// its own: "3D printing" holds no count, while "three-person teams" does. A
-// fraction right after the second number ("to 2 and a half") means it is not 2.
+// The gate reads that number as hours only when nothing in the rest of the
+// sentence can make it count something else:
+// - the clause ends right after it, or a connecting word follows ("by", "with").
+//   "8 hours to 2 engineers", "to 2,000 requests" and "to 2:30" fail;
+// - no fraction follows it: "to 2 and a half", "to 2 and 3/4" are not 2;
+// - no count follows "and" right after it: "to 2 and 30 minutes" is 2.5 hours,
+//   and "to 2 and 3 person teams" counts teams;
+// - no other count comes later in the sentence ("to 2 with 3 engineers", "to 2
+//   and another 3 engineers", "to 2, 3 and 4 person teams"), except a span of
+//   time ("every 12 hours", "every 1.5 days", "every one-and-a-half days",
+//   "every 2-3 days", "a three-day sprint"), a percentage or an amount of money.
+// A sentence that fails reads as it did before, when the second unit was
+// required. Counts are read whole, so "1.5" and "twenty-one" are not cut to "1"
+// and "twenty", and a count is a word of its own: "3D printing" holds none,
+// while "three-person teams" does.
 const WHOLE_COUNT = String.raw`(?:\d+(?:[.,]\d+)*(?![.,]?\d)\b|${NUMBER_WORD}(?:-${NUMBER_WORD})*\b(?!-${NUMBER_WORD}\b))`;
-const FRACTION_TAIL = String.raw`(?:[\s-]+and[\s-]+(?:an?|one|two|three)[\s-]+(?:half|halves|quarters?|thirds?)\b|\s*\/\s*\d+|\s*[½¼¾⅓⅔⅛])`;
+const FRACTION_TAIL = String.raw`(?:[\s-]+and[\s-]+(?:(?:an?|one|two|three|\d+)[\s-]+(?:half|halves|quarters?|thirds?)\b|\d+\s*[/⁄]\s*\d+|[½¼¾⅓⅔⅛])|\s*[/⁄]\s*\d+|\s*[½¼¾⅓⅔⅛])`;
 const RANGE_TAIL = String.raw`(?:\s*[-–—]\s*|\s+(?:to|or)\s+)${WHOLE_COUNT}`;
 const TIME_SPAN = String.raw`(?:minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|quarters?|years?)`;
-const COUNT_AFTER = String.raw`\s+(?:an?\s+)?${WHOLE_COUNT}(?!(?:${FRACTION_TAIL}|${RANGE_TAIL})?(?:\s+of)?[\s-]+${TIME_SPAN}\b)`;
-const CV_BARE_HOURS_RE = new RegExp(String.raw`(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?!${FRACTION_TAIL})(?=\s*(?:$|[;!?)]|:(?!\d)|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and)\b(?!${COUNT_AFTER}))`, 'gi');
+// A count that is not a span of time, a percentage or money, anywhere later in
+// the sentence: the regex runs on one sentence of cvSentences() at a time.
+const OTHER_COUNT_LATER = String.raw`[^\n]*?(?<![\w.,/⁄$€£¥–—-])${WHOLE_COUNT}(?!(?:${FRACTION_TAIL}|${RANGE_TAIL})?(?:(?:\s+of)?[\s-]+${TIME_SPAN}\b|\s*%|\s+per\s*cent\b|\s+percent\b))`;
+const CV_BARE_HOURS_RE = new RegExp(String.raw`(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?!${FRACTION_TAIL}|\s+and\s+(?:an?\s+)?${WHOLE_COUNT})(?=\s*(?:$|[;!?)]|:(?!\d)|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and)\b)(?!${OTHER_COUNT_LATER})`, 'gi');
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
