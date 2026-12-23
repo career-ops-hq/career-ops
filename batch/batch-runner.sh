@@ -1584,6 +1584,23 @@ blacklist_hold_line() {
   ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
 }
 
+# Move what an offer's last attempt left unmerged out of the way. A report the
+# tracker links to stays where it is, and so does one another offer holds:
+# older runners reused a failed number.
+set_aside_last_attempt() {
+  local id="$1" report_num last_num keep_report=false
+  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
+    report_num="$last_num"
+    if report_num_shared "$last_num"; then
+      report_num="none"
+    elif report_in_tracker "$last_num"; then
+      keep_report=true
+    fi
+    quarantine_attempt_artifacts "rerun-$last_num"
+  fi
+}
+
 # Process a single offer
 process_offer() {
   local id="$1" url="$2" source="$3" notes="$4"
@@ -1627,20 +1644,9 @@ process_offer() {
   # The same for an ordinary rerun: the new number replaces the old one in the
   # state row, and merge-tracker.mjs would then accept the refused attempt's
   # row. An attempt cut off with its runner is run again too, so what it left
-  # unmerged goes with it. A report the tracker links to stays where it is, and
-  # so does one another offer holds: older runners reused a failed number.
-  local report_num last_num keep_report=false
-  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
-  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
-    report_num="$last_num"
-    if report_num_shared "$last_num"; then
-      report_num="none"
-    elif report_in_tracker "$last_num"; then
-      keep_report=true
-    fi
-    quarantine_attempt_artifacts "rerun-$last_num"
-    keep_report=false
-  fi
+  # unmerged goes with it.
+  local report_num
+  set_aside_last_attempt "$id"
 
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
@@ -3212,6 +3218,17 @@ main() {
   fi
 
   # Merge tracker additions
+  #
+  # An offer this run was about to start can still hold what an interrupted run
+  # left unfinished. Starting it moves that aside, so after an early stop do the
+  # same here, or the merge below would put the unfinished row in the tracker.
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    for (( i = done_jobs; i < pending_count; i++ )); do
+      case "$(get_status "${pending_ids[$i]}")" in
+        processing|rate_limited) set_aside_last_attempt "${pending_ids[$i]}" ;;
+      esac
+    done
+  fi
   merge_tracker
 
   # Print summary

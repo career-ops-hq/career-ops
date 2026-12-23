@@ -136,9 +136,9 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 ./batch/batch-runner.sh --resume-paused
 ```
 
-If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. Workers already running finish, and their results are merged. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before you run the same command again: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
+If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. In a parallel run, workers that finish within about a second of each other have no known order, so the count is approximate there. Workers already running finish, and their results are merged. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before you run the same command again: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
 
-Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
+Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. After 3 failures in a row, the same happens for the cut-off offers the run did not get to. Files named after a report number that another offer also holds stay where they are.
 
 A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a previous run crashed, the stale lock is detected and removed automatically.
 
