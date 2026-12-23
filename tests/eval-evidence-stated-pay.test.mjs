@@ -63,6 +63,10 @@ test('the figure is compared by value, not by spelling', () => {
     ['Grade 7 106,086 - 118,816 AUD', '106,086 - 118,816 AUD'],
     ['Ward Manager\n£31,000 - £41,000\nLiverpool', '£31,000/year - £41,000/year'],
     ['A$90,000 plus super', '90,000 AUD'],
+    ['NZ$90,000 plus super', '$90,000'],
+    ['Paid to us $90,000 a year', 'CAD 90,000'],
+    ['US $90,000 annually', 'USD 90,000 per year'],
+    ['£31,000 - £41,000 per annum, paid monthly', '£31,000/yr - £41,000/yr'],
   ]) assertKept(posting, bullet(figure));
 });
 
@@ -100,11 +104,22 @@ test('another currency, or money of another kind, does not confirm a pay figure'
   assertUnknown('£50,000 a year', bullet('€50,000'));
   assertUnknown('You will run a $500,000 budget.', bullet('$500,000'));
   assertUnknown('$1,500 sign-on bonus', bullet('$1,500 a week'));
+  // A dollar with its country is that dollar.
+  assertUnknown('Package A$90,000 annually', bullet('USD 90,000'));
+  assertUnknown('Package USD 90,000 annually', bullet('A$90,000'));
+  // What is said of a range is said of both its ends.
+  assertUnknown('$1,500 - $2,000 sign-on bonus', bullet('$1,500'));
+  assertUnknown('Budget: $1,500 - $2,000', bullet('$2,000'));
+});
+
+test('another pay period does not confirm a pay figure', () => {
+  assertUnknown('£10.72 p/h which is paid weekly', bullet('£10.72 per year'));
+  assertUnknown('£400 - £500 per day', bullet('£400 - £500 a week'));
 });
 
 test('both ends of a range are looked up, with a period behind the first one too', () => {
   const posting = 'Ward Manager\n£31,000 - £41,000\nLiverpool';
-  for (const figure of ['£31,000 - £99,000', '£31,000/year - £99,000/year', '£31,000 per annum to £99,000 per annum', '£31,000 p.a. - £99,000 p.a.']) {
+  for (const figure of ['£31,000 - £99,000', '£31,000/year - £99,000/year', '£31,000 per annum to £99,000 per annum', '£31,000 p.a. - £99,000 p.a.', '£31,000 p/h - £99,000 p/h', '£31,000 annually - £99,000 annually']) {
     assertUnknown(posting, bullet(figure));
   }
 });
