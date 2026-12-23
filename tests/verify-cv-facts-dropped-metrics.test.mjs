@@ -23,3 +23,7 @@ test('both ends of a range count, in either order', () => {
   assert.deepEqual(droppedMetricClaims('Cut build time to 5 minutes from 10.', 'Cut build time from 10 to 5 minutes.'), []);
   assert.deepEqual(droppedMetricClaims('Cut build time to 5 minutes.', 'Cut build time from 10 to 5 minutes.'), ['10 minutes']);
 });
+
+test('the same number next to another word does not keep a metric', () => {
+  assert.deepEqual(droppedMetricClaims('Managed engineers across 3 teams.', 'Managed 3 engineers across 3 teams.'), ['3 engineers']);
+});

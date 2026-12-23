@@ -4488,18 +4488,19 @@ export function auditClaims(targetText, sourceText, config = {}) {
  */
 export function droppedMetricClaims(rewriteText, originalText) {
   // Both ends of an original "3-5 engineers" count; the plain read keeps only the second.
-  const dropped = new Set([
-    ...auditClaims(originalText, rewriteText).invented,
-    ...auditClaims(spellRanges(originalText), rewriteText).invented,
+  const missing = text => new Set([
+    ...auditClaims(originalText, text).invented,
+    ...auditClaims(spellRanges(originalText), text).invented,
   ]);
-  // "to 5 minutes from 10" keeps the 10 minutes of "from 10 to 5 minutes": the
-  // number is still there and so is its unit.
-  const kept = sourceMetricClaims(rewriteText);
-  const rewriteWords = metricText(rewriteText).toLowerCase();
-  return [...dropped].filter(claim => {
-    const [, number, unit] = claim.match(/^(\S+)\s+(.+)$/u) || [];
-    return !(unit && kept.has(bareNumberKey(number)) && rewriteWords.includes(unit));
-  });
+  // A range the rewrite words another way keeps both ends: "3 to 5 engineers"
+  // and "to 5 minutes from 10" are read as "from 3 to 5 engineers" and "from 10
+  // to 5 minutes". A claim is dropped only if no reading of the rewrite has it.
+  const readings = [
+    rewriteText,
+    rewriteText.replace(/(?<![\p{L}\p{N}.,-])(?<!from\s)(\d[\d,.]*)\s+to\s+(?=\d)/gu, 'from $1 to '),
+    rewriteText.replace(/\bto\s+(\d[\d,.]*)\s+(\p{L}+)\s+from\s+(\d[\d,.]*)/gu, 'from $3 to $1 $2'),
+  ].map(missing);
+  return [...readings[0]].filter(claim => readings.every(reading => reading.has(claim)));
 }
 
 /**
