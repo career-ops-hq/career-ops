@@ -51,9 +51,9 @@ for (const field of FIELDS) {
 
 // ── Transitive ranges ────────────────────────────────────────────────
 // Every installed entry must satisfy the ranges its dependents declare in the
-// lock. A name in package.json's overrides is skipped: the override replaces the
-// range for every dependent (postcss is pinned for next too), so npm ci does
-// not compare the two.
+// lock. A name in package.json's overrides replaces the range for every
+// dependent (next asks for postcss 8.5.23, the override pins ^8.5.34), so the
+// installed version is compared against the override's range instead.
 
 const parseVersion = (value) => {
   // Anchored: trailing text ("1.2.3foo") is not a version, so the entry reads
@@ -119,8 +119,17 @@ const compareOne = (v, comparator) => {
     return cmpVersion(v, { nums: upper, pre: '0' }) < 0;
   }
   if (op === '' || op === '=') {
-    if (minor === null) return v.nums[0] === major;
-    if (patch === null) return v.nums[0] === major && v.nums[1] === minor;
+    // An x-range is two npm bounds: "1.2" is ">=1.2.0 <1.3.0-0" and "1" is
+    // ">=1.0.0 <2.0.0-0". So a prerelease below the lower bound is outside it
+    // even when another comparator in the set names that prerelease.
+    if (minor === null) {
+      return cmpVersion(v, { nums: [major, 0, 0], pre: null }) >= 0
+        && cmpVersion(v, { nums: [major + 1, 0, 0], pre: '0' }) < 0;
+    }
+    if (patch === null) {
+      return cmpVersion(v, { nums: [major, minor, 0], pre: null }) >= 0
+        && cmpVersion(v, { nums: [major, minor + 1, 0], pre: '0' }) < 0;
+    }
     return cmpVersion(v, base) === 0;
   }
   // A partial bound stops where the named part stops: ">1.2" is ">=1.3.0" and
@@ -212,6 +221,10 @@ ok(satisfies('1.5.0', '>1') === false && satisfies('2.0.0', '>1') === true, '>1 
 ok(satisfies('1.2.9', '<=1.2') === true && satisfies('1.3.0', '<=1.2') === false, '<=1.2 stops before 1.3.0');
 ok(satisfies('1.2.9', '>1.2') === false && satisfies('1.3.0', '>1.2') === true, '>1.2 starts at 1.3.0');
 ok(satisfies('1.5.0', '=1') === true, '=1 matches any 1.x');
+ok(satisfies('1.2.0-beta.1', '1.2 >=1.2.0-beta.0') === false, 'an x-range lower bound excludes its own prereleases');
+ok(satisfies('1.2.0', '1.2 >=1.2.0-beta.0') === true, 'the stable release still matches the x-range');
+ok(satisfies('1.2.5', '1.2') === true && satisfies('1.3.0', '1.2') === false, '1.2 is >=1.2.0 <1.3.0-0');
+ok(satisfies('1.2.0-beta.1', '1.2') === false, 'a prerelease below 1.2.0 is outside 1.2');
 ok(satisfies('1.0.0', '*') === true && satisfies('1.0.0-beta.1', '*') === false, '* matches releases but not prereleases');
 ok(satisfies('1.0.0', '') === true && satisfies('1.0.0-beta.1', '') === false, 'an empty range matches releases but not prereleases');
 ok(satisfies('1.2.3foo', '^1.2.3') === null, 'trailing text after a version is unreadable, not 1.2.3');
@@ -234,7 +247,24 @@ const installedFor = (from, name) => {
   }
 };
 
-const overridden = new Set(Object.keys(pkg.overrides ?? {}));
+// npm overrides replace the range of every edge for that name. A string
+// override is the range every dependent now has to satisfy; "$name" means the
+// range web/package.json declares for `name`. Other override forms (the
+// nested object) are not read here and keep the old skip.
+const overrideRanges = new Map();
+for (const [name, spec] of Object.entries(pkg.overrides ?? {})) {
+  if (typeof spec !== 'string') continue;
+  const ref = /^\$([^$]+)$/.exec(spec.trim());
+  const range = ref ? (pkg.dependencies?.[ref[1]] ?? pkg.devDependencies?.[ref[1]] ?? null) : spec;
+  if (range === null) {
+    fail(`overrides.${name} refers to $${ref[1]} but web/package.json declares no dependency of that name`);
+    continue;
+  }
+  overrideRanges.set(name, range);
+}
+const overridden = new Set([...Object.keys(pkg.overrides ?? {}), ...overrideRanges.keys()]);
+ok(overrideRanges.get('postcss') === pkg.devDependencies?.postcss, 'overrides.postcss "$postcss" resolves to the declared range');
+ok(satisfies('8.5.20', overrideRanges.get('postcss')) === false, 'an older postcss does not satisfy the override range');
 let compared = 0;
 let unsupported = 0;
 
@@ -242,7 +272,8 @@ for (const [key, entry] of Object.entries(lock.packages ?? {})) {
   if (key === '') continue;
   for (const field of ['dependencies', 'optionalDependencies']) {
     for (const [name, range] of Object.entries(entry[field] ?? {})) {
-      if (overridden.has(name)) continue;
+      if (overridden.has(name) && !overrideRanges.has(name)) continue;
+      const effective = overrideRanges.get(name) ?? range;
       const installed = installedFor(key, name);
       if (!installed) {
         // A missing optional (another platform's binary, or a name the same
@@ -253,9 +284,9 @@ for (const [key, entry] of Object.entries(lock.packages ?? {})) {
         continue;
       }
       compared++;
-      const verdict = satisfies(installed.version, range);
+      const verdict = satisfies(installed.version, effective);
       if (verdict === null) { unsupported++; continue; }
-      if (!verdict) fail(`${key} requires ${name}@${range} but web/package-lock.json installs ${installed.version}`);
+      if (!verdict) fail(`${key} requires ${name}@${range}${effective !== range ? ` (override ${effective})` : ''} but web/package-lock.json installs ${installed.version}`);
     }
   }
 }
