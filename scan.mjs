@@ -6875,17 +6875,6 @@ async function main() {
     pipelined = await appendToPipeline(verifiedOffers);
     await appendToScanHistory(verifiedOffers, date);
   }
-  // Map offers --verify could not decide: checked again on the next scans
-  // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
-  if (!dryRun && indexRecheck) {
-    try {
-      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
-      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
-    } catch (err) {
-      indexRecheckFailed = true;
-      console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
-    }
-  }
   // The Map's offers past index_per_company: kept for --index-held-add, never
   // dropped (the Map only sends what is new since the last read).
   // An offer held by an earlier scan can come back in a later one (a search
@@ -6919,6 +6908,19 @@ async function main() {
   }));
   // Only a list with offers this scan held back has to be read again.
   const indexHeldLost = !indexHeldSaved && indexHeldJobs.length > 0;
+  // Map offers --verify could not decide: checked again on the next scans
+  // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
+  // After the held list: an offer from this list that was held back and not
+  // saved there stays here, and this read is asked for again.
+  if (!dryRun && indexRecheck && !indexHeldLost) {
+    try {
+      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
+      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
+    } catch (err) {
+      indexRecheckFailed = true;
+      console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
+    }
+  }
   // Where each Map search stands, once its offers are saved: a search read
   // to its end moves to the catalog's time; one cut short keeps its bound
   // and the cursor to go on from, so nothing it did not read is skipped.
@@ -6933,9 +6935,11 @@ async function main() {
       // no place yet are added, to the file as it is now: another scan may have
       // saved its own since this one started. This scan's go first, as the file
       // holds a limited number and keeps the first ones.
-      const stored = readIndexState(DATA_ROOT).searches ?? {};
+      // A file with only the one date for all searches has these covered.
+      const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
+      const stored = searches ?? {};
       const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if (Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      if ((searches || !lastBuiltAt) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }

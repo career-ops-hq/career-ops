@@ -402,6 +402,9 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   const own = { ...others, '[["query","Engineer*"]]': { since: '2026-11-20T00:00:00Z' } };
   const again = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: own } });
   assert.deepEqual(again.savedState, { consent: 'yes', searches: own });
+  // One date for all searches, from before each had its own: it covers these.
+  const single = { consent: 'yes', last_catalog_built_at: '2026-11-20T00:00:00Z' };
+  assert.deepEqual(runScan({ index: 'on', args: ['--json'], dirs, state: single }).savedState, single);
   // The file holds 200 searches. When it is full, this scan's own is still kept.
   const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
   const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
@@ -626,6 +629,17 @@ test('index_per_company: held offers that could not be saved are not called save
   // The company's kept offer is in the pipeline now, so this one fits under the limit.
   assert.equal(`${pipeline}${heldAfter ?? ''}`.split(MORE_URL).length, 2, describeSpawn(again));
   assert.equal(pipeline.split(NEW_URL).length, 2);
+});
+
+test('index_per_company: a rechecked offer held back stays on the recheck list when the held list cannot be saved', () => {
+  const row = JSON.stringify({ company: 'BigCo', title: 'ML Engineer', url: 'https://jobs.example.com/bigco/old', location: 'Remote', held_on: '2026-12-01' });
+  const scan = { index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], files: { 'data/.career-ops-map-recheck.jsonl': `${row}\n` } };
+  const lost = runScan({ ...scan, extraEnv: { FAKE_HELD_FULL_ONCE: '1' } });
+  assert.match(lost.result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/, describeSpawn(lost.result));
+  assert.equal(lost.recheck, `${row}\n`);
+  const saved = runScan(scan);
+  assert.match(saved.held ?? '', /bigco\/old/, describeSpawn(saved.result));
+  assert.equal(saved.recheck, null, 'the held list has it now');
 });
 
 test('remote without a country is marked when the user names a place', () => {
