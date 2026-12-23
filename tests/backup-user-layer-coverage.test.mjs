@@ -76,7 +76,7 @@ test('a config folder that cannot be read fails that file and still copies the r
   const dest = join(tmp, 'locked-backup');
   let result;
   try {
-    result = spawnSync(process.execPath, [join(ROOT, 'backup.mjs'), '--dest', dest], {
+    result = spawnSync(process.execPath, [join(ROOT, 'backup.mjs'), '--dest', dest, '--json'], {
       cwd: ROOT,
       encoding: 'utf-8',
       timeout: 60_000,
@@ -91,6 +91,9 @@ test('a config folder that cannot be read fails that file and still copies the r
   }
   assert.equal(result.status, 1, describeSpawn(result));
   assert.ok(existsSync(join(dest, 'cv.md')), 'cv.md is still copied');
+  // The benchmark file itself is reported, not dropped from the list unseen.
+  const failure = JSON.parse(result.stdout).failed.find((f) => f.path === 'config/benchmarks.yml');
+  assert.match(failure?.error ?? '', /EACCES/, describeSpawn(result));
 });
 
 test('the fact-check file is not copied, so a restore cannot bring back an allowance', () => {
