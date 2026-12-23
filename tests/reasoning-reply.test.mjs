@@ -63,14 +63,26 @@ test('splitReasoning() takes the reasoning out of the reply', () => {
   assert.deepEqual(splitReasoning('<think>\nHm.\n</think>\n\nAnswer\n'), { reasoning: 'Hm.', answer: 'Answer\n' });
   assert.deepEqual(splitReasoning('<think>a</think><think>b</think>Answer'), { reasoning: 'a\n\nb', answer: 'Answer' });
   // The chat template opened the tag in the prompt.
-  assert.deepEqual(splitReasoning('Hm.\n</think>\n\nAnswer'), { reasoning: 'Hm.', answer: 'Answer' });
+  for (const [reasoning, gap] of [
+    ['Hm.', '\n</think>\n\n'], ['Hm. Done', '</think>\n'], ['Hm. Done', '</think>'],
+    // Reasoning may show the tags as well, or open a code block and never close it.
+    ['I end with `</think>`, not <think>x</think>.', '</think>\n'], ['```\ndraft\n```\nOk', '</think>\n'], ['```\ndraft', '\n</think>\n\n'],
+  ]) {
+    assert.deepEqual(splitReasoning(`${reasoning}${gap}\`\`\`html\n<p>\n\`\`\``), { reasoning, answer: '```html\n<p>\n```' });
+  }
   // Never closed: there is no answer.
   assert.deepEqual(splitReasoning('<think>Hm.'), { reasoning: 'Hm.', answer: '' });
-  // Not reasoning: no tag, a tag the answer quotes, no content at all.
-  for (const text of [' Answer\n', 'Close it with `</think>`.', 'Use <think>x</think> here.']) {
+  // Not reasoning: no tag, or tags the answer shows.
+  for (const text of [
+    ' Answer\n', 'Close it with `</think>`.', 'Use <think>x</think> here.',
+    'Answer\n```xml\n<think>\nexample\n</think>\n```\nTail', 'Answer\n~~~\n</think>\n~~~\nTail',
+  ]) {
     assert.deepEqual(splitReasoning(text), { reasoning: '', answer: text });
   }
-  assert.deepEqual(splitReasoning(undefined), { reasoning: '', answer: '' });
+  // Not text: String() would make "[object Object]" or "false" of it.
+  for (const content of [undefined, null, false, ['Answer'], [{ type: 'text', text: 'Answer' }]]) {
+    assert.deepEqual(splitReasoning(content), { reasoning: '', answer: '' });
+  }
 });
 
 for (const [name, engine, reply] of [
@@ -78,6 +90,7 @@ for (const [name, engine, reply] of [
   ['openai-eval, reasoning in the content', 'openai', sse(delta({ content: `<think>\n${DRAFT}\n</think>\n\n${ANSWER}` }), STOP)],
   ['ollama-eval, reasoning in the content', 'ollama', ndjson(`<think>\n${DRAFT}\n</think>\n\n${ANSWER}`)],
   ['ollama-eval, only the closing tag', 'ollama', ndjson(`${DRAFT}\n</think>\n\n${ANSWER}`)],
+  ['openai-eval, only the closing tag, at the end of a line', 'openai', sse(delta({ content: `${DRAFT}</think>\n${ANSWER}` }), STOP)],
 ]) {
   test(`${name}: the answer's verdict is saved`, () => {
     const { status, out, reports, rows } = evaluate(engine, reply);
@@ -101,22 +114,34 @@ test('a reply that is all reasoning is not saved as an evaluation', () => {
   }
 });
 
+const HTML = '<!DOCTYPE html><html><body><h1>Test Candidate</h1></body></html>';
+const REPORT = `**Score:** 4.4/5\n**Decision:** Apply\n**Legitimacy:** High Confidence\n\n${['Role', 'Match', 'Level', 'Comp', 'Plan', 'Interview', 'Legitimacy']
+  .map((name, i) => `## ${'ABCDEFG'[i]}) ${name}\nThe posting and the CV both name Go services, so this part is covered.`).join('\n\n')}\n`;
+const whole = (content) => JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+const tailor = (content) => run('openai-tailor.mjs', whole(content), (dir) => [
+  '--url', 'http://localhost:1234/v1', '--model', 'test-model', '--jd', join(dir, 'jd.txt'), '--report', join(dir, 'report.md')]);
+const openrouter = (content) => run('openrouter-runner.mjs', whole(content), () => [
+  'eval', 'Acme is hiring a Backend Engineer to build and run its payments APIs in Go. '.repeat(4)]);
+
 test('openai-tailor saves the CV without the reasoning', () => {
-  const html = '<!DOCTYPE html><html><body><h1>Test Candidate</h1></body></html>';
-  const content = `<think>\nThe candidate has gaps in 2021. I will not mention them.\n</think>\n\n\`\`\`html\n${html}\n\`\`\``;
-  const { status, out, html: saved } = run('openai-tailor.mjs', JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }), (dir) => [
-    '--url', 'http://localhost:1234/v1', '--model', 'test-model', '--jd', join(dir, 'jd.txt'), '--report', join(dir, 'report.md')]);
+  const { status, out, html } = tailor(`<think>\nThe candidate has gaps in 2021. I will not mention them.\n</think>\n\n\`\`\`html\n${HTML}\n\`\`\``);
   assert.equal(status, 0, out);
-  assert.deepEqual(saved.map((text) => text.trim()), [html]);
+  assert.deepEqual(html.map((text) => text.trim()), [HTML]);
 });
 
 test('openrouter-runner reads the score of the answer', () => {
-  const blocks = ['Role', 'Match', 'Level', 'Comp', 'Plan', 'Interview', 'Legitimacy']
-    .map((name, i) => `## ${'ABCDEFG'[i]}) ${name}\nThe posting and the CV both name Go services, so this part is covered.`).join('\n\n');
-  const content = `<think>\nDraft score: 2.1/5.\n</think>\n\n**Score:** 4.4/5\n**Decision:** Apply\n**Legitimacy:** High Confidence\n\n${blocks}\n`;
-  const { status, out, reports, rows } = run('openrouter-runner.mjs', JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }), () => [
-    'eval', 'Acme is hiring a Backend Engineer to build and run its payments APIs in Go. '.repeat(4)]);
+  const { status, out, reports, rows } = openrouter(`<think>\nDraft score: 2.1/5.\n</think>\n\n${REPORT}`);
   assert.equal(status, 0, out);
   assert.match(rows[0], /\t4\.4\/5\t/);
   assert.doesNotMatch(reports[0], /Draft score/);
+});
+
+test('content that is not text is an empty reply, and nothing is saved', () => {
+  const cv = tailor([{ type: 'text', text: HTML }]);
+  assert.equal(cv.status, 1, cv.out);
+  assert.deepEqual(cv.html, []);
+  // An array of one string reads as a full report once it is made text.
+  const evaluation = openrouter([REPORT]);
+  assert.match(evaluation.out, /Empty response/);
+  assert.deepEqual([evaluation.reports, evaluation.rows], [[], []]);
 });
