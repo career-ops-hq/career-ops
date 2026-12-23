@@ -652,11 +652,12 @@ release_state_lock() {
 # between it could leave a lock directory without an owner, which no later run
 # removes.
 run_with_state_lock() {
-  local status=0
+  # A caller that holds the stop itself acts on it when it is done.
+  local status=0 held="${HOLD_STOP:-0}"
   HOLD_STOP=1
   run_state_locked "$@" || status=$?
-  HOLD_STOP=0
-  if [[ "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
+  HOLD_STOP="$held"
+  if [[ "$held" == "0" && "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
   return "$status"
 }
 
@@ -1254,26 +1255,36 @@ reconcile_recovery_records() {
 # succeeded, so a human gate must stop and surface the persistence failure
 # (found under --parallel 5 on Git Bash/Windows: ~47 of 50 jobs silently
 # dropped in one run from exactly this before the retry+recovery-log fix).
+# A stop waits for it: a finished evaluation whose write failed still gets its
+# recovery record, or the next run would pay for the offer again.
 update_state_retrying() {
-  local attempt=0
+  local attempt=0 status=1 held="${HOLD_STOP:-0}"
   local max_attempts=3
+  HOLD_STOP=1
   while (( attempt < max_attempts )); do
     if update_state "$@"; then
-      return 0
+      status=0
+      break
     fi
     attempt=$((attempt + 1))
+    # No time to retry once a stop is waiting: go straight to the record.
+    if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
     if (( attempt < max_attempts )); then
       echo "    ⚠️  State update failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
-      sleep 2
+      sleep 2 || true
     fi
   done
-  if append_recovery_record "$@"; then
-    echo "    ⚠️  State update failed after $max_attempts attempts — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
-  else
-    echo "    ❌ State update failed after $max_attempts attempts AND recovery-record write also failed — offer id=$1 status=$3 was NOT recorded anywhere. It will be retried as pending next run." >&2
-    return 2
+  if (( status != 0 )); then
+    if append_recovery_record "$@"; then
+      echo "    ⚠️  State update failed after $attempt attempt(s) — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
+    else
+      echo "    ❌ State update failed after $attempt attempt(s) AND recovery-record write also failed — offer id=$1 status=$3 was NOT recorded anywhere. It will be retried as pending next run." >&2
+      status=2
+    fi
   fi
-  return 1
+  HOLD_STOP="$held"
+  if [[ "$held" == "0" && "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
+  return "$status"
 }
 
 is_rate_limit_log() {
