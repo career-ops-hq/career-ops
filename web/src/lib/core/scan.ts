@@ -14,7 +14,7 @@ import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
 import { stopChildOn } from "./child-stop.mjs";
-import { datedOffers, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedBoardsSinceDays, scannerSourceListsOffers } from "./saved-boards.mjs";
+import { datedOffers, receiptUndatedCount, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedBoardsSinceDays, scannerSourceListsOffers } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -496,7 +496,8 @@ async function runSavedBoards(
     }));
     const coverage = savedBoardsCoverage(run.receipt);
     onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: coverage.unreachable });
-    return { offers, coverage, droppedNoDate };
+    // Undated postings scan.mjs dropped itself (--dated-only), plus any it let through.
+    return { offers, coverage, droppedNoDate: droppedNoDate + receiptUndatedCount(run.receipt) };
   } catch (err) {
     onEvent({ kind: "log", line: `${SAVED_BOARDS_LABEL}: ${err instanceof Error ? err.message : "scan failed"}` });
     onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: boards.length });

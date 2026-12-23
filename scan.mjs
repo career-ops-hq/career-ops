@@ -35,6 +35,7 @@
  *   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --core-only                  # core providers only: never load a provider plugin
+ *   node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
@@ -5364,7 +5365,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--core-only', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--core-only', '--dated-only', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5428,6 +5429,7 @@ const USAGE = `Usage:
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
   node scan.mjs --quiet                      # suppress the manifesto footer
   node scan.mjs --core-only                  # core providers only: never load a provider plugin
+  node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
   node scan.mjs --index-debug                # print the career-ops index requests without sending them, then exit
   node scan.mjs --index-consent yes          # turn the career-ops Map on (no turns it off); saves the answer and exits
   node scan.mjs --index-held                 # list the Map offers held back past index_per_company, then exit
@@ -5475,6 +5477,10 @@ async function main() {
   // --core-only: the zero-key providers in providers/ alone. No enabled
   // provider plugin is imported or initialized (Explore's free search, #9444).
   const coreOnly = args.includes('--core-only');
+  // --dated-only: a posting with no usable date is dropped before the dedupe,
+  // so it cannot claim a company+role key a dated posting needs. Off by
+  // default: scan.mjs keeps undated postings (Explore's search, #9444).
+  const datedOnly = args.includes('--dated-only');
   if (jsonMode) console.log = console.error.bind(console);
   const verify = args.includes('--verify');
   // Opt-in: on an anti-bot challenge (e.g. pracuj.pl Cloudflare wall), retry the
@@ -5540,8 +5546,13 @@ async function main() {
   // --posted-after also takes an exact UTC timestamp, so a caller holding a
   // rolling cutoff (Explore, #9444) has it applied before the company+role
   // dedupe, where an older posting could otherwise suppress a newer one.
-  const isValidIsoTimestamp = (s) =>
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(s) && isValidIsoDate(s.slice(0, 10)) && Number.isFinite(Date.parse(s));
+  // It must name the instant it spells: T24:00:00Z, which Date reads as the
+  // next midnight, is refused like a February 30.
+  const isValidIsoTimestamp = (s) => {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(s)) return false;
+    const ms = Date.parse(s);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === s.slice(0, 19);
+  };
   const postedAfter = requireValue('--posted-after');
   const postedBefore = requireValue('--posted-before');
   if (postedAfter != null && !isValidIsoDate(postedAfter) && !isValidIsoTimestamp(postedAfter)) {
@@ -5579,7 +5590,10 @@ async function main() {
   // one leaves an empty window: every dated posting is filtered out and the
   // run reports it as an ordinary "Filtered by posted date" count. Swapped
   // dates or a mistyped year are the same typo the checks above exist for.
-  if (effectiveAfter && postedBefore && effectiveAfter.slice(0, 10) > postedBefore) {
+  // Compared as instants: the lower bound's exact time against the upper
+  // date's last millisecond, so a same-day timestamp window stays valid.
+  const afterBoundMs = effectiveAfter ? Date.parse(effectiveAfter.length > 10 ? effectiveAfter : `${effectiveAfter}T00:00:00Z`) : NaN;
+  if (effectiveAfter && postedBefore && afterBoundMs > Date.parse(`${postedBefore}T23:59:59.999Z`)) {
     const lower = postedAfter === effectiveAfter ? `--posted-after ${postedAfter}` : `--since ${sinceDays} (from ${effectiveAfter})`;
     console.error(`Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match`);
     process.exit(1);
@@ -6079,6 +6093,7 @@ async function main() {
   let totalFilteredLocation = 0;
   let totalFilteredPostingAge = 0;
   let totalFilteredPostedDate = 0;
+  let totalFilteredUndated = 0;
   let totalFilteredSalary = 0;
   // Summary line and receipt total only, like totalFilteredDeclaredField:
   // scan-runs.tsv keeps its columns.
@@ -6447,6 +6462,11 @@ async function main() {
         }
         if (!postedDateFilter(job.postedAt, job.minAgeDays)) {
           totalFilteredPostedDate++;
+          st.age++;
+          continue;
+        }
+        if (datedOnly && !(typeof job.postedAt === 'number' && Number.isFinite(job.postedAt) && job.postedAt > 0)) {
+          totalFilteredUndated++;
           st.age++;
           continue;
         }
@@ -7512,6 +7532,8 @@ async function main() {
       // tell a short read from a complete one without parsing stdout.
       partial: [...partialTargets].map(([company, { source: _source, ...t }]) => ({ company, ...t })),
       ...(queryScoped.length ? { query_scoped: queryScoped } : {}),
+      // --dated-only: the undated postings dropped before the dedupe.
+      ...(datedOnly ? { filtered_undated: totalFilteredUndated } : {}),
       // portals.yml settings this run ignored because scan.mjs does not read
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.

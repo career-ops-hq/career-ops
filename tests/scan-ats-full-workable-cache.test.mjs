@@ -1,7 +1,7 @@
 // tests/scan-ats-full-workable-cache.test.mjs — the copy of Workable's job
 // feed: kept only after a complete read, revalidated with If-Modified-Since
 // on every run, read as stale when a request is refused before it started.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { pass, fail, ROOT } from './helpers.mjs';
 
 console.log('\nscan-ats-full — Workable feed copy');
 
-const { workableFeedCache, drainOrFailure } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+const { workableFeedCache, drainOrFailure, reapAbandonedDownloads } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
 const { createGzip } = await import('node:zlib');
 const { Writable } = await import('node:stream');
 const { loadWorkableFeed } = await import(pathToFileURL(join(ROOT, 'providers/workable.mjs')).href);
@@ -175,4 +175,24 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+// A scan stopped mid-download leaves its staging file; the next cache reclaims
+// it, but never a live scan's (#9444).
+{
+  const dir = mkdtempSync(join(tmpdir(), 'co-workable-reap-'));
+  try {
+    for (const name of ['workable.xml.gz.tmp-111', 'workable.xml.gz.tmp-222', `workable.xml.gz.tmp-${process.pid}`, 'workable.xml.gz', 'other.tmp-111']) writeFileSync(join(dir, name), 'x');
+    reapAbandonedDownloads(dir, 'workable.xml.gz.tmp-', (pid) => pid === 222);
+    const left = readdirSync(dir).sort();
+    check(
+      JSON.stringify(left) === JSON.stringify(['other.tmp-111', 'workable.xml.gz', `workable.xml.gz.tmp-${process.pid}`, 'workable.xml.gz.tmp-222'].sort()),
+      'an abandoned feed download is reclaimed; a live scan\'s staging file, this process\'s and the copy stay',
+      JSON.stringify(left),
+    );
+    reapAbandonedDownloads(join(dir, 'missing'), 'workable.xml.gz.tmp-');
+    pass('a missing cache folder is not an error');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

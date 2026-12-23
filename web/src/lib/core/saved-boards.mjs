@@ -102,24 +102,29 @@ export function savedBoardsPortalsYaml(filtersYaml, entries) {
  *   • added_offers: without it every saved board reads as empty;
  *   • '--core-only': an older scan.mjs refuses a flag it does not know;
  *   • posted_ms and a timestamp --posted-after: without them, the rolling
- *     "Posted within" cutoff cannot be held on the saved boards.
+ *     "Posted within" cutoff cannot be held on the saved boards;
+ *   • '--dated-only': without it an undated posting can claim a company+role
+ *     key before Explore drops it, hiding a dated posting with the same key.
  *
  * @param {string} src The text of the local scan.mjs.
  * @returns {boolean}
  */
 export function scannerSourceListsOffers(src) {
-  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp");
+  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp") && src.includes("'--dated-only'");
 }
 
 /** scan.mjs flags for the run. --dry-run is never optional, and --core-only
  *  keeps every enabled provider plugin from loading in the child. With
- *  cutoffMs, --posted-after carries the exact rolling cutoff, so scan.mjs
- *  applies it before its company+role dedupe: an older posting outside the
- *  window can then never suppress a newer one inside it. */
+ *  cutoffMs, --posted-after carries the exact rolling cutoff in place of
+ *  --since, so scan.mjs applies it before its company+role dedupe (an older
+ *  posting outside the window can never suppress a newer one inside it), and
+ *  no whole-day bound the child computes later, past a midnight, can narrow it. */
 export function savedBoardsArgs(sinceDays, cutoffMs) {
-  const args = ["--dry-run", "--json", "--quiet", "--core-only", "--since", String(savedBoardsSinceDays(sinceDays))];
-  if (Number.isFinite(cutoffMs)) args.push("--posted-after", new Date(/** @type {number} */ (cutoffMs)).toISOString());
-  return args;
+  // --dated-only: Explore lists dated postings only, and dropping the others
+  // before the dedupe keeps one from hiding a dated posting with its key.
+  const base = ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only"];
+  if (Number.isFinite(cutoffMs)) return [...base, "--posted-after", new Date(/** @type {number} */ (cutoffMs)).toISOString()];
+  return [...base, "--since", String(savedBoardsSinceDays(sinceDays))];
 }
 
 /** The "Posted within" window in whole days (7 when unset), as --since takes it
@@ -183,6 +188,13 @@ export function offersFromReceipt(receipt, { cutoffMs } = {}) {
 export function datedOffers(offers) {
   const dated = offers.filter((o) => ISO_DAY.test(o.postedAt));
   return { offers: dated, droppedNoDate: offers.length - dated.length };
+}
+
+/** The undated postings scan.mjs --dated-only dropped before its dedupe
+ *  (the receipt's filtered_undated), 0 when absent. */
+export function receiptUndatedCount(receipt) {
+  const n = receipt && typeof receipt === "object" ? /** @type {any} */ (receipt).filtered_undated : undefined;
+  return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
 /** The receipt error scan.mjs adds when a local parser failed and the API

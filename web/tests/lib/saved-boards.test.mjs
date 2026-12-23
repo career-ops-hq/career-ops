@@ -14,6 +14,7 @@ import { serializePortals } from "../../src/lib/core/portals-serialize.mjs";
 import {
   coreProviderIds,
   datedOffers,
+  receiptUndatedCount,
   enabledSavedBoards,
   mergeSavedBoardsSummary,
   offersFromReceipt,
@@ -116,9 +117,9 @@ test("the ephemeral file carries the Explore filters, the boards, and keeps the 
 });
 
 test("the scan.mjs flags always include --dry-run and --json", () => {
-  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--core-only", "--since", "14"]);
-  // The exact rolling cutoff rides along as a UTC timestamp.
-  assert.deepEqual(savedBoardsArgs(14, Date.parse("2026-12-10T12:34:56.789Z")).slice(-2), ["--posted-after", "2026-12-10T12:34:56.789Z"]);
+  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--since", "14"]);
+  // The exact rolling cutoff replaces --since, whose later-computed whole day could narrow it past midnight.
+  assert.deepEqual(savedBoardsArgs(14, Date.parse("2026-12-10T12:34:56.789Z")), ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--posted-after", "2026-12-10T12:34:56.789Z"]);
   for (const bad of [undefined, NaN, 0, -3]) assert.deepEqual(savedBoardsArgs(bad).slice(-1), ["7"]);
 });
 
@@ -202,13 +203,14 @@ test("a saved-board posting is held to the same rolling cutoff as the ATS path",
 });
 
 test("only a scan.mjs with offer rows, --core-only and exact posting times runs the saved boards", () => {
-  const current = "  added_offers: x,\n  '--since', '--core-only',\n  posted_ms: offer.postedAt,\n  const isValidIsoTimestamp = (s) =>";
+  const current = "  added_offers: x,\n  '--since', '--core-only', '--dated-only',\n  posted_ms: offer.postedAt,\n  const isValidIsoTimestamp = (s) =>";
   assert.equal(scannerSourceListsOffers(current), true);
   assert.equal(scannerSourceListsOffers(readFileSync(SCAN, "utf8")), true, "the core scanner this web ships with");
   assert.equal(scannerSourceListsOffers("  '--since', '--json',"), false, "no offer rows");
   assert.equal(scannerSourceListsOffers("  added_offers: x,\n  posted_ms: y,"), false, "no --core-only");
   assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',\n  isValidIsoTimestamp"), false, "no exact posting times");
   assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',\n  posted_ms: y,"), false, "no timestamp --posted-after");
+  assert.equal(scannerSourceListsOffers(current.replace("'--dated-only',", "")), false, "no --dated-only");
   assert.equal(scannerSourceListsOffers(""), false);
   assert.equal(scannerSourceListsOffers(undefined), false);
 });
@@ -228,6 +230,8 @@ test("an undated saved-board posting is left out of a Posted-within search and c
   const base = { kind: "summary", companiesScanned: 10, unreachable: 0, matches: 1, postingsDroppedNoDate: 3 };
   const merged = mergeSavedBoardsSummary(base, { coverage: { companiesScanned: 1, unreachable: 0, incomplete: false }, matches: 1, sourceId: "portals", droppedNoDate });
   assert.equal(merged.postingsDroppedNoDate, 5);
+  // The undated postings scan.mjs --dated-only dropped itself.
+  assert.deepEqual([receiptUndatedCount({ filtered_undated: 4 }), receiptUndatedCount({}), receiptUndatedCount({ filtered_undated: -1 }), receiptUndatedCount(null)], [4, 0, 0, 0]);
   const none = mergeSavedBoardsSummary({ ...base, postingsDroppedNoDate: undefined }, { coverage: null, matches: 1, sourceId: "portals" });
   assert.equal(none.postingsDroppedNoDate, undefined);
 });
@@ -290,11 +294,13 @@ test("scan.mjs reads a saved board with the Explore filters and writes nothing",
   const recent = new Date(Date.now() - 86_400_000).toISOString();
   // Inside --since 7's whole-day window, outside the exact cutoff Explore passes.
   const pastCutoff = new Date(Date.now() - 40 * 3_600_000).toISOString();
+  // An undated and a stale "Data Engineer" come first, with the same company+role key as the fresh one.
   const jobs = [
+    { id: 5, title: "Data Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/5", location: { name: "Berlin" } },
+    { id: 4, title: "Data Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/4", location: { name: "Berlin" }, first_published: pastCutoff },
     { id: 1, title: "Data Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/1", location: { name: "Berlin" }, first_published: recent },
     { id: 2, title: "Product Designer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/2", location: { name: "Berlin" }, first_published: recent },
     { id: 3, title: "Platform Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/3", location: { name: "Tokyo" }, first_published: recent },
-    { id: 4, title: "Backend Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/4", location: { name: "Berlin" }, first_published: pastCutoff },
   ];
   writeFileSync(preload, `import { appendFileSync } from "node:fs";
 globalThis.fetch = async (input) => {
@@ -326,11 +332,13 @@ globalThis.fetch = async (input) => {
   assert.equal(run.timedOut, false);
   assert.ok(run.receipt, "scan.mjs returned its receipt");
   assert.equal(run.receipt.dry_run, true);
-  // Without a cutoff here, so the exact --posted-after is what kept the Backend Engineer out.
+  // Without a cutoff here, so the exact --posted-after (stale) and --dated-only (undated) are
+  // what kept the others out, before either could claim the key and suppress the fresh one.
   assert.deepEqual(
-    offersFromReceipt(run.receipt).map((o) => [o.company, o.title, o.location, o.source]),
-    [["Acme", "Data Engineer", "Berlin", "greenhouse-api"]],
+    offersFromReceipt(run.receipt).map((o) => [o.company, o.title, o.location, o.source, o.url]),
+    [["Acme", "Data Engineer", "Berlin", "greenhouse-api", "https://job-boards.greenhouse.io/acme/jobs/1"]],
   );
+  assert.equal(receiptUndatedCount(run.receipt), 1, "the undated posting is counted, not lost silently");
   assert.deepEqual(savedBoardsCoverage(run.receipt), { companiesScanned: 1, unreachable: 0, incomplete: false });
   assert.ok(progress.length > 0 && progress.at(-1)[0] === progress.at(-1)[1], `progress reached the end: ${JSON.stringify(progress)}`);
   assert.deepEqual(readdirSync(join(root, "data")), [], "a dry run leaves the data folder empty");

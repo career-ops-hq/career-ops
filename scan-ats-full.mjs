@@ -60,7 +60,7 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, readdirSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
@@ -1076,6 +1076,42 @@ export function drainOrFailure(gzip, out) {
 }
 
 /**
+ * Remove the staging files of downloads whose process is gone. A scan stopped
+ * mid-download (the web's SIGTERM on a retired or timed-out search, a SIGKILL,
+ * a crash) exits without commit() or discard(), and each process stages under
+ * its own pid, so nothing else would ever reclaim its file. A file whose pid
+ * is still running is another scan's live download and is left alone.
+ *
+ * @param {string} dir
+ * @param {string} prefix e.g. "workable.xml.gz.tmp-"
+ * @param {(pid: number) => boolean} [isAlive]
+ */
+export function reapAbandonedDownloads(dir, prefix, isAlive = processIsAlive) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = Number(name.slice(prefix.length));
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue;
+    try { unlinkSync(path.join(dir, name)); } catch { /* already gone */ }
+  }
+}
+
+function processIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to someone else.
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
  * A fetchTextStream stand-in for loadWorkableFeed that serves and keeps the
  * feed copy. A fresh download is written to a temporary file and becomes the
  * copy only on commit(), after the caller accepted the whole document, so a
@@ -1093,6 +1129,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
   /** Last-Modified of the download in `tmp`, written beside the copy on commit(). */
   let downloadedLastModified = null;
   const removeQuietly = (p) => { try { unlinkSync(p); } catch { /* not there */ } };
+  reapAbandonedDownloads(cacheDir, `${WORKABLE_FEED_CACHE_FILE}.tmp-`);
   const copyLastModified = () => {
     if (!existsSync(file)) return null;
     try {

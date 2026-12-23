@@ -1291,6 +1291,8 @@ Defaults are unchanged, so a single-lane setup needs none of this. Note that the
 
 **Exact lower bound:** `--posted-after` also takes a UTC timestamp (`--posted-after 2026-07-01T12:00:00Z`), applied to the exact posting time before the company+role dedupe. A bare date is midnight UTC of that day, and `--since` keeps its whole-day bound.
 
+**Dated postings only:** `--dated-only` drops a posting with no usable publish date before the company+role dedupe, so it cannot claim a key a dated posting needs. The `--json` receipt counts them in `filtered_undated`. By default `scan.mjs` keeps undated postings.
+
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
 
 ---
