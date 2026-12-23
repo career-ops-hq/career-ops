@@ -46,10 +46,12 @@ auto_detect:
 # CONFIGURED PROTECTED VALUES
 # ---------------------------------------------------------------------------
 # Exact values that must never leave the machine. Matching is:
-#   * case-insensitive for text
+#   * case-insensitive for text, and any run of whitespace between words
+#     (two spaces, a no-break space, a line break) matches one space
 #   * digits-only for numbers and phones, so "+1 555 010 0199" also matches
 #     "15550100199" and "(555) 010-0199"
-#   * values shorter than 5 characters (or 5 digits) are ignored on purpose —
+#   * values shorter than 5 characters (or 5 digits), counted after runs of
+#     whitespace fold to one space, are ignored on purpose —
 #     they would match ordinary prose. Store salary as an absolute annual
 #     amount (2500000) rather than a short form (25) so it stays guardable.
 #
@@ -82,8 +84,8 @@ protected:
     current_base: 145000
     target_floor: 165000
 
-  # Any other string you consider sensitive. These are matched verbatim
-  # (case-insensitive). Useful for: a legal name you do not use professionally,
+  # Any other string you consider sensitive. These are matched as written
+  # (ignoring case and spacing). Useful for: a legal name you do not use professionally,
   # a former employer you have agreed not to name, a client name, a
   # government identifier, an internal project codename.
   custom:

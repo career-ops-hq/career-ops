@@ -63,7 +63,7 @@ globalThis.fetch = async (url) => {
       CAREER_OPS_PIPELINE: '',
       CAREER_OPS_SCAN_HISTORY: '',
       CAREER_OPS_TRACKER: '',
-      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0',
+      CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0',
       CAREER_OPS_NO_DNS_CACHE: '1',
     },
   });

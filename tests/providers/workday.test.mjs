@@ -1086,6 +1086,8 @@ try {
   const wideSinceMs = nowMs - WIDE_SINCE_DAYS * 86_400_000;
   let wideRequests = 0;
   const wideJobs = await workday.fetch(entry, mkWorkdayCtx(async (_url, opts) => {
+    // A single-location "30+" posting is dated from its detail document; only list pages count here.
+    if (!opts?.body) return {};
     wideRequests++;
     const body = JSON.parse(opts.body);
     if (body.offset === 0) {

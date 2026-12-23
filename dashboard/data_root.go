@@ -12,30 +12,23 @@ import (
 // getDataRoot() order: CAREER_OPS_ROOT or CAREER_OPS_DATA_DIR, then the
 // .career-ops-data marker, then ~/career-ops-data when the code root is a
 // plugin install copy, then the code root itself. It returns an error when
-// the code root is a plugin install copy but the home directory cannot be
-// resolved: falling back to the copy would put data where an update deletes it.
+// the environment or the marker names a folder inside a plugin install copy,
+// or when the code root is a plugin install copy but the home directory cannot
+// be resolved: either way the data would sit where an update deletes it.
 func defaultDataRoot() (string, error) {
-	if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_ROOT")); envPath != "" {
-		return envPath, nil
-	}
-	if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_DATA_DIR")); envPath != "" {
-		return envPath, nil
-	}
-	codeRoot := getRepoRoot()
-	if content, err := os.ReadFile(filepath.Join(codeRoot, ".career-ops-data")); err == nil {
-		if trimmed := strings.TrimSpace(string(content)); trimmed != "" {
-			if filepath.IsAbs(trimmed) {
-				return filepath.Clean(trimmed), nil
-			}
-			return filepath.Clean(filepath.Join(codeRoot, trimmed)), nil
-		}
-	}
-	// A plugin install copy is replaced on every plugin update, so
-	// the code root cannot double as the data root there.
 	home, homeErr := os.UserHomeDir()
 	if homeErr != nil {
 		home = ""
 	}
+	if root, source := explicitDataRoot(); root != "" {
+		if isPluginInstallCopy(root, home) {
+			return "", unsafeDataRootError(root, source, home)
+		}
+		return root, nil
+	}
+	// A plugin install copy is replaced on every plugin update, so
+	// the code root cannot double as the data root there.
+	codeRoot := getRepoRoot()
 	if isPluginInstallCopy(codeRoot, home) {
 		if homeErr != nil {
 			return "", fmt.Errorf("%s is a plugin install copy, and the home directory for ~/career-ops-data could not be resolved (%v); set CAREER_OPS_DATA_DIR or pass an absolute --path", codeRoot, homeErr)
@@ -43,6 +36,42 @@ func defaultDataRoot() (string, error) {
 		return filepath.Join(home, "career-ops-data"), nil
 	}
 	return codeRoot, nil
+}
+
+// explicitDataRoot returns the data root CAREER_OPS_ROOT, CAREER_OPS_DATA_DIR
+// or the .career-ops-data marker names, with the name of its source as
+// path-resolver.mjs words it; an empty root when none of them names one.
+func explicitDataRoot() (root, source string) {
+	if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_ROOT")); envPath != "" {
+		return envPath, "CAREER_OPS_ROOT"
+	}
+	if envPath := resolveEnvPath(os.Getenv("CAREER_OPS_DATA_DIR")); envPath != "" {
+		return envPath, "CAREER_OPS_DATA_DIR"
+	}
+	codeRoot := getRepoRoot()
+	content, err := os.ReadFile(filepath.Join(codeRoot, ".career-ops-data"))
+	if err != nil {
+		return "", ""
+	}
+	trimmed := strings.TrimSpace(string(content))
+	if trimmed == "" {
+		return "", ""
+	}
+	if filepath.IsAbs(trimmed) {
+		return filepath.Clean(trimmed), "The .career-ops-data marker"
+	}
+	return filepath.Clean(filepath.Join(codeRoot, trimmed)), "The .career-ops-data marker"
+}
+
+// unsafeDataRootError mirrors path-resolver.mjs's UnsafeDataRootError. The
+// override is refused rather than redirected: it names a folder on purpose,
+// and reading or writing somewhere else would hide the mistake.
+func unsafeDataRootError(root, source, home string) error {
+	fallback := "~/career-ops-data"
+	if home != "" {
+		fallback = filepath.Join(home, "career-ops-data")
+	}
+	return fmt.Errorf("%s points inside a Claude Code plugin install (%s), which Claude Code replaces on every plugin update. Set it to a folder outside ~/.claude/plugins, or remove it to use %s.", source, root, fallback)
 }
 
 // isPluginInstallCopy mirrors path-resolver.mjs: dir lies inside cache/,

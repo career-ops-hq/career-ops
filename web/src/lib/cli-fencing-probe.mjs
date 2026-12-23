@@ -29,6 +29,9 @@
  * Gemini gets one too (assertGeminiVersionSupported), for the same kind of
  * reason: its fence depends on how the policy engine ranks the files it is
  * given, which `--help` does not describe.
+ *
+ * So does OpenCode (assertOpencodeVersionSupported): its fence depends on the
+ * order in which it merges config, which `--help` does not describe either.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -36,6 +39,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_REQUIRED_EXEC_FLAGS, CODEX_REQUIRED_GLOBAL_FLAGS, GEMINI_MIN_VERSION, PI_MIN_VERSION } from "./cli-fencing.mjs";
+import { OPENCODE_MIN_VERSION, OPENCODE_UNVERIFIED_VERSION } from "./cli-fencing.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
 
 /**
@@ -552,5 +556,102 @@ export function assertGeminiVersionSupported(binPath, env = process.env) {
           `career-ops needs Gemini CLI ${GEMINI_MIN_VERSION} or later.`
       : `Gemini CLI ${version} is too old for career-ops, which needs Gemini CLI ${GEMINI_MIN_VERSION} or later ` +
           "to restrict what its workers can do. Update Gemini CLI and run this again.",
+  );
+}
+
+/**
+ * Does this `opencode --version` output name an OpenCode the web can run?
+ *
+ * At least OPENCODE_MIN_VERSION and older than OPENCODE_UNVERIFIED_VERSION:
+ * the fence was checked on 1.x releases, and a new major release may load
+ * config differently. `tooNew` lets the caller say which bound failed.
+ *
+ * @param {string} output
+ * @returns {{version: string|null, supported: boolean, tooNew: boolean}}
+ */
+export function opencodeVersionSatisfiesFencing(output) {
+  const { version, supported } = versionAtLeast(output, OPENCODE_MIN_VERSION);
+  const tooNew = supported && versionAtLeast(output, OPENCODE_UNVERIFIED_VERSION).supported;
+  return { version, supported: supported && !tooNew, tooNew };
+}
+
+/**
+ * OpenCode's npm package, and the per-platform packages that hold its binary
+ * (`opencode-darwin-arm64`, `opencode-linux-x64-musl`, `opencode-windows-x64`, ...).
+ */
+const OPENCODE_PACKAGE_NAME = /^opencode-(?:ai|(?:darwin|linux|windows)-[a-z0-9-]+)$/;
+
+/**
+ * `opencode --version` takes about half a second (1.19.6, macOS arm64), but
+ * well over ten seconds while a dozen OpenCode workers start at once. The
+ * package.json is read first anyway, as for Gemini, and the spawn is the
+ * fallback for the standalone installer and Homebrew, which ship a bare binary.
+ */
+const OPENCODE_VERSION_TIMEOUT_MS = 20_000;
+
+/** As GEMINI_UNREADABLE_RETRY_MS. */
+const OPENCODE_UNREADABLE_RETRY_MS = 60_000;
+
+/**
+ * Read the version of the OpenCode package a launch of `binPath` runs, as
+ * readGeminiPackageVersion does for Gemini. Null when the nearest
+ * package.json is not one of OpenCode's packages.
+ *
+ * @param {string} binPath
+ * @returns {string|null}
+ */
+export function readOpencodePackageVersion(binPath) {
+  let dir;
+  try {
+    const launch = prepareCliLaunch(binPath, []);
+    const entry = launch.command === process.execPath ? launch.args[0] : launch.command;
+    dir = path.dirname(fs.realpathSync(entry));
+  } catch {
+    return null;
+  }
+  for (;;) {
+    const manifest = path.join(dir, "package.json");
+    if (fs.existsSync(manifest)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
+        return typeof pkg?.name === "string" && OPENCODE_PACKAGE_NAME.test(pkg.name) && typeof pkg.version === "string"
+          ? pkg.version
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * Refuse to run an OpenCode outside the versions the fence was checked on, or
+ * one whose version cannot be read. Throws, like assertGeminiVersionSupported.
+ *
+ * @param {string} binPath - Resolved path to the opencode binary.
+ * @param {NodeJS.ProcessEnv} [env] - The environment the worker will run with.
+ */
+export function assertOpencodeVersionSupported(binPath, env = process.env) {
+  const output =
+    readOpencodePackageVersion(binPath) ??
+    readCliVersionSync(binPath, env, OPENCODE_VERSION_TIMEOUT_MS, OPENCODE_UNREADABLE_RETRY_MS);
+  const { version, supported, tooNew } = opencodeVersionSatisfiesFencing(output);
+  if (supported) return;
+  if (version === null) {
+    throw new Error(
+      `Could not read the version of OpenCode at ${binPath} (\`opencode --version\` printed no version number). ` +
+        `career-ops needs OpenCode ${OPENCODE_MIN_VERSION} or later.`,
+    );
+  }
+  throw new Error(
+    tooNew
+      ? `OpenCode ${version} is newer than the releases career-ops has checked it can restrict (before ` +
+          `${OPENCODE_UNVERIFIED_VERSION}), so it will not start an OpenCode worker. Choose another CLI in Config, ` +
+          "or install an OpenCode 1.x release."
+      : `OpenCode ${version} is too old for career-ops, which needs OpenCode ${OPENCODE_MIN_VERSION} or later ` +
+          "to restrict what its workers can do. Update OpenCode (`opencode upgrade`) and run this again.",
   );
 }

@@ -56,6 +56,21 @@ test('boards that are never public are set aside with a reason', () => {
   assert.equal(gap.setAside.size, 1);
 });
 
+test('a Workday site that names a channel is set aside, by its site and not only its tenant', () => {
+  // A Workday board is tenant/data center/site; the site carries the channel. These four were
+  // offered for sharing from one install's own files.
+  for (const board of ['nkg/wd103/nkg-linkedin', 'relx/wd3/RELX_LinkedIn_Jobs', 'pfizer/wd1/internaljobs',
+    'nttlimited/wd3/internal_employees_not_on_workday', 'philips/wd3/internal-job-postings-list-for-philips-contingent-workers',
+    'relx/wd3/relx_referrals']) {
+    assert.ok(notPublicReason({ ats: 'workday', board }), board);
+  }
+  // A public site stays, and the placeholder and UUID rules still read the tenant only.
+  for (const board of ['relx/wd3/External', 'nvidia/wd5/NVIDIAExternalCareerSite', 'hpe/wd5/Jobsathpe', 'aveva/wd3/sample-careers']) {
+    assert.equal(notPublicReason({ ats: 'workday', board }), null, board);
+  }
+  assert.ok(notPublicReason({ ats: 'workday', board: 'acme/wd5/External' }), 'placeholder tenant');
+});
+
 test('real employers whose names look like test words are not set aside', () => {
   for (const board of ['sandboxaq', 'testgorilla', 'employeenavigator', 'democracyforward', 'finitestate', 'modemobile', 'internationalsos']) {
     assert.equal(notPublicReason({ ats: 'greenhouse', board }), null, board);

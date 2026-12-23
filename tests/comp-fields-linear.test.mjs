@@ -30,6 +30,13 @@ test('a long run of blanks after a figure is parsed in linear time', () => {
   assertLinear('tabs and blanks', parseCompText, (n) => `$5,000${' \t'.repeat(n / 2)}x`);
 });
 
+test('a long run of space groups is parsed in linear time', () => {
+  // CodeRabbit on #8815: the trailing-sign group patterns started a match at
+  // every group of the run and consumed the rest of it before failing.
+  assertLinear('space groups', parseCompText, (n) => `${'100 '.repeat(n / 4)}nothing`, 4000, 60000);
+  assertLinear('space groups before a code', parseCompText, (n) => `${'100 '.repeat(n / 4)}EUR`, 4000, 60000);
+});
+
 test('a long run of digits or comma groups is parsed in linear time', () => {
   assertLinear('digits', compFromAts, (n) => `$${'1'.repeat(n)} x`);
   assertLinear('comma groups', compFromAts, (n) => `$1${',1'.repeat(n / 2)}`);
@@ -57,4 +64,10 @@ test('figures around the runs read as before', () => {
   assert.equal(normalizeEuropeanAmounts('€1.000.000 und 2.500,50 €'), '€1000000 und €2500.50');
   assert.equal(normalizeEuropeanAmounts("CHF 120'000 - 150'000"), 'CHF 120000 - 150000');
   assert.equal(compFromReport('# Acme - Engineer\n\nThe posted salary is $120,000 - $150,000 per year.\n').status, 'parsed');
+});
+
+test('a sign after a long run of space-grouped figures is found in linear time', () => {
+  // CodeRabbit on #8815: the sign rule retried every suffix of the run, so this
+  // input took 616 ms at 32k characters and 2.3 s at 64k.
+  assertLinear('grouped figures', normalizeEuropeanAmounts, (n) => `€120000; ${'100 '.repeat(n / 4)}nothing`, 6400, 64000);
 });
