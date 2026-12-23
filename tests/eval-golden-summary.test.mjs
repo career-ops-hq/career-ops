@@ -63,6 +63,8 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['a wrong draft in the reasoning field', RIGHT, `Draft:\n${WRONG}\nNo, it builds agents.`],
     ['a wrong draft in <think> tags', `<think>\n${WRONG}\nNo.\n</think>\n\n${RIGHT}`],
     ['a closing tag the answer mentions', `${RIGHT}\n\nSome models end with </think> here.`, `Draft:\n${WRONG}`],
+    ['the same, without reasoning', `${RIGHT}\n\nSome models end with </think> here.`],
+    ['more reasoning after the answer, with a tag in it', `<think>\nHm.\n</think>\n\n${RIGHT}\n\n<think>\nI end with </think>.\n${WRONG}\n</think>`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
   const { status, out } = grade(replies);
@@ -77,6 +79,7 @@ test('a draft in the reasoning is not the verdict', () => {
     ['no block in the answer', 'The role is a good match.', `Draft:\n${RIGHT}`],
     ['reasoning that never ends', `<think>\n${RIGHT}`],
     ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
+    ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
     ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
   ]);
   assert.doesNotMatch(out, /✅ case-|\(match\)/, out);
@@ -99,6 +102,9 @@ test('the failed checks of a recorded case are read from its block', () => {
     const failed = replay(`EXPECT_FAILURES: none\n\n${recorded('no archived posting')}`);
     assert.equal(failed.status, 1, failed.out);
     assert.match(failed.out, /1 case\(s\) failed/);
+    for (const line of ['  EXPECT_FAILURES: no pay', '- EXPECT_FAILURES: no pay', '**EXPECT_FAILURES:** no pay', '* **EXPECT_FAILURES**: **no pay**']) {
+      assert.match(replay(RIGHT.replace('---END_SUMMARY---', `${line}\n---END_SUMMARY---`)).out, /1 case\(s\) failed/, line);
+    }
     const passed = replay(`EXPECT_FAILURES: no archived posting\n\n${recorded('none')}`);
     assert.equal(passed.status, 0, passed.out);
   } finally {

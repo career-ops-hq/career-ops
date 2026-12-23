@@ -125,12 +125,13 @@ function fixtureModelId(m) {
 // ---------------------------------------------------------------------------
 
 const SUMMARY_BLOCK_RE = /---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/;
-const THINK_CLOSE_RE = /<\/think(?:ing)?>/gi;
-const THINK_OPEN_RE = /^[ \t]*<think(?:ing)?>/im;
-// Reasoning that is closed again, or runs to the end.
-const THINK_RE = /^[ \t]*<think(?:ing)?>[\s\S]*?(?:<\/think(?:ing)?>|$(?![\s\S]))/gim;
 // A tag the text only shows: "I end with `</think>`".
 const QUOTED_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`/gi;
+// Reasoning runs to a closing tag on a line of its own, which is how openai-eval writes it. Without
+// one it runs to the first closing tag, and without any to the end.
+const THINK_RE = /^[ \t]*<think(?:ing)?>(?:(?:(?!^[ \t]*<think)[\s\S])*?^[ \t]*<\/think(?:ing)?>[ \t]*$|[\s\S]*?<\/think(?:ing)?>|[\s\S]*)/gim;
+// A closing tag left after that, unless a sentence mentions it: "Some models end with </think> here."
+const THINK_CLOSE_RE = /<\/think(?:ing)?>(?<!\S[ \t]<\/think(?:ing)?>(?=[ \t]+\S|[.,;:!?)]))/gi;
 
 /**
  * Find the summary block of the model's answer in a run's output.
@@ -139,25 +140,15 @@ const QUOTED_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`/gi;
  * tags. Reasoning often drafts a block, and graded on a draft a model could
  * pass with a wrong answer or fail with a right one.
  *
- * The answer follows the last closing tag that still has a block behind it, so
- * a tag the answer mentions after its block hides nothing. Without one, the
- * answer can stand in front of the reasoning: a stream may end with more of it.
+ * A chat template can open the reasoning in the prompt. Its closing tag then
+ * comes alone, and the answer is what follows the last one.
  *
  * @param {string} text - Output of openai-eval.mjs, or a recorded fixture.
  * @returns {string} The block with its markers, or '' when the answer has none.
  */
 function answerBlock(text) {
-  const shown = text.replace(QUOTED_TAG_RE, '');
-  const parts = [...shown.matchAll(THINK_CLOSE_RE)].reverse().map((m) => shown.slice(m.index + m[0].length));
-  const open = shown.search(THINK_OPEN_RE);
-  // With a closing tag and no opening one, what comes first is the reasoning.
-  if (open >= 0) parts.push(shown.slice(0, open));
-  else if (parts.length === 0) parts.push(shown);
-  for (const part of parts) {
-    const block = SUMMARY_BLOCK_RE.exec(part.replace(THINK_RE, ''));
-    if (block) return block[0];
-  }
-  return '';
+  const answer = text.replace(QUOTED_TAG_RE, '').replace(THINK_RE, '').split(THINK_CLOSE_RE).at(-1);
+  return SUMMARY_BLOCK_RE.exec(answer)?.[0] ?? '';
 }
 
 /**
@@ -176,7 +167,8 @@ function answerBlock(text) {
 function parseSummary(text) {
   const block = answerBlock(text);
   const summary = parseScoreSummary(block);
-  const expect = /^EXPECT_FAILURES:[ \t]*(.+)$/m.exec(block)?.[1].trim() ?? '';
+  // The marks parseScoreSummary() allows around its keys are allowed here too.
+  const expect = /^[ \t]*(?:[-+*\u2022][ \t]+)?[*_]*EXPECT_FAILURES[*_]*[ \t]*:[*_ \t]*(.+)$/m.exec(block)?.[1].replace(/[*_ \t\r]+$/, '') ?? '';
   return {
     score:     parseFloat(summary?.score),
     archetype: (summary?.archetype || 'unknown').toLowerCase(),
