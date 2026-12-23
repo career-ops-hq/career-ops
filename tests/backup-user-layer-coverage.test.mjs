@@ -30,6 +30,11 @@ function backup(name, files) {
     writeFileSync(join(root, rel), content);
   }
   const dest = join(tmp, `${name}-backup`);
+  runBackup(root, dest);
+  return dest;
+}
+
+function runBackup(root, dest) {
   const result = spawnSync(process.execPath, [join(ROOT, 'backup.mjs'), '--dest', dest], {
     cwd: ROOT,
     encoding: 'utf-8',
@@ -41,7 +46,7 @@ function backup(name, files) {
     },
   });
   assert.equal(result.status, 0, describeSpawn(result));
-  return dest;
+  return result;
 }
 
 test('files outside USER_PATHS that the data contract calls yours are copied', () => {
@@ -55,6 +60,20 @@ test('files outside USER_PATHS that the data contract calls yours are copied', (
     assert.ok(existsSync(join(dest, rel)), `${rel} is in the backup`);
     assert.equal(readFileSync(join(dest, rel), 'utf-8'), content, rel);
   }
+});
+
+test('a fact-check or benchmark file removed since an earlier backup is reported, not deleted', () => {
+  const dest = backup('removed', {
+    'cv.md': '# CV\n',
+    'config/cv-facts.json': '{"allow":[]}\n',
+    'config/benchmarks.yml': 'response_rate: 1\n',
+  });
+  const root = join(tmp, 'removed');
+  rmSync(join(root, 'config/cv-facts.json'));
+  const result = runBackup(root, dest);
+  assert.match(result.stderr, /config\/cv-facts\.json is in the backup from an earlier run but not in the data root/);
+  assert.doesNotMatch(result.stderr, /benchmarks\.yml/);
+  assert.ok(existsSync(join(dest, 'config/cv-facts.json')), 'the backup keeps its copy');
 });
 
 test('pending tracker rows are not copied, so a restore cannot merge them again', () => {

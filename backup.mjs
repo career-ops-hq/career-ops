@@ -660,6 +660,18 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
     }
     for (const file of files) copyFile(dataRoot, file, file.rel);
   }
+  // The destination never deletes, so a copy of these from an earlier run stays
+  // after the file is removed, and a restore would bring it back. Each changes
+  // what other scripts check just by being there (the CV fact checks, the
+  // benchmark ranges), so the run says so instead of leaving it to be found.
+  for (const rel of MORE_USER_FILES) {
+    if (existsSync(join(dataRoot, rel))) continue;
+    let inBackup = false;
+    try { inBackup = lstatSync(join(dest, rel)).isFile(); } catch { /* not in the backup either */ }
+    if (inBackup) {
+      result.warnings.push(`${rel} is in the backup from an earlier run but not in the data root, and a restore would bring it back. If you removed it on purpose, delete ${join(dest, rel)}.`);
+    }
+  }
   if (includeClaudeMemory) {
     result.claudeMemory = 0;
     const label = (rel) => (rel ? join(CLAUDE_MEMORY_FOLDER, rel) : memoryDir);
