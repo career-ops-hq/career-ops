@@ -82,6 +82,7 @@ function blank(value) {
  *   steps?: { fieldId?: string, ok?: boolean }[],
  *   unmetLabels?: string[],
  *   blankAnswersBlock?: boolean,
+ *   issues?: { code?: string }[],
  * }} [input]
  * @returns {{ handoff: boolean, gaps: { level: "warn", code: string, message: string, field?: string }[] }}
  */
@@ -92,7 +93,14 @@ export function handoffDecision({
   steps = [],
   unmetLabels = [],
   blankAnswersBlock = true,
+  issues = [],
 } = {}) {
+  const page = new Set(issues.map((issue) => issue?.code));
+  // The person has to see what became of a page that moved on, whatever is still
+  // empty: the application may have been sent.
+  const moved = page.has("page-moved");
+  const unblockable = page.has("submit-unblockable");
+  const kept = unblockable || page.has("submit-held") || page.has("fill-ended");
   // verifyFill names empty fields by label. It does not send field ids, so one
   // unmet label holds every field that shares that label.
   const unmet = new Set(unmetLabels.filter((label) => typeof label === "string" && label));
@@ -131,7 +139,26 @@ export function handoffDecision({
     }
   }
 
-  return { handoff: gaps.length === 0, gaps };
+  // Filling an unblockable page again cannot help, so what it still lacks is no advice.
+  return { handoff: !kept && (moved || gaps.length === 0), gaps: unblockable ? [] : gaps };
+}
+
+/** What a fill reports about the page itself, as opposed to one of its fields. Only
+ *  what is known: a page that moved on may have sent the application. */
+const FILL_ISSUE = {
+  "submit-stopped": "This form tried to submit itself while it was being filled, and career-ops stopped it. Review it, then submit it yourself.",
+  "submit-held": "This form keeps trying to submit itself, so career-ops is still blocking it. If its window is open, the submit button there won't work. Open the posting in your own browser and fill it in there.",
+  "submit-unblockable": "This page can't be stopped from submitting itself, so career-ops did not fill it. Open the posting in your own browser and fill it in there.",
+  "page-moved": "The form's page changed after career-ops started filling it, so the application may already have been sent. Check the real page before you submit anything.",
+  "fill-ended": "This fill stopped because another one started on the same form, or the form was being opened for you.",
+};
+
+/**
+ * @param {keyof typeof FILL_ISSUE} code
+ * @returns {{ level: "warn", code: string, message: string }}
+ */
+export function fillIssue(code) {
+  return { level: "warn", code, message: FILL_ISSUE[code] };
 }
 
 const HANDOFF_GAP = new Set(["screening-empty", "resume-missing"]);

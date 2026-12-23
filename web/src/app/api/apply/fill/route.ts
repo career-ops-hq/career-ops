@@ -1,7 +1,7 @@
 import { fillSession, handoffSession, getSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
-import { handoffDecision } from "@/lib/apply/handoff-gate.mjs";
+import { fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareFillAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import type { ApplyField } from "@/lib/apply/extract";
@@ -62,13 +62,17 @@ export async function POST(req: Request) {
       cvAttached: !!cvPath,
       steps: result.steps,
       unmetLabels,
+      issues: result.issues,
     });
     const issues = [...(result.issues ?? [])];
     for (const gap of decision.gaps) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }
-    const handedOff = !!handoff && decision.handoff;
-    if (handedOff) await handoffSession(sessionId).catch(() => {});
+    const opening = !!handoff && decision.handoff;
+    // Only `false` means the form stayed closed. A window that could not be raised
+    // has no block on it.
+    const handedOff = opening && (await handoffSession(sessionId).catch(() => true)) !== false;
+    if (opening && !handedOff) issues.push(fillIssue("submit-held"));
     return Response.json({ ...result, issues, handedOff, cvAttached: !!cvPath });
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message.slice(0, 200) : "fill failed" }, { status: 500 });

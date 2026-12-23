@@ -23,7 +23,8 @@ export type { DriveStep };
 //     be named, and we re-check the element before every action that names one.
 //     A page can still turn an allowed control into the submit button after that
 //     check, or submit from its handler, so the page's own form submission is
-//     blocked from each action until the page navigates or the drive ends. What
+//     blocked from each action until the page navigates, or until the drive has
+//     ended and the page no longer tries. What
 //     that does NOT construct away is listed on armSubmitBlock. The human submits
 //     every path this loop does cover.
 //   • everything stays in OUR session (screenshots, handoff, the streamed UI).
@@ -33,7 +34,8 @@ export type { DriveStep };
 
 // unsupported: the page moved onto a refused host (Workday, iCIMS, UKG or
 // apply.handoff_hosts); the drive stopped there and its window is closed.
-export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string } };
+// held: the page was still trying to submit when the drive ended, so it is blocked.
+export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string }; held?: boolean };
 
 /** Controls tagged per turn. The planner reads every one of them. */
 const MAX_REFS = 70;
@@ -180,7 +182,8 @@ export async function driveSession(page: Page, ...rest: DriveArgs): Promise<Driv
   try {
     result = await driveLoop(run, page, ...rest);
   } finally {
-    // The human submits from this page next, so the block never outlives the drive.
+    // The human submits from this page next, so the block outlives the drive only on
+    // a page that is still trying to submit, which is not handed over.
     late = await endDrive(page, run);
   }
   if (late) {
@@ -188,6 +191,7 @@ export async function driveSession(page: Page, ...rest: DriveArgs): Promise<Driv
     result.steps.push(s);
     rest[3](s);
   }
+  if (run.held) result.held = true;
   // Checked once here, after every way out of the loop and after the cleanup: a
   // drive that lost the page has no result to finalize, whatever it last saw.
   return run.ended ? { ...result, reached: false, reason: "ended" } : result;

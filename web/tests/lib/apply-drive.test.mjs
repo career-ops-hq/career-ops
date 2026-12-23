@@ -561,7 +561,7 @@ test("a submit stopped during the settling time is handed to the drive's cleanup
 });
 
 test("a submit stopped right before the block comes off is reported too", async () => {
-  // Given a page that submits between any two evaluations of the cleanup
+  // Given a page that submits just as the cleanup looks for the first time
   const page = applicationForm();
   const run = await takeDrive(page);
   await act(page, { action: "click", ref: page.ref("next") });
@@ -570,15 +570,18 @@ test("a submit stopped right before the block comes off is reported too", async 
   const { evaluate } = frameOf(page);
   page.mainFrame = () => ({
     evaluate: async (fn, arg) => {
-      if (page.window.__coSubmitBlock) { page.form.requestSubmit(); stops++; }
+      if (!stops) { page.form.requestSubmit(); stops++; }
       return evaluate(fn, arg);
     },
   });
 
-  // When the drive cleans up, then every one of those stops is reported
-  assert.equal(await endDrive(page, run), stops);
-  assert.ok(stops > 0);
+  // When the drive cleans up, then that stop is reported, and it started the
+  // settling time again
+  const started = Date.now();
+  assert.equal(await endDrive(page, run), 1);
+  assert.ok(Date.now() - started >= 2900);
   assert.equal(page.form.submits, 0);
+  assert.equal(page.window.__coSubmitBlock, undefined);
 });
 
 test("a drive that starts while the window is being shown is ended before it acts", async () => {

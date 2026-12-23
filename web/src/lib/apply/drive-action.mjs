@@ -289,33 +289,39 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  a moment later. releaseSubmitBlock() lifts it before the human takes over. A
  *  navigation drops it, and the next action arms the new page.
  *
+ *  Fill (session.ts) arms it with no `el`: its fields come from the form that was
+ *  read, so there is no control to watch. It also opens menus and picks options,
+ *  and those can be buttons without a type, which submit unless the page stops them.
+ *  Only their click goes through, and the submit event is what refuses.
+ *
  *  Not covered, because no form submission passes through here: a handler that
  *  sends the application with its own request from a control that never read as a
  *  submit control, and one that calls a `submit` it saved before the first action.
  *
- *  @param {Element} el
- *  @param {{ always: RegExp[], inForm: RegExp[] }} wording */
-export const armSubmitBlock = (el, wording) => {
-  const win = /** @type {any} */ (el.ownerDocument.defaultView);
+ *  @param {Element | null} el
+ *  @param {{ always: RegExp[], inForm: RegExp[] }} [wording] needed with `el` */
+export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
+  const win = /** @type {any} */ (el ? el.ownerDocument.defaultView : window);
   // A stop nobody has reported yet belongs to the step before, so it is carried
   // apart from this action's own count.
   const previous = win.__coSubmitBlock;
   const late = previous ? previous.late + previous.stopped - previous.read : 0;
   previous?.release();
   const field = /** @type {HTMLInputElement} */ (el);
-  const reading = () => [
+  const reading = () => !el ? "" : [
     el.getAttribute("aria-label"),
     el.getAttribute("title"),
     // The value of a button is its label. The value of a field is the answer.
     el.tagName === "INPUT" ? field.value : "",
     el.textContent,
   ].map((s) => (s || "").normalize("NFC").replace(/\s+/g, " ").trim()).join("\n");
-  const pressable = el.matches('button, a, input[type="button"], input[type="reset"], [role="button"], [role="link"]');
+  const pressable = !!el && el.matches('button, a, input[type="button"], input[type="reset"], [role="button"], [role="link"]');
   const cleared = pressable ? reading() : "";
   // `.type` and not the attribute: a button that lost its type submits its form.
   const submitsForm = (/** @type {any} */ node) =>
     (node.tagName === "BUTTON" || node.tagName === "INPUT") && (node.type === "submit" || node.type === "image") && !!node.form;
   const becameSubmit = () => {
+    if (!el) return false;
     if (submitsForm(el)) return true;
     const label = reading();
     // A new label alone is not a submit: a menu button may turn from Open to
@@ -326,16 +332,24 @@ export const armSubmitBlock = (el, wording) => {
   };
   const proto = win.HTMLFormElement.prototype;
   const { submit, requestSubmit } = proto;
+  // A stop starts the settling time again: a page that is still trying would
+  // submit as soon as the block is off.
+  const count = (/** @type {any} */ on) => {
+    on.stopped++;
+    on.actedAt = Date.now();
+  };
   const stop = (/** @type {Event} */ event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
-    block.stopped++;
+    count(block);
   };
   const onGesture = (/** @type {Event} */ event) => {
     const path = event.composedPath();
     // The submit event of a form in a shadow root never reaches the window. The
     // click on its button does.
-    if ((path.includes(el) && becameSubmit()) || (event.type === "click" && path.some(submitsForm))) stop(event);
+    const menu = (/** @type {any} */ node) => !el && !!node.closest('[role="option"], .select__option, [role="combobox"]') && node.form.getRootNode() === win.document;
+    const refused = (/** @type {any} */ node) => submitsForm(node) && !menu(node);
+    if ((!!el && path.includes(el) && becameSubmit()) || (event.type === "click" && path.some(refused))) stop(event);
   };
   // A page can keep one of these from an earlier action. So each asks whether ANY
   // block is on now, not whether its own is: it stops during a later action, and
@@ -343,7 +357,7 @@ export const armSubmitBlock = (el, wording) => {
   const guarded = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
     const current = win.__coSubmitBlock;
     if (!current) return original.apply(this, args);
-    current.stopped++;
+    count(current);
   };
   const heldSubmit = guarded(submit);
   const heldRequest = guarded(requestSubmit);
@@ -414,44 +428,63 @@ export async function takeLateStops(frame) {
   return typeof count === "number" ? count : 0;
 }
 
-/** How long after the end of the last action the block stays on. A page that validates over
- *  the network submits a moment after the click. */
+/** How long the block stays on after the last action, and after the last submission
+ *  it stopped. A page that validates over the network submits a moment after the
+ *  click. */
 const SETTLE_MS = 3000;
 
-/** Lift the block. The human submits from this same page, so this has to run on
- *  every way out of the drive: see endDrive().
+/** When to stop waiting for a page that keeps trying to submit. */
+const MAX_SETTLE_MS = 10_000;
+
+/** Lift the block once the page is quiet. The human submits from this same page, so
+ *  this has to run on every way out of the drive: see endDrive().
+ *
+ *  A page that never goes quiet keeps the block: without it, the application would
+ *  be sent at the page's next try. `held` says so, and such a page must not be
+ *  shown to the human, who could not submit it either.
  *
  *  @param {import("playwright-core").Frame} frame
  *  @param {number} [settleMs]
- *  @returns {Promise<number>} the stops nobody has reported, those of the settling
- *    time included: the count goes away with the block */
+ *  @returns {Promise<{ late: number, held: boolean }>} `late` counts the stops nobody
+ *    has reported, those of the settling time included: the count goes away with
+ *    the block */
 export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
-  const left = await frame.evaluate((ms) => {
+  const giveUp = Date.now() + MAX_SETTLE_MS;
+  // One step reads the count, sees that the page is quiet and lifts the block: a
+  // submission stopped in between would go unreported.
+  const look = () => frame.evaluate((ms) => {
     const block = /** @type {any} */ (window).__coSubmitBlock;
-    return block ? block.actedAt + ms - Date.now() : 0;
-  }, settleMs).catch(() => 0);
-  if (left > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(left, settleMs)));
-  // The count is read in the same step that lifts the block: a submission stopped
-  // between the two would go unreported.
-  const lift = () => {
-    const block = /** @type {any} */ (window).__coSubmitBlock;
-    if (!block) return 0;
-    block.release();
-    return block.late + block.stopped - block.read;
-  };
-  // A navigation can interrupt the first try. The new page has no block, but the
-  // navigation may also have been abandoned, so look once more.
-  const late = await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => 0));
-  return typeof late === "number" ? late : 0;
+    if (!block) return null;
+    const left = block.actedAt + ms - Date.now();
+    if (left <= 0) block.release();
+    const late = block.late + block.stopped - block.read;
+    block.late = 0;
+    block.read = block.stopped;
+    return { left, late };
+  }, settleMs);
+  let late = 0;
+  for (;;) {
+    // A navigation can interrupt the first try. The new page has no block, but the
+    // navigation may also have been abandoned, so look once more.
+    const seen = await look().catch(() => look().catch(() => null));
+    if (typeof seen?.late === "number") late += seen.late;
+    if (!seen || !(seen.left > 0)) return { late, held: false };
+    const now = Date.now();
+    if (now >= giveUp) return { late, held: true };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(seen.left, settleMs, giveUp - now)));
+  }
 }
 
-/** The drive that owns each page. On globalThis for the reason session.ts keeps
+/** The drive or fill that owns each page. On globalThis for the reason session.ts keeps
  *  its sessions there: the drive and fill routes can load separate copies of this
  *  module.
  *
- *  `ended` means someone else ended it: a newer drive, or the handoff.
+ *  `ended` means someone else ended it: a newer drive, or the handoff. `held` means
+ *  the page kept trying to submit, so its cleanup left the block on. `frames` are
+ *  the ones that may carry the block, null for the main frame.
  *
- *  @typedef {{ ended: boolean, acting: Promise<unknown>, released?: Promise<number> }} DriveRun
+ *  @typedef {{ late: number, held: boolean }} Release
+ *  @typedef {{ ended: boolean, held: boolean, frames: Set<import("playwright-core").Frame | null>, acting: Promise<unknown>, released?: Promise<Release> }} DriveRun
  *  @type {WeakMap<object, DriveRun>} */
 const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
 
@@ -470,46 +503,71 @@ const HANDOFFS = (/** @type {any} */ (globalThis).__coApplyHandoffs ??= new Weak
  *  action by the user.
  *
  *  @param {import("playwright-core").Page} page
+ *  @param {import("playwright-core").Frame | null} [frame] the frame it acts in, the
+ *    main one by default
  *  @returns {Promise<DriveRun>} */
-export async function takeDrive(page) {
-  if (HANDOFFS.has(page)) return { ended: true, acting: Promise.resolve() };
+export async function takeDrive(page, frame = null) {
+  if (HANDOFFS.has(page)) return { ended: true, held: false, frames: new Set(), acting: Promise.resolve() };
   const previous = RUNS.get(page);
-  const run = { ended: false, acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
+  // The older one may leave its block on, in a frame this one never touches.
+  const run = { ended: false, held: false, frames: new Set(previous?.frames).add(frame), acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
   RUNS.set(page, run);
   if (previous) previous.ended = true;
   await run.acting;
   return run;
 }
 
+/** @param {import("playwright-core").Page} page
+ *  @param {DriveRun} [run]
+ *  @returns {Promise<Release>} */
+async function release(page, run) {
+  let late = 0;
+  for (let owner = RUNS.get(page); owner && (!run || owner === run); owner = RUNS.get(page)) {
+    if (!run) owner.ended = true;
+    const { frames } = owner;
+    const released = owner.released ??= owner.acting.then(async () => {
+      const each = await Promise.all([...frames].map((frame) => releaseSubmitBlock(frame ?? page.mainFrame())));
+      return { late: each.reduce((sum, one) => sum + one.late, 0), held: each.some((one) => one.held) };
+    });
+    const outcome = await released;
+    late += outcome.late;
+    owner.held = outcome.held;
+    if (outcome.held) {
+      // The page keeps its owner, so that a later handoff can try again.
+      if (owner.released === released) owner.released = undefined;
+      return { late, held: true };
+    }
+    if (RUNS.get(page) === owner) RUNS.delete(page);
+  }
+  return { late, held: false };
+}
+
 /** Take the block off the page for the human. With `run`, the drive's own cleanup:
  *  only if it still owns the page. Without, the handoff: whichever drive has the
  *  page is ended, and so is one that starts while the block comes off. Resolves
- *  once the block is off, also when another caller is already taking it off.
+ *  once the block is off, also when another caller is already taking it off, or
+ *  once the page has proved to keep submitting: then `run.held` is true.
  *
  *  @param {import("playwright-core").Page} page
  *  @param {DriveRun} [run]
  *  @returns {Promise<number>} the stops nobody has reported */
 export async function endDrive(page, run) {
-  let late = 0;
-  for (let owner = RUNS.get(page); owner && (!run || owner === run); owner = RUNS.get(page)) {
-    if (!run) owner.ended = true;
-    owner.released ??= owner.acting.then(() => releaseSubmitBlock(page.mainFrame()));
-    late += await owner.released;
-    if (RUNS.get(page) === owner) RUNS.delete(page);
-  }
-  return late;
+  return (await release(page, run)).late;
 }
 
 /** Hand the page to the human: end its drive, then `show` the window. No drive
  *  starts in between, nor while the window is being shown.
  *
  *  @param {import("playwright-core").Page} page
- *  @param {() => Promise<void>} show */
+ *  @param {() => Promise<void>} show
+ *  @returns {Promise<boolean>} false when the page keeps trying to submit: its block
+ *    stays on, and the window is not shown */
 export async function handOver(page, show) {
   HANDOFFS.set(page, (HANDOFFS.get(page) ?? 0) + 1);
   try {
-    await endDrive(page);
+    if ((await release(page)).held) return false;
     await show();
+    return true;
   } finally {
     const others = (HANDOFFS.get(page) ?? 1) - 1;
     if (others) HANDOFFS.set(page, others);

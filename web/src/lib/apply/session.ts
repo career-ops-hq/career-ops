@@ -7,7 +7,8 @@ import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, blockedAfterAction, waitForBlankPopup, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, LOGIN_WALL_MESSAGE, type ApplyIssue } from "./diagnose";
 import { interpretFormWithAgent, type AgentInterpretation } from "./agent-interpret";
-import { handOver } from "./drive-action.mjs";
+import { armSubmitBlock, endDrive, handOver, takeDrive } from "./drive-action.mjs";
+import { fillIssue } from "./handoff-gate.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
 import { isResumeLabel } from "./resume-label.mjs";
@@ -183,7 +184,7 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; moved?: boolean; handoffHosts?: string[] };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -577,36 +578,18 @@ function isResumeField(f: ApplyField): boolean {
   return f.type === "file" && isResumeLabel(f.label);
 }
 
-/** Fill the real form with verified answers, screenshotting after each field.
- *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
- *  submit/apply control — only fills/selects/checks/attaches. */
-export async function fillSession(
-  id: string,
+/** The fields themselves. `mayFill` is asked before each one: false leaves it to the
+ *  human. */
+async function fillFields(
+  s: Session,
   answers: Record<string, string>,
   fieldsMeta: ApplyField[],
+  mayFill: () => Promise<boolean>,
   cvPath?: string,
   cvUploadName?: string,
-  /** Answers to compare at read-back. Defaults to the map this call typed. */
-  readbackAnswers?: Record<string, string>,
-): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
-  const s = SESSIONS.get(id);
-  if (!s) throw new Error("apply session not found (it may have expired)");
-  if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
-    return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
-  }
+): Promise<FillStep[]> {
   const byId = new Map(fieldsMeta.map((f) => [f.id, f]));
   const steps: FillStep[] = [];
-  // Belt-and-suspenders: if filling ever navigates the page (i.e. something got
-  // submitted), the URL path changes. We never submit by construction, but we
-  // report it so the caller can flag it instead of silently "succeeding".
-  const startPath = (() => {
-    try {
-      return new URL(s.frame.url()).pathname;
-    } catch {
-      return s.frame.url();
-    }
-  })();
-
   const shoot = async () => {
     try {
       const buf = await s.page.screenshot({ type: "jpeg", quality: 38 });
@@ -628,6 +611,7 @@ export async function fillSession(
       if (!isResumeField(meta)) continue;
       let ok = false;
       try {
+        if (!(await mayFill())) throw new Error("not filled");
         await s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
         ok = true;
       } catch {
@@ -655,6 +639,7 @@ export async function fillSession(
     let ok = false;
     let gaveUp = false;
     try {
+      if (!(await mayFill())) throw new Error("not filled");
       const loc = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
       if (meta.combobox) {
         // react-select: open, type to filter, CLICK the matching option. We never
@@ -766,30 +751,98 @@ export async function fillSession(
     }
     steps.push({ fieldId: fid, label: meta.label, ok, thumb: await shoot() });
   }
-  const endPath = (() => {
+  return steps;
+}
+
+/** Fill the real form with verified answers, screenshotting after each field.
+ *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
+ *  submit/apply control — only fills/selects/checks/attaches. A form can submit
+ *  itself once it has its answers, so the page's own submission is blocked from
+ *  before the first field until the page is quiet again (armSubmitBlock lists what
+ *  that leaves). */
+export async function fillSession(
+  id: string,
+  answers: Record<string, string>,
+  fieldsMeta: ApplyField[],
+  cvPath?: string,
+  cvUploadName?: string,
+  /** Answers to compare at read-back. Defaults to the map this call typed. */
+  readbackAnswers?: Record<string, string>,
+): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
+  const s = SESSIONS.get(id);
+  if (!s) throw new Error("apply session not found (it may have expired)");
+  if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
+    return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
+  }
+  // Belt-and-suspenders: if the page moves on during the fill, something may have
+  // been submitted after all. The URL path shows it, or the document, which is a
+  // new one even when the form posts back to its own address. We report it so the
+  // caller can flag it instead of silently "succeeding". `moved` keeps it for
+  // every later fill, by the AI too: the application may still have been sent.
+  const documentId = () => s.frame.evaluate(() => performance.timeOrigin).catch(() => null);
+  const pathNow = () => {
     try {
       return new URL(s.frame.url()).pathname;
     } catch {
       return s.frame.url();
     }
-  })();
+  };
+  const startPath = pathNow();
+  const startDocument = await documentId();
+  const replaced = async () => typeof startDocument === "number" && (await documentId()) !== startDocument;
+
+  // One fill or drive at a time on this page: the first to finish would take the
+  // block off under the other.
+  const run = await takeDrive(s.page, s.frame);
+  let finished = () => {};
+  run.acting = new Promise<void>((resolve) => { finished = resolve; });
+  let blockable = true;
+  // Before every field: a page that rewrites itself with document.open() loses the
+  // block's listeners. False leaves the rest of the form alone. A new document has
+  // none of these fields, and each would wait out its timeout.
+  const mayFill = async () => {
+    if (run.ended || !blockable || (await replaced())) return false;
+    blockable = await s.frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
+    return blockable && !run.ended;
+  };
+  let steps: FillStep[];
+  let late = 0;
+  try {
+    steps = await fillFields(s, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
+    // The settling time runs from the end of the last field, not from its start.
+    if (steps.length) await mayFill();
+  } finally {
+    // The human submits from this page next, so the block never outlives the fill,
+    // unless the page is still trying to submit.
+    finished();
+    late = await endDrive(s.page, run);
+  }
+  const newDocument = await replaced();
+  const navigated = (s.moved ||= newDocument || pathNow() !== startPath);
+  if (run.ended) return { steps, navigated, issues: [fillIssue("fill-ended")] };
   // Read the real form back: did every answer actually land? any validation
   // error? — so we warn the user about silent divergence before the handoff.
-  const issues = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
+  // A new document has none of the fields to read back.
+  const issues: ApplyIssue[] = newDocument ? [] : await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
     { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
   ] as ApplyIssue[]);
-  return { steps, navigated: endPath !== startPath, issues };
+  if (navigated) issues.push(fillIssue("page-moved"));
+  else if (!blockable) issues.push(fillIssue("submit-unblockable"));
+  if (run.held) issues.push(fillIssue("submit-held"));
+  else if (late && !navigated) issues.push(fillIssue("submit-stopped"));
+  return { steps, navigated, issues };
 }
 
 /** Hand the real (now pre-filled) form to the HUMAN to review + submit. The
  *  window was kept OFF-SCREEN during fill, so bringToFront alone wouldn't make it
- *  visible — we reposition it on-screen via CDP first. We never submit. */
-export async function handoffSession(id: string): Promise<void> {
+ *  visible — we reposition it on-screen via CDP first. We never submit. False when
+ *  the form keeps trying to submit itself: it stays blocked, and off-screen. */
+export async function handoffSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found");
   // A drive that is still running would act on the human's page and stop their
   // submit. A client that lost its stream can get here through a plain fill.
-  await handOver(s.page, async () => {
+  return await handOver(s.page, async () => {
     try {
       const cdp = await s.context.newCDPSession(s.page);
       const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };

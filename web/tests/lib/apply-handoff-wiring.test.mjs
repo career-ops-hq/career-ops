@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
+import { fillIssue } from "../../src/lib/apply/handoff-gate.mjs";
 
 // Fill and drive blank a screening guess the profile does not state. An empty
 // root keeps this file off a real profile. CAREER_OPS_PROFILE names a file
@@ -55,6 +56,7 @@ export async function fillSession(id, answers, fields, cvPath, cvUploadName, rea
 }
 export async function handoffSession(id) {
   globalThis.__applyFixture.handoffCalls.push(id);
+  return globalThis.__applyFixture.handoffResult;
 }
 export async function finalizeDrivenSession() {
   const fixture = globalThis.__applyFixture;
@@ -185,6 +187,68 @@ test("the fill route blanks an unedited sponsorship guess and hands off one the 
   assert.equal(typed.handedOff, true);
   assert.deepEqual(globalThis.__applyFixture.fillAnswers, { visa: "No" });
   assert.deepEqual(globalThis.__applyFixture.handoffCalls, ["sess-1"]);
+});
+
+for (const code of ["submit-held", "submit-unblockable", "fill-ended"]) {
+  test(`neither route opens the employer window after ${code}`, async () => {
+    const fields = [{ id: "cv", type: "file", label: "Resume/CV", required: true }];
+    const outcome = () => ({ cvPath: "/fixture/cv.pdf", fillResult: { steps: [{ fieldId: "cv", ok: true }], issues: [fillIssue(code)] } });
+    resetFixture(outcome());
+    assert.equal((await postFill({ answers: {}, fields })).handedOff, false);
+    assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
+
+    resetFixture(outcome());
+    globalThis.__applyFixture.session.fields = fields;
+    const done = (await postDrive({ answers: [] })).find((event) => event.t === "done");
+    assert.equal(done.filled, false);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), [code]);
+    assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
+  });
+}
+
+test("a form that starts submitting only at the handoff is reported by both routes", async () => {
+  resetFixture({ handoffResult: false });
+  const filled = await postFill({ answers: {}, fields: [] });
+  assert.equal(filled.handedOff, false);
+  assert.deepEqual(filled.issues.map((issue) => issue.code), ["submit-held"]);
+
+  // The AI drive without a CV: nothing else has looked at the page since.
+  resetFixture({ handoffResult: false });
+  const done = (await postDrive({ answers: [] })).find((event) => event.t === "done");
+  assert.equal(done.filled, false);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["submit-held"]);
+});
+
+test("the AI drive passes on what attaching the CV did to the page", async () => {
+  for (const [code, filled] of [["submit-stopped", true], ["page-moved", false]]) {
+    resetFixture({ cvPath: "/fixture/cv.pdf", fillResult: { steps: [], issues: [fillIssue(code)] } });
+    const done = (await postDrive({ answers: [] })).find((event) => event.t === "done");
+    assert.equal(done.filled, filled, code);
+    assert.deepEqual(done.gaps.map((gap) => gap.code), [code]);
+    assert.deepEqual(globalThis.__applyFixture.handoffCalls, ["sess-1"], "the human still gets to look");
+  }
+});
+
+test("no message about a form that submits itself claims more than is known", () => {
+  assert.match(fillIssue("page-moved").message, /may already have been sent/);
+  for (const code of ["submit-stopped", "submit-held", "submit-unblockable", "page-moved", "fill-ended"]) {
+    assert.doesNotMatch(fillIssue(code).message, /nothing was sent|never submit/i);
+  }
+  const provider = readFileSync(join(src, "components/apply/apply-provider.tsx"), "utf8");
+  assert.doesNotMatch(provider, /page changed during fill/);
+});
+
+test("the AI is not sent after a fill onto a page that moved on", () => {
+  const provider = readFileSync(join(src, "components/apply/apply-provider.tsx"), "utf8");
+  assert.match(provider, /!d\.navigated && \([^\n]*\n\s*await agentFillRef\.current\(\)/);
+});
+
+test("a page that moved on is shown even when a required answer is missing", async () => {
+  const fields = [{ id: "visa", type: "text", label: "Will you require visa sponsorship?", required: true }];
+  resetFixture({ fillResult: { steps: [], navigated: true, issues: [fillIssue("page-moved")] } });
+  const filled = await postFill({ answers: {}, fields });
+  assert.equal(filled.handedOff, true);
+  assert.deepEqual(filled.issues.map((issue) => issue.code), ["page-moved", "screening-empty"], "and what is missing is still said");
 });
 
 test("a résumé resolve failure still blocks a required résumé and reports the error", async () => {

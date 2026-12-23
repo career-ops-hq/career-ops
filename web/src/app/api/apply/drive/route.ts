@@ -3,10 +3,11 @@ import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
-import { answersForRefreshedFields, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
+import { answersForRefreshedFields, fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareLabeledAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { readbackIssues } from "@/lib/apply/prefilled-banner.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
+import type { ApplyIssue } from "@/lib/apply/issue";
 import { resolveCliOrFallback } from "@/lib/clis";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -76,9 +77,14 @@ export async function POST(req: Request) {
         }
 
         if (goal === "full") {
+          // What the person has to know about the page, however the drive ended.
+          const aboutPage: ApplyIssue[] = [
+            ...(s.moved ? [fillIssue("page-moved")] : []),
+            ...(result.held ? [fillIssue("submit-held")] : []),
+          ];
           // Open the window only when required screening answers have values and a claimed résumé file landed.
           if (!result.reached) {
-            emit({ t: "done", filled: false, turns: result.turns, reason: result.reason });
+            emit({ t: "done", filled: false, turns: result.turns, reason: result.reason, gaps: aboutPage });
             return;
           }
           const company = typeof body.company === "string" ? body.company : undefined;
@@ -109,8 +115,8 @@ export async function POST(req: Request) {
               turns: result.turns,
               reason: result.reason,
               gaps: cvResolveError
-                ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread]
-                : [unread],
+                ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread, ...aboutPage]
+                : [unread, ...aboutPage],
             });
             return;
           }
@@ -121,7 +127,7 @@ export async function POST(req: Request) {
           // the résumé only. `supplied` is what read-back compares.
           const attached = cvPath
             ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
-            : { steps: [], issues: await verifyFill(s.frame, s.fields, supplied) };
+            : { steps: [], issues: [...await verifyFill(s.frame, s.fields, supplied), ...aboutPage] };
           const unmetLabels = (attached.issues ?? []).flatMap((issue) =>
             issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
           );
@@ -131,9 +137,13 @@ export async function POST(req: Request) {
             cvAttached: !!cvPath,
             steps: attached.steps,
             unmetLabels,
+            issues: attached.issues,
           });
-          if (decision.handoff) await handoffSession(s.id).catch(() => {});
+          // Only `false` means the form stayed closed. A window that could not be
+          // raised has no block on it.
+          const handedOff = decision.handoff && (await handoffSession(s.id).catch(() => true)) !== false;
           const readback = readbackIssues(attached.issues);
+          if (decision.handoff && !handedOff) readback.push(fillIssue("submit-held"));
           const dropped = Array.isArray(refreshed.dropped) ? refreshed.dropped : [];
           const unmatched = dropped.length
             ? [{
@@ -151,7 +161,8 @@ export async function POST(req: Request) {
           ];
           emit({
             t: "done",
-            filled: decision.handoff,
+            // A page that moved on is shown, but it is not a form to review and submit.
+            filled: handedOff && !readback.some((issue) => issue.code === "page-moved"),
             turns: result.turns,
             reason: result.reason,
             gaps,
