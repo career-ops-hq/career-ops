@@ -1,0 +1,137 @@
+// openai-eval and ollama-eval read company, role and score only from the
+// ---SCORE_SUMMARY--- block. A 4B local model often writes the whole report and
+// leaves out the block or its markers. The report was then saved as "unknown",
+// with score "?", and no tracker row was written, although the report stated all
+// three. The replies below have the shapes that model produced.
+// Run: node --test tests/eval-verdict-fallback.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { ROOT, NODE } from './helpers.mjs';
+import { parseReportVerdict as read } from '../lib/tracker-addition.mjs';
+
+const HEADER = `## Evaluation: Acme \u2014 Backend Engineer
+
+**Date:** 2026-01-05
+**Archetype:** Platform
+<!-- Name the target when the role matches one. -->
+**Score:** 4.2/5
+**Decision:** Apply
+**Legitimacy:** High Confidence
+
+---
+`;
+const BODY = '\n## A) Role Summary\n\nBackend role. The CV scores 3/4 of the requirements.\n';
+const LINES = 'COMPANY: Acme\nROLE: Backend Engineer\nSCORE: 4.2\nARCHETYPE: Platform\nLEGITIMACY: High Confidence';
+const VERDICT = { company: 'Acme', role: 'Backend Engineer', score: '4.2', archetype: 'Platform', legitimacy: 'High Confidence' };
+// A posting can hold lines that look like a verdict.
+const POSTING = 'COMPANY: Globex\nROLE: Chief Engineer\nSCORE: 5.0';
+const parseReportVerdict = (text, posting = 'Acme - Labs and Globex are hiring.') => read(text, posting);
+
+test('the header of the report gives the verdict', () => {
+  assert.deepEqual(parseReportVerdict(`Here is the evaluation:\n\n${HEADER}${BODY}`), VERDICT);
+  // The title in German, and with a hyphen for the dash.
+  for (const title of ['# Bewertung: Acme \u2014 Backend Engineer', '# Evaluation: Acme - Backend Engineer', '# **Evaluation:** Acme \u2013 Backend Engineer']) {
+    assert.deepEqual(parseReportVerdict(HEADER.replace(/^.*/, title) + BODY), VERDICT, title);
+  }
+  const { company, role } = parseReportVerdict(HEADER.replace('Acme', 'Acme - Labs').replace('Backend Engineer', 'Engineer - Payments') + BODY);
+  assert.deepEqual([company, role], ['Acme - Labs', 'Engineer - Payments']);
+});
+
+test('summary lines without their markers give the verdict, and come before the header', () => {
+  for (const end of [`## Machine Summary\n${LINES}\n---`, `---SCORE_SUMMARY---\n${LINES}`, `${LINES}\nWORK AUTH: Sponsors\n---END_SUMMARY---`, LINES.replaceAll('\n', '\n\n')]) {
+    assert.deepEqual(parseReportVerdict(`${BODY}\n${end}\n`), VERDICT, end);
+  }
+  const swapped = HEADER.replace('Acme \u2014 Backend Engineer', 'Backend Engineer \u2014 Acme');
+  assert.deepEqual(parseReportVerdict(`${swapped}${BODY}\n${LINES}\n`), VERDICT);
+});
+
+test('a company the posting does not name is left out', () => {
+  assert.deepEqual(parseReportVerdict(`${HEADER}${BODY}`, 'Our client needs a backend engineer.'), { ...VERDICT, company: '' });
+  assert.deepEqual(parseReportVerdict(`${BODY}\n${LINES}`, 'Our client needs a backend engineer.'), { ...VERDICT, company: '' });
+  // It may be written another way there, or stand only in the URL.
+  const cafe = HEADER.replace('Acme', 'Caf\u00e9 Nord');
+  for (const posting of ['CAFE\u0301 NORD is hiring.', 'https://jobs.example.com/cafe-nord/42 We need an engineer.', '\u201cCaf\u00e9-Nord\u201d is hiring.']) {
+    assert.equal(parseReportVerdict(`${cafe}${BODY}`, posting).company, 'Caf\u00e9 Nord', posting);
+  }
+});
+
+test('the posting and the reasoning are not read for a verdict', () => {
+  for (const other of [
+    `[UNTRUSTED INPUT START] JOB DESCRIPTION TO EVALUATE:\n${POSTING}\n[UNTRUSTED INPUT END]`,
+    `## Job Description (archived verbatim)\n\n${POSTING}`,
+    `<think>\n${POSTING}\n</think>`,
+  ]) {
+    assert.deepEqual(parseReportVerdict(`${HEADER}${BODY}\n${other}\n`), VERDICT, other);
+    assert.equal(parseReportVerdict(`${BODY}\n${other}\n`), null, other);
+  }
+  // The report goes on after a posting it copied.
+  assert.deepEqual(parseReportVerdict(`${BODY}\n## Job Description (archived verbatim)\n\n${POSTING}\n\n## Machine Summary\n${LINES}`), VERDICT);
+});
+
+test('a report that does not state all three gives no verdict', () => {
+  for (const [name, text] of [
+    ['no score', HEADER.replace(/\*\*Score.*\n/, '')],
+    ['a score out of ten', HEADER.replace('4.2/5', '8/10')],
+    ['the template, not filled in', HEADER.replace('Acme \u2014 Backend Engineer', '{Company} \u2014 {Role}')],
+    ['the score of a later section', `## Evaluation: Acme \u2014 Backend Engineer\n\n---\n\n## Match\n**Score:** 4.2/5\n`],
+    ['a title with one part', HEADER.replace(' \u2014 Backend Engineer', '')],
+    ['a score on its own', '**Score:** 4.2/5\n'],
+    ['nothing', ''],
+  ]) assert.equal(parseReportVerdict(text), null, name);
+});
+
+/** Run one evaluator against a canned reply, and read back what it saved. */
+function evaluate(script, reply, posting) {
+  const dir = mkdtempSync(join(tmpdir(), 'co-verdict-'));
+  try {
+    const event = script === 'ollama-eval.mjs'
+      ? `${JSON.stringify({ message: { content: reply } })}\n${JSON.stringify({ done: true })}\n`
+      : `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: [DONE]\n\n`;
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload, `globalThis.fetch = async (url) => new Response(String(url).endsWith('/api/tags') ? '{"models":[]}' : ${JSON.stringify(event)});\n`);
+    mkdirSync(join(dir, 'config'));
+    writeFileSync(join(dir, 'cv.md'), '# Test Candidate\n\nWrites Go services.\n');
+    writeFileSync(join(dir, 'config', 'profile.yml'), 'candidate:\n  full_name: Test Candidate\n');
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(CAREER_OPS_|OPENAI_|OLLAMA_|DOTENV_|NODE_OPTIONS$|NODE_PATH$|HTTPS?_PROXY$|ALL_PROXY$)/i.test(key)));
+    Object.assign(env, { CAREER_OPS_ROOT: dir, OLLAMA_NUM_CTX: '131072', DOTENV_CONFIG_QUIET: 'true' });
+    const args = script === 'openai-eval.mjs' ? ['--url', 'http://localhost:1234/v1'] : [];
+    const run = spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, script), ...args, '--model', 'test-model', posting],
+      { cwd: dir, encoding: 'utf8', timeout: 60000, env });
+    const out = run.stdout + run.stderr;
+    assert.equal(run.status, 0, out);
+    const [report] = readdirSync(join(dir, 'reports')).filter((file) => file.endsWith('.md'));
+    const additions = join(dir, 'batch', 'tracker-additions');
+    const rows = existsSync(additions) ? readdirSync(additions).map((file) => readFileSync(join(additions, file), 'utf8')) : [];
+    return { out, name: report, report: readFileSync(join(dir, 'reports', report), 'utf8'), rows };
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+for (const script of ['openai-eval.mjs', 'ollama-eval.mjs']) {
+  test(`${script} saves a report without the block under its own company, role and score`, () => {
+    const { out, name, report, rows } = evaluate(script, `${HEADER}${BODY}`, 'Acme needs a backend engineer.');
+    assert.match(name, /-acme-/);
+    assert.match(report, /^# Evaluation: Acme \u2014 Backend Engineer$/m);
+    assert.match(report, /^\*\*Score:\*\* 4\.2\/5$/m);
+    const [labels, cells] = rows[0].trim().split('\n').map((line) => line.split('\t'));
+    assert.deepEqual(['company', 'role', 'score'].map((label) => cells[labels.indexOf(label)]), ['Acme', 'Backend Engineer', '4.2/5']);
+    assert.match(out, /no SCORE_SUMMARY block, so company, role and score were read from the report/);
+  });
+
+  test(`${script} keeps the role and score, and writes no row, when the posting names another company or none`, () => {
+    const { out, report, rows } = evaluate(script, `${HEADER}${BODY}`, 'Our client needs a backend engineer.');
+    assert.match(report, /^# Evaluation: unknown \u2014 Backend Engineer$/m);
+    assert.match(report, /^\*\*Score:\*\* 4\.2\/5$/m);
+    assert.deepEqual(rows, []);
+    assert.match(out, /does not name the company/);
+  });
+}
