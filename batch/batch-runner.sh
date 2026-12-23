@@ -2617,6 +2617,10 @@ note_offer_outcome() {
 print_failure_streak_stop() {
   FAILURE_STREAK_STOPPED=true
   echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR). The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
+  # A worker can pause its offer just before the stop. A plain rerun leaves it out.
+  if [[ -f "$PAUSE_FILE" ]]; then
+    echo "=== A session or rate limit also paused at least one offer. Resume paused offers later with --resume-paused. ==="
+  fi
 }
 
 # GitHub evidence freshness (#5674): one check for the whole run, not one per

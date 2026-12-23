@@ -311,9 +311,12 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
         echo called >> calls.log
         act=$(sed -n "\${n}p" acts)
         # A parallel run starts its workers in no fixed order, so this one goes by offer.
-        [[ -z "\${DECLINED:-}" || "$*" != *"Batch ID: $DECLINED"* ]] || act=decline
+        [[ -z "\${DECLINED:-}" || "$*" != *"Batch ID: $DECLINED"* ]] || act=\${DECLINED_ACT:-decline}
         case "$act" in
           decline) printf '%s\\n' '\`\`\`json' '{"status":"failed","error":"could not read the posting"}' '\`\`\`'; return 0 ;;
+          pause)
+            for _ in {1..600}; do [[ ! -f all-started ]] || break; command sleep 0.05; done
+            echo "You've hit your session limit"; return 1 ;;
           finish)
             echo report > "reports/$(printf '%03d' "$(cat report-counter)")-role.md"
             echo finished > batch/tracker-additions/1.tsv
@@ -361,17 +364,23 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   // One pass can collect an offer that did not fail along with three failures.
   // It counts first wherever it was launched, so it neither hides the third
   // failure nor changes the count the notice repeats after the summary.
-  // kill -0 reports every worker as running until a pass starts with all four
-  // finished, so that pass collects them all.
-  for (const [declined, last] of [[2, 4], [4, 3]]) {
+  // kill -0 reports every worker as running until all four have started, then
+  // waits for them to finish, so one pass collects them all.
+  // An offer that paused in that pass is left out of a plain rerun, so the
+  // notice names --resume-paused as well. The pausing worker waits for the
+  // pass to start: an earlier pass would see its pause and stop for that.
+  for (const [declined, last, act] of [[2, 4, 'decline'], [4, 3, 'decline'], [4, 3, 'pause']]) {
     const samePass = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 4', setup: `
       DECLINED=${declined}
+      DECLINED_ACT=${act}
       FOUR_FINISHED=
+      rm -f all-started
       kill() {
         local p
         if [[ -z "$FOUR_FINISHED" && "$1" == -0 && " \${pids[*]-} " == *" $2 "* ]]; then
           [[ \${#pids[@]} == 4 && "$2" == "\${pids[0]}" ]] || return 0
-          for p in "\${pids[@]}"; do builtin kill -0 "$p" 2>/dev/null && return 0; done
+          : > all-started
+          for p in "\${pids[@]}"; do while builtin kill -0 "$p" 2>/dev/null; do command sleep 0.05; done; done
           FOUR_FINISHED=1
         fi
         builtin kill "$@"
@@ -379,6 +388,9 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     assert.equal(samePass.calls, 4, samePass.output);
     assert.deepEqual(samePass.output.match(/failed on \d+ offers in a row \(last #\d+/g),
       Array(2).fill(`failed on 3 offers in a row (last #${last}`), samePass.output);
+    const paused = act === 'pause';
+    assert.equal(samePass.rows.find(r => r[0] === String(declined))[2], paused ? 'paused_rate_limit' : 'failed', samePass.output);
+    assert.equal(samePass.output.match(/=== Stopped:.*\n=== .*--resume-paused/g)?.length ?? 0, paused ? 2 : 0, samePass.output);
   }
 
   // Offer 5 was cut off in an earlier run and left a report and a row. Starting
