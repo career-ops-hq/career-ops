@@ -3053,7 +3053,7 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
 export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
   const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const refuse = (reason, cause) => new Error(
-    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack; fix the lock or move it aside.`,
+    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack. Fix the lock or restore it from a backup; without it, \`apply --force\` can replace pack files.`,
     { cause },
   );
   let lock;
@@ -3082,7 +3082,7 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
 }
 
 /**
- * Which paths the checkout must leave out so that no installed pack file is
+ * Which paths the checkout must leave out so that no recorded pack file is
  * lost. Every one that exists is listed, not only those the target ships by
  * the same name: a target can also ship a file where the pack has its folder,
  * or a folder where it has a file, and the checkout's collision checks refuse
@@ -3155,8 +3155,8 @@ async function lockTemplateInstalls() {
   /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
   let held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
   if (!held) {
-    throw new Error('A template pack is being installed or removed, or a backup is copying one. No system file was updated; '
-      + `run the update again when it has finished. If nothing is running, delete ${lockDir} first.`);
+    throw new Error('A template pack is being installed or removed, or a backup is copying one, so the update stopped. '
+      + `Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
   }
   return () => {
     if (held) releaseOrWarn(held);
@@ -7102,8 +7102,11 @@ async function apply() {
     for (const warning of configuredSnapshot.warnings) console.log(`Warning: ${warning}`);
     const configuredReferencePaths = configuredSnapshot.localFiles;
     const configuredAtRisk = configuredSnapshot.preservedPaths;
-    // Installed template pack files are the user's, so not even --force takes a
-    // release's version of one. One that is not on disk has nothing to keep.
+    // Pack files this templates.lock records are the user's, so not even --force
+    // takes a release's version of one. One that is not on disk has nothing to
+    // keep, and one no record names is a local file like any other (3b). After a
+    // self-bootstrap the updater's own files are already the target's here; the
+    // parent puts them back when this throws.
     releaseTemplateInstalls = await lockTemplateInstalls();
     const packFiles = installedPackFiles({ dataRoot });
     const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));

@@ -16,7 +16,7 @@
  *   - a target path that did not materialize makes apply exit 1 with
  *     "Update incomplete", not "Update complete" (#1998)
  *   - a kept local edit to a system file stays out of the update commit (#2337)
- *   - `--force` does not overwrite a file a template pack installed (#5951)
+ *   - `--force` does not overwrite a file templates.lock records for a template pack (#5951)
  *
  * Same harness as updater-expect-sha-e2e.test.mjs: the installation is a copy
  * of this tree, the upstream is a local bare repository reached through
@@ -323,6 +323,28 @@ cp.execSync = function (command) {
       reset(inst);
     }
 
+    // A pack file no readable record names is any other local file: kept with a
+    // .bak, and replaced by --force, which is what --force is for.
+    for (const [label, otherRoot] of [['is missing', null], ['is in another data root', dataRoot]]) {
+      for (const force of [false, true]) {
+        mkdirSync(join(inst, dirname(PACK_FILE)), { recursive: true });
+        writeFileSync(join(inst, PACK_FILE), mine);
+        if (otherRoot) writeFileSync(join(otherRoot, 'templates.lock'), lock('../inst'));
+        const r = force ? forceApply(inst) : run(inst, ['apply', '--confirm', '--channel', 'main'], { CAREER_OPS_ROOT: inst, CAREER_OPS_DATA_DIR: '' });
+        const read = (f) => (existsSync(join(inst, f)) ? readFileSync(join(inst, f), 'utf-8') : null);
+        const wanted = force ? '<h1>upstream\'s file</h1>\n' : mine;
+        if (r.status === 0 && read(PACK_FILE) === wanted && read(`${PACK_FILE}.bak`) === mine
+          && (r.stdout + r.stderr).includes(`${PACK_FILE}  (local copy saved: ${PACK_FILE}.bak)`)) {
+          pass(`${force ? '--force replaces' : 'a plain update keeps'} a pack file whose templates.lock ${label}, and saves a .bak (#5951)`);
+        } else {
+          fail(`${force ? '--force' : 'a plain update'} with a pack file whose templates.lock ${label}: status ${r.status}, file ${JSON.stringify(read(PACK_FILE))}, .bak ${JSON.stringify(read(`${PACK_FILE}.bak`))} ${tail(r)}`);
+        }
+        rmSync(join(dataRoot, 'templates.lock'), { force: true });
+        rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
+        reset(inst);
+      }
+    }
+
     const held = readFileSync(mockLog, 'utf-8').match(/pack lock held: \w+/g) || [];
     if (held.length > 0 && held.every((l) => l.endsWith('true')) && !existsSync(packLock)) {
       pass('the template install lock is held while templates/ is checked out, and released afterwards (#5951)');
@@ -335,8 +357,8 @@ cp.execSync = function (command) {
       const busy = tryAcquireDirLockSync(packLock, { staleMs: 30_000 });
       const r = forceApply(inst);
       const out = r.stdout + r.stderr;
-      if (r.status !== 0 && /template pack is being installed or removed/.test(out) && out.includes('templates.lock.lock') && state(inst) === before && existsSync(packLock)) {
-        pass('an update refuses to run while a template pack is being installed, and changes nothing (#5951)');
+      if (r.status !== 0 && /template pack is being installed or removed/.test(out) && !/No system file was updated/.test(out) && out.includes('templates.lock.lock') && state(inst) === before && existsSync(packLock)) {
+        pass('an update refuses to run while a template pack is being installed, and leaves the checkout as it was (#5951)');
       } else {
         fail(`an update ran during a template pack install (status ${r.status}) ${tail(r)}`);
       }
@@ -344,11 +366,11 @@ cp.execSync = function (command) {
       reset(inst);
     }
 
-    // A lock that cannot be read could be hiding pack files: nothing is written.
+    // A lock that cannot be read could be hiding pack files, so the update stops.
     writeFileSync(join(inst, 'templates.lock'), '{ not json');
     const r = forceApply(inst);
     if (r.status !== 0 && /templates\.lock .*Refusing to update/.test(r.stdout + r.stderr) && state(inst) === before) {
-      pass('an unreadable templates.lock stops the update and no tracked file changed (#5951)');
+      pass('an unreadable templates.lock stops the update, and the checkout is left as it was (#5951)');
     } else {
       fail(`an unreadable templates.lock did not stop the update cleanly (status ${r.status}) ${tail(r)}`);
     }
