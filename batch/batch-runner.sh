@@ -1893,7 +1893,8 @@ process_offer() {
           _rs_words="${_rs_words//[^0-9]/}"
           _rs_words="${_rs_words:-0}"
           # Rescued text comes from structured data: the page copy is not its source.
-          rm -f "${jd_file}.seen"
+          # A location rescue only tops the page text, so its visible copy still applies.
+          [[ "$_rs_method" == "location" ]] || rm -f "${jd_file}.seen"
           if [[ "$_rs_words" -ge "$prefetch_min_words" ]]; then
             echo "    ℹ️  JD rescue: recovered ${_rs_words} words via ${_rs_method} (visible text had ${jd_prefetch_words})"
             jd_prefetch_words="$_rs_words"

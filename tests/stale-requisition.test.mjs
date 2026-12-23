@@ -361,6 +361,26 @@ test('a posting date in hidden HTML does not make a posting stale', () => {
   assert.equal(run('<main><div>Posted: 2020-05-28</div><p>Research Technician</p></main>'), '3 3');
 });
 
+test('a location-only rescue keeps the visible-text copy, a replaced JD drops it', () => {
+  const block = SRC.match(/^( *)if \[\[ -f "\$BATCH_DIR\/jd-rescue\.mjs"[^\n]*\n[\s\S]*?\n\1fi$/m)?.[0];
+  assert.ok(block, 'the rescue step');
+  const seenAfter = (method) => inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    for (const f of [jdFile, `${jdFile}.raw`, `${jdFile}.seen`, join(dir, 'jd-rescue.mjs')]) writeFileSync(f, 'x');
+    const script = [
+      `node() { printf '120\\t${method}\\n'; }`,
+      'jd_file="$1"; jd_raw_file="$1.raw"; url=u; jd_prefetch_words=90; prefetch_min_words=80',
+      block,
+      '[[ -f "$jd_file.seen" ]] && echo kept || echo dropped',
+    ].join('\n');
+    const env = { ...process.env, BATCH_DIR: dir };
+    const r = spawnSync(getBash(), ['-c', script, 'bash', jdFile], { encoding: 'utf8', env });
+    return r.stdout.trim().split('\n').pop();
+  });
+  assert.equal(seenAfter('location'), 'kept');
+  assert.equal(seenAfter('json-ld'), 'dropped');
+});
+
 test('the liveness verdict file is removed on every path that ends the offer', () => {
   // Thin skip, guard failure and the later stale skip all drop the JD file, and
   // the verdict beside it has to go with it. So does the normal path, once the
