@@ -94,9 +94,34 @@ test('zł and Kč are read before and after the figure', () => {
 });
 
 test('a figure before a prefixed unit does not hide the amount', () => {
-  for (const text of ['Q3 Kč 900 000', 'Phase 2 Kč 900 000', 'In 2023 Kč 900 000', '<td>Kč 500</td><td>Kč 900 000</td>']) {
-    assert.ok(claims(text).includes('czk900000'), text);
-    assert.ok(invented(text, text.replace('900', '700')).includes('czk900000'), text);
+  for (const text of ['Q3 Kč 900 000', 'Phase 2 Kč 900 000', 'In 2023 Kč 900 000']) {
+    assert.deepEqual(claims(text), ['czk900000'], text);
+    assert.deepEqual(invented(text, text.replace('900', '700')), ['czk900000'], text);
+  }
+  assert.ok(claims('<td>Kč 500</td><td>Kč 900 000</td>').includes('czk900000'));
+});
+
+test('a phase number is not an amount, and does not back one', () => {
+  for (const [text, key] of [
+    ['Phase 2 zł 900000', 'pln900000'], ['Etap 2 zł 900 000', 'pln900000'], ['PHASE 2 ZŁ 900000', 'pln900000'],
+    ['Project 7 zł 900 000', 'pln900000'], ['Phase 2 zł 3 mln', 'pln3m'], ['In 2023 zł 3 mln', 'pln3m'], ['Phase 2 zł 40', 'pln40'],
+    ['Phase 2 Kč 2024', 'czk2024'], ['Fáze 2 Kč 2024', 'czk2024'], ['Phase 2 Kč 1,234', 'czk1234'],
+  ]) {
+    assert.deepEqual(claims(text), [key], text);
+  }
+  assert.deepEqual(invented('Managed PLN 2', 'Phase 2 zł 900000'), ['pln2']);
+  assert.deepEqual(invented('Managed CZK 2', 'Phase 2 Kč 900 000'), ['czk2']);
+  assert.deepEqual(invented('Phase 2 Kč 2024', 'Phase 2 cost 2 Kč.'), ['czk2024']);
+});
+
+test('a unit after a real amount still closes it', () => {
+  for (const [text, keys] of [
+    ['Cena 30 zł 2023', ['pln30']], ['Cena 2000 zł 40 gr', ['pln2000']], ['Phase 2 cost 2 Kč.', ['czk2']],
+    ['Phase 2 zł', ['pln2']], ['Phase 2 zł\n900000', ['pln2']], ['30 zł 4000 zł', ['pln30', 'pln4000']],
+    ['30 zł 4000 PLN', ['pln30', 'pln4000']], ['300 zł 900 000', ['pln300', 'pln900000']],
+    ['Cena 2Kč 900 000', ['czk2']], ['Phase 2zł 900 000', ['pln2']],
+  ]) {
+    assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
   }
 });
 

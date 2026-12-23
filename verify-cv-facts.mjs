@@ -496,9 +496,17 @@ const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
 // Local units, folded onto their code. Bare "kr" is left out on purpose: it is
 // SEK, NOK, DKK and ISK alike.
 const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]';
-// A unit that closes an amount does not open another with the grosze or haléře,
-// the year or the line that follows it: "30 zł 40 gr", "30 zł 2023". Any other
-// figure after it is read: the 2 of "Phase 2 zł 900 000" is not the amount.
+// A unit between two figures belongs to one of them. It opens the second when
+// the first only numbers a phase ("Phase 2 Kč 2024"), or is a small number or a
+// year in front of a large amount ("In 2023 zł 900 000"): read as PLN 2, the
+// phase number in a source would back an invented amount. A unit that touches
+// the first figure ("2Kč 900") closes it.
+const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část');
+const LARGE_AMOUNT = String.raw`(?:(?!(?:19|20)\d{2}(?![\d,.]*\d))\d{4}|\d{1,3}[,.]\d{3}|\d[\d,.]*${MAGNITUDE_ALT})`;
+const OPENS_AMOUNT = String.raw`(?:(?<=(?<!\p{L})(?:${PHASE_ALT})\s?\d{1,2}\s)(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d` +
+  String.raw`|(?<=(?<![\p{L}\d.,])(?:\d{1,2}|(?:19|20)\d{2})\s)(?:${LOCAL_CURRENCY_ALT})[^\S\n]?(?=${LARGE_AMOUNT})(?!\d[\d,.]*${MAGNITUDE_ALT}?\s?(?:${LOCAL_CURRENCY_ALT}|${CURRENCY_CODE_ALT})))`;
+// Otherwise a unit that closes an amount does not open another with the grosze
+// or haléře, the year or the line that follows it: "30 zł 40 gr", "30 zł 2023".
 const CLOSED_AMOUNT = String.raw`(?<=\d${MAGNITUDE_ALT}?\s?)(?:${LOCAL_CURRENCY_ALT})(?:\n|\s?(?:\d{1,2}\s?(?:gr|hal)|(?:19|20)\d{2}(?![\d,.]*\d)))`;
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
@@ -514,8 +522,8 @@ const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b|(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'gu'),
-  new RegExp(String.raw`(?<![\p{L}\p{N}])(?!${CLOSED_AMOUNT})(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
+  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b|(?!${OPENS_AMOUNT})(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'gu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?=${OPENS_AMOUNT})|(?!${CLOSED_AMOUNT}))(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
   // so the x branch's \b cannot end it; a letter after it, or a number after
