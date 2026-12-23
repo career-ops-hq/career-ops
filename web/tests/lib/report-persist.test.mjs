@@ -963,6 +963,49 @@ for (const header of ["", "| # | Date | Company | Role | Score | Status | PDF | 
   });
 }
 
+// An older addition that turns up beside a newer report. Only merge-tracker.mjs
+// knows whether both belong to one row.
+const JD = "local:jds/2026-08-04_acme-ai_engineer_0123456789abcdef.md";
+const OTHER_JD = "local:jds/2026-08-04_acme-ai_engineer_fedcba9876543210.md";
+for (const [name, first, newer, expected] of [
+  ["with a | in the role", { markdown: REPORT.replaceAll("Senior Engineer", "Engineer | Platform") }, { markdown: AGAIN.replaceAll("Senior Engineer", "Engineer | Platform") }, "003"],
+  ["with the company spelled differently", {}, { markdown: AGAIN.replaceAll("Acme AI", "Acme AI, Inc.") }, "003"],
+  ["of another pasted job with the same title", {}, { markdown: AGAIN, url: OTHER_JD }, "001"],
+]) {
+  test(`persistEvaluation: an older addition beside a newer report ${name}`, { timeout: 60_000 }, async (t) => {
+    const run = interruptedSave(t, { url: JD });
+    await run.stop(first);
+    const waiting = join(run.root, "batch", "tracker-additions", "001-acme-ai.tsv");
+    const addition = readFileSync(waiting, "utf8");
+    unlinkSync(waiting);
+    const second = await run.save(newer);
+    assert.equal(second.num, "002", second.error);
+    writeFileSync(waiting, addition);
+
+    const third = await run.save({ ...first, markdown: (first.markdown ?? REPORT).replace("score: 4.2", "score: 2.5") });
+    assert.equal(third.num, expected, third.error);
+    assert.ok(run.rows().some((row) => row.includes(third.reportFile)));
+    // The newer report of another job keeps its own row.
+    assert.equal(run.rows().some((row) => row.includes(second.reportFile)), expected === "001");
+  });
+}
+
+test("persistEvaluation: a finished save leaves the inbox item open while its addition is still waiting", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t, { pipeline: "## Pending\n- [ ] https://acme.com/jobs/7 | Acme | Engineer\n" });
+  await run.stop();
+  // merge-tracker.mjs wrote the row, then could not archive the addition.
+  const again = await run.save({
+    markdown: AGAIN,
+    merge: () => {
+      writeFileSync(join(run.root, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-08-04 | Acme AI | Senior Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-ai-2026-08-04.md) |  | https://acme.com/jobs/7 |\n");
+      return { exitCode: 1, stderr: "EPERM: could not move 001-acme-ai.tsv" };
+    },
+  });
+  assert.equal(again.num, "001", again.error);
+  assert.match(again.warnings.join("\n"), /could not move 001-acme-ai\.tsv/);
+  assert.match(readFileSync(join(run.root, "data", "pipeline.md"), "utf8"), /- \[ \] https:\/\/acme\.com\/jobs\/7/);
+});
+
 test("persistEvaluation: when another waiting addition takes the row, this run's report is saved", { timeout: 60_000 }, async (t) => {
   for (const other of ["another scope", "a batch run"]) {
     const run = interruptedSave(t);

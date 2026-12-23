@@ -355,14 +355,14 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   const waiting = postingUrl || jdReference
     ? interruptedSaves(root, { url: postingUrl, notes: evaluationNotes })
     : [];
-  // A row that already links this report or a newer one was not interrupted. A
-  // row with no URL is matched on company and role.
+  // A save whose report, or a newer one of this posting, is in a row already
+  // was not interrupted.
   const rows = waiting.length ? trackerRows(root, coreRoot) : [];
   const linksTo = (row, reportFile) => row.report.includes(`/${reportFile})`);
-  const interrupted = waiting.filter(({ num, reportFile, meta }) => !rows.some((row) =>
-    linksTo(row, reportFile) || ((reportNumberFromCell(row.report) ?? 0) >= Number(num) && (row.url && postingUrl
-      ? samePosting(row.url, postingUrl)
-      : row.company === meta?.company && row.role === meta?.role))));
+  const asNew = (row, num) => (reportNumberFromCell(row.report) ?? 0) >= Number(num);
+  const interrupted = waiting.filter(({ num, reportFile }) => !rows.some((row) =>
+    linksTo(row, reportFile) || (asNew(row, num)
+      && (postingUrl ? samePosting(row.url, postingUrl) : row.notes.includes(jdReference)))));
   if (interrupted.length) {
     const warnings = [];
     // A save the app was closed on still holds its number, which its report has
@@ -377,16 +377,20 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     // The merge takes every waiting addition, and a later one for this posting
     // (another scope, a batch run) takes the row. Then, or when the report is
     // gone, there is nothing to finish, and this run's report is saved below.
+    // The same goes for a row that held a newer report before the merge: only
+    // merge-tracker.mjs knows which row an addition without a URL belongs to.
     const after = trackerRows(root, coreRoot);
-    const finished = interrupted.find(({ reportFile, meta }) => meta && after.some((row) => linksTo(row, reportFile)));
+    const finished = interrupted.find(({ num, reportFile, meta }) => meta && after.some((row) =>
+      linksTo(row, reportFile) && !rows.some((before) => before.n === row.n && asNew(before, num))));
     if (finished) {
-      const { num, reportFile, date, meta: { score } } = finished;
+      const { num, reportFile, tsvPath, date, meta: { score } } = finished;
       warnings.unshift(
         `An earlier evaluation of this posting was saved as report ${num} (${date}, ${score}) but had not reached the tracker. `
         + "It is in the tracker now, and this run's report was not saved. Evaluate the posting again for a new report.",
       );
       if (merged.stderr) warnings.push(merged.stderr);
-      await completeInbox(warnings);
+      // As below: not while the addition is still waiting.
+      if (!fs.existsSync(tsvPath)) await completeInbox(warnings);
       return { ok: true, num, reportFile, warnings, verdict: `VERDICT: ${score} — Earlier evaluation kept, report ${num}` };
     }
     const kept = interrupted.filter(({ meta, tsvPath }) => meta && fs.existsSync(tsvPath)).at(-1);
