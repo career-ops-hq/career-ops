@@ -59,6 +59,13 @@ saturate at `N`. A random integer percentage from 0 through 20 is added,
 rounded down to whole seconds, then capped at `N`. With the default ceiling,
 the first waits are 30–36s and 60–72s. Small ceilings can leave no jitter room.
 
+A Claude worker that stops because the API is overloaded (a 529 error, or "Opus
+is experiencing high load", or the same for Fable) counts as a rate limit too:
+it is retried with these waits, a parallel run drops to one worker, and
+`--rate-limit-sleep 0` pauses the batch. As with a rate limit, an overload that
+outlasts the waits uses up the offer's tries, and the offer then needs a higher
+`--max-retries` to run again.
+
 The current failed attempt's log may override exponential growth with a
 standalone `Retry-After: <non-negative integer seconds>` line (case insensitive,
 surrounding whitespace and CRLF allowed). Its delay is `max(min(30, N), seconds)`
