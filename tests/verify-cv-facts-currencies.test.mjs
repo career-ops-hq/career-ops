@@ -154,11 +154,26 @@ test('a figure with its own currency leaves the unit to the next one', () => {
     ['EUR 12,500 zł 900', ['pln900', '€12500']], ['$5 mln Kč 120 mln', ['$5m', 'czk120m']], ['PLN 30 CZK 180', ['czk180', 'pln30']],
     ['CZK 500 CZK 900', ['czk500', 'czk900']], ['30 zł CZK 4000', ['czk4000', 'pln30']], ['30 CZK 2023', ['czk30']],
     ['500 EUR, 12 500 Kč', ['czk12500', '€500']],
+    // The code before the figure closes an earlier one, so the unit closes this one.
+    ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500', '€900']], ['3 mln PLN 500 zł 900 Kč', ['czk900', 'pln3m', 'pln500']],
   ]) {
     assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
   }
   assert.deepEqual(invented('Managed PLN 500', 'EUR 500 zł 900'), ['pln500']);
   assert.deepEqual(invented('Managed PLN 900', 'EUR 500 zł 900'), []);
+});
+
+test('mln and Mio after one currency are not read again with the next', () => {
+  for (const [text, keys] of [
+    ['Raised EUR 2 Mio. CHF 3', ['chf3', '€2m']], ['€2 Mio. CHF 3', ['chf3', '€2m']], ['EUR 1,5 mln PLN 8 mln', ['pln8m', '€1.5m']],
+    ['Raised 2 Mio. CHF', ['chf2m']], ['Raised 2 Mio. CHF 3 times', ['chf2m', 'chf3']],
+    // With no figure after it, the second currency may be the right one: both are checked.
+    ['Converted from EUR 2 Mio. CHF', ['chf2m', '€2m']],
+  ]) {
+    assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
+  }
+  assert.ok(claims('30 PLN 2 mln EUR 5 mln CHF').includes('€2m'));
+  assert.deepEqual(invented('Managed CHF 2m', 'Raised EUR 2 Mio. CHF 3'), ['chf2m']);
 });
 
 test('a unit is read only as a whole word, and only once', () => {
