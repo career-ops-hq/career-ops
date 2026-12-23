@@ -139,6 +139,8 @@ WORKER_FAILURE_STREAK=3
 WORKER_FAILURES_IN_A_ROW=0
 LAST_WORKER_FAILURE_ID=""
 FAILURE_STREAK_STOPPED=false
+# The offer that keeps such a run from merging its results, if one does.
+MERGE_HELD_BY=""
 # Set by process_offer when the worker CLI failed on its offer. A parallel
 # worker is a subshell, so it hands this to the scheduler as its exit status,
 # one that no command in process_offer uses.
@@ -1584,23 +1586,6 @@ blacklist_hold_line() {
   ' "$PROJECT_DIR" "$DATA_ROOT/data/blacklist.md" "$1" "$2"
 }
 
-# Move what an offer's last attempt left unmerged out of the way. A report the
-# tracker links to stays where it is, and so does one another offer holds:
-# older runners reused a failed number.
-set_aside_last_attempt() {
-  local id="$1" report_num last_num keep_report=false
-  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
-  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
-    report_num="$last_num"
-    if report_num_shared "$last_num"; then
-      report_num="none"
-    elif report_in_tracker "$last_num"; then
-      keep_report=true
-    fi
-    quarantine_attempt_artifacts "rerun-$last_num"
-  fi
-}
-
 # Process a single offer
 process_offer() {
   local id="$1" url="$2" source="$3" notes="$4"
@@ -1644,9 +1629,20 @@ process_offer() {
   # The same for an ordinary rerun: the new number replaces the old one in the
   # state row, and merge-tracker.mjs would then accept the refused attempt's
   # row. An attempt cut off with its runner is run again too, so what it left
-  # unmerged goes with it.
-  local report_num
-  set_aside_last_attempt "$id"
+  # unmerged goes with it. A report the tracker links to stays where it is, and
+  # so does one another offer holds: older runners reused a failed number.
+  local report_num last_num keep_report=false
+  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
+    report_num="$last_num"
+    if report_num_shared "$last_num"; then
+      report_num="none"
+    elif report_in_tracker "$last_num"; then
+      keep_report=true
+    fi
+    quarantine_attempt_artifacts "rerun-$last_num"
+    keep_report=false
+  fi
 
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
@@ -2677,6 +2673,34 @@ merge_leftover_results() {
   merge_tracker
 }
 
+# A run that stopped early did not start the offers in "$@". Print the first one
+# that keeps its results from merging. The merge takes every waiting row, and
+# only starting an offer again moves aside what its last attempt left. So the
+# merge waits for an offer that is unfinished, for the reason given above
+# merge_leftover_results, and for one that failed with a row waiting: a skip row
+# links no report, so merge-tracker.mjs cannot tell that its offer failed.
+# Nothing is moved: a status can be out of date, and the next run sorts it out.
+unstarted_offer_holding_merge() {
+  local id report_num tsv
+  for id in "$@"; do
+    case "$(get_status "$id")" in
+      # The input can list an id twice, so this run may have finished it.
+      none|completed|skipped) continue ;;
+      processing|rate_limited) echo "$id"; return 0 ;;
+    esac
+    report_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE")
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/${report_num:--}-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "$id"
+      return 0
+    done
+  done
+}
+
+print_merge_held() {
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. The next run that gets to offer #$MERGE_HELD_BY can merge them. Do not run merge-tracker.mjs before that: it can take the row of that attempt too. ==="
+}
+
 # Merge tracker additions into applications.md
 merge_tracker() {
   # A dealbreaker SKIP row holds its report number until it is merged. Note the
@@ -2757,8 +2781,14 @@ print_summary() {
 
   echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
 
+  local skip_rows="merged" next_merge="then run node merge-tracker.mjs"
+  if [[ -n "${MERGE_HELD_BY:-}" ]]; then
+    skip_rows="not merged yet"
+    next_merge="the next merge takes it"
+  fi
+
   if (( ${#dealbreaker_lines[@]} > 0 )); then
-    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows merged; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
+    echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows $skip_rows; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
@@ -2766,7 +2796,7 @@ print_summary() {
   fi
 
   if (( ${#rowless_lines[@]} > 0 )); then
-    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, $next_merge)"
     local rowless_line
     for rowless_line in "${rowless_lines[@]}"; do
       echo "  $rowless_line"
@@ -3222,22 +3252,14 @@ main() {
   fi
 
   # Merge tracker additions
-  #
-  # An offer this run was about to start can still hold what its last attempt
-  # left: a row no run finished, or the skip row of a failed attempt, which
-  # merge-tracker.mjs cannot refuse because it links no report. Starting the
-  # offer moves that aside, so after an early stop do the same here, or the
-  # merge below would put the row in the tracker. The input can list an id
-  # twice, so an offer this run finished can be here too: its result stays.
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
-    for (( i = done_jobs; i < pending_count; i++ )); do
-      case "$(get_status "${pending_ids[$i]}")" in
-        completed|skipped) ;;
-        *) set_aside_last_attempt "${pending_ids[$i]}" ;;
-      esac
-    done
+    MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
   fi
-  merge_tracker
+  if [[ -n "$MERGE_HELD_BY" ]]; then
+    print_merge_held
+  else
+    merge_tracker
+  fi
 
   # Print summary
   print_summary
@@ -3245,6 +3267,9 @@ main() {
   # workers' output, the merge and the summary.
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     print_failure_streak_stop
+    if [[ -n "$MERGE_HELD_BY" ]]; then
+      print_merge_held
+    fi
   fi
 
   exit 0

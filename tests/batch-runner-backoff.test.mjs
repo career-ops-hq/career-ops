@@ -393,34 +393,54 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     assert.equal(samePass.output.match(/=== Stopped:.*\n=== .*--resume-paused/g)?.length ?? 0, paused ? 2 : 0, samePass.output);
   }
 
-  // Offer 5 was cut off in an earlier run and left a report and a row. Starting
-  // it moves them aside, so a run that stops before it must too, or the merge
-  // takes a row no run finished. Offer 7 failed after it wrote a skip row, which
-  // links no report, so the merge could not tell. Offer 6 finished: its row
-  // still has to merge.
+  // The merge takes every waiting row, and only starting an offer again moves
+  // aside what its last attempt left. So a run that stops before an offer that
+  // was cut off, or that failed with a row waiting, merges nothing and leaves
+  // every file where it is. Offer 6 finished: its row waits as well.
   const additions = join(dir, 'batch/tracker-additions');
   const quarantine = join(dir, 'batch/logs/quarantine');
-  for (const parallel of [1, 2]) {
-    rmSync(quarantine, { recursive: true, force: true });
-    for (const d of [additions, join(dir, 'reports')]) mkdirSync(d, { recursive: true });
-    writeFileSync(join(additions, '5.tsv'), 'cut off\n');
-    writeFileSync(join(additions, '6.tsv'), 'finished\n');
-    writeFileSync(join(additions, '7.tsv'), 'skip row\n');
-    writeFileSync(join(dir, 'reports/905-role.md'), 'cut off\n');
-    const cutOff = run({ offers: 7, acts: Array(7).fill('outage'), args: `--parallel ${parallel}`, state: [
-      '5\thttps://example.com/job/5\tprocessing\t-\t-\t905\t-\t-\t0',
-      '6\thttps://example.com/job/6\tcompleted\t-\t-\t906\t4.2\t-\t0',
-      '7\thttps://example.com/job/7\tfailed\t-\t-\t907\t-\t-\t1',
-    ] });
-    assert.match(cutOff.output, /=== Stopped:/, cutOff.output);
-    assert.equal(cutOff.rows.find(r => r[0] === '5')[2], 'processing', 'offer 5 was not started');
-    assert.match(cutOff.output, /^merge sees: 6\.tsv$/m, cutOff.output);
-    assert.deepEqual(readdirSync(quarantine).sort(), ['5-rerun-905-5.tsv', '5-rerun-905-905-role.md', '7-rerun-907-7.tsv']);
+  const report = join(dir, 'reports/905-role.md');
+  mkdirSync(join(dir, 'reports'), { recursive: true });
+  const finished = '6\thttps://example.com/job/6\tcompleted\t-\t-\t906\t4.2\t-\t0';
+  const skipped = '8\thttps://example.com/job/8\tskipped\t-\t-\t908\t-\tdealbreaker: "rule"\t0';
+  const earlier = (status, files) => {
+    for (const d of [additions, quarantine]) rmSync(d, { recursive: true, force: true });
+    mkdirSync(additions, { recursive: true });
+    for (const f of ['6.tsv', ...files]) writeFileSync(join(additions, f), 'row\n');
+    writeFileSync(report, 'report\n');
+    return [`5\thttps://example.com/job/5\t${status}\t-\t-\t905\t-\t-\t1`, finished, skipped];
+  };
+  for (const [status, files, parallel] of [
+    ['processing', ['5.tsv'], 1],
+    // No row yet, but its worker may have outlived the earlier run.
+    ['processing', [], 2],
+    ['rate_limited', [], 1],
+    ['failed', ['5.tsv'], 1],
+    ['failed', ['905-role.tsv'], 1],
+  ]) {
+    const label = `${status} with ${files.join() || 'no row'} at --parallel ${parallel}`;
+    const held = run({ ids: parallel > 1 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 5, 6], acts: Array(4).fill('outage'), args: `--parallel ${parallel}`, state: earlier(status, files) });
+    assert.doesNotMatch(held.output, /merge sees/, `${label}\n${held.output}`);
+    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed/g)?.length, 2, `${label}\n${held.output}`);
+    assert.deepEqual(readdirSync(additions).sort(), [...files, '6.tsv'].sort(), label);
+    assert.ok(existsSync(report) && !existsSync(quarantine), `${label}: nothing is moved`);
+    assert.equal(held.rows.find(r => r[0] === '5')[2], status, label);
+    assert.match(held.output, /^Dealbreaker skips: 1 \(SKIP rows not merged yet;/m, label);
+
+    // The next run gets to offer 5, sets its leftovers aside and merges.
+    if (!files.includes('5.tsv')) continue;
+    const next = run({ ids: [5, 6], acts: ['decline'], args: '--parallel 1', state: held.rows.map(r => r.join('\t')) });
+    assert.match(next.output, /^merge sees: 6\.tsv$/m, `${label}\n${next.output}`);
+    assert.doesNotMatch(next.output, /not merged yet/, label);
   }
+
+  // A failed offer with no row waiting has nothing the merge could take.
+  const rowless = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('failed', []) });
+  assert.match(rowless.output, /=== Stopped:[\s\S]*^merge sees: 6\.tsv$/m, rowless.output);
+  assert.doesNotMatch(rowless.output, /Results not merged yet/);
 
   // The input lists offer 1 twice. The run finishes the first copy and stops
   // before the second, so the result waiting to merge is this run's own.
-  rmSync(quarantine, { recursive: true, force: true });
   rmSync(additions, { recursive: true, force: true });
   const twice = run({ ids: [1, 2, 3, 4, 1], acts: ['finish', 'outage', 'outage', 'outage', 'outage'], args: '--parallel 1' });
   assert.match(twice.output, /=== Stopped:/, twice.output);
