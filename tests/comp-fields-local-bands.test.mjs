@@ -42,6 +42,10 @@ test('an annual word that is not the pay period of its band is no unit', () => {
 test('a cadence label names the period of its figure', () => {
   assert.deepEqual(range('Mensuel: €3.000 - €3.500 (soit €42.000 par an)'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('Monatlich brutto: €3.000 - €3.500, 60 Tage pro Jahr remote'), [36000, 42000, 'EUR', 'year']);
+  // The label can name another item next to the pay.
+  assert.deepEqual(range('Salario anual + beneficios: €45.000 - €50.000, paid monthly'), [45000, 50000, 'EUR', 'year']);
+  assert.deepEqual(range('Salario mensual + bonus anual: €3.000 - €3.500, paid weekly'), [36000, 42000, 'EUR', 'year']);
+  assert.deepEqual(range('Bonus anual + salario: €3.000 - €3.500, paid monthly'), [36000, 42000, 'EUR', 'year']);
   // A label that counts something else does not.
   assert.deepEqual(range('Bonus jährlich: €3.000 - €3.500 per month'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('30 días al año: €3.000 - €3.500 per month'), [36000, 42000, 'EUR', 'year']);
