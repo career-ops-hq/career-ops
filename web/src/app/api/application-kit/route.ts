@@ -251,8 +251,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     const roleMatches = rows.filter(({ company: rowCompany, role: rowRole }) =>
       identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
     if (identityMatches.length === 1) {
-      const match = identityMatches[0];
-      if (identityValue(match.company) !== companyKey || identityValue(match.role) !== roleKey) {
+      // Not the role: merge-tracker keeps the title of a similar row it merges a
+      // kit into, so the row's title may never equal the kit's.
+      if (identityValue(identityMatches[0].company) !== companyKey) {
         throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
       }
     } else if (roleMatches.length > 1) {
@@ -314,6 +315,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // row whose title is similar, not equal.
     const marked = readTrackerRows(root).filter(({ notes }) => hasKitMarker(notes, kit.id));
     selected = marked.length === 1 ? marked[0] : findRow();
+    // No row took the addition, so nothing links to the reports put back for it.
+    if (!selected) for (const report of missing) fs.rmSync(report.path, { force: true });
   }
 
   if (selected) {
