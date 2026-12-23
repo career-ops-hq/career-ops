@@ -286,9 +286,13 @@ const CLOSED_STATES = new Set(['Rejected', 'Discarded', 'SKIP']);
  * row moved to Offer, for the offer that led to its current hire. The tracker's
  * own Date is the evaluation date, often weeks earlier. Null, so the tracker
  * date is used as before, when the log cannot say: its last entry for the row
- * is not the move to Hired (or the log has none), or no dated Offer move comes
- * after the row last closed (Rejected, Discarded, SKIP). The Hired date is not
- * used in its place, because the form asks for the offer.
+ * is not the move to Hired (or the log has none), no dated Offer move comes
+ * after the row last closed (Rejected, Discarded, SKIP), or the log misses a
+ * move between that offer and the hire: each entry must start from the status
+ * the one before it ended on. A change the log never recorded, such as a
+ * closure written to the tracker by a run that stopped before logging it, can
+ * mean the offer belongs to an earlier cycle. The Hired date is not used in its
+ * place, because the form asks for the offer.
  *
  * "Last" and "after" are in log order, the order `set-status --undo` takes
  * changes back in, not by date: a status set with `--on` can carry an earlier
@@ -304,7 +308,15 @@ export function offerDateFromStatusLog(statusLogText, num) {
   const entries = replayObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
   if (entries.at(-1)?.to !== 'Hired') return null;
   const lastClosed = entries.findLastIndex((o) => CLOSED_STATES.has(o.to));
-  return entries.slice(lastClosed + 1).filter((o) => o.to === 'Offer' && o.dayMath).map((o) => o.date).sort().at(-1) ?? null;
+  let offer = -1;
+  entries.forEach((o, i) => {
+    if (i > lastClosed && o.to === 'Offer' && o.dayMath && (offer === -1 || o.date >= entries[offer].date)) offer = i;
+  });
+  if (offer === -1) return null;
+  for (let i = offer + 1; i < entries.length; i++) {
+    if (entries[i].from !== entries[i - 1].to) return null;
+  }
+  return entries[offer].date;
 }
 
 /**
@@ -500,7 +512,11 @@ async function main() {
         console.error(`Warning: cannot read ${logPath} (${e.message}); time to hire runs to the tracker date.`);
       }
     }
-    weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', offeredOn ?? hire.date) ?? '';
+    const scanHistory = existsSync(shPath) ? readFileSync(shPath, 'utf8') : '';
+    // An offer on the day of the first scan, or before it, gives no interval:
+    // the tracker date is used then, as before.
+    weeks = (offeredOn ? weeksFromScanHistory(scanHistory, offeredOn) : null)
+      ?? weeksFromScanHistory(scanHistory, hire.date) ?? '';
   }
 
   const story = flagValue(args, '--story') || '';

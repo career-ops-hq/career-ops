@@ -123,7 +123,11 @@ test('an offer that closed before the hire is not the one that led to it', () =>
     ['4', '2026-09-10', 'Interview', 'Hired', 'set-status', ''],
   ];
   assert.equal(offerDateFromStatusLog(text(reopened), 4), null);
-  assert.equal(offerDateFromStatusLog(text([...reopened.slice(0, 3), ['4', '2026-09-01', 'Interview', 'Offer', 'set-status', ''], reopened[3]]), 4), '2026-09-01');
+  assert.equal(offerDateFromStatusLog(text([
+    ...reopened.slice(0, 3),
+    ['4', '2026-09-01', 'Interview', 'Offer', 'set-status', ''],
+    ['4', '2026-09-10', 'Offer', 'Hired', 'set-status', ''],
+  ]), 4), '2026-09-01');
 });
 
 test('an offer and a closure on the same day go by log order', () => {
@@ -142,6 +146,20 @@ test('an offer and a closure on the same day go by log order', () => {
     ['4', '2026-08-25', 'Discarded', 'Interview', 'set-status', ''],
     ['4', '2026-08-31', 'Interview', 'Hired', 'set-status', ''],
   ]), 4), null);
+});
+
+test('a move missing from the log between the offer and the hire leaves no offer date', () => {
+  // The tracker went to Discarded, but that move never reached the log.
+  assert.equal(offerDateFromStatusLog(text([
+    ['4', '2026-08-01', 'Interview', 'Offer', 'set-status', ''],
+    ['4', '2026-08-20', 'Discarded', 'Interview', 'set-status', ''],
+    ['4', '2026-08-31', 'Interview', 'Hired', 'set-status', ''],
+  ]), 4), null);
+});
+
+test('an offer on the day of the first scan leaves the tracker date', () => {
+  const log = [['4', '2026-06-01', 'Applied', 'Offer', 'set-status', ''], ['4', '2026-08-31', 'Offer', 'Hired', 'set-status', '']];
+  assert.equal(timeToHire({ log, evaluated: '2026-07-13' }), '6 weeks');
 });
 
 test('a closure recorded with an earlier date still closes the offer before it', () => {
