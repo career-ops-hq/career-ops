@@ -4,7 +4,7 @@ import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
 import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
-import { executeAction, factsOf, listedFieldLabel, snapshotChoiceLine } from "./drive-action.mjs";
+import { executeAction, factsOf, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine } from "./drive-action.mjs";
 import { listedDriveClick, listedDriveText } from "./blank-unknown.mjs";
 import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
@@ -21,10 +21,11 @@ export type { DriveStep };
 //   • NEVER-SUBMIT is by CONSTRUCTION for the planner's action vocabulary — it has
 //     no "submit", a submit/apply-final control is listed with no ref so it cannot
 //     be named, and we re-check the element before every action that names one.
-//     What this does NOT construct away: an allowed control's own click handler can
-//     still call requestSubmit(). Closing that needs an interlock on the submit
-//     event itself, not another DOM heuristic (see submit-guard.mjs's header). The
-//     human submits every path this loop does cover.
+//     A page can still turn an allowed control into the submit button after that
+//     check, or submit from its handler, so the page's own form submission is
+//     blocked from each action until the page navigates or the drive ends. What
+//     that does NOT construct away is listed on armSubmitBlock. The human submits
+//     every path this loop does cover.
 //   • everything stays in OUR session (screenshots, handoff, the streamed UI).
 // HYBRID = drive only until a fillable application form is reached, then hand back
 // to deterministic fill+verify. FULL = keep driving (fill the fields too).
@@ -172,7 +173,16 @@ function parseAction(out: string): Action | null {
 /** Drive the page agentically toward the application form (hybrid) or through it
  *  (full). `isFormReady` lets the caller stop the loop the moment a fillable form
  *  appears (hybrid hand-back). `emit` streams each step to the UI. */
-export async function driveSession(
+export async function driveSession(...args: Parameters<typeof driveLoop>): Promise<DriveResult> {
+  try {
+    return await driveLoop(...args);
+  } finally {
+    // The human submits from this page next, so the block never outlives the drive.
+    await releaseSubmitBlock(args[0].mainFrame());
+  }
+}
+
+async function driveLoop(
   page: Page,
   cliId: string,
   goal: "reach" | "full",
@@ -230,7 +240,7 @@ Reply with EXACTLY ONE action as a JSON object, nothing else:
 Page: "${await page.title().catch(() => "")}" (${page.url()})
 Elements:
 ${snap.text}`
-        : `New page state after your last action.
+        : `${steps.at(-1)?.refusal === "submit-control" ? "Your last action was stopped, because it would have submitted the form. Do not repeat it." : "New page state after your last action."}
 Page: "${await page.title().catch(() => "")}" (${page.url()})
 Elements:
 ${snap.text}
