@@ -78,3 +78,12 @@ test('a word of a removed schedule does not become a pay cue', () => {
   // A cue written after the schedule still counts.
   assert.deepEqual(flat('bis zu 40 Stunden pro Woche\nbis zu 60.000 €'), [null, 60000, 'EUR', true, false]);
 });
+
+test('a word of a removed bonus does not become a pay cue', () => {
+  // "5.000 € Einstiegsprämie" is the bonus; stripping it must not leave its
+  // "ab" or "höchstens" glued in front of the salary.
+  assert.deepEqual(flat('ab 5.000 € Einstiegsprämie\n60.000 €'), [60000, 60000, 'EUR', false, false]);
+  assert.deepEqual(flat('höchstens 5.000 € Einstiegsprämie\n60.000 €'), [60000, 60000, 'EUR', false, false]);
+  // A cue written after the bonus still counts.
+  assert.deepEqual(flat('5.000 € Einstiegsprämie ab 60.000 €'), [60000, null, 'EUR', false, true]);
+});
