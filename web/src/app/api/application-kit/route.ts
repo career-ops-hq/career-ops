@@ -197,6 +197,25 @@ export function applicationDate(appliedAt: unknown) {
   return Number.isNaN(parsed.getTime()) ? localISODate() : localISODate(parsed);
 }
 
+/**
+ * The tracker addition an earlier save of this kit left waiting. That save
+ * wrote its report and its addition, then stopped before the merge took them.
+ * A file that cannot be read is left to merge-tracker, which reports it.
+ */
+function waitingAddition(additionsDir: string, id: string) {
+  let files: string[] = [];
+  try { files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv")); } catch {}
+  for (const file of files) {
+    let content = "";
+    try { content = fs.readFileSync(path.join(additionsDir, file), "utf8"); } catch {}
+    const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
+    const [, date, , , , , , report = "", notes = ""] = row.split("\t");
+    const link = report.match(/^\[\d+\]\((reports\/[^/\\()]+\.md)\)$/)?.[1];
+    if (link && hasKitMarker(notes, id)) return { date, link };
+  }
+  return null;
+}
+
 export async function syncKitToTracker(kit: any, kitFile?: string) {
   const root = careerOpsRoot();
   const today = applicationDate(kit.appliedAt);
@@ -214,26 +233,69 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   // Same content as NEW_TRACKER_CONTENT in tracker-parse.mjs, URL column
   // included; tests/lib/application-kit-route.test.mjs fails if they drift.
   const defaultHeader = "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n";
-  const rows = readTrackerRows(root);
+  const findRow = () => {
+    const rows = readTrackerRows(root);
 
-  const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
-  if (identityMatches.length > 1) throw new Error(`Ambiguous application-kit identity: ${kit.id}`);
-  const roleMatches = rows.filter(({ company: rowCompany, role: rowRole }) =>
-    identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
-  if (identityMatches.length === 1) {
-    const match = identityMatches[0];
-    if (identityValue(match.company) !== companyKey || identityValue(match.role) !== roleKey) {
-      throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
+    const identityMatches = rows.filter(({ notes }) => hasKitMarker(notes, kit.id));
+    if (identityMatches.length > 1) throw new Error(`Ambiguous application-kit identity: ${kit.id}`);
+    const roleMatches = rows.filter(({ company: rowCompany, role: rowRole }) =>
+      identityValue(rowCompany) === companyKey && identityValue(rowRole) === roleKey);
+    if (identityMatches.length === 1) {
+      const match = identityMatches[0];
+      if (identityValue(match.company) !== companyKey || identityValue(match.role) !== roleKey) {
+        throw new Error(`Application-kit identity conflicts with tracker row: ${kit.id}`);
+      }
+    } else if (roleMatches.length > 1) {
+      throw new Error(`Ambiguous company and role match for application kit: ${company} / ${role}`);
     }
-  } else if (roleMatches.length > 1) {
-    throw new Error(`Ambiguous company and role match for application kit: ${company} / ${role}`);
-  }
 
-  const selected = identityMatches[0] || roleMatches[0];
+    return identityMatches[0] || roleMatches[0];
+  };
+  const reportFor = (date: string) => {
+    const machineSummary = yaml.dump({ company, role, score: null }, { noRefs: true, lineWidth: 120 }).trim();
+    const fence = "`".repeat(3);
+    return `# Application: ${reportLabel(company)} — ${reportLabel(role)}\n\n**Date:** ${date}  \n**Status:** Applied  \n\n---\n\n## Machine Summary\n\n${fence}yaml\n${machineSummary}\n${fence}\n\n## Fit Summary\n\nThe model-generated fit summary is shown in the workspace for review and is not persisted as a verified conclusion.\n`;
+  };
+
+  const mergeAdditions = async () => {
+    // A tracker that exists but is blank gets its header here. A missing one is
+    // left to merge-tracker, which creates it where every CLI writer does
+    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
+    // read path falls back to the legacy root applications.md when no tracker
+    // exists, so creating it here put a first tracker, and the status-log.tsv
+    // set-status writes beside it, at the data root.
+    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
+      fs.writeFileSync(appsPath, defaultHeader, "utf8");
+    }
+
+    // Merge through canonical merge-tracker
+    const mergeRes = await runCoreCli("merge-tracker", []);
+    if (mergeRes.code !== 0) {
+      throw new Error(`merge-tracker failed: ${mergeRes.stderr || mergeRes.stdout}`);
+    }
+  };
+
+  // Read before the tracker, so an addition another merge takes in between is
+  // seen in one of the two.
+  const additionsDir = path.join(root, "batch", "tracker-additions");
+  const waiting = waitingAddition(additionsDir, String(kit.id));
+  let selected = findRow();
+  if (!selected && waiting) {
+    // Finish the save that was cut short. A second report and addition would
+    // merge as a re-evaluation of the first. An addition the merge refuses or
+    // skips leaves no row, and the kit is then saved as new below.
+    const reportPath = path.join(root, waiting.link);
+    if (!fs.existsSync(reportPath)) writeAtomicBatch([{ path: reportPath, content: reportFor(waiting.date) }]);
+    await mergeAdditions();
+    // As after a first save, the marker alone decides: the merge may have used a
+    // row whose title is similar, not equal.
+    const marked = readTrackerRows(root).filter(({ notes }) => hasKitMarker(notes, kit.id));
+    selected = marked.length === 1 ? marked[0] : findRow();
+  }
 
   if (selected) {
     const rowNum = selected.number;
-    const reportLink = selected.report;
+    const reportLink = waiting && selected.report.includes(waiting.link) ? waiting.link : selected.report;
 
     const statusRes = await runSetStatus([
       "--row",
@@ -278,11 +340,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   const reportFileName = `${reportNum}-${slug}-${today}.md`;
   const reportLink = `reports/${reportFileName}`;
   const reportPath = path.join(reportsDir, reportFileName);
-  const machineSummary = yaml.dump({ company, role, score: null }, { noRefs: true, lineWidth: 120 }).trim();
-  const fence = "`".repeat(3);
-  const reportContent = `# Application: ${reportLabel(company)} — ${reportLabel(role)}\n\n**Date:** ${today}  \n**Status:** Applied  \n\n---\n\n## Machine Summary\n\n${fence}yaml\n${machineSummary}\n${fence}\n\n## Fit Summary\n\nThe model-generated fit summary is shown in the workspace for review and is not persisted as a verified conclusion.\n`;
+  const reportContent = reportFor(today);
 
-  const additionsDir = path.join(root, "batch", "tracker-additions");
   fs.mkdirSync(additionsDir, { recursive: true });
   const tsvFileName = `${reportNum}-${slug}.tsv`;
   const tsvPath = path.join(additionsDir, tsvFileName);
@@ -297,26 +356,12 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   try {
-    // A tracker that exists but is blank gets its header here. A missing one is
-    // left to merge-tracker, which creates it where every CLI writer does
-    // (data/applications.md, or CAREER_OPS_TRACKER), with the URL column. The
-    // read path falls back to the legacy root applications.md when no tracker
-    // exists, so creating it here put a first tracker, and the status-log.tsv
-    // set-status writes beside it, at the data root.
-    if (fs.existsSync(appsPath) && !fs.readFileSync(appsPath, "utf8").trim()) {
-      fs.writeFileSync(appsPath, defaultHeader, "utf8");
-    }
-
     writeAtomicBatch([
       { path: reportPath, content: reportContent },
       { path: tsvPath, content: tsvContent },
     ]);
 
-    // Merge through canonical merge-tracker
-    const mergeRes = await runCoreCli("merge-tracker", []);
-    if (mergeRes.code !== 0) {
-      throw new Error(`merge-tracker failed: ${mergeRes.stderr || mergeRes.stdout}`);
-    }
+    await mergeAdditions();
 
     const mergedRows = readTrackerRows(root).filter(({ notes }) => hasKitMarker(notes, kit.id));
     if (mergedRows.length !== 1) {

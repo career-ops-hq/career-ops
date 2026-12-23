@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -467,3 +467,160 @@ for (const [company, expectedSlug] of [
     }
   });
 }
+
+// merge-tracker refuses a tracker with no table in it, after the report
+// and the tracker addition are on disk. A busy tracker, a full disk or a stopped
+// app cut a save short at the same place.
+async function withInterruptedSave(kit, run) {
+  const keys = ["CAREER_OPS_ROOT", "CAREER_OPS_TRACKER", "CAREER_OPS_BATCH_STATE"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-interrupted-"));
+  const trackerPath = join(altRoot, "data", "applications.md");
+  const additionsDir = join(altRoot, "batch", "tracker-additions");
+  await mkdir(join(altRoot, "data"), { recursive: true });
+  await writeFile(trackerPath, "My applications\n");
+  process.env.CAREER_OPS_ROOT = altRoot;
+  process.env.CAREER_OPS_BATCH_STATE = join(altRoot, "batch", "batch-state.tsv");
+  delete process.env.CAREER_OPS_TRACKER;
+  const files = async (dir) => (await readdir(dir)).filter((name) => /\.(md|tsv)$/.test(name)).sort();
+  try {
+    await assert.rejects(syncKitToTracker({ ...kit }), /merge-tracker failed/);
+    await writeFile(trackerPath, "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|\n");
+    await run({
+      altRoot,
+      additionsDir,
+      trackerPath,
+      reports: () => files(join(altRoot, "reports")),
+      waiting: () => files(additionsDir),
+      rows: async () => (await readFile(trackerPath, "utf8")).split("\n").filter((line) => /^\| \d/.test(line)),
+    });
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    await rm(altRoot, { recursive: true, force: true });
+  }
+}
+
+test("saving again after an interrupted save finishes that save", async () => {
+  const kit = { id: "kit-again", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ reports, waiting, rows }) => {
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    assert.deepEqual(await waiting(), ["001-retry-co.tsv"]);
+
+    // A day later, so a second save would name its report differently.
+    const again = { ...kit, appliedAt: "2026-12-15" };
+    const result = await syncKitToTracker(again);
+    assert.deepEqual(result, { rowNum: 1, reportLink: "reports/001-retry-co-2026-12-14.md" });
+    assert.equal(again.reportLink, result.reportLink);
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    assert.deepEqual(await waiting(), []);
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| Applied \|/);
+    assert.match(row, /001-retry-co-2026-12-14\.md/);
+    assert.doesNotMatch(row, /Re-eval/);
+  });
+});
+
+test("finishing an interrupted save writes a report that has gone missing", async () => {
+  const kit = { id: "kit-no-report", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, reports, rows }) => {
+    await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"));
+    await syncKitToTracker({ ...kit, appliedAt: "2026-12-15" });
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    const report = await readFile(join(altRoot, "reports", "001-retry-co-2026-12-14.md"), "utf8");
+    assert.match(report, /# Application: Retry Co — Engineer/);
+    assert.match(report, /\*\*Date:\*\* 2026-12-14/);
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("an addition waiting for another kit is not taken over", async () => {
+  // kit-1 is a prefix of kit-10, and both are at one company.
+  const kit = { id: "kit-10", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ reports, rows }) => {
+    const result = await syncKitToTracker({ id: "kit-1", company: "Retry Co", role: "Accountant", appliedAt: "2026-12-14" });
+    assert.equal(result.reportLink, "reports/002-retry-co-2026-12-14.md");
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md", "002-retry-co-2026-12-14.md"]);
+    assert.equal((await rows()).length, 2);
+  });
+});
+
+test("a waiting addition the merge refuses does not stop the kit from being saved", async () => {
+  const kit = { id: "kit-refused", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ waiting, rows }) => {
+    // merge-tracker keeps the addition of a report number a batch run marked failed.
+    await writeFile(process.env.CAREER_OPS_BATCH_STATE, "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\n1\t-\tfailed\t-\t-\t001\n");
+    const { reportLink } = await syncKitToTracker({ ...kit });
+    assert.equal(reportLink, "reports/002-retry-co-2026-12-14.md");
+    assert.deepEqual(await waiting(), ["001-retry-co.tsv"]);
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("an addition that cannot be read does not stop a kit whose role is tracked", async () => {
+  const kit = { id: "kit-unreadable", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ additionsDir, rows }) => {
+    await syncKitToTracker({ ...kit });
+    await mkdir(join(additionsDir, "unreadable.tsv"));
+    await syncKitToTracker({ ...kit, id: "kit-other" });
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("finishing an interrupted save works on a tracker that has been emptied", async () => {
+  const kit = { id: "kit-blank", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, reports, rows }) => {
+    await writeFile(join(altRoot, "data", "applications.md"), "");
+    await syncKitToTracker({ ...kit });
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("PATCH finishes an interrupted save and stores the row and report on the kit", async () => {
+  const kit = { ...initialKit, id: "kit-patch", company: "Retry Co" };
+  await withInterruptedSave(kit, async ({ altRoot, reports, rows }) => {
+    const kitFile = join(altRoot, "data", "application-kits", "kit-patch.json");
+    await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+    await writeFile(kitFile, JSON.stringify(kit));
+    const response = await patch({ id: "kit-patch", coverLetter: "A truthful letter." });
+    assert.equal(response.status, 200);
+    const [report, ...others] = await reports();
+    assert.deepEqual(others, []);
+    assert.equal((await rows()).length, 1);
+    const saved = JSON.parse(await readFile(kitFile, "utf8"));
+    assert.equal(saved.trackerNum, 1);
+    assert.equal(saved.reportLink, `reports/${report}`);
+  });
+});
+
+test("finishing an interrupted save uses the similar-title row the merge chose", async () => {
+  const kit = { id: "kit-similar", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ trackerPath, rows }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | — | Existing |\n`);
+    const result = await syncKitToTracker({ ...kit });
+    assert.deepEqual(result, { rowNum: 7, reportLink: "reports/001-retry-co-2026-12-14.md" });
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| Applied \|/);
+  });
+});
+
+test("a finished save stores the report its row links to", async () => {
+  const kit = { id: "kit-two", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, additionsDir, rows }) => {
+    // The pair an earlier version left behind: two additions for one kit.
+    const first = await readFile(join(additionsDir, "001-retry-co.tsv"), "utf8");
+    await writeFile(join(additionsDir, "002-retry-co.tsv"), first.replaceAll("001", "002").replace("\n1\t", "\n2\t"));
+    await writeFile(join(altRoot, "reports", "002-retry-co-2026-12-14.md"), "# Second\n");
+    const { reportLink } = await syncKitToTracker({ ...kit });
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /002-retry-co-2026-12-14\.md/);
+    assert.match(reportLink, /002-retry-co-2026-12-14\.md/);
+  });
+});
