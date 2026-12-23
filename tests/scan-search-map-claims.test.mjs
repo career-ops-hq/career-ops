@@ -86,7 +86,9 @@ if (process.platform === 'win32') {
 
     const row = JSON.stringify({ company: 'Acme Co', title: 'Director, Platform Engineering', url: URL_HIT, location: 'Remote', held_on: '2026-12-01' });
     const { held, history: after } = scan({ portalsExtra: 'index: off', args: ['--verify'], files: { [HELD]: `${row}\n` } });
-    if (!after.includes('skipped_no_apply_control')) fail(`--verify did not set the hit aside: ${after}`);
+    const rejected = after.split('\n').map((l) => l.split('\t'))
+      .some((c) => c[0] === URL_HIT && c[2] === 'websearch-api' && c[5] === 'skipped_no_apply_control');
+    if (!rejected) fail(`--verify did not set the hit aside: ${after}`);
     else if (held.includes(URL_HIT)) pass('a set-aside search hit leaves the held Map row');
     else fail('the held Map row was deleted for a search hit --verify set aside');
   } catch (err) {
