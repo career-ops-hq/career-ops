@@ -13,7 +13,7 @@ import { ATS_LABEL, ATS_SOURCES, SAVED_BOARDS_LABEL, SAVED_BOARDS_SOURCE, type A
 import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
-import { mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedViewScopes } from "./saved-boards.mjs";
+import { mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -504,10 +504,7 @@ async function runSavedBoards(
       matchedKeyword: firstMatch(o.title, filters.positive),
       ...fitField(o.title, roleTargets),
     }));
-    const scopedViews = savedViewScopes(boards);
-    if (scopedViews.length)
-      onEvent({ kind: "log", line: `${SAVED_BOARDS_LABEL}: ${scopedViews.join(", ")} searched only through the region or facets saved in portals.yml.` });
-    const coverage = savedBoardsCoverage(run.receipt, { scopedViews });
+    const coverage = savedBoardsCoverage(run.receipt);
     onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: coverage.unreachable });
     return { offers, coverage };
   } catch (err) {

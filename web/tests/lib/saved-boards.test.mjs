@@ -20,7 +20,6 @@ import {
   savedBoardsArgs,
   savedBoardsCoverage,
   savedBoardsPortalsYaml,
-  savedViewScopes,
 } from "../../src/lib/core/saved-boards.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -183,25 +182,6 @@ test("a failed or partly read board makes the saved boards incomplete", () => {
   assert.deepEqual(savedBoardsCoverage(null), { companiesScanned: 0, unreachable: 0, incomplete: false });
 });
 
-test("a board read only through a saved region or facet view is never conclusive", () => {
-  const entries = enabledSavedBoards({
-    tracked_companies: [
-      { name: "Amazon DE", careers_url: "https://www.amazon.jobs", amazon: { loc_query: "Germany" } },
-      { name: "Amazon CC", careers_url: "https://www.amazon.jobs", amazon: { normalized_country_code: ["DEU"] } },
-      { name: "Amazon kw", careers_url: "https://www.amazon.jobs", amazon: { base_query: "ml", sort: "recent", loc_query: "" } },
-      { name: "Google", google: { feed: true } },
-      { name: "Mercedes", careers_url: "https://jobs.beesite.de", beesite: { searchCriteria: [{ CriterionName: "PositionLocation.Country", CriterionValue: [329] }] } },
-      { name: "Mercedes all", careers_url: "https://jobs.beesite.de", beesite: { searchCriteria: [] } },
-      { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme" },
-    ],
-  });
-  // base_query alone is reported by scan.mjs itself (query_scoped); a blank loc_query narrows nothing.
-  assert.deepEqual(savedViewScopes(entries), ["Amazon DE", "Amazon CC", "Google", "Mercedes"]);
-  const complete = { scanned: 1, failed_boards: [], partial: [] };
-  assert.deepEqual(savedBoardsCoverage(complete, { scopedViews: ["Amazon DE"] }), { companiesScanned: 1, unreachable: 0, incomplete: true });
-  assert.deepEqual(savedBoardsCoverage(complete, { scopedViews: [] }), { companiesScanned: 1, unreachable: 0, incomplete: false });
-});
-
 test("one summary covers both sources and keeps the ATS health signals", () => {
   const ats = { kind: "summary", companiesScanned: 100, unreachable: 2, matches: 7, capHit: true, datasetStatus: { lever: "ok" }, companiesAvailable: 900 };
   assert.deepEqual(
@@ -337,7 +317,9 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(route, /runExploreDiscovery\(filters, .*\{ signal: abort\.signal \}\)/);
   assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays\)/, "the saved-boards child takes its flags from savedBoardsArgs");
   assert.match(scan, /Promise\.all\(\[ats, runSavedBoards\(/, "both sources run side by side");
-  assert.match(scan, /savedBoardsCoverage\(run\.receipt, \{ scopedViews \}\)/, "a saved regional view is never reported complete");
+  // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
+  const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");
+  assert.match(view, /sources\[SAVED_BOARDS_SOURCE\] \? " " \+ t\("Your saved boards were read as saved in portals\.yml, including any region or filter kept on a board\."\)/);
   assert.match(scan, /filters\.savedBoards === false \|\| !scannerListsOffers\(\) \? \[\] : readSavedBoards\(\)/);
   // The copy holds the user's portals.yml entries; os.tmpdir() can be shared.
   const portals = readFileSync(join(SRC, "lib/core/portals.ts"), "utf8");

@@ -8,7 +8,7 @@ import { pageFrameWidthClass } from "@/components/page-frame";
 import { instrumentSerif } from "@/lib/fonts";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
 import { matchEvaluatedPosting } from "@/lib/evaluated-posting.mjs";
-import { paramsToFilters, paramsToAi, type ExploreFilters } from "@/lib/explore";
+import { paramsToFilters, paramsToAi, SAVED_BOARDS_SOURCE, type ExploreFilters } from "@/lib/explore";
 import { CHINA_PRESET } from "@/lib/employer-preset.mjs";
 import { shouldStartScanOnLoad } from "@/lib/scan-on-load.mjs";
 import { FilterBuilder } from "./filter-builder";
@@ -54,13 +54,17 @@ export function ExplorerView({
   evaluated: { n: string; company: string; role: string; url?: string }[];
   rootExists: boolean;
 }) {
-  const { filters, setFilters, initFilters, phase, running, offers, discover, loadFresh, status, employerOutcome, error, scannerMissing, mode, setMode, aiIntent, setAiIntent, discoverAI, companiesScanned, companiesAvailable, capHit, droppedNoDate, partial } = useExplore();
+  const { filters, setFilters, initFilters, phase, running, offers, discover, loadFresh, status, employerOutcome, error, scannerMissing, mode, setMode, aiIntent, setAiIntent, discoverAI, companiesScanned, companiesAvailable, capHit, droppedNoDate, partial, sources } = useExplore();
   const t = useT();
   const scanNote =
     companiesScanned > 0
       ? t.n(companiesScanned, "Scanned {count} company", "Scanned {count} companies", { count: companiesLabel(t, companiesScanned, companiesAvailable) }) +
         (partial ? " · " + t("some sources were unreachable") : "") +
-        "."
+        "." +
+        // A saved board can keep its own region or facet filter (Amazon's
+        // loc_query, WTTJ's filters), applied upstream with no receipt marker:
+        // the result covers the saved boards as saved, never beyond them.
+        (sources[SAVED_BOARDS_SOURCE] ? " " + t("Your saved boards were read as saved in portals.yml, including any region or filter kept on a board.") : "")
       : undefined;
   const inited = useRef(false);
   const [refineOpen, setRefineOpen] = useState(false);
