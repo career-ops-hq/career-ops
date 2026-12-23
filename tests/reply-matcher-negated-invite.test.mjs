@@ -351,6 +351,16 @@ for (const [until, action] of [
   else fail(`"until ${until}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
 
+// A refused call drops a kept interview subject, not a request in the subject.
+{
+  const r = classifyReply({ from: FROM, subject: 'Please complete the assessment', body_snippet: 'We cannot set up a call at this time.' });
+  if (r.type === 'Need Action') pass('a refused call keeps the subject\'s assessment request');
+  else fail(`a refused call keeps the subject's assessment request: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
+expectNotInterview('a refused call under a kept "Re: Interview invitation"', {
+  subject: 'Re: Interview invitation', body_snippet: 'We cannot set up a call at this time.',
+});
+
 // A French refusal drops a kept English subject from the English reading too.
 for (const from of ['jobs@acme.example', 'Marie Dupont <marie@acme.example>']) {
   expectNotInterview(`French refusal under a kept "Re: Interview invitation" (from ${from})`, {
