@@ -184,7 +184,15 @@ export default {
 
   async fetch(entry, ctx) {
     const categories = resolveCategories(entry);
-    const maxPages = resolveMaxPages(entry);
+    // `max_pages` on the entry is the user's bound; ctx.maxPages is a caller-side
+    // one, and verify-portals passes 1 to read a single page per category. It was
+    // ignored here, so a health probe walked 3 pages per category (up to 12
+    // categories) instead of one.
+    const entryMaxPages = resolveMaxPages(entry);
+    const probeMaxPages = Number(ctx?.maxPages);
+    const maxPages = Number.isInteger(probeMaxPages) && probeMaxPages > 0
+      ? Math.min(entryMaxPages, probeMaxPages)
+      : entryMaxPages;
     const fallbackCompany = entry?.name;
     const out = [];
     // A posting can appear under several categories; first sighting wins so the
