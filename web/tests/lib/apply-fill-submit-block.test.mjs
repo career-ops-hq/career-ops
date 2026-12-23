@@ -49,6 +49,7 @@ process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 const NAME = `<label>Full name <input name="name" aria-label="Full name" oninput="firstAnswer()"></label>`;
 const CITY = `<label>City <input name="city" aria-label="City"></label>`;
 const NOTICE = (onchange = "") => `<label>Notice period <select name="notice" onchange="${onchange}"><option>None</option><option>Two weeks</option></select></label>`;
+const CLOCK = (offset) => `<script>{ const now = Date.now; Date.now = () => now() + ${offset}; }</script>`;
 const RESUME = `<label>Resume <input type="file" name="resume" onchange="this.form.submit()"></label>`;
 const ANSWERS = { "Full name": "Jane Doe", City: "Springfield", "Notice period": "Two weeks", Team: "Platform" };
 /** Submits as soon as both text answers are in: once, or every 300 ms until it goes through. */
@@ -84,7 +85,7 @@ const SLOW = { timeout: 40_000 };
 
 const codes = (result) => result.issues.map((issue) => issue.code);
 
-test("a form that submits itself during a fill is not sent, and the human can still send it", { concurrency: 3, timeout: 300_000 }, async (t) => {
+test("a form that submits itself during a fill is not sent, and the human can still send it", { concurrency: 6, timeout: 300_000 }, async (t) => {
   let browser;
   try {
     browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -270,6 +271,9 @@ test("a form that submits itself during a fill is not sent, and the human can st
     ["a write that throws", wrote("try { document.write(Symbol()); } catch (error) { log.textContent = error.name; }"), "TypeError"],
     ["a write of the page's own", `${wrote("document.write('one')")}<script>document.write = (text) => { log.textContent += text; };</script>`, "one"],
     ["a write of the page's own that it locked", `${wrote("document.write('one')")}<script>Object.defineProperty(document, "write", { value: (text) => { log.textContent += text; } });</script>`, "one"],
+    ["a page that locked its document methods", `${wrote("log.textContent = 'chosen'")}<script>Object.freeze(Document.prototype);</script>`, "chosen"],
+    ["a page with its own global called Document", `${wrote("log.textContent = 'chosen'")}<script>var Document = {};</script>`, "chosen"],
+    ["a page with a clock of its own", `${wrote("log.textContent = 'chosen'")}${CLOCK(3600000)}`, "chosen"],
     ["an element that hides document.open", `<img name="open">${wrote("log.textContent = typeof document.open")}`, "object"],
   ]) {
     add(`${name} works as it does without the block`, async () => {
@@ -282,6 +286,21 @@ test("a form that submits itself during a fill is not sent, and the human can st
       await form.close();
     });
   }
+
+  add("a page that wakes up after the block should have come off is still blocked, as the human is told", async () => {
+    const form = await open(NAME + CITY + NOTICE(`setTimeout(() => {
+      const until = Date.now() + 12000;
+      while (Date.now() < until);
+      setTimeout(() => { document.title = 'tried'; document.forms[0].submit(); }, 300);
+    }, 1500)`) + CLOCK(-3600000));
+    const result = await form.post();
+    assert.equal(result.handedOff, false);
+    assert.ok(codes(result).includes("submit-held"), JSON.stringify(codes(result)));
+    await form.page.waitForFunction(() => document.title === "tried");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(form.seen.posts, 0);
+    await form.close();
+  });
 
   add("a write the browser ignores still leaves the form alone", async () => {
     // A script loaded from a file cannot replace a finished page with write().

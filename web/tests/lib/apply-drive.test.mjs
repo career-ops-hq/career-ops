@@ -39,7 +39,8 @@ const FILLABLE = new Set(["", "text", "email", "tel", "url", "search", "number",
 class FakeWindow {
   constructor() {
     this.listeners = [];
-    this.Document = class { open() {} write() {} writeln() {} };
+    class Document { open() {} write() {} writeln() {} }
+    this.document = new (class HTMLDocument extends Document {})();
     this.HTMLFormElement = class {
       submit() { this.submits++; }
       requestSubmit() { this.submits++; }

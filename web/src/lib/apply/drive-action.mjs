@@ -380,7 +380,7 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
   };
   // The page's own call runs first and as it is: what it refuses, ignores or throws
   // stays the browser's business. A new page's scripts run inside it, so until it
-  // returns only the navigation listener is there.
+  // returns, the navigation listener is the only one there.
   const relisting = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
     try {
       return original.apply(this, args);
@@ -389,9 +389,9 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
     }
   };
   const form = win.HTMLFormElement.prototype;
-  // Not the document's own properties: those are the page's, and a form or an
-  // image named "open" hides that method there.
-  const page = win.Document.prototype;
+  // The browser's own methods, two prototypes up. The document's own properties are
+  // the page's, and so is a global called `Document`.
+  const page = Object.getPrototypeOf(Object.getPrototypeOf(win.document));
   /** @type {[any, string, (original: Function) => Function][]} */
   const wraps = [[form, "submit", guarded], [form, "requestSubmit", guarded], [page, "open", relisting], [page, "write", relisting], [page, "writeln", relisting]];
   const swaps = wraps.map(([on, name, wrap]) => ({ on, name, original: on[name], held: wrap(on[name]) }));
@@ -412,8 +412,9 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
       for (const { on, name, original, held } of swaps) if (on[name] === held) on[name] = original;
     },
   };
-  // All of it or none: half a block would not protect the human's application,
-  // and one that nobody can find to release would stop the human's own submit.
+  // Every submission is blocked or none is: half a block would not protect the
+  // human's application, and one that nobody can find to release would stop the
+  // human's own submit.
   win.__coSubmitBlock = block;
   try {
     listen();
@@ -471,6 +472,9 @@ const SETTLE_MS = 3000;
 /** When to stop waiting for a page that keeps trying to submit. */
 const MAX_SETTLE_MS = 10_000;
 
+/** How long a look may take to answer. */
+const ANSWER_MS = 1000;
+
 /** How soon to look again at a page that could not be read. */
 const RETRY_MS = 250;
 
@@ -491,16 +495,20 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
   const giveUp = Date.now() + MAX_SETTLE_MS;
   // One step reads the count, sees that the page is quiet and lifts the block: a
   // submission stopped in between would go unreported.
-  const look = () => frame.evaluate((ms) => {
+  // A busy page answers late, maybe after we gave up. By then we said that the block
+  // is on, so such a look changes nothing.
+  const look = () => frame.evaluate(({ ms, until }) => {
     const block = /** @type {any} */ (window).__coSubmitBlock;
     if (!block) return null;
+    // The browser's own clock: a page can change what Date.now() says.
+    if (new File([], "").lastModified > until) return undefined;
     const left = block.actedAt + ms - Date.now();
     if (left <= 0) block.release();
     const late = block.late + block.stopped - block.read;
     block.late = 0;
     block.read = block.stopped;
     return { left, late };
-  }, settleMs);
+  }, { ms: settleMs, until: giveUp + ANSWER_MS / 2 });
   let late = 0;
   for (;;) {
     // A navigation can interrupt a look. The new page has no block, but the
@@ -511,7 +519,7 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
     let timer;
     const seen = await Promise.race([
       look().catch(() => (frame.isDetached() || frame.page().isClosed() ? null : undefined)),
-      new Promise((resolve) => { timer = setTimeout(resolve, giveUp - Date.now(), undefined); }),
+      new Promise((resolve) => { timer = setTimeout(resolve, giveUp + ANSWER_MS - Date.now(), undefined); }),
     ]);
     clearTimeout(timer);
     if (typeof seen?.late === "number") late += seen.late;
