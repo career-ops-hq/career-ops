@@ -298,8 +298,14 @@ test('an svg <use> of another file is refused, and one of the same page is not',
   }
 });
 
-// A data: or javascript: <base> is ignored by the browser, so a relative file
-// still resolves beside the template.
+test('an image named by a Windows drive path is a local file', () => {
+  for (const src of ['C:\\pics\\a.png', 'c:/pics/a.png']) {
+    has(validatePack(styled(`</head><body><img src="${src}">`)), /cv-template\.plain\.html: local-file: /);
+  }
+});
+
+// The browser ignores a data: or javascript: <base>, so a relative file still
+// resolves beside the template. Under a vbscript: one it does not load at all.
 test('a data:, javascript: or vbscript: <base> does not hide a local file', () => {
   for (const base of ['data:text/plain,', 'DATA:text/plain,x', 'javascript:void(0)', 'vbscript:x']) {
     has(validatePack(styled(`<base href="${base}"></head><body><img src="theme.png">`)), /cv-template\.plain\.html: local-file: theme\.png/);
