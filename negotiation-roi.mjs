@@ -101,7 +101,9 @@ const FREQUENCY_MAP = {
 // The count check guards every row and every form of a cadence ("twice every
 // week", "three times every two weeks", "a couple of times daily"). It names the count words rather than any word before
 // "times", so "we review response times weekly" still reads weekly.
-const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)(?:\s+of)?\s+times)[\s-]*)`;
+// A count, in digits or words ("3", "three", "a dozen" without its "a").
+const COUNT_WORD = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)`;
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|${COUNT_WORD}(?:\s+of)?\s+times)[\s-]*)`;
 const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
   { re: counted(/\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/), key: 'biweekly' },
@@ -130,8 +132,12 @@ const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:
 // The same phrase in cv.md with no unit on the second number ("8 hours to 2").
 // The gate reads that number as hours only when nothing after it says what else
 // it counts: the clause ends there, or a connecting word follows. "8 hours to 2
-// engineers" and "8 hours to 2,000 requests" are not a reduction to 2 hours.
-const CV_BARE_HOURS_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?=\s*(?:$|[;:!?)]|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and(?!\s+\d))\b)/gi;
+// engineers" and "8 hours to 2,000 requests" are not a reduction to 2 hours, nor
+// is "to 2:30". A count after the connecting word ("to 2 with 3 engineers", "to 2
+// and three person teams") can mean the 2 counts the same things, so it fails
+// too, unless a span of time follows it ("to 2 every two weeks").
+const COUNT_AFTER = String.raw`\s+(?:an?\s+)?${COUNT_WORD}\b(?!\s+(?:days?|weeks?|months?|quarters?|years?)\b)`;
+const CV_BARE_HOURS_RE = new RegExp(String.raw`(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?=\s*(?:$|[;!?)]|:(?!\d)|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and)\b(?!${COUNT_AFTER}))`, 'gi');
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
