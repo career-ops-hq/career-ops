@@ -135,7 +135,8 @@ export function kitMarker(id: string) {
 
 export function hasKitMarker(notes: string, id: string): boolean {
   const target = kitMarker(id);
-  const segments = String(notes || "").split(";").map((s) => s.trim());
+  // set-status joins notes with "; ", merge-tracker with ". ".
+  const segments = String(notes || "").split(/;|\.\s/).map((s) => s.trim());
   return segments.includes(target);
 }
 
@@ -178,9 +179,10 @@ async function markKitRow(row: TrackerRow, marker: string, today: string) {
     String(row.number),
     ...(kept ? ["--keep-status"] : ["Applied", "--on", today, "--source", "web", "--detach-jd-archive"]),
     // The row was read without the tracker lock: refuse if its status has moved.
-    // set-status takes no flag value that starts with "--", so a cell holding
-    // such a placeholder is written without this check.
-    ...(row.status.startsWith("--") ? [] : ["--expect-status", row.status]),
+    // The space is for a cell such as "--": set-status takes no value that
+    // starts with "--", and ignores spaces around a status.
+    "--expect-status",
+    ` ${row.status}`,
     "--note",
     marker,
     "--json",
@@ -410,18 +412,19 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     }
     const trackerRowNum = mergedRows[0].number;
 
-    kit.trackerNum = trackerRowNum;
-    kit.reportLink = reportLink;
-    if (kitFile) {
-      writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
-    }
-
     await releaseReservation();
 
     // Mark the row through canonical set-status
     const statusRes = await markKitRow(mergedRows[0], marker, today);
     if (statusRes.code !== 0) {
       throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
+    }
+
+    // Saved last: the page offers no retry for a kit that is saved as applied.
+    kit.trackerNum = trackerRowNum;
+    kit.reportLink = reportLink;
+    if (kitFile) {
+      writeAtomicBatch([{ path: kitFile, content: `${JSON.stringify(kit, null, 2)}\n` }]);
     }
 
     return { rowNum: trackerRowNum, reportLink };

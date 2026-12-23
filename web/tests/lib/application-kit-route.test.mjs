@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs, { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
@@ -199,6 +200,9 @@ test("marker token matching prevents prefix collisions like kit-1 matching kit-1
   assert.equal(hasKitMarker("Application kit: kit-10", "kit-1"), false);
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1; follow-up", "kit-1"), true);
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-10; follow-up", "kit-1"), false);
+  // merge-tracker joins a later re-evaluation on with ". ".
+  assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1. Re-eval 2026-12-20 (3.5→4.5)", "kit-1"), true);
+  assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-10. Re-eval 2026-12-20 (3.5→4.5)", "kit-1"), false);
 });
 
 test("applicationDate uses the local calendar day for timestamped appliedAt values", () => {
@@ -655,7 +659,7 @@ test("saving a kit marks its row Applied only before that stage", async () => {
   });
 });
 
-for (const before of ["Evaluated", ""]) test(`a status that moves on from "${before}" while a save waits for the tracker is not taken back`, async () => {
+for (const before of ["Evaluated", "", "--"]) test(`a status that moves on from "${before}" while a save waits for the tracker is not taken back`, async () => {
   const { acquireTrackerLock, canonicalizeTrackerPath, trackerLockDirFor } = await import(pathToFileURL(join(repoRoot, "tracker-utils.mjs")).href);
   const kit = { id: "kit-stage-race", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
   await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
@@ -695,6 +699,68 @@ test("a kit merged into a similar-title row leaves its later status alone", asyn
       assert.equal(others.length, 0, attempt);
       assert.match(row, /\| Interview \|.*Application kit: kit-similar-stage/, attempt);
     }
+  });
+});
+
+test("a kit on a similar-title row can be saved again after that row is re-evaluated", async () => {
+  const kit = { id: "kit-re-evaluated", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 3.5 };
+  await withInterruptedSave(kit, async ({ altRoot, additionsDir, trackerPath, reports, rows, waiting }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await rm(join(additionsDir, "001-retry-co.tsv"));
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | — | Existing |\n`);
+    await syncKitToTracker({ ...kit });
+    await writeFile(join(altRoot, "reports", "050-retry-co-2026-12-20.md"), "# Evaluation\n");
+    await writeFile(join(additionsDir, "050-retry-co.tsv"), "num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n050\t2026-12-20\tRetry Co\tCustomer Success Manager (Remote)\tEvaluated\t4.5/5\t❌\t[050](reports/050-retry-co-2026-12-20.md)\tSecond look\n");
+    execFileSync(process.execPath, [join(repoRoot, "merge-tracker.mjs")], { env: { ...process.env }, stdio: "pipe" });
+    const before = await reports();
+    assert.match((await rows())[0], /Application kit: kit-re-evaluated\. Re-eval/);
+
+    const { rowNum } = await syncKitToTracker({ ...kit });
+    assert.equal(rowNum, 7);
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| 4\.5\/5 \| Applied \|.*\[050\]/);
+    assert.deepEqual(await reports(), before);
+    assert.deepEqual(await waiting(), []);
+  });
+});
+
+test("two waiting additions of one kit are finished on a similar-title row", async () => {
+  const kit = { id: "kit-two-similar", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 3.5 };
+  await withInterruptedSave(kit, async ({ altRoot, additionsDir, trackerPath, reports, rows, waiting }) => {
+    const header = await readFile(trackerPath, "utf8");
+    const first = await readFile(join(additionsDir, "001-retry-co.tsv"), "utf8");
+    await writeFile(join(additionsDir, "002-retry-co.tsv"), first.replaceAll("001", "002"));
+    await writeFile(join(altRoot, "reports", "002-retry-co-2026-12-14.md"), "# Application\n");
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | — | Existing |\n`);
+    const { rowNum } = await syncKitToTracker({ ...kit });
+    assert.equal(rowNum, 7);
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| Applied \|/);
+    assert.deepEqual(await waiting(), []);
+    assert.equal((await reports()).length, 2);
+  });
+});
+
+test("a first save that cannot mark its row leaves the kit unsaved, so it can be retried", async () => {
+  const kit = { id: "kit-not-marked", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 3.5 };
+  await withInterruptedSave(kit, async ({ altRoot, additionsDir, trackerPath, rows }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await rm(join(additionsDir, "001-retry-co.tsv"));
+    const kitFile = join(altRoot, "kit-not-marked.json");
+    await writeFile(kitFile, JSON.stringify({ ...kit, appliedAt: null }));
+    // set-status refuses a row number that two rows share.
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | — | Existing |\n| 7 | 2026-12-01 | Other Co | Engineer | 3/5 | Evaluated | ❌ | — | Existing |\n`);
+    await assert.rejects(syncKitToTracker({ ...kit }, kitFile), /set-status failed for row #7/);
+    assert.equal(JSON.parse(await readFile(kitFile, "utf8")).appliedAt, null);
+
+    await writeFile(trackerPath, (await readFile(trackerPath, "utf8")).replace(/^\| 7 (?=.*Other Co)/m, "| 8 "));
+    await syncKitToTracker({ ...kit }, kitFile);
+    const saved = JSON.parse(await readFile(kitFile, "utf8"));
+    assert.equal(saved.appliedAt, kit.appliedAt);
+    assert.equal(saved.trackerNum, 7);
+    assert.match((await rows()).find((row) => row.includes("Retry Co")), /\| Applied \|.*Application kit: kit-not-marked/);
   });
 });
 
