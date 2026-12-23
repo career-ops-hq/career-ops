@@ -116,6 +116,10 @@ export CAREER_OPS_HEADLESS=1
 LOCK_FILE="$BATCH_DIR/batch-runner.pid"
 PAUSE_FILE="$BATCH_DIR/batch-runner.paused"
 THROTTLE_FILE="$BATCH_DIR/batch-runner.throttled"
+# One empty file per offer whose worker CLI failed this run (see
+# note_offer_outcome). Cleared when a run starts, so one left behind by a worker
+# that finished after the last offer had started is harmless.
+WORKER_FAILED_DIR="$BATCH_DIR/batch-runner.worker-failed"
 STATE_LOCK_DIR="$BATCH_DIR/.batch-state.lock"
 STATE_LOCK_PID_FILE="$STATE_LOCK_DIR/pid"
 STATE_LOCK_FLOCK_FILE="$BATCH_DIR/.batch-state.flock"
@@ -132,6 +136,13 @@ RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
 MAX_RETRIES=2
+# After this many offers in a row fail in the worker CLI, the run stops
+# starting offers. An outage, an expired login or a broken install fails every
+# offer the same way, and each failure spends one of that offer's retries.
+WORKER_FAILURE_STREAK=3
+WORKER_FAILURES_IN_A_ROW=0
+LAST_WORKER_FAILURE_ID=""
+FAILURE_STREAK_STOPPED=false
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
@@ -2575,8 +2586,38 @@ process_offer() {
     error_msg=$(tail -5 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200 || echo "Unknown error (exit code $exit_code)")
     update_state_retrying "$id" "$url" "failed" "$started_at" "$completed_at" "$report_num" "-" "$error_msg" "$retries" || true
     release_report_num "$report_num"
+    # The worker CLI itself failed. The scheduler counts these in a row.
+    mkdir -p "$WORKER_FAILED_DIR" 2>/dev/null && : > "$(worker_failure_marker "$id")" 2>/dev/null || true
     echo "    ❌ Failed (attempt $retries, exit code $exit_code)"
   fi
+}
+
+# The marker file for an offer id (ids are numeric, checked when offers are
+# selected).
+worker_failure_marker() {
+  printf '%s/%s' "$WORKER_FAILED_DIR" "$1"
+}
+
+# Called by the scheduler for each finished offer it collects while it is still
+# starting offers. Only a worker CLI that failed with no usable result counts: a
+# closed posting, an offer the worker declined or any other outcome ends the run
+# of failures. Succeeds when the run should stop starting offers.
+note_offer_outcome() {
+  local marker
+  marker=$(worker_failure_marker "$1")
+  if [[ -f "$marker" ]]; then
+    rm -f "$marker"
+    WORKER_FAILURES_IN_A_ROW=$((WORKER_FAILURES_IN_A_ROW + 1))
+    LAST_WORKER_FAILURE_ID="$1"
+  else
+    WORKER_FAILURES_IN_A_ROW=0
+  fi
+  (( WORKER_FAILURES_IN_A_ROW >= WORKER_FAILURE_STREAK ))
+}
+
+print_failure_streak_stop() {
+  FAILURE_STREAK_STOPPED=true
+  echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR). The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
 }
 
 # GitHub evidence freshness (#5674): one check for the whole run, not one per
@@ -2891,6 +2932,7 @@ main() {
   if [[ "$DRY_RUN" == "false" ]]; then
     acquire_lock
     rm -f "$PAUSE_FILE" "$THROTTLE_FILE"
+    rm -rf "$WORKER_FAILED_DIR"
     select_state_lock
     # Not in a dry run: that one holds no lock, so it must not touch the file.
     init_state
@@ -3068,11 +3110,16 @@ main() {
         echo "=== Batch paused: session/rate limit reached. Resume later with --resume-paused. ==="
         break
       fi
+      if note_offer_outcome "${pending_ids[$i]}" && (( done_jobs < pending_count )); then
+        print_failure_streak_stop
+        break
+      fi
     done
   else
     # Parallel processing with job control
     local running=0
     local parallel_rc=0 worker_rc=0
+    local failure_streak_stop=false
     local -a pids=()
     local -a pid_ids=()
 
@@ -3082,25 +3129,22 @@ main() {
         break
       fi
 
-      # Wait if we're at parallel limit. The throttle check opens every pass,
-      # so it also runs after the sleep below: a rate limit recorded while this
-      # loop slept drops the run to one worker before the next offer starts,
-      # not after it.
+      # Wait if we're at parallel limit. Each pass first collects every worker
+      # that has finished, even with a slot free, so a run of worker failures
+      # stops the run before the next offer starts.
       while :; do
-        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
-          PARALLEL=1
-          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
-        fi
-        if (( running < PARALLEL )); then
-          break
-        fi
-        # Wait for any child to finish
         for j in "${!pids[@]}"; do
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
             if (( worker_rc != 0 )); then
               parallel_rc=$worker_rc
+            fi
+            # Counting ends with the stop, so a success collected after it does
+            # not change the number the notice repeats.
+            if [[ "$failure_streak_stop" == "false" ]] && note_offer_outcome "${pid_ids[$j]}"; then
+              failure_streak_stop=true
+              print_failure_streak_stop
             fi
             unset 'pids[j]'
             unset 'pid_ids[j]'
@@ -3112,17 +3156,27 @@ main() {
         # Compact arrays
         pids=(${pids[@]+"${pids[@]}"})
         pid_ids=(${pid_ids[@]+"${pid_ids[@]}"})
-        if (( parallel_rc != 0 )); then
+        if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" ]]; then
           break
         fi
         if [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
           echo "=== Batch paused: session/rate limit reached. Waiting for running workers, not scheduling new offers. ==="
           break
         fi
+        # The throttle check runs on every pass, after the workers are
+        # collected and after the sleep below: a rate limit a worker recorded
+        # drops the run to one worker before the next offer starts, not after.
+        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then
+          PARALLEL=1
+          echo "=== Rate limited: running the remaining offers on 1 worker. ==="
+        fi
+        if (( running < PARALLEL )); then
+          break
+        fi
         sleep 1
       done
 
-      if (( parallel_rc != 0 )) || [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
+      if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" || "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
         break
       fi
 
@@ -3155,6 +3209,11 @@ main() {
 
   # Print summary
   print_summary
+  # Repeated last: in a parallel run the first notice scrolls past the
+  # workers' output, the merge and the summary.
+  if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
+    print_failure_streak_stop
+  fi
 
   exit 0
 }

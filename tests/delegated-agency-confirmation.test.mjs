@@ -268,12 +268,21 @@ schedule
       const script = join(work, 'parallel.sh');
       writeFileSync(script, `set -euo pipefail
 cd "$(dirname "$0")"
+rm -f offer-2-launched
+# Offer 1 fails only once offer 2 is running. The scheduler collects finished
+# workers before each launch, so an earlier failure would stop offer 2 from
+# starting and leave no in-flight worker to drain.
 process_offer() {
   echo "LAUNCHED:$1"
-  if [[ "$1" == 1 ]]; then return 2; fi
+  if [[ "$1" == 1 ]]; then
+    for _ in {1..200}; do [[ -f offer-2-launched ]] && break; sleep 0.05; done
+    return 2
+  fi
+  : > offer-2-launched
   sleep 0.1
   echo "DRAINED:$1"
 }
+note_offer_outcome() { return 1; }
 merge_tracker() { echo MERGED; }
 print_summary() { echo SUMMARY; }
 report_progress() { echo "PROGRESS:$1/$2"; }

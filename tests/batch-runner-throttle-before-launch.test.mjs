@@ -6,21 +6,22 @@
 // throttle before its sleep and not after, so a 429 recorded during that sleep
 // still let the next offer start at PARALLEL=3. Waiting for that under load is
 // a coin toss, so this suite places it: in a copy of the runner, the throttle
-// is recorded just before the loop's sleep, once a slot has freed, and every
-// launch logs PARALLEL and whether the throttle exists. The anchors are
-// checked, so a reshaped loop fails here instead of passing without the hook.
+// is recorded once a slot has freed, just before the loop's throttle check
+// decides whether the next offer may start, and every launch logs PARALLEL and
+// whether the throttle exists. The anchors are checked, so a reshaped loop
+// fails here instead of passing without the hook.
 import { pass, fail } from './helpers.mjs';
 import { SRC, runBatch } from './helpers/batch-runner-fixture.mjs';
 
-const sleepAnchor = '        sleep 1\n      done';
+const throttleAnchor = '        if (( PARALLEL > 1 )) && [[ -f "${THROTTLE_FILE:-}" ]]; then\n';
 const launchAnchor = '      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &';
-const anchorsFound = SRC.split(sleepAnchor).length === 2 && SRC.split(launchAnchor).length === 2;
+const anchorsFound = SRC.split(throttleAnchor).length === 2 && SRC.split(launchAnchor).length === 2;
 
 if (!anchorsFound) {
-  fail("the wait loop's sleep or the worker launch is not where this suite expects it in batch-runner.sh, so the race cannot be placed");
+  fail("the wait loop's throttle check or the worker launch is not where this suite expects it in batch-runner.sh, so the race cannot be placed");
 } else {
   const src = SRC
-    .replace(sleepAnchor, '        if (( running < 3 )) && [[ ! -f "$THROTTLE_FILE" ]]; then : > "$THROTTLE_FILE"; fi\n' + sleepAnchor)
+    .replace(throttleAnchor, '        if (( running < 3 )) && [[ ! -f "$THROTTLE_FILE" ]]; then : > "$THROTTLE_FILE"; fi\n' + throttleAnchor)
     .replace(launchAnchor, '      echo "${pending_ids[$i]} $PARALLEL $([[ -f "$THROTTLE_FILE" ]] && echo throttled || echo free)" >> "$FIXTURE_DIR/launches.log"\n' + launchAnchor);
   // No 429 from the fake CLI: the hook is the only source of the throttle.
   // Four offers: three fill the slots, and the fourth is the launch in question.

@@ -270,6 +270,97 @@ test('full runner resumes persisted retries and schedules paused rows only with 
   }
 }));
 
+// An outage, an expired login or a broken install fails every offer in the
+// worker CLI, and each failure spends one of that offer's retries. After
+// WORKER_FAILURE_STREAK in a row the run stops starting offers and leaves the
+// rest pending.
+test('three offers in a row failing in the worker CLI stop the run; the rest stay pending', () => fixture(({ dir, invoke }) => {
+  mkdirSync(join(dir, 'batch'));
+  writeFileSync(join(dir, 'batch/batch-runner.sh'), source);
+  writeFileSync(join(dir, 'batch/batch-prompt.md'), 'Fixture prompt');
+  writeFileSync(join(dir, 'reserve-report-num.mjs'), [
+    'import { readFileSync, writeFileSync } from "node:fs";',
+    'if (!process.argv.includes("--release")) {',
+    '  let n = 0; try { n = Number(readFileSync("report-counter", "utf8")); } catch {}',
+    '  writeFileSync("report-counter", String(n + 1));',
+    '  console.log(String(n + 1).padStart(3, "0"));',
+    '}',
+  ].join('\n'));
+  for (const script of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) {
+    writeFileSync(join(dir, `${script}.mjs`), '// No external integrations in this fixture.\n');
+  }
+  const stateFile = join(dir, 'batch/batch-state.tsv');
+  const run = ({ offers, acts, args = '', setup = '' }) => {
+    writeFileSync(join(dir, 'batch/batch-input.tsv'), 'id\turl\tsource\tnotes\n'
+      + Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://example.com/job/${i + 1}\ttest\tfixture\n`).join(''));
+    rmSync(stateFile, { force: true });
+    rmSync(join(dir, 'report-counter'), { force: true });
+    writeFileSync(join(dir, 'acts'), acts.join('\n') + '\n');
+    const output = invoke(`
+      : > calls.log
+      claude() {
+        local n act
+        n=$(( $(wc -l < calls.log) + 1 ))
+        echo called >> calls.log
+        act=$(sed -n "\${n}p" acts)
+        # A parallel run starts its workers in no fixed order, so this one goes by offer.
+        [[ "$*" != *'Batch ID: 4'* ]] || act=\${OFFER_4_ACT:-$act}
+        case "$act" in
+          decline) printf '%s\\n' '\`\`\`json' '{"status":"failed","error":"could not read the posting"}' '\`\`\`'; return 0 ;;
+          *) echo 'Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile'; return 1 ;;
+        esac
+      }
+      curl() { return 1; }
+      # sleep is stubbed, so the worker-timeout watchdog would count its
+      # seconds in no time; --worker-timeout 0 turns it off.
+      sleep() { :; }
+      ${setup}
+      source batch/batch-runner.sh --model fixture --worker-timeout 0 ${args}`);
+    const calls = readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n').filter(Boolean).length;
+    const rows = readFileSync(stateFile, 'utf8').trim().split('\n').slice(1).map(l => l.split('\t'));
+    return { output, calls, rows };
+  };
+
+  const outage = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 1' });
+  assert.equal(outage.calls, 3, outage.output);
+  assert.match(outage.output, /=== Stopped: the claude CLI failed on 3 offers in a row \(last #3,/);
+  assert.match(outage.output, /Batch Summary[\s\S]*=== Stopped: the claude CLI failed/, 'the stop is repeated after the summary');
+  assert.deepEqual(outage.rows.map(r => [r[0], r[2], r[8]]), [['1', 'failed', '1'], ['2', 'failed', '1'], ['3', 'failed', '1']],
+    'offers 4 and 5 were never started');
+
+  // A declined offer is not a worker CLI failure: it ends the run of failures.
+  const mixed = run({ offers: 4, acts: ['outage', 'outage', 'decline', 'outage'], args: '--parallel 1' });
+  assert.equal(mixed.calls, 4, mixed.output);
+  assert.doesNotMatch(mixed.output, /=== Stopped:/);
+
+  // In parallel, the workers already running when the third failure comes in
+  // still finish: at most WORKER_FAILURE_STREAK + parallel - 1 offers start.
+  const parallel = run({ offers: 6, acts: Array(6).fill('outage'), args: '--parallel 2' });
+  assert.match(parallel.output, /=== Stopped: the claude CLI failed on 3 offers in a row/, parallel.output);
+  assert.ok(parallel.calls >= 3 && parallel.calls <= 4, `${parallel.calls} workers started`);
+  assert.ok(parallel.rows.length <= 4, 'the run stopped starting offers');
+
+  // A success collected in the same pass as the third failure does not change
+  // the count the notice repeats after the summary. kill -0 reports every worker
+  // as running until a pass starts with all four finished, so that pass
+  // collects them all, in order.
+  const samePass = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 4', setup: `
+      OFFER_4_ACT=decline
+      FOUR_FINISHED=
+      kill() {
+        local p
+        if [[ -z "$FOUR_FINISHED" && "$1" == -0 && " \${pids[*]-} " == *" $2 "* ]]; then
+          [[ \${#pids[@]} == 4 && "$2" == "\${pids[0]}" ]] || return 0
+          for p in "\${pids[@]}"; do builtin kill -0 "$p" 2>/dev/null && return 0; done
+          FOUR_FINISHED=1
+        fi
+        builtin kill "$@"
+      }` });
+  assert.equal(samePass.calls, 4, samePass.output);
+  assert.deepEqual(samePass.output.match(/failed on \d+ offers in a row \(last #\d+/g),
+    Array(2).fill('failed on 3 offers in a row (last #3'), samePass.output);
+}));
+
 test('a pause moves the attempt aside before the batch can merge it', () => fixture(ctx => {
   const seed = (label) => {
     const reports = join(ctx.dir, `${label}-reports`);
