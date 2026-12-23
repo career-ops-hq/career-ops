@@ -63,7 +63,7 @@ import { captureWorkplaceEvidence } from './providers/_country.mjs';
 import { readFileSync, readdirSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -1078,15 +1078,19 @@ export function drainOrFailure(gzip, out) {
 /**
  * Remove the staging files of downloads whose process is gone. A scan stopped
  * mid-download (the web's SIGTERM on a retired or timed-out search, a SIGKILL,
- * a crash) exits without commit() or discard(), and each process stages under
- * its own pid, so nothing else would ever reclaim its file. A file whose pid
- * is still running is another scan's live download and is left alone.
+ * a crash) exits without commit() or discard(), and each download stages under
+ * its own name, so nothing else would ever reclaim its file. A file whose pid
+ * is still running is another scan's live download and is left alone. Each
+ * name is <prefix><pid>-<random>, so a later process that reuses a dead pid
+ * stages under a name a delayed reaper never checked and cannot remove. A
+ * symlinked folder is skipped: the cache never writes through one either.
  *
  * @param {string} dir
  * @param {string} prefix e.g. "workable.xml.gz.tmp-"
  * @param {(pid: number) => boolean} [isAlive]
  */
 export function reapAbandonedDownloads(dir, prefix, isAlive = processIsAlive) {
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return;
   let names;
   try {
     names = readdirSync(dir);
@@ -1095,7 +1099,10 @@ export function reapAbandonedDownloads(dir, prefix, isAlive = processIsAlive) {
   }
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
-    const pid = Number(name.slice(prefix.length));
+    // <pid>-<random>, or a bare <pid> from before the random part.
+    const m = /^(\d+)(?:-[0-9a-f]+)?$/.exec(name.slice(prefix.length));
+    if (!m) continue;
+    const pid = Number(m[1]);
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue;
     try { unlinkSync(path.join(dir, name)); } catch { /* already gone */ }
   }
@@ -1118,12 +1125,14 @@ function processIsAlive(pid) {
  * copy is always a complete feed; discard() drops a download the caller
  * refused.
  *
- * @param {{ cacheDir?: string, fetchStream?: typeof fetchTextStream, now?: () => number }} [opts]
+ * @param {{ cacheDir?: string, fetchStream?: typeof fetchTextStream, now?: () => number, stagingSuffix?: () => string }} [opts]
+ *   stagingSuffix: the random hex part of the staging name (tests pin it).
  */
-export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTextStream, now = Date.now } = {}) {
+export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTextStream, now = Date.now, stagingSuffix = () => randomBytes(6).toString('hex') } = {}) {
   const file = path.join(cacheDir, WORKABLE_FEED_CACHE_FILE);
   const metaFile = path.join(cacheDir, WORKABLE_FEED_META_FILE);
-  const tmp = `${file}.tmp-${process.pid}`;
+  // Unique per download, not only per process: see reapAbandonedDownloads().
+  const tmp = `${file}.tmp-${process.pid}-${stagingSuffix()}`;
   /** @type {'network' | 'cache' | 'stale-cache'} */
   let from = 'network';
   /** Last-Modified of the download in `tmp`, written beside the copy on commit(). */

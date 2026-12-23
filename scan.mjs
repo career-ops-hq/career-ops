@@ -7493,7 +7493,7 @@ async function main() {
 
   if (jsonMode) {
     const filtered = totalFilteredTitle + totalFilteredDeclaredField + totalFilteredTier + totalFilteredLocation
-      + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredSalary + totalFilteredWorkplace
+      + totalFilteredPostingAge + totalFilteredPostedDate + totalFilteredUndated + totalFilteredSalary + totalFilteredWorkplace
       + totalFilteredEmploymentType + totalFilteredAgency + totalFilteredContent + totalFilteredCountryEligibility + totalFilteredBlacklist
       + totalFilteredVisa + totalFilteredCooldown;
     emitJsonReceipt({

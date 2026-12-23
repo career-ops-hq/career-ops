@@ -369,3 +369,28 @@ test('--json keeps a failed board when another entry with the same name recovers
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('--dated-only drops an undated posting before the dedupe and counts it in filtered (#9444)', (t) => {
+  const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preload = join(root, 'fetch.mjs');
+  const published = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const jobs = [
+    { id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Berlin' }, first_published: published },
+    { id: 2, title: 'Platform Engineer', absolute_url: jobUrl(2), location: { name: 'Berlin' } },
+  ];
+  writeFileSync(preload, `globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 2 } });
+};
+`);
+  const plain = JSON.parse(runJson(root, preload).stdout);
+  assert.equal('filtered_undated' in plain, false, 'without the flag, no breakdown and the undated posting is kept');
+  assert.equal(plain.added_urls.length, 2);
+  const result = runJson(root, preload, ['--dry-run', '--json', '--dated-only']);
+  assert.equal(result.status, 0, describeSpawn(result));
+  const receipt = JSON.parse(result.stdout);
+  assert.deepEqual(receipt.added_urls, [jobUrl(1)]);
+  assert.equal(receipt.filtered_undated, 1);
+  assert.equal(receipt.filtered, plain.filtered + 1, 'the aggregate includes the undated drop');
+});

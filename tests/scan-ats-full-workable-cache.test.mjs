@@ -1,7 +1,7 @@
 // tests/scan-ats-full-workable-cache.test.mjs — the copy of Workable's job
 // feed: kept only after a complete read, revalidated with If-Modified-Since
 // on every run, read as stale when a request is refused before it started.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -144,9 +144,9 @@ try {
   // 10. The copy file fails while gzip waits for room: the read goes on and does not stall.
   const badFile = mkdtempSync(join(tmpdir(), 'career-ops-workable-cache-badfile-'));
   try {
-    mkdirSync(join(badFile, `workable.xml.gz.tmp-${process.pid}`));
+    mkdirSync(join(badFile, `workable.xml.gz.tmp-${process.pid}-b10c4ed`));
     const big = feed(...Array.from({ length: 300 }, (_, i) => job(`QA Engineer ${i}`, `L${i}`).replace('</title>', `</title><description>${cdata(randomBytes(4096).toString('hex'))}</description>`)));
-    const run = load(workableFeedCache({ cacheDir: badFile, fetchStream: network({ text: big }) }));
+    const run = load(workableFeedCache({ cacheDir: badFile, fetchStream: network({ text: big }), stagingSuffix: () => 'b10c4ed' }));
     const timeout = new Promise((r) => setTimeout(() => r('timeout'), 15_000).unref());
     const outcome = await Promise.race([run, timeout]);
     check(Array.isArray(outcome) && outcome.length === 300, 'a copy file that fails during backpressure does not stall the read of the feed', String(outcome).slice(0, 80));
@@ -182,11 +182,20 @@ try {
 {
   const dir = mkdtempSync(join(tmpdir(), 'co-workable-reap-'));
   try {
-    for (const name of ['workable.xml.gz.tmp-111', 'workable.xml.gz.tmp-222', `workable.xml.gz.tmp-${process.pid}`, 'workable.xml.gz', 'other.tmp-111']) writeFileSync(join(dir, name), 'x');
-    reapAbandonedDownloads(dir, 'workable.xml.gz.tmp-', (pid) => pid === 222);
+    // Two fixture pids distinct from each other and from this process.
+    const [dead, live] = [process.pid + 1001, process.pid + 2002];
+    const names = {
+      deadNew: `workable.xml.gz.tmp-${dead}-a1b2c3`,
+      deadOld: `workable.xml.gz.tmp-${dead}`,
+      live: `workable.xml.gz.tmp-${live}-d4e5f6`,
+      own: `workable.xml.gz.tmp-${process.pid}-0a0b0c`,
+    };
+    for (const name of [...Object.values(names), 'workable.xml.gz', `other.tmp-${dead}`]) writeFileSync(join(dir, name), 'x');
+    reapAbandonedDownloads(dir, 'workable.xml.gz.tmp-', (pid) => pid === live);
     const left = readdirSync(dir).sort();
+    const expected = [`other.tmp-${dead}`, 'workable.xml.gz', names.live, names.own].sort();
     check(
-      JSON.stringify(left) === JSON.stringify(['other.tmp-111', 'workable.xml.gz', `workable.xml.gz.tmp-${process.pid}`, 'workable.xml.gz.tmp-222'].sort()),
+      JSON.stringify(left) === JSON.stringify(expected),
       'an abandoned feed download is reclaimed; a live scan\'s staging file, this process\'s and the copy stay',
       JSON.stringify(left),
     );
@@ -194,5 +203,27 @@ try {
     pass('a missing cache folder is not an error');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A symlinked cache folder is never cleaned through (the cache refuses to write through one).
+{
+  const real = mkdtempSync(join(tmpdir(), 'co-workable-reap-real-'));
+  const linkParent = mkdtempSync(join(tmpdir(), 'co-workable-reap-link-'));
+  const link = join(linkParent, 'cache');
+  try {
+    const name = `workable.xml.gz.tmp-${process.pid + 3003}-a1b2c3`;
+    writeFileSync(join(real, name), 'x');
+    let linked = true;
+    try { symlinkSync(real, link, 'junction'); } catch { linked = false; }
+    if (!linked) {
+      pass('a symlinked cache folder is skipped (symlinks unavailable here)');
+    } else {
+      reapAbandonedDownloads(link, 'workable.xml.gz.tmp-', () => false);
+      check(existsSync(join(real, name)), 'a symlinked cache folder is skipped, its target untouched');
+    }
+  } finally {
+    rmSync(linkParent, { recursive: true, force: true });
+    rmSync(real, { recursive: true, force: true });
   }
 }
