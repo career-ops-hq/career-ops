@@ -73,6 +73,19 @@ test('a later start masks the token, and --show-token prints it again', async ()
   assert.ok(tokenLine(shown).includes(token), shown);
 });
 
+test('--quiet never prints the token, not even on the first start or with --show-token', async () => {
+  const root = dataRoot();
+  const first = await banner(root, ['--quiet']);
+  const token = readFileSync(path.join(root, 'data', '.capture-token'), 'utf-8').trim();
+  assert.match(token, /^[0-9a-f]{48}$/);
+  assert.equal(first.includes(token), false, `the full token was printed:\n${first}`);
+  assert.equal(first.includes(maskToken(token)), false, `part of the token was printed:\n${first}`);
+  assert.ok(tokenLine(first).includes(path.join(root, 'data', '.capture-token')), first);
+
+  const both = await banner(root, ['--quiet', '--show-token']);
+  assert.equal(both.includes(token), false, `--show-token overrode --quiet:\n${both}`);
+});
+
 test('maskToken keeps only enough of the token to recognize it', () => {
   const token = 'a1b2c3d4'.repeat(6);
   const masked = maskToken(token);
