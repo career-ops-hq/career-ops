@@ -3110,8 +3110,11 @@ main() {
     fi
   fi
 
-  # Merge tracker additions
-  merge_tracker
+  # Merge tracker additions. A failed merge is a failed run: the rows are in
+  # batch-state.tsv as completed, so the next run will not redo them, and the
+  # tracker never got them. Exiting 0 there loses the work silently.
+  local merge_rc=0
+  merge_tracker || merge_rc=$?
 
   # Print summary
   print_summary
@@ -3125,6 +3128,10 @@ main() {
   # Only what this run attempted counts. A run that found nothing to do exits 0
   # whatever the state file already held, so a batch that has used its tries
   # does not fail every rerun.
+  if (( merge_rc != 0 )); then
+    echo "ERROR: the tracker merge failed (exit $merge_rc); this run's rows are in batch-state.tsv but not in the tracker. Fix the merge error above, then rerun." >&2
+    exit 1
+  fi
   if (( ${BATCH_SUMMARY_HARD_FAILED:-0} > 0 )); then
     echo "ERROR: ${BATCH_SUMMARY_HARD_FAILED} offer(s) failed hard; their rows stay in batch-state.tsv. Inspect the worker logs, then rerun to retry." >&2
     exit 1

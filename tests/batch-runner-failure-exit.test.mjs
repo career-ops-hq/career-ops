@@ -20,7 +20,7 @@ import { ROOT, getBash, rmSync } from './helpers.mjs';
 
 const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n';
 
-function fixture({ stateRows = null, cli = '#!/usr/bin/env bash\nexit 0\n' } = {}) {
+function fixture({ stateRows = null, cli = '#!/usr/bin/env bash\nexit 0\n', mergeRc = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-failure-exit-'));
   const batch = join(root, 'batch');
   const bin = join(root, 'bin');
@@ -34,15 +34,25 @@ function fixture({ stateRows = null, cli = '#!/usr/bin/env bash\nexit 0\n' } = {
   // The reservation succeeds so the worker launches; the worker then exits
   // cleanly having written no report, which the runner records as `failed`.
   writeFileSync(join(root, 'reserve-report-num.mjs'), 'console.log("1");\n');
-  for (const name of ['merge-tracker.mjs', 'reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
-    writeFileSync(join(root, name), '// stub: the merge steps are not under test\n');
+  for (const name of ['reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
+    writeFileSync(join(root, name), '// stub: these steps are not under test\n');
   }
+  // merge-tracker.mjs is the step that records the run's rows in the tracker, so
+  // its status is part of what the run reports.
+  writeFileSync(join(root, 'merge-tracker.mjs'),
+    mergeRc === 0
+      ? '// stub: the merge succeeds and records nothing\n'
+      : `process.exit(${mergeRc});\n`);
   writeFileSync(join(bin, 'claude'), cli, { mode: 0o755 });
   return {
     root, batch,
     state: () => readFileSync(join(batch, 'batch-state.tsv'), 'utf8'),
     run: (args = []) => spawnSync(getBash(), [join(batch, 'batch-runner.sh'), ...args], {
       encoding: 'utf8', timeout: 60000,
+      // cwd is the fixture root: the runner resolves its reports directory from
+      // its own location, and a worker stub that writes `reports/...` has to
+      // land in the same tree.
+      cwd: root,
       env: { ...process.env, PATH: bin + delimiter + process.env.PATH },
     }),
   };
@@ -102,5 +112,37 @@ test('a run with nothing failed still exits 0', () => {
     const r = f.run();
     assert.equal(r.status, 0, `expected a clean run to exit 0, got ${r.status}\n${r.stdout}\n${r.stderr}`);
     assert.doesNotMatch(r.stdout, /this run failed/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// A worker that completes normally, so the run reaches the tracker merge.
+const COMPLETING_CLI = '#!/usr/bin/env bash\n'
+  + 'mkdir -p reports\n'
+  + 'echo "# evaluation" > reports/1-stub-2026-01-01.md\n'
+  + 'cp reports/1-stub-2026-01-01.md reports/001-stub-2026-01-01.md\n'
+  + 'echo \'```json\'\n'
+  + 'echo \'{"status":"completed","score":4.2}\'\n'
+  + 'echo \'```\'\n'
+  + 'exit 0\n';
+
+test('a failed tracker merge makes the exit status non-zero', () => {
+  // The rows are recorded as completed, so the next run will not redo them, and
+  // the tracker never received them: exiting 0 loses the work without a word.
+  const f = fixture({ cli: COMPLETING_CLI, mergeRc: 1 });
+  try {
+    const r = f.run();
+    assert.match(f.state(), /\tcompleted\t/);
+    assert.match(r.stderr, /the tracker merge failed \(exit 1\)/);
+    assert.equal(r.status, 1, `expected a failed merge to exit 1, got ${r.status}\n${r.stdout}\n${r.stderr}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('a completed run whose merge succeeds still exits 0', () => {
+  const f = fixture({ cli: COMPLETING_CLI });
+  try {
+    const r = f.run();
+    assert.match(f.state(), /\tcompleted\t/);
+    assert.doesNotMatch(r.stderr, /tracker merge failed/);
+    assert.equal(r.status, 0, `expected a clean merge to exit 0, got ${r.status}\n${r.stdout}\n${r.stderr}`);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
