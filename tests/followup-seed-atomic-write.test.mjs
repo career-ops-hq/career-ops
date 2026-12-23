@@ -44,7 +44,7 @@ test('every follow-up write goes through the user-file writer', () => {
   // replace a symlink with a regular file. replaceUserFile does both, so every
   // call site must use it and none may keep a bare writeFileAtomic.
   const calls = source.split('\n').filter((l) => l.includes('replaceUserFile(followupsPath,'));
-  assert.equal(calls.length, 6, JSON.stringify(calls, null, 2));
+  assert.equal(calls.length, 7, JSON.stringify(calls, null, 2));
   const bare = source.split('\n').filter((l) => l.includes('writeFileAtomic(followupsPath,'));
   assert.deepEqual(bare, [], 'no follow-ups write may bypass replaceUserFile');
 });
