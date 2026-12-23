@@ -2074,7 +2074,7 @@ process_offer() {
     thin_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     update_state_retrying "$id" "$url" "$thin_state" "$started_at" "$thin_now" "-" "-" "$jd_thin_note" "$thin_retries" || true
     release_report_num "$report_num"
-    rm -f "$jd_file" "${jd_file}.seen"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
     echo "    🚫 $jd_thin_note — no worker spawned"
     return 0
   fi
@@ -2091,7 +2091,7 @@ process_offer() {
       guard_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       update_state_retrying "$id" "$url" "failed" "$started_at" "$guard_now" "-" "-" "posting-guard.mjs could not run on the JD — retryable" "$guard_retries" || true
       release_report_num "$report_num"
-      rm -f "$jd_file" "${jd_file}.seen"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
       echo "    🚫 posting-guard.mjs could not run on the JD — no worker spawned"
       return 0
     fi
@@ -2112,7 +2112,7 @@ process_offer() {
       update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || true
       log_discard "$id" "$url" "$stale_out"
       release_report_num "$report_num"
-      rm -f "$jd_file" "${jd_file}.seen"
+      rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
       echo "    ⏭️  $stale_out — no worker spawned"
       return 0
     fi
@@ -2134,6 +2134,7 @@ process_offer() {
   local liveness_line
   liveness_line=$(liveness_prompt_line "$LIVENESS_GATE" "$liveness_verdict_file")
   prompt="$prompt Posting liveness check: $liveness_line"
+  rm -f "${jd_file}.liveness"
   prompt="$prompt Report number: $report_num"
   prompt="$prompt Date: $date"
   prompt="$prompt Batch ID: $id"

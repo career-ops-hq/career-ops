@@ -360,3 +360,17 @@ test('a posting date in hidden HTML does not make a posting stale', () => {
   assert.equal(run('<main><div hidden>Posted: 2020-05-28</div><p>Research Technician</p></main>'), '0 0');
   assert.equal(run('<main><div>Posted: 2020-05-28</div><p>Research Technician</p></main>'), '3 3');
 });
+
+test('the liveness verdict file is removed on every path that ends the offer', () => {
+  // Thin skip, guard failure and the later stale skip all drop the JD file, and
+  // the verdict beside it has to go with it. So does the normal path, once the
+  // prompt holds the verdict.
+  for (const marker of ['echo "    🚫 $jd_thin_note', 'echo "    🚫 posting-guard.mjs could not run', 'echo "    ⏭️  $stale_out']) {
+    const end = SRC.indexOf(marker);
+    assert.ok(end > 0, `missing ${marker}`);
+    assert.match(SRC.slice(SRC.lastIndexOf('release_report_num "$report_num"', end), end), /rm -f [^\n]*"\$\{jd_file\}\.liveness"/);
+  }
+  const built = SRC.indexOf('prompt="$prompt Posting liveness check: $liveness_line"');
+  const next = SRC.slice(built, SRC.indexOf('local log_file=', built));
+  assert.match(next, /rm -f "\$\{jd_file\}\.liveness"/);
+});
