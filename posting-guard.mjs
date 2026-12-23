@@ -1673,9 +1673,17 @@ const SCRIPT_RANGES = {
 
 // Characters that join two words into one: "IT-компанія", "API/інтеграції",
 // "listener’ів". Ukrainian, Russian and Greek postings write a Latin term this
-// way, so each part is read on its own. A dot stays: a host name whose label is
-// Cyrillic look-alikes throughout mixes scripts only through its Latin ending.
+// way, so each part is read on its own.
 const WORD_JOINERS = /[-/\u2010-\u2015\u2019]/;
+
+// A site or mail address is the exception and is read whole: "рау-pal.com" in
+// Cyrillic letters is a look-alike host, not a compound.
+const ENDS_LIKE_A_HOST = /[^.]\.\p{L}{2,}[^\p{L}\p{N}]*$/u;
+function scriptParts(word) {
+  return word.split(/[/?#]/).flatMap((piece) => (
+    ENDS_LIKE_A_HOST.test(piece) ? [piece] : piece.split(WORD_JOINERS)
+  ));
+}
 
 function mixedScriptWords(text) {
   const found = [];
@@ -1683,7 +1691,7 @@ function mixedScriptWords(text) {
   for (const wordMatcher of text.matchAll(/[^\s\u200B\u200C\u200D<>|:;,()"'\x60]+/g)) {
     const word = wordMatcher[0];
     if (word.length < 2 || seen.has(word)) continue;
-    const latinParts = word.split(WORD_JOINERS).filter((part) => SCRIPT_RANGES.latin.test(part));
+    const latinParts = scriptParts(word).filter((part) => SCRIPT_RANGES.latin.test(part));
     for (const [name, re] of Object.entries(SCRIPT_RANGES)) {
       if (name === 'latin') continue;
       if (latinParts.some((part) => re.test(part))) {

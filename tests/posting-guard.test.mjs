@@ -122,6 +122,19 @@ test('a look-alike part inside a compound is still reported, as the whole word',
   }
 });
 
+test('a site or mail address is read whole, hyphens included', () => {
+  const addresses = [
+    'https://\u0440\u0430\u0443-pal.com', '\u0440\u0430\u0443-pal.com/apply', 'www.\u0440\u0430\u0443-pal.com?id=1', 'pal-\u0440\u0430\u0443.\u0443\u043A\u0440',
+    'cv@jobs-\u0440\u0430\u0443-pal.com', '\u0440\u0430\u0443-jobs@pal.com',
+  ];
+  for (const address of addresses) {
+    assert.match(guard(`Apply at ${address}.`).findings.verdict, /^⚠ flagged/, address);
+  }
+  for (const word of ['Node.js-розробник', 'ASP.NET/розробка', 'https://dou.ua/вакансії']) {
+    assert.deepEqual(guard(`${word}, 3+ years.`).findings.mixed_script, [], word);
+  }
+});
+
 test('a URL that exists only in hidden content is listed; a visible one is not', () => {
   const html = [
     '<p>Apply at https://jobs.example.com/123</p>',
