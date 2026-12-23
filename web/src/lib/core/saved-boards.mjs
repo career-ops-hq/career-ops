@@ -101,20 +101,25 @@ export function savedBoardsPortalsYaml(filtersYaml, entries) {
  * apart from the core, so each feature the run relies on is probed:
  *   • added_offers: without it every saved board reads as empty;
  *   • '--core-only': an older scan.mjs refuses a flag it does not know;
- *   • posted_ms: without the exact time, the rolling "Posted within" cutoff
- *     cannot be held on the saved boards.
+ *   • posted_ms and a timestamp --posted-after: without them, the rolling
+ *     "Posted within" cutoff cannot be held on the saved boards.
  *
  * @param {string} src The text of the local scan.mjs.
  * @returns {boolean}
  */
 export function scannerSourceListsOffers(src) {
-  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:");
+  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp");
 }
 
 /** scan.mjs flags for the run. --dry-run is never optional, and --core-only
- *  keeps every enabled provider plugin from loading in the child. */
-export function savedBoardsArgs(sinceDays) {
-  return ["--dry-run", "--json", "--quiet", "--core-only", "--since", String(savedBoardsSinceDays(sinceDays))];
+ *  keeps every enabled provider plugin from loading in the child. With
+ *  cutoffMs, --posted-after carries the exact rolling cutoff, so scan.mjs
+ *  applies it before its company+role dedupe: an older posting outside the
+ *  window can then never suppress a newer one inside it. */
+export function savedBoardsArgs(sinceDays, cutoffMs) {
+  const args = ["--dry-run", "--json", "--quiet", "--core-only", "--since", String(savedBoardsSinceDays(sinceDays))];
+  if (Number.isFinite(cutoffMs)) args.push("--posted-after", new Date(/** @type {number} */ (cutoffMs)).toISOString());
+  return args;
 }
 
 /** The "Posted within" window in whole days (7 when unset), as --since takes it

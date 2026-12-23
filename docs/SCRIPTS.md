@@ -1289,6 +1289,8 @@ Defaults are unchanged, so a single-lane setup needs none of this. Note that the
 
 **Core providers only:** `--core-only` reads every board through the zero-key providers in `providers/` alone: no enabled provider plugin from `config/plugins.yml` is imported or initialized, so an entry whose `provider:` names a plugin is reported as an unknown provider. Explore's free search over the saved boards runs with it.
 
+**Exact lower bound:** `--posted-after` also takes a UTC timestamp (`--posted-after 2026-07-01T12:00:00Z`), applied to the exact posting time before the company+role dedupe. A bare date is midnight UTC of that day, and `--since` keeps its whole-day bound.
+
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
 
 ---

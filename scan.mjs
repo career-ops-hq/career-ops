@@ -1102,10 +1102,13 @@ export function parseSinceDays(args) {
 /**
  * Collapse --posted-after and --since into a single absolute lower bound.
  *
- * @param {string|null} postedAfter - YYYY-MM-DD from --posted-after, or null.
+ * @param {string|null} postedAfter - YYYY-MM-DD, or a UTC timestamp
+ *   (YYYY-MM-DDTHH:MM:SS[.sss]Z), from --posted-after, or null.
  * @param {number|null} sinceDays - Positive day count from --since, or null.
  * @param {number} [now] - Injectable clock for tests.
- * @returns {string|null} YYYY-MM-DD, the newer of the two, or null if neither.
+ * @returns {string|null} The newer of the two, or null if neither. A timestamp
+ *   sorts after the bare date of its own day, which is midnight UTC, so the
+ *   string comparison below still picks the later bound.
  */
 export function resolveEffectiveAfter(postedAfter, sinceDays, now = Date.now()) {
   // Truncating --since to a date rather than an exact timestamp makes it
@@ -1139,7 +1142,9 @@ export function resolveEarlyStopMs(effectiveAfter, maxAgeDays, now = Date.now())
   if (!effectiveAfter) return null;
   const max = Number(maxAgeDays);
   const ageFloor = Number.isInteger(max) && max > 0 ? now - max * 86_400_000 : -Infinity;
-  return Math.max(Date.parse(`${effectiveAfter}T00:00:00Z`), ageFloor);
+  // A bare date is midnight UTC; a --posted-after timestamp is exact.
+  const afterMs = effectiveAfter.length > 10 ? Date.parse(effectiveAfter) : Date.parse(`${effectiveAfter}T00:00:00Z`);
+  return Math.max(afterMs, ageFloor);
 }
 
 // ── Absolute posted-date filter ─────────────────────────────────────
@@ -5418,7 +5423,7 @@ const USAGE = `Usage:
   node scan.mjs --rediscover-404             # re-verify tracked URLs that 404/410 (rides on --verify)
   node scan.mjs --include-blacklisted        # let data/blacklist.md matches through (annotated)
   node scan.mjs --since 7                    # postings from the last 7 days
-  node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date
+  node scan.mjs --posted-after 2026-07-01    # absolute lower bound on posting date (or a UTC timestamp, 2026-07-01T12:00:00Z)
   node scan.mjs --posted-before 2026-08-01   # absolute upper bound on posting date
   node scan.mjs --json                       # emit one machine-readable receipt on stdout
   node scan.mjs --quiet                      # suppress the manifesto footer
@@ -5532,10 +5537,15 @@ async function main() {
     const d = new Date(`${s}T00:00:00Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
   };
+  // --posted-after also takes an exact UTC timestamp, so a caller holding a
+  // rolling cutoff (Explore, #9444) has it applied before the company+role
+  // dedupe, where an older posting could otherwise suppress a newer one.
+  const isValidIsoTimestamp = (s) =>
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(s) && isValidIsoDate(s.slice(0, 10)) && Number.isFinite(Date.parse(s));
   const postedAfter = requireValue('--posted-after');
   const postedBefore = requireValue('--posted-before');
-  if (postedAfter != null && !isValidIsoDate(postedAfter)) {
-    console.error(`Error: --posted-after expects YYYY-MM-DD, got "${postedAfter}"`);
+  if (postedAfter != null && !isValidIsoDate(postedAfter) && !isValidIsoTimestamp(postedAfter)) {
+    console.error(`Error: --posted-after expects YYYY-MM-DD or a UTC timestamp (YYYY-MM-DDTHH:MM:SSZ), got "${postedAfter}"`);
     process.exit(1);
   }
   if (postedBefore != null && !isValidIsoDate(postedBefore)) {
@@ -5569,7 +5579,7 @@ async function main() {
   // one leaves an empty window: every dated posting is filtered out and the
   // run reports it as an ordinary "Filtered by posted date" count. Swapped
   // dates or a mistyped year are the same typo the checks above exist for.
-  if (effectiveAfter && postedBefore && effectiveAfter > postedBefore) {
+  if (effectiveAfter && postedBefore && effectiveAfter.slice(0, 10) > postedBefore) {
     const lower = postedAfter === effectiveAfter ? `--posted-after ${postedAfter}` : `--since ${sinceDays} (from ${effectiveAfter})`;
     console.error(`Error: ${lower} is later than --posted-before ${postedBefore}, so no dated posting can match`);
     process.exit(1);

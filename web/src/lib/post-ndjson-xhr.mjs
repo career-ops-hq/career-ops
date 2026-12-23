@@ -9,9 +9,11 @@
  * @param {string} url
  * @param {unknown} body
  * @param {(ev: object) => void} onEvent parsed NDJSON line
+ * @param {AbortSignal} [signal] aborts the request (the run was retired), so
+ *   the server sees the disconnect and stops its scan.
  * @returns {Promise<{status: number, errorBody: object | null}>}
  */
-export function postNdjsonXhr(url, body, onEvent) {
+export function postNdjsonXhr(url, body, onEvent, signal) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url, true);
@@ -62,6 +64,14 @@ export function postNdjsonXhr(url, body, onEvent) {
       err.name = "AbortError";
       reject(err);
     };
+    if (signal?.aborted) {
+      xhr.onabort();
+      return;
+    }
+    const abort = () => xhr.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const done = () => signal?.removeEventListener("abort", abort);
+    xhr.addEventListener?.("loadend", done);
     xhr.send(JSON.stringify(body));
   });
 }

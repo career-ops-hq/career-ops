@@ -23,3 +23,18 @@ test("starting a run retires the previous generation", () => {
   assert.equal(runs.owns(first), false);
   assert.equal(runs.owns(second), true);
 });
+
+test("retiring a run aborts its request, and a new run gets a live signal", () => {
+  const runs = createRunOwner();
+  runs.start();
+  const scanSignal = runs.signal();
+  assert.equal(scanSignal.aborted, false);
+  runs.invalidate(); // setMode / reset
+  assert.equal(scanSignal.aborted, true, "the retired scan's request is cancelled");
+  assert.equal(runs.signal(), undefined, "no run, no transport");
+  runs.start();
+  const next = runs.signal();
+  runs.start(); // a new search
+  assert.equal(next.aborted, true);
+  assert.equal(runs.signal().aborted, false);
+});

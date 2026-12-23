@@ -117,6 +117,8 @@ test("the ephemeral file carries the Explore filters, the boards, and keeps the 
 
 test("the scan.mjs flags always include --dry-run and --json", () => {
   assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--core-only", "--since", "14"]);
+  // The exact rolling cutoff rides along as a UTC timestamp.
+  assert.deepEqual(savedBoardsArgs(14, Date.parse("2026-12-10T12:34:56.789Z")).slice(-2), ["--posted-after", "2026-12-10T12:34:56.789Z"]);
   for (const bad of [undefined, NaN, 0, -3]) assert.deepEqual(savedBoardsArgs(bad).slice(-1), ["7"]);
 });
 
@@ -200,12 +202,13 @@ test("a saved-board posting is held to the same rolling cutoff as the ATS path",
 });
 
 test("only a scan.mjs with offer rows, --core-only and exact posting times runs the saved boards", () => {
-  const current = "  added_offers: x,\n  '--since', '--core-only',\n  posted_ms: offer.postedAt,";
+  const current = "  added_offers: x,\n  '--since', '--core-only',\n  posted_ms: offer.postedAt,\n  const isValidIsoTimestamp = (s) =>";
   assert.equal(scannerSourceListsOffers(current), true);
   assert.equal(scannerSourceListsOffers(readFileSync(SCAN, "utf8")), true, "the core scanner this web ships with");
   assert.equal(scannerSourceListsOffers("  '--since', '--json',"), false, "no offer rows");
   assert.equal(scannerSourceListsOffers("  added_offers: x,\n  posted_ms: y,"), false, "no --core-only");
-  assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',"), false, "no exact posting times");
+  assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',\n  isValidIsoTimestamp"), false, "no exact posting times");
+  assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',\n  posted_ms: y,"), false, "no timestamp --posted-after");
   assert.equal(scannerSourceListsOffers(""), false);
   assert.equal(scannerSourceListsOffers(undefined), false);
 });
@@ -285,10 +288,13 @@ test("scan.mjs reads a saved board with the Explore filters and writes nothing",
   const unexpected = join(root, "unexpected-hosts.txt");
   const preload = join(root, "fetch.mjs");
   const recent = new Date(Date.now() - 86_400_000).toISOString();
+  // Inside --since 7's whole-day window, outside the exact cutoff Explore passes.
+  const pastCutoff = new Date(Date.now() - 40 * 3_600_000).toISOString();
   const jobs = [
     { id: 1, title: "Data Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/1", location: { name: "Berlin" }, first_published: recent },
     { id: 2, title: "Product Designer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/2", location: { name: "Berlin" }, first_published: recent },
     { id: 3, title: "Platform Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/3", location: { name: "Tokyo" }, first_published: recent },
+    { id: 4, title: "Backend Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/4", location: { name: "Berlin" }, first_published: pastCutoff },
   ];
   writeFileSync(preload, `import { appendFileSync } from "node:fs";
 globalThis.fetch = async (input) => {
@@ -311,7 +317,7 @@ globalThis.fetch = async (input) => {
   const progress = [];
   const run = await runSavedBoardsScan({
     script: SCAN,
-    args: savedBoardsArgs(7),
+    args: savedBoardsArgs(7, Date.now() - 36 * 3_600_000),
     cwd: root,
     env: env(root, portals, { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }),
     timeoutMs: 60_000,
@@ -320,6 +326,7 @@ globalThis.fetch = async (input) => {
   assert.equal(run.timedOut, false);
   assert.ok(run.receipt, "scan.mjs returned its receipt");
   assert.equal(run.receipt.dry_run, true);
+  // Without a cutoff here, so the exact --posted-after is what kept the Backend Engineer out.
   assert.deepEqual(
     offersFromReceipt(run.receipt).map((o) => [o.company, o.title, o.location, o.source]),
     [["Acme", "Data Engineer", "Berlin", "greenhouse-api"]],
@@ -362,7 +369,7 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   const route = readFileSync(join(SRC, "app/api/explore/route.ts"), "utf8");
   const scan = readFileSync(join(SRC, "lib/core/scan.ts"), "utf8");
   assert.match(route, /runExploreDiscovery\(filters, .*\{ signal: abort\.signal \}\)/);
-  assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays\)/, "the saved-boards child takes its flags from savedBoardsArgs");
+  assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays, cutoffMs\)/, "the saved-boards child takes its flags, and the exact cutoff, from savedBoardsArgs");
   assert.match(scan, /const savedRun = runSavedBoards\(filters, boards, onEvent, signal\)\.then\(\(run\) => \{\n    for \(const o of run\.offers\) emit\(o\);/, "saved-board offers go out when their scan finishes");
   assert.match(scan, /Promise\.all\(\[ats, savedRun\]\)/, "both sources run side by side");
   // A request the browser left stops the ATS children too, not only the saved-boards child.

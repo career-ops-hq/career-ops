@@ -469,7 +469,7 @@ async function runSavedBoards(
     const timeoutMs = readScanTimeoutMs();
     const run = await runSavedBoardsScan({
       script: rootScript("scan"),
-      args: savedBoardsArgs(filters.sinceDays),
+      args: savedBoardsArgs(filters.sinceDays, cutoffMs),
       cwd: resolveCodeRoot(process.cwd(), process.env),
       env: { ...coreProfileEnv(careerOpsRoot()), CAREER_OPS_PORTALS: tempPortals },
       timeoutMs,
