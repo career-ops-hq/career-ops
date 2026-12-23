@@ -470,13 +470,36 @@ const NOUN_SYNONYMS = new Map([
 //
 // Currency codes are matched case-sensitively: lowercase "eur" or "gbp" in prose
 // is not a currency. A bare "pound(s)" is left out because it is also a weight.
-const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+//
+// "mln" and "Mio." are how Polish, Czech and German write a million in front of
+// a currency ("7,4 mln zł", "2 Mio. CHF"). They have a map of their own because
+// the count extractor reads SPELLED_MAGNITUDES too.
+const LOCAL_MAGNITUDES = new Map([['mln', 'm'], ['mio', 'm']]);
+const LOCAL_MAGNITUDE_ALT = String.raw`(?:[Mm]ln|MLN|[Mm]io|MIO)(?!\p{L})\.?`;
+const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?${LOCAL_MAGNITUDE_ALT}|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
+// After a symbol, a spaced letter is a magnitude only when it stands alone or
+// starts a magnitude word: the "b" of "$40 bonus" was read as billion ("$40b").
+// The words are listed because dropping the suffix of "$40 bn", "$3 Millions" or
+// "€40 mila" would let a bare $40, $3 or €40 in the sources back it. Only the
+// first letter is taken, so each keeps the key it always had, a thousand or a
+// milliard included. A letter that touches the number ("$40bn") is always read.
+const anyCase = (words) => words.replace(/\p{L}/gu, (c) => `[${c}${c.toUpperCase()}]`);
+const MAGNITUDE_WORD_ALT = anyCase('bn|bln|bil?|bio|bin|bb|mn|mln|mlrd|mm|mia|mill?|mi|mld|mrd|mdd|mdp|md|mkr|mila|mille|millier|millare?|mile|migliaia|crore|cr');
+const MAGNITUDE_STEM_ALT = anyCase('(?:m|b)ill?(?:ia|iá|io|ió|ij|on|ón|j|h|y)');
+const SYMBOL_MAGNITUDE_ALT = String.raw`(?:${MAGNITUDE_ALT}|(?:[kKmMbB]|Cr)|\s(?=(?:${MAGNITUDE_WORD_ALT})[sS]?(?!\p{L})|${MAGNITUDE_STEM_ALT})(?:[mMbB]|Cr))`;
 // ISO codes read the way USD, EUR and GBP always were. "CHF 3M" and "INR 5
 // crore" produced no claim, so a salary or budget in any other currency was
 // never checked (#9137). USD, EUR, GBP and INR fold onto their
 // symbol; the rest key on the lowercase code.
-const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED'];
+const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'BRL', 'MXN', 'ZAR', 'AED'];
 const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
+// Local units, folded onto their code. Bare "kr" is left out on purpose: it is
+// SEK, NOK, DKK and ISK alike.
+const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]';
+// A unit that closes an amount does not open another with the grosze or haléře,
+// the year or the line that follows it: "30 zł 40 gr", "30 zł 2023". Any other
+// figure after it is read: the 2 of "Phase 2 zł 900 000" is not the amount.
+const CLOSED_AMOUNT = String.raw`(?<=\d${MAGNITUDE_ALT}?\s?)(?:${LOCAL_CURRENCY_ALT})(?:\n|\s?(?:\d{1,2}\s?(?:gr|hal)|(?:19|20)\d{2}(?![\d,.]*\d)))`;
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
 // Case-sensitive, so "MS" (a degree) and "tb" are not read; a magnitude before
@@ -489,9 +512,10 @@ const PERCENT_CLAIM_PATTERNS = [
 
 const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
-  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?(?:[kKmMbB]|Cr|L(?![\p{L}])))?`, 'gu'),
+  new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  new RegExp(String.raw`\b\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b|(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))`, 'gu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?!${CLOSED_AMOUNT})(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
   // so the x branch's \b cannot end it; a letter after it, or a number after
@@ -509,8 +533,16 @@ const CURRENCY_SYMBOLS = new Map([
   ['£', '£'], ['gbp', '£'],
   ['₹', '₹'], ['inr', '₹'],
   ['¥', '¥'],
+  ['zł', 'pln'], ['kč', 'czk'],
 ]);
 const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b.length - a.length)).join('|');
+
+// A comma before the last one or two digits is a decimal point, and the dots
+// before it group thousands: "7,4" -> "7.4", "1.234,56" -> "1234.56". A comma
+// before three digits is left to normalizeClaim, and a number that fits neither
+// shape ("1,2,3") is left as written, so it never equals a well-formed one.
+const DECIMAL_COMMA_RE = /(?<![\d.,])(\d{1,3}(?:\.\d{3})+|\d+),(\d{1,2})(?!\d|[.,]\d)/g;
+const pointDecimalComma = (raw) => raw.replace(DECIMAL_COMMA_RE, (_, whole, decimals) => `${whole.replace(/\./g, '')}.${decimals}`);
 
 /**
  * Fold one SIMPLE_CLAIM_PATTERNS match onto the key its other spellings share.
@@ -525,18 +557,21 @@ const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b
 function canonicalMetric(raw) {
   const percent = /^(?:%(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*(?:%|percent|per\s?cent|pct))$/i.exec(raw.trim());
   if (percent) return (percent[1] ?? percent[2]).replace(',', '.') + '%';
-  const claim = normalizeClaim(raw);
+  const claim = normalizeClaim(pointDecimalComma(raw));
   const multiplier = /^(\d+(?:\.\d+)?) ?(?:x|×|-? ?fold)$/.exec(claim);
   if (multiplier) return `${multiplier[1]}x`;
   const unit = new RegExp(String.raw`^(\d[\d.]*)(?: ?([kmb]))? ?(${UNIT_ALT.toLowerCase()})$`).exec(claim);
   if (unit) return `${unit[1]}${unit[2] ?? ''} ${unit[3].replace('μ', 'µ')}`;
-  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|cr|[kmbl]))?`;
+  const amount = String.raw`(\d[\d.]*)(?: ?(thousand|million|billion|lakhs?|crores?|mln|mio|cr|[kmbl])\.?)?`;
   const lead = new RegExp(String.raw`^(${CURRENCY_KEY_ALT}) ?${amount}$`).exec(claim);
   const trail = lead ? null : new RegExp(String.raw`^${amount} ?-? ?(${CURRENCY_KEY_ALT})$`).exec(claim);
   if (!lead && !trail) return claim;
   const [symbol, number, magnitude] = lead ? [lead[1], lead[2], lead[3]] : [trail[3], trail[1], trail[2]];
-  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? magnitude) : '';
-  return `${CURRENCY_SYMBOLS.get(symbol)}${number}${suffix}`;
+  const suffix = magnitude ? (SPELLED_MAGNITUDES.get(magnitude) ?? LOCAL_MAGNITUDES.get(magnitude) ?? magnitude) : '';
+  // A sentence can end on the figure: "INR 1,25,000." is still 125000. After a
+  // trailing unit or a magnitude, a dot there means two sentences were joined.
+  const digits = lead && !suffix ? number.replace(/\.+$/, '') : number;
+  return `${CURRENCY_SYMBOLS.get(symbol)}${digits}${suffix}`;
 }
 
 // Spelled-out numbers, rewritten as digits before the claim patterns run, so
@@ -804,10 +839,15 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
  * "1.250 million" reads as thousands - an ambiguity the comma branch already
  * carries in the mirror direction, and one no separator rule can resolve
  * without knowing the document's locale. allow_metrics covers the rest.
+ *
+ * Indian grouping puts two digits in every group but the last: "1,25,000" is
+ * 125,000. Its inner commas go first, and only when the whole number has that
+ * shape, so "1,25" and "1,25,00" are not joined.
  */
 export function normalizeClaim(claim) {
   return String(claim)
     .toLowerCase()
+    .replace(/(?<![\d.,])\d{1,2}(?:,\d{2})+(?=,\d{3}(?!\d|,\d))/g, (groups) => groups.replace(/,/g, ''))
     .replace(/(\d)[,.\s\u00a0\u202f](?=\d{3}(?!\d))/g, '$1')
     .replace(/[,\s]+/g, ' ')
     .trim();

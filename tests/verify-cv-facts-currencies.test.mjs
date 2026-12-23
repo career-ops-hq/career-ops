@@ -1,18 +1,25 @@
-// tests/verify-cv-facts-currencies.test.mjs — amounts in currencies other than
-// USD/EUR/GBP, local magnitude abbreviations, and the decimal comma.
+// tests/verify-cv-facts-currencies.test.mjs — amounts in local currency units,
+// local magnitude abbreviations, the decimal comma and Indian digit grouping.
 //
-// The metric patterns read money only as $/€/£ or USD/EUR/GBP. An amount in any
-// other currency the project ships market modes for ("PLN 99m", "CHF 2m",
-// "99 mln zł") was not a claim at all, so an invented figure passed the gate.
-// A decimal comma split one number into two: "12,5%" was read as "5%", which
-// both let an invented "12,5%" through against a source holding any "5%" and
-// flagged a true one against a source that wrote "12.5%".
+// "99 mln zł" and "500 Kč" were not claims at all, so an invented figure passed
+// the gate, and "PLN 99 mln" was read as PLN 99. A true amount failed it when the
+// source spelled the number another way: "EUR 7,4m" against "EUR 7.4m", or
+// "INR 1,25,000" against "INR 125,000". And "$40 bonus" was read as $40 billion.
 //
 // Run:  node --test tests/verify-cv-facts-currencies.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { auditClaims, metricClaims } from '../verify-cv-facts.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { auditClaims, metricClaims, normalizeClaim } from '../verify-cv-facts.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const SOURCE = 'Closed an acquisition at an independent valuation of PLN 30m. Revenue of PLN 7.4m. '
   + 'Gross margin 12.5%. Raised CHF 2m. Managed a $300K budget.';
@@ -32,6 +39,9 @@ test('an invented amount in such a currency is blocked', () => {
 });
 
 test('a true amount passes however it is spelled', () => {
+  // Each is read as a claim: an amount no pattern reads passes too.
+  assert.deepEqual(claims('wycena 30 mln zł, przychody 7,4 mln zł'), ['pln30m', 'pln7.4m']);
+  assert.deepEqual(claims('2 Mio. CHF eingeworben'), ['chf2m']);
   assert.deepEqual(invented('Valuation PLN 30m'), []);
   assert.deepEqual(invented('wycena 30 mln zł'), []);
   assert.deepEqual(invented('przychody 7,4 mln zł'), []);
@@ -70,4 +80,185 @@ test('the existing USD/EUR/GBP behaviour is unchanged', () => {
   assert.deepEqual(invented('Managed a $300K budget'), []);
   assert.deepEqual(invented('Managed a $900K budget'), ['$900k']);
   assert.deepEqual(claims('USD 3M'), ['$3m']);
+});
+
+test('zł and Kč are read before and after the figure', () => {
+  for (const text of ['Budżet 30 zł', 'Budżet 30zł', 'Budżet zł 30', 'BUDŻET 30 ZŁ', 'Budżet 30 PLN']) {
+    assert.deepEqual(claims(text), ['pln30'], text);
+  }
+  for (const text of ['Rozpočet 500 Kč', 'Rozpočet 500Kč', 'ROZPOČET 500 KČ', 'Rozpočet Kč 500', 'Rozpočet CZK 500']) {
+    assert.deepEqual(claims(text), ['czk500'], text);
+  }
+  // "č" typed as "c" plus a combining caron is the same letter.
+  assert.deepEqual(claims('Rozpočet 500 Kc\u030c'), ['czk500']);
+});
+
+test('a figure before a prefixed unit does not hide the amount', () => {
+  for (const text of ['Q3 Kč 900 000', 'Phase 2 Kč 900 000', 'In 2023 Kč 900 000', '<td>Kč 500</td><td>Kč 900 000</td>']) {
+    assert.ok(claims(text).includes('czk900000'), text);
+    assert.ok(invented(text, text.replace('900', '700')).includes('czk900000'), text);
+  }
+});
+
+test('a unit is read only as a whole word, and only once', () => {
+  assert.deepEqual(claims('Zapłacono 30 złomu'), []);
+  assert.deepEqual(claims('Rozpočet 500 Kčs'), []);
+  // 30 złoty and 40 groszy, not 40 zł.
+  assert.deepEqual(claims('Cena 30 zł 40 gr'), ['pln30']);
+  assert.deepEqual(claims('Cena 3 mln zł 40 gr'), ['pln3m']);
+  assert.deepEqual(claims('Cena 30 zł 2023 r.'), ['pln30']);
+  assert.deepEqual(claims('Cena 30 zł\n5 rund'), ['pln30']);
+  assert.deepEqual(claims('PLN 5 mlnowy, EUR 5 miodu'), ['pln5', '€5']);
+});
+
+test('mln and Mio are a million, on either side of the currency', () => {
+  for (const text of ['PLN 7,4 mln', '7,4 mln PLN', '7,4 mln zł', '7,4mln zł', '7,4 MLN ZŁ', 'zł 7,4 mln']) {
+    assert.deepEqual(claims(text), ['pln7.4m'], text);
+  }
+  for (const text of ['EUR 2 Mio.', '2 Mio. EUR', '2 Mio EUR', '2 Mio. Euro', '€2 Mio.', '€2 mln', 'EUR 2 million']) {
+    assert.deepEqual(claims(text), ['€2m'], text);
+  }
+  assert.deepEqual(claims('1,5 mln Kč'), ['czk1.5m']);
+});
+
+test('a local magnitude cannot be backed by the bare figure', () => {
+  assert.deepEqual(invented('Budżet PLN 99 mln', 'Budżet PLN 99'), ['pln99m']);
+  assert.deepEqual(invented('Umsatz EUR 2 Mio.', 'Umsatz EUR 2'), ['€2m']);
+  assert.deepEqual(invented('Budżet 99 zł', 'Budżet 99 mln zł'), ['pln99']);
+});
+
+test('a no-break space, a narrow one and a line wrap separate like a space', () => {
+  for (const space of ['\u00a0', '\u202f', '\u2009', '\n']) {
+    assert.deepEqual(claims(`Przychody 7,4${space}mln${space}zł`), ['pln7.4m'], JSON.stringify(space));
+    assert.deepEqual(claims(`Obrat 500${space}Kč`), ['czk500'], JSON.stringify(space));
+  }
+  assert.deepEqual(claims('Budżet 1\u00a0234\u00a0567 zł'), ['pln1234567']);
+});
+
+test('both ends of a range in a local unit are claims', () => {
+  assert.deepEqual(claims('Wzrost from 30 to 40 mln zł'), ['pln30m', 'pln40m']);
+  assert.deepEqual(claims('Wzrost from 30 mln zł to 40 mln zł'), ['pln30m', 'pln40m']);
+});
+
+test('zł, Kč and the other currencies never compare equal', () => {
+  const amounts = ['500 zł', '500 Kč', '500 EUR', '500 SEK', '$500', 'INR 500'];
+  for (const target of amounts) {
+    for (const source of amounts) {
+      assert.equal(invented(`Budget ${target}`, `Budget ${source}`).length, target === source ? 0 : 1, `${target} / ${source}`);
+    }
+  }
+});
+
+test('Indian and Western grouping of one amount compare equal, both directions', () => {
+  for (const [indian, western] of [
+    ['INR 1,25,000', 'INR 125,000'],
+    ['₹12,34,567', '₹1,234,567'],
+    ['1,00,00,000 INR', '10,000,000 INR'],
+    ['INR 1,25,000.50', 'INR 125,000.50'],
+    ['₹1,25,000', 'INR 125000'],
+    ['INR १,२५,०००', 'INR 125,000'],
+  ]) {
+    for (const end of [' deal', '.', ', then more']) {
+      assert.deepEqual(invented(`Closed ${indian}${end}`, `A ${western} deal`), [], `${indian}${end}`);
+      assert.deepEqual(invented(`Closed ${western}${end}`, `A ${indian} deal`), [], `${western}${end}`);
+    }
+  }
+});
+
+test('unequal grouped amounts stay unequal', () => {
+  assert.deepEqual(invented('Closed INR 1,25,000', 'Closed INR 12,500'), ['₹125000']);
+  assert.deepEqual(invented('Closed INR 1,25,000', 'Closed INR 1,250,000'), ['₹125000']);
+  assert.deepEqual(invented('Closed INR 1,25,000', 'Closed INR 1.25'), ['₹125000']);
+  assert.deepEqual(invented('Closed INR 1,25,000', 'Closed USD 125,000'), ['₹125000']);
+  assert.deepEqual(invented('Closed INR 1,25,000.50', 'Closed INR 125,000'), ['₹125000.50']);
+});
+
+test('a number that fits no grouping is still a claim, and matches no well-formed one', () => {
+  for (const number of ['1,25,00', '12,5,000', '1,2,3', '1,25,000,50']) {
+    const digits = number.replace(/,/g, '');
+    assert.equal(claims(`Closed INR ${number}`).length, 1, number);
+    assert.equal(invented(`Closed INR ${number}`, `Closed INR ${digits}, INR 125,000 and INR 1.25`).length, 1, number);
+  }
+  assert.equal(normalizeClaim('1,2,34,567'), '1 2 34567');
+  assert.equal(claims('EUR 1.5,25').includes('€1.5.25'), false);
+  // Two sentences, not CHF 125,000.
+  assert.equal(claims('Reached 125,000. CHF grants followed').includes('chf125000'), false);
+});
+
+test('a decimal comma in an amount keeps its precision', () => {
+  assert.deepEqual(claims('EUR 7,4m'), ['€7.4m']);
+  assert.deepEqual(claims('7,45 EUR'), ['€7.45']);
+  assert.deepEqual(claims('EUR 1.234,56'), ['€1234.56']);
+  assert.deepEqual(claims('1 234,56 zł'), ['pln1234.56']);
+  assert.deepEqual(invented('EUR 7,4m', 'EUR 74m and EUR 7m and EUR 4m'), ['€7.4m']);
+  assert.deepEqual(invented('EUR 7,45', 'EUR 7,4'), ['€7.45']);
+  assert.equal(normalizeClaim('1,25 million'), '1 25 million');
+});
+
+test('a word after a dollar amount is not a magnitude, whatever letter it starts with', () => {
+  for (const word of ['bonus', 'budget', 'billing', 'Kafka', 'monthly', 'milestone', 'mileage', 'military', 'Critical']) {
+    assert.deepEqual(claims(`$40 ${word}`), ['$40'], word);
+    assert.deepEqual(invented(`$40 ${word}`, '$40 billion'), ['$40'], word);
+  }
+  assert.deepEqual(claims('Saved $40\nBuilt a tool'), ['$40']);
+});
+
+test('a magnitude after a symbol is not dropped, however it is written', () => {
+  // Without its suffix each of these would be backed by a bare $40.
+  // A thousand and a milliard keep the key main gives them, which no $40 backs.
+  const words = ('mila mille milliers millares miles migliaia Md Mds mdd mdp mkr mlrd mld Mrd. mia. mi mln mn mm mil mill '
+    + 'milijun millia milyon miliony millón millió miliardi miljard Milliarden bn bln bi bil bin Bio. BB bilhões billones').split(' ');
+  for (const word of words) {
+    const key = `€40${word[0].toLowerCase()}`;
+    for (const spelled of [word, word.toUpperCase()]) {
+      assert.deepEqual(claims(`Closed €40 ${spelled} deal`), [key], spelled);
+      assert.deepEqual(invented(`Closed €40 ${spelled} deal`, 'Closed €40'), [key], spelled);
+    }
+  }
+  for (const [text, key] of [
+    ['$40b', '$40b'], ['$40 B', '$40b'], ['$40bn', '$40b'], ['$40 bn', '$40b'], ['$40 Billion', '$40b'], ['$40 bil.', '$40b'],
+    ['$40mm', '$40m'], ['$40 MM', '$40m'], ['$40 millions', '$40m'], ['$40 MILLION', '$40m'], ['$40 mil', '$40m'],
+    ['€40 Millionen', '€40m'], ['€40 millones', '€40m'], ['€40 milhões', '€40m'], ['€40 miljoen', '€40m'],
+    ['₹40 Crore', '₹40cr'], ['₹40 Crs', '₹40cr'], ['₹40 L', '₹40l'],
+  ]) {
+    assert.deepEqual(claims(`Closed ${text} deal`), [key], text);
+    assert.deepEqual(invented(`Closed ${text} deal`, `Closed ${text[0]}40`), [key], text);
+  }
+});
+
+test('an allow_metrics entry clears the amount in any of its spellings', () => {
+  const allowing = (text, entry) => auditClaims(text, '', { allow_metrics: [entry] }).invented;
+  assert.deepEqual(allowing('Przychody 7,4 mln zł', 'PLN 7.4m'), []);
+  assert.deepEqual(allowing('Closed INR 1,25,000', '₹125,000'), []);
+  assert.deepEqual(allowing('Closed INR 1,25,000', 'INR 1,25,000'), []);
+  assert.deepEqual(allowing('Przychody 7,4 mln zł', '7,4 mln Kč'), ['pln7.4m']);
+});
+
+// ────────────────────────────────────────────────────────────────── the CLI gate
+
+function run(source, generated) {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'career-ops-currencies-'));
+  try {
+    writeFileSync(join(dataRoot, 'cv.md'), `# CV\n\n- ${source}\n`);
+    writeFileSync(join(dataRoot, 'generated.md'), `# CV\n\n- ${generated}\n`);
+    const r = spawnSync(process.execPath, [join(ROOT, 'verify-cv-facts.mjs'), join(dataRoot, 'generated.md'), '--json'], {
+      cwd: dataRoot,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' },
+    });
+    assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
+    return r;
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+test('the CLI passes restated local amounts and blocks inflated ones', () => {
+  const source = 'Revenue of PLN 7.4m, a CZK 500 fee and an INR 125,000 grant.';
+  const ok = run(source, 'Revenue of 7,4 mln zł, a 500 Kč fee and an INR 1,25,000 grant.');
+  assert.equal(ok.status, 0, describeSpawn(ok));
+  const bad = run(source, 'Revenue of 9,4 mln zł, a 900 Kč fee and an INR 12,50,000 grant.');
+  assert.equal(bad.status, 1, describeSpawn(bad));
+  assert.deepEqual(JSON.parse(bad.stdout).invented.sort(), ['czk900', 'pln9.4m', '₹1250000']);
 });
