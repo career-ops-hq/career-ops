@@ -14,7 +14,7 @@ import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
 import { stopChildOn } from "./child-stop.mjs";
-import { datedOffers, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedBoardsSinceDays } from "./saved-boards.mjs";
+import { datedOffers, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedBoardsSinceDays, scannerSourceListsOffers } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -440,11 +440,7 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
  */
 export function scannerListsOffers(): boolean {
   try {
-    // --core-only too: an older scan.mjs refuses a flag it does not know. And
-    // posted_ms: without the exact time, the rolling "Posted within" cutoff
-    // cannot be held on the saved boards.
-    const src = fs.readFileSync(rootScript("scan"), "utf8");
-    return src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:");
+    return scannerSourceListsOffers(fs.readFileSync(rootScript("scan"), "utf8"));
   } catch {
     return false;
   }

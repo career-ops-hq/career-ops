@@ -22,6 +22,7 @@ import {
   savedBoardsCoverage,
   savedBoardsPortalsYaml,
   savedBoardsSinceDays,
+  scannerSourceListsOffers,
 } from "../../src/lib/core/saved-boards.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -198,6 +199,17 @@ test("a saved-board posting is held to the same rolling cutoff as the ATS path",
   assert.deepEqual([savedBoardsSinceDays(undefined), savedBoardsSinceDays(0.4), savedBoardsSinceDays(14)], [7, 1, 14]);
 });
 
+test("only a scan.mjs with offer rows, --core-only and exact posting times runs the saved boards", () => {
+  const current = "  added_offers: x,\n  '--since', '--core-only',\n  posted_ms: offer.postedAt,";
+  assert.equal(scannerSourceListsOffers(current), true);
+  assert.equal(scannerSourceListsOffers(readFileSync(SCAN, "utf8")), true, "the core scanner this web ships with");
+  assert.equal(scannerSourceListsOffers("  '--since', '--json',"), false, "no offer rows");
+  assert.equal(scannerSourceListsOffers("  added_offers: x,\n  posted_ms: y,"), false, "no --core-only");
+  assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',"), false, "no exact posting times");
+  assert.equal(scannerSourceListsOffers(""), false);
+  assert.equal(scannerSourceListsOffers(undefined), false);
+});
+
 test("an undated saved-board posting is left out of a Posted-within search and counted", () => {
   const offers = offersFromReceipt({
     added_offers: [
@@ -366,8 +378,7 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   // The cutoff is fixed before the child starts, as scan-ats-full.mjs fixes its own at launch.
   const savedFn = scan.slice(scan.indexOf("async function runSavedBoards("), scan.indexOf("export async function runExploreDiscovery("));
   assert.ok(savedFn.indexOf("const cutoffMs = Date.now()") > -1 && savedFn.indexOf("const cutoffMs = Date.now()") < savedFn.indexOf("runSavedBoardsScan("), "cutoff captured before the scan");
-  assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\) && src\.includes\("posted_ms:"\)/, "only a scan.mjs with --core-only and exact posting times gets saved boards");
-  assert.match(readFileSync(SCAN, "utf8"), /posted_ms:/, "the core scanner this web ships with passes that check");
+  assert.match(scan, /return scannerSourceListsOffers\(fs\.readFileSync\(rootScript\("scan"\), "utf8"\)\);/);
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");
   assert.match(view, /sources\[SAVED_BOARDS_SOURCE\] \? " " \+ t\("Your saved boards were read as saved in portals\.yml, including any region or filter kept on a board\."\)/);

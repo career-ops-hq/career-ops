@@ -96,6 +96,21 @@ export function savedBoardsPortalsYaml(filtersYaml, entries) {
   return `${head}index: "off"\njob_boards: []\ntracked_companies: ${JSON.stringify(entries)}\n`;
 }
 
+/**
+ * Can this scan.mjs source run Explore's saved-boards search? web/ updates
+ * apart from the core, so each feature the run relies on is probed:
+ *   • added_offers: without it every saved board reads as empty;
+ *   • '--core-only': an older scan.mjs refuses a flag it does not know;
+ *   • posted_ms: without the exact time, the rolling "Posted within" cutoff
+ *     cannot be held on the saved boards.
+ *
+ * @param {string} src The text of the local scan.mjs.
+ * @returns {boolean}
+ */
+export function scannerSourceListsOffers(src) {
+  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:");
+}
+
 /** scan.mjs flags for the run. --dry-run is never optional, and --core-only
  *  keeps every enabled provider plugin from loading in the child. */
 export function savedBoardsArgs(sinceDays) {
