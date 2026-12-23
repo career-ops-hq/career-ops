@@ -140,6 +140,17 @@ test("a retry matches answers the core stores differently, also in a CRLF report
   }
 });
 
+test("a question spaced differently by hand does not block the edit after an unchanged save", async () => {
+  await save([WHY], (await load()).revision);
+  writeFileSync(report, readFileSync(report, "utf8").replace("Why us?", "Why  us?"));
+  const page = await load();
+  assert.equal(page.freeText[0].question, "Why  us?");
+  const same = await save(page.freeText, page.revision);
+  assert.equal(same.status, 200);
+  assert.match(readFileSync(report, "utf8"), /Why  us\?/, "the core leaves an unchanged section alone");
+  assert.equal((await save([{ ...page.freeText[0], answer: "The team." }], same.revision)).status, 200);
+});
+
 test("a slow save on one report does not hold up another", async () => {
   const other = join(dataRoot, "reports", "002-harbor-2026-12-02.md");
   writeFileSync(other, "# Harbor - Analyst\n");

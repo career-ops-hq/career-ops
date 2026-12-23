@@ -14,42 +14,41 @@ import { createHash } from "node:crypto";
 /** The revision of a report with no saved answers. Block H drafts are not saved. */
 export const NO_ANSWERS = "";
 
-const hashOf = (freeText) =>
-  Array.isArray(freeText) && freeText.length > 0
-    ? createHash("sha256").update(JSON.stringify(freeText.map((q) => [q.question, q.answer]))).digest("hex")
-    : NO_ANSWERS;
+/**
+ * The revision a report has once these questions are saved. They are written and
+ * read back by the core, in memory, because it changes some text on the way
+ * ("Not recorded." comes back blank, CRLF as LF, spaces in a question collapse).
+ *
+ * @param {Record<string, Function> | null} core The loaded application-answers.mjs.
+ * @param {Array<{question: string, answer?: string}> | undefined} questions
+ * @returns {string}
+ */
+export function savedRevision(core, questions) {
+  if (!Array.isArray(questions) || questions.length === 0) return NO_ANSWERS;
+  try {
+    const { freeText } = core.parseApplicationAnswersSection(core.upsertApplicationAnswersSection("", { freeText: questions }));
+    return createHash("sha256").update(JSON.stringify(freeText.map((q) => [q.question, q.answer]))).digest("hex");
+  } catch {
+    return NO_ANSWERS; // a missing or older core: save without the check, as before
+  }
+}
 
 /**
  * The revision of the answers saved in a report. Taken from the core parser and
  * not from the list the panel shows, which is cut to the panel's limits: an
- * answer the CLI added past those limits is a change too.
+ * answer the CLI added past those limits is a change too. A section edited by
+ * hand gets the revision of the same answers written by the core, which leaves
+ * such a section as it is when nothing else changed.
  *
- * @param {Record<string, Function> | null} core The loaded application-answers.mjs.
+ * @param {Record<string, Function> | null} core
  * @param {string} report The report's full markdown.
  * @returns {string}
  */
 export function answersRevision(core, report) {
   try {
-    return hashOf(core?.parseApplicationAnswersSection?.(report)?.freeText);
+    return savedRevision(core, core?.parseApplicationAnswersSection?.(report)?.freeText);
   } catch {
     return NO_ANSWERS; // readAnswersSection marks this section unreadable, so no save replaces it
-  }
-}
-
-/**
- * The revision a report has once these questions are saved. They are written and
- * read back by the core, in memory, because it changes some answers on the way
- * ("Not recorded." comes back blank, CRLF as LF).
- *
- * @param {Record<string, Function> | null} core
- * @param {Array<{question: string, answer?: string}>} questions
- * @returns {string}
- */
-export function savedRevision(core, questions) {
-  try {
-    return answersRevision(core, core?.upsertApplicationAnswersSection?.("", { freeText: questions }) ?? "");
-  } catch {
-    return NO_ANSWERS;
   }
 }
 
