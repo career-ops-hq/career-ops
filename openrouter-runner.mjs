@@ -1381,6 +1381,11 @@ async function cmdApply(ref, ctx) {
       list: (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []),
     });
     if (!located.ok) {
+      if (located.reason === 'ambiguous') {
+        console.error(`Report number ${ref} names ${located.candidates.length} files; pass the report path instead:`);
+        for (const name of located.candidates) console.error(`  reports/${name}`);
+        return false;
+      }
       console.error(`Report not found: ${ref}`);
       return false;
     }

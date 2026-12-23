@@ -64,6 +64,7 @@ const SUITES = {
   "cv-studio-preview": { url: "CV_STUDIO_PREVIEW_TEST_URL", fixture: "cv-studio-preview" },
   "cv-studio-reference": { url: "CV_STUDIO_REFERENCE_TEST_URL", root: "CV_STUDIO_REFERENCE_TEST_ROOT", fixture: "cv-studio-reference" },
   "cv-studio-restore-move": { url: "CV_STUDIO_RESTORE_TEST_URL", root: "CV_STUDIO_RESTORE_TEST_ROOT", fixture: "cv-studio-restore" },
+  "cv-studio-two-tabs": { url: "CV_STUDIO_TABS_TEST_URL", root: "CV_STUDIO_TABS_TEST_ROOT", fixture: "cv-studio" },
   "cv-studio-undo": { url: "CV_STUDIO_UNDO_TEST_URL", root: "CV_STUDIO_UNDO_TEST_ROOT", fixture: "cv-studio" },
   "cv-upload": { url: "CV_UPLOAD_TEST_URL", root: "CV_UPLOAD_TEST_ROOT", fixture: "cv-upload" },
   "dialog-focus": { url: "DIALOG_FOCUS_TEST_URL", fixture: "pipeline-status" },

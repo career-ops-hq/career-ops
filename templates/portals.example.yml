@@ -958,6 +958,8 @@ title_filter:
 # same value scan-ats-full.mjs logs as the board name on fetch errors).
 # `positive_extra` keywords are ADDITIVE to (never a replacement for)
 # title_filter.positive above, and the global `negative` list still applies.
+# They match the way title_filter.positive does: case, accents and spacing
+# are folded, and AND-groups and `word:`/`stem:` prefixes work.
 #
 # v1 keeps matching simple and explicit: a literal slug list, no
 # company-type inference and no domain heuristics. A company not listed in
