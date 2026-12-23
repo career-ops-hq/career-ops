@@ -195,10 +195,12 @@ export function savedBoardsCoverage(receipt) {
  * still gets the single summary it reads (a second one would overwrite it).
  *
  * @param {Record<string, any> | null} atsSummary The ATS summary, or null when the ATS run sent none.
- * @param {{ coverage: ReturnType<typeof savedBoardsCoverage> | null, offerCount: number, sourceId: string }} saved
- *   coverage is null when the saved-boards run returned no receipt.
+ * @param {{ coverage: ReturnType<typeof savedBoardsCoverage> | null, matches: number, sourceId: string }} saved
+ *   coverage is null when the saved-boards run returned no receipt. matches is
+ *   the count of unique offers both sources returned, so an ATS offer kept
+ *   from a child that sent no summary is still counted.
  */
-export function mergeSavedBoardsSummary(atsSummary, { coverage, offerCount, sourceId }) {
+export function mergeSavedBoardsSummary(atsSummary, { coverage, matches, sourceId }) {
   const base = atsSummary ?? { kind: "summary", companiesScanned: 0, unreachable: 0, matches: 0 };
   const incomplete = [...(Array.isArray(base.incomplete) ? base.incomplete : [])];
   if (!coverage || coverage.incomplete) incomplete.push(sourceId);
@@ -207,7 +209,7 @@ export function mergeSavedBoardsSummary(atsSummary, { coverage, offerCount, sour
     kind: "summary",
     companiesScanned: (base.companiesScanned || 0) + (coverage?.companiesScanned ?? 0),
     unreachable: (base.unreachable || 0) + (coverage?.unreachable ?? 0),
-    matches: (base.matches || 0) + offerCount,
+    matches,
     ...(incomplete.length ? { incomplete } : {}),
   };
 }

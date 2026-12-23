@@ -198,6 +198,7 @@ function runScanner(
   sink: { offers: DiscoveredOffer[]; seen: Set<string> },
   timeoutMs: number,
   roleTargets: string[],
+  signal?: AbortSignal,
 ): Promise<ScannerRun> {
   return new Promise((resolve) => {
     const args = [
@@ -235,18 +236,20 @@ function runScanner(
       settled = true;
       clearTimeout(killer);
       if (hardKiller) clearTimeout(hardKiller);
+      signal?.removeEventListener("abort", stop);
       resolve(run);
     };
 
-    const killer = setTimeout(() => {
-      timedOut = true;
+    // SIGTERM, then SIGKILL after a grace period: if the child can't flush its
+    // partial JSON and exit, force it so a wedged scan can't hold the request
+    // open to the route's maxDuration.
+    const stop = () => {
+      if (hardKiller) return;
       try {
         child.kill("SIGTERM");
       } catch {
         /* ignore */
       }
-      // Grace period: if the child can't flush its partial JSON and exit, force it
-      // so a wedged scan can't hold the request open to the route's maxDuration.
       hardKiller = setTimeout(() => {
         try {
           child.kill("SIGKILL");
@@ -254,7 +257,15 @@ function runScanner(
           /* ignore */
         }
       }, 5_000);
+    };
+    const killer = setTimeout(() => {
+      timedOut = true;
+      stop();
     }, timeoutMs);
+    // The browser left (the route aborts): stop the child instead of letting it
+    // run on to its deadline.
+    signal?.addEventListener("abort", stop, { once: true });
+    if (signal?.aborted) stop();
 
     // Live progress (atsStart / progress / atsDone) — in --json mode these human
     // lines arrive on STDERR; in legacy mode on STDOUT (handled inside handleLine).
@@ -376,7 +387,7 @@ function runScanner(
 
 const NO_OUTPUT = "The scanner returned no readable output.";
 
-export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void): Promise<DiscoveredOffer[]> {
+export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void, signal?: AbortSignal): Promise<DiscoveredOffer[]> {
   const tempPortals = writeTempPortals(filters);
   const ats = (filters.ats.length ? filters.ats : [...ATS_SOURCES]).filter((a) => (ATS_SOURCES as readonly string[]).includes(a));
   const useJson = scannerSupportsJson();
@@ -395,7 +406,7 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
       // Older checkouts: one child, human-stdout parse. It streams offers as they
       // arrive, so the ones collected so far are returned; a deadline kill still
       // says so instead of ending silently.
-      const run = await runScanner(ats, false, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets);
+      const run = await runScanner(ats, false, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets, signal);
       if (run.failed) onEvent({ kind: "error", message: run.failed });
       else if (run.timedOut) onEvent({ kind: "error", message: scanTimeoutMessage(timeoutMs) });
       return sink.offers;
@@ -405,7 +416,7 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
     // Dry runs write no scanner state and each source caches its own dataset
     // file, so the children don't contend.
     const runs = await Promise.all(
-      ats.map((a) => runScanner([a], true, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets)),
+      ats.map((a) => runScanner([a], true, filters, tempPortals, onEvent, sink, timeoutMs, roleTargets, signal)),
     );
 
     const { offers, seen } = sink;
@@ -529,10 +540,9 @@ export async function runExploreDiscovery(
   onEvent: (e: ScanEvent) => void,
   { signal, boards = filters.savedBoards === false || !scannerListsOffers() ? [] : readSavedBoards() }: { signal?: AbortSignal; boards?: Record<string, unknown>[] } = {},
 ): Promise<DiscoveredOffer[]> {
-  if (!boards.length) return runDiscovery(filters, onEvent);
+  if (!boards.length) return runDiscovery(filters, onEvent, signal);
 
   const seen = new Set<string>();
-  const atsUrls = new Set<string>();
   const offers: DiscoveredOffer[] = [];
   const emit = (offer: DiscoveredOffer) => {
     if (seen.has(offer.url)) return;
@@ -544,13 +554,11 @@ export async function runExploreDiscovery(
   let atsSummary = null as Extract<ScanEvent, { kind: "summary" }> | null;
   let atsError = null as string | null;
   const ats = runDiscovery(filters, (e) => {
-    if (e.kind === "offer") {
-      atsUrls.add(e.offer.url);
-      emit(e.offer);
-    } else if (e.kind === "summary") atsSummary = e;
+    if (e.kind === "offer") emit(e.offer);
+    else if (e.kind === "summary") atsSummary = e;
     else if (e.kind === "error") atsError = e.message;
     else onEvent(e);
-  }).catch((err: unknown) => {
+  }, signal).catch((err: unknown) => {
     atsError = err instanceof Error ? err.message : "discovery failed";
     return [] as DiscoveredOffer[];
   });
@@ -561,17 +569,11 @@ export async function runExploreDiscovery(
     return run;
   });
   const [atsOffers, saved] = await Promise.all([ats, savedRun]);
-  for (const o of atsOffers) {
-    atsUrls.add(o.url);
-    emit(o);
-  }
-  // The ATS summary already counts the ATS offers: add only the saved-board
-  // URLs no ATS source found, whichever finished first.
-  const savedOnly = new Set(saved.offers.map((o) => o.url).filter((url) => !atsUrls.has(url))).size;
+  for (const o of atsOffers) emit(o);
 
   // No ATS summary means no ATS source finished: name them all as incomplete.
   const atsBase = atsSummary ?? { kind: "summary" as const, companiesScanned: 0, unreachable: 0, matches: 0, incomplete: [...filters.ats] };
-  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, offerCount: savedOnly, sourceId: SAVED_BOARDS_SOURCE }) as ScanEvent);
+  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, matches: offers.length, sourceId: SAVED_BOARDS_SOURCE }) as ScanEvent);
   // After the summary, as runDiscovery sends it: the client keeps any offers
   // and shows the ATS problem beside them.
   if (atsError) onEvent({ kind: "error", message: atsError });

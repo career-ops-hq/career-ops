@@ -185,18 +185,18 @@ test("a failed or partly read board makes the saved boards incomplete", () => {
 test("one summary covers both sources and keeps the ATS health signals", () => {
   const ats = { kind: "summary", companiesScanned: 100, unreachable: 2, matches: 7, capHit: true, datasetStatus: { lever: "ok" }, companiesAvailable: 900 };
   assert.deepEqual(
-    mergeSavedBoardsSummary(ats, { coverage: { companiesScanned: 4, unreachable: 0, incomplete: false }, offerCount: 3, sourceId: "portals" }),
+    mergeSavedBoardsSummary(ats, { coverage: { companiesScanned: 4, unreachable: 0, incomplete: false }, matches: 10, sourceId: "portals" }),
     { ...ats, companiesScanned: 104, unreachable: 2, matches: 10 },
   );
   assert.deepEqual(
-    mergeSavedBoardsSummary({ ...ats, incomplete: ["workday"] }, { coverage: { companiesScanned: 4, unreachable: 1, incomplete: true }, offerCount: 0, sourceId: "portals" }).incomplete,
+    mergeSavedBoardsSummary({ ...ats, incomplete: ["workday"] }, { coverage: { companiesScanned: 4, unreachable: 1, incomplete: true }, matches: 7, sourceId: "portals" }).incomplete,
     ["workday", "portals"],
   );
   // No receipt at all: the saved boards are named as incomplete, the ATS counts stay.
-  const noReceipt = mergeSavedBoardsSummary(ats, { coverage: null, offerCount: 0, sourceId: "portals" });
+  const noReceipt = mergeSavedBoardsSummary(ats, { coverage: null, matches: 7, sourceId: "portals" });
   assert.deepEqual([noReceipt.companiesScanned, noReceipt.matches, noReceipt.incomplete], [100, 7, ["portals"]]);
   // No ATS summary: the saved boards still report.
-  const alone = mergeSavedBoardsSummary(null, { coverage: { companiesScanned: 2, unreachable: 0, incomplete: false }, offerCount: 1, sourceId: "portals" });
+  const alone = mergeSavedBoardsSummary(null, { coverage: { companiesScanned: 2, unreachable: 0, incomplete: false }, matches: 1, sourceId: "portals" });
   assert.deepEqual(alone, { kind: "summary", companiesScanned: 2, unreachable: 0, matches: 1 });
 });
 
@@ -318,6 +318,14 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays\)/, "the saved-boards child takes its flags from savedBoardsArgs");
   assert.match(scan, /const savedRun = runSavedBoards\(filters, boards, onEvent, signal\)\.then\(\(run\) => \{\n    for \(const o of run\.offers\) emit\(o\);/, "saved-board offers go out when their scan finishes");
   assert.match(scan, /Promise\.all\(\[ats, savedRun\]\)/, "both sources run side by side");
+  // A request the browser left stops the ATS children too, not only the saved-boards child.
+  assert.match(scan, /if \(!boards\.length\) return runDiscovery\(filters, onEvent, signal\);/);
+  assert.match(scan, /\}, signal\)\.catch\(/, "the combined run hands its signal to the ATS run");
+  assert.equal((scan.match(/roleTargets, signal\)/g) || []).length, 2, "every ATS child gets the signal");
+  assert.match(scan, /signal\?\.addEventListener\("abort", stop, \{ once: true \}\);/);
+  assert.match(scan, /signal\?\.removeEventListener\("abort", stop\);/);
+  // The count is the unique offers both sources returned, with or without an ATS summary.
+  assert.match(scan, /matches: offers\.length, sourceId: SAVED_BOARDS_SOURCE/);
   assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\)/, "an older scan.mjs that would refuse --core-only gets no saved boards");
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");
