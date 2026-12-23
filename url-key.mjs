@@ -931,15 +931,23 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
   'boards-api.greenhouse.io',
 ]);
 
+// The other ATS hosts whose links this file reads. Those links name the posting
+// themselves, so a `gh_jid` in the query is a leftover there, not the posting.
+function namesItsOwnPosting(host) {
+  return PATH_FOLD_HOSTS.test(host) || ICIMS_HOST.test(host) || PERSONIO_POSTING_HOST.test(host)
+    || host === 'jobs.smartrecruiters.com' || host === 'api.smartrecruiters.com';
+}
+
 /**
  * Greenhouse's numeric posting id, or null when this URL does not carry one
  * unambiguous id.
  *
  * Board hosts (`boards`, `job-boards`, the EU twins, `boards-api`) contribute
  * the id at the end of `/jobs/{id}`, or as `token` on the `/embed/job_app`
- * form. Any http(s) URL contributes `?gh_jid=`,
- * which is how a company careers page embeds the same posting. The id is
- * global on Greenhouse, so the company slug is not part of the key.
+ * form. Any other http(s) URL contributes `?gh_jid=`, which is how a company
+ * careers page embeds the same posting, unless namesItsOwnPosting() knows the
+ * host. The id is global on Greenhouse, so the company slug is not part of the
+ * key.
  *
  * A path id and a `gh_jid` that disagree are not one posting. Null sends the
  * caller back to the full URL, so the two signals stay distinct.
@@ -955,7 +963,7 @@ function greenhouseJobId(url) {
     if (match) pathId = match[1];
     else if (token && /^\d+$/.test(token)) pathId = token;
   }
-  const query = url.searchParams.get('gh_jid');
+  const query = namesItsOwnPosting(url.hostname) ? null : url.searchParams.get('gh_jid');
   const queryId = query && /^\d+$/.test(query) ? query : null;
   if (pathId && queryId && pathId !== queryId) return null;
   return pathId || queryId;
