@@ -1,8 +1,15 @@
 import path from "node:path";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { atomicWrite } from "@/lib/core/safe-write";
-import { readJsonObject } from "@/lib/json-body";
-import { hasOversizedTask, MAX_TASK_TEXT, normalizeProgress } from "@/lib/prep.mjs";
+import { readBytesUpTo } from "@/lib/json-body";
+import {
+  hasOversizedTask,
+  MAX_TASK_TEXT,
+  normalizeProgress,
+  PROGRESS_EDIT_BYTES,
+  progressBytes,
+  progressStateLimit,
+} from "@/lib/prep.mjs";
 import { readJsonFile } from "@/lib/json-file.mjs";
 
 export const runtime = "nodejs";
@@ -26,21 +33,68 @@ export async function GET() {
 }
 
 // The viewer sends the whole progress object on every edit, so the body grows
-// with it. normalizeProgress keeps up to 200 tasks per company, each a 40-char
-// id and at most MAX_TASK_TEXT (300) characters: a full list of ASCII tasks is
-// about 75 KB of JSON. 2 MiB holds 20 full lists (about 1.5 MB) plus about
-// 600 KB of ticks, and stays bounded where the 1 MiB default would refuse a
-// state the GET above returns.
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+// with it. A saved state may weigh up to 8 MiB (measured as the compact JSON
+// the viewer sends), or as much as the file already on disk when progress
+// saved before this limit is bigger; the body cap adds room for one edit on
+// top. Whatever the GET returns therefore fits the next PUT, and the body is
+// still counted as it arrives. Over the limit, the save is refused rather than
+// trimmed, so nothing is silently dropped.
+// The existing state's size, measured the same way as the new one (compact
+// JSON of the normalized state), so the file's pretty-printing never adds
+// allowance from one save to the next.
+// A missing file weighs 0. A damaged one throws: PUT then answers like GET and
+// writes nothing, so a save can't replace progress the user may still recover.
+// readJsonFile decides what "missing" means (ENOENT only), so a path that
+// exists but can't be read, such as a symlink loop, still counts as damaged.
+const savedBytes = (p: string) => {
+  const saved = readJsonFile(p, null);
+  return saved === null ? 0 : progressBytes(normalizeProgress(saved));
+};
+
+// 8 for the usual limit, one decimal for a larger grandfathered one.
+const mib = (bytes: number) => {
+  const n = bytes / (1024 * 1024);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+};
 
 export async function PUT(req: Request) {
-  const body = await readJsonObject(req, { maxBytes: MAX_BODY_BYTES });
-  if (!body) return Response.json({ error: "Expected a JSON object." }, { status: 400 });
+  let existing: number;
+  try {
+    existing = savedBytes(file());
+  } catch {
+    return Response.json(
+      { error: "data/prep-progress.json could not be read. Fix or delete it, then reload." },
+      { status: 500 },
+    );
+  }
+  const limit = progressStateLimit(existing);
+  const tooLarge = () => Response.json(
+    { error: `Your prep progress is over ${mib(limit)} MiB. Remove some tasks, then try again.` },
+    { status: 413 },
+  );
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await readBytesUpTo(req, limit + PROGRESS_EDIT_BYTES);
+  } catch {
+    return Response.json({ error: "Expected a JSON object." }, { status: 400 }); // the upload broke off
+  }
+  if (bytes === null) return tooLarge();
+  let body: unknown = null;
+  try {
+    body = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    body = null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return Response.json({ error: "Expected a JSON object." }, { status: 400 });
+  }
   if (hasOversizedTask(body)) {
     return Response.json({ error: `A task is longer than ${MAX_TASK_TEXT} characters. Shorten it.` }, { status: 400 });
   }
+  const state = normalizeProgress(body);
+  if (progressBytes(state) > limit) return tooLarge();
   try {
-    atomicWrite(file(), JSON.stringify(normalizeProgress(body), null, 2));
+    atomicWrite(file(), JSON.stringify(state, null, 2));
     return Response.json({ ok: true });
   } catch {
     return Response.json({ error: "Could not write data/prep-progress.json." }, { status: 500 });
