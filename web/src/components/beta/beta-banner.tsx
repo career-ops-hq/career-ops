@@ -85,7 +85,7 @@ export function BetaBanner() {
       // Fired without the user asking, so a failure here stays silent: an error
       // about a question nobody asked is noise. The explicit "check existing"
       // button below is where a failure has to be visible.
-      findSimilar(`in:body "${fingerprint(d)}"`).then((found) => {
+      findSimilar(`in:body \"${fingerprint(d)}\"`).then((found) => {
         if (found?.length) setSimilar(found);
       });
     } finally {
@@ -105,7 +105,11 @@ export function BetaBanner() {
           <span className="size-1.5 animate-pulse rounded-full bg-brand" /> {meta.version} · {meta.channel}
         </span>
         {meta.sha && <span className="hidden font-mono text-faint sm:inline">{meta.sha}</span>}
-        <button onClick={openReport} disabled={opening} aria-busy={opening || undefined} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 disabled:opacity-60 max-sm:min-h-[44px]">
+        {/* aria-disabled rather than disabled: a disabled button loses focus (it
+            falls to body), so the Modal would remember body as the opener and
+            focus would not return to the pill when the dialog closes. The
+            openingRef guard already ignores a second activation. */}
+        <button onClick={openReport} aria-disabled={opening || undefined} aria-busy={opening || undefined} className="ml-1 inline-flex items-center justify-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 font-medium text-brand-text transition-colors hover:bg-brand/15 aria-disabled:opacity-60 max-sm:min-h-[44px]">
           {opening ? <Loader2 className="size-3 motion-safe:animate-spin" /> : <Bug className="size-3" />} {t("Report a bug")}
         </button>
       </aside>
