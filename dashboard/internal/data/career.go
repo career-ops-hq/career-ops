@@ -239,8 +239,8 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	cols := resolveTrackerColumns(lines)
 	width := trackerRowWidth(cols)
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "# ") || reSeparatorRow.MatchString(line) || strings.HasPrefix(line, "| #") {
 			continue
 		}
@@ -253,7 +253,9 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			continue
 		}
 
-		fields := splitTrackerRow(line)
+		// The untrimmed line: in a tab-delimited row a tab at the end opens an
+		// empty last cell, and trimming it would leave the row one cell short.
+		fields := splitTrackerRow(rawLine)
 		// A complete row has a cell for every column the header maps, as
 		// parseTrackerRow in tracker-parse.mjs requires. The guard was a fixed 8,
 		// which got both directions wrong: a tracker narrower than that (a
@@ -262,6 +264,13 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		// missing an interior cell under a wider header was read with every
 		// later column shifted one to the left.
 		if len(fields) < width {
+			continue
+		}
+		// Complete only with its empty last cells, and holding a cell too many: a
+		// stray tab in Notes moved every later column. parseTrackerRow folds that
+		// cell back into Notes and set-status.mjs writes at the folded place, so
+		// the row is not guessed at here. With Notes last nothing has moved.
+		if notesAt, ok := cols["notes"]; ok && notesAt < width-1 && len(fields) > width && len(splitTrackerRow(line)) < width {
 			continue
 		}
 		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
@@ -875,13 +884,23 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 // tracker-parse.mjs trackerRowSeparator. In a pipe table a tab is note text that
 // set-status.mjs --note keeps verbatim, not a column delimiter.
 // test-fixtures/tracker-row-split-parity.json pins both readers to one table.
+//
+// Pass the line as read from the file: in a tab-delimited row a tab at the end
+// opens an empty last cell. Two shapes are trimmed at both ends, so the tab there
+// opens no cell: a tab right after the opening pipe, and a row with a second pipe.
+// tracker-parse.mjs reads no cell behind a closing pipe and keeps a stray one in
+// its cell, so set-status.mjs could not address a row complete only with that tab.
 func splitTrackerRow(line string) []string {
-	line = strings.TrimSpace(line)
+	spaceNotTab := func(r rune) bool { return r != '\t' && unicode.IsSpace(r) }
+	line = strings.TrimRightFunc(strings.TrimLeftFunc(line, unicode.IsSpace), spaceNotTab)
 	var fields []string
 	if strings.Contains(line, "\t") && strings.Count(line, "|") <= 2 {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
-		line = strings.TrimSpace(line)
+		if strings.HasPrefix(strings.TrimLeftFunc(line, spaceNotTab), "\t") ||
+			strings.Contains(line, "|") {
+			line = strings.TrimSpace(line)
+		}
 		for _, p := range strings.Split(line, "\t") {
 			fields = append(fields, strings.TrimSpace(strings.Trim(p, "|")))
 		}
@@ -889,6 +908,7 @@ func splitTrackerRow(line string) []string {
 		// Pure pipe format. Only the two outer pipes come off: in a row ending in
 		// `||` the first of them closes an empty last cell, which parseTrackerRow
 		// keeps and the width guard counts.
+		line = strings.TrimSpace(line)
 		line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 		for _, p := range strings.Split(line, "|") {
 			fields = append(fields, strings.TrimSpace(p))

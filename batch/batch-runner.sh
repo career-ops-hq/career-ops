@@ -527,32 +527,44 @@ seed_legacy_batch_input() {
 # Rows whose id is assigned to a different URL in the active $INPUT_FILE are
 # omitted so stale legacy completions cannot mask a new queue entry.
 init_state() {
-  if [[ ! -f "$STATE_FILE" ]]; then
-    if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -s "$SCRIPT_DIR/batch-state.tsv" ]]; then
-      if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
-      else
-        mkdir -p "$(dirname "$STATE_FILE")"
-        if [[ -s "$INPUT_FILE" ]]; then
-          awk -F'\t' '
-            FILENAME == ARGV[1] {
-              if ($0 ~ /^[[:space:]]*#/ || $1 == "id" || $1 == "" || $2 == "") next
-              input_url[$1] = $2
-              next
-            }
-            FNR == 1 && $1 == "id" { print; next }
-            ($1 in input_url) && $2 != "" && input_url[$1] != $2 { next }
-            { print }
-          ' "$INPUT_FILE" "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
-        else
-          cat "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
+  # -s, not -f: a full disk can leave the file without its header.
+  [[ ! -s "$STATE_FILE" ]] || return 0
+  mkdir -p "$(dirname "$STATE_FILE")" || return 1
+  # Half a header or half a seeded copy would pass for a whole file in the
+  # next run, so write beside the file and rename only on success.
+  local head_tmp
+  head_tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+  local write_ok=false
+  if [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && -s "$SCRIPT_DIR/batch-state.tsv" ]]; then
+    if [[ -s "$INPUT_FILE" ]]; then
+      if (
+        awk -F'\t' '
+          FILENAME == ARGV[1] {
+            if ($0 ~ /^[[:space:]]*#/ || $1 == "id" || $1 == "" || $2 == "") next
+            input_url[$1] = $2
+            next
+          }
+          FNR == 1 && $1 == "id" { print; next }
+          ($1 in input_url) && $2 != "" && input_url[$1] != $2 { next }
+          { print }
+        ' "$INPUT_FILE" "$SCRIPT_DIR/batch-state.tsv" > "$head_tmp"
+      ); then
+        if [[ -s "$head_tmp" ]] || ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$head_tmp" ); then
+          write_ok=true
         fi
       fi
-    else
-      mkdir -p "$(dirname "$STATE_FILE")"
-      printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+    elif ( cat "$SCRIPT_DIR/batch-state.tsv" > "$head_tmp" ); then
+      write_ok=true
     fi
+  elif ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$head_tmp" ); then
+    write_ok=true
   fi
+  if [[ "$write_ok" == "true" ]]; then
+    chmod "${STATE_FILE_MODE:-644}" "$head_tmp" 2>/dev/null || true
+    if mv -f "$head_tmp" "$STATE_FILE"; then return 0; fi
+  fi
+  rm -f "$head_tmp"
+  return 1
 }
 
 # Without its header, the rewrite in update_state_unlocked copies the first
@@ -1054,6 +1066,9 @@ STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
 
 # Update or insert state for an offer.
 # Caller must hold the state lock (run_with_state_lock) while this runs.
+# Every write is checked: on a full disk an unchecked one renamed a cut-off
+# copy over the state file, and the offers behind the cut were forgotten. Set -e
+# does not help, as callers run this in an `if`.
 update_state_unlocked() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
 
@@ -1067,9 +1082,7 @@ update_state_unlocked() {
   error=${error//$'\n'/ }
   error=${error//$'\t'/ }
 
-  if [[ ! -f "$STATE_FILE" ]]; then
-    init_state
-  fi
+  init_state || return 1
 
   # A tmp file of its own per rewrite, beside the state file so mv stays a
   # rename. With one shared $STATE_FILE.tmp, two rewrites that overlapped
@@ -1077,37 +1090,44 @@ update_state_unlocked() {
   local tmp
   tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
   chmod "$STATE_FILE_MODE" "$tmp" 2>/dev/null || true
-  local found=false
+  # In a subshell: after a failed write, bash 3.2 (macOS) keeps the text and
+  # puts it in front of the next thing it prints, which would be the first row
+  # of the retry.
+  if ! (
+    found=false
 
-  # Write header
-  head -1 "$STATE_FILE" > "$tmp"
+    # Write header
+    head -1 "$STATE_FILE" || exit 1
+    # Read it all first: `read` ends the same way on a read error as at the end
+    # of the file, and the rows behind the error would be dropped.
+    rows=$(cat "$STATE_FILE") || exit 1
 
-  # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
-  # whitespace, so the two tabs around an empty cell (an empty error from a
-  # worker that died without output, or an empty completed_at/score written by
-  # reconcile_recovery_records) collapse into one and every later cell shifts
-  # left -- `retries` became the error text and the retry counter was lost.
-  # Read the line raw and split on \x1f after translating the tabs, as
-  # reconcile_recovery_records does.
-  while IFS= read -r sline; do
-    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
-    [[ "$sid" == "id" ]] && continue  # skip header
-    if [[ "$sid" == "$id" ]]; then
+    # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
+    # whitespace, so the two tabs around an empty cell (an empty error from a
+    # worker that died without output, or an empty completed_at/score written by
+    # reconcile_recovery_records) collapse into one and every later cell shifts
+    # left -- `retries` became the error text and the retry counter was lost.
+    # Read the line raw and split on \x1f after translating the tabs, as
+    # reconcile_recovery_records does. The <<< needs a temp file, so a full disk
+    # can fail it as well.
+    while IFS= read -r sline; do
+      IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
+      [[ "$sid" == "id" ]] && continue  # skip header
+      if [[ "$sid" == "$id" ]]; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
+        found=true
+      else
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" || exit 1
+      fi
+    done <<< "$rows" || exit 1
+
+    if [[ "$found" == "false" ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
-      found=true
-    else
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" >> "$tmp"
+        "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
     fi
-  done < "$STATE_FILE"
-
-  if [[ "$found" == "false" ]]; then
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
-  fi
-
-  if ! mv -f "$tmp" "$STATE_FILE"; then
+  ) > "$tmp" || ! mv -f "$tmp" "$STATE_FILE"; then
     rm -f "$tmp"
     return 1
   fi
@@ -1149,8 +1169,12 @@ append_recovery_record() {
   mkdir -p "$RECOVERY_DIR" || return 1
   local rec
   rec=$(mktemp "$RECOVERY_DIR/rec-XXXXXX") || return 1
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" > "$rec"
+  # In a subshell for the reason update_state_unlocked gives.
+  ( printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" > "$rec" ) && return 0
+  # A cut-off record would be read back as another offer, or another status.
+  rm -f "$rec"
+  return 1
 }
 
 # A recovery record is ALWAYS older than whatever $STATE_FILE holds for the
@@ -1384,9 +1408,17 @@ is_rate_limit_log() {
   grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
+# True when the log shows a Claude Code session or usage limit, such as
+# "Claude AI usage limit reached", "5-hour limit reached", "You've hit your
+# session limit · resets 3pm" or a gateway's "spend limit reached". These
+# clear when the limit resets, so the batch pauses. A bare "limit reached"
+# also matched errors such as "context limit reached" and quoted text such as
+# "credit limit reached". Those fail again on every --resume-paused, and a
+# pause keeps the retry count, so the offer paused the batch each time and
+# never failed.
 is_session_limit_log() {
   local log_file="$1"
-  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|limit[[:space:]]+reached)' "$log_file"
+  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
@@ -1474,7 +1506,12 @@ reserve_report_num_unlocked() {
     echo "    ❌ reserve-report-num.mjs returned no report number for offer id=$id" >&2
     return 1
   fi
-  update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"
+  # A worker whose number is not in the state file is not found again if the
+  # run stops, so do not start one.
+  if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
+    release_report_num "$report_num"
+    return 1
+  fi
 
   printf '%s\n' "$report_num"
 }
@@ -2948,13 +2985,13 @@ main() {
     acquire_lock
     rm -f "$PAUSE_FILE" "$THROTTLE_FILE"
     select_state_lock
-  fi
-
-  init_state
-
-  if [[ "$DRY_RUN" == "false" ]]; then
+    # Not in a dry run: that one holds no lock, so it must not touch the file.
+    init_state
     run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
+  elif [[ -n "${BATCH_DIR:-}" && -n "${SCRIPT_DIR:-}" && "$BATCH_DIR" != "$SCRIPT_DIR" && ! -s "$STATE_FILE" && -s "$SCRIPT_DIR/batch-state.tsv" ]]; then
+    # Read-only legacy fallback for dry-run on split-root before first live run.
+    STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
   fi
 
   # Count input offers (skip header, ignore blank lines)
