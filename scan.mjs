@@ -2325,6 +2325,7 @@ function unrecordedOffersByStatus(buckets, eachLine) {
   }
   const recorded = new Map([...wanted.keys()].map((status) => [status, new Set()]));
   const latestTitleKey = new Map();
+  const offered = new Set(buckets.flatMap(([, offers]) => offers.map((offer) => seenJobKey(offer.url))));
   eachLine((line) => {
     // The raw cells, as stored: a status is never formula-escaped.
     const rowStatus = scanHistoryRawCell(line, 5);
@@ -2336,7 +2337,7 @@ function unrecordedOffersByStatus(buckets, eachLine) {
     const job = seenJobKey(url);
     const found = recorded.get(rowStatus);
     if (keys.has(scope + job)) found.add(scope + job);
-    if (!scope) return;
+    if (!scope || !offered.has(job)) return;
     // Rows are oldest first: only the last title is the one the pin reads.
     const titleKey = `${scope}${scanHistoryCell(line, 'title')}|${job}`;
     found.delete(latestTitleKey.get(job));
@@ -6255,6 +6256,8 @@ async function main() {
   // Fetch every target concurrently, but filter board copies only after all
   // employers have made their location decisions for this scan's URLs.
   const deferredBoards = [];
+  // --search-queries hits are processed last of all, after the career-ops Map.
+  const deferredSearches = [];
   const employerLocationRejected = new Set();
   const employerLocationAccepted = new Set();
   // Boards whose fetch failed on a transient error, retried once after the
@@ -6754,9 +6757,9 @@ async function main() {
       } else if (company._isBoard || company._isWebsearch) {
         // Never await an employer barrier inside a fetch worker: enough fast
         // boards could occupy every worker before the employer can start.
-        // A search hit waits too, so a native employer result claims a shared
-        // URL or company-and-role key first.
-        deferredBoards.push(async () => {
+        // A search hit waits longest, so an employer, board or Map result
+        // claims a shared URL or company-and-role key first.
+        (company._isWebsearch ? deferredSearches : deferredBoards).push(async () => {
           try { await processJobs(); } catch (err) { recordError(err, { retryable: !company._isWebsearch }); }
         });
       } else {
@@ -6843,6 +6846,7 @@ async function main() {
     if (!failedBoards.has(company._targetId)) recoveredBoards.set(company._targetId, company.name);
   }
   if (indexDeferred) await indexDeferred();
+  for (const processSearch of deferredSearches) await processSearch();
   // --dry-run leaves no trace, this cache included.
   if (!dryRun) {
     try {
@@ -7043,7 +7047,10 @@ async function main() {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
-      const known = (url) => added.has(seenJobKey(url)) || seenUrls.has(seenJobKey(url));
+      // A search hit --verify set aside claimed its URL for this run only:
+      // nothing took the held row's place.
+      const setAside = new Set(droppedOffers.filter((offer) => offer.source === 'websearch-api').map((offer) => seenJobKey(offer.url)));
+      const known = (url) => added.has(seenJobKey(url)) || (seenUrls.has(seenJobKey(url)) && !setAside.has(seenJobKey(url)));
       const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
