@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { auditAts, extractHeadings, extractVisibleText } from '../verify-ats.mjs';
+import { startCpuTimer } from './helpers/cpu-time.mjs';
 
 const baseHtml = (css, body = '') =>
   `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${css}</style></head><body>` +
@@ -49,22 +50,22 @@ test('HTML comments cannot masquerade as layout tables, inline hidden text, or U
 });
 
 test('unterminated comment scanning remains linear on adversarial repeated HTML', () => {
-  const t0 = performance.now();
+  const cpuMs = startCpuTimer();
   auditAts('<html><body>' + '<!-- '.repeat(20000) + '</body></html>');
-  assert.ok(performance.now() - t0 < 1000);
+  assert.ok(cpuMs() < 1000);
 });
 
 test('unclosed section-title scanning remains linear on adversarial repeated HTML', () => {
-  const t0 = performance.now();
+  const cpuMs = startCpuTimer();
   auditAts('<html><body>' + '<div class="section-title">'.repeat(20000) + '</body></html>');
-  assert.ok(performance.now() - t0 < 1000);
+  assert.ok(cpuMs() < 1000);
 });
 
 test('balanced nested section-title scanning remains linear (no per-level subtree rescans)', () => {
   const N = 20000;
-  const t0 = performance.now();
+  const cpuMs = startCpuTimer();
   const headings = extractHeadings('<div class="section-title">'.repeat(N) + 'Skills' + '</div>'.repeat(N));
-  assert.ok(performance.now() - t0 < 1000);
+  assert.ok(cpuMs() < 1000);
   assert.ok(headings.includes('skills'));
 });
 
@@ -138,11 +139,11 @@ test('a ">" inside a quoted attribute does not end the tag early in visible text
 test('long runs of unclosed "<" tags are scanned in linear time', () => {
   for (const unit of ['<a ', '<a "', '<div x=', '<style ', '<script ', '<h1 ', '<meta ']) {
     const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
-    const start = Date.now();
+    const cpuMs = startCpuTimer();
     auditAts(html);
     extractHeadings(html);
-    const ms = Date.now() - start;
-    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
+    const ms = cpuMs();
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms of processor time`);
   }
 });
 
@@ -187,21 +188,21 @@ test('abrupt and bang-terminated comments end like the tokenizer says', () => {
 test('long runs of unfinished declarations are scanned in linear time', () => {
   for (const unit of ['<!', '<?', '<!x ', '<?x ', '<![CDATA[ ', '<!DOCTYPE "', '<!-- ', '<!--! ', '<svg><![CDATA[ ']) {
     const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
-    const start = Date.now();
+    const cpuMs = startCpuTimer();
     extractVisibleText(html);
     auditAts(html);
-    const ms = Date.now() - start;
-    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
+    const ms = cpuMs();
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms of processor time`);
   }
 });
 
 test('many unclosed CDATA starts followed by one far ">" stay linear', () => {
   const html = `<p>jane@example.com +1 415 555 0100</p>${'<![CDATA[ x '.repeat(60000)}>`;
-  const start = Date.now();
+  const cpuMs = startCpuTimer();
   extractVisibleText(html);
   auditAts(html);
-  const ms = Date.now() - start;
-  assert.ok(ms < 3000, `took ${ms}ms`);
+  const ms = cpuMs();
+  assert.ok(ms < 3000, `took ${ms}ms of processor time`);
 });
 
 test('tags are read as the HTML tokenizer reads them', () => {
@@ -235,11 +236,11 @@ test('script and text-mode elements follow the tokenizer', () => {
 test('tags and script escapes stay linear', () => {
   for (const unit of ['<a x=', '<a x="', "<a x='", '<a /', '<script><!-- ', '<script><!-- <script> ', '<textarea>', '<title>']) {
     const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}`;
-    const start = Date.now();
+    const cpuMs = startCpuTimer();
     extractVisibleText(html);
     auditAts(html);
-    const ms = Date.now() - start;
-    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms`);
+    const ms = cpuMs();
+    assert.ok(ms < 3000, `${JSON.stringify(unit)} took ${ms}ms of processor time`);
   }
 });
 
@@ -257,11 +258,11 @@ test('many closed script, style and text-mode elements stay linear, with or with
   for (const unit of ['<script>x</script>', '<script><!-- x </script>', '<style>x</style>', '<!-- x -->']) {
     for (const tail of ['', '<']) {
       const html = `<html><body><p>jane@example.com +1 415 555 0100</p>${unit.repeat(60000)}${tail}`;
-      const start = Date.now();
+      const cpuMs = startCpuTimer();
       extractVisibleText(html);
       auditAts(html);
-      const ms = Date.now() - start;
-      assert.ok(ms < 3000, `${JSON.stringify(unit)} + ${JSON.stringify(tail)} took ${ms}ms`);
+      const ms = cpuMs();
+      assert.ok(ms < 3000, `${JSON.stringify(unit)} + ${JSON.stringify(tail)} took ${ms}ms of processor time`);
     }
   }
 });
@@ -307,14 +308,14 @@ test('stripping !important and trimming CSS values is linear on long whitespace 
     `p{color:red${' '.repeat(60000)}!important${' '.repeat(60000)}x}`,
     `p{color:red ${'! '.repeat(60000)}x}`,
   ]) {
-    const start = Date.now();
+    const cpuMs = startCpuTimer();
     auditAts(html(css));
-    const ms = Date.now() - start;
-    assert.ok(ms < 1500, `${css.length} chars took ${ms}ms`);
+    const ms = cpuMs();
+    assert.ok(ms < 1500, `${css.length} chars took ${ms}ms of processor time`);
   }
-  const inline = Date.now();
+  const inlineCpuMs = startCpuTimer();
   auditAts(baseHtml('', `<p style="color:red${' '.repeat(60000)}x">a</p>`));
-  assert.ok(Date.now() - inline < 1500, 'inline style whitespace run');
+  assert.ok(inlineCpuMs() < 1500, 'inline style whitespace run');
   // Behaviour is unchanged for real declarations.
   assert.ok(ids(baseHtml('p{font-size:0 ! important}')).includes('hidden-text'));
   assert.ok(ids(baseHtml('p{font-size:0!IMPORTANT ;}')).includes('hidden-text'));
@@ -359,9 +360,9 @@ test('a custom property keeps its braces and the declarations inside them in one
   assert.ok(ids(baseHtml('.a{--x:{y:z}}.b{column-count:2}')).includes('multi-column'));
   assert.ok(ids(baseHtml('.a{--x:1;font-size:0}')).includes('hidden-text'));
   // Many custom blocks in one declaration stay linear.
-  const start = Date.now();
+  const cpuMs = startCpuTimer();
   auditAts(baseHtml(`.a{--x:${'{}'.repeat(60000)}}`));
-  assert.ok(Date.now() - start < 1500, 'custom blocks');
+  assert.ok(cpuMs() < 1500, 'custom blocks');
 });
 
 test('an end tag crosses integration points when a foreign element is innermost, and stops at them from HTML', () => {
@@ -387,10 +388,10 @@ test('unmatched and ignored end tags inside SVG, MathML and integration points s
     `<svg><foreignObject>${'<i>'.repeat(n)}${'</b>'.repeat(n)}`,
     `<math>${'<mi>'.repeat(n)}${'</mo>'.repeat(n)}`,
   ]) {
-    const start = Date.now();
+    const cpuMs = startCpuTimer();
     extractVisibleText(html);
     auditAts(html);
-    const ms = Date.now() - start;
-    assert.ok(ms < 3000, `${html.slice(0, 30)} took ${ms}ms`);
+    const ms = cpuMs();
+    assert.ok(ms < 3000, `${html.slice(0, 30)} took ${ms}ms of processor time`);
   }
 });

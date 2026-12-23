@@ -46,14 +46,17 @@ function workspace(t, rows, { url = false } = {}) {
       CAREER_OPS_ROOT: root,
       CAREER_OPS_DATA_DIR: '',
       CAREER_OPS_TRACKER: file,
-      CAREER_OPS_JD_ARCHIVE_TIMEOUT_MS: '20000',
+      // Only stops a hang. Refusing the URL is quick, but starting the archive
+      // process took over 20 s on a busy machine. Two tests reach it, and both
+      // have to fit in the 120 s test-all.mjs gives this file (240 on Windows).
+      CAREER_OPS_JD_ARCHIVE_TIMEOUT_MS: '45000',
     },
   };
 }
 
 function runScript(w, script, args = [], input = '') {
   const r = spawnSync(process.execPath, [join(ROOT, script), ...args], {
-    cwd: w.root, env: w.env, input, encoding: 'utf8', timeout: 60_000,
+    cwd: w.root, env: w.env, input, encoding: 'utf8', timeout: 90_000,
   });
   assert.equal(r.error, undefined, r.error?.message);
   return { ...r, all: `${r.stdout}${r.stderr}` };

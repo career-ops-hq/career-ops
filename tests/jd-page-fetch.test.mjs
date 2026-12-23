@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inProviderFetch } from '../providers/_ip-guard.mjs';
 import { setHostResolver } from '../liveness-browser.mjs';
+import { startCpuTimer } from './helpers/cpu-time.mjs';
 
 const sentence = 'You will design, build and operate production services that process customer data safely. ';
 const BODY = sentence.repeat(12); // ~170 words, well over the 80-word floor
@@ -419,9 +420,9 @@ test('hostile markup cannot make the visible-text closure check slow', async () 
   const hostile = ['<'.repeat(1_500_000), '<!--'.repeat(750_000), '<script '.repeat(375_000)];
   for (const body of hostile) {
     const net = stubNetwork(() => html(page(`<p>${BODY}</p>`, { body })));
-    const t0 = Date.now();
+    const cpuMs = startCpuTimer();
     try { await fetchJdFromPage('https://careers.example.com/job/1'); } finally { net.restore(); }
-    assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+    assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
   }
 });
 
@@ -519,9 +520,9 @@ test('a ">" inside a quoted script attribute does not hide the ld+json block', (
 
 test('hostile markup in a JSON-LD description stays linear', () => {
   for (const junk of ['<script '.repeat(300_000), '<style '.repeat(300_000), '<'.repeat(1_500_000)]) {
-    const t0 = Date.now();
+    const cpuMs = startCpuTimer();
     jdFromPageHtml(page(`<p>${BODY}</p>${junk}`));
-    assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+    assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
   }
 });
 
@@ -551,10 +552,10 @@ test('a very large @graph array is walked without spread or shift limits', () =>
   const nodes = Array.from({ length: 200_000 }, (_, i) => ({ '@type': 'Thing', name: `n${i}` }));
   const posting = { '@type': 'JobPosting', title: 'Eng', description: `<p>${BODY}</p>`, hiringOrganization: { name: 'Acme' } };
   const ld = JSON.stringify({ '@context': 'https://schema.org', '@graph': [...nodes, posting] });
-  const t0 = Date.now();
+  const cpuMs = startCpuTimer();
   const out = jdFromPageHtml(`<html><body><script type="application/ld+json">${ld}</script></body></html>`);
   assert.ok(out && out.method === 'ld+json');
-  assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+  assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
 });
 
 test('batch-runner handles fetch-jd exit 3 as a closed posting, not a fetch miss', () => {
@@ -595,10 +596,10 @@ test('pageClosureEvidence applies the same-document gate to the final URL', () =
 
 test('repeated unterminated description fields stay linear', () => {
   const hostile = '"descriptionHtml":"'.repeat(150_000);
-  const t0 = Date.now();
+  const cpuMs = startCpuTimer();
   pageClosureEvidence(hostile, 'https://careers.example.com/job/1');
   jdFromPageHtml(hostile);
-  assert.ok(Date.now() - t0 < 15_000, `took ${Date.now() - t0}ms`);
+  assert.ok(cpuMs() < 15_000, `took ${cpuMs()}ms of processor time`);
 });
 
 test('the same posting twice with different description whitespace is not ambiguous', () => {
@@ -670,10 +671,10 @@ test('a marked void element does not swallow a closure banner after it', () => {
 });
 
 test('hostile markup around the expiry-view scan stays fast', () => {
-  const t0 = Date.now();
+  const cpuMs = startCpuTimer();
   pageClosureEvidence(`<html>${'<a'.repeat(500_000)}>${'<div class="expire-job-view">'.repeat(20_000)}</html>`, 'https://careers.example.com/job/1');
   pageClosureEvidence(`<html><div class="job-expire-view">${'<div>'.repeat(300_000)}</html>`, 'https://careers.example.com/job/1');
-  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0}ms`);
+  assert.ok(cpuMs() < 5000, `took ${cpuMs()}ms of processor time`);
 });
 
 test('an expiry-view class named only inside a script does not hide a real closure banner', () => {
@@ -895,7 +896,8 @@ test('fetchJdFromPage visibleFallback does not return a hidden body as the JD', 
   } finally { net.restore(); }
 });
 
-test('fetchJdFromPage visibleFallback scans hostile markup in linear time', { timeout: 20_000 }, async () => {
+// The timeout only stops a wait that never ends; the check below limits the scan.
+test('fetchJdFromPage visibleFallback scans hostile markup in linear time', { timeout: 90_000 }, async () => {
   const hostile = {
     'unclosed openers': '<a '.repeat(300_000),
     'distinct hidden names': Array.from({ length: 20_000 }, (_, i) => `<q${i} hidden></q${i}>`).join(''),
@@ -906,10 +908,10 @@ test('fetchJdFromPage visibleFallback scans hostile markup in linear time', { ti
     const doc = `<html><body><main><p>${BODY}</p></main>${junk}</body></html>`;
     const net = stubNetwork(() => html(doc));
     try {
-      const t = Date.now();
+      const cpuMs = startCpuTimer();
       const jd = await fetchJdFromPage('https://careers.example.com/job/1', 20_000, 15_000, { visibleFallback: true });
       assert.ok(jd, name);
-      assert.ok(Date.now() - t < 3000, `${name} took ${Date.now() - t}ms`);
+      assert.ok(cpuMs() < 3000, `${name} took ${cpuMs()}ms of processor time`);
     } finally { net.restore(); }
   }
 });
