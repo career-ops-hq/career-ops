@@ -1216,9 +1216,17 @@ is_rate_limit_log() {
   grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
+# True when the log shows a Claude Code session or usage limit, such as
+# "Claude AI usage limit reached", "5-hour limit reached", "You've hit your
+# session limit · resets 3pm" or a gateway's "spend limit reached". These
+# clear when the limit resets, so the batch pauses. A bare "limit reached"
+# also matched errors such as "context limit reached" and quoted text such as
+# "credit limit reached". Those fail again on every --resume-paused, and a
+# pause keeps the retry count, so the offer paused the batch each time and
+# never failed.
 is_session_limit_log() {
   local log_file="$1"
-  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|limit[[:space:]]+reached)' "$log_file"
+  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
