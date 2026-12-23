@@ -132,14 +132,14 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 
 Stopping a run with Ctrl+C or a TERM signal, or by closing its terminal, ends its workers first and then releases `batch-runner.pid`, which can take a few seconds. The offers they were working on stay `processing` (or `rate_limited`) and are evaluated again on the next run. A runner killed with SIGKILL cannot do this: its workers finish on their own, so wait for them before starting another run.
 
-A worker that was already saving its result when the stop came finishes that first, so its offer ends with that result's status instead. A plain restart treats it like any other offer with that status:
+A worker that was already saving its result when the stop came tries to finish that first, so its offer can end with that result's status instead. In a parallel run it has 20 seconds before it is killed. A plain restart goes by the status that was saved:
 
 - `completed` and `skipped` are done and are not run again.
 - `failed` is tried again until its tries are used up; after that, raise `--max-retries`.
 - `paused_rate_limit` is skipped until you resume it with `--resume-paused`.
 - `needs_confirmation` is skipped: evaluate the posting in a session and answer its question there. `./batch/batch-runner.sh --status` shows the question.
 
-If the result cannot be written to `batch-state.tsv`, the runner prints a warning and keeps it in `batch-state-recovery.d/`. The next normal run reads it back in first; until then `--status` shows the offer's earlier status, without the question. If that write fails too, the warning says the result was not recorded, and the offer is evaluated again.
+If the result cannot be written to `batch-state.tsv`, the runner prints a warning and keeps it in `batch-state-recovery.d/`. The next normal run reads it back in first; until then `--status` shows the offer's earlier status, without the question. If that write fails too, or the worker is killed first, the result is not recorded. The offer then keeps its earlier status, and a restart goes by that one.
 
 `paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. Resume those rows explicitly after the limit resets:
 
