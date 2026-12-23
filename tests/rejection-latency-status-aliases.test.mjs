@@ -8,11 +8,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { linkNodeModules } from './helpers.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
 import { parseTrackerInterviewRows, placeholderInterviewRows } from '../rejection-latency.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -89,5 +91,45 @@ test('the CLI flags overdue companies whose Status cell is dated or an alias', (
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// states.yml resolves beside the script (System Layer), so the only way to take
+// it away without touching the checkout is a throwaway code root, as in
+// tests/merge-tracker-states-missing.test.mjs.
+test('the CLI still checks plain and dated Interview rows when templates/states.yml is missing', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rl-no-states-'));
+  try {
+    const codeRoot = join(tmp, 'code');
+    const dataRoot = join(tmp, 'user');
+    mkdirSync(codeRoot, { recursive: true });
+    mkdirSync(dataRoot, { recursive: true });
+    for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
+      if (entry.isFile() && /\.(mjs|json)$/.test(entry.name)) cpSync(join(ROOT, entry.name), join(codeRoot, entry.name));
+    }
+    cpSync(join(ROOT, 'lib'), join(codeRoot, 'lib'), { recursive: true });
+    cpSync(join(ROOT, 'providers'), join(codeRoot, 'providers'), { recursive: true });
+    const depsReason = linkNodeModules(codeRoot, ROOT);
+    if (depsReason) return t.skip(depsReason);
+    // No templates/ at all.
+
+    writeFileSync(join(dataRoot, 'applications.md'), TRACKER);
+    writeFileSync(join(dataRoot, 'active-interviews.md'), INTERVIEWS);
+    const r = spawnSync(process.execPath, [
+      join(codeRoot, 'rejection-latency.mjs'),
+      '--tracker', join(dataRoot, 'applications.md'),
+      '--file', join(dataRoot, 'active-interviews.md'),
+      '--today', '2026-12-01',
+    ], { cwd: tmp, encoding: 'utf-8', timeout: 60_000, env: cleanEnv({ CAREER_OPS_ROOT: dataRoot }) });
+    assert.equal(r.status, 0, describeSpawn(r, 'rejection-latency died without states.yml'));
+    assert.match(r.stderr, /cannot read canonical states/, 'the broken install must be reported');
+    const out = JSON.parse(r.stdout);
+    // Aliases need the states file; the English label, bold and dated, does not.
+    assert.deepEqual(
+      out.flags.map((f) => f.company).sort(),
+      ['Acme', 'Delta', 'Gamma'],
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

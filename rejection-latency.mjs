@@ -53,7 +53,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { isPlaceholderCompany } from './lib/placeholder-cell.mjs';
-import { companiesMatchIgnoringCorporateForm, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
+import { companiesMatchIgnoringCorporateForm, loadCanonicalStates, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -232,7 +232,20 @@ let canonicalStatesCache = null;
  * @returns {boolean}
  */
 export function isInterviewStatus(cell) {
-  canonicalStatesCache ??= loadCanonicalStates(join(CAREER_OPS, 'templates', 'states.yml'));
+  if (canonicalStatesCache === null) {
+    try {
+      canonicalStatesCache = loadCanonicalStates(join(CAREER_OPS, 'templates', 'states.yml'));
+    } catch (err) {
+      // A missing or malformed states.yml is a broken install. Say so once and
+      // keep checking the rows that still read as Interview without it, as
+      // followup-cadence.mjs and merge-tracker.mjs do; aliases need the file.
+      console.error(`rejection-latency: cannot read canonical states from templates/states.yml (${err.message}); only rows whose Status reads Interview are checked.`);
+      canonicalStatesCache = [];
+    }
+  }
+  if (!canonicalStatesCache.length) {
+    return stripStatusDecoration(String(cell ?? '')).toLowerCase() === 'interview';
+  }
   return resolveCanonicalStateId(cell ?? '', canonicalStatesCache) === 'interview';
 }
 
