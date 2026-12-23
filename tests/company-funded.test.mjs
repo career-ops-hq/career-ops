@@ -72,6 +72,8 @@ try {
     ['Acme in talks to raise $750000', 'Acme'],
     ['Acme in talks to raise new, non-dilutive funding', 'Acme'],
     ['Acme in talks to raise up to about $50M', 'Acme'],
+    ['Acme in talks to raise up to an estimated $50M', 'Acme'],
+    ['Acme in advanced talks to raise wages, but funding remains tight', ''],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);

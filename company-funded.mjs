@@ -364,10 +364,12 @@ const IN_TALKS_RE = new RegExp(String.raw`^(.+?)(?:\s+${LEAD_AUX})?(\s+${LEAD_AD
 // A plan or talks to raise something that is not funding: "in advanced talks to raise wages",
 // "plans to raise $15 minimum wage". The words up to the funding noun or the amount may not
 // start another clause ("raise wages after $50M round", "raise wages as funding dries up").
-const RAISE_WORDS = String.raw`(?:\s+(?!(?:after|although|amid|and|because|before|but|despite|following|for|if|on|once|since|though|to(?!\s+(?:(?:about|almost|another|around|nearly|over|roughly)\s+)?[$€£\d])|until|when|while|with|(?<!\b(?:much|high|many|little)\s)as(?!\s+(?:much|high|many|little)\b))\b)[^\s$€£,;:]+){0,5}`;
+const CLAUSE_WORDS = 'after|although|amid|and|because|before|but|despite|following|for|if|on|once|since|though|until|when|while|with';
+const ABOUT_AMOUNT = String.raw`(?:(?:an?|about|additional|almost|another|approximately|around|estimated|extra|nearly|over|reported|roughly|some)\s+){0,3}`;
+const RAISE_WORDS = String.raw`(?:\s+(?!(?:${CLAUSE_WORDS}|to(?!\s+${ABOUT_AMOUNT}[$€£\d])|(?<!\b(?:much|high|many|little)\s)as(?!\s+(?:much|high|many|little)\b))\b)[^\s$€£,;:]+){0,5}`;
 // A comma may part two modifiers ("new, non-dilutive funding"), but not a new verb ("prices, closes
-// $50M round").
-const FUNDING_OBJECT = String.raw`${RAISE_WORDS}(?:,\s+(?![\w-]*s\b)[\w-]+)?\s+(?:[$€£]?\d[\d.,]*\s*(?:trillion|billion|million|bn|mn|[tbmk])\b|[$€£]\d{1,3}(?:,\d{3}){2,}|[$€£](?:\d{3},\d{3}|\d{6,})\b|(?:funding|funds?|round|series\s+[a-h]|seed|pre-seed|capital|money|cash|financing|investment|equity|debt|valuation)\b)`;
+// $50M round") or a new clause ("wages, but funding remains tight").
+const FUNDING_OBJECT = String.raw`${RAISE_WORDS}(?:,\s+(?!(?:${CLAUSE_WORDS}|as|or|so|to|yet|[\w-]*s)\b)[\w-]+)?\s+(?:[$€£]?\d[\d.,]*\s*(?:trillion|billion|million|bn|mn|[tbmk])\b|[$€£]\d{1,3}(?:,\d{3}){2,}|[$€£](?:\d{3},\d{3}|\d{6,})\b|(?:funding|funds?|round|series\s+[a-h]|seed|pre-seed|capital|money|cash|financing|investment|equity|debt|valuation)\b)`;
 const OTHER_RAISE_RE = new RegExp(String.raw`(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+(?:in\s+(?:[\w-]+\s+){0,2}talks\s+to|${RAISE_TALKS}|${RAISE_PLAN})\s+raise\b(?!${FUNDING_OBJECT}|\s+(?:from|again)\b|\s*(?:$|[^\s\w$€£]))${RAISE_WORDS}`, 'i');
 
 // What is left of the lead-in words. "Eat Just raised $200M", "Eat Just plans to raise $200M": a
