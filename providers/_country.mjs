@@ -588,6 +588,9 @@ const SEAT_REGION_NAMES = [
   'aargau|basel landschaft|baselland|graubunden|graubuenden|grisons|thurgau',
   'amazonas|bahia|minas gerais|parana|pernambuco|rio grande do sul|rondonia|sergipe|tocantins',
 ].map((names) => names.split('|'));
+// The words a board writes around a region's name: "Canton of Geneva", "Provincia di Firenze".
+const REGION_WORDS = 'canton|kanton|cantone|state|estado|region|regione|regiao|province|provincia|prov|metropolitan|metropolitana|citta'
+  + '|city|area|autonomous|autonoma|of|de|di|do|da|della|del';
 // "St.Gallen", "Saint-Gallen" and "L’Aquila" without their punctuation.
 const plainName = (text) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 // The same for a part of an address, without its work mode and postcode: "50123
@@ -599,7 +602,10 @@ const SEATS_BY_CODE = new Map();
 REGION_SEATS.forEach((codes, country) => {
   for (const [code, names] of Object.entries(codes)) {
     const cities = names.split('|').flatMap(locationNameVariants).map(plainName);
-    const entry = { cities, regions: [...cities, ...SEAT_REGION_NAMES[country]] };
+    // A label is region names and those words only, "Trentino-Alto Adige" with two names
+    // included. "Rue de Frosinone" is a street that has the name in it.
+    const regions = [...cities, ...SEAT_REGION_NAMES[country]].join('|');
+    const entry = { cities, region: new RegExp(`^(?:(?:${REGION_WORDS}) )*(?:${regions})(?: (?:${regions}|${REGION_WORDS}))*$`) };
     SEATS_BY_CODE.set(code, [...(SEATS_BY_CODE.get(code) ?? []), entry]);
   }
 });
@@ -612,8 +618,7 @@ function isOwnRegionCode(head, code) {
   if (!entries) return false;
   const [city, region = '', ...more] = placeParts(head).map(plainPlace);
   if (more.length) return false;
-  return entries.some(({ cities, regions }) => cities.includes(city)
-    && (!region || regions.some((name) => ` ${region} `.includes(` ${name} `))));
+  return entries.some((entry) => entry.cities.includes(city) && (!region || entry.region.test(region)));
 }
 function foreignSlotEvidence(slot, code) {
   const head = placeParts(slot.head);

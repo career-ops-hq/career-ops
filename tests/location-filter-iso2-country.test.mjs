@@ -67,6 +67,10 @@ const PLACES = [
   ['Fribourg, Lyon, FR', 'France'],
   ['Rue de Fribourg, FR', 'France'],
   ['Rue de Fribourg, Colmar, FR', 'France'],
+  // A street that has the city's name in it is no region.
+  ['Frosinone, Rue de Frosinone, FR', 'France'],
+  ['Fribourg, Rue de Fribourg, FR', 'France'],
+  ['Firenze, Toscana Street, FI', 'Finland'],
   // The city or region of another country that has the same code is another place too.
   ['Frosinone, Fribourg, FR', 'France'],
   ['Fribourg, Frosinone, FR', 'France'],
@@ -101,6 +105,9 @@ const REGION_PLACES = [
   ['50123 Firenze, FI', 'Finland'],
   ['Firenze, Toscana, FI', 'Finland'],
   ['Firenze, Toscana, 50123, FI', 'Finland'],
+  ['Firenze, Provincia di Firenze, FI', 'Finland'],
+  ['Firenze, Metropolitan City of Firenze, FI', 'Finland'],
+  ['Pescara, Abruzzo Region, PE', 'Peru'],
   ['Genova, GE', 'Georgia'],
   ['Torino, TO', 'Tonga'],
   ['Bologna, BO', 'Bolivia'],
