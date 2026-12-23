@@ -49,7 +49,8 @@ reports an outage without flagging every run that hit one dead board.
 
 The standalone scanners (`scan-topdev.mjs`, `scan-interamt.mjs`, `scan-dayforce.mjs`,
 `scan-seek.mjs`) follow the same rule: exit 2 when every search or board they tried
-failed, 0 when at least one was read.
+failed, 0 when at least one was read. `scan-ats-full.mjs` exits 2
+when it could not download any company list, or when not one board answered.
 
 Replace `/path/to/career-ops` with your checkout path, and make sure `node` is on
 the `PATH` the scheduler uses (schedulers often run with a minimal environment — use

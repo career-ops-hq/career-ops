@@ -98,10 +98,10 @@ await import(${JSON.stringify(scanUrl)});
  * @param {string} dir - Sandbox directory.
  * @param {string} dnsCode - Error code every dns.lookup call fails with.
  * @param {string[]} [extraArgs=[]] - Additional scanner flags.
- * @returns {string|null} Trimmed stdout, or null when the child failed.
+ * @returns {string|null} Trimmed stdout, or null when the child did not finish.
  */
 function sweep(dir, dnsCode, extraArgs = []) {
-  return run(NODE, [join(dir, 'launch.mjs'), '--ats', 'greenhouse', '--json', ...extraArgs], {
+  const out = run(NODE, [join(dir, 'launch.mjs'), '--ats', 'greenhouse', '--json', ...extraArgs], {
     cwd: dir,
     // Pacing would only add wall-clock time to a run whose every lookup fails.
     // CAREER_OPS_ROOT is what actually isolates this sweep: cwd stays pinned too,
@@ -117,6 +117,11 @@ function sweep(dir, dnsCode, extraArgs = []) {
     },
     timeout: 120_000,
   });
+  if (out !== null) return out;
+  // Exit 2 is a sweep that ran to its end and got no answer from any board,
+  // which is every ENOTFOUND sweep here. Its result is on stdout all the same.
+  const failure = lastRunFailure();
+  return failure?.status === 2 ? failure.stdout.trim() : null;
 }
 
 // --- a resolver outage leaves a resumable checkpoint, and --resume uses it ---

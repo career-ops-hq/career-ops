@@ -212,7 +212,8 @@ globalThis.fetch = async (url) => {
     const discarded = /company dataset changed|Starting a fresh sweep|could not download company list/.test(text);
     const companyList = join(dir, 'data', 'cache', 'ats-companies', 'workable.json');
     if (
-      result.status === 0
+      // The feed is out of reach here, so the sweep read nothing: exit 2.
+      result.status === 2
       && restarted
       && !discarded
       && json?.resumed === true

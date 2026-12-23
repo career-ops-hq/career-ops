@@ -512,6 +512,11 @@ function isRateLimitedBoardError(err) {
   return err?.status === 429 || err?.rateLimited === true;
 }
 
+/** No reply at all, as in an outage. A 404, a 429 or a first page is a reply. */
+function isUnansweredBoardError(err) {
+  return !Number.isInteger(err?.status) && !isRateLimitedBoardError(err) && err?.firstPage !== false;
+}
+
 /**
  * Finish one source. An outage bumped the scan total by the whole list, so
  * the unattempted tail comes off before the phase is folded. A stop during
@@ -813,7 +818,11 @@ const USAGE = `Usage:
   node scan-ats-full.mjs --md-out <dir>       # also write a dated markdown digest to <dir>
   node scan-ats-full.mjs --resume             # continue an interrupted sweep from its checkpoint
   node scan-ats-full.mjs --resume-if-compatible # resume when it matches; otherwise start fresh
-  node scan-ats-full.mjs --help               # print this usage block and exit`;
+  node scan-ats-full.mjs --help               # print this usage block and exit
+
+Exit status: 0 when the sweep ran, 1 on a configuration or fatal error, 2 when
+it reached nothing (no company list could be downloaded, or not one board it
+tried answered).`;
 
 export function parseArgs(argv) {
   const args = argv.slice(2);
@@ -1698,7 +1707,7 @@ export async function probeSeedBoards(candidates, providers, fetchBoard) {
  * @param {Set}      seenUrls    Shared dedup set (mutated in place).
  * @param {string}   label       Human-readable source label for logs.
  * @param {object}   [idCaches]  Store from openProviderIdCache(); each provider gets its slice as ctx.idCache.
- * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number }} [progress]  Mutable live counters published while the pass is in flight.
+ * @param {{ companiesScanned: number, errors: number, rateLimitedBoards: number, unanswered: number }} [progress]  Mutable live counters published while the pass is in flight.
  * @returns {Promise<object[]>}  New job offers (same shape as ATS scan offers).
  */
 // `sink`, when given, receives matches as they are found (a stop signal mid-pass
@@ -1746,6 +1755,7 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
     } catch (err) {
       errors++;
       if (progress) progress.errors++;
+      if (progress && isUnansweredBoardError(err)) progress.unanswered++;
       if (isRateLimitedBoardError(err)) {
         rateLimitedBoards++;
         if (progress) progress.rateLimitedBoards++;
@@ -1845,7 +1855,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       return withConnectionScope(async () => {
       if (quarantinedHosts.has(hostKey)) {
         errors++;
-        if (progress) progress.errors++;
+        if (progress) { progress.errors++; progress.unanswered++; }
         if (opts.verbose) console.error(`  ✗ ${seed.vendor}-history/${entry.name}: host skipped after an earlier timeout`);
         return;
       }
@@ -1867,6 +1877,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         if (timedOut) quarantinedHosts.add(hostKey);
         errors++;
         if (progress) progress.errors++;
+        if (progress && isUnansweredBoardError(err)) progress.unanswered++;
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           if (progress) progress.rateLimitedBoards++;
@@ -2348,6 +2359,9 @@ async function main() {
   let totalCompaniesScanned = cc.totalCompaniesScanned || 0;
   let totalCompaniesAvailable = 0;
   let totalErrors = cc.totalErrors || 0;
+  // Not in the checkpoint: boards an earlier run tried count as answered. The
+  // seed passes count theirs in liveSeedCounters.unanswered, never reset.
+  let totalUnanswered = 0;
   let totalRateLimitedBoards = cc.totalRateLimitedBoards || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   let droppedNoDate = cc.droppedNoDate || 0;
@@ -2389,7 +2403,7 @@ async function main() {
   // once it finishes. The handler and the checkpoint both read stoppedScanCounts.
   let writeStopCheckpoint = () => false;
   let flushBoardStores = () => {};
-  const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0 };
+  const liveSeedCounters = { companiesScanned: 0, errors: 0, rateLimitedBoards: 0, unanswered: 0 };
   const restingCounters = () => stoppedScanCounts({
     totalCompaniesScanned: totalCompaniesScanned + liveSeedCounters.companiesScanned,
     totalErrors: totalErrors + liveSeedCounters.errors,
@@ -2916,6 +2930,7 @@ async function main() {
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
         count('errors');
+        if (isUnansweredBoardError(err)) totalUnanswered++;
         if (isRateLimitedBoardError(err)) {
           rateLimitedBoards++;
           count('rateLimited');
@@ -3269,6 +3284,22 @@ async function main() {
     if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
   }
 
+  // A sweep that reached nothing exits 2, as scan.mjs does when every target
+  // failed: exiting 0 told cron and the web scheduler that an outage was a
+  // clean run with no matches. A board that replied, even with a 404, means the
+  // network works. A stopped sweep says so itself and keeps its checkpoint. The
+  // line goes to stderr last, where a scheduler reads the cause.
+  const lists = Object.entries(datasetStatus);
+  const nothingReached = !stoppedByOutage && (totalCompaniesScanned > 0
+    ? totalUnanswered + liveSeedCounters.unanswered >= totalCompaniesScanned
+    : lists.length > 0 && lists.every(([, status]) => status === 'empty'));
+  const exitCode = nothingReached ? 2 : 0;
+  if (nothingReached) {
+    console.error(totalCompaniesScanned > 0
+      ? `Error: no board answered (${totalCompaniesScanned} tried), so nothing was read. --verbose lists the errors.`
+      : `Error: no company list could be downloaded (${lists.map(([name]) => name).join(', ')}), so nothing was read. See the errors above.`);
+  }
+
   // The authoritative machine-readable result: lets a caller (e.g. the web)
   // tell a *degraded* scan (capped / stale dataset / undated dropped) apart
   // from a genuinely *empty* one. In --json mode stdout carries ONLY this.
@@ -3327,16 +3358,16 @@ async function main() {
         source: o.source,
       })),
     }) + '\n');
-    return;
+    return exitCode;
   }
 
   if (!offers.length) {
-    log('\nNothing new.');
-    return;
+    if (!nothingReached) log('\nNothing new.');
+    return exitCode;
   }
   if (opts.dryRun) {
     log('\n(dry run — run without --dry-run to save results)');
-    return;
+    return exitCode;
   }
   log(`\n→ Run /career-ops pipeline to evaluate new offers.`);
 }
@@ -3371,7 +3402,7 @@ if (isMainModule(import.meta.url)) {
     }, EXIT_BACKSTOP_MS).unref();
   };
   main()
-    .then(() => exitWhenDrained(0))
+    .then((code) => exitWhenDrained(code ?? 0))
     .catch(err => {
       console.error('Fatal:', err.message);
       exitWhenDrained(1);
