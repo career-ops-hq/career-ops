@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, unlinkSync, openSync, closeSync, fstatSync, lstatSync, linkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync, unlinkSync, openSync, closeSync, fstatSync, lstatSync, linkSync, readdirSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -80,6 +80,20 @@ function makeRouterSpawn(routes) {
     return child;
   };
   return { spawnFn, calls };
+}
+
+// A fake merge that took every pending addition. merge-tracker.mjs moves each
+// addition it merged to merged/ and leaves one it skipped where it was, and
+// persistEvaluation reads that to decide whether the inbox item is done.
+function mergedAll(_args, opts) {
+  const dir = join(opts.cwd, "batch", "tracker-additions");
+  if (existsSync(dir)) {
+    mkdirSync(join(dir, "merged"), { recursive: true });
+    for (const f of readdirSync(dir)) {
+      if (f.endsWith(".tsv")) renameSync(join(dir, f), join(dir, "merged", f));
+    }
+  }
+  return { exitCode: 0 };
 }
 
 function writerSpec(fsImpl) {
@@ -304,7 +318,7 @@ test("persistEvaluation: writes report + TSV, reserves, merges, releases", async
       ? { exitCode: 0 }
       : { exitCode: 0, stdout: "035\n" },
     "persist-evaluation-report.mjs": writerSpec(),
-    "merge-tracker.mjs": { exitCode: 0 },
+    "merge-tracker.mjs": mergedAll,
   });
 
   try {
@@ -320,7 +334,7 @@ test("persistEvaluation: writes report + TSV, reserves, merges, releases", async
     assert.equal(existsSync(join(root, "data", "pipeline.md.lock")), false);
 
     const reportPath = join(root, "reports", "035-acme-ai-2026-08-04.md");
-    const tsvPath = join(root, "batch", "tracker-additions", "035-acme-ai.tsv");
+    const tsvPath = join(root, "batch", "tracker-additions", "merged", "035-acme-ai.tsv");
     assert.equal(readFileSync(reportPath, "utf8"), REPORT);
     const { header, fields } = headedRows(readFileSync(tsvPath, "utf8"));
     const { map, missing } = resolveTsvColumns(header);
@@ -349,6 +363,80 @@ test("persistEvaluation: writes report + TSV, reserves, merges, releases", async
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("persistEvaluation: an addition merge-tracker skipped leaves the inbox item open", async () => {
+  const root = mkdtempSync(join(tmpdir(), "co-evalpersist-skipped-"));
+  mkdirSync(join(root, "data"));
+  const pipeline = "## Pending\n- [ ] https://acme.com/jobs/7 | Acme | Engineer\n";
+  writeFileSync(join(root, "data", "pipeline.md"), pipeline);
+  writeFileSync(join(root, "pipeline-lock.mjs"), `export { withPipelineLock } from ${JSON.stringify(new URL("../../../pipeline-lock.mjs", import.meta.url).href)};\n`);
+  const skipWarning = "⚠️  1 skipped addition(s) left in batch/tracker-additions for a re-run: 035-acme-ai.tsv";
+  const { spawnFn, calls } = makeRouterSpawn({
+    "reserve-report-num.mjs": (args) => args.includes("--release")
+      ? { exitCode: 0 }
+      : { exitCode: 0, stdout: "035\n" },
+    "persist-evaluation-report.mjs": writerSpec(),
+    // Exit 0, file left in place: what merge-tracker.mjs does with an
+    // addition it will not merge.
+    "merge-tracker.mjs": { exitCode: 0, stderr: skipWarning },
+  });
+
+  try {
+    const result = await persistEvaluation({
+      spawnFn, execPath: "node", root, markdown: REPORT,
+      url: "https://acme.com/jobs/7", today: "2026-08-04",
+    });
+    assert.equal(result.ok, true, "the report was saved, so the save is not a failure");
+    assert.equal(result.num, "035");
+    assert.equal(result.warnings[0], skipWarning);
+    assert.match(result.warnings[1], /Report 035 was saved, but merge-tracker\.mjs did not add it to the tracker/);
+    assert.match(result.warnings[1], /035-acme-ai\.tsv is still waiting/);
+    assert.match(result.warnings[1], /inbox item was left open/);
+    assert.equal(result.warnings.length, 2);
+    assert.equal(readFileSync(join(root, "data", "pipeline.md"), "utf8"), pipeline, "the discovery stays pending");
+    assert.ok(existsSync(join(root, "batch", "tracker-additions", "035-acme-ai.tsv")));
+    assert.ok(calls.some((c) => c.args.includes("--release")), "the number is still released");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("persistEvaluation: with the real merge-tracker, a refused addition leaves the inbox item open", { timeout: 30_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "co-evalpersist-refused-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const coreRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  mkdirSync(join(root, "data"));
+  mkdirSync(join(root, "batch"));
+  const pipeline = "## Pending\n- [ ] https://acme.com/jobs/7 | Acme | Engineer\n";
+  writeFileSync(join(root, "data", "pipeline.md"), pipeline);
+  // batch-state.tsv records report 035 as failed, so merge-tracker.mjs refuses
+  // the addition that carries it, keeps the file, and exits 0.
+  const batchState = join(root, "batch", "batch-state.tsv");
+  writeFileSync(batchState, "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"
+    + "1\thttps://acme.com/jobs/7\tfailed\t2026-08-04T00:00:00Z\t2026-08-04T00:01:00Z\t035\t-\tno JD\t0\n");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("CAREER_OPS_")));
+  env.CAREER_OPS_ROOT = root;
+  env.CAREER_OPS_BATCH_STATE = batchState;
+  const fakes = makeRouterSpawn({
+    "reserve-report-num.mjs": (args) => args.includes("--release")
+      ? { exitCode: 0 }
+      : { exitCode: 0, stdout: "035\n" },
+    "persist-evaluation-report.mjs": writerSpec(),
+  });
+  const spawnFn = (command, args, opts) => basename(args[0]) === "merge-tracker.mjs"
+    ? spawn(process.execPath, args, { ...opts, env })
+    : fakes.spawnFn(command, args, opts);
+
+  const result = await persistEvaluation({
+    spawnFn, execPath: "node", root, coreRoot, markdown: REPORT,
+    url: "https://acme.com/jobs/7", today: "2026-08-04",
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(result.warnings.some((w) => /marked "failed" in batch-state\.tsv/.test(w)), result.warnings.join("\n"));
+  assert.ok(result.warnings.some((w) => /inbox item was left open/.test(w)), result.warnings.join("\n"));
+  assert.equal(readFileSync(join(root, "data", "pipeline.md"), "utf8"), pipeline);
+  assert.ok(existsSync(join(root, "batch", "tracker-additions", "035-acme-ai.tsv")));
 });
 
 for (const secondRole of ["Staff Analyst", "Senior Engineer"]) {
