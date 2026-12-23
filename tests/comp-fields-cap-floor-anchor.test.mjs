@@ -24,6 +24,7 @@ test('a cap word about something else leaves the pay exact', () => {
   assert.deepEqual(read('Up to 10% travel. Salary $150,000'), exact(150000));
   assert.deepEqual(read('$150,000, max 2 days in the office'), exact(150000));
   assert.deepEqual(read('£45,000, maximum annual bonus 10%'), exact(45000));
+  assert.deepEqual(read('£45,000, minimum prior experience 5 years'), exact(45000));
   assert.deepEqual(read('£45,000, maximum pension contribution 5%'), exact(45000));
 });
 
@@ -54,12 +55,12 @@ test('a plus that leads to the next item, or follows another number, is not a fl
 
 test('a cap said of the pay is still a cap', () => {
   for (const text of [
-    'up to $150,000', 'Up to a maximum base salary of $150,000', 'up to a competitive $150,000',
+    'up to $150,000', 'Up to and including $150,000', 'Up to a maximum base salary of $150,000', 'up to a competitive $150,000',
     'up to USD 150,000', 'up to approx. $150,000', 'up to c. $150,000', '**Up to:** $150,000', 'as high as $150,000',
     'Maximum base salary for this role is $150,000', 'Salary (max): $150,000', 'max. $150,000',
     'up to an annual salary of $150,000', 'up to a yearly base of $150,000', '150,000 euros maximum',
     '$150,000 maximum. 10% bonus', '$150,000 max, 25 days holiday',
-    '$150,000 max plus bonus', '$150,000 max salary plus bonus', '$150,000 maximum including bonus', '$150,000 max for holiday cover',
+    '$150,000 max plus bonus', '$150,000 max salary plus bonus', '$150,000 maximum including bonus', '$150,000 maximum before bonus', '$150,000 max prior to bonus', '$150,000 max for holiday cover',
     'up to US $150,000', 'up to US$150,000', 'up to a base salary of HK $150,000',
     '$150,000 a year maximum', '$150,000 a year (max)', 'up to a potential $150,000',
     '$150,000 max', '$150,000 per year (maximum)', '$150,000 is the maximum',
