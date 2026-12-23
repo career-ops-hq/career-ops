@@ -457,7 +457,9 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
  */
 export function scannerListsOffers(): boolean {
   try {
-    return fs.readFileSync(rootScript("scan"), "utf8").includes("added_offers");
+    // --core-only too: an older scan.mjs refuses a flag it does not know.
+    const src = fs.readFileSync(rootScript("scan"), "utf8");
+    return src.includes("added_offers") && src.includes("'--core-only'");
   } catch {
     return false;
   }
@@ -530,6 +532,7 @@ export async function runExploreDiscovery(
   if (!boards.length) return runDiscovery(filters, onEvent);
 
   const seen = new Set<string>();
+  const atsUrls = new Set<string>();
   const offers: DiscoveredOffer[] = [];
   const emit = (offer: DiscoveredOffer) => {
     if (seen.has(offer.url)) return;
@@ -541,22 +544,34 @@ export async function runExploreDiscovery(
   let atsSummary = null as Extract<ScanEvent, { kind: "summary" }> | null;
   let atsError = null as string | null;
   const ats = runDiscovery(filters, (e) => {
-    if (e.kind === "offer") emit(e.offer);
-    else if (e.kind === "summary") atsSummary = e;
+    if (e.kind === "offer") {
+      atsUrls.add(e.offer.url);
+      emit(e.offer);
+    } else if (e.kind === "summary") atsSummary = e;
     else if (e.kind === "error") atsError = e.message;
     else onEvent(e);
   }).catch((err: unknown) => {
     atsError = err instanceof Error ? err.message : "discovery failed";
     return [] as DiscoveredOffer[];
   });
-  const [atsOffers, saved] = await Promise.all([ats, runSavedBoards(filters, boards, onEvent, signal)]);
-  for (const o of atsOffers) emit(o);
-  const before = offers.length;
-  for (const o of saved.offers) emit(o);
+  // Each source's offers go out as soon as it finishes, so a slow ATS child
+  // never holds back the saved boards' results (or the other way round).
+  const savedRun = runSavedBoards(filters, boards, onEvent, signal).then((run) => {
+    for (const o of run.offers) emit(o);
+    return run;
+  });
+  const [atsOffers, saved] = await Promise.all([ats, savedRun]);
+  for (const o of atsOffers) {
+    atsUrls.add(o.url);
+    emit(o);
+  }
+  // The ATS summary already counts the ATS offers: add only the saved-board
+  // URLs no ATS source found, whichever finished first.
+  const savedOnly = new Set(saved.offers.map((o) => o.url).filter((url) => !atsUrls.has(url))).size;
 
   // No ATS summary means no ATS source finished: name them all as incomplete.
   const atsBase = atsSummary ?? { kind: "summary" as const, companiesScanned: 0, unreachable: 0, matches: 0, incomplete: [...filters.ats] };
-  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, offerCount: offers.length - before, sourceId: SAVED_BOARDS_SOURCE }) as ScanEvent);
+  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, offerCount: savedOnly, sourceId: SAVED_BOARDS_SOURCE }) as ScanEvent);
   // After the summary, as runDiscovery sends it: the client keeps any offers
   // and shows the ATS problem beside them.
   if (atsError) onEvent({ kind: "error", message: atsError });

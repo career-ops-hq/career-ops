@@ -113,7 +113,7 @@ test("the ephemeral file carries the Explore filters, the boards, and keeps the 
 });
 
 test("the scan.mjs flags always include --dry-run and --json", () => {
-  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--since", "14"]);
+  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--core-only", "--since", "14"]);
   for (const bad of [undefined, NaN, 0, -3]) assert.deepEqual(savedBoardsArgs(bad).slice(-1), ["7"]);
 });
 
@@ -316,7 +316,9 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   const scan = readFileSync(join(SRC, "lib/core/scan.ts"), "utf8");
   assert.match(route, /runExploreDiscovery\(filters, .*\{ signal: abort\.signal \}\)/);
   assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays\)/, "the saved-boards child takes its flags from savedBoardsArgs");
-  assert.match(scan, /Promise\.all\(\[ats, runSavedBoards\(/, "both sources run side by side");
+  assert.match(scan, /const savedRun = runSavedBoards\(filters, boards, onEvent, signal\)\.then\(\(run\) => \{\n    for \(const o of run\.offers\) emit\(o\);/, "saved-board offers go out when their scan finishes");
+  assert.match(scan, /Promise\.all\(\[ats, savedRun\]\)/, "both sources run side by side");
+  assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\)/, "an older scan.mjs that would refuse --core-only gets no saved boards");
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");
   assert.match(view, /sources\[SAVED_BOARDS_SOURCE\] \? " " \+ t\("Your saved boards were read as saved in portals\.yml, including any region or filter kept on a board\."\)/);
@@ -325,4 +327,5 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   const portals = readFileSync(join(SRC, "lib/core/portals.ts"), "utf8");
   assert.match(portals, /savedBoardsPortalsYaml\(filters, savedBoards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
   assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");
+  assert.match(readFileSync(SCAN, "utf8"), /if \(!coreOnly\) await mergeProviderPlugins\(/, "--core-only loads no provider plugin");
 });

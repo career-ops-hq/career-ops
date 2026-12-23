@@ -95,10 +95,11 @@ export function savedBoardsPortalsYaml(filtersYaml, entries) {
   return `${head}index: "off"\njob_boards: []\ntracked_companies: ${JSON.stringify(entries)}\n`;
 }
 
-/** scan.mjs flags for the run. --dry-run is never optional. */
+/** scan.mjs flags for the run. --dry-run is never optional, and --core-only
+ *  keeps every enabled provider plugin from loading in the child. */
 export function savedBoardsArgs(sinceDays) {
   const days = Number.isFinite(sinceDays) && sinceDays > 0 ? Math.round(sinceDays) : 7;
-  return ["--dry-run", "--json", "--quiet", "--since", String(days)];
+  return ["--dry-run", "--json", "--quiet", "--core-only", "--since", String(days)];
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;

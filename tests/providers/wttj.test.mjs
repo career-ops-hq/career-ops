@@ -341,6 +341,21 @@ try {
     fail(`wttj.fetch() blank filters → hitsPerPage=${blankFilter.jsonCalls[0].hitsPerPage}, filters=${JSON.stringify(blankFilter.jsonCalls[0].filters)}`);
   }
 
+  // A query whose match count passes its hit cap leaves the board partly read.
+  const short = await wttj.fetch(
+    { name: 'WTTJ', provider: 'wttj', wttj: { queries: ['x'], max_hits: 1 } },
+    mkCtx(ENV_OK, () => ({ hits: [mkHit('job-s', 'Product Manager')], nbHits: 450 })).ctx,
+  );
+  const whole = await wttj.fetch(
+    { name: 'WTTJ', provider: 'wttj', wttj: { queries: ['x'] } },
+    mkCtx(ENV_OK, () => ({ hits: [mkHit('job-w', 'Product Manager')], nbHits: 1 })).ctx,
+  );
+  if (short.truncated?.reason === 'hit-cap' && short.truncated.fetched === 1 && whole.truncated === undefined) {
+    pass('wttj.fetch() marks a query cut off by its hit cap as truncated, and a whole read as not');
+  } else {
+    fail(`wttj.fetch() truncation: short=${JSON.stringify(short.truncated)}, whole=${JSON.stringify(whole.truncated)}`);
+  }
+
   let longFilterErr = '';
   try {
     await wttj.fetch(

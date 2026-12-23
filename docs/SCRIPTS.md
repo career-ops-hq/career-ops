@@ -1287,6 +1287,8 @@ Defaults are unchanged, so a single-lane setup needs none of this. Note that the
 
 **Progress:** every 25 sources, and once at the end, the scan prints a line such as `[14:02:31] scan: 50/120 sources done` to stderr. It prints under `--quiet` too, so a long unattended scan never looks stalled, and it stays out of the `--json` receipt on stdout.
 
+**Core providers only:** `--core-only` reads every board through the zero-key providers in `providers/` alone: no enabled provider plugin from `config/plugins.yml` is imported or initialized, so an entry whose `provider:` names a plugin is reported as an unknown provider. Explore's free search over the saved boards runs with it.
+
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
 
 ---
