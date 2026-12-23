@@ -102,7 +102,16 @@ test('every path in the User Layer table is covered', () => {
   const rows = [...table.matchAll(/^\| `([^`]+)`/gm)].map((m) => m[1]);
   assert.ok(rows.length > 50, `read ${rows.length} rows from the table`);
 
-  const covered = backupPaths(join(tmp, 'none'));
+  // backupPaths() runs in this process, where CAREER_OPS_PROFILE would make it
+  // read the developer's own profile: clear it for the call.
+  const ambientProfile = process.env.CAREER_OPS_PROFILE;
+  delete process.env.CAREER_OPS_PROFILE;
+  let covered;
+  try {
+    covered = backupPaths(join(tmp, 'none'));
+  } finally {
+    if (ambientProfile !== undefined) process.env.CAREER_OPS_PROFILE = ambientProfile;
+  }
   const missing = rows
     // Files under templates/ are found by name, not by path (tests/backup.test.mjs).
     .filter((row) => !row.startsWith('templates/'))
