@@ -629,7 +629,7 @@ try {
     reader.releaseLock();
   }
   if (!streamDone && finishReason !== 'stop') throw new Error('Incomplete evaluation: stream ended before completion');
-  const reply = splitReasoning(answer);
+  const reply = splitReasoning(answer, { promptOpened: !reasoning.trim() });
   evaluationReasoning = [reasoning.trim(), reply.reasoning].filter(Boolean).join('\n\n');
   evaluationText = reply.answer.trim();
   if (!evaluationText) {

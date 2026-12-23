@@ -76,18 +76,38 @@ test('splitReasoning() takes the reasoning out of the reply', () => {
   for (const text of [
     ' Answer\n', 'Close it with `</think>`.', 'Use <think>x</think> here.',
     'Answer\n```xml\n<think>\nexample\n</think>\n```\nTail', 'Answer\n~~~\n</think>\n~~~\nTail',
+    'Answer: `literal\nclose </think> here\n`\nTail', 'Close it with ``</think> ` ``.',
+    'Answer\n\n<think>\nOr not.\n</think>',
   ]) {
     assert.deepEqual(splitReasoning(text), { reasoning: '', answer: text });
   }
+  assert.deepEqual(splitReasoning('Close it with </think> here.', { promptOpened: false }).answer, 'Close it with </think> here.');
   // Not text: String() would make "[object Object]" or "false" of it.
   for (const content of [undefined, null, false, ['Answer'], [{ type: 'text', text: 'Answer' }]]) {
     assert.deepEqual(splitReasoning(content), { reasoning: '', answer: '' });
   }
 });
 
+test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
+  for (const quoted of ['I end with `</think>` here.', '```\n</think>\n```', 'I write <think>x</think> tags.']) {
+    const reasoning = `${quoted}\n${DRAFT}`;
+    assert.deepEqual(splitReasoning(`<think>\n${reasoning}\n</think>\n\n${ANSWER}`), { reasoning, answer: ANSWER });
+  }
+  assert.deepEqual(splitReasoning('<think>I end with `</think>` here.'), { reasoning: 'I end with `</think>` here.', answer: '' });
+  // A fence or a backtick the reasoning never closes does not hide the real tag, with or
+  // without the opening one. So a fence is taken to be unclosed when another opens after it.
+  for (const [open, gap] of [['<think>', '\n</think>\n\n'], ['<think>', '</think>'], ['', '\n</think>\n\n']]) {
+    for (const reasoning of ['```\ndraft', 'Use ` here.']) {
+      const answer = '```html\n<p>`a`</p>\n```';
+      assert.deepEqual(splitReasoning(`${open}${reasoning}${gap}${answer}`), { reasoning, answer });
+    }
+  }
+});
+
 for (const [name, engine, reply] of [
   ['openai-eval, reasoning in its own field', 'openai', sse(delta({ reasoning_content: DRAFT }), delta({ content: ANSWER }), STOP)],
   ['openai-eval, reasoning in the content', 'openai', sse(delta({ content: `<think>\n${DRAFT}\n</think>\n\n${ANSWER}` }), STOP)],
+  ['openai-eval, a closing tag in the answer', 'openai', sse(delta({ reasoning_content: DRAFT }), delta({ content: `${ANSWER}\n\nSome models end with </think> here.` }), STOP)],
   ['ollama-eval, reasoning in the content', 'ollama', ndjson(`<think>\n${DRAFT}\n</think>\n\n${ANSWER}`)],
   ['ollama-eval, only the closing tag', 'ollama', ndjson(`${DRAFT}\n</think>\n\n${ANSWER}`)],
   ['openai-eval, only the closing tag, at the end of a line', 'openai', sse(delta({ content: `${DRAFT}</think>\n${ANSWER}` }), STOP)],
