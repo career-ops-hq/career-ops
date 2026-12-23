@@ -206,8 +206,10 @@ test("marker token matching prevents prefix collisions like kit-1 matching kit-1
   // Without a Report column it adds the link after a space.
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1 Report: [001](reports/001-acme.md).", "kit-1"), true);
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1-b Report: [001](reports/001-acme.md).", "kit-1"), false);
+  assert.equal(hasKitMarker("Application kit: kit-1  Re-eval 2026-12-20 (3.5→4.5)", "kit-1"), true);
   // A note that mentions the kit is not its marker.
   assert.equal(hasKitMarker("Duplicate of #7. Application kit: kit-1", "kit-1"), false);
+  assert.equal(hasKitMarker("Not this one; Application kit: kit-1 is for the other job", "kit-1"), false);
 });
 
 test("applicationDate uses the local calendar day for timestamped appliedAt values", () => {
@@ -546,31 +548,54 @@ test("finishing an interrupted save writes a report that has gone missing", asyn
   });
 });
 
-test("a report restored while a save is being finished is not replaced", async (t) => {
-  const kit = { id: "kit-restored", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
-  await withInterruptedSave(kit, async ({ altRoot, rows }) => {
-    const report = join(altRoot, "reports", "001-retry-co-2026-12-14.md");
-    await rm(report);
-    const write = fs.writeFileSync;
-    // Put back right before the save writes its own.
-    t.mock.method(fs, "writeFileSync", (file, ...rest) => {
-      if (String(file).includes("001-retry-co-2026-12-14.md")) write(report, "# The original\n");
-      return write(file, ...rest);
+// A volume without hard links refuses with a different code on each platform.
+const noHardLinks = (t) => t.mock.method(fs, "linkSync", () => { throw Object.assign(new Error("not supported"), { code: "EISDIR" }); });
+
+for (const hardLinks of [true, false]) {
+  const volume = hardLinks ? "" : ", on a volume without hard links";
+  test(`a report restored while a save is being finished is not replaced${volume}`, async (t) => {
+    const kit = { id: "kit-restored", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+    await withInterruptedSave(kit, async ({ altRoot, rows }) => {
+      const report = join(altRoot, "reports", "001-retry-co-2026-12-14.md");
+      await rm(report);
+      if (!hardLinks) noHardLinks(t);
+      const write = fs.writeFileSync;
+      // Put back right before the save writes its own.
+      t.mock.method(fs, "writeFileSync", (file, ...rest) => {
+        if (String(file).includes("001-retry-co-2026-12-14.md")) write(report, "# The original\n");
+        return write(file, ...rest);
+      });
+      await syncKitToTracker({ ...kit });
+      assert.equal(await readFile(report, "utf8"), "# The original\n");
+      assert.equal((await rows()).length, 1);
     });
-    await syncKitToTracker({ ...kit });
-    assert.equal(await readFile(report, "utf8"), "# The original\n");
-    assert.equal((await rows()).length, 1);
   });
-});
+}
 
 test("a missing report is written on a volume without hard links", async (t) => {
   const kit = { id: "kit-no-links", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
   await withInterruptedSave(kit, async ({ altRoot }) => {
-    await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"));
-    t.mock.method(fs, "linkSync", () => { throw Object.assign(new Error("not supported"), { code: "ENOTSUP" }); });
+    const report = join(altRoot, "reports", "001-retry-co-2026-12-14.md");
+    const original = await readFile(report, "utf8");
+    await rm(report);
+    noHardLinks(t);
     await syncKitToTracker({ ...kit });
+    assert.equal(await readFile(report, "utf8"), original);
     // No temporary file is left either.
     assert.deepEqual(await readdir(join(altRoot, "reports")), ["001-retry-co-2026-12-14.md"]);
+  });
+});
+
+test("finishing a save writes nothing in reports/ when its report is there", async (t) => {
+  const kit = { id: "kit-has-report", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ rows }) => {
+    const write = fs.writeFileSync;
+    t.mock.method(fs, "writeFileSync", (file, ...rest) => {
+      if (String(file).includes("001-retry-co-2026-12-14.md")) throw Object.assign(new Error("read-only"), { code: "EACCES" });
+      return write(file, ...rest);
+    });
+    await syncKitToTracker({ ...kit });
+    assert.equal((await rows()).length, 1);
   });
 });
 
@@ -794,12 +819,24 @@ test("a tracker without a Report column keeps the report of a finished save", as
   });
 });
 
+test("a link in the notes that is not to a report is not stored as the kit's report", async () => {
+  const kit = { id: "kit-receipt", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ additionsDir, trackerPath }) => {
+    await rm(additionsDir, { recursive: true });
+    const row = (notes) => `${NO_REPORT_COLUMN}| 7 | 2026-12-01 | Retry Co | Engineer | 3/5 | Evaluated | ❌ | ${notes} |\n`;
+    await writeFile(trackerPath, row("Expense report: [receipt](docs/r.pdf)."));
+    assert.equal((await syncKitToTracker({ ...kit })).reportLink, "");
+    await writeFile(trackerPath, row("Report: [005](reports/005-old.md). Expense report: [receipt](docs/r.pdf)."));
+    assert.equal((await syncKitToTracker({ ...kit })).reportLink, "[005](reports/005-old.md)");
+  });
+});
+
 test("a kit can be saved to a similar-title row of a tracker without a Report column", async () => {
   const kit = { id: "kit-no-column-similar", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 4 };
   await withInterruptedSave(kit, async ({ altRoot, additionsDir, trackerPath, reports, rows }) => {
     await rm(additionsDir, { recursive: true });
     await rm(join(altRoot, "reports"), { recursive: true });
-    await writeFile(trackerPath, `${NO_REPORT_COLUMN}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | Existing |\n`);
+    await writeFile(trackerPath, `${NO_REPORT_COLUMN}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | Existing. Report: [005](reports/005-old.md). |\n`);
     for (const attempt of ["first save", "saved again"]) {
       const { rowNum, reportLink } = await syncKitToTracker({ ...kit });
       const [report, ...extra] = await reports();

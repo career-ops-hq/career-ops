@@ -102,11 +102,9 @@ export function writeAtomicBatch(
   }
 }
 
-/**
- * Write a file only if there is none. One that appears at the last moment is
- * kept, and a write that is cut short leaves no half-written file.
- */
+/** Write a file only if there is none. One that appears at the last moment is kept. */
 function writeIfMissing(filePath: string, content: string) {
+  if (fs.existsSync(filePath)) return;
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
@@ -115,8 +113,8 @@ function writeIfMissing(filePath: string, content: string) {
     try {
       fs.linkSync(tmp, filePath);
     } catch (err: any) {
-      if (!["EPERM", "ENOTSUP", "ENOSYS", "EXDEV"].includes(err?.code)) throw err;
-      // A volume without hard links.
+      if (err?.code === "EEXIST") throw err;
+      // A volume without hard links: which code it gives differs by platform.
       fs.copyFileSync(tmp, filePath, fs.constants.COPYFILE_EXCL);
     }
   } catch (err: any) {
@@ -163,12 +161,12 @@ export function kitMarker(id: string) {
 
 export function hasKitMarker(notes: string, id: string): boolean {
   const target = kitMarker(id);
-  // The marker starts a "; " entry, but merge-tracker can add text right after it
-  // (". Re-eval ...", " Report: ..."). So it ends where the id does: at the first
-  // character an id cannot have.
+  // The marker is a "; " entry of its own, but merge-tracker and dedup-tracker can
+  // add a sentence, a report link or a re-evaluation right after it. Any other text
+  // there makes it a note about the kit.
   return String(notes || "").split(";").some((entry) => {
     const text = entry.trim();
-    return text.startsWith(target) && !/^[A-Za-z0-9-]/.test(text.slice(target.length));
+    return text.startsWith(target) && /^(?:$|\.|\s+(?:Report: \[|Re-eval ))/.test(text.slice(target.length));
   });
 }
 
@@ -368,8 +366,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // merge as a re-evaluation of the first. An addition the merge refuses
     // leaves no row, and the kit is then saved as new below.
     // With several waiting, the row keeps the report of the last one merged, so
-    // every missing report is put back. It stays when the merge refuses its
-    // addition: the addition still links to it, and can be merged later.
+    // every missing report is put back. It stays when no row comes of it: an
+    // addition the merge refuses still links to it, and can be merged later.
     for (const { date, link } of waiting) writeIfMissing(path.join(root, link), reportFor(date));
     await mergeAdditions();
     // As after a first save, the marker alone decides: the merge may have used a
@@ -380,9 +378,11 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   if (selected) {
     const rowNum = selected.number;
-    // With no Report column the link is in the notes, the newest one last.
+    // With no Report column the link is in the notes, the newest one last. Only a
+    // link to a report has a number.
     const { markedNotesReportLinks } = await loadTrackerParse();
-    const report: string = selected.report || markedNotesReportLinks(selected.notes).at(-1)?.link || "";
+    const report: string = selected.report || markedNotesReportLinks(selected.notes)
+      .filter((field: { reportNumber: unknown }) => field.reportNumber != null).at(-1)?.link || "";
     const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
     const statusRes = await markKitRow(selected, marker, today);
