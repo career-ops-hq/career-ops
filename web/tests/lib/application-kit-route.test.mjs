@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
@@ -621,6 +621,42 @@ test("a finished save stores the report its row links to", async () => {
     const [row, ...others] = await rows();
     assert.equal(others.length, 0);
     assert.match(row, /002-retry-co-2026-12-14\.md/);
-    assert.match(reportLink, /002-retry-co-2026-12-14\.md/);
+    assert.equal(reportLink, "reports/002-retry-co-2026-12-14.md");
+  });
+});
+
+test("finishing two interrupted saves writes both missing reports, each with its own date", async () => {
+  const kit = { id: "kit-two-missing", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, additionsDir, reports, rows }) => {
+    const first = await readFile(join(additionsDir, "001-retry-co.tsv"), "utf8");
+    await writeFile(
+      join(additionsDir, "002-retry-co.tsv"),
+      first.replaceAll("001", "002").replaceAll("2026-12-14", "2026-12-15").replace("\n1\t", "\n2\t"),
+    );
+    await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"));
+    const { reportLink } = await syncKitToTracker({ ...kit, appliedAt: "2026-12-16" });
+    assert.equal(reportLink, "reports/002-retry-co-2026-12-15.md");
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md", "002-retry-co-2026-12-15.md"]);
+    assert.match(await readFile(join(altRoot, reportLink), "utf8"), /\*\*Date:\*\* 2026-12-15/);
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("a save stops before writing anything when the waiting additions cannot be listed", async (t) => {
+  const kit = { id: "kit-unlisted", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ additionsDir, reports, waiting, rows }) => {
+    const readdirSync = fs.readdirSync;
+    const listing = t.mock.method(fs, "readdirSync", (dir, ...args) => {
+      if (dir === additionsDir) throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
+      return readdirSync(dir, ...args);
+    });
+    await assert.rejects(syncKitToTracker({ ...kit }), /EMFILE/);
+    listing.mock.restore();
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    assert.deepEqual(await waiting(), ["001-retry-co.tsv"]);
+    assert.equal((await rows()).length, 0);
+
+    const { reportLink } = await syncKitToTracker({ ...kit });
+    assert.equal(reportLink, "reports/001-retry-co-2026-12-14.md");
   });
 });

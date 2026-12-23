@@ -198,22 +198,28 @@ export function applicationDate(appliedAt: unknown) {
 }
 
 /**
- * The tracker addition an earlier save of this kit left waiting. That save
+ * The tracker additions earlier saves of this kit left waiting. Such a save
  * wrote its report and its addition, then stopped before the merge took them.
- * A file that cannot be read is left to merge-tracker, which reports it.
+ * A file that cannot be read is left to merge-tracker, which reports it. A
+ * folder that cannot be listed fails the save: it may hold one of them.
  */
-function waitingAddition(additionsDir: string, id: string) {
+function waitingAdditions(additionsDir: string, id: string) {
   let files: string[] = [];
-  try { files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv")); } catch {}
+  try {
+    files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv"));
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  const waiting: { date: string; link: string }[] = [];
   for (const file of files) {
     let content = "";
     try { content = fs.readFileSync(path.join(additionsDir, file), "utf8"); } catch {}
     const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
     const [, date, , , , , , report = "", notes = ""] = row.split("\t");
     const link = report.match(/^\[\d+\]\((reports\/[^/\\()]+\.md)\)$/)?.[1];
-    if (link && hasKitMarker(notes, id)) return { date, link };
+    if (link && hasKitMarker(notes, id)) waiting.push({ date, link });
   }
-  return null;
+  return waiting;
 }
 
 export async function syncKitToTracker(kit: any, kitFile?: string) {
@@ -278,14 +284,18 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   // Read before the tracker, so an addition another merge takes in between is
   // seen in one of the two.
   const additionsDir = path.join(root, "batch", "tracker-additions");
-  const waiting = waitingAddition(additionsDir, String(kit.id));
+  const waiting = waitingAdditions(additionsDir, String(kit.id));
   let selected = findRow();
-  if (!selected && waiting) {
+  if (!selected && waiting.length) {
     // Finish the save that was cut short. A second report and addition would
     // merge as a re-evaluation of the first. An addition the merge refuses or
     // skips leaves no row, and the kit is then saved as new below.
-    const reportPath = path.join(root, waiting.link);
-    if (!fs.existsSync(reportPath)) writeAtomicBatch([{ path: reportPath, content: reportFor(waiting.date) }]);
+    // With several waiting, the row keeps the report of the last one merged, so
+    // every missing report is put back.
+    const missing = waiting
+      .map(({ date, link }) => ({ path: path.join(root, link), content: reportFor(date) }))
+      .filter((report) => !fs.existsSync(report.path));
+    if (missing.length) writeAtomicBatch(missing);
     await mergeAdditions();
     // As after a first save, the marker alone decides: the merge may have used a
     // row whose title is similar, not equal.
@@ -295,7 +305,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   if (selected) {
     const rowNum = selected.number;
-    const reportLink = waiting && selected.report.includes(waiting.link) ? waiting.link : selected.report;
+    const { report } = selected;
+    const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
     const statusRes = await runSetStatus([
       "--row",
