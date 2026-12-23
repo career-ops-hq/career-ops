@@ -101,7 +101,9 @@ function urlPattern(value) {
 function restoreUrl(text, { placeholder, original }) {
   const bare = normalizeUrl(original);
   // With the slash in front of it: "/jane/?view=full" is not "/jane?view=full".
-  const query = /\/*[?#].*$/.exec(original)?.[0] ?? '';
+  let cut = original.search(/[?#]/);
+  while (cut > 0 && original[cut - 1] === '/') cut -= 1;
+  const query = cut < 0 ? '' : original.slice(cut);
   const find = new RegExp(`(${URL_PREFIX})${urlPattern(placeholder)}(?=(\\/)?)`, 'gi');
   return text.replace(find, (match, prefix, slash, offset) => {
     // A placeholder with no scheme gets the configured one, unless it is part of a longer address
