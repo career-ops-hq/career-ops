@@ -5637,7 +5637,8 @@ async function main() {
   }
   const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
-  const indexPlan = buildIndexSearches(config, { firstSeenSince: resolveFirstSeenSince(indexState.lastBuiltAt) });
+  const indexSharedSince = resolveFirstSeenSince(indexState.lastBuiltAt);
+  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince });
   // Each search from where it stands: its own bound, and the cursor of a read
   // a scan cut short (lib/career-ops-index.mjs planIndexResume).
   const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
@@ -6903,6 +6904,19 @@ async function main() {
     const owner = statOf(offer);
     if (owner) { owner[column]++; owner.passed--; }
   }
+  // Map offers --verify could not decide: checked again on the next scans
+  // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
+  // Before the wait for the held list's lock: a scan stopped there has saved
+  // them, and what another scan saves in that time is not replaced.
+  if (!dryRun && indexRecheck) {
+    try {
+      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
+      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
+    } catch (err) {
+      indexRecheckFailed = true;
+      console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
+    }
+  }
   // The Map's offers past index_per_company: kept for --index-held-add, never
   // dropped (the Map only sends what is new since the last read).
   // An offer held by an earlier scan can come back in a later one (a search
@@ -6936,17 +6950,15 @@ async function main() {
   }));
   // Only a list with offers this scan held back has to be read again.
   const indexHeldLost = !indexHeldSaved && indexHeldJobs.length > 0;
-  // Map offers --verify could not decide: checked again on the next scans
-  // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
-  // After the held list: when that was not saved, no offer leaves this list, as
-  // one of them may have been held back, and this read is asked for again.
-  if (!dryRun && indexRecheck) {
+  // One of the offers this scan took off the recheck list may be one it held
+  // back. With the held list not saved, they go back on, and this read is asked
+  // for again. Onto the file as it is now: another scan may have added its own.
+  if (indexHeldLost && indexRecheck) {
     try {
-      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
-      const next = nextIndexRecheck(indexRecheck, undecided, date);
-      const listed = new Set(next.map((row) => row.url));
-      const kept = indexHeldLost ? indexRecheck.filter((row) => !listed.has(row.url)) : [];
-      saveIndexRecheck(DATA_ROOT, [...kept, ...next]);
+      const current = loadIndexRecheck(DATA_ROOT);
+      const listed = new Set(current.map((row) => row.url));
+      const back = indexRecheck.filter((row) => !listed.has(row.url));
+      if (back.length > 0) saveIndexRecheck(DATA_ROOT, [...back, ...current]);
     } catch (err) {
       indexRecheckFailed = true;
       console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
@@ -6967,9 +6979,10 @@ async function main() {
       // saved its own since this one started. A place this scan read and did not
       // use (ahead of the clock) counts as none. This scan's go first, as the
       // file holds a limited number and keeps the first ones.
-      // One date for all searches covers these, unless it is ahead of the clock
-      // and was not used.
+      // One date for all searches covers these, unless it was ahead of the clock
+      // when this scan started, and so not used. The clock may have passed it since.
       const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
+      const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
       const stored = { ...searches };
       for (const search of indexPlan.searches) {
         const key = indexSearchKey(search);
@@ -6977,7 +6990,7 @@ async function main() {
         if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
       }
       const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if ((searches || resolveFirstSeenSince(lastBuiltAt) !== lastBuiltAt) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      if ((searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
