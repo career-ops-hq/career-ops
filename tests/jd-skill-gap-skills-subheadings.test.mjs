@@ -66,6 +66,18 @@ test('a job entry below level 3 under a mixed heading stays resume prose', () =>
   assert.deepEqual(result.supportedByResume, ['Kubernetes']);
 });
 
+test('a job entry that says "Skills" does not keep its own sub-headings in the section', () => {
+  const cv = '## Skills and Experience\n\nPython\n\n### Skills Alliance -- Remote\n\n#### Platform\n\n- Ran Kubernetes\n';
+  const result = classifySkillGaps(['Python', 'Kubernetes'], cv);
+  assert.deepEqual(result.existing, ['Python']);
+  assert.deepEqual(result.supportedByResume, ['Kubernetes']);
+});
+
+test('a skills heading with a dash still lists its skills', () => {
+  assert.deepEqual(classifySkillGaps(['Kubernetes'], '## Skills\n\n### Skills — Backend\n\nKubernetes\n').existing, ['Kubernetes']);
+  assert.deepEqual(classifySkillGaps(['Python'], '## Skills — Technical\n\n### Languages\n\nPython\n').existing, ['Python']);
+});
+
 test('a deeper heading that names another CV section ends the skills section', () => {
   for (const heading of [
     'Experience', '**Experience**', 'Employment History', 'Projects', 'Berufserfahrung', 'Experiencia Laboral',

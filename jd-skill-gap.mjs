@@ -928,6 +928,17 @@ function isSkillsHeading(line, underSkillsSection = false) {
 }
 
 /**
+ * Whether a heading is a job entry (`### Company — Location`) at level 3 or
+ * deeper. parseCompanyHeading() reads level 3 only, and a job entry can sit
+ * deeper under a skills heading ("#### Acme -- Remote").
+ * @param {string} line
+ */
+function isJobEntry(line) {
+  const heading = normalizePandocLine(line);
+  return /^ {0,3}#{3,}(?!#)/.test(heading) && Boolean(parseCompanyHeading(heading.replace(/^ {0,3}#+/, '###')));
+}
+
+/**
  * Whether a heading below a skills heading leaves it: a job entry
  * (`### Company — Location`), or another CV section by name ("###### Experience"
  * under "##### Skills"). "Languages" or "Infrastructure" is a group of skills.
@@ -935,9 +946,7 @@ function isSkillsHeading(line, underSkillsSection = false) {
  */
 function startsOtherSection(line) {
   const heading = normalizePandocLine(line);
-  // parseCompanyHeading() reads level 3 only, and a job entry can sit deeper
-  // under the skills heading ("#### Acme -- Remote").
-  if (parseCompanyHeading(heading.replace(/^ {0,3}#+/, '###'))) return true;
+  if (isJobEntry(line)) return true;
   // "### Projects:" and "### Projects ###" name the Projects section too.
   const title = toPlainText(heading.replace(/^ {0,3}#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, '').replace(/\s+#+\s*$/, ''))
     .replace(/\s*:\s*$/, '');
@@ -975,6 +984,11 @@ function splitSkillsSection(cvText) {
       }
       inSkills = skillsHeading;
       if (skillsHeading && !isSubHeading) skillsLevel = level;
+      // "### Skills Alliance -- Remote" reads as both a skills heading and a job
+      // entry, so it keeps the rule from before sub-headings were read: the next
+      // heading of any level ends its section. The job's own sub-headings are
+      // not listed skills, and "### Skills — Backend" still lists its own.
+      if (skillsHeading && isJobEntry(line)) skillsLevel = 0;
       // A skills heading itself belongs to neither side.
       if (!skillsHeading) prose.push(line);
       continue;
