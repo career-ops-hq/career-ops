@@ -139,7 +139,7 @@ A worker that was already saving its result when the stop came tries to finish t
 - `paused_rate_limit` is skipped until you resume it with `--resume-paused`.
 - `needs_confirmation` is skipped: evaluate the posting in a session and answer its question there. `./batch/batch-runner.sh --status` shows the question.
 
-If the result cannot be written to `batch-state.tsv`, the runner prints a warning and keeps it in `batch-state-recovery.d/`. The next normal run reads it back in first; until then `--status` shows the offer's earlier status, without the question. If that write fails too, or the worker is killed first, the result is not recorded. The offer then keeps its earlier status, and a restart goes by that one.
+If the result cannot be written to `batch-state.tsv`, the runner prints a warning and keeps it in `batch-state-recovery.d/`. The next normal run tries to read it back in before it starts any offer, and warns if it cannot. Until that works, the offer keeps its earlier status: `--status` shows that one, and a restart goes by it, so clear up the warning first if you want to keep the result. If the recovery file cannot be written either, or the worker is killed first, the result is not recorded and the offer simply keeps its earlier status.
 
 `paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. Resume those rows explicitly after the limit resets:
 
