@@ -90,6 +90,24 @@ test('a deeper heading that names another CV section ends the skills section', (
   }
 });
 
+test('a sub-heading that does not name a group of skills ends the section', () => {
+  for (const heading of [
+    'Projects (selected)', '1. Projects', 'Education & Training', 'Certifications and Licenses',
+    '教育背景：', '项目：', 'Notes', 'Volunteering', 'Kubernetes Migration Project',
+  ]) {
+    const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
+    assert.deepEqual(result.existing, ['Python'], heading);
+    assert.deepEqual(result.supportedByResume, ['Kubernetes'], heading);
+  }
+});
+
+test('a group of skills may be named in parts', () => {
+  for (const heading of ['Cloud & DevOps', 'Frontend / Backend', 'Languages (proficient)', 'Python & Go', 'Languages and Frameworks', '**Databases**', 'CI/CD']) {
+    const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
+    assert.deepEqual(result.existing, ['Python', 'Kubernetes'], heading);
+  }
+});
+
 test('a name-and-title line with "Skills" in it does not swallow the CV', () => {
   const cv = `# Jane Example, Soft Skills Trainer\n\n${EXPERIENCE}`;
   const result = classifySkillGaps(['Terraform'], cv);

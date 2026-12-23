@@ -939,18 +939,43 @@ function isJobEntry(line) {
 }
 
 /**
- * Whether a heading below a skills heading leaves it: a job entry
- * (`### Company — Location`), or another CV section by name ("###### Experience"
- * under "##### Skills"). "Languages" or "Infrastructure" is a group of skills.
+ * A heading's plain title: no hashes, Pandoc attributes, closing hashes or
+ * trailing colon ("### Projects:", "### 项目：", "### Projects ###").
  * @param {string} line
  */
-function startsOtherSection(line) {
-  const heading = normalizePandocLine(line);
-  if (isJobEntry(line)) return true;
-  // "### Projects:" and "### Projects ###" name the Projects section too.
-  const title = toPlainText(heading.replace(/^ {0,3}#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, '').replace(/\s+#+\s*$/, ''))
-    .replace(/\s*:\s*$/, '');
-  return isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title));
+function headingTitle(line) {
+  return toPlainText(normalizePandocLine(line).replace(/^ {0,3}#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, '').replace(/\s+#+\s*$/, ''))
+    .replace(/\s*[:：]\s*$/, '');
+}
+
+// The names a CV gives a group of skills under its skills heading
+// ("### Languages", "#### Cloud & DevOps"). English only: a group named in
+// another language ends the section, as every heading did before.
+const SKILL_GROUP_NAMES = new Set([
+  'languages', 'programming languages', 'frameworks', 'libraries', 'tools', 'tooling',
+  'technologies', 'tech stack', 'stack', 'platforms', 'databases', 'data', 'data engineering',
+  'data science', 'cloud', 'infrastructure', 'devops', 'ci/cd', 'frontend', 'front-end',
+  'front end', 'backend', 'back-end', 'back end', 'mobile', 'web', 'testing', 'messaging',
+  'streaming', 'observability', 'monitoring', 'security', 'networking', 'machine learning',
+  'ml', 'ai', 'analytics', 'operating systems', 'version control', 'scripting',
+]);
+
+/**
+ * Whether a heading below a skills heading names a group of its skills, and so
+ * keeps the section open: every part of its title ("Cloud & DevOps", "Python /
+ * Go", "Languages (proficient)") is a group name or a skill. Anything else ends
+ * the section, as every heading did before sub-headings were read: "Projects
+ * (selected)", "Education & Training", a job entry, a name this list lacks.
+ * @param {string} line
+ */
+function isSkillGroupHeading(line) {
+  if (isJobEntry(line)) return false;
+  const title = headingTitle(line).replace(/\s*[(（][^)）]*[)）]$/, '').trim();
+  if (!title || isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title))) return false;
+  if (SKILL_GROUP_NAMES.has(title.toLowerCase())) return true;
+  const parts = title.split(/\s*(?:[,/&+|·;]|\band\b)\s*/i).filter(Boolean);
+  return parts.length > 0 && parts.every((part) => SKILL_GROUP_NAMES.has(part.toLowerCase())
+    || extractSkills(part).has(canonicalize(part)));
 }
 
 /**
@@ -959,8 +984,8 @@ function startsOtherSection(line) {
  * skills heading contributes its section, up to the next heading that is not a
  * sub-heading of it, so a CV with both "## Core Skills" and "## Technical
  * Platforms & Tools" counts both, and "### Languages" under "## Skills" stays
- * inside. A sub-heading that starts something else still ends the section
- * (startsOtherSection()), and a level-1 heading has no sub-headings: it is
+ * inside. Only a sub-heading that names a group of skills stays inside
+ * (isSkillGroupHeading()), and a level-1 heading has no sub-headings: it is
  * usually the candidate's name and title, and every later section sits below it.
  * @param {string} cvText
  * @returns {{namedSkillsText: string, proseText: string}}
@@ -977,7 +1002,7 @@ function splitSkillsSection(cvText) {
     if (skillsHeading || ANY_HEADING_RE.test(line)) {
       const level = line.match(/^#+/)[0].length;
       const isSubHeading = inSkills && skillsLevel >= 2 && level > skillsLevel;
-      if (isSubHeading && !skillsHeading && !startsOtherSection(line)) {
+      if (isSubHeading && !skillsHeading && isSkillGroupHeading(line)) {
         // "### Python" can name a skill itself.
         named.push(line);
         continue;
