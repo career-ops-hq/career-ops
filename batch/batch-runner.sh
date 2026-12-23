@@ -1250,7 +1250,8 @@ is_rate_limit_log() {
 # resets Dec 29, 9am" or "You've reached your Fable limit". The name changes
 # with the plan and the model, so the check matches the start of the line,
 # not a list of names, and stops at a "." or "!" so it cannot run into the
-# next sentence. The apostrophe may be straight or curly. The other lines
+# next sentence. A model's version may hold a "." of its own ("Opus 5.5
+# requires usage credits"). The apostrophe may be straight or curly. The other lines
 # are Claude Code's messages for running out of usage credits, including the
 # one a headless run gets when switching models needs a confirmation nobody
 # can give. A spend cap, a team budget or used-up credits clears only when
@@ -1264,7 +1265,7 @@ is_session_limit_log() {
     -e '^You.{0,3}ve (hit|reached) your [^.!]{0,40}(limit|budget)' \
     -e '^You.{0,3}re out of (usage credits|extra usage)' \
     -e '^Your org is out of usage' \
-    -e '^(Fable|Haiku|Mythos|Opus|Sonnet)[^.!]{0,20} requires usage credits' \
+    -e '^(Fable|Haiku|Mythos|Opus|Sonnet)([^.!]|[0-9]\.[0-9]){0,20} requires usage credits' \
     -e 'uses usage credits, and the prompt to confirm' \
     "$log_file"
 }

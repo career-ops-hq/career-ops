@@ -174,6 +174,8 @@ test('only a Claude Code session or usage limit counts as a session limit', () =
     ["You're out of extra usage", true],
     ['Your org is out of usage', true],
     ['Fable 5 requires usage credits.', true],
+    ['Opus 5.5 requires usage credits.', true],
+    ['Opus 5. Fast mode requires usage credits.', false],
     ['Fable limit reached · continuing on Opus uses usage credits, and the prompt to confirm went unanswered', true],
     ['You’ve hit your limit · resets Dec 29, 9am (Europe/Berlin) · progress saved', true],
     ['Error: tool crashed\r\nYou\'ve hit your Opus limit · resets Dec 29, 9am (Asia/Tokyo)\r\n', true],
