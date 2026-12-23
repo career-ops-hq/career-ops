@@ -59,7 +59,14 @@ function withInbox(files, body) {
   return body(dir);
 }
 const validate = (dir) => validateRegistry({ root: dir, today: TODAY });
-const at = (findings) => findings.map((f) => `${f.file.replace(`${INBOX_DIR}/`, '')}:${f.line}: ${f.message}`);
+// The cross-ATS slug-collision aggregate the validator now emits on the
+// committed registry (seeds/employers-validate.mjs) is a known, stable
+// warning, not a finding this suite is about; everything else must still
+// match exactly.
+const SLUG_COLLISION = /board slug\(s\) appear on more than one ATS under different employer names/;
+const at = (findings) => findings
+  .filter((f) => !SLUG_COLLISION.test(f.message))
+  .map((f) => `${f.file.replace(`${INBOX_DIR}/`, '')}:${f.line}: ${f.message}`);
 
 const NEW = [
   { ats: 'greenhouse', board: 'acmerobotics', name: 'Acme Robotics', website: 'acmerobotics.example' },
@@ -203,7 +210,10 @@ test('a valid inbox passes, with no warning, and the CLI reports it', () => with
 test('a pull request that only adds an inbox file passes --base against the registry it targets', () => withInbox({ [`${DATE}-octocat.ndjson`]: UNLISTED }, (dir) => {
   const r = run(dir, ['--base', ROOT]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '');
+  // The only stderr the committed registry may bring along is the known
+  // cross-ATS slug-collision aggregate; an inbox-only PR adds nothing else.
+  const rest = r.stderr.split('\n').filter(Boolean).filter((l) => !SLUG_COLLISION.test(l));
+  assert.deepEqual(rest, []);
 }));
 
 test('the registry without inbox/ is valid: the directory is optional', () => {
@@ -379,7 +389,7 @@ test('in GitHub Actions, inbox errors are annotations and the summary counts the
   assert.equal(r.status, 1);
   assert.ok(r.stdout.includes(`::error file=employers/inbox/${DATE}-octocat.ndjson,line=2::unknown key "foo"`), r.stdout);
   assert.ok(r.stdout.includes(`::warning file=employers/inbox/${DATE}-octocat.ndjson,line=3::1 board is already in the registry`), r.stdout);
-  assert.match(readFileSync(summary, 'utf8'), /\*\*Failed\*\*: 1 error, 1 warning\./);
+  assert.match(readFileSync(summary, 'utf8'), /\*\*Failed\*\*: 1 error, 2 warnings\./);
 }));
 
 test('the step summary of a valid registry with an inbox says how many boards wait in it', () => {

@@ -58,9 +58,12 @@ test('an open posting reads as its description, under the header the page shows'
   assert.equal(jd.text, `${HEADER}\n\n${BODY}`);
 });
 
-test('a closed posting keeps its description and says it is closed', () => {
+test('a closed posting is a structured closure, with its description kept for the archive', () => {
   const jd = normalizeUltiproJob(page(record({ OpportunityIsClosed: true, PublishingStatus: 4 })), ID, DETAIL);
-  assert.equal(jd.text, `${HEADER}\nApplications closed (OpportunityIsClosed: true)\n\n${BODY}`);
+  assert.equal(jd.closed, true);
+  assert.equal(jd.text, '');
+  assert.equal(jd.evidence, 'UKG OpportunityIsClosed: true');
+  assert.equal(jd.closedPostingText, `${HEADER}\n\n${BODY}`);
 });
 
 test('part time reads as such, and fields the record leaves empty stay out of the header', () => {
@@ -141,7 +144,9 @@ test("the board's pages read, with braces and escaped quotes in the description 
   const open = normalizeUltiproJob(fixture('ultipro-detail-open.html'), ID, DETAIL);
   assert.equal(open.text, 'Job type: Full time\nJob category: Store\nPosted: 2026-10-09\nReq ID: STORE001234\n\nHelp guests {in store} and online, and keep the "back room" tidy.');
   const closed = normalizeUltiproJob(fixture('ultipro-detail-closed.html'), ID, DETAIL);
-  assert.match(closed.text, /\nApplications closed \(OpportunityIsClosed: true\)\n\nHelp guests \{in store\}/);
+  assert.equal(closed.closed, true);
+  assert.equal(closed.text, '');
+  assert.match(closed.closedPostingText, /\n\nHelp guests \{in store\}/);
 });
 
 test("no JD from the empty page, the internal-only page, another posting's record or a broken one", () => {

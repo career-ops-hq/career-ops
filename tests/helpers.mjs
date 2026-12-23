@@ -54,6 +54,10 @@ process.env.CAREER_OPS_BROWSER_AUTODETECT = '';
 // the tracker override above. A test that wants the painter sets it itself.
 process.env.CAREER_OPS_PDF_SHARED = '';
 
+// The PDF index outranks a fixture's own root too. With it set in the shell,
+// the render suites appended their fixture rows to the developer's index.
+process.env.CAREER_OPS_PDF_INDEX = '';
+
 // The same rule for the data root itself, which is where everything else a
 // script reads and writes is resolved from (#5113). Left alone, the suite ran
 // against whatever the shell pointed at: with CAREER_OPS_ROOT exported the way
@@ -281,9 +285,13 @@ export const NODE_TEST_BUDGET_FACTOR = process.platform === 'win32' ? 8 : 4;
 /**
  * Suites whose own work is slow, as a multiple of the default node:test budget.
  * employers-fold validates copies of the whole employer registry (about 50s
- * alone), so a pool of busy cores pushes it past 120s.
+ * alone), so a pool of busy cores pushes it past 120s. scan-career-ops-index
+ * runs scan.mjs in a child process for each of its 35 cases (about 60s alone).
  */
-const SLOW_NODE_TEST_MULTIPLIER = new Map([['tests/employers-fold.test.mjs', 3]]);
+const SLOW_NODE_TEST_MULTIPLIER = new Map([
+  ['tests/employers-fold.test.mjs', 3],
+  ['tests/scan-career-ops-index.test.mjs', 3],
+]);
 
 /**
  * The budget in ms for one node:test suite.

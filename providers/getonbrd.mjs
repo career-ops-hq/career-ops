@@ -4,7 +4,8 @@
 // Get on Board provider — board-wide category feeds
 // (https://www.getonbrd.com/api/v0/categories/{category}/jobs). Public,
 // zero-auth JSON:API. `expand[]=company` embeds the company so its name is
-// available at the list level. The broad category feed is fetched (not the
+// available at the list level; `expand[]=location_tenants` embeds the
+// countries a `remote_local` posting is restricted to. The broad category feed is fetched (not the
 // server-side ?query= search, which requires a query and narrows results) so
 // scan.mjs's title_filter can gate on the configured titles instead. Pages are
 // fetched until one comes back short/empty or the page cap is reached (default
@@ -104,14 +105,19 @@ function resolveMaxPages(entry) {
  *               the dedup key and is display-only (never server-fetched here).
  *   - company:  `attributes.company.data.attributes.name` (from `expand[]=company`),
  *               falling back to the portal entry name, then "Get on Board".
- *   - location: "Remote" when `attributes.remote` is true, else the joined
+ *   - location: "Remote" when `attributes.remote` is true; a `remote_local`
+ *               posting (remote for residents only) becomes
+ *               "Remote (local: <countries>)" from `attributes.location_tenants`
+ *               (sorted, deduped), or "Remote (local)" when none is embedded.
+ *               Otherwise the joined
  *               `attributes.countries` (an array of country names in the live
  *               API; a plain string is tolerated for older payloads).
+ *   - locations: those `remote_local` countries as an array (omitted when empty).
  *   - postedAt: `attributes.published_at` (epoch SECONDS) → epoch ms (omitted when absent).
  *
  * @param {any} j
  * @param {string} [fallbackCompany]
- * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number } | null}
+ * @returns {{ title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number } | null}
  */
 export function normalizeGetonbrdJob(j, fallbackCompany) {
   if (!j || typeof j !== 'object' || !j.attributes || typeof j.attributes !== 'object') return null;
@@ -140,8 +146,21 @@ export function normalizeGetonbrdJob(j, fallbackCompany) {
   // `attributes.countries` is an array of country names in the live API (e.g.
   // ["Chile"]); older/edge payloads may send a plain string. Handle both.
   let location = '';
+  /** @type {string[]} */
+  let locations = [];
   if (attr.remote === true) {
-    location = 'Remote';
+    if (attr.remote_modality === 'remote_local') {
+      const tenants = Array.isArray(attr.location_tenants?.data) ? attr.location_tenants.data : [];
+      // Sorted so tenant order never changes the label: scan.mjs's location
+      // dedup key does not split on commas.
+      locations = [...new Set(tenants
+        .map((t) => t?.attributes?.name)
+        .filter((n) => typeof n === 'string' && n.trim())
+        .map((n) => n.trim()))].sort();
+      location = locations.length ? `Remote (local: ${locations.join(', ')})` : 'Remote (local)';
+    } else {
+      location = 'Remote';
+    }
   } else if (Array.isArray(attr.countries)) {
     location = attr.countries
       .filter((c) => typeof c === 'string' && c.trim())
@@ -151,8 +170,9 @@ export function normalizeGetonbrdJob(j, fallbackCompany) {
     location = attr.countries.trim();
   }
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number }} */
+  /** @type {{ title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number }} */
   const job = { title, url, company, location };
+  if (locations.length) job.locations = locations;
   // `attributes.published_at` is epoch SECONDS → convert to ms (omitted when absent).
   if (Number.isFinite(attr.published_at) && attr.published_at > 0) job.postedAt = attr.published_at * 1000;
   return job;
@@ -175,7 +195,7 @@ export default {
       const base = assertGetonbrdUrl(feedBase(category));
 
       for (let page = 1; page <= maxPages; page++) {
-        const url = `${base}?per_page=${PER_PAGE}&expand[]=company&page=${page}`;
+        const url = `${base}?per_page=${PER_PAGE}&expand[]=company&expand[]=location_tenants&page=${page}`;
         // redirect:'error' prevents SSRF via server-side redirects
         const json = await ctx.fetchJson(url, { redirect: 'error' });
         if (!json || !Array.isArray(json.data)) {

@@ -20,6 +20,7 @@ import {
   buildScanCommand,
   claimDueJob,
   claimManualJob,
+  completionOutput,
   enqueueDueJobs,
   executeJob,
   extractRolesFound,
@@ -1172,6 +1173,53 @@ test("a resolver outage is an incomplete sweep, and a missed checkpoint does not
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+test("a stop that the next run resumes exits 0, and a failure with no resume is rejected and still throws", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-exit-"));
+  writePortals(temp);
+  const job = { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" };
+  const claim = { job };
+  const scan = (parsed) =>
+    executeJob(temp, job, { spawnFn: () => ({ status: 0, stdout: JSON.stringify(parsed), stderr: "" }) });
+  try {
+    const outage = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: true });
+    const stopped = completionOutput(claim, outage);
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.jobId, JOB_ID);
+    assert.equal(stopped.state, "failed");
+
+    const early = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: true });
+    assert.equal(completionOutput(claim, early).status, "stopped");
+
+    const noResume = scan({ stoppedByOutage: true, saved: true, postingsKept: 4, outageCheckpointWritten: false });
+    assert.throws(() => completionOutput(claim, noResume), /Resolver stopped the sweep/);
+
+    const earlyNoResume = scan({ stoppedEarly: true, saved: true, postingsKept: 2, checkpointAvailable: false });
+    assert.throws(() => completionOutput(claim, earlyNoResume), /Sweep stopped before it finished/);
+
+    const crashed = executeJob(temp, job, { spawnFn: () => ({ status: 1, stdout: "", stderr: "boom", error: undefined }) });
+    assert.throws(() => completionOutput(claim, crashed));
+
+    assert.equal(completionOutput(claim, { state: "success", message: "ok", rolesFound: 1 }).status, "success");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the runner process exits 1 when the run throws", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-throw-"));
+  const storePath = path.join(temp, "data", "scheduled-jobs.json");
+  const runner = path.join(WEB_ROOT, "scripts", "scheduled-jobs-runner.mjs");
+  const env = { ...process.env, CAREER_OPS_ROOT: temp, CAREER_OPS_SCHEDULED_JOBS_PATH: storePath };
+  delete env.CAREER_OPS_DATA_DIR;
+  try {
+    const missing = spawnSync(process.execPath, [runner, "--job", JOB_ID], { cwd: WEB_ROOT, env, encoding: "utf8", timeout: 60_000 });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /Scheduled job not found/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("writeJobPortals writes the job's filters into data/tmp", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-overlay-"));
   try {
