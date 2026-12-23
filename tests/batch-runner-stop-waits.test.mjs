@@ -29,6 +29,7 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
   const root = mkdtempSync(join(tmpdir(), 'batch-stop-waits-'));
   const marks = join(root, 'marks');
   const seen = (kind) => readdirSync(marks).filter((name) => name.startsWith(`${kind}-`));
+  const additions = join(root, 'batch/tracker-additions');
   const records = join(root, 'batch/batch-state-recovery.d');
   let pids = [];
   try {
@@ -72,6 +73,7 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
         state: readFileSync(join(root, 'batch/batch-state.tsv'), 'utf-8'),
         prompts: readdirSync(join(root, 'batch')).filter((name) => name.startsWith('.resolved-prompt')),
         stateLock: existsSync(join(root, 'batch/.batch-state.lock')),
+        additions: existsSync(additions) ? readdirSync(additions) : [],
         records: existsSync(records) ? readdirSync(records).map((name) => readFileSync(join(records, name), 'utf-8')) : [],
       });
     } finally {
@@ -145,6 +147,26 @@ for (const parallel of [1, 2]) {
     });
   });
 }
+
+test('a stop between two tries to save a result does not try again', { skip }, async () => {
+  const mv = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/saving-$$"; exit 1; }\ncommand -p mv "$@"';
+  const worker = 'touch "$marks/started-$$"\nexit 1';
+  await stopRun({ parallel: 1, signal: 'SIGTERM', mv, worker, ready: ({ out }) => /retrying in 2s/.test(out) }, (end) => {
+    assert.equal(end.seen('saving').length, 1, end.out);
+    assert.ok(end.records.some((record) => record.includes('failed')), end.out);
+    assert.equal(end.code, 130, end.out);
+  });
+});
+
+test('a stop while a rate limit is saved leaves nothing of that attempt to merge', { skip }, async () => {
+  const mv = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/saving-1"; ' + UNTIL_SIGNALLED + '; }\ncommand -p mv "$@"';
+  const worker = 'mkdir -p batch/tracker-additions; echo draft > batch/tracker-additions/1.tsv\ntouch "$marks/started-$$"\necho "API Error: 429 rate limit exceeded. Retry-After: 45"\nexit 1';
+  await stopRun({ parallel: 1, signal: 'SIGTERM', mv, worker, ready: ({ seen }) => seen('saving').length > 0 }, (end) => {
+    assert.match(end.state, /\trate_limited\t/, end.out);
+    assert.deepEqual(end.additions, [], end.out);
+    assert.equal(end.code, 130, end.out);
+  });
+});
 
 for (const parallel of [1, 2]) {
   test(`a run that waits to retry stops at once, with --parallel ${parallel}`, { skip }, async () => {

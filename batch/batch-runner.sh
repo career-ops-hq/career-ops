@@ -1267,12 +1267,12 @@ update_state_retrying() {
       break
     fi
     attempt=$((attempt + 1))
-    # No time to retry once a stop is waiting: go straight to the record.
-    if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
-    if (( attempt < max_attempts )); then
+    if (( attempt < max_attempts )) && [[ "${STOP_WANTED:-0}" != "1" ]]; then
       echo "    ⚠️  State update failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
       sleep 2 || true
     fi
+    # No time to retry once a stop is waiting: go straight to the record.
+    if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
   done
   if (( status != 0 )); then
     if append_recovery_record "$@"; then
@@ -2197,9 +2197,11 @@ process_offer() {
       retries=$((retries + 1))
       local retry_completed_at
       retry_completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      # Aside first: a stop can end the worker right after the state is written,
+      # and a merge would then take what this attempt left.
+      quarantine_attempt_artifacts rate-retry
       update_state_retrying "$id" "$url" "rate_limited" "$started_at" "$retry_completed_at" "$report_num" "-" "rate-limit; retrying after ${retry_delay}s" "$retries" || true
       echo "    ⏳ Rate limited (attempt $retries/$MAX_RETRIES). Waiting ${retry_delay}s before retry..."
-      quarantine_attempt_artifacts rate-retry
       sleep "$retry_delay" & wait "$!"
       continue
     fi
