@@ -156,13 +156,15 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
     // Declared files are missing from this backup, so the run must not read as a clean success.
     failed.push({ path: LOCAL_PATHS_FILE, error: `${error.message}; backing up the built-in user paths only` });
   }
-  // A file by name: a folder at that path is not the benchmark file, and is
-  // copied only when config/local-paths.txt declares it.
-  // A path that cannot be looked at stays in the list: runBackup() then reports
-  // it as a failed file and carries on with the rest.
+  // A file by name: a folder, pipe or device at that path is not the benchmark
+  // file, and is copied only when config/local-paths.txt declares it. A link
+  // stays in the list, so the run still says it skipped one. So does a path that
+  // cannot be looked at: runBackup() reports it as a failed file and carries on
+  // with the rest.
   const moreFiles = MORE_USER_FILES.filter((rel) => {
     try {
-      return !lstatSync(join(dataRoot, rel), { throwIfNoEntry: false })?.isDirectory();
+      const stat = lstatSync(join(dataRoot, rel), { throwIfNoEntry: false });
+      return !stat || stat.isFile() || stat.isSymbolicLink();
     } catch {
       return true;
     }

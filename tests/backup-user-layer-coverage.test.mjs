@@ -65,6 +65,14 @@ test('a folder named like the benchmark file is not copied', () => {
   assert.ok(!existsSync(join(dest, 'config/benchmarks.yml')));
 });
 
+test('a named pipe at the benchmark path is not opened', { skip: process.platform === 'win32' }, () => {
+  const root = join(tmp, 'pipe');
+  mkdirSync(join(root, 'config'), { recursive: true });
+  const made = spawnSync('mkfifo', [join(root, 'config/benchmarks.yml')]);
+  if (made.status !== 0) return; // no mkfifo here
+  assert.ok(!backupPaths(root).includes('config/benchmarks.yml'));
+});
+
 // chmod does not lock a folder on Windows, or against root.
 const canLock = process.platform !== 'win32' && process.getuid?.() !== 0;
 test('a config folder that cannot be read fails that file and still copies the rest', { skip: !canLock }, () => {
