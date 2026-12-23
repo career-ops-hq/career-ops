@@ -252,3 +252,12 @@ test('re-requesting Applied takes the date written after Applied, not the evalua
   const log = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8');
   assert.match(log, /2026-12-05/);
 });
+
+test('an undated last Applied does not borrow the date of an earlier one', t => {
+  const f = fixture(t, 'Applied 2025-01-10, Rejected 2025-02-01, Applied');
+  const r = setStatus(f, ['--row', '42', 'Applied', '--json']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const log = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8');
+  // The date column only: the note column keeps the old cell text.
+  assert.notEqual(log.trim().split('\t')[1], '2025-01-10');
+});

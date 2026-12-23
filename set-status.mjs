@@ -745,8 +745,10 @@ const dateAfterState = (value, label) => {
   const state = states.find(s => s.label === label);
   const names = [state.id, state.label, ...state.aliases]
     .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const dated = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names})[\\s(,:–—-]*(?:on\\s+)?(\\d{4}-\\d{2}-\\d{2})`, 'giu');
-  return [...String(value ?? '').replace(/\*\*/g, '').matchAll(dated)].at(-1)?.[1] ?? '';
+  // The date is optional in the match: a last mention without one has none, and
+  // an earlier mention's date is not its date.
+  const mention = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names})(?![\\p{L}\\p{N}])(?:[\\s(,:–—-]*(?:on\\s+)?(\\d{4}-\\d{2}-\\d{2}))?`, 'giu');
+  return [...String(value ?? '').replace(/\*\*/g, '').matchAll(mention)].at(-1)?.[1] ?? '';
 };
 
 // The status log records text this command moved into Notes. A later
@@ -869,7 +871,7 @@ if (flags.expectPostingUrl !== null
     `Tracker #${target.num} no longer points at ${flags.expectPostingUrl}; review it again before retrying`);
 }
 // A cell is the reviewed one when both readings agree. The dashboards name a row
-// by number and send the cell they displayed, so matching the later state alone
+// by number and send the whole cell they displayed, so matching the later state alone
 // would let a successor under that number through (`Rejected` over `Evaluated
 // 2026-12-01, Rejected`).
 const sameState = (a, b) => statusKey(a) === statusKey(b) && effectiveState(a) === effectiveState(b);
