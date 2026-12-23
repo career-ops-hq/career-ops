@@ -79,6 +79,8 @@ const PRELOAD = [
   '  }',
   "  if (url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/jobs')) return json(process.env.FAKE_GH);",
   "  if (JSON.parse(process.env.FAKE_LIVE || '[]').includes(url)) return json(JSON.stringify({ id: Number(url.split('/').pop()), title: 'ML Engineer', absolute_url: url }));",
+  // Workday is down, so --verify cannot decide about its postings.
+  "  if (new URL(url).hostname.endsWith('.myworkdayjobs.com')) return new Response('down', { status: 503 });",
   "  return new Response('not found', { status: 404 });",
   '};',
 ].join('\n');
@@ -408,6 +410,10 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   // Ahead of the clock it is not used, so this scan's own date is saved.
   const ahead = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', last_catalog_built_at: '2999-01-01T00:00:00Z' } });
   assert.deepEqual(ahead.savedState.searches, { '[["query","Engineer*"]]': { since: firstSince(ahead.indexRequests) } });
+  // So is a search's own date ahead of the clock, and its cursor goes with it.
+  const ownAhead = { ...others, '[["query","Engineer*"]]': { since: '2999-01-01T00:00:00Z', cursor: 'c2', cursor_built_at: BUILT } };
+  const replaced = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: ownAhead } });
+  assert.deepEqual(replaced.savedState.searches, { ...others, '[["query","Engineer*"]]': { since: firstSince(replaced.indexRequests) } });
   // The file holds 200 searches. When it is full, this scan's own is still kept.
   const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
   const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
@@ -643,6 +649,24 @@ test('index_per_company: a rechecked offer held back stays on the recheck list w
   const saved = runScan(scan);
   assert.match(saved.held ?? '', /bigco\/old/, describeSpawn(saved.result));
   assert.equal(saved.recheck, null, 'the held list has it now');
+});
+
+test('--verify: an undecided offer goes on the recheck list even when the held list cannot be saved', () => {
+  const UNDECIDED = 'https://otherco.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Data-Engineer_R-1001';
+  const stored = { company: 'BigCo', title: 'ML Engineer', url: 'https://jobs.example.com/bigco/old', location: 'Remote', held_on: '2026-12-01' };
+  const { result, recheck } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [card('jc_000000000000000000000007', 'Data Engineer', 'OtherCo', UNDECIDED)],
+    files: { 'data/.career-ops-map-recheck.jsonl': `${JSON.stringify(stored)}\n` },
+    args: ['--json', '--verify'],
+    extraEnv: { FAKE_HELD_FULL_ONCE: '1' },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.match(result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/);
+  const rows = (recheck ?? '').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(rows.map((row) => row.url), [stored.url, UNDECIDED], describeSpawn(result));
+  assert.deepEqual(rows[0], stored);
 });
 
 test('remote without a country is marked when the user names a place', () => {

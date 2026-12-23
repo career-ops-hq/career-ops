@@ -100,7 +100,7 @@ import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agen
 import {
   INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
-  nextIndexProgress, planIndexResume,
+  indexSearchKey, nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
@@ -6938,12 +6938,15 @@ async function main() {
   const indexHeldLost = !indexHeldSaved && indexHeldJobs.length > 0;
   // Map offers --verify could not decide: checked again on the next scans
   // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
-  // After the held list: an offer from this list that was held back and not
-  // saved there stays here, and this read is asked for again.
-  if (!dryRun && indexRecheck && !indexHeldLost) {
+  // After the held list: when that was not saved, no offer leaves this list, as
+  // one of them may have been held back, and this read is asked for again.
+  if (!dryRun && indexRecheck) {
     try {
       const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
-      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
+      const next = nextIndexRecheck(indexRecheck, undecided, date);
+      const listed = new Set(next.map((row) => row.url));
+      const kept = indexHeldLost ? indexRecheck.filter((row) => !listed.has(row.url)) : [];
+      saveIndexRecheck(DATA_ROOT, [...kept, ...next]);
     } catch (err) {
       indexRecheckFailed = true;
       console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
@@ -6961,12 +6964,18 @@ async function main() {
       // A first read starts a week back from now. Keep that day, or a later
       // retry would start later and miss the oldest offers. Only searches with
       // no place yet are added, to the file as it is now: another scan may have
-      // saved its own since this one started. This scan's go first, as the file
-      // holds a limited number and keeps the first ones.
+      // saved its own since this one started. A place this scan read and did not
+      // use (ahead of the clock) counts as none. This scan's go first, as the
+      // file holds a limited number and keeps the first ones.
       // One date for all searches covers these, unless it is ahead of the clock
       // and was not used.
       const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
-      const stored = searches ?? {};
+      const stored = { ...searches };
+      for (const search of indexPlan.searches) {
+        const key = indexSearchKey(search);
+        const read = indexState.searches?.[key];
+        if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
+      }
       const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
       if ((searches || resolveFirstSeenSince(lastBuiltAt) !== lastBuiltAt) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
     } catch (err) {
