@@ -67,7 +67,7 @@ if (!bash) {
       fail(`a failing ln was not reported (exit ${noLinks.status}, left ${leftovers()}): ${noLinks.stdout}${noLinks.stderr}`);
     }
 
-    const noWrite = run('printf() { [[ "${2:-}" != "$BASHPID" ]] || return 1; builtin printf "$@"; }; export -f printf; ');
+    const noWrite = run('printf() { [[ "${2:-}" != "${BASHPID:-$$}" ]] || return 1; builtin printf "$@"; }; export -f printf; ');
     if (noWrite.status === 1 && /writing .* failed/.test(noWrite.stdout ?? '') && leftovers().length === 0) {
       pass('a lock is not published when its PID cannot be written');
     } else {
