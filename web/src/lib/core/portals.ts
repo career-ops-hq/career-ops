@@ -8,7 +8,8 @@ import { DEFAULT_FILTERS, cleanChips, type ExploreFilters } from "@/lib/explore"
 import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { workplacePolicyConfig } from "./workplace-policy.mjs";
-import { enabledSavedBoards, savedBoardsPortalsYaml } from "./saved-boards.mjs";
+import { coreProviderIds, enabledSavedBoards, savedBoardsPortalsYaml } from "./saved-boards.mjs";
+import { resolveCodeRoot } from "./code-root.mjs";
 
 /**
  * ACL for portals.yml — the core's scan-filter config (a CONTRACT entry-point,
@@ -59,7 +60,9 @@ export function writeTempPortals(f: FilterLists, savedBoards?: Record<string, un
 /** The enabled tracked_companies of the real portals.yml, read-only. A missing
  *  or unreadable file has none: Explore then searches the ATS network alone. */
 export function readSavedBoards(): Record<string, unknown>[] {
-  return enabledSavedBoards(readYamlMapping(portalsConfigPath()));
+  return enabledSavedBoards(readYamlMapping(portalsConfigPath()), {
+    coreProviders: coreProviderIds(resolveCodeRoot(process.cwd(), process.env)),
+  });
 }
 
 export function cleanupTempPortals(file: string): void {

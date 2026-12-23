@@ -15,22 +15,48 @@
 //     `provider: local-parser`), so a search never runs a configured local
 //     command. The entry falls back to the provider its careers_url detects,
 //     the rule audit-portals.mjs and confirm-at-employer.mjs follow with
-//     skipIds: ['local-parser'].
+//     skipIds: ['local-parser'];
+//   • zero-key only: an explicit `provider:` is kept only when it names a core
+//     provider in providers/. A keyed plugin provider (apify runs paid actors)
+//     is never what a free search calls; the entry falls back to detection.
 //
 // Plain .mjs so tests/lib/saved-boards.test.mjs can import it without a TS runner.
 
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { parseScanJsonStdout } from "./scan-json.mjs";
+
+/**
+ * The ids of the core, zero-key providers: the files loadProviders reads from
+ * providers/ (`*.mjs`, not `_*`), whose ids are their file names. Keyed
+ * plugin providers live in plugins/ and are not listed. Unreadable → none.
+ *
+ * @param {string} codeRoot
+ * @returns {Set<string>}
+ */
+export function coreProviderIds(codeRoot) {
+  try {
+    const dir = path.join(/* turbopackIgnore: true */ codeRoot, "providers");
+    return new Set(
+      fs.readdirSync(dir).filter((f) => f.endsWith(".mjs") && !f.startsWith("_")).map((f) => f.slice(0, -".mjs".length)),
+    );
+  } catch {
+    return new Set();
+  }
+}
 
 /**
  * The tracked_companies entries scan.mjs would read: a named mapping that is
  * not turned off. Only a real `false` turns an entry off, as in scan.mjs.
  * Each copy leaves out its own title gate and its local parser (see above).
+ * With coreProviders, an explicit `provider:` not in it is left out as well.
  *
  * @param {unknown} portals Parsed portals.yml.
+ * @param {{ coreProviders?: Set<string> }} [opts]
  * @returns {Record<string, unknown>[]}
  */
-export function enabledSavedBoards(portals) {
+export function enabledSavedBoards(portals, { coreProviders } = {}) {
   const list =
     portals && typeof portals === "object" && Array.isArray(/** @type {any} */ (portals).tracked_companies)
       ? /** @type {any} */ (portals).tracked_companies
@@ -46,7 +72,11 @@ export function enabledSavedBoards(portals) {
         entry.enabled !== false,
     )
     .map(({ title_filter: _ownFilter, filter_on: _ownFields, parser: _localParser, ...entry }) => {
-      if (entry.provider === "local-parser") delete entry.provider;
+      if (
+        entry.provider !== undefined &&
+        (entry.provider === "local-parser" || (coreProviders && !coreProviders.has(String(entry.provider))))
+      )
+        delete entry.provider;
       return entry;
     });
 }
@@ -110,6 +140,9 @@ export function offersFromReceipt(receipt) {
 /** The receipt error scan.mjs adds when a local parser failed and the API
  *  fallback then read the board: that board was read. */
 const RECOVERED_BY_FALLBACK = /^local parser failed, used API fallback/;
+/** The one resolver error (providers/_registry.mjs): the entry never became a
+ *  scan target, so it is never in failed_boards, whatever its name. */
+const UNRESOLVED = /^unknown provider:/;
 
 /**
  * What the receipt says about coverage. These make the source incomplete,
@@ -118,9 +151,14 @@ const RECOVERED_BY_FALLBACK = /^local parser failed, used API fallback/;
  *   • a board a page cap or fetch error left partly read. A board that
  *     returned every posting without its description (`descriptions-omitted`,
  *     lib/board-truncation.mjs) is complete: Explore lists postings;
- *   • an entry that never became a scan target: a resolver error such as an
- *     unknown provider (in `errors`, not in failed_boards), or an entry no
- *     provider claims (`skipped`).
+ *   • an entry that never became a scan target: an unknown provider (in
+ *     `errors`, never in failed_boards), or an entry no provider claims
+ *     (`skipped`);
+ *   • a board whose requests all failed and that came back empty
+ *     (`unverified_zero`). A board that answered with no postings is `empty`;
+ *   • a board read only through its own saved keyword queries
+ *     (`query_scoped`, e.g. Amazon's base_query): postings outside that slice
+ *     never reached Explore's filters. It was read, so it is not unreachable.
  * `unreachable` counts every board that was not read.
  *
  * @param {unknown} receipt
@@ -132,16 +170,19 @@ export function savedBoardsCoverage(receipt) {
   const scanned = typeof r.scanned === "number" && r.scanned > 0 ? r.scanned : 0;
   const failed = Array.isArray(r.failed_boards) ? r.failed_boards : [];
   const failedNames = new Set(failed.map((b) => b?.company));
-  const unresolved = (Array.isArray(r.errors) ? r.errors : []).filter(
-    (e) => !failedNames.has(e?.company) && !RECOVERED_BY_FALLBACK.test(String(e?.error ?? "")),
-  ).length;
+  const unresolved = (Array.isArray(r.errors) ? r.errors : []).filter((e) => {
+    const text = String(e?.error ?? "");
+    if (UNRESOLVED.test(text)) return true;
+    // Other errors are fetch failures, already in failed_boards, or a recovered fallback.
+    return !failedNames.has(e?.company) && !RECOVERED_BY_FALLBACK.test(text);
+  }).length;
   const skipped = typeof r.skipped === "number" && r.skipped > 0 ? r.skipped : 0;
   const partlyRead = Array.isArray(r.partial) ? r.partial.filter((p) => p?.reason !== "descriptions-omitted").length : 0;
-  const unreachable = count("failed_boards") + unresolved + skipped;
+  const unreachable = count("failed_boards") + unresolved + skipped + count("unverified_zero");
   return {
     companiesScanned: scanned,
     unreachable,
-    incomplete: unreachable > 0 || partlyRead > 0,
+    incomplete: unreachable > 0 || partlyRead > 0 || count("query_scoped") > 0,
   };
 }
 

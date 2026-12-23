@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadYaml } from "../../src/lib/core/yaml-document.mjs";
 import { serializePortals } from "../../src/lib/core/portals-serialize.mjs";
 import {
+  coreProviderIds,
   enabledSavedBoards,
   mergeSavedBoardsSummary,
   offersFromReceipt,
@@ -66,6 +67,27 @@ test("a saved board is copied without its own title gate or local parser", () =>
   assert.deepEqual(copy, { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme", workplace: "remote" });
   assert.deepEqual(parserOnly, { name: "Parser only" }, "left to the network providers, which claim nothing here");
   assert.equal(otherProvider.provider, "lever", "a network provider stays");
+});
+
+test("an explicit provider is kept only when it is a core, zero-key provider", () => {
+  const core = coreProviderIds(join(HERE, "..", "..", ".."));
+  for (const id of ["greenhouse", "lever", "ashby", "workday", "local-parser"]) assert.ok(core.has(id), id);
+  for (const id of ["apify", "_http", "_registry"]) assert.equal(core.has(id), false, id);
+  assert.deepEqual([...coreProviderIds(join(HERE, "no-such-root"))], [], "unreadable → none");
+
+  const boards = enabledSavedBoards(
+    {
+      tracked_companies: [
+        // Apify is a keyed plugin that runs paid actors: never from a free search.
+        { name: "Paid", provider: "apify", careers_url: "https://job-boards.greenhouse.io/paid", apify: { actor: "x/y" } },
+        { name: "Lever co", provider: "lever", careers_url: "https://jobs.lever.co/co" },
+        { name: "Typo", provider: "greenhose", careers_url: "https://job-boards.greenhouse.io/typo" },
+      ],
+    },
+    { coreProviders: core },
+  );
+  assert.deepEqual(boards.map((b) => b.provider), [undefined, "lever", undefined]);
+  assert.equal(boards[0].careers_url, "https://job-boards.greenhouse.io/paid", "left to detection, which reads it for free");
 });
 
 test("a portals.yml without usable tracked_companies has no saved boards", () => {
@@ -135,6 +157,18 @@ test("a failed or partly read board makes the saved boards incomplete", () => {
     { companiesScanned: 1, unreachable: 1, incomplete: true },
   );
   assert.deepEqual(savedBoardsCoverage({ scanned: 1, skipped: 2, failed_boards: [], partial: [], errors: [] }), { companiesScanned: 1, unreachable: 2, incomplete: true });
+  // Two entries may share a name: the unknown provider still counts.
+  assert.deepEqual(
+    savedBoardsCoverage({ scanned: 1, failed_boards: [{ company: "Acme" }], errors: [{ company: "Acme", error: "HTTP 503" }, { company: "Acme", error: "unknown provider: greenhose" }] }),
+    { companiesScanned: 1, unreachable: 2, incomplete: true },
+  );
+  // Every request failed and the board came back empty: it was not read.
+  assert.deepEqual(savedBoardsCoverage({ scanned: 2, failed_boards: [], partial: [], unverified_zero: ["Built In"] }), { companiesScanned: 2, unreachable: 1, incomplete: true });
+  // Read only through its own saved keywords: read, but not every posting.
+  assert.deepEqual(
+    savedBoardsCoverage({ scanned: 1, failed_boards: [], partial: [], query_scoped: [{ company: "Amazon", provider: "amazon", config: "amazon.base_query", queries: ["engineering"] }] }),
+    { companiesScanned: 1, unreachable: 0, incomplete: true },
+  );
   // A fetch failure is counted once, through failed_boards.
   assert.deepEqual(
     savedBoardsCoverage({ scanned: 1, failed_boards: [{ company: "Down" }], errors: [{ company: "Down", error: "HTTP 503" }] }),
