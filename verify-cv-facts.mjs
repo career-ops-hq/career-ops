@@ -519,15 +519,25 @@ const UNIT_GAP = String.raw`(?:\s?-\s?|\s)`;
 // A currency between two figures closes the first one when its row starts with a
 // figure ("500 EUR 900 Kč 40 zł"), and owns the second when the row starts with a
 // currency ("zł 12 mln EUR 3 mln CHF 5"). A phase number or a year does not start
-// a row: "In 2023 EUR 500 zł 900".
+// a row ("In 2023 EUR 500 zł 900"), and a full stop or a comma ends one ("We hired
+// 12. EUR 500 zł 900").
 const LEADING_UNIT = String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})|[$€£₹¥])`;
-const CLOSES = String.raw`(?<=(?<![\d,.]|${LEADING_UNIT}\s?)(?!${NUMBERED}${UNIT_GAP})\d[\d,.]*${MAGNITUDE_ALT}?(?:${UNIT_GAP}?${LEADING_UNIT}\s?\d[\d,.]*${MAGNITUDE_ALT}?){0,6}${UNIT_GAP}?)`;
+const NOT_AN_AMOUNT = String.raw`${NUMBERED}${UNIT_GAP}${LEADING_UNIT}[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT})`;
+// The row is followed back 40 amounts: more than a CV lists, and a limit that keeps
+// the time linear in the length of the text.
+const ROW_FIGURE = String.raw`\d(?:[\d,.]*\d)?${MAGNITUDE_ALT}?`;
+const CLOSES = String.raw`(?<=(?<![\d,.]|${LEADING_UNIT}\s?)(?!${NOT_AN_AMOUNT})${ROW_FIGURE}(?:${UNIT_GAP}?${LEADING_UNIT}\s?${ROW_FIGURE}){0,40}${UNIT_GAP}?)`;
 const PRICED = String.raw`(?<=(?!${CLOSES})${LEADING_UNIT}\s?[\d,.]{0,15})\d[\d,.]*`;
-// "12 PLN 700 mln Kč" is not PLN 700m, and "EUR 2 Mio. CHF 3" is not CHF 2m.
-// Only "mln" and "Mio" are guarded in the patterns that read codes and symbols.
-const TRAILING_ROW = String.raw`(?!${CLOSES}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')}|${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
+// A code or symbol that closes an earlier figure does not own the next one, when
+// that one has a unit of its own: "500 EUR 900 Kč" is not EUR 900, and "12 PLN 700
+// mln CHF" is not PLN 700m. Rows of codes and symbols without "mln" or "Mio" are
+// not guarded.
+const TRAILING_ROW = String.raw`(?!${CLOSES}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*(?:\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')})(?!\p{L}))|(?<![.,](?=\s))${MAGNITUDE_ALT}?${UNIT_GAP}?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
+// A figure with a currency in front is not read again with the next word, and a
+// unit does not reach back over the end of a sentence ("in 2023. Kč reserves").
+// "500,- Kč" is an amount.
 const LOCAL_AMOUNT_RE = new RegExp(
-  String.raw`\b(?!${PRICED}${MAGNITUDE_ALT}?${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d)(?!${NUMBERED}${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
+  String.raw`\b(?!${PRICED}${MAGNITUDE_ALT}?${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})(?!\p{L}))(?!${NOT_AN_AMOUNT})\d[\d,.]*(?<![.,](?=\s))${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
   String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
@@ -543,7 +553,7 @@ const SIMPLE_CLAIM_PATTERNS = [
   ...PERCENT_CLAIM_PATTERNS,
   new RegExp(String.raw`(?<![\w$€£₹¥])${TRAILING_ROW}[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`\b${TRAILING_ROW}(?:${CURRENCY_CODE_ALT}|US\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
-  new RegExp(String.raw`\b(?!${PRICED}\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:${CURRENCY_CODE_ALT})\s?\d)\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  new RegExp(String.raw`\b(?!${PRICED}\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:${CURRENCY_CODE_ALT}|[Dd]ollars?|[Ee]uros?)\b)\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
   LOCAL_AMOUNT_RE,
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,

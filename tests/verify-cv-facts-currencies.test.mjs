@@ -155,19 +155,27 @@ test('a figure with its own currency leaves the unit to the next one', () => {
     ['EUR 12,500 zł 900', ['pln900', '€12500']], ['$5 mln Kč 120 mln', ['$5m', 'czk120m']], ['PLN 30 CZK 180', ['czk180', 'pln30']],
     ['CZK 500 CZK 900', ['czk500', 'czk900']], ['30 zł CZK 4000', ['czk4000', 'pln30']], ['30 CZK 2023', ['czk30']],
     ['500 EUR, 12 500 Kč', ['czk12500', '€500']],
+    // The row starts with a figure, so each unit closes the figure before it.
+    ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500']], ['500-EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500']],
+    ['500 EUR - 900 Kč - 40 zł', ['czk900', 'pln40', '€500']], ['500 € 900 Kč', ['czk900']], ['5 USD 2m zł', ['$5', 'pln2m']],
+    ['3 mln PLN 500 zł 900 Kč', ['czk900', 'pln3m', 'pln500']],
   ]) {
     assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
   }
-  // Only zł and Kč are compared: the reading of EUR with a year or with the next
-  // figure ("2023 EUR", "EUR 900") is older than these units, and is not asserted.
+  // Only zł and Kč are compared: the reading of EUR with a year or a count in
+  // front of it ("2023 EUR", "12. EUR") is older than these units, and is not asserted.
   for (const [text, keys] of [
-    ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40']], ['500-EUR 900 Kč 40 zł', ['czk900', 'pln40']], ['500 EUR - 900 Kč - 40 zł', ['czk900', 'pln40']],
-    ['3 mln PLN 500 zł 900 Kč', ['czk900', 'pln3m', 'pln500']],
     ['In 2023 EUR 500 zł 900', ['pln900']], ['Phase 2 EUR 500 zł 900', ['pln900']], ['Phase 2 - EUR 500 zł 900', ['pln900']],
     ['EUR 500 - zł 900', ['pln900']], ['EUR 500-zł 900', ['pln900']],
+    ['We hired 12. EUR 500 zł 900', ['pln900']], ['Team of 12, EUR 500 zł 900', ['pln900']], ['We hired 12. zł 700 mln CHF reserves', ['pln700m']],
+    ['1 EUR 2 EUR 3 EUR 4 EUR 5 EUR 6 EUR 7 EUR 8 EUR 9 Kč 10 zł', ['czk9', 'pln10']],
     ['Phase 2 zł 12 Kč 700', ['czk700', 'pln12']], ['Phase 2 zł 12, zł 700', ['pln12', 'pln700']], ['In 2023 Kč 12 € 700', ['czk12']], ['In 2023 zł 12 mln - EUR 700', ['pln12m']],
   ]) {
     assert.deepEqual(claims(text).filter((key) => /^(?:pln|czk)/.test(key)), keys, text);
+  }
+  assert.deepEqual(claims(`${'7 EUR '.repeat(39)}9 Kč 10 zł`).filter((key) => /^(?:pln|czk)/.test(key)), ['czk9', 'pln10']);
+  for (const source of ['500 EUR 900 Kč 40 zł', '500-EUR 900 Kč 40 zł', '500 EUR 900 CZK']) {
+    assert.deepEqual(invented('Managed EUR 900', source), ['€900'], source);
   }
   for (const source of ['EUR 500 zł 900', 'In 2023 EUR 500 zł 900', 'EUR 500 - zł 900']) {
     assert.deepEqual(invented('Managed PLN 900', source), [], source);
@@ -180,8 +188,11 @@ test('mln and Mio after one currency are not read again with the next', () => {
     ['Raised EUR 2 Mio. CHF 3', ['chf3', '€2m']], ['€2 Mio. CHF 3', ['chf3', '€2m']], ['EUR 1,5 mln PLN 8 mln', ['pln8m', '€1.5m']],
     ['Raised EUR 2 Mio. - CHF 3', ['chf3', '€2m']], ['Raised EUR 2 Mio.-CHF 3', ['chf3', '€2m']],
     ['Raised 2 Mio. CHF', ['chf2m']], ['Raised 2 Mio. - CHF', ['chf2m']],
-    // With no figure after it, the second currency may be the right one: both are checked.
-    ['Converted from EUR 2 Mio. CHF', ['chf2m', '€2m']],
+    // The next currency may only start the next sentence.
+    ['Raised zł 2 mln. CHF reserves were unchanged', ['pln2m']], ['Raised EUR 2 mln. Kč reserves were unchanged', ['€2m']],
+    ['Raised €2 mln. Dollars were scarce', ['€2m']], ['Raised EUR 500. Kč reserves were unchanged', ['€500']],
+    ['Paid 12 EUR 500. Kč reserves were unchanged', ['€12', '€500']],
+    ['Closed in 2023. Kč reserves were unchanged', []], ['Cena 500,- Kč', ['czk500']],
   ]) {
     assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
   }
