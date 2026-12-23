@@ -61,6 +61,10 @@ for (const text of [
   'We will not be arranging a video interview with you.',
   'We cannot book you in for an interview with the team.',
   'We are not able to schedule a further phone screen with you.',
+  // A polite opening, or a date that is not a proposal, is no counter-offer.
+  'We would like to thank you for your time on Monday, but we cannot set up a phone screen with you.',
+  'We would like to inform you that we cannot schedule an interview with you.',
+  'We cannot schedule an interview with you as other candidates are still being considered.',
 ]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
 
 // An invite deferred to a future role.
@@ -113,6 +117,10 @@ for (const [text, strength] of [
   ["We still haven't been able to set up a phone screen with you. Could you share your availability?", 'weak'],
   ['Why not set up a phone screen on Tuesday at 3pm?', 'weak'],
   ['You may book a call with me to discuss suitable opportunities and an interview with the team.', 'weak'],
+  ['We cannot schedule an interview with you on 12 January; 14 January works for us.', 'weak'],
+  ['We cannot schedule an interview with you on January 12th, Jan 14 works for us.', 'weak'],
+  ['We cannot schedule an interview with you on the 12th of January.', 'weak'],
+  ['We cannot set up a phone screen with you yet.', 'weak'],
 ]) {
   const r = classifyEmail(text);
   if (r.classification === 'invite' && r.phraseStrength === strength) pass(`invite kept (${strength}): ${text}`);
@@ -124,6 +132,9 @@ for (const [text, strength] of [
 for (const text of [
   'We could not set up the call on Monday so we propose a call on 12.01.2027 at 10:00.',
   'We were unable to arrange the interview on Monday as the panel was out and would like to hold the interview on 12.01.2027 at 10:00.',
+  // The proposal may come first.
+  'We would like to hold the interview on 12.01.2027 at 10:00, but cannot set up a phone screen with the team.',
+  'We propose an interview on 12.01.2027 at 10:00 as we cannot set up a phone screen with the team.',
 ]) {
   const e = inviteEvidence({ subject: 'Interview', from: 'Jordan Reyes <jordan@acme.example>', text, date: new Date('2027-01-05T09:00:00Z') });
   if (e.invite && e.when === '2027-01-12T10:00') pass(`rescheduling keeps its time: ${text}`);
