@@ -823,6 +823,22 @@ test('classifyReply - rejection fixtures', () => {
   }
 });
 
+test('classifyReply - rejection wording "not to move forward" (Ashby-style, no "unfortunately")', () => {
+  // The Ashby "Your Application Update" subject carries no signal, so the body wording alone
+  // has to type it. The old list only had "will not be moving forward" and "decided not to proceed".
+  const body = 'After careful consideration by the team, we have decided not to move forward '
+    + 'with your CV at this time as there were other candidates more closely aligned.';
+  const res = classifyReply({
+    subject: 'Acme - Your Application Update for Machine Learning Engineering Manager',
+    body_snippet: body
+  });
+  assert.equal(res.type, 'Rejected');
+  assert.equal(res.suggestedTrackerUpdate, 'Rejected');
+
+  const progress = classifyReply({ subject: 'Update', body_snippet: 'We have decided not to progress your application.' });
+  assert.equal(progress.type, 'Rejected');
+});
+
 test('classifyReply - offer fixtures', () => {
   const res = classifyReply({ subject: 'Offer of Employment', body_snippet: 'We are pleased to offer you...' });
   assert.equal(res.type, 'Offer');

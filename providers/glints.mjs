@@ -21,6 +21,8 @@
 //                     built-in default query is used.
 
 import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { boundedPositiveInt } from './_config-utils.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
 const DEFAULT_API = 'https://glints.com/api/v2-alc/graphql';
@@ -76,7 +78,10 @@ function assertGlintsUrl(url) {
     throw new Error(`glints: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`glints: URL must use HTTPS: ${url}`);
-  if (!ALLOWED_GLINTS_HOSTS.has(parsed.hostname))
+  if (parsed.username || parsed.password) throw new Error(`glints: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== '443') throw new Error(`glints: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!ALLOWED_GLINTS_HOSTS.has(hostname))
     throw new Error(`glints: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_GLINTS_HOSTS].join(', ')}`);
   return url;
 }
@@ -96,7 +101,8 @@ function toEpochMs(value) {
 function deriveBaseUrl(apiUrl) {
   try {
     const parsed = new URL(apiUrl);
-    return `${parsed.protocol}//${parsed.hostname}`;
+    const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    return `${parsed.protocol}//${hostname}`;
   } catch {
     return 'https://glints.com';
   }
@@ -112,29 +118,42 @@ function deriveBaseUrl(apiUrl) {
  * @param {string} fallbackCompany — company name fallback from portal entry
  * @returns {{title: string, url: string, company: string, location: string, postedAt: number|undefined}|null}
  */
+function trimStr(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeId(value) {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  return '';
+}
+
 export function parseGlintsItem(item, baseUrl, fallbackCompany) {
   if (!item || typeof item !== 'object') return null;
 
-  const title = (item.title || '').trim();
+  const title = trimStr(item.title);
   if (!title) return null;
 
-  // Build job URL from the job ID
-  const jobId = (item.id || '').trim();
-  if (!jobId) return null;
+  // Build job URL from the job ID (strings or integer IDs; drop objects / lone surrogates)
+  const rawId = normalizeId(item.id);
+  if (!rawId) return null;
+  const jobId = safeEncodeURIComponent(rawId);
+  if (jobId === null) return null;
   const url = `${baseUrl}/id/opportunities/jobs/${jobId}`;
 
   // Validate URL hostname
   try {
     const parsed = new URL(url);
-    const hostname = parsed.hostname;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) return null;
+    const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
     const allowed = ALLOWED_GLINTS_HOSTS.has(hostname) || hostname.endsWith('.glints.com');
     if (!allowed) return null;
   } catch {
     return null;
   }
 
-  const company = (item.company?.name || item.company?.brandName || fallbackCompany || '').trim();
-  const location = (item.city?.name || '').trim();
+  const company = trimStr(item.company?.name) || trimStr(item.company?.brandName) || trimStr(fallbackCompany);
+  const location = trimStr(item.city?.name);
   const postedAt = toEpochMs(item.createdAt);
 
   return { title, url, company, location, ...(postedAt != null ? { postedAt } : {}) };
@@ -199,8 +218,11 @@ export default {
     const query = entry.graphqlQuery || DEFAULT_GRAPHQL_QUERY;
     const keywords = entry.searchKeywords || '';
     const country = entry.countryCode || DEFAULT_COUNTRY;
-    const pageSize = Number(entry.pageSize) || DEFAULT_PAGE_SIZE;
-    const maxPages = Number(entry.maxPages) || DEFAULT_MAX_PAGES;
+    const pageSize = boundedPositiveInt(entry.pageSize, DEFAULT_PAGE_SIZE, 100);
+    const entryMaxPages = boundedPositiveInt(entry.max_pages ?? entry.maxPages, DEFAULT_MAX_PAGES, 500);
+    const probeLimit = Number(ctx?.maxPages);
+    const probeMaxPages = Number.isInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
+    const maxPages = Math.min(entryMaxPages, probeMaxPages);
     const fallbackCompany = entry.name || '';
 
     const allJobs = [];
@@ -246,6 +268,13 @@ export default {
       // Stop if no more pages
       if (json?.data?.searchJobsV3?.hasMore === false) break;
       if (jobsInPage.length < pageSize) break;
+      if (page === maxPages) {
+        if (probeMaxPages > entryMaxPages) {
+          console.error(`  ⚠ glints: truncated at ${page * pageSize} postings — raise max_pages on this entry for complete coverage`);
+          partialReason ??= 'page-cap';
+        }
+        break;
+      }
 
       // Rate-limit courtesy delay
       await sleep(300, ctx);

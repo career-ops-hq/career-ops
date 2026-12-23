@@ -9,6 +9,7 @@ import {
   loadPrivacyGuard,
   CATEGORY,
   MIN_DIGITS_RUN,
+  configuredTextPattern,
 } from './lib/privacy-guard.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -53,10 +54,19 @@ const tokenMapPath = process.env.PII_TOKEN_MAP?.trim()
   ? path.resolve(process.env.PII_TOKEN_MAP.trim())
   : path.join(root, TOKEN_MAP_NAME);
 
-/** True when `target` is `dir` itself or inside it. */
+/** True when `target` is `dir` itself or inside it ("..notes" is a child, not a parent). */
 function isInside(dir, target) {
   const rel = path.relative(dir, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** True when `rel` is the token map under another name (a symbolic link to it). */
+function isTokenMapAlias(rel) {
+  try {
+    return fs.realpathSync(path.resolve(root, rel)) === fs.realpathSync(tokenMapPath);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -82,7 +92,16 @@ function resolvesInsideRoot(rel) {
  * file dropped from the config is still restored.
  */
 function workspaceFiles(config, map) {
-  const files = [...USER_FILES];
+  // A link to the token map is never a workspace file, whatever its name: scrub
+  // would read the map and rewrite it as a file. Each one is reported once.
+  const aliases = new Set();
+  const isAlias = (rel, label) => {
+    if (!isTokenMapAlias(rel)) return false;
+    if (!aliases.has(rel)) console.warn(`[privacy] WARNING: ${label} "${rel}" is the token map; skipped.`);
+    aliases.add(rel);
+    return true;
+  };
+  const files = USER_FILES.filter((f) => !isAlias(f, 'default file'));
   // Paths the user listed: a missing one is reported, a missing default is not.
   const listed = new Set();
   // Every extra path, from the config or from a token map, stays inside the data
@@ -95,6 +114,7 @@ function workspaceFiles(config, map) {
       console.warn(`[privacy] WARNING: ${source} entry "${f}" is not a file inside the data root; skipped.`);
       return;
     }
+    if (isAlias(rel, `${source} entry`)) return;
     if (source === 'workspace_files') listed.add(rel);
     if (files.includes(rel)) return;
     // The default files may be links on purpose (a cv.md kept elsewhere); an
@@ -125,7 +145,7 @@ function findReadableValues(guard, dataRoot = root, { skip = [] } = {}) {
   const values = [...(guard?.textValues ?? [])].filter((v) => v.length >= 5);
   const numbers = (guard?.digitStrings?.size ?? 0) + (guard?.digitRuns?.size ?? 0) > 0;
   if (values.length === 0 && !numbers) return [];
-  const res = values.map((v) => new RegExp(escapeRe(v), 'gi'));
+  const res = values.map((v) => new RegExp(configuredTextPattern(v), 'gi'));
   const found = [];
   const files = walkTree(dataRoot, {
     skip: (entry) => entry.isDirectory() && STATUS_SKIP_DIRS.has(entry.name),
@@ -215,34 +235,98 @@ function scrub(text, guard, map) {
     taken.push({ start: m.index, end: m.index + m[0].length, token: null });
   }
 
-  const sortedValues = [...guard.textValues].sort((a, b) => b.length - a.length);
-  for (const value of sortedValues) {
-    if (value.length < 5) continue;
-    const re = new RegExp(escapeRe(value), 'gi');
+  const sortedValues = [...guard.textValues].sort((a, b) => b.length - a.length).filter((v) => v.length >= 5);
+  const patterns = sortedValues.map((value) => new RegExp(configuredTextPattern(value), 'gi'));
+  let order = 0;
+  const rejected = [];
+  patterns.forEach((re) => {
     let m;
     while ((m = re.exec(text)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
+      // Every search resumes one character after the match start, so an
+      // occurrence that starts inside an earlier one is still found: with
+      // "Alex Kim Alex", the text "Alex Kim Alex Kim Alex" holds two. One that
+      // overlaps a span already taken is rejected and handled by the merge below.
+      re.lastIndex = start + 1;
       if (overlaps(start, end)) {
-        // Resume searching after candidate start to find later non-overlapping occurrences.
-        re.lastIndex = start + 1;
+        rejected.push({ start, end });
         continue;
       }
-      const matched = m[0];
-      // Reuse an existing token only when the spelling and casing match exactly.
-      const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
-      let token;
-      if (existing) {
-        token = existing[0];
-      } else {
-        if (!Number.isSafeInteger(index + 1)) {
-          throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
-        }
-        // Use an identifier valid as an unquoted YAML scalar (no braces).
-        token = `PRIVACY_VALUE_${++index}`;
-        map[token] = matched;
+      taken.push({ start, end, value: true, order: order++ });
+    }
+  });
+
+  // A shorter value can overlap a longer one taken first and reach past it:
+  // with "Candidate is Jordan" and "Jordan Placeholder", skipping the name left
+  // "Placeholder" readable. Only a match the pass above rejected can be left
+  // partly readable: one whose non-whitespace text the value spans do not all
+  // cover is merged with the spans it overlaps into one span. A match that
+  // touches an existing token is left alone, since a token cannot be split.
+  if (rejected.length > 0) {
+    // Both lists hold non-overlapping spans, so sorted by start they are sorted
+    // by end too, and the first span ending after a position is a binary search.
+    const byStart = (a, b) => a.start - b.start;
+    const valueSpans = taken.filter((sp) => sp.value).sort(byStart);
+    const tokenSpans = taken.filter((sp) => !sp.value).sort(byStart);
+    const overlapping = (spans, start, end) => {
+      let lo = 0;
+      let hi = spans.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (spans[mid].end > start) hi = mid;
+        else lo = mid + 1;
       }
-      taken.push({ start, end, token });
+      const out = [];
+      for (let i = lo; i < spans.length && spans[i].start < end; i++) out.push(spans[i]);
+      return out;
+    };
+    const coversAll = (start, end, spans) => {
+      let at = start;
+      for (const sp of spans) {
+        if (sp.start > at && /\S/.test(text.slice(at, sp.start))) return false;
+        at = Math.max(at, sp.end);
+      }
+      return at >= end || !/\S/.test(text.slice(at, end));
+    };
+    const exposed = rejected.filter(({ start, end }) =>
+      overlapping(tokenSpans, start, end).length === 0 && !coversAll(start, end, overlapping(valueSpans, start, end)));
+    if (exposed.length > 0) {
+      // One sweep in start order joins every value span and exposed match that
+      // overlap into one span, which keeps the order of its earliest value span.
+      const merged = [];
+      for (const sp of [...valueSpans, ...exposed.map((r) => ({ ...r, value: true, order: Infinity }))].sort(byStart)) {
+        const last = merged.at(-1);
+        if (last && sp.start < last.end) {
+          last.end = Math.max(last.end, sp.end);
+          last.order = Math.min(last.order, sp.order);
+        } else {
+          merged.push({ ...sp });
+        }
+      }
+      taken.length = 0;
+      // Appended one at a time: spreading a long list into push() overflows the
+      // call stack (a file with 150,000 tokens).
+      for (const sp of tokenSpans) taken.push(sp);
+      for (const sp of merged) taken.push(sp);
+    }
+  }
+
+  // Tokens are allocated in the order the spans were first found, longest value
+  // first, as they were before merging existed.
+  for (const span of taken.filter((sp) => sp.value).sort((a, b) => a.order - b.order)) {
+    const matched = text.slice(span.start, span.end);
+    // Reuse an existing token only when the spelling and casing match exactly.
+    const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
+    if (existing) {
+      span.token = existing[0];
+    } else {
+      if (!Number.isSafeInteger(index + 1)) {
+        throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
+      }
+      // Use an identifier valid as an unquoted YAML scalar (no braces).
+      span.token = `PRIVACY_VALUE_${++index}`;
+      map[span.token] = matched;
     }
   }
 

@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
+import { resolveCodeRoot } from "./code-root.mjs";
 
 /**
  * ACL for the core's follow-ups file lock (`followup-seed.mjs`).
@@ -45,15 +45,23 @@ type CoreWithFollowupsLock = (
  *  newly-installed checkout is picked up on the next request. */
 const modCache = new Map<string, CoreWithFollowupsLock>();
 
-/** Resolve the core export, or null when this root has data but no scripts.
- *  A data-only root cannot host the seeder either, so there is nothing to
- *  exclude cross-process and the in-process queue alone is correct — see
- *  `withFollowupsLock` below. */
-async function loadCoreLock(): Promise<CoreWithFollowupsLock | null> {
+/** Thrown when the engine checkout has no `followup-seed.mjs`. */
+export class FollowupsSeederMissingError extends Error {
+  constructor(file: string) {
+    super(`follow-ups lock unavailable: ${file} not found; set CAREER_OPS_CODE_ROOT to the career-ops checkout`);
+    this.name = "FollowupsSeederMissingError";
+  }
+}
+
+/** Resolve the core export from the engine checkout (the code root, never the
+ *  data root). A missing seeder is an error, not "nothing to race": the core's
+ *  set-status.mjs still writes follow-ups.md through it, so running unlocked
+ *  would reopen the lost update this module exists to prevent. */
+async function loadCoreLock(): Promise<CoreWithFollowupsLock> {
   const file = path.join(resolveCodeRoot(process.cwd(), process.env), "followup-seed.mjs");
   const cached = modCache.get(file);
   if (cached) return cached;
-  if (!fs.existsSync(file)) return null;
+  if (!fs.existsSync(file)) throw new FollowupsSeederMissingError(file);
   const mod = await import(/* webpackIgnore: true */ pathToFileURL(file).href);
   if (typeof mod.withFollowupsLock !== "function") {
     throw new Error("followup-seed.mjs has no withFollowupsLock export");
@@ -74,9 +82,8 @@ export class FollowupsBusyError extends Error {
 /**
  * Run `fn` holding the core's follow-ups lock, releasing it on EVERY path.
  *
- * When the core scripts are absent (data-only root), runs `fn` with no file
- * lock: without the core there is no seeder to race, and `withLogLock` still
- * serializes this process. When the lock is contended past the web timeout,
+ * Throws `FollowupsSeederMissingError` without running `fn` when the engine
+ * checkout has no seeder. When the lock is contended past the web timeout,
  * throws `FollowupsBusyError` so the route can answer 409 rather than hang.
  *
  * @param followupsPath absolute path to data/follow-ups.md (the core resolves
@@ -85,7 +92,6 @@ export class FollowupsBusyError extends Error {
  */
 export async function withFollowupsLock<T>(followupsPath: string, fn: () => T | Promise<T>): Promise<T> {
   const core = await loadCoreLock();
-  if (!core) return await fn();
   try {
     return (await core(followupsPath, fn as () => unknown, {
       timeoutMs: Number(process.env.CAREER_OPS_WEB_FOLLOWUPS_LOCK_TIMEOUT_MS) || 5_000,

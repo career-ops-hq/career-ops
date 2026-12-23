@@ -32,11 +32,18 @@ type PDFManifest map[string]PDFManifestEntry
 // with no ".." traversal components. Used to reject crafted TSV rows and
 // report-supplied paths before they reach dashboard open/regenerate flows.
 func IsSafeRepoRelativePath(p string) bool {
-	p = filepath.Clean(filepath.FromSlash(strings.TrimSpace(p)))
+	raw := strings.TrimSpace(p)
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") || strings.ContainsRune(raw, '\x00') {
+		return false
+	}
+	if len(raw) >= 2 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) && raw[1] == ':' {
+		return false
+	}
+	p = filepath.Clean(filepath.FromSlash(raw))
 	if p == "." || p == "" {
 		return false
 	}
-	if filepath.IsAbs(p) {
+	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" {
 		return false
 	}
 	if p == ".." || strings.HasPrefix(p, ".."+string(filepath.Separator)) {

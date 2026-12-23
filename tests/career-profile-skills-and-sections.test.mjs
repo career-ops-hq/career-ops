@@ -65,7 +65,7 @@ test('problem 4: other sections lose the doubled colon too', () => {
 test('problem 3: an unrecognized ## heading ends the section before it', () => {
   const profile = importAll([
     '## Experience', '', '### Acme -- Remote', '**Engineer**', '- Built things', '',
-    '## Ausbildung', '', '- BSc Informatik', '',
+    '## Weitere Tätigkeiten', '', '- BSc Informatik', '',
     '## Skills', '', '- Go', '',
     '## Interests', '', '- Chess, sailing', '',
   ].join('\n'));
@@ -123,4 +123,46 @@ test('problem 4: decimal, worded and compound durations keep the skill name', ()
 test('problem 4: a near-miss duration still splits', () => {
   const profile = importAll('## Skills\n\n- **Go**: advanced, 3D modeling\n- **Rust**: advanced, Years of Service\n- **Zig**: advanced, Year Planner\n');
   assert.deepEqual(texts(profile.skills), ['advanced', '3D modeling', 'Years of Service', 'Year Planner']);
+});
+
+test('a plain Category: label is dropped like a bold one', () => {
+  const profile = importAll('## Skills\n\n- Languages: Python, SQL\n- Cloud: AWS\n- Rust: advanced, 3 years\n- Docs at https://example.com/a:b\n');
+  assert.deepEqual(texts(profile.skills), ['Python', 'SQL', 'AWS', 'Rust (advanced, 3 years)', 'Docs at https://example.com/a:b']);
+});
+
+test('a period that ends a skills line is not part of the last skill', () => {
+  const profile = importAll('## Skills\n\n- **Cloud:** AWS, GCP.\n- Python, Node.js.\n- Go, Rust...\n');
+  assert.deepEqual(texts(profile.skills), ['AWS', 'GCP', 'Python', 'Node.js', 'Go', 'Rust...']);
+});
+
+test('a plain label is dropped only when a skill list follows it', () => {
+  const profile = importAll('## Skills\n\n- Rust: 3 years\n- Tools: I mostly use Python for data work\n- Languages: Python, SQL, Go\n');
+  assert.deepEqual(texts(profile.skills), ['Rust: 3 years', 'Tools: I mostly use Python for data work', 'Python', 'SQL', 'Go']);
+});
+
+test('a plain label stays on a first-person clause or a single item under a skill name', () => {
+  const profile = importAll('## Skills\n\n- Tools: I use Python\n- English: C1\n- Rust: 3 Jahre\n- French: B1, German: B2\n- Cloud: AWS\n');
+  assert.deepEqual(texts(profile.skills), ['Tools: I use Python', 'English: C1', 'Rust: 3 Jahre', 'French: B1', 'German: B2', 'AWS']);
+});
+
+test('a plain label is judged on the payload with bold markers off', () => {
+  const profile = importAll('## Skills\n\n- Rust: **3 years**\n- Go: **advanced**, 3 years\n');
+  assert.deepEqual(texts(profile.skills), ['Rust: 3 years', 'Go (advanced, 3 years)']);
+});
+
+test('nested and unmatched brackets in a skill item', () => {
+  const profile = importAll('## Skills\n\n- Tools: x (y) z, w\n- Data: (a (b) c), d\n- Misc: (a (b), e\n');
+  assert.deepEqual(texts(profile.skills), ['x (y) z', 'w', '(a (b) c)', 'd', '(a (b), e']);
+});
+
+test('a long item in a list under a category word keeps the label off', () => {
+  const profile = importAll('## Skills\n\n- Methodologies: Agile, Scrum, Continuous Integration and Continuous Delivery\n');
+  assert.deepEqual(texts(profile.skills), ['Agile', 'Scrum', 'Continuous Integration and Continuous Delivery']);
+});
+
+test('a skills line with many unmatched brackets imports in linear time', () => {
+  const started = Date.now();
+  const profile = importAll(`## Skills\n\n- Tools: ${'('.repeat(160000)}\n`);
+  assert.equal(profile.skills.length, 1);
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });

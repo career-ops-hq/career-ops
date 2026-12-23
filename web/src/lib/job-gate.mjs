@@ -49,3 +49,8 @@ export function jobOutputForDisplay(job) {
   const text = typeof job?.text === "string" ? job.text : "";
   return stripEvaluationGate(text);
 }
+
+/** Clear finished removes completed and failed workers, never a running one or a "Needs review" stop whose reason is stored nowhere else. */
+export function isClearableJob(job) {
+  return job.status !== "running" && job.status !== "gated" && !evaluationGateForJob(job);
+}

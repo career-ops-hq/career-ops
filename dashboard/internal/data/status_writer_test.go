@@ -228,12 +228,9 @@ func TestDashboardStatusReportsBusyTracker(t *testing.T) {
 	t.Setenv("CAREER_OPS_TRACKER_LOCK_RETRY_MS", "5")
 	before := statusTargetHeader + statusTargetRow
 	root, tracker := writeTracker(t, before)
-	lock, err := acquireTrackerLock(tracker, defaultTrackerLockOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
+	lock := holdNodeTrackerLock(t, tracker)
 	defer lock.release()
-	err = UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7"}, "Interview")
+	err := UpdateApplicationStatus(root, model.CareerApplication{ReportNumber: "7"}, "Interview")
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "lock") {
 		t.Fatalf("missing lock failure: %v", err)
 	}

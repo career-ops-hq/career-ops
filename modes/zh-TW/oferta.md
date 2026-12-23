@@ -6,6 +6,7 @@
 
 依 `modes/oferta.md` 中的原文套用以下各節，全部在維度 A 之前執行。在那裡停下的關卡，在這裡也停下。
 
+- **Unattended runs**：不提問，也不等待。原本要詢問求職者的關卡，改以該段落指定的 `needs_confirmation` 行結束。
 - **Liveness gate**：求職者貼的是 URL 時，先確認職缺仍然有效（LinkedIn 連結先套用 AGENTS.md → **LinkedIn JD loading guard**）。已關閉的職缺在此停止；讀不到內容的頁面是「未確認」，不是「已關閉」。
 - **Blacklist gate**：若存在 `data/blacklist.md`，比對公司與職缺 URL。命中時停下，向求職者出示其本人記錄的決定，詢問是否仍要評估。黑名單絕不改變任何分數。
 - **Dealbreaker gate**：把 JD 與求職者本人的硬性規則比對（`config/profile.yml` → `dealbreakers` 與 `compensation.minimum`、`modes/_profile.md`、`modes/_custom.md`）。命中需要同時有一條硬性規則，和一句直接陳述違反事實的 JD 原文；推斷出的事實不算命中，未寫明的薪資也絕不構成違反薪資底線。互動式工作階段中停下，引用規則與 JD 原文，並詢問「這違反你的規則：{規則}。仍要評估嗎？」。Headless 執行時不提問：依 `modes/oferta.md` 寫入 SKIP 列與 `needs_confirmation` 行（保持英文）。

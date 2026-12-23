@@ -438,20 +438,53 @@ test('an accented company is found under both its folded and its legacy slug', a
   assert.deepEqual(companySlug('Acme Co').keys, ['acme-co']);
 });
 
-test('a legacy key never claims a standard-layout file or a kind word (#6667)', async () => {
+test('a legacy key resolves a standard-layout file written before the fold, but never a kind word (#6667)', async () => {
   const { companySlug } = await import('../../src/lib/company-slug.mjs');
   const { matchesTailoredCover, matchesTailoredCv, matchesCompanyKeys } = await import('../../src/lib/apply/cv-match.mjs');
-  // "Café" has the legacy key "caf"; the company CAF owns this standard name.
+  // "Café" has the legacy key "caf", and a CV written for it before the fold
+  // carries that key in the standard layout. The folded key still wins first.
   const cafe = companySlug('Café');
   assert.deepEqual(cafe.keys, ['cafe', 'caf']);
-  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', cafe.keys), false);
-  assert.equal(matchesCompanyKeys(matchesTailoredCover, '031-caf-cover-dana-quinn-2026-11-09.pdf', cafe.keys), false);
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', cafe.keys), true);
+  assert.equal(matchesCompanyKeys(matchesTailoredCover, '031-caf-cover-dana-quinn-2026-11-09.pdf', cafe.keys), true);
   assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-cafe-cv-dana-quinn-2026-11-09.pdf', cafe.keys), true);
+  // A standard name for some other company is still not claimed.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-acme-cv-dana-quinn-2026-11-09.pdf', cafe.keys), false);
   // A legacy key that is a kind word is dropped, so "CVé" cannot pick up any cv-*.pdf.
   assert.deepEqual(companySlug('CVé').keys, ['cve']);
   assert.deepEqual(companySlug('Coveré').keys, ['covere']);
   assert.equal(matchesCompanyKeys(matchesTailoredCv, 'cv-acme-2026-11-09.pdf', companySlug('CVé').keys), false);
   assert.equal(matchesCompanyKeys(matchesTailoredCover, 'acme-role-cover.pdf', companySlug('Coveré').keys), false);
+});
+
+test('a legacy key is not used for a standard file another company answers to now (Café vs CAF)', async () => {
+  const { companySlug } = await import('../../src/lib/company-slug.mjs');
+  const { keysHeldByOtherCompanies, matchesTailoredCover, matchesTailoredCv, matchesCompanyKeys, preferredCompanyMatches } = await import('../../src/lib/apply/cv-match.mjs');
+  const cafe = companySlug('Café');
+  const caf = companySlug('CAF');
+  assert.deepEqual(cafe.keys, ['cafe', 'caf']);
+  assert.deepEqual(caf.keys, ['caf']);
+  // Both companies are in the tracker, so "caf" is CAF's own key now and the
+  // standard file carrying it is CAF's CV, not Café's pre-fold one.
+  const otherKeys = keysHeldByOtherCompanies(['Café', 'CAF', 'Acme'], cafe.keys[0]);
+  assert.deepEqual([...otherKeys], ['caf', 'acme']);
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', cafe.keys, { otherKeys }), false);
+  assert.equal(matchesCompanyKeys(matchesTailoredCover, '031-caf-cover-dana-quinn-2026-11-09.pdf', cafe.keys, { otherKeys }), false);
+  // Café's own standard file still resolves.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '032-cafe-cv-dana-quinn-2026-11-09.pdf', cafe.keys, { otherKeys }), true);
+  // CAF keeps its own file: the folded slug is tried first and is never
+  // reserved against itself.
+  const cafOtherKeys = keysHeldByOtherCompanies(['Café', 'CAF'], caf.keys[0]);
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '031-caf-cv-dana-quinn-2026-11-09.pdf', caf.keys, { otherKeys: cafOtherKeys }), true);
+  // A non-standard name keeps the plain fallback: that layout is the old
+  // convention, so there is no current standard file to collide with.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, 'cv-dana-quinn-caf-2026-11-09.pdf', cafe.keys, { otherKeys }), true);
+  // With both files present the folded slug wins across all candidates.
+  const picked = preferredCompanyMatches(matchesTailoredCv, [
+    '031-caf-cv-dana-quinn-2026-11-09.pdf',
+    '032-cafe-cv-dana-quinn-2026-11-09.pdf',
+  ], cafe.keys, { otherKeys });
+  assert.deepEqual(picked, ['032-cafe-cv-dana-quinn-2026-11-09.pdf']);
 });
 
 test('a standard cover is selected by the row\'s report number, not a role token (#6667)', async () => {
@@ -470,14 +503,29 @@ test('a standard cover is selected by the row\'s report number, not a role token
   );
 });
 
-test('Zoë does not claim a standard file written for Zo (#6667)', async () => {
+test('a standard file written under the pre-fold slug still resolves (Zoë/Zo, #6667)', async () => {
   const { companySlug } = await import('../../src/lib/company-slug.mjs');
   const { matchesTailoredCover, matchesTailoredCv, matchesCompanyKeys } = await import('../../src/lib/apply/cv-match.mjs');
   const { keys } = companySlug('Zoë');
   assert.deepEqual(keys, ['zoe', 'zo']);
-  assert.equal(matchesCompanyKeys(matchesTailoredCv, '024-zo-cv-jane-smith-2026-11-07.pdf', keys), false);
-  assert.equal(matchesCompanyKeys(matchesTailoredCover, '024-zo-cover-jane-smith-2026-11-07.pdf', keys), false);
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '024-zo-cv-jane-smith-2026-11-07.pdf', keys), true);
+  assert.equal(matchesCompanyKeys(matchesTailoredCover, '024-zo-cover-jane-smith-2026-11-07.pdf', keys), true);
   assert.equal(matchesCompanyKeys(matchesTailoredCv, '024-zoe-cv-jane-smith-2026-11-07.pdf', keys), true);
+});
+
+test('a standard CV named with a letter NFKD left whole resolves under both slugs', async () => {
+  const { companySlug } = await import('../../src/lib/company-slug.mjs');
+  const { matchesTailoredCover, matchesTailoredCv, matchesCompanyKeys } = await import('../../src/lib/apply/cv-match.mjs');
+  const { keys } = companySlug('Ørsted');
+  assert.deepEqual(keys, ['orsted', 'rsted']);
+  // Written before the fold: "Ørsted" folded to "rsted" and that is the slug in
+  // the filename. Without the fallback the web showed no CV for this row.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '007-rsted-cv-dana-quinn-2026-12-12.pdf', keys), true);
+  assert.equal(matchesCompanyKeys(matchesTailoredCover, '007-rsted-cover-dana-quinn-2026-12-12.pdf', keys), true);
+  // Written now, under the folded slug.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '007-orsted-cv-dana-quinn-2026-12-12.pdf', keys), true);
+  // A row for some other company does not claim either file.
+  assert.equal(matchesCompanyKeys(matchesTailoredCv, '007-acme-cv-dana-quinn-2026-12-12.pdf', keys), false);
 });
 
 test('a legacy cover keeps the unfolded role spelling the writer emits (#6667)', async () => {
@@ -529,4 +577,28 @@ test("a numeric report fallback never lets another company's standard cover thro
     },
     [{ n: '31', company: 'Acme', role: 'Engineer', reportCell: '—', reportFile: '031-other-engineer-2026-11-09.md' }]
   );
+});
+
+test('resolveTailoredCover: the role filter runs before the folded-slug preference', async () => {
+  await withFixture(
+    [['orsted-engineer-cover.pdf'], ['rsted-analyst-cover.pdf']],
+    async (outputDir) => {
+      // The folded-named cover is for another role. Preferring the folded slug
+      // before the role filter would keep only the Engineer cover, drop it, and
+      // return null while this row's Analyst cover is on disk.
+      assert.equal(await resolveTailoredCover(undefined, '41'), join(outputDir, 'rsted-analyst-cover.pdf'));
+    },
+    [{ n: '41', company: 'Ørsted', role: 'Analyst' }]
+  );
+});
+
+test('an unreadable tracker does not turn a cover that is on disk into a 404', async () => {
+  await withFixture([['rsted-analyst-cover.pdf']], async (outputDir) => {
+    const root = dirname(outputDir);
+    // data/applications.md as a DIRECTORY: the company list cannot be read. The
+    // company-only cover lookup served this file before the reservation rule
+    // existed, and it still must.
+    mkdirSync(join(root, 'data', 'applications.md'), { recursive: true });
+    assert.equal(await resolveTailoredCover('Ørsted'), join(outputDir, 'rsted-analyst-cover.pdf'));
+  });
 });

@@ -24,7 +24,9 @@ function assertBreezyUrl(url) {
     throw new Error(`breezy: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`breezy: URL must use HTTPS: ${url}`);
-  if (!BREEZY_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`breezy: URL must not include credentials: ${url}`);
+  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BREEZY_HOST_RE.test(host)) {
     throw new Error(`breezy: untrusted hostname "${parsed.hostname}" — must match <tenant>.breezy.hr`);
   }
   return url;
@@ -37,6 +39,7 @@ function assertBreezyUrl(url) {
  * @returns {string | null}
  */
 function resolveOrigin(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const rawApi = typeof entry.api === 'string' ? entry.api : '';
   const rawCareers = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   const raw = (rawApi || rawCareers).trim();
@@ -47,9 +50,10 @@ function resolveOrigin(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!BREEZY_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!BREEZY_HOST_RE.test(host)) return null;
+  return `https://${host}`;
 }
 
 /** @type {Provider} */
@@ -142,7 +146,7 @@ export function parseBreezyResponse(json, companyName) {
     if (rawUrl) {
       try {
         const parsed = new URL(rawUrl);
-        if (parsed.protocol === 'https:') url = parsed.href;
+        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) url = parsed.href;
       } catch { /* malformed → drop */ }
     }
     if (!url) continue;
@@ -164,8 +168,10 @@ export function parseBreezyResponse(json, companyName) {
       location,
     };
 
-    const ts = Date.parse(j.published_date);
-    if (!Number.isNaN(ts)) job.postedAt = ts;
+    if (typeof j.published_date === 'string' && j.published_date.trim()) {
+      const ts = Date.parse(j.published_date);
+      if (!Number.isNaN(ts)) job.postedAt = ts;
+    }
 
     out.push(job);
   }

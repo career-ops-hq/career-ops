@@ -128,3 +128,40 @@ assert(folded.quality.unparseable.length === 0, 'fold: nothing reported as unpar
 const unread = fold([obs('base 月薪 35k 起')], { 1: { company: 'Acme', role: 'Engineer' } }, null);
 assert(unread.quality.unparseable.length === 1 && unread.quality.unparseable[0].raw === 'base 月薪 35k 起',
   'fold: a monthly amount with no month count is still reported as unparseable');
+
+// Dollar-family currency prefixes (NT$, HK$, S$, US$, ...) and CJK wave dash
+// 〜 (U+301C) in Chinese salary spellings (#8602).
+expect('年薪 NT$ 120-150萬', { min: 1200000, max: 1500000 });
+expect('年薪NT$120-150萬', { min: 1200000, max: 1500000 });
+expect('NT$ 120萬 - NT$ 150萬/年', { min: 1200000, max: 1500000 });
+expect('NT$ 6-8萬·14薪', { min: 840000, max: 1120000 });
+expect('NT$60,000-80,000元/月·14薪', { min: 840000, max: 1120000 });
+expect('HK$ 50-60k·13薪', { min: 650000, max: 780000 });
+expect('年薪 HK$ 60-80萬', { min: 600000, max: 800000 });
+expect('年薪 S$ 12-15萬', { min: 120000, max: 150000 });
+expect('年薪 US$ 15-20万', { min: 150000, max: 200000 });
+expect('年薪 CA$ 15-20万', { min: 150000, max: 200000 });
+expect('年薪 AU$ 18-22万', { min: 180000, max: 220000 });
+expect('年薪 120萬〜150萬 TWD', { min: 1200000, max: 1500000 });
+expect('NT$ 6〜8萬·14薪', { min: 840000, max: 1120000 });
+
+// Monthly with dollar-family prefix and no month count still stays null, and a
+// word ending in a prefix letter before $ is not stripped.
+expect('月薪 NT$ 6-8萬', null);
+expect('BONUS$ 100万', null);
+
+// End-to-end reportToObservation + fold for zh-TW / HK reports.
+const twObs = obs('年薪 NT$ 120-150萬');
+assert(twObs.currency === 'TWD' && twObs.period === 'annual' && twObs.parsed?.mid === 1350000,
+  'report: 年薪 NT$ 120-150萬 -> 1,350,000 TWD annual');
+const hkObs = obs('HK$ 50-60k·13薪');
+assert(hkObs.currency === 'HKD' && hkObs.period === 'annual' && hkObs.parsed?.mid === 715000,
+  'report: HK$ 50-60k·13薪 -> 715,000 HKD annual');
+
+const twFolded = fold([twObs], { 1: { company: 'Acme TW', role: 'Staff Engineer' } },
+  { amount: '年薪 NT$ 140-160萬', currency: 'TWD' });
+const twApp = twFolded.applications.find((a) => a.num === '1');
+assert(twApp?.advertised?.value === 1350000 && twApp.advertised.currency === 'TWD',
+  'fold: advertised 年薪 NT$ 120-150萬 -> 1,350,000 TWD');
+assert(twApp?.desired?.value === 1500000, 'fold: profile target 年薪 NT$ 140-160萬 -> 1,500,000');
+assert(twFolded.quality.unparseable.length === 0, 'fold: NT$ Chinese report has 0 unparseable');

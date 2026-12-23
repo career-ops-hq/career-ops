@@ -59,7 +59,7 @@ Apply: strong match on the core stack.
 const CUT_OFF = EVALUATION.slice(0, EVALUATION.indexOf('transparent company'));
 
 const JD = 'Acme is hiring a Senior Backend Engineer to build and run its payments APIs in Go and Node.js. '.repeat(3);
-const CTX = { cv: '# Test Candidate', profile: '', shared: '', profileMode: '' };
+const CTX = { cv: '# Test Candidate', profile: '', shared: '', evaluation: '', profileMode: '' };
 
 /** A fetch that answers each chat request with the next scripted choice for its model. */
 function replyFetch(models, replies) {

@@ -61,3 +61,29 @@ test('a Pending URL the Skip writer rejects is not a liveness target', () => {
   const text = `## Pending\n\n- [ ] ${long} | Acme | Analyst\n- [ ] https://b.example/job/2 | Beta | Manager\n`;
   assert.deepEqual(pendingPipelineUrls(text), ['https://b.example/job/2']);
 });
+
+// The Skip writer (applyInboxSkip) closes rows in the first Pending section
+// only, like scan.mjs, sync-batch-input.mjs and the inbox. A row under a
+// second Pending heading was checked and reported as closing, then left open.
+test('only the first Pending section is swept, the one the Skip writer can close', () => {
+  const text = [
+    '## Pending',
+    '- [ ] https://a.example/job/1 | Acme | Analyst',
+    '',
+    '## Processed',
+    '- [x] https://c.example/job/3 | Gamma | Lead',
+    '',
+    '## Pendientes',
+    '- [ ] https://b.example/job/2 | Beta | Manager',
+    '',
+  ].join('\n');
+  assert.deepEqual(pendingPipelineUrls(text), ['https://a.example/job/1']);
+  const { closed } = planPendingExpiry(text, ['https://a.example/job/1', 'https://b.example/job/2'], '2026-12-05');
+  assert.deepEqual(closed, ['https://a.example/job/1']);
+});
+
+test('every URL the sweep lists is one the writer closes', () => {
+  const text = '## Pending\n- [ ] https://a.example/job/1 | Acme\n## Pending\n- [ ] https://b.example/job/2 | Beta\n';
+  const urls = pendingPipelineUrls(text);
+  assert.deepEqual(planPendingExpiry(text, urls, '2026-12-05').closed, urls);
+});
