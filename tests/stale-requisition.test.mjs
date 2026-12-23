@@ -23,6 +23,11 @@ test('postingDate reads the labelled posting date in each common form', () => {
   assert.equal(postingDate('Posted 28 May 2020'), '2020-05-28');
 });
 
+test('postingDate takes the newest labelled date, so older prose never ages a current posting', () => {
+  assert.equal(postingDate('Exam results posted 2020-01-02.\nDate posted: December 1, 2026'), '2026-12-01');
+  assert.equal(postingDate('Posted: 2020-01-02\nPosted: 2026-12-01'), '2026-12-01');
+});
+
 test('postingDate ignores dates that are not the posting date', () => {
   assert.equal(postingDate('Application deadline: 2020-05-28'), null);
   assert.equal(postingDate('Founded in 1998. Copyright 2020.'), null);
