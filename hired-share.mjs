@@ -290,10 +290,11 @@ const CLOSED_STATES = new Set(['Rejected', 'Discarded', 'SKIP']);
  * after the row last closed (Rejected, Discarded, SKIP). The Hired date is not
  * used in its place, because the form asks for the offer.
  *
- * "Last" is in log order, the change `set-status --undo` would take back: a
- * status restored with `--on` can carry an earlier date than the change it
- * undid. The Offer is the latest by date, and a reconstructed (`backfill`) one
- * does not count.
+ * "Last" and "after" are in log order, the order `set-status --undo` takes
+ * changes back in, not by date: a status set with `--on` can carry an earlier
+ * date than the change before it, and a row can close and get a new offer on
+ * the same day. Of the Offer moves after the last closure, the latest by date
+ * counts, and a reconstructed (`backfill`) one does not.
  *
  * @param {string} statusLogText
  * @param {number} num - Tracker row number, not the report number.
@@ -302,8 +303,8 @@ const CLOSED_STATES = new Set(['Rejected', 'Discarded', 'SKIP']);
 export function offerDateFromStatusLog(statusLogText, num) {
   const entries = replayObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
   if (entries.at(-1)?.to !== 'Hired') return null;
-  const closedOn = entries.filter((o) => CLOSED_STATES.has(o.to)).map((o) => o.date).sort().at(-1) ?? '';
-  return entries.filter((o) => o.to === 'Offer' && o.dayMath && o.date > closedOn).map((o) => o.date).sort().at(-1) ?? null;
+  const lastClosed = entries.findLastIndex((o) => CLOSED_STATES.has(o.to));
+  return entries.slice(lastClosed + 1).filter((o) => o.to === 'Offer' && o.dayMath).map((o) => o.date).sort().at(-1) ?? null;
 }
 
 /**

@@ -125,3 +125,31 @@ test('an offer that closed before the hire is not the one that led to it', () =>
   assert.equal(offerDateFromStatusLog(text(reopened), 4), null);
   assert.equal(offerDateFromStatusLog(text([...reopened.slice(0, 3), ['4', '2026-09-01', 'Interview', 'Offer', 'set-status', ''], reopened[3]]), 4), '2026-09-01');
 });
+
+test('an offer and a closure on the same day go by log order', () => {
+  const hired = ['4', '2026-08-31', 'Offer', 'Hired', 'set-status', ''];
+  // Closed, reopened and offered again the same day: the new offer led to the hire.
+  assert.equal(offerDateFromStatusLog(text([
+    ['4', '2026-08-01', 'Interview', 'Offer', 'set-status', ''],
+    ['4', '2026-08-20', 'Offer', 'Discarded', 'set-status', ''],
+    ['4', '2026-08-20', 'Discarded', 'Offer', 'set-status', ''],
+    hired,
+  ]), 4), '2026-08-20');
+  // Offered and closed the same day, then hired after a new interview: no offer.
+  assert.equal(offerDateFromStatusLog(text([
+    ['4', '2026-08-20', 'Interview', 'Offer', 'set-status', ''],
+    ['4', '2026-08-20', 'Offer', 'Discarded', 'set-status', ''],
+    ['4', '2026-08-25', 'Discarded', 'Interview', 'set-status', ''],
+    ['4', '2026-08-31', 'Interview', 'Hired', 'set-status', ''],
+  ]), 4), null);
+});
+
+test('a closure recorded with an earlier date still closes the offer before it', () => {
+  // Offer on 08-20, then Discarded with --on 2026-08-01, reopened and hired.
+  assert.equal(offerDateFromStatusLog(text([
+    ['4', '2026-08-20', 'Interview', 'Offer', 'set-status', ''],
+    ['4', '2026-08-01', 'Offer', 'Discarded', 'set-status', ''],
+    ['4', '2026-08-25', 'Discarded', 'Interview', 'set-status', ''],
+    ['4', '2026-08-31', 'Interview', 'Hired', 'set-status', ''],
+  ]), 4), null);
+});
