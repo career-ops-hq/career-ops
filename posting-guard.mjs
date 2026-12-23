@@ -1671,16 +1671,22 @@ const SCRIPT_RANGES = {
   latin: /[A-Za-z\u00C0-\u024F]/,
 };
 
+// Characters that join two words into one: "IT-компанія", "API/інтеграції",
+// "listener’ів". Ukrainian, Russian and Greek postings write a Latin term this
+// way, so each part is read on its own. A dot stays: a host name whose label is
+// Cyrillic look-alikes throughout mixes scripts only through its Latin ending.
+const WORD_JOINERS = /[-/\u2010-\u2015\u2019]/;
+
 function mixedScriptWords(text) {
   const found = [];
   const seen = new Set();
   for (const wordMatcher of text.matchAll(/[^\s\u200B\u200C\u200D<>|:;,()"'\x60]+/g)) {
     const word = wordMatcher[0];
     if (word.length < 2 || seen.has(word)) continue;
-    if (!SCRIPT_RANGES.latin.test(word)) continue;
+    const latinParts = word.split(WORD_JOINERS).filter((part) => SCRIPT_RANGES.latin.test(part));
     for (const [name, re] of Object.entries(SCRIPT_RANGES)) {
       if (name === 'latin') continue;
-      if (re.test(word)) {
+      if (latinParts.some((part) => re.test(part))) {
         seen.add(word);
         found.push({ word, at: wordMatcher.index, kind: `latin+${name}` });
         break;

@@ -105,6 +105,23 @@ test('Latin+Cyrillic look-alike words are reported', () => {
   assert.match(findings.verdict, /^⚠ flagged/);
 });
 
+test('a Latin term joined to a Cyrillic or Greek word is not a look-alike', () => {
+  const words = ['IT-компанія', 'Java-розробник', 'HR‑менеджер', 'R&D-відділ', '.NET-разработчик', 'SQL–запитів', 'API/інтеграції', 'listener’ів', 'Java-προγραμματιστής'];
+  for (const word of words) {
+    const { findings } = guard(`${word}, 3+ years.`);
+    assert.deepEqual(findings.mixed_script, [], word);
+    assert.equal(findings.verdict, '✅ clean', word);
+  }
+});
+
+test('a look-alike part inside a compound is still reported, as the whole word', () => {
+  for (const word of ['J\u0430va-developer', 'Senior/J\u0430va', 'IT-\u0441ompany', 'IT-c\u0438стемний', 'pay-p\u0430l.com', 'Java-\u03BFffice']) {
+    const { findings } = guard(`Apply: ${word} today.`);
+    assert.deepEqual(findings.mixed_script.map((m) => m.word), [word]);
+    assert.match(findings.verdict, /^⚠ flagged/);
+  }
+});
+
 test('a URL that exists only in hidden content is listed; a visible one is not', () => {
   const html = [
     '<p>Apply at https://jobs.example.com/123</p>',
