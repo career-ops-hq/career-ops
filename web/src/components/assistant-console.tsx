@@ -723,7 +723,7 @@ export function AssistantConsole() {
         setMessages((ms) => ms.map((m) => {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
-            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: "✓ saved" }) : p);
+            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: t("✓ saved") }) : p);
           if (!message && info.note) parts.push({ type: "note", text: info.note });
           return { ...m, parts };
         }));

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { NB_MESSAGES } from "../../src/lib/i18n/nb.mjs";
 
 const source = readFileSync(new URL("../../src/components/assistant-console.tsx", import.meta.url), "utf8");
 
@@ -20,4 +21,9 @@ test("conversation history combobox exposes and navigates its listbox", () => {
   assert.match(source, /id=\{historyListId\}/);
   assert.match(source, /e\.key === "ArrowDown" \|\| e\.key === "ArrowUp"/);
   assert.match(source, /querySelectorAll<HTMLElement>\('\[role="option"\]'\)/);
+});
+
+test("a card's saved message is translated, like its other results", () => {
+  assert.match(source, /state: "done", message: t\("✓ saved"\)/);
+  assert.equal(NB_MESSAGES["✓ saved"], "✓ lagret");
 });

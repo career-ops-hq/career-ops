@@ -80,6 +80,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "⚠️ Connection error.": "⚠️ Tilkoblingsfeil.",
   "⚠️ Request not sent: {error}": "⚠️ Forespørsel ikke sendt: {error}",
   "✓ Default": "✓ Standard",
+  "✓ saved": "✓ lagret",
   "✓ started": "✓ startet",
   "0 tokens · $0.00": "0 tokens · $0,00",
   "14d": "14 d",
