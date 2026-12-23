@@ -23,7 +23,8 @@ test("conversation history combobox exposes and navigates its listbox", () => {
   assert.match(source, /querySelectorAll<HTMLElement>\('\[role="option"\]'\)/);
 });
 
-test("a card's saved message is translated, like its other results", () => {
-  assert.match(source, /state: "done", message: t\("✓ saved"\)/);
+test("a card's saved result is translated when it is shown, so it follows a language switch", () => {
+  assert.match(source, /state: "done", saved: true \}/);
+  assert.match(source, /done: part\.saved \? t\("✓ saved"\) : t\("✓ started"\)/);
   assert.equal(NB_MESSAGES["✓ saved"], "✓ lagret");
 });

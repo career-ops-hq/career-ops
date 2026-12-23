@@ -36,7 +36,7 @@ type Part =
   | { type: "note"; text: string }
   | { type: "card"; jobId: string }
   | { type: "batch"; batchId: string; jobIds: string[] }
-  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; statusChange?: undefined }
+  | { type: "confirm"; cid: string; summary: string; state: "pending" | "saving" | "done" | "not-started" | "cancelled" | "failed"; message?: string; saved?: true; statusChange?: undefined }
   | StatusConfirmationPart;
 type Msg = { role: "user" | "assistant"; parts: Part[] };
 type RequestFeedback = { id: number; phase: "working" | "ready" | "error"; announce: boolean };
@@ -723,7 +723,7 @@ export function AssistantConsole() {
         setMessages((ms) => ms.map((m) => {
           if (!m.parts.some((p) => p.type === "confirm" && !p.statusChange && p.cid === cid)) return m;
           const parts: Part[] = m.parts.map((p) => p.type === "confirm" && !p.statusChange && p.cid === cid
-            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", message: t("✓ saved") }) : p);
+            ? (message ? { ...p, state: "failed", message } : { ...p, state: "done", saved: true }) : p);
           if (!message && info.note) parts.push({ type: "note", text: info.note });
           return { ...m, parts };
         }));
@@ -1426,7 +1426,7 @@ function ConfirmationCard({ part, onConfirm }: {
       ) : (
         <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
           <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
-            {part.message ?? ({ done: t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
+            {part.message ?? ({ done: part.saved ? t("✓ saved") : t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
           </span>
         </div>
       )}
