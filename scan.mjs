@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, canonicalCountryName, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutEndingWorkMode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -685,7 +685,8 @@ function compileUsStateAbbrev(abbr) {
 // foreign region: "DE/FR", "Perth WA / Australia". So the TX in "Austin TX /
 // Toronto, Canada" does not count.
 // The country slot can also hold a country name ("Perth, WA, Australia") and
-// can come before a postal code ("Perth, WA, AU, 6000"). A postal part is
+// can come before a postal code ("Perth, WA, AU, 6000"). A work mode at the end
+// is not part of the place ("Madrid, MD, Spain, Remote"). A postal part is
 // skipped only when the part before it is a country name, "US", a code that is
 // not also a USPS code, or a USPS code before a postal code that is not a US
 // ZIP code: in "Cambridge, Middlesex County, MA, 02139" MA is the state, and in
@@ -729,7 +730,7 @@ function placesWithoutCountryCode(lower) {
 
 function splitPlacesWithoutCountryCode(lower) {
   return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
-    let parts = place.split(',');
+    let parts = withoutEndingWorkMode(place.split(','));
     const stateNameAfterCode = (ps) => {
       const abbr = USPS_STATES.find(([name]) => name === ps.at(-1).trim())?.[1];
       return Boolean(abbr) && ps.at(-2)?.trim() === abbr;

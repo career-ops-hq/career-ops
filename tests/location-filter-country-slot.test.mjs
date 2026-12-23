@@ -81,6 +81,33 @@ test('a country name or a postal code in the country slot keeps a foreign place 
   }
 });
 
+test('a work mode after a country name or a postal code does not hide the country', () => {
+  const block = buildLocationFilter({ always_allow: ['united states'], block: ['madrid', 'barcelona', 'perth', 'berlin'] });
+  for (const location of [
+    'Madrid, MD, Spain, Remote',
+    'Madrid, MD, Spain, Hybrid',
+    'Madrid, MD, Spain (Remote)',
+    'Madrid, MD, Spain - Remote',
+    'Barcelona, CT, Spain, Hybrid',
+    'Perth, WA, Australia, Remote',
+    'Perth, WA, Australia, 6000, Hybrid',
+    'Berlin, DE, Germany, Remote',
+  ]) {
+    assert.equal(block(location), false, `${location} stays blocked`);
+  }
+  const usBlock = buildLocationFilter({ always_allow: ['united states'], block: ['new york', 'plymouth', 'atlanta', 'cambridge', 'remote', 'hybrid'] });
+  for (const location of [
+    'New York, NY, United States, Remote',
+    'Plymouth, MI, United States, Hybrid',
+    'Atlanta, GA, Georgia, Remote',
+    'Cambridge, Middlesex County, MA, 02139, Hybrid',
+    'Cambridge, Middlesex County, MA, 02139 (Hybrid)',
+    'Cambridge, Middlesex County, MA, 02139-1234',
+  ]) {
+    assert.equal(usBlock(location), true, `${location} passes as a US place`);
+  }
+});
+
 test('US states still rescue City, ST and City, ST, Country forms', () => {
   for (const location of ['Dublin, OH', 'Austin, TX, US', 'Columbus, OH, USA', 'Portland, OR, United States']) {
     assert.equal(filter(location), true, `${location} passes`);
