@@ -25,7 +25,7 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 
 let roots = 0;
 // Row #4 carries report 12, so reading the log by report number finds nothing.
-function timeToHire({ log = null, evaluated = '2026-06-08', extra = [] } = {}) {
+function timeToHire({ log = null, logDir = false, evaluated = '2026-06-08', extra = [] } = {}) {
   const root = join(tmp, `root-${roots++}`);
   mkdirSync(join(root, 'data'), { recursive: true });
   writeFileSync(join(root, 'data', 'applications.md'), [
@@ -37,6 +37,8 @@ function timeToHire({ log = null, evaluated = '2026-06-08', extra = [] } = {}) {
   writeFileSync(join(root, 'data', 'scan-history.tsv'), 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n'
     + 'https://jobs.example.com/1\t2026-06-01\tgreenhouse\tBackend Engineer\tAcme\tadded\n');
   if (log) writeFileSync(join(root, 'data', 'status-log.tsv'), log.map((r) => `${r.join('\t')}\n`).join(''));
+  // A folder where the log should be: present, but not readable as a file.
+  if (logDir) mkdirSync(join(root, 'data', 'status-log.tsv'));
   const result = spawnSync(process.execPath, [join(ROOT, 'hired-share.mjs'), '--report', '12', '--dry-run', ...extra], {
     cwd: ROOT,
     encoding: 'utf-8',
@@ -88,6 +90,19 @@ test('a corrected date replaces the logged one, and a retracted hire has none', 
 test('a reconstructed date is not trusted as the day of the hire', () => {
   assert.equal(offerDateFromStatusLog('4\t2026-08-31\t-\tHired\tbackfill\t', 4), null);
   assert.equal(offerDateFromStatusLog(text([LOG[1], ['4', '2026-08-31', 'Offer', 'Hired', 'backfill', '']]), 4), '2026-08-20');
+});
+
+test('a hire restored with an earlier date is still the current hire', () => {
+  // Hired, then Interview by mistake, then Hired again with --on 2026-08-31.
+  assert.equal(offerDateFromStatusLog(text([
+    ...NO_OFFER,
+    ['4', '2026-09-02', 'Hired', 'Interview', 'set-status', ''],
+    ['4', '2026-08-31', 'Interview', 'Hired', 'set-status', ''],
+  ]), 4), '2026-08-31');
+});
+
+test('a status log that cannot be read leaves the tracker date', () => {
+  assert.equal(timeToHire({ evaluated: '2026-07-13', logDir: true }), '6 weeks');
 });
 
 test('a hire that was undone and set again by hand does not keep its first date', () => {

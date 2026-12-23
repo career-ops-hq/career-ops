@@ -35,7 +35,7 @@ import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseMark
 import { resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, acquireTrackerLock, loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { parsedScanHistory } from './lib/scan-history-columns.mjs';
-import { foldObservations, parseStatusLog } from './funnel-velocity.mjs';
+import { parseStatusLog, replayObservations } from './funnel-velocity.mjs';
 import { fileURLToPath } from 'url';
 
 // System-layer states.yml resolves from the codebase, not the data root (#3500).
@@ -281,20 +281,24 @@ export function hiredRows(trackerText) {
  * Where "Time from first scan to offer" ends, from status-log.tsv: the day the
  * row moved to Offer, or the day it moved to Hired when the log has no dated
  * Offer move. The tracker's own Date is the evaluation date, often weeks
- * earlier. Null when the log does not show the current hire: its latest entry
+ * earlier. Null when the log does not show the current hire: its last entry
  * for the row is not the move to Hired (or the log has none), or that move and
  * every Offer move were set by hand or reconstructed (`backfill`).
+ *
+ * "Last" is in log order, the change `set-status --undo` would take back: a
+ * status restored with `--on` can carry an earlier date than the change it
+ * undid. The Offer is the latest by date.
  *
  * @param {string} statusLogText
  * @param {number} num - Tracker row number, not the report number.
  * @returns {string|null}
  */
 export function offerDateFromStatusLog(statusLogText, num) {
-  const timeline = foldObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
-  const hire = timeline.at(-1);
+  const entries = replayObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
+  const hire = entries.at(-1);
   if (hire?.to !== 'Hired') return null;
-  const offer = timeline.findLast((o) => o.to === 'Offer' && o.dayMath);
-  return offer?.date ?? (hire.dayMath ? hire.date : null);
+  const offer = entries.filter((o) => o.to === 'Offer' && o.dayMath).map((o) => o.date).sort().at(-1);
+  return offer ?? (hire.dayMath ? hire.date : null);
 }
 
 /**
@@ -460,7 +464,13 @@ async function main() {
   if (!weeks) {
     const shPath = join(root, 'data', 'scan-history.tsv');
     const logPath = join(dirname(trackerPath), 'status-log.tsv');
-    const offeredOn = existsSync(logPath) ? offerDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num) : null;
+    // The log is optional: one that cannot be read leaves the tracker date.
+    let offeredOn = null;
+    try {
+      if (existsSync(logPath)) offeredOn = offerDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num);
+    } catch (e) {
+      console.error(`Warning: cannot read ${logPath} (${e.message}); time to hire runs to the tracker date.`);
+    }
     weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', offeredOn ?? hire.date) ?? '';
   }
 
