@@ -357,6 +357,12 @@ for (const [until, action] of [
   if (r.type === 'Need Action') pass('a refused call keeps the subject\'s assessment request');
   else fail(`a refused call keeps the subject's assessment request: got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
+// Nor does it hide a task the same sentence makes a condition of the call.
+for (const task of ['before you complete the online test', 'unless you complete the online test', 'without the completed online test', 'prior to the coding challenge']) {
+  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: `We cannot set up a call ${task}.` });
+  if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Responded') pass(`a refused call keeps the task "${task}"`);
+  else fail(`a refused call keeps the task "${task}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
 expectNotInterview('a refused call under a kept "Re: Interview invitation"', {
   subject: 'Re: Interview invitation', body_snippet: 'We cannot set up a call at this time.',
 });

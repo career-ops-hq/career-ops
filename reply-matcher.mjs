@@ -1203,12 +1203,11 @@ export function classifyReply(cand) {
   const liveLower = live.toLowerCase();
   // Requests are read with each refusal cut at "until": a prerequisite about an
   // interview is not an invitation, but "until you complete the assessment for
-  // the phone screen" still asks for the assessment. Without an "until" the two
-  // readings are the same.
-  const requestLower = /\buntil\b/i.test(replyText)
-    ? withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
-      interviewKeywords, { prerequisite: false }).toLowerCase()
-    : liveLower;
+  // the phone screen" still asks for the assessment. A refused scheduling covers
+  // only its own words there, so "we cannot set up a call before you complete the
+  // online test" still asks for the test.
+  const requestLower = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
+    interviewKeywords, { prerequisite: false }).toLowerCase();
 
   // Evidence pass (#6167): a real invite often opens with "thank you for your
   // application". A calendar invite, booking link or proposed time outranks

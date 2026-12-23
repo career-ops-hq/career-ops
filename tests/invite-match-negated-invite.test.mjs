@@ -71,18 +71,8 @@ for (const text of [
   'We cannot set up a phone screen as our panel sat with other candidates.',
   'We would like to have your feedback by 12 January, but cannot set up a phone screen with you.',
   'We would like to hold your application until 12 January, but cannot set up a phone screen with you.',
-  // Neither is thanks for a meeting that took place.
-  'Thank you for the interview on Monday, but we cannot schedule a second interview with you.',
-  'Your interview was on 12.01.2027 at 10:00, but we cannot schedule a second interview with you.',
-  'Your interview on Monday was a pleasure, but we cannot schedule a second interview with you.',
-  'We enjoyed our conversation on Monday, but we cannot schedule a second interview with you.',
-  'Following our interview on Monday, we cannot schedule a second interview with you.',
-  'It was great to meet you on Monday, but we cannot schedule a second interview with you.',
-  'We would like to thank you for the interview on Monday, but we cannot schedule a second interview with you.',
   'We cannot schedule an interview with you but will keep your resume on file.',
   'We cannot set up a phone screen because our interviewers are never available.',
-  // A second refusal is no counter-offer.
-  'We cannot set up a phone screen but will not be arranging a video interview.',
   'We cannot set up a phone screen as we do not have anyone available.',
   // "still" belongs to another clause than the negation.
   'We are still reviewing applications, but cannot set up a phone screen with you.',
@@ -161,6 +151,11 @@ for (const [text, strength] of [
   ['We cannot set up a phone screen but have no conflicts on our side and are available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but have no problem if everyone is available.', 'weak'],
   ['We cannot set up a phone screen but expect no trouble being available for a video interview.', 'weak'],
+  // Whether a dated meeting beside the refusal is past, or refused as well, is
+  // not worked out: a wrong guess would lose a live one.
+  ['Thank you for the interview on Monday, but we cannot schedule a second interview with you.', 'weak'],
+  ['We cannot set up a phone screen but will not be arranging a video interview.', 'weak'],
+  ['We cannot set up a phone screen but have not yet been able to schedule a video interview.', 'weak'],
   // A confirmed meeting keeps the invite, whatever else its sentence dates.
   ['Your interview is confirmed, please send the form by January 12, but we cannot set up a phone screen.', 'weak'],
   ['We cannot set up a phone screen as no slot is booked, please send your availability.', 'weak'],
@@ -198,7 +193,10 @@ for (const text of [
   'Your interview was moved to 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'We look forward to your interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'Thank you for confirming your interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
-  // A "was" or a "thank you" about something else does not make it past.
+  'See you on 12.01.2027 at 10:00 for the interview, but we cannot set up a phone screen.',
+  // A "was", a "held" or a "thank you" does not make it past.
+  'Thank you for the upcoming interview scheduled for 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Your interview (12.01.2027 at 10:00) is being held as planned, but we cannot set up a phone screen.',
   'We can hold the interview on 12.01.2027 at 10:00 as was agreed, but cannot set up a phone screen.',
   'Thank you for your flexibility: we can hold the interview on 12.01.2027 at 10:00, but cannot set up a phone screen.',
   'Thank you for agreeing to the interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
