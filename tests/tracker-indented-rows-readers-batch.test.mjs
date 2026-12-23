@@ -136,3 +136,28 @@ test('analyze-patterns reads an indented tracker instead of reporting an empty o
 test('cleanup', () => {
   rmSync(tmp, { recursive: true, force: true });
 });
+
+// check-jd-archive reads the tracker through three call sites, all of which took
+// the parser without the indentation allowance: a health check on an indented
+// tracker reported every application as having no archived JD, because it saw no
+// rows at all. This is a second reader from the batch, so the fix is asserted
+// beyond the first script that happened to get a case.
+test('check-jd-archive reads an indented tracker', async () => {
+  const { findUnarchivedApplications, mapTrackerCaptureLinks } = await import('../check-jd-archive.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'co-indented-jdarchive-'));
+  try {
+    const reports = join(root, 'reports');
+    const jds = join(root, 'jds');
+    mkdirSync(reports);
+    mkdirSync(jds);
+    const flushFile = join(root, 'flush.md');
+    const indentedFile = join(root, 'indented.md');
+    writeFileSync(flushFile, flush);
+    writeFileSync(indentedFile, indented);
+
+    const unarchived = (file) => findUnarchivedApplications(file, reports, jds).map((f) => [f.row, f.company]);
+    assert.deepEqual(unarchived(indentedFile), unarchived(flushFile));
+    assert.equal(unarchived(indentedFile).length, 2, 'both applications are read from an indented tracker');
+
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

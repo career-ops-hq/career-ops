@@ -40,7 +40,8 @@ const NO_REPORT = '—';
  * @returns {{lines: string[], changed: object[], skipped: object[], inspectionErrors: object[], hasReportColumn: boolean}}
  */
 export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
-  const COLS = resolveColumns(lines);
+  const parseOptions = { allowTabs: true, allowIndentation: true };
+  const COLS = resolveColumns(lines, parseOptions);
   if (COLS.report == null) return { lines, changed: [], skipped: [], inspectionErrors: [], hasReportColumn: false };
 
   const out = lines.slice();
@@ -48,7 +49,7 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
   const skipped = [];
   const inspectionErrors = [];
   for (let i = 0; i < lines.length; i++) {
-    const row = parseTrackerRow(lines[i], COLS);
+    const row = parseTrackerRow(lines[i], COLS, parseOptions);
     if (!row) continue; // header, separator, non-row, or a row missing cells
 
     const firstLink = firstLinkTarget(row.report);

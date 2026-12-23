@@ -123,14 +123,15 @@ try {
   failWith(EXIT_NOT_FOUND, 'read-failure', `Cannot read tracker at ${APPS_FILE}: ${err.message}`);
 }
 const lines = content.split('\n');
-const colmap = resolveColumns(lines);
+const options = { allowTabs: true, allowIndentation: true };
+const colmap = resolveColumns(lines, options);
 if (colmap.pdf == null) {
   failWith(EXIT_USAGE, 'no-pdf-column', 'Tracker has no PDF column — cannot mark a PDF ready');
 }
 
 const rows = [];
 for (let i = 0; i < lines.length; i++) {
-  const row = parseTrackerRow(lines[i], colmap);
+  const row = parseTrackerRow(lines[i], colmap, options);
   if (row) rows.push({ ...row, lineIdx: i });
 }
 if (rows.length === 0) {

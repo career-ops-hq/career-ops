@@ -1163,10 +1163,11 @@ function loadTracker(appsFile = APPS_FILE) {
   if (!existsSync(appsFile)) return [];
   const content = readFileSync(appsFile, 'utf-8');
   const lines = content.split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const entries = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (row) entries.push(row);
   }
   return entries;

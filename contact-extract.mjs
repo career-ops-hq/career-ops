@@ -215,10 +215,11 @@ function loadTrackerApps(appsFile = APPS_FILE) {
   if (!fs.existsSync(appsFile)) return [];
   const content = fs.readFileSync(appsFile, 'utf-8');
   const lines = content.split('\n');
-  const colmap = resolveColumns(lines);
+  const options = { allowTabs: true, allowIndentation: true };
+  const colmap = resolveColumns(lines, options);
   const apps = [];
   for (const line of lines) {
-    const row = parseTrackerRow(line, colmap);
+    const row = parseTrackerRow(line, colmap, options);
     if (row) apps.push(row);
   }
   return apps;
