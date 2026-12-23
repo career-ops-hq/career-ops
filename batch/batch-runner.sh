@@ -3219,13 +3219,17 @@ main() {
 
   # Merge tracker additions
   #
-  # An offer this run was about to start can still hold what an interrupted run
-  # left unfinished. Starting it moves that aside, so after an early stop do the
-  # same here, or the merge below would put the unfinished row in the tracker.
+  # An offer this run was about to start can still hold what its last attempt
+  # left: a row no run finished, or the skip row of a failed attempt, which
+  # merge-tracker.mjs cannot refuse because it links no report. Starting the
+  # offer moves that aside, so after an early stop do the same here, or the
+  # merge below would put the row in the tracker. The input can list an id
+  # twice, so an offer this run finished can be here too: its result stays.
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     for (( i = done_jobs; i < pending_count; i++ )); do
       case "$(get_status "${pending_ids[$i]}")" in
-        processing|rate_limited) set_aside_last_attempt "${pending_ids[$i]}" ;;
+        completed|skipped) ;;
+        *) set_aside_last_attempt "${pending_ids[$i]}" ;;
       esac
     done
   fi

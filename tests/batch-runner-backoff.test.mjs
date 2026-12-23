@@ -296,9 +296,9 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     'console.log(`merge sees: ${existsSync(additions) ? readdirSync(additions).join(" ") : ""}`);',
   ].join('\n'));
   const stateFile = join(dir, 'batch/batch-state.tsv');
-  const run = ({ offers, acts, args = '', setup = '', state = [] }) => {
+  const run = ({ offers, ids = Array.from({ length: offers }, (_, i) => i + 1), acts, args = '', setup = '', state = [] }) => {
     writeFileSync(join(dir, 'batch/batch-input.tsv'), 'id\turl\tsource\tnotes\n'
-      + Array.from({ length: offers }, (_, i) => `${i + 1}\thttps://example.com/job/${i + 1}\ttest\tfixture\n`).join(''));
+      + ids.map(id => `${id}\thttps://example.com/job/${id}\ttest\tfixture\n`).join(''));
     rmSync(stateFile, { force: true });
     if (state.length) writeFileSync(stateFile, ['id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries', ...state, ''].join('\n'));
     rmSync(join(dir, 'report-counter'), { force: true });
@@ -314,6 +314,10 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
         [[ -z "\${DECLINED:-}" || "$*" != *"Batch ID: $DECLINED"* ]] || act=decline
         case "$act" in
           decline) printf '%s\\n' '\`\`\`json' '{"status":"failed","error":"could not read the posting"}' '\`\`\`'; return 0 ;;
+          finish)
+            echo report > "reports/$(printf '%03d' "$(cat report-counter)")-role.md"
+            echo finished > batch/tracker-additions/1.tsv
+            printf '%s\\n' '\`\`\`json' '{"status":"completed","score":4.2,"error":null}' '\`\`\`'; return 0 ;;
           *) echo 'Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile'; return 1 ;;
         esac
       }
@@ -379,7 +383,9 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
 
   // Offer 5 was cut off in an earlier run and left a report and a row. Starting
   // it moves them aside, so a run that stops before it must too, or the merge
-  // takes a row no run finished. Offer 6 finished: its row still has to merge.
+  // takes a row no run finished. Offer 7 failed after it wrote a skip row, which
+  // links no report, so the merge could not tell. Offer 6 finished: its row
+  // still has to merge.
   const additions = join(dir, 'batch/tracker-additions');
   const quarantine = join(dir, 'batch/logs/quarantine');
   for (const parallel of [1, 2]) {
@@ -387,16 +393,27 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     for (const d of [additions, join(dir, 'reports')]) mkdirSync(d, { recursive: true });
     writeFileSync(join(additions, '5.tsv'), 'cut off\n');
     writeFileSync(join(additions, '6.tsv'), 'finished\n');
+    writeFileSync(join(additions, '7.tsv'), 'skip row\n');
     writeFileSync(join(dir, 'reports/905-role.md'), 'cut off\n');
-    const cutOff = run({ offers: 6, acts: Array(6).fill('outage'), args: `--parallel ${parallel}`, state: [
+    const cutOff = run({ offers: 7, acts: Array(7).fill('outage'), args: `--parallel ${parallel}`, state: [
       '5\thttps://example.com/job/5\tprocessing\t-\t-\t905\t-\t-\t0',
       '6\thttps://example.com/job/6\tcompleted\t-\t-\t906\t4.2\t-\t0',
+      '7\thttps://example.com/job/7\tfailed\t-\t-\t907\t-\t-\t1',
     ] });
     assert.match(cutOff.output, /=== Stopped:/, cutOff.output);
     assert.equal(cutOff.rows.find(r => r[0] === '5')[2], 'processing', 'offer 5 was not started');
     assert.match(cutOff.output, /^merge sees: 6\.tsv$/m, cutOff.output);
-    assert.deepEqual(readdirSync(quarantine).sort(), ['5-rerun-905-5.tsv', '5-rerun-905-905-role.md']);
+    assert.deepEqual(readdirSync(quarantine).sort(), ['5-rerun-905-5.tsv', '5-rerun-905-905-role.md', '7-rerun-907-7.tsv']);
   }
+
+  // The input lists offer 1 twice. The run finishes the first copy and stops
+  // before the second, so the result waiting to merge is this run's own.
+  rmSync(quarantine, { recursive: true, force: true });
+  rmSync(additions, { recursive: true, force: true });
+  const twice = run({ ids: [1, 2, 3, 4, 1], acts: ['finish', 'outage', 'outage', 'outage', 'outage'], args: '--parallel 1' });
+  assert.match(twice.output, /=== Stopped:/, twice.output);
+  assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
+  assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
 }));
 
 test('a pause moves the attempt aside before the batch can merge it', () => fixture(ctx => {
