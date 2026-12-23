@@ -77,7 +77,12 @@ for (const text of [
   'Your interview on Monday was a pleasure, but we cannot schedule a second interview with you.',
   'We enjoyed our conversation on Monday, but we cannot schedule a second interview with you.',
   'Following our interview on Monday, we cannot schedule a second interview with you.',
+  'It was great to meet you on Monday, but we cannot schedule a second interview with you.',
+  'We would like to thank you for the interview on Monday, but we cannot schedule a second interview with you.',
   'We cannot schedule an interview with you but will keep your resume on file.',
+  'We cannot set up a phone screen because our interviewers are never available.',
+  // A second refusal is no counter-offer.
+  'We cannot set up a phone screen but will not be arranging a video interview.',
   'We cannot set up a phone screen as we do not have anyone available.',
   // "still" belongs to another clause than the negation.
   'We are still reviewing applications, but cannot set up a phone screen with you.',
@@ -193,6 +198,13 @@ for (const text of [
   'Your interview was moved to 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'We look forward to your interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'Thank you for confirming your interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  // A "was" or a "thank you" about something else does not make it past.
+  'We can hold the interview on 12.01.2027 at 10:00 as was agreed, but cannot set up a phone screen.',
+  'Thank you for your flexibility: we can hold the interview on 12.01.2027 at 10:00, but cannot set up a phone screen.',
+  'Thank you for agreeing to the interview on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Your interview on 12.01.2027 at 10:00 goes ahead with the panel you were asking for, but we cannot set up a phone screen.',
+  'We were able to move your interview to 12.01.2027 at 10:00, but we cannot set up a phone screen.',
+  'Your interview was on hold but is now on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'Thank you for the call on Monday, your interview is on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
   'Your Product Designer interview is on 12 January 2027 at 10:00; we cannot set up a call for the Data Analyst role.',
   'Your interview is on 12.01.2027 at 10:00, but we cannot set up a phone screen.',
