@@ -56,6 +56,15 @@ test('the benchmark overrides, which USER_PATHS leaves out, are copied', () => {
   }
 });
 
+test('a folder named like the benchmark file is not copied', () => {
+  const dest = backup('folder', {
+    'cv.md': '# CV\n',
+    'config/benchmarks.yml/notes.txt': 'not a benchmark file\n',
+  });
+  assert.ok(existsSync(join(dest, 'cv.md')));
+  assert.ok(!existsSync(join(dest, 'config/benchmarks.yml')));
+});
+
 test('the fact-check file is not copied, so a restore cannot bring back an allowance', () => {
   const dest = backup('facts', {
     'cv.md': '# CV\n',

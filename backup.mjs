@@ -156,7 +156,10 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
     // Declared files are missing from this backup, so the run must not read as a clean success.
     failed.push({ path: LOCAL_PATHS_FILE, error: `${error.message}; backing up the built-in user paths only` });
   }
-  return [...new Set([...paths, ...MORE_USER_FILES, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
+  // A file by name: a folder at that path is not the benchmark file, and is
+  // copied only when config/local-paths.txt declares it.
+  const moreFiles = MORE_USER_FILES.filter((rel) => !lstatSync(join(dataRoot, rel), { throwIfNoEntry: false })?.isDirectory());
+  return [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
 }
 
 /**
