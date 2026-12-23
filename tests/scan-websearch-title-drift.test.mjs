@@ -111,3 +111,30 @@ for (const [label, actual, expected] of [
   if (unrecordedOffers([decoded], 'skipped_title', old).length === 0) pass('the decoded older title still dedups');
   else fail('decoded older title re-recorded');
 }
+
+// The dedup reference is the latest recorded title, the one the pin reads. A
+// title that matches only an older row is a new rejection and is written again.
+{
+  const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n';
+  const u = 'https://example.com/jobs/99';
+  const row = (day, title) => `${u}\t${day}\twebsearch-api\t${title}\tAcme\tskipped_title\n`;
+  const two = header + row('2026-11-04', 'Manager') + row('2026-11-05', 'Designer');
+  const back = { url: u, source: 'websearch-api', title: 'Manager', company: 'Acme', retitledSkip: true };
+  if (unrecordedOffers([back], 'skipped_title', two).length === 1) pass('a title that matches only an older WebSearch rejection is recorded again');
+  else fail('returning older title was not recorded');
+  if (unrecordedOffers([{ ...back, title: 'Designer' }], 'skipped_title', two).length === 0) pass('the latest recorded title still dedups');
+  else fail('latest recorded title re-recorded');
+
+  const dir = mkdtempSync(join(tmpdir(), 'co-wslatest-'));
+  try {
+    const file = join(dir, 'scan-history.tsv');
+    writeFileSync(file, two);
+    await appendToScanHistory([back], '2026-11-06', 'skipped_title', { historyPath: file });
+    await appendToScanHistory([back], '2026-11-07', 'skipped_title', { historyPath: file });
+    const titles = readFileSync(file, 'utf-8').trim().split('\n').slice(1).map((line) => line.split('\t')[3]);
+    if (titles.join() === 'Manager,Designer,Manager') pass('appendToScanHistory writes the returning title once');
+    else fail(`expected Manager,Designer,Manager, got ${titles.join()}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
