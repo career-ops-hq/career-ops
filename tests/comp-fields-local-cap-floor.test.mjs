@@ -58,3 +58,23 @@ test('the English forms still read the whole text, as before', () => {
   assert.deepEqual(flat('up to €60k'), [null, 60000, 'EUR', true, false]);
   assert.deepEqual(flat('from 50.000 €'), [50000, null, 'EUR', false, true]);
 });
+
+test('a punctuation mark or quote before the word still reads the cue', () => {
+  assert.deepEqual(flat('Gehalt:ab 50.000 €'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('Gehalt /ab 50.000 €'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('«dès 50 000 €'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat("Salaire,jusqu'à 55 k€"), [null, 55000, 'EUR', true, false]);
+});
+
+test('au mieux ("at best") is a cap, not a floor', () => {
+  assert.deepEqual(flat('au mieux 60.000 €'), [null, 60000, 'EUR', true, false]);
+});
+
+test('a word of a removed schedule does not become a pay cue', () => {
+  // "bis zu 40 Stunden pro Woche" is the schedule; stripping it must not leave
+  // its "bis zu" glued in front of the salary.
+  assert.deepEqual(flat('bis zu 40 Stunden pro Woche\n60.000 €'), [60000, 60000, 'EUR', false, false]);
+  assert.deepEqual(flat('ab 40 Stunden pro Woche\n60.000 €'), [60000, 60000, 'EUR', false, false]);
+  // A cue written after the schedule still counts.
+  assert.deepEqual(flat('bis zu 40 Stunden pro Woche\nbis zu 60.000 €'), [null, 60000, 'EUR', true, false]);
+});
