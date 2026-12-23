@@ -12,7 +12,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +63,34 @@ test('a folder named like the benchmark file is not copied', () => {
   });
   assert.ok(existsSync(join(dest, 'cv.md')));
   assert.ok(!existsSync(join(dest, 'config/benchmarks.yml')));
+});
+
+// chmod does not lock a folder on Windows, or against root.
+const canLock = process.platform !== 'win32' && process.getuid?.() !== 0;
+test('a config folder that cannot be read fails that file and still copies the rest', { skip: !canLock }, () => {
+  const root = join(tmp, 'locked');
+  mkdirSync(join(root, 'config'), { recursive: true });
+  writeFileSync(join(root, 'cv.md'), '# CV\n');
+  writeFileSync(join(root, 'config/benchmarks.yml'), 'response_rate: 1\n');
+  chmodSync(join(root, 'config'), 0o000);
+  const dest = join(tmp, 'locked-backup');
+  let result;
+  try {
+    result = spawnSync(process.execPath, [join(ROOT, 'backup.mjs'), '--dest', dest], {
+      cwd: ROOT,
+      encoding: 'utf-8',
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '',
+        CAREER_OPS_PROFILE: '', CAREER_OPS_BACKUP_DIR: '',
+      },
+    });
+  } finally {
+    chmodSync(join(root, 'config'), 0o755);
+  }
+  assert.equal(result.status, 1, describeSpawn(result));
+  assert.ok(existsSync(join(dest, 'cv.md')), 'cv.md is still copied');
 });
 
 test('the fact-check file is not copied, so a restore cannot bring back an allowance', () => {

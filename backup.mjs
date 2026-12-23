@@ -158,7 +158,15 @@ export function backupPaths(dataRoot, warnings = [], failed = []) {
   }
   // A file by name: a folder at that path is not the benchmark file, and is
   // copied only when config/local-paths.txt declares it.
-  const moreFiles = MORE_USER_FILES.filter((rel) => !lstatSync(join(dataRoot, rel), { throwIfNoEntry: false })?.isDirectory());
+  // A path that cannot be looked at stays in the list: runBackup() then reports
+  // it as a failed file and carries on with the rest.
+  const moreFiles = MORE_USER_FILES.filter((rel) => {
+    try {
+      return !lstatSync(join(dataRoot, rel), { throwIfNoEntry: false })?.isDirectory();
+    } catch {
+      return true;
+    }
+  });
   return [...new Set([...paths, ...moreFiles, LOCAL_PATHS_FILE, ...templateUserFiles(dataRoot, warnings, failed)].map((p) => p.replace(/\/+$/, '')))];
 }
 
