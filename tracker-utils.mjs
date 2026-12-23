@@ -74,8 +74,21 @@ export function rebuildRow(parts) {
  */
 export function reportLinkPath(reportField, reportsRoot) {
   const linkTarget = firstLinkTarget(reportField);
-  if (linkTarget == null) return null;
-  const reportPath = resolve(reportsRoot, linkTarget.trim().replace(/^(\.\.\/)+/, ''));
+  return linkTarget == null ? null : reportTargetPath(linkTarget, reportsRoot);
+}
+
+/**
+ * reportLinkPath() for a link destination already taken out of its cell, as
+ * parseMarkdownLinks() returns it: decoded, without `<…>` quoting. A
+ * `#section` after the file name still names that file, so it is dropped.
+ *
+ * @param {string} linkTarget - Decoded link destination.
+ * @param {string} reportsRoot - Workspace root the link is relative to.
+ * @returns {string|null}
+ */
+export function reportTargetPath(linkTarget, reportsRoot) {
+  const file = String(linkTarget).trim().replace(/(\.md)#.*$/i, '$1');
+  const reportPath = resolve(reportsRoot, file.replace(/^(\.\.\/)+/, ''));
   return reportPath.startsWith(reportsRoot + sep) ? reportPath : null;
 }
 

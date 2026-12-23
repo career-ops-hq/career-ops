@@ -26,17 +26,16 @@ import {
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, rawTrackerPath, resolveTrackerPath } from './path-resolver.mjs';
-import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './url-key.mjs';
+import { normalizeUrl } from './url-key.mjs';
 import {
-  openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
-  MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
+  openTrackerTransaction, rebuildRow, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
   stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
-  resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+  resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
 import {
-  resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
-  extractTrackerReportLinks, markedNotesReportLinks, splitNoteSegments, parseScore, normalizeTextKey,
+  resolveColumns, parseTrackerRow, isUnsetUrlCell, markedNotesReportLinks, splitNoteSegments, parseScore,
 } from './tracker-parse.mjs';
+import { createTrackerIdentity, reportNumOf } from './lib/tracker-identity.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -236,22 +235,6 @@ function isRejectedStatus(status) {
   return resolveCanonicalStateId(status, CANONICAL_STATES) === 'rejected';
 }
 
-/**
- * Extract the report number from a Markdown report link.
- *
- * Tracker report cells are normally written as links like
- * `[123](../reports/123-company-role-date.md)`. The bracketed number is the
- * stable report identity used to distinguish exact duplicates from merely
- * similar fuzzy-title matches.
- *
- * @param {string} reportStr - Raw report cell from applications.md.
- * @returns {number|null} Parsed report number, or null when no link number exists.
- */
-function extractReportNum(reportStr) {
-  const m = String(reportStr ?? '').match(/\[(\d+)\]/);
-  return m ? parseInt(m[1]) : null;
-}
-
 // The last Report: marker wins on read. Keep every link from the removed
 // row as history without letting it override the keeper's report (#9206).
 function asReportHistory(note, seenReports) {
@@ -266,25 +249,6 @@ function asReportHistory(note, seenReports) {
     cursor = end;
   }
   return [(prose + note.slice(cursor)).trim(), ...history];
-}
-
-/**
- * Determine whether two tracker rows point to the same exact report identity.
- *
- * Exact identity is stronger than fuzzy role matching: it may cluster rows
- * even when an advanced status is present. Matching local report targets
- * are that evidence. A shared tracker number alone is NOT — duplicate tracker
- * numbers are a known artifact of the old merge bug (verify-pipeline Check 12
- * exists because they never mean the same application), so a bare number match
- * only counts when the rows also carry the same exact role title.
- *
- * @param {object} a - First parsed applications.md row.
- * @param {object} b - Second parsed applications.md row.
- * @returns {boolean} True when both rows represent the same report identity.
- */
-function sameReportIdentity(a, b) {
-  if (a.reportTarget != null && a.reportTarget === b.reportTarget) return true;
-  return a.num === b.num && normalizeRole(a.role) === normalizeRole(b.role);
 }
 
 /**
@@ -304,192 +268,44 @@ function pairKey(a, b) {
 
 const protectedTitlePairs = new Set();
 
-/**
- * Normalize a role title into the key used for exact same-opening comparison.
- *
- * Deduplication must only collapse rows that describe the *same* opening, so
- * the comparison is exact on the meaningful title text. Only presentation noise
- * is removed — letter case and whitespace (leading, trailing, and repeated
- * internal spaces). Distinguishing words such as seniority ("Senior") or the
- * team suffix ("Data Infrastructure" vs "Agent Infrastructure") are preserved,
- * so sibling roles at one company are never merged.
- *
- * @param {string} role - Role title from an applications.md row.
- * @returns {string} Lowercase, whitespace-collapsed role key.
- */
-function normalizeRole(role) {
-  return String(role ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-/**
- * Check whether two tracker rows name two different postings.
- *
- * Only two present-and-different keys are evidence: a blank or placeholder URL
- * yields no key from normalizeUrl() and is UNKNOWN, never a conflict. Two
- * different known languages of one page are two postings (postingUrlRelation
- * in url-key.mjs).
- *
- * @param {object} a - First parsed applications.md row.
- * @param {object} b - Second parsed applications.md row.
- * @returns {boolean} True when both rows carry a URL and the URLs name two postings.
- */
-function urlsConflict(a, b) {
-  return relatePostingLanguageKeys(cachedLanguageKey(a), cachedLanguageKey(b)) === 'distinct';
-}
-
-const reportUrls = new Map();
-
-/**
- * A row's posting URL for the URL guards: its URL cell, else the URL its report
- * names.
- *
- * The default nine-column tracker has no URL cell, so reading the cell alone
- * left both guards blind there: two same-company, same-title rows whose
- * reports name two different openings (`…/jobs/1001` and `…/jobs/2002`) looked
- * identical, and this tool deleted one of them. merge-tracker.mjs already
- * resolved the report's URL in exactly this case — its own comment says
- * "without the report the guards never see two same-titled postings as
- * distinct" — so `node merge-tracker.mjs` kept both rows and `node
- * dedup-tracker.mjs` then removed one. Both now read through
- * reportUrlToken(), with the same path containment. A placeholder such as
- * `N/A` counts as no cell: it has no key of its own, so stopping at it hid the
- * report and left the same two rows looking identical.
- *
- * Read lazily and memoised: only rows that already share a company reach a
- * guard.
- *
- * @param {object} row - A parsed applications.md row.
- * @returns {string}
- */
-function postingUrl(row) {
-  if (!isUnsetUrlCell(row.url)) return row.url;
-  if (!reportUrls.has(row.report)) {
-    reportUrls.set(row.report, reportUrlToken(containedReportFile(row.report, REPORTS_ROOT)));
-  }
-  return reportUrls.get(row.report);
-}
-
-// Company identity and posting-language keys are pure per row. The pair loop
-// used to rebuild both on every comparison: normalizeTextKey for the company,
-// and a URL parse for the posting. A bucket of a few thousand rows made that
-// the whole command. Each row keeps one of each. The Maps are this run's
-// rows, not a process-wide cache of every string the helpers have seen.
-const compareStats = { normalizes: 0, urlKeys: 0, pairs: 0 };
-const companyKeys = new Map();
-const languageKeys = new Map();
-
-function cachedCompany(entry) {
-  let cached = companyKeys.get(entry);
-  if (cached) return cached;
-  cached = {
-    key: normalizeCompany(entry.company),
-    tokens: normalizeTextKey(entry.company, ' ').split(' ').filter(Boolean),
-  };
-  companyKeys.set(entry, cached);
-  compareStats.normalizes++;
-  return cached;
-}
-
-// Built only when a pair actually compares URLs. A row that never meets
-// another must not pay for a report read it used to skip.
-function cachedLanguageKey(row) {
-  if (languageKeys.has(row)) return languageKeys.get(row);
-  const key = postingLanguageKey(postingUrl(row));
-  languageKeys.set(row, key);
-  compareStats.urlKeys++;
-  return key;
-}
-
-/**
- * Check whether two tracker rows show the same page with a language param on
- * one side only (`…/job/1` vs `…/job/1?lang=en`).
- *
- * Not proof of two postings, so the same report identity still merges them,
- * but not proof of one either: the bare row may be the German version and the
- * other its English one, so a role match alone must not delete either.
- *
- * @param {object} a - First parsed applications.md row.
- * @param {object} b - Second parsed applications.md row.
- * @returns {boolean}
- */
-function languageOnOneSide(a, b) {
-  return relatePostingLanguageKeys(cachedLanguageKey(a), cachedLanguageKey(b)) === 'one-sided-language';
-}
-
-/**
- * Check whether two tracker rows carry two different requisition ids in Notes.
- *
- * The rule merge-tracker.mjs applies as `reqNumDiffers` (#1524): an id missing
- * on either side is UNKNOWN, and only two present-and-different ids are evidence
- * that the rows are distinct openings. An employer posts one title once per city
- * or country, each copy with its own job id, and merge-tracker keeps those rows
- * apart on purpose; deleting one here would silently reverse that decision.
- *
- * @param {object} a - First parsed applications.md row.
- * @param {object} b - Second parsed applications.md row.
- * @returns {boolean} True when both rows carry a recognizable id and they differ.
- */
-function reqNumsConflict(a, b) {
-  const reqA = extractReqNumber(a.notes);
-  const reqB = extractReqNumber(b.notes);
-  return Boolean(reqA && reqB && reqA !== reqB);
-}
+// Row identity lives in lib/tracker-identity.mjs, shared with merge-tracker.mjs
+// and verify-pipeline.mjs. `ids` is the run's comparer, built once the column
+// map is known.
+let ids;
+let pairsCompared = 0;
 
 /**
  * Decide whether two same-company tracker rows should be deduplicated.
  *
- * Rows merge only when they describe the same opening: either the exact same
- * report identity (same tracker number and title, or the same report target), or an exact
- * role-title match after normalizing case and whitespace. Fuzzy title matching
- * is deliberately NOT used here — it collapsed distinct sibling roles at one
- * company (e.g. "Software Engineer, Data Infrastructure" vs "Senior Software
- * Engineer, Agent Infrastructure"), causing real data loss.
+ * ids.sameOpening() says whether the rows are one opening: the same report, an
+ * exact title, or neither (lib/tracker-identity.mjs has the rule, including the
+ * URL and requisition-id vetoes).
  *
- * When titles match exactly but either row is already Applied or later, dedup
- * still keeps both and warns: deleting an in-flight application would lose its
- * status, report link, and notes unless the rows are the exact same report
- * identity.
- *
- * Two present-and-different posting URLs veto every tier, report identity
- * included (#4562). That is the rule merge-tracker.mjs applies (`urlDiffers`),
- * through the same postingUrlRelation(): two rows cannot be one application while
- * naming two postings. A blank or placeholder URL yields no key and is
- * UNKNOWN, never a conflict, so rows without URLs behave exactly as before.
- * The same page with a language param on one URL only is not a conflict, so
- * report identity still merges it, but it blocks the role-title match.
- * Two present-and-different requisition ids in Notes (`Job id 8157736` vs
- * `Job id 8157738`, the #1524 rule) veto every tier the same way, so one title
- * posted once per city or country keeps one row per posting.
- * Blocking fails toward a duplicate the user can see; merging on a conflict
- * deletes a real application.
+ * The status guard is this tool's own: when only the title matches and either
+ * row is already Applied or later, or Rejected, dedup keeps both and warns.
+ * Deleting an in-flight application would lose its status, report link, and
+ * notes unless the rows are the same report.
  *
  * @param {object} a - First parsed applications.md row.
  * @param {object} b - Second parsed applications.md row.
  * @returns {boolean} True when dedup may cluster the two rows as duplicates.
  */
 function roleMatch(a, b) {
-  if (urlsConflict(a, b)) return false;
-  if (reqNumsConflict(a, b)) return false;
-
-  if (sameReportIdentity(a, b)) return true;
-  if (languageOnOneSide(a, b)) return false;
-  if (normalizeRole(a.role) !== normalizeRole(b.role)) return false;
+  const same = ids.sameOpening(a, b);
+  if (same !== 'title') return same === 'report';
 
   // Exact-title duplicates that have entered the real application pipeline are
   // kept separate. A user may already have applied to one row; deleting it
   // because a higher-scored exact-title sibling exists would lose status,
-  // report, and notes. Keep both unless the rows point to the exact same
-  // report identity.
+  // report, and notes. Keep both unless the rows are the same report through
+  // the same channel.
   if (isAdvancedStatus(a.status) || isAdvancedStatus(b.status) || isRejectedStatus(a.status) || isRejectedStatus(b.status)) {
     const key = pairKey(a, b);
     if (!protectedTitlePairs.has(key)) {
       protectedTitlePairs.add(key);
       const why = isRejectedStatus(a.status) || isRejectedStatus(b.status)
-        ? 'a rejection is kept unless the report is the same'
-        : 'advanced status requires exact report identity';
+        ? 'a rejection is kept unless the report and channel are the same'
+        : 'advanced status requires the same report through the same channel';
       console.warn(`⚠️  Keep #${a.num} and #${b.num}: exact-title match but ${why}`);
     }
     return false;
@@ -590,102 +406,33 @@ for (let i = 0; i < lines.length; i++) {
   const app = parseAppLine(lines[i]);
   if (app && app.num > 0) {
     app.lineIdx = i;
-    const targets = new Set(extractTrackerReportLinks(app.report).map(link => link.target));
-    app.reportTarget = targets.size === 1 ? targets.values().next().value : null;
     entries.push(app);
   }
 }
 
 console.log(`📊 ${entries.length} entries loaded`);
 
-// Group by company+role. Unknown-employer rows (Company `?`, #1596) all
-// normalize to the same empty key, so they group by their Via channel instead:
-// the same agency re-blasting one listing IS a duplicate, while the same role
-// via two different agencies is two real submissions and must never merge.
-// The channel key is Unicode-aware (#1603/#2393): this file's own
-// normalizeCompany() used to strip everything outside [a-z0-9], so distinct
-// non-Latin agency names (リクルート, パーソル, …) all collapsed to the same empty
-// key and one of two genuinely separate submissions was DELETED. Both keys are
-// now Unicode-aware — normalizeCompany comes from tracker-utils.mjs (#2429), so
-// the ordinary company path cannot regress the way this channel path did.
-// normalizeVia() is the same key that
-// merge-tracker.mjs uses for its cross-channel guard, so the two scripts
-// cannot drift on agency identity. An absent Via (empty or `—`) still keys to
-// '' and groups with other via-less blind rows, matching merge-tracker, whose
-// guard does not reject a pair whose Via cells are both blank.
-// The NUL prefix makes this key uncollidable with any real company name.
-// It is written as the ESCAPE, never as a raw NUL byte in the source: a raw
-// one makes grep classify this file as binary and report NO MATCH for any
-// pattern in it, silently, with the same exit code as a genuine absence.
-// Identical value at runtime, and the file stays greppable.
-// Pinned by tests/source-no-nul-bytes.test.mjs.
-const BLIND_KEY = '\u0000blind-via:';
+// This tool deletes rows, so it compares at role tolerance `exact` and reads
+// any two different posting URLs as two openings. The snapshot builds each
+// row's company and posting keys once.
+ids = createTrackerIdentity({ reportsRoot: REPORTS_ROOT }).snapshot({ viaColumn: COLMAP.via != null });
 
-// Pre-filter bucket for the pair-wise company gate below. Rows that could name
-// one employer under a different corporate form ("Acme Widgets, APC" vs "Acme
-// Widgets") must land together so they are compared at all — normalizeCompany()
-// keeps the suffix, so keying groups on it split those pairs into two groups and
-// a duplicate re-scan survived every cleanup run (#4421 defect 4).
-// The key is the first MIN_STEM_CHARS characters of the normalized name, the
-// narrowest width that provably holds every pair sameCompany() accepts: the
-// corporate-form rule refuses a stem shorter than that, and an exact match
-// shares the whole string. A first-TOKEN key is too narrow — "Foo-Bar" and
-// "FooBar" are one employer under normalizeCompany() but tokenize to "foo" and
-// "foobar", so tokenizing split two rows that used to group and made them
-// unmergeable. Widening is free and narrowing is not: this key only decides
-// which pairs get compared, never whether they merge, so an over-wide bucket
-// costs a few extra comparisons while an over-narrow one leaves a duplicate
-// row in applications.md forever.
-function companyBucketKey(entry) {
-  return cachedCompany(entry).key.slice(0, MIN_STEM_CHARS);
-}
-
-// True when two rows name the same employer: identical under normalizeCompany,
-// or one is the other with a corporate-form tail ("Acme Widgets" / "Acme
-// Widgets, APC"). corporateFormTokensMatch() is the token half of
-// companiesMatchIgnoringCorporateForm(), OR-ed with the exact check because
-// that rule returns false for two IDENTICAL names (equal token length) — that
-// is the exact tier's business. Deletion is still decided by roleMatch + the
-// status-rank guard; this only widens which pairs reach them. Both keys were
-// built once per row, above.
-function sameCompany(a, b) {
-  const left = cachedCompany(a);
-  const right = cachedCompany(b);
-  return left.key === right.key || corporateFormTokensMatch(left.tokens, right.tokens);
-}
-
+// Group rows into the buckets that get compared pairwise: a blind row (`?`,
+// #1596) by its Via channel, a named row by its company stem. ids.bucketKey()
+// has the rule. Each row's company key is built here, once.
 const groups = new Map();
 for (const entry of entries) {
-  // Every row, including a blind `?` that groups by Via instead. The company
-  // key is cheap next to the pair loop, and a later sameCompany() hit is a
-  // map lookup. Posting keys stay lazy: see cachedLanguageKey().
-  cachedCompany(entry);
-  const key = String(entry.company).trim() === '?'
-    ? BLIND_KEY + normalizeVia(entry.via || '')
-    : companyBucketKey(entry);
+  const key = ids.bucketKey(entry);
   if (!groups.has(key)) groups.set(key, []);
   groups.get(key).push(entry);
-}
-
-// Two blind rows only count as the same listing when their evaluation dates
-// sit within the re-post window (mirrors detect-reposts.mjs's 90 days).
-// Unparseable dates never cluster — deleting a real application is worse than
-// keeping a duplicate.
-const BLIND_WINDOW_DAYS = 90;
-function withinBlindWindow(a, b) {
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
-  if (Number.isNaN(ta) || Number.isNaN(tb)) return false;
-  return Math.abs(ta - tb) <= BLIND_WINDOW_DAYS * 86400000;
 }
 
 // Find duplicates
 let removed = 0;
 const linesToRemove = new Set();
 
-for (const [company, companyEntries] of groups) {
+for (const companyEntries of groups.values()) {
   if (companyEntries.length < 2) continue;
-  const isBlindGroup = company.startsWith(BLIND_KEY);
 
   // Within same company, find role matches
   const processed = new Set();
@@ -696,31 +443,18 @@ for (const [company, companyEntries] of groups) {
 
     for (let j = i + 1; j < companyEntries.length; j++) {
       if (processed.has(j)) continue;
-      compareStats.pairs++;
-      // Named rows share a bucket, not an employer: gate the pair on the
-      // corporate-form-aware identity so suffix variants merge but two distinct
-      // employers sharing a prefix do not. The gate is against EVERY existing
-      // cluster member, not just the anchor, because corporate-form matching is
-      // not transitive: a bare "Acme" matches both "Acme Solutions" and "Acme
-      // Technologies", so anchor-only gating pulled all three into one cluster
-      // and deleted a real row even though the two tails never match each other.
-      // Requiring the whole cluster to agree leaves "Acme Technologies" in its
-      // own cluster, where it survives. Blind rows already share the Via bucket
-      // and are gated on the re-post window instead.
-      const companyOk = isBlindGroup
-        ? withinBlindWindow(companyEntries[i].date, companyEntries[j].date)
-        : cluster.every((m) => sameCompany(m, companyEntries[j]));
-      // roleMatch() only compares against the seed row, so a seed with no URL
-      // would admit two rows naming different postings and one would be
-      // deleted. Check the candidate's URL and requisition id against every
-      // member already in.
-      // roleMatch against the seed is not enough. A Rejected row can join on
-      // shared report identity, and a later exact-title row would then join
-      // through the seed alone and delete the rejection.
-      if (companyOk && roleMatch(companyEntries[i], companyEntries[j])
-          && !cluster.some(member => urlsConflict(member, companyEntries[j])
-            || reqNumsConflict(member, companyEntries[j])
-            || !roleMatch(member, companyEntries[j]))) {
+      pairsCompared++;
+      // Rows share a bucket, not an employer or an opening. The candidate must
+      // match EVERY cluster member, not just the seed, because neither test is
+      // transitive. A bare "Acme" matches both "Acme Solutions" and "Acme
+      // Technologies", which never match each other, and two blind rows each
+      // inside the re-post window of a third can sit outside each other's. A
+      // seed with no URL would admit two rows naming different postings, and a
+      // Rejected row that joined on shared report identity would let a later
+      // exact-title row in through the seed alone and delete the rejection.
+      const candidate = companyEntries[j];
+      if (cluster.every(member => ids.sameEmployer(member, candidate))
+          && cluster.every(member => roleMatch(member, candidate))) {
         cluster.push(companyEntries[j]);
         processed.add(j);
       }
@@ -797,8 +531,7 @@ for (const [company, companyEntries] of groups) {
     const lastLink = reports.at(-1)?.link;
     for (let k = 1; k < cluster.length; k++) {
       const dupReport = String(cluster[k].report || '').trim();
-      const dupReportNum = extractReportNum(dupReport);
-      if (dupReportNum !== null && dupReportNum !== extractReportNum(keeper.report)) {
+      if (reportNumOf(dupReport) !== null && !ids.sameReport(cluster[k], keeper)) {
         const reportNote = `also evaluated in ${dupReport}`;
         if (!hasNoteSegment(mergedNotes, reportNote)) {
           // A bare final `Report: [1](…)` marker is accepted only while it
@@ -853,7 +586,7 @@ for (const [company, companyEntries] of groups) {
     // deterministic dedup key (#3516): left on a deleted row it went with it,
     // and the surviving row, often the Applied one whose status was just
     // promoted onto it, fell back to fuzzy company+role matching from then on.
-    // Cluster members never name two different postings (urlsConflict vetoes
+    // Cluster members never name two different postings (sameOpening() vetoes
     // that), so the first URL found is this posting's. The donor's raw cell is
     // copied, so a `[label](href)` link stays a link.
     if (COLMAP.url != null && !normalizeUrl(keeper.url) && keeper.lineIdx !== undefined) {
@@ -1075,5 +808,5 @@ try {
 // so a pair loop that recomputes them fails the bound instead of only looking
 // slower. Quiet on a normal run: stderr stays what callers already parse.
 if (process.env.CAREER_OPS_DEDUP_STATS === '1') {
-  console.error(`dedup-stats normalizes=${compareStats.normalizes} urlKeys=${compareStats.urlKeys} pairs=${compareStats.pairs}`);
+  console.error(`dedup-stats normalizes=${ids.stats.normalizes} urlKeys=${ids.stats.urlKeys} pairs=${pairsCompared}`);
 }
