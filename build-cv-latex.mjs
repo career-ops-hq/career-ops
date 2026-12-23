@@ -188,6 +188,21 @@ function withLegacyAwardMacros(template) {
 // label rendered `\textbackslash{}\&` instead of `&`. One escaping per value:
 // the sanitized URL goes in the target, the raw one is text-escaped for the
 // label.
+// The live document body for the final-text gate. texMask blanks comments,
+// skipped conditionals and macro-definition bodies at the same offsets, so a
+// `\\begin{document}`/`\\end{document}` pair stored in an unused preamble
+// definition cannot stand in for the document TeX runs. The boundary tokens
+// are left out of the returned text so the verifier treats all of it as content.
+function liveLatexBody(tex) {
+  const raw = String(tex ?? '');
+  const masked = texMask(raw);
+  const open = /\\begin\{document\}/.exec(masked);
+  if (!open) return raw;
+  const start = open.index + open[0].length;
+  const close = /\\end\{document\}/.exec(masked.slice(start));
+  return raw.slice(start, close ? start + close.index : masked.length);
+}
+
 function portfolioBlock(portfolio) {
   const url = sanitizeUrl(portfolio?.url || '');
   if (!url) return '';
@@ -326,7 +341,8 @@ async function main() {
   // text gate; their macro semantics cannot be inferred from a JSON key.
   let factCheck = { verdict: 'skipped', reason: 'structured fact gate supports bundled LaTeX templates only' };
   const bundledTemplates = [TEMPLATE_PATH, resolve(__dirname, 'templates', 'cv-template.cjk.tex')];
-  if (bundledTemplates.includes(resolve(TEMPLATE_PATH_RESOLVED))) {
+  const isBundledTemplate = bundledTemplates.includes(resolve(TEMPLATE_PATH_RESOLVED));
+  if (isBundledTemplate) {
     const root = getCareerOpsRoot();
     if (!existsSync(join(root, 'cv.md'))) {
       factCheck = { verdict: 'skipped', reason: `no cv.md in ${root}` };
@@ -400,6 +416,34 @@ async function main() {
   if (unresolved) {
     console.error(`Unresolved placeholders: ${[...new Set(unresolved)].join(', ')}`);
     process.exit(1);
+  }
+
+  // A custom template's macro semantics cannot be mapped to payload keys, so
+  // its structured projection is skipped. Its rendered text still passes the
+  // final-text gate before the .tex is published: a standalone export never
+  // runs the compiler, so the builder is the last gate that can catch newly
+  // rendered prose (Summary, portfolio, any slot the custom file uses).
+  if (!isBundledTemplate) {
+    const root = getCareerOpsRoot();
+    if (!existsSync(join(root, 'cv.md'))) {
+      factCheck = { verdict: 'skipped', reason: `no cv.md in ${root}` };
+    } else {
+      const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
+      try {
+        const result = assertFacts(liveLatexBody(template), {
+          sourcePaths: [join(root, 'cv.md'), join(root, 'article-digest.md')],
+          configPath: join(root, 'config', 'cv-facts.json'), label: basename(absOutput),
+        });
+        factCheck = { verdict: result.verdict, configMissing: result.configMissing };
+        if (result.configMissing) console.error('Warning: no config/cv-facts.json — forbidden/advisory phrase checks did not run.');
+        if (result.verdict === 'warn') printFactWarnings(result, console.error);
+      } catch (err) {
+        console.error(err.message);
+        console.log(JSON.stringify({ valid: false, errors: [err.message], warnings,
+          factCheck: { verdict: 'block', reason: err.message } }, null, 2));
+        process.exit(1);
+      }
+    }
   }
 
   if (!existsSync(outDir)) {
