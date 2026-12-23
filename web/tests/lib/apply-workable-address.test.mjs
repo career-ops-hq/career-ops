@@ -2,13 +2,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
+import { toolRequired } from "../../../tests/required-tools.mjs";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const { extractForm } = await import("../../src/lib/apply/extract.ts");
 const { fillSession } = await import("../../src/lib/apply/session.ts");
 
 test("Workable address suggestions do not cover the next control or change the address", async (t) => {
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (toolRequired("browser")) throw err;
+    t.skip(`system Chrome did not launch (${reason})`);
+    return;
+  }
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(1500);
