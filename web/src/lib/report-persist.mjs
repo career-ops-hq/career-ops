@@ -237,6 +237,15 @@ function trackerRows(root, coreRoot) {
 }
 
 /**
+ * The reports a row links. A row typed by hand can hold a plain path, a label
+ * that is not the number, or the link in Notes.
+ */
+function rowReportNumbers({ report, notes }) {
+  const linked = [...`${report} ${notes}`.matchAll(/\breports[\\/]0*(\d+)-/gi)].map((match) => Number(match[1]));
+  return [...linked, reportNumberFromCell(report) ?? 0];
+}
+
+/**
  * The tracker additions earlier saves of this evaluation left waiting, lowest
  * number first, the order merge-tracker.mjs takes them in. Such a save wrote
  * its report and its addition, then stopped before the merge took them.
@@ -358,8 +367,8 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // A save whose report, or a newer one of this posting, is in a row already
   // was not interrupted.
   const rows = waiting.length ? trackerRows(root, coreRoot) : [];
-  const linksTo = (row, reportFile) => row.report.includes(`/${reportFile})`);
-  const asNew = (row, num) => (reportNumberFromCell(row.report) ?? 0) >= Number(num);
+  const linksTo = (row, reportFile) => row.report.includes(`/${reportFile}`);
+  const asNew = (row, num) => rowReportNumbers(row).some((linked) => linked >= Number(num));
   const interrupted = waiting.filter(({ num, reportFile }) => !rows.some((row) =>
     linksTo(row, reportFile) || (asNew(row, num)
       && (postingUrl ? samePosting(row.url, postingUrl) : row.notes.includes(jdReference)))));
@@ -381,7 +390,7 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     // merge-tracker.mjs knows which row an addition without a URL belongs to.
     const after = trackerRows(root, coreRoot);
     const finished = interrupted.find(({ num, reportFile, meta }) => meta && after.some((row) =>
-      linksTo(row, reportFile) && !rows.some((before) => before.n === row.n && asNew(before, num))));
+      linksTo(row, reportFile) && !rows.some((before) => Number(before.n) === Number(row.n) && asNew(before, num))));
     if (finished) {
       const { num, reportFile, tsvPath, date, meta: { score } } = finished;
       warnings.unshift(

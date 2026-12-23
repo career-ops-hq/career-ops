@@ -983,10 +983,33 @@ for (const [name, first, newer, expected] of [
     writeFileSync(waiting, addition);
 
     const third = await run.save({ ...first, markdown: (first.markdown ?? REPORT).replace("score: 4.2", "score: 2.5") });
-    assert.equal(third.num, expected, third.error);
+    assert.equal(third.num, expected);
     assert.ok(run.rows().some((row) => row.includes(third.reportFile)));
     // The newer report of another job keeps its own row.
     assert.equal(run.rows().some((row) => row.includes(second.reportFile)), expected === "001");
+  });
+}
+
+// Rows a person typed: the merge matches them, whatever their number or link looks like.
+for (const [name, n, report, notes] of [
+  ["a number with leading zeros", "001", "[002](../reports/002-acme-ai-2026-08-04.md)", ""],
+  ["a worded link", "1", "[Report 002](../reports/002-acme-ai-2026-08-04.md)", ""],
+  ["a plain path", "1", "reports/002-acme-ai-2026-08-04.md", ""],
+  ["the link in Notes", "1", "—", "Report: [002](../reports/002-acme-ai-2026-08-04.md)"],
+]) {
+  test(`persistEvaluation: an older addition does not take a newer report's row with ${name}`, { timeout: 60_000 }, async (t) => {
+    for (const url of [JD, "https://acme.com/jobs/7"]) {
+      const run = interruptedSave(t, { url });
+      await run.stop();
+      writeFileSync(join(run.root, "reports", "002-acme-ai-2026-08-04.md"), AGAIN);
+      writeFileSync(join(run.root, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n"
+        + `| ${n} | 2026-08-04 | Acme AI | Senior Engineer | 3.1/5 | Applied | ❌ | ${report} | ${notes} | ${url === JD ? "" : url} |\n`);
+      const again = await run.save({ markdown: AGAIN });
+      assert.equal(again.num, "003", url);
+      assert.equal(again.verdict, undefined, url);
+      assert.equal(run.rows().length, 1, url);
+      assert.ok(run.rows()[0].includes(again.reportFile), url);
+    }
   });
 }
 
