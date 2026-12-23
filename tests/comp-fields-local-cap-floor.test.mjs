@@ -1,0 +1,60 @@
+// parseCompText reads a cap or a floor written in the posting's language:
+// "bis zu 60.000 €", "jusqu'à 55 k€", "ab 50.000 €". advertised_comp is
+// copied verbatim from the JD, so the words arrive in the posting's language.
+// Those words are everyday ones ("ab sofort", "desde casa", "bis zu 30 Tage
+// Urlaub"), so unlike the English forms they count only directly before the
+// figure.
+// Run: node --test tests/comp-fields-local-cap-floor.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseCompText } from '../lib/comp-fields.mjs';
+
+const flat = (text) => {
+  const p = parseCompText(text);
+  return p && [p.min, p.max, p.currency, p.upTo, p.floorOnly];
+};
+
+test('a cap in the posting language is an up-to figure, not a fixed pay', () => {
+  assert.deepEqual(flat('bis zu 60.000 €'), [null, 60000, 'EUR', true, false]);
+  assert.deepEqual(flat('Bis zu 60.000 € pro Jahr'), [null, 60000, 'EUR', true, false]);
+  assert.deepEqual(flat('jusqu’à 55 k€'), [null, 55000, 'EUR', true, false]);
+  assert.deepEqual(flat("jusqu'à 55 k€"), [null, 55000, 'EUR', true, false]);
+  assert.deepEqual(flat('hasta 50.000 € al año'), [null, 50000, 'EUR', true, false]);
+  assert.deepEqual(flat('fino a 50.000 €'), [null, 50000, 'EUR', true, false]);
+  assert.deepEqual(flat('até R$ 10.000 por mês'), [null, 120000, 'BRL', true, false]);
+  assert.deepEqual(flat('tot € 5.000 per maand'), [null, 60000, 'EUR', true, false]);
+  assert.deepEqual(flat('maximaal 60.000 €'), [null, 60000, 'EUR', true, false]);
+});
+
+test('a floor in the posting language is a floor-only figure, not a fixed pay', () => {
+  assert.deepEqual(flat('ab 50.000 € brutto jährlich'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('à partir de 45 k€'), [45000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('desde 40.000 €'), [40000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('a partire da 40.000 €'), [40000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('vanaf € 4.000 per maand'), [48000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('ten minste 40.000 €'), [40000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('mindestens 50.000 €'), [50000, null, 'EUR', false, true]);
+});
+
+test('the word counts only directly before the pay figure', () => {
+  // "ab sofort" is starting now, "desde casa" is from home, "bis zu 30 Tage
+  // Urlaub" a holiday allowance: the figure is a fixed pay.
+  assert.deepEqual(flat('Vollzeit ab sofort, 60.000 €'), [60000, 60000, 'EUR', false, false]);
+  assert.deepEqual(flat('ab sofort 60.000 €'), [60000, 60000, 'EUR', false, false]);
+  assert.deepEqual(flat('Homeoffice desde casa, 40.000 €'), [40000, 40000, 'EUR', false, false]);
+  assert.deepEqual(flat('bis zu 30 Tage Urlaub, 60.000 €'), [60000, 60000, 'EUR', false, false]);
+  assert.deepEqual(flat('ab 01.01.2027, 50.000 €'), [50000, 50000, 'EUR', false, false]);
+});
+
+test('a currency sign may stand between the word and the figure', () => {
+  assert.deepEqual(flat('bis zu € 60.000'), [null, 60000, 'EUR', true, false]);
+  assert.deepEqual(flat('ab € 50.000'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('vanaf € 4.000'), [4000, null, 'EUR', false, true]);
+});
+
+test('the English forms still read the whole text, as before', () => {
+  assert.deepEqual(flat('up to €60k'), [null, 60000, 'EUR', true, false]);
+  assert.deepEqual(flat('from 50.000 €'), [50000, null, 'EUR', false, true]);
+});
