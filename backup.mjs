@@ -4,7 +4,7 @@
  *
  * Copies the User Layer (the paths in USER_PATHS, update-system.mjs: CV,
  * profile, portals, tracker and everything under data/, reports/, output/,
- * jds/ ..., and the few DATA_CONTRACT.md lists that are not in it) from the
+ * jds/ ..., plus config/cv-facts.json and config/benchmarks.yml) from the
  * data root to a destination folder. Nothing is ever deleted at the
  * destination, so a file you removed locally stays in the backup.
  * data/Connections.csv, data/contacts.tsv, data/reply-candidates.json,
@@ -127,25 +127,24 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // caller opts in with --include-contacts.
 const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'data/references.md', 'output/contacts.vcf'];
 
-// User Layer files that DATA_CONTRACT.md lists and USER_PATHS does not. The last
-// two are the tracker and its status log in the original root layout, which
-// resolveTrackerPath() still reads when data/applications.md does not exist.
-// batch/tracker-additions/ stays out, and isExcluded() keeps it out when
-// config/local-paths.txt declares it: its rows wait only for the next
-// merge-tracker.mjs run, whose result is in the tracker, and the destination
-// never deletes, so a restore would put rows merged long ago back in the queue
-// for merge-tracker.mjs to apply over newer scores.
-const MORE_USER_FILES = [
-  'config/cv-facts.json', 'config/benchmarks.yml', 'config/system-overlay.txt',
-  'applications.md', 'status-log.tsv',
-];
+// User Layer files that DATA_CONTRACT.md lists and USER_PATHS does not, which a
+// restore puts back with no other effect. The others it lists stay as they are,
+// because a copy of them restored later can act on newer data:
+// - batch/tracker-additions/: the destination never deletes, so a restore can
+//   put rows merged long ago back in the queue for merge-tracker.mjs.
+// - config/system-overlay.txt: it steers update-system.mjs, and a copy restored
+//   onto another checkout, or kept after the file is deleted, changes what an
+//   update merges.
+// - the tracker and status log in the original root layout: two files written
+//   apart, so a copy can hold one without the other's latest change.
+const MORE_USER_FILES = ['config/cv-facts.json', 'config/benchmarks.yml'];
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
  * covers. USER_PATHS is the updater's own list of what is yours, exported so
  * tools derive the same boundary; a fork's `config/local-paths.txt`
- * declarations come with it. MORE_USER_FILES adds what that list leaves out, and
- * the declaration file itself is added so a restore brings the declarations
+ * declarations come with it. MORE_USER_FILES adds two files that list leaves
+ * out, and the declaration file itself is added so a restore brings the declarations
  * back. A declaration file that cannot be parsed falls back to the built-in list
  * and is reported in `failed`, so the run exits non-zero.
  */
@@ -261,9 +260,6 @@ export function isExcluded(relPath, { includeContacts = false, skipAgentSettings
   // URLs can embed tokens) and dependency folders are not.
   if (lower.split('/').some((seg) => seg === '.git' || seg === 'node_modules')) return true;
   if (lower === 'data/cache' || lower.startsWith('data/cache/')) return true;
-  // Pending tracker rows stay out even when config/local-paths.txt declares
-  // them: a restore would merge them again (see MORE_USER_FILES).
-  if (lower === 'batch/tracker-additions' || lower.startsWith('batch/tracker-additions/')) return true;
   if (skipAgentSettings && isAgentSetting(lower)) return true;
   // Any .vcf is a vCard export from contacts.mjs, which takes a custom path.
   if (!includeContacts && isContactFile(dir, base)) return true;

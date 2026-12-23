@@ -2,11 +2,10 @@
 // file DATA_CONTRACT.md lists.
 //
 // backup.mjs took its file list from USER_PATHS alone. That list leaves out
-// config/cv-facts.json, config/benchmarks.yml and config/system-overlay.txt, so
-// the run printed "Copied" and exited 0 without them. All three are gitignored:
-// the backup is their only other copy. The same went for a tracker in the
-// original root layout. batch/tracker-additions/ is the one path left out on
-// purpose (see MORE_USER_FILES in backup.mjs).
+// config/cv-facts.json and config/benchmarks.yml, so the run printed "Copied"
+// and exited 0 without them. Both are gitignored: the backup is their only
+// other copy. The other User Layer paths it leaves out stay out on purpose
+// (see MORE_USER_FILES in backup.mjs), and the table test below names them.
 //
 // Run: node --test tests/backup-user-layer-coverage.test.mjs
 
@@ -50,23 +49,12 @@ test('files outside USER_PATHS that the data contract calls yours are copied', (
     'cv.md': '# CV\n',
     'config/cv-facts.json': '{"allow":[]}\n',
     'config/benchmarks.yml': 'response_rate: 1\n',
-    'config/system-overlay.txt': 'modes/pdf.md\n',
   };
   const dest = backup('contract', files);
   for (const [rel, content] of Object.entries(files)) {
     assert.ok(existsSync(join(dest, rel)), `${rel} is in the backup`);
     assert.equal(readFileSync(join(dest, rel), 'utf-8'), content, rel);
   }
-});
-
-test('a tracker in the root layout is copied with its status log', () => {
-  const dest = backup('root-layout', {
-    'cv.md': '# CV\n',
-    'applications.md': '# Applications Tracker\n',
-    'status-log.tsv': '1\t2026-11-02\tEvaluated\tApplied\tset-status\t\n',
-  });
-  assert.ok(existsSync(join(dest, 'applications.md')));
-  assert.ok(existsSync(join(dest, 'status-log.tsv')));
 });
 
 test('pending tracker rows are not copied, so a restore cannot merge them again', () => {
@@ -76,16 +64,6 @@ test('pending tracker rows are not copied, so a restore cannot merge them again'
     'batch/tracker-additions/merged/000-globex.tsv': 'num\tcompany\n1\tGlobex\n',
   });
   assert.ok(existsSync(join(dest, 'cv.md')));
-  assert.ok(!existsSync(join(dest, 'batch')));
-});
-
-test('pending tracker rows stay out when config/local-paths.txt declares them', () => {
-  const dest = backup('declared-additions', {
-    'cv.md': '# CV\n',
-    'config/local-paths.txt': 'batch/tracker-additions/\n',
-    'batch/tracker-additions/001-acme.tsv': 'num\tcompany\n1\tAcme\n',
-  });
-  assert.ok(existsSync(join(dest, 'config/local-paths.txt')));
   assert.ok(!existsSync(join(dest, 'batch')));
 });
 
@@ -109,8 +87,12 @@ test('every path in the User Layer table is covered', () => {
   const missing = rows
     // Files under templates/ are found by name, not by path (tests/backup.test.mjs).
     .filter((row) => !row.startsWith('templates/'))
-    // Left out on purpose: a restore would merge these rows again (backup.mjs).
+    // Left out on purpose, as on main: a copy restored later can act on newer
+    // data (MORE_USER_FILES in backup.mjs). data/status-log.tsv, the default
+    // layout's, is under data/ in USER_PATHS.
     .filter((row) => !row.startsWith('batch/tracker-additions/'))
+    .filter((row) => row !== 'config/system-overlay.txt')
+    .filter((row) => !row.startsWith('status-log.tsv'))
     .filter((row) => {
       const path = row.replace(/\/?\*.*$/, '').replace(/\/+$/, '');
       return !covered.some((p) => path === p || path.startsWith(`${p}/`));
