@@ -55,28 +55,79 @@ test("parseCvEnvelope: normalizes format case", () => {
   assert.deepEqual(result.warnings, []);
 });
 
-test("parseCvEnvelope: missing format falls back to letter with a warning", () => {
+test("parseCvEnvelope: a missing format is reported as none declared", () => {
   // Given an envelope with no format attribute
   const result = parseCvEnvelope(envelope(DOC, null));
 
-  // Then it still renders, defaulting to letter — the value modes/pdf.md:191
-  // documents for an absent page_format — but says so out loud
+  // Then it parses, with no format and no country. Whether that means the
+  // profile's sheet or the project default is core/page-format.mjs's call: the
+  // parser does not read the profile, so it neither defaults nor warns here.
   assert.equal(result.ok, true);
   assert.equal(result.html, DOC);
-  assert.equal(result.format, "letter");
-  assert.equal(result.warnings.length, 1);
-  assert.match(result.warnings[0], /format/i);
+  assert.equal(result.format, null);
+  assert.equal(result.country, null);
+  assert.deepEqual(result.warnings, []);
 });
 
-test("parseCvEnvelope: unrecognized format falls back to letter with a warning", () => {
+test("parseCvEnvelope: an unrecognized format is dropped with a warning", () => {
   // Given an envelope naming a page size generate-pdf.mjs does not support
   const result = parseCvEnvelope(envelope(DOC, "legal"));
 
-  // Then it degrades to the documented default rather than passing junk on
+  // Then junk is never passed on as a format, and the user is told
   assert.equal(result.ok, true);
-  assert.equal(result.format, "letter");
+  assert.equal(result.format, null);
   assert.equal(result.warnings.length, 1);
   assert.match(result.warnings[0], /legal/);
+});
+
+test("parseCvEnvelope: a cv-json envelope can name a country and carry a payload", () => {
+  const payload = { candidate: { name: "Jane Doe" }, experience: [] };
+  const result = parseCvEnvelope(`<<cv-json country="DE">>\n${JSON.stringify(payload)}\n<</cv-json>>`);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.kind, "json");
+  assert.equal(result.format, null);
+  assert.equal(result.country, "DE");
+  assert.equal(result.payload.candidate.name, "Jane Doe");
+  assert.equal(result.html, undefined);
+});
+
+test("parseCvEnvelope: reads the country an auto run declares", () => {
+  // Given the marker the prompt asks for under page_format: auto
+  const result = parseCvEnvelope(`<<cv-html country="DE">>\n${DOC}\n<</cv-html>>`);
+
+  // Then the country is passed on as written, for the core to map and validate
+  assert.equal(result.ok, true);
+  assert.equal(result.html, DOC);
+  assert.equal(result.format, null);
+  assert.equal(result.country, "DE");
+  assert.deepEqual(result.warnings, []);
+});
+
+test("parseCvEnvelope: a format and a country can both be declared", () => {
+  const result = parseCvEnvelope(`<<cv-html format="a4" country=" us ">>\n${DOC}\n<</cv-html>>`);
+  assert.equal(result.ok, true);
+  assert.equal(result.format, "a4");
+  assert.equal(result.country, "us");
+});
+
+test("parseCvEnvelope: an empty country counts as none", () => {
+  const result = parseCvEnvelope(`<<cv-html country="">>\n${DOC}\n<</cv-html>>`);
+  assert.equal(result.ok, true);
+  assert.equal(result.country, null);
+});
+
+test("createCvEnvelopeFilter: a country marker is kept out of the run log", () => {
+  // Given the auto marker streamed in pieces
+  const filter = createCvEnvelopeFilter();
+  const shown = ["Done.\n<<cv-html coun", `try="FR">>\n${DOC}\n<</cv-html>>\nVERDICT: 5/5\n`].map((c) => filter.push(c)).join("") + filter.flush();
+
+  // Then neither the marker nor the body reaches the log, and the CV parses
+  assert.ok(!shown.includes("cv-html"), shown);
+  assert.ok(!shown.includes("<h1>"), shown);
+  const result = filter.result();
+  assert.equal(result.ok, true);
+  assert.equal(result.country, "FR");
 });
 
 test("parseCvEnvelope: no envelope at all is a failure", () => {
@@ -431,4 +482,73 @@ test("createCvEnvelopeFilter: a mid-line closer does not end the body", () => {
   assert.equal(result.ok, true);
   assert.equal(result.html, body);
   assert.ok(!display.includes("trailing"), `body leaked: ${JSON.stringify(display)}`);
+});
+
+test("parseCvEnvelope: a json payload wrapped in a markdown code fence still renders", () => {
+  // Given the agent obeyed the markers but fenced the payload like chat output,
+  // with each marker line also carrying a backtick
+  const payload = { lang: "en", name: "Jane Doe" };
+  const text =
+    'Working.\n`<<cv-json format="letter">>`\n```json\n' +
+    JSON.stringify(payload, null, 2) +
+    '\n```\n`<</cv-json>>`\n\nVERDICT: 5/5 — emitted';
+
+  // Then the fence is stripped and the payload parses, with a visible warning
+  const result = parseCvEnvelope(text);
+  assert.equal(result.ok, true);
+  assert.equal(result.format, "letter");
+  assert.deepEqual(result.payload, payload);
+  assert.deepEqual(result.warnings, [
+    "The agent wrapped the payload in a markdown code fence; the fence was ignored.",
+  ]);
+});
+
+test("parseCvEnvelope: a lone leading fence is not stripped, so truncation still fails", () => {
+  // Given a payload where only the opening fence line exists (genuinely cut off)
+  const text = '<<cv-json>>\n```json\n{ "lang": "en"\n';
+
+  // Then the body is not partially rescued: the run still fails loudly
+  const result = parseCvEnvelope(text);
+  assert.equal(result.ok, false);
+});
+
+test("parseCvEnvelope: a fenced body that is not JSON still fails", () => {
+  // Given a body wrapped in a fence whose contents are not JSON
+  const result = parseCvEnvelope('<<cv-json>>\n```json\nnot json at all\n```\n<</cv-json>>');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not valid JSON/);
+});
+
+test("parseCvEnvelope: html keeps byte-exact behavior even around backticks in the body", () => {
+  // Given an html envelope whose body contains fence-looking lines
+  const body = `${DOC}\n\`\`\`\ntrailing prose`;
+  const result = parseCvEnvelope(`<<cv-html format="a4">>\n${body}\n<</cv-html>>`);
+  assert.equal(result.ok, true);
+  assert.equal(result.html, body);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("createCvEnvelopeFilter: a fenced json body stays out of the run log", () => {
+  // Given the fenced payload that production observed (coupa/GLM run), streamed
+  // in awkward chunks
+  const payload = `{ "lang": "en", "page_format": "letter" }`;
+  const { display, result } = feed(
+    'Working.\n`<<cv-json format="letter">>`\n```json\n' + payload + '\n```\n`<</cv-json>>`\nVERDICT: 5/5\n',
+    4,
+  );
+
+  // Then the payload never reaches the display, and result() parses it
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.payload, JSON.parse(payload));
+  assert.ok(!display.includes("lang"), `body leaked: ${JSON.stringify(display)}`);
+});
+
+test("parseCvEnvelope: a prompt-echo example line with trailing prose is still not an envelope", () => {
+  // Given a CLI echoing the instruction text, whose example marker carries prose
+  // after its closing backtick
+  const result = parseCvEnvelope(
+    'The first line contains only `<<cv-json format="a4">>`, and nothing else on that line.\nVERDICT: 1/5',
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error, /no .*envelope/i);
 });

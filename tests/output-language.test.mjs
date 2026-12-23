@@ -4,7 +4,7 @@
 // the shared pass/fail counters from helpers.mjs and must never terminate the
 // process themselves — a stray exit call here would kill the whole suite
 // mid-run and forge its exit code (see the guard in test-all's runDiscovered).
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pass, fail, ROOT, NODE, rmSync } from './helpers.mjs';
@@ -92,15 +92,11 @@ check(jdLanguageRules.length === 0, `no mode tells the agent to write in the JD'
 //
 // A candidate running parallel campaigns in more than one market at once
 // (e.g. an immigrant applying in both Canada and China simultaneously)
-// declares language.modes_dir as an array instead of a single string.
-// gemini-eval.mjs is the one .mjs engine that reads modes_dir at all (the
-// others only read language.output); the primary (first) declared market
+// declares language.modes_dir as an array instead of a single string. Every
+// engine resolves it through lib/eval-mode-files.mjs (tests/eval-mode-files.test.mjs
+// covers the rules and engine parity); the primary (first) declared market
 // still drives the evaluation-mode file, and every declared market's
 // _shared.md is folded into context.
-check(
-  gemini.includes('Array.isArray(rawModesDir)'),
-  'gemini-eval.mjs accepts modes_dir as either a single string or an array',
-);
 
 // gemini-eval.mjs resolves modes_dir (a market vocabulary directory) against
 // CODE_ROOT — the script's OWN directory, i.e. this checkout — never against
@@ -136,12 +132,13 @@ function runGeminiEval(modesDirYaml) {
     check(childSucceeded, 'gemini-eval.mjs context-only child exits successfully');
     if (!childSucceeded) {
       console.error(stderr || result.error?.message || `child exited ${result.status}`);
-      return { stdout, stderr, tokenBudget: NaN, evalModeFile: null };
+      return { stdout, stderr, tokenBudget: NaN, evalModeFile: null, modeFiles: null };
     }
 
     const tokenBudget = Number(stdout.match(/Token budget: (\d+) tokens/)?.[1] ?? NaN);
     const evalModeFile = stdout.match(/Evaluation mode: ([^\r\n]+)/)?.[1]?.trim() ?? null;
-    return { stdout, stderr, tokenBudget, evalModeFile };
+    const modeFiles = stdout.match(/Mode files: ([^\r\n]+)/)?.[1]?.trim() ?? null;
+    return { stdout, stderr, tokenBudget, evalModeFile, modeFiles };
   } finally {
     if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });
   }
@@ -208,6 +205,10 @@ check(
   Number.isFinite(noMarket.tokenBudget) && noMarket.tokenBudget !== oneMarketArray.tokenBudget,
   'gemini-eval.mjs falls back to modes/ (oferta.md) when modes_dir is absent, unchanged from before #3793',
 );
+check(
+  noMarket.modeFiles === 'modes/_shared.md | modes/oferta.md',
+  'the English default sends modes/_shared.md and modes/oferta.md once, with no market layer appended',
+);
 
 // Regression (CodeRabbit, PR #3798): the FIRST declared market is primary.
 // When it cannot be resolved at all (its directory does not exist), the
@@ -236,3 +237,64 @@ check(
     && Math.abs(missingPrimary.tokenBudget - oneMarketArray.tokenBudget) > 1000,
   'the second declared market (modes/de) is NOT silently promoted to primary when the first cannot be resolved',
 );
+check(
+  missingPrimary.modeFiles === 'modes/_shared.md, modes/de/_shared.md | modes/oferta.md',
+  'an unresolvable primary keeps a single modes/oferta.md, with no market file prepended to itself',
+);
+
+// Each market directory ships its own evaluation file. gemini-eval used to
+// pick that file from a hardcoded name list and, for the six markets below
+// plus any later one, fell back to English modes/oferta.md (#6398). The
+// names here are the files on disk; the coverage check fails when a market
+// directory is added or removed without updating them.
+const MARKET_EVAL_FILES = {
+  ar: 'fursah.md',
+  at: 'offer.md',
+  da: 'oferta.md',
+  de: 'angebot.md',
+  es: 'oferta.md',
+  fr: 'offre.md',
+  hi: 'naukri.md',
+  id: 'lowongan.md',
+  in: 'offer.md',
+  it: 'annuncio.md',
+  ja: 'kyujin.md',
+  ko: 'gonggo.md',
+  nb: 'stilling.md',
+  nl: 'vacature.md',
+  pl: 'oferta.md',
+  pt: 'oferta.md',
+  ru: 'oferta.md',
+  sg: 'offer.md',
+  tr: 'is-ilani.md',
+  ua: 'oferta.md',
+  vi: 'tuyen-dung.md',
+  zh: 'oferta.md',
+  'zh-TW': 'oferta.md',
+};
+const marketDirs = readdirSync(join(ROOT, 'modes'), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && existsSync(join(ROOT, 'modes', entry.name, '_shared.md')))
+  .map((entry) => entry.name)
+  .sort();
+const mappedMarkets = Object.keys(MARKET_EVAL_FILES).sort();
+const missingFromMap = marketDirs.filter((name) => !MARKET_EVAL_FILES[name]);
+const extraInMap = mappedMarkets.filter((name) => !marketDirs.includes(name));
+check(
+  missingFromMap.length === 0 && extraInMap.length === 0,
+  `evaluation-file map covers every market directory (${marketDirs.length})`
+    + `${missingFromMap.length ? `; missing ${missingFromMap.join(', ')}` : ''}`
+    + `${extraInMap.length ? `; extra ${extraInMap.join(', ')}` : ''}`,
+);
+for (const [market, file] of Object.entries(MARKET_EVAL_FILES)) {
+  const resolved = runGeminiEval(`  modes_dir: modes/${market}`);
+  const marketRel = `modes/${market}/${file}`;
+  check(
+    resolved.evalModeFile === marketRel && !resolved.stderr.includes('skipping'),
+    `gemini-eval.mjs resolves modes/${market} to ${file}`,
+  );
+  check(
+    resolved.modeFiles === `modes/_shared.md, modes/${market}/_shared.md | modes/oferta.md, ${marketRel}`
+      && resolved.stdout.includes('within'),
+    `gemini-eval.mjs layers modes/${market} on the English canon inside the budget`,
+  );
+}

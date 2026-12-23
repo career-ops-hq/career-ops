@@ -15,6 +15,7 @@ import {
   isStudioUndoKey,
   pushUndo,
   resolveStudio,
+  restoredId,
   studioReducer,
   UNDO_LIMIT,
   wordDiff,
@@ -71,6 +72,38 @@ Full-stack AI engineer building production ML systems.
 - Built NLP pipeline
 `;
 
+// Mirrors build-cv-html.mjs's sunil-pack markup for a grouped company: the
+// shared heading (Xalts) is a standalone row between two <div class="job">
+// entries, not inside either one, and each grouped role's own job-company
+// span is left empty. PlanMyRounds and Kiki render their company name as a
+// link, the way companyUrl always does.
+const GROUPED_HTML = `<html><head><style>.page{}</style></head><body><div class="page">
+  <div class="section">
+    <div class="section-title">Work Experience</div>
+    <div class="job">
+<div class="two-col"><div class="left designation">Founder</div><div class="right">2025 - Present</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"><a href="https://planmyrounds.example/">PlanMyRounds</a></span></div></div>
+<ul><li>Founder bullet.</li></ul>
+</div>
+    <div class="job">
+<div class="two-col"><div class="left designation">Co-founder</div><div class="right">2024 - 2025</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"><a href="https://kiki.example/">Kiki</a></span></div></div>
+<ul><li>Kiki bullet.</li></ul>
+</div>
+  <div class="two-col"><div class="left company"><span class="job-company">Xalts</span></div><div class="right">2022 - 2024</div></div>
+  <div class="job">
+<div class="two-col"><div class="left designation">Product Lead</div><div class="right">2023 - 2024</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"></span></div></div>
+<ul><li>Role one bullet.</li></ul>
+</div>
+  <div class="job">
+<div class="two-col"><div class="left designation">Design Lead</div><div class="right">2022 - 2023</div></div>
+<div class="two-col"><div class="left company"><span class="job-company"></span></div></div>
+<ul><li>Role two bullet.</li></ul>
+</div>
+  </div>
+</div></body></html>`;
+
 const KEYWORDS = ["MLOps", "Kubernetes", "Python", "Kafka", "on-call"];
 const keywordsIn = (text) => KEYWORDS.filter((k) => text.toLowerCase().includes(k.toLowerCase()));
 
@@ -111,6 +144,127 @@ test("parseBaseCv reads the summary and each entry's bullets from cv.md", () => 
       { company: "DataStartup Inc", bullets: ["Built NLP pipeline"] },
     ],
   });
+});
+
+test("parseBaseCv joins soft-wrapped bullet continuations", () => {
+  // Pandoc wraps cv.md at 72 columns: the end of a longer bullet, often the
+  // metric, sits on the next line and used to be dropped (#9111).
+  const md = `## Work Experience
+
+### TechFin Corp -- Austin, TX
+
+-   Designed real-time fraud detection pipeline: 99.7% precision at 50ms
+    p99
+- Led **the platform
+  team** across three regions, cutting deploy time
+  from hours to minutes
+- Built a real-
+  time scoring service
+- Cut cost -
+  benefit review time in half
+`;
+  assert.deepEqual(parseBaseCv(md, cvMarkdown).entries, [
+    {
+      company: "TechFin Corp",
+      bullets: [
+        "Designed real-time fraud detection pipeline: 99.7% precision at 50ms p99",
+        "Led the platform team across three regions, cutting deploy time from hours to minutes",
+        "Built a real-time scoring service",
+        "Cut cost - benefit review time in half",
+      ],
+    },
+  ]);
+});
+
+test("parseBaseCv stops a bullet at blank lines and block boundaries", () => {
+  const md = `## Work Experience
+
+### TechFin Corp -- Austin, TX
+
+- First bullet
+
+  A paragraph after a blank line is not part of it.
+- Second bullet
+1. A numbered item is not a continuation.
+- Third bullet
+  - Nested bullet
+    with its own wrap
+- Fourth bullet
+| Metric | Value |
+- Fifth bullet
+---
+- Sixth bullet
+\`\`\`
+code, not a continuation
+\`\`\`
+- Seventh bullet
+<!-- a comment, not a continuation -->
+- Eighth bullet
+**Senior Engineer**
+- Ninth bullet
+#### A subheading
+- Tenth bullet
+`;
+  assert.deepEqual(parseBaseCv(md, cvMarkdown).entries[0].bullets, [
+    "First bullet",
+    "Second bullet",
+    "Third bullet",
+    "Nested bullet with its own wrap",
+    "Fourth bullet",
+    "Fifth bullet",
+    "Sixth bullet",
+    "Seventh bullet",
+    "Eighth bullet",
+    "Ninth bullet",
+    "Tenth bullet",
+  ]);
+});
+
+test("parseBaseCv reads wrapped bullets from a CRLF cv.md with later sections", () => {
+  const md = [
+    "## Professional Summary",
+    "",
+    "Engineer building production ML systems.",
+    "",
+    "## Work Experience",
+    "",
+    "### TechFin Corp -- Austin, TX",
+    "",
+    "- Designed fraud pipeline on Kafka and Flink, holding 99.7% precision",
+    "  at 50ms p99",
+    "",
+    "### DataStartup Inc -- Remote",
+    "",
+    "- Built NLP pipeline for support tickets, deflecting a third of",
+    "  routine questions",
+    "",
+    "## Skills",
+    "",
+    "- Python, wrapped onto",
+    "  a second line that is not experience",
+    "",
+  ].join("\r\n");
+  const base = parseBaseCv(md, cvMarkdown);
+  assert.equal(base.summary, "Engineer building production ML systems.");
+  assert.deepEqual(base.entries, [
+    { company: "TechFin Corp", bullets: ["Designed fraud pipeline on Kafka and Flink, holding 99.7% precision at 50ms p99"] },
+    { company: "DataStartup Inc", bullets: ["Built NLP pipeline for support tickets, deflecting a third of routine questions"] },
+  ]);
+});
+
+test("a wrapped bullet the tailor dropped is restorable in full", () => {
+  const md = CV_MD.replace(
+    "- Ran the on-call rotation for the model serving stack",
+    "- Ran the on-call rotation for the model serving stack across\n  three regions",
+  );
+  const tree = parseBlocks(HTML);
+  const base = parseBaseCv(md, cvMarkdown);
+  const items = new Map(tree.sections.flatMap((s) => s.items.map((i) => [i.id, i])));
+  const itemText = (id) => (items.get(id).kind === "tag" ? items.get(id).label : "");
+  const doc = buildStudioDoc({ tree, base, keywords: KEYWORDS, sourceHash: "h1", keywordsIn, itemText, fixedText: "Jordan Rivera" });
+  assert.deepEqual(doc.sections[2].items[0].restorable, [
+    { text: "Ran the on-call rotation for the model serving stack across three regions", keywords: ["on-call"] },
+  ]);
 });
 
 test("alignBullets pairs rewrites with their originals and leaves the rest unused", () => {
@@ -266,6 +420,59 @@ test("moving a bullet reorders it in the render", () => {
   ]);
 });
 
+// #7343: an added-back bullet used to be pinned after the tailored ones, in the
+// editor and in the PDF, because it was never part of the item's order.
+test("an added-back bullet moves among the tailored bullets, in the render too", () => {
+  const { tree, doc } = studio();
+  const id = restoredId("s2i0", 0);
+  const siblings = ["s2i0b0", "s2i0b1", "s2i0b2", id];
+  let edits = studioReducer(emptyEdits("h1"), { type: "restore", item: "s2i0", index: 0 }, doc);
+  edits = studioReducer(edits, { type: "move", parent: "s2i0", id, by: -1, siblings }, doc);
+  edits = studioReducer(edits, { type: "move", parent: "s2i0", id, by: -1, siblings: edits.order.s2i0 }, doc);
+  assert.deepEqual(edits.order.s2i0, ["s2i0b0", id, "s2i0b1", "s2i0b2"]);
+
+  const { view, added } = resolveStudio(doc, edits);
+  assert.deepEqual(added, { s2i0: [{ id, text: "Ran the on-call rotation for the model serving stack" }] });
+  const html = renderBlocks(tree, view, { added });
+  assert.deepEqual(visibleBullets(html).slice(1, 5), [
+    "Led MLOps platform team (3 engineers): model registry, feature store",
+    "Ran the on-call rotation for the model serving stack",
+    "Designed fraud pipeline on Kafka & Flink",
+    "Mentored new engineers in Python",
+  ]);
+  assert.match(html, /<li>Led MLOps[^\n]*<\/li>\n {4}<li>Ran the on-call/, "the added bullet reuses the list's own spacing");
+});
+
+test("an added-back bullet with no saved position still lands after the tailored bullets", () => {
+  const { tree, doc } = studio();
+  const edits = studioReducer(emptyEdits("h1"), { type: "restore", item: "s2i0", index: 0 }, doc);
+  const { view, added } = resolveStudio(doc, edits);
+  assert.equal(visibleBullets(renderBlocks(tree, view, { added }))[4], "Ran the on-call rotation for the model serving stack");
+});
+
+test("removing an added-back bullet drops it from the order, so moves stay one click", () => {
+  const { doc } = studio();
+  const id = restoredId("s2i0", 0);
+  let edits = studioReducer(emptyEdits("h1"), { type: "restore", item: "s2i0", index: 0 }, doc);
+  edits = studioReducer(edits, { type: "move", parent: "s2i0", id, by: -1, siblings: ["s2i0b0", "s2i0b1", "s2i0b2", id] }, doc);
+  edits = studioReducer(edits, { type: "unrestore", item: "s2i0", index: 0 }, doc);
+  assert.deepEqual(edits.order.s2i0, ["s2i0b0", "s2i0b1", "s2i0b2"]);
+
+  // An order saved before this fix can still name the removed bullet; a move skips it.
+  const stale = { ...emptyEdits("h1"), order: { s2i0: ["s2i0b0", "s2i0b1", id, "s2i0b2"] } };
+  const moved = studioReducer(stale, { type: "move", parent: "s2i0", id: "s2i0b2", by: -1, siblings: ["s2i0b0", "s2i0b1", "s2i0b2"] }, doc);
+  assert.deepEqual(moved.order.s2i0, ["s2i0b0", "s2i0b2", "s2i0b1"]);
+});
+
+test("an added-back bullet can follow an entry's only tailored bullet", () => {
+  const tree = parseBlocks(HTML);
+  const item = tree.sections[2].items[1];
+  const view = { hidden: new Set(), order: { [item.id]: ["x", item.bullets[0].id] }, text: {} };
+  const out = renderBlocks(tree, view, { added: { [item.id]: [{ id: "x", text: "Shipped <the> thing" }] } });
+  assert.deepEqual(parseBlocks(out).sections[2].items[1].bullets.map((b) => b.text), ["Shipped <the> thing", "Built NLP pipeline"]);
+  assert.match(out, /<li>Shipped &lt;the&gt; thing<\/li>\n {4}<li>Built NLP pipeline<\/li>/);
+});
+
 test("the one-page preset hides trailing bullets until the user shows one again", () => {
   const { doc } = studio();
   const onePage = studioReducer(emptyEdits("h1"), { type: "preset", preset: { length: "one-page" } }, doc);
@@ -294,13 +501,26 @@ test("edits saved against another version of the CV are dropped, not misapplied"
   assert.deepEqual(parseEdits({ v: 1, sourceHash: "old", use: { a: { kind: "custom" }, b: { kind: "base" } } }, "old").edits.use, { b: { kind: "base" } });
 });
 
-test("wordDiff marks removed and inserted words", () => {
+test("wordDiff marks removed and inserted words and keeps a space between the runs", () => {
   assert.deepEqual(wordDiff("Led ML platform team", "Led MLOps platform team"), [
     { op: "same", text: "Led " },
     { op: "del", text: "ML" },
+    { op: "same", text: " " },
     { op: "ins", text: "MLOps" },
     { op: "same", text: " platform team" },
   ]);
+});
+
+test("wordDiff does not glue a rewritten sentence", () => {
+  const parts = wordDiff(
+    "Coordinator who keeps a weekly review on time and writes the notes people actually read.",
+    "Coordinator who keeps a weekly review on time, writes stakeholder updates, and turns a messy board into release notes people finish.",
+  );
+  const shown = parts.map((part) => part.text).join("");
+  assert.equal(shown.includes("thewrites"), false);
+  assert.equal(shown.includes("read.messy"), false);
+  assert.match(shown, /the writes/);
+  assert.match(shown, /read\. messy/);
 });
 
 test("htmlText collapses nested tag shapes so no live tag remains", () => {
@@ -351,6 +571,28 @@ test("an entry the tailor left without bullets offers no base bullets to restore
   assert.deepEqual(entry.restorable, []);
 });
 
+test("an entry's label survives a company name rendered as a link", () => {
+  const work = parseBlocks(GROUPED_HTML).sections.find((s) => s.kind === "experience");
+  assert.equal(work.items[0].label, "PlanMyRounds");
+  assert.equal(work.items[1].label, "Kiki");
+});
+
+test("a grouped company's roles fall back to the shared heading's label, and hiding an earlier entry keeps the heading with its group", () => {
+  const tree = parseBlocks(GROUPED_HTML);
+  const work = tree.sections.find((s) => s.kind === "experience");
+  assert.equal(work.items[2].label, "Xalts");
+  assert.equal(work.items[3].label, "Xalts");
+
+  const kiki = work.items[1];
+  const view = { hidden: new Set([kiki.id]), order: {}, text: {} };
+  const text = htmlText(renderBlocks(tree, view));
+  assert.equal(text.includes("Kiki"), false);
+  const xaltsAt = text.indexOf("Xalts");
+  const roleOneAt = text.indexOf("Role one bullet");
+  const roleTwoAt = text.indexOf("Role two bullet");
+  assert.ok(xaltsAt > -1 && xaltsAt < roleOneAt && roleOneAt < roleTwoAt, "the Xalts heading stays above its first visible role, not pushed down to the second");
+});
+
 test("wordDiff keeps a trailing comma apart from its word", () => {
   assert.deepEqual(wordDiff("Built the feature store", "Built the feature store, model monitoring"), [
     { op: "same", text: "Built the feature store" },
@@ -361,6 +603,7 @@ test("wordDiff keeps a trailing comma apart from its word", () => {
 test("wordDiff folds a short unchanged run only when it sits between a deletion and an insertion", () => {
   assert.deepEqual(wordDiff("built internal MLOps tooling: model registry", "as technical lead, mentoring the model registry"), [
     { op: "del", text: "built internal MLOps tooling:" },
+    { op: "same", text: " " },
     { op: "ins", text: "as technical lead, mentoring" },
     { op: "same", text: " " },
     { op: "ins", text: "the " },

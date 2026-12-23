@@ -4,7 +4,7 @@
 // Remotli provider — remotli.ch, a curated board of remote roles at Swiss
 // companies (paid in CHF). Public JSON API, no auth:
 //
-//   https://remotli.ch/api/jobs?page=N&limit=50&remote=all
+//   https://remotli.ch/api/v1/jobs?page=N&limit=50&remote=all
 //   → { jobs: [ { jobs: {...}, companies: {...} }, ... ],
 //       pagination: { page, limit, total, totalPages } }
 //
@@ -57,7 +57,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 
 const ORIGIN = 'https://remotli.ch';
-const API_PATH = '/api/jobs';
+const API_PATH = '/api/v1/jobs';
 // `remote=all` disables the board's work-mode filter so we walk its COMPLETE
 // inventory — Source Indexing Policy rule 3.
 //
@@ -107,7 +107,7 @@ function toEpochMs(value) {
 // and the compensating pass is gone.
 function htmlToText(html) {
   if (typeof html !== 'string' || !html) return '';
-  return decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(html.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 /**

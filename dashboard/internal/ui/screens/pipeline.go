@@ -54,9 +54,6 @@ type PipelineClipboardResultMsg struct {
 	Err  string
 }
 
-// noPDFFlash is shown by `d` and `y` when no CV PDF matches the application.
-const noPDFFlash = "No CV PDF found for this application — generate one with /career-ops pdf"
-
 // PipelineOpenFailedMsg reports that an external open (job URL, manifesto or
 // CV PDF) failed. The dashboard runs under an alt-screen, so the failure has to
 // travel back to the pipeline screen as a flash: anything written to stderr is
@@ -122,15 +119,18 @@ type PipelineDiscardReasonsLoadedMsg struct {
 // PipelineRefreshMsg requests a full tracker reload from disk.
 type PipelineRefreshMsg struct{}
 
-// PipelineHistoryFailedMsg reports that progress still uses the previous data.
-type PipelineHistoryFailedMsg struct {
-	Err string
+// PipelineReloadDegradedMsg reports the reads a reload could not complete:
+// with HistoryErr set, progress still uses the previous data; with ProfileErr
+// set (modes/_profile.md), the stats screen does. One notice names both.
+type PipelineReloadDegradedMsg struct {
+	HistoryErr string
+	ProfileErr string
 }
 
 // PipelineTrackerFailedMsg reports that the tracker could not be read and the
 // screen is still showing the previous applications.
 //
-// Sibling of PipelineHistoryFailedMsg, for the more consequential of the two
+// Sibling of PipelineReloadDegradedMsg, for the more consequential of the two
 // files: rebuilding the pipeline from a failed tracker read empties it, and
 // ComputeProgressMetrics then reports every rate as 0% — an empty pipeline and
 // a search that looks like it is failing, because a file could not be opened.
@@ -154,6 +154,7 @@ var canonicalDiscardReasons = []string{
 	"geo_restriction",
 	"size_mismatch",
 	"company_culture",
+	"posting_closed",
 }
 
 type reportSummary struct {
@@ -179,17 +180,18 @@ const (
 
 // Filter modes
 const (
-	filterAll        = "all"
-	filterEvaluated  = "evaluated"
-	filterApplied    = "applied"
-	filterInterview  = "interview"
-	filterResponded  = "responded"
-	filterAssessment = "assessment"
-	filterSkip       = "skip"
-	filterRejected   = "rejected"
-	filterDiscarded  = "discarded"
-	filterTop        = "top"
-	filterOther      = "other"
+	filterAll         = "all"
+	filterEvaluated   = "evaluated"
+	filterSpeculative = "speculative"
+	filterApplied     = "applied"
+	filterInterview   = "interview"
+	filterResponded   = "responded"
+	filterAssessment  = "assessment"
+	filterSkip        = "skip"
+	filterRejected    = "rejected"
+	filterDiscarded   = "discarded"
+	filterTop         = "top"
+	filterOther       = "other"
 )
 
 type pipelineTab struct {
@@ -199,8 +201,10 @@ type pipelineTab struct {
 
 func getPipelineTabs() []pipelineTab {
 	return []pipelineTab{
+		{filterPending, i18n.Current.TabInbox}, // #5269 (pipeline_pending.go)
 		{filterAll, i18n.Current.TabAll},
 		{filterEvaluated, i18n.Current.TabEvaluated},
+		{filterSpeculative, i18n.Current.TabSpeculative},
 		{filterInterview, i18n.Current.TabInterview},
 		{filterAssessment, i18n.Current.TabAssessment},
 		{filterResponded, i18n.Current.TabResponded},
@@ -263,6 +267,7 @@ type StatusPair struct {
 func getStatusPairs(currentNormalized string) []StatusPair {
 	base := []StatusPair{
 		{i18n.Current.StatusEvaluated, "Evaluated"},
+		{i18n.Current.StatusSpeculative, "Speculative"},
 		{i18n.Current.StatusApplied, "Applied"},
 		{i18n.Current.StatusResponded, "Responded"},
 		{i18n.Current.StatusAssessment, "Assessment"},
@@ -311,7 +316,10 @@ func (m PipelineModel) currentStatusPairs() []StatusPair {
 }
 
 // statusGroupOrder defines display order for grouped view.
-var statusGroupOrder = []string{"hired", "interview", "offer", "assessment", "responded", "applied", "evaluated", "skip", "rejected", "discarded"}
+// speculative sits just after evaluated: a gambit pitch is pre-application, so
+// it outranks nothing that has actually been sent, but it is live work and
+// belongs above skip/rejected/discarded.
+var statusGroupOrder = []string{"hired", "interview", "offer", "assessment", "responded", "applied", "evaluated", "speculative", "skip", "rejected", "discarded"}
 
 // PipelineModel implements the career pipeline dashboard screen.
 type PipelineModel struct {
@@ -366,6 +374,25 @@ type PipelineModel struct {
 	// Hired win flow sub-state (Issue 1447)
 	hiredApp  model.CareerApplication
 	hiredStep int // 0 = inactive, 1 = celebration, 2 = story invite, 3 = anonymous stat
+
+	// Inbox tab (#5269, pipeline_pending.go): the Pending rows of
+	// data/pipeline.md, the searched and sorted view of them, and the Inbox's
+	// own sort mode.
+	pending     []data.PendingRow
+	pendingView []data.PendingRow
+	pendingSort string
+	// pendingErr is the last failed Inbox read, shown on the tab until a read
+	// succeeds. A flash alone is cleared by the next key, which left an
+	// unreadable inbox looking empty.
+	pendingErr string
+	// pendingLastSkip is the URL of the last row `x` skipped in this session,
+	// which `u` puts back (pipeline_pending_skip.go). "" when there is none.
+	pendingLastSkip string
+	// pendingRankAsk is the rank the footer is asking about (`a` or `A`),
+	// waiting for `y`; pendingRanking is the rank that runs. Both are nil
+	// otherwise (pipeline_pending_rank.go).
+	pendingRankAsk *pendingRankRequest
+	pendingRanking *pendingRankRequest
 }
 
 // IsTextInputActive returns true if the search or any other text input is currently focused
@@ -383,7 +410,7 @@ func NewPipelineModel(t theme.Theme, apps []model.CareerApplication, metrics mod
 		apps:          apps,
 		metrics:       metrics,
 		sortMode:      sortScore,
-		activeTab:     0,
+		activeTab:     defaultTabIndex(),
 		viewMode:      "grouped",
 		width:         width,
 		height:        height,
@@ -436,15 +463,29 @@ func (m PipelineModel) WithReloadedData(apps []model.CareerApplication, metrics 
 	selectedReportPath := ""
 	selectedCompany := ""
 	selectedRole := ""
+	selectedApp := model.CareerApplication{}
 	if app, ok := m.CurrentApp(); ok {
+		selectedApp = app
 		selectedReportPath = app.ReportPath
 		selectedCompany = app.Company
 		selectedRole = app.Role
+	}
+	selectedPendingURL := ""
+	if row, ok := m.currentPendingRow(); ok {
+		selectedPendingURL = row.URL
 	}
 
 	reloaded := NewPipelineModel(m.theme, apps, metrics, m.careerOpsPath, m.width, m.height)
 	reloaded.sortMode = m.sortMode
 	reloaded.activeTab = m.activeTab
+	// The Inbox rows are set by the caller after the tracker reload; carry the
+	// current ones over so a failed Inbox read keeps showing them.
+	reloaded.pending = m.pending
+	reloaded.pendingSort = m.pendingSort
+	reloaded.pendingErr = m.pendingErr
+	reloaded.pendingLastSkip = m.pendingLastSkip
+	reloaded.pendingRankAsk = m.pendingRankAsk
+	reloaded.pendingRanking = m.pendingRanking
 	reloaded.viewMode = m.viewMode
 	// Preserve search state across refresh — otherwise pressing `r` silently drops a
 	// committed query and the user loses their place mid-investigation.
@@ -472,16 +513,79 @@ func (m PipelineModel) WithReloadedData(apps []model.CareerApplication, metrics 
 	reloaded.applyFilterAndSort()
 	reloaded.CopyReportCache(&m)
 
-	for i, app := range reloaded.filtered {
-		if selectedReportPath != "" && app.ReportPath == selectedReportPath {
-			reloaded.cursor = i
-			reloaded.adjustScroll()
-			return reloaded
+	if reloaded.onPendingTab() {
+		reloaded.cursor = m.cursor
+		reloaded.scrollOffset = m.scrollOffset
+		reloaded.restorePendingCursor(selectedPendingURL)
+		return reloaded
+	}
+
+	// Identity first, in its own pass. Company and role do not identify a row:
+	// two report-less rows for the same company and role (a leveled variant and
+	// its bare title) both match, and a status change can reorder them, so the
+	// cursor could land on the sibling. That matters beyond navigation — a retry
+	// after a partial save writes to whatever the cursor is on.
+	if selectedReportPath != "" {
+		for i, app := range reloaded.filtered {
+			if app.ReportPath == selectedReportPath {
+				reloaded.cursor = i
+				reloaded.adjustScroll()
+				return reloaded
+			}
 		}
-		if selectedReportPath == "" && app.Company == selectedCompany && app.Role == selectedRole {
-			reloaded.cursor = i
-			reloaded.adjustScroll()
-			return reloaded
+	} else if data.HasTrackerIdentity(selectedApp) {
+		// Candidates are resolved over the WHOLE reloaded tracker, never over the
+		// visible rows. A tab filter can hide a row's twin, which makes an
+		// ambiguous selector look unique, and it can hide the selected row
+		// itself, which leaves a twin as the only visible candidate. Both end
+		// with the cursor on a different opening (#7331 review).
+		sharing := 0
+		for _, app := range reloaded.apps {
+			if data.SameTrackerRow(app, selectedApp) {
+				sharing++
+			}
+		}
+		// Several rows answer to the selector, so the tracker holds a duplicate #
+		// (#1704). Company and role narrow it, still tracker-wide, and only a
+		// single survivor is restorable — two rows alike in #, company and role
+		// are indistinguishable here, so the cursor keeps its index instead.
+		narrowing := sharing > 1
+		restorable := sharing == 1
+		if narrowing {
+			narrowed := 0
+			for _, app := range reloaded.apps {
+				if data.SameTrackerRow(app, selectedApp) && app.Company == selectedCompany && app.Role == selectedRole {
+					narrowed++
+				}
+			}
+			restorable = narrowed == 1
+		}
+		if restorable {
+			for i, app := range reloaded.filtered {
+				if !data.SameTrackerRow(app, selectedApp) {
+					continue
+				}
+				if narrowing && (app.Company != selectedCompany || app.Role != selectedRole) {
+					continue
+				}
+				reloaded.cursor = i
+				reloaded.adjustScroll()
+				return reloaded
+			}
+		}
+	}
+	// Then company and role, which is all a row with neither a report link nor a
+	// usable # has — and still better than an index into a re-sorted table. A row
+	// that HAS an identity is deliberately excluded: if its own row is gone from
+	// the filtered list, a sibling sharing its company and role is a different
+	// opening, and the cursor is what a retry after a partial save writes to.
+	if selectedReportPath == "" && !data.HasTrackerIdentity(selectedApp) {
+		for i, app := range reloaded.filtered {
+			if app.Company == selectedCompany && app.Role == selectedRole {
+				reloaded.cursor = i
+				reloaded.adjustScroll()
+				return reloaded
+			}
 		}
 	}
 
@@ -513,6 +617,9 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		m.flash = ""
+		if m.pendingRankAsk != nil {
+			return m.handleRankConfirm(msg)
+		}
 		if m.hiredStep > 0 {
 			return m.handleHiredFlow(msg)
 		}
@@ -538,30 +645,54 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 		return m, nil
 	case PipelinePDFGeneratedMsg:
 		if msg.Err != "" {
-			m.flash = "PDF regeneration failed: " + msg.Err
+			m.flash = i18n.Current.FlashPDFRegenFailed + msg.Err
 		} else {
-			m.flash = "PDF regenerated and opened: " + filepath.Base(msg.Path)
+			m.flash = i18n.Current.FlashPDFRegenerated + filepath.Base(msg.Path)
 		}
 		return m, nil
 	case PipelineOpenFailedMsg:
-		m.flash = "Could not open " + msg.Target + ": " + msg.Err
+		m.flash = fmt.Sprintf(i18n.Current.FlashOpenFailed, msg.Target, msg.Err)
 		return m, nil
 	case PipelineClipboardResultMsg:
 		if msg.Err != "" {
-			m.flash = "Could not copy CV PDF path to clipboard: " + msg.Err
+			m.flash = i18n.Current.FlashCopyPDFFailed + msg.Err
 		} else {
-			m.flash = "Copied CV PDF path to clipboard: " + msg.Path
+			m.flash = i18n.Current.FlashCopiedPDF + msg.Path
 		}
 		return m, nil
 	case StatusUpdateFailedMsg:
-		m.flash = "Could not update status: " + msg.Err
-	case PipelineHistoryFailedMsg:
-		m.flash = "Status history unavailable; progress uses previous data: " + msg.Err
+		m.flash = i18n.Current.FlashStatusFailed + msg.Err
+	case PipelineReloadDegradedMsg:
+		// The lead names every stale screen, so a notice cut to the terminal
+		// width still says which ones are stale.
+		switch {
+		case msg.HistoryErr != "" && msg.ProfileErr != "":
+			m.flash = i18n.Current.FlashStaleBoth +
+				msg.HistoryErr + "; " + msg.ProfileErr
+		case msg.HistoryErr != "":
+			m.flash = i18n.Current.FlashStaleHistory + msg.HistoryErr
+		default:
+			m.flash = i18n.Current.FlashStaleProfile + msg.ProfileErr
+		}
 		return m, nil
 	case PipelineTrackerFailedMsg:
-		m.flash = "Tracker unavailable; showing previous applications: " + msg.Err
+		m.flash = i18n.Current.FlashTrackerUnavailable + msg.Err
 		return m, nil
+	case PipelinePendingFailedMsg:
+		m.pendingErr = msg.Err
+		m.flash = fmt.Sprintf(i18n.Current.InboxUnavailable, msg.Err)
+		return m, nil
+	case PipelineQueueEvalDoneMsg:
+		return m.onQueueEvalDone(msg), nil
+	case PipelineSkipDoneMsg:
+		return m.onSkipDone(msg), nil
+	case PipelineRankDoneMsg:
+		return m.onRankDone(msg), nil
 	case pipelineStartDiscardPickerMsg:
+		// The status change that starts this flow came from a tracker tab; if
+		// the user has since moved to the Inbox, which has no tracker rows, go
+		// back to ALL so the picker never commits from the Inbox screen (#5269).
+		m.leavePendingTab()
 		// Issue 1380: initialise the discard reason picker state.
 		// Merge predicted reasons (from report) with canonical fallback options.
 		seen := make(map[string]bool)
@@ -597,6 +728,13 @@ func (m PipelineModel) Update(msg tea.Msg) (PipelineModel, tea.Cmd) {
 func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	if m.keysHelp {
 		return m.handleKeysHelp(msg)
+	}
+	// On the Inbox only its allowlisted keys reach the switch below; its own
+	// keys, `e`, `x` and `u` among them, are handled in handlePendingKey.
+	if m.onPendingTab() {
+		if next, cmd, handled := m.handlePendingKey(msg); handled {
+			return next, cmd
+		}
 	}
 	switch msg.String() {
 	case "?":
@@ -689,7 +827,7 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	case "o":
 		if app, ok := m.CurrentApp(); ok {
 			if app.JobURL == "" {
-				m.flash = "No URL found for this application"
+				m.flash = i18n.Current.FlashNoURL
 				break
 			}
 			return m, func() tea.Msg {
@@ -705,7 +843,7 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	case "d":
 		if app, ok := m.CurrentApp(); ok {
 			if rel, found := m.newestPDF(app); !found {
-				m.flash = noPDFFlash
+				m.flash = i18n.Current.FlashNoPDF
 			} else {
 				return m, m.openPDFCmd(rel)
 			}
@@ -714,11 +852,11 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 	case "y":
 		if app, ok := m.CurrentApp(); ok {
 			if rel, found := m.newestPDF(app); !found {
-				m.flash = noPDFFlash
+				m.flash = i18n.Current.FlashNoPDF
 			} else {
 				fullPath, err := m.pdfAbsPath(rel)
 				if err != nil {
-					m.flash = "Could not resolve CV PDF path: " + err.Error()
+					m.flash = i18n.Current.FlashPDFPathFailed + err.Error()
 					return m, nil
 				}
 				return m, func() tea.Msg {
@@ -746,14 +884,14 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 				}
 			}
 			if !found || entry.HTMLPath == "" {
-				m.flash = "No source HTML found for this application — run /career-ops pdf first"
+				m.flash = i18n.Current.FlashNoSourceHTML
 				return m, nil
 			}
 			if _, err := os.Stat(filepath.Join(workspaceRoot, filepath.FromSlash(entry.HTMLPath))); err != nil {
-				m.flash = "Source HTML missing: " + entry.HTMLPath
+				m.flash = i18n.Current.FlashSourceHTMLMissing + entry.HTMLPath
 				return m, nil
 			}
-			m.flash = "Regenerating PDF via generate-pdf.mjs — this takes a few seconds..."
+			m.flash = i18n.Current.FlashRegenerating
 			path, report := workspaceRoot, entry.ReportNumber
 			html, pdf, format := entry.HTMLPath, entry.PDFPath, entry.Format
 			return m, func() tea.Msg {
@@ -866,7 +1004,7 @@ func (m PipelineModel) handleKeysHelp(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 }
 
 func (m PipelineModel) keyHelpRowCount() int {
-	const bindings = 19
+	bindings := len(m.keyHelpItems())
 	if m.width >= 56 {
 		return (bindings + 1) / 2
 	}
@@ -1094,6 +1232,7 @@ func (m PipelineModel) handleDiscardPicker(msg tea.KeyMsg) (PipelineModel, tea.C
 }
 
 func (m PipelineModel) StartHiredFlow(app model.CareerApplication) (PipelineModel, tea.Cmd) {
+	m.leavePendingTab()
 	m.hiredApp = app
 	m.hiredStep = 1
 	return m, nil
@@ -1150,7 +1289,7 @@ func (m PipelineModel) handleHiredFlow(msg tea.KeyMsg) (PipelineModel, tea.Cmd) 
 		case "y", "Y":
 			weeks := m.calculateWeeksToHire()
 			if err := data.SaveAnonymousStat(m.careerOpsPath, m.hiredApp.Role, weeks); err != nil {
-				m.flash = "Could not record anonymous stat: " + err.Error()
+				m.flash = i18n.Current.FlashStatFailed + err.Error()
 			}
 			m.hiredStep = 0
 		case "n", "N", "enter", "esc":
@@ -1313,6 +1452,19 @@ func (m *PipelineModel) stepTab(delta int) {
 	}
 }
 
+// defaultTabIndex is the tab the dashboard opens on, and the one an invalid
+// selection falls back to: ALL. Looked up by filter rather than assumed to be
+// index 0, so a tab added in front of it does not change where the dashboard
+// lands.
+func defaultTabIndex() int {
+	for i, tab := range getPipelineTabs() {
+		if tab.filter == filterAll {
+			return i
+		}
+	}
+	return 0
+}
+
 // clampActiveTab keeps the selection on a tab the tracker can show.
 func (m *PipelineModel) clampActiveTab() {
 	tabs := getPipelineTabs()
@@ -1321,16 +1473,20 @@ func (m *PipelineModel) clampActiveTab() {
 		return
 	}
 	if m.activeTab < 0 || m.activeTab >= len(tabs) {
-		m.activeTab = 0
+		m.activeTab = defaultTabIndex()
 	}
 	if tabs[m.activeTab].filter == filterOther && m.countForFilter(filterOther) == 0 {
-		m.activeTab = 0
+		m.activeTab = defaultTabIndex()
 	}
 }
 
 // applyFilterAndSort rebuilds the filtered list from apps.
 func (m *PipelineModel) applyFilterAndSort() {
 	m.clampActiveTab()
+	if m.onPendingTab() {
+		m.applyPendingFilterAndSort()
+		return
+	}
 	var filtered []model.CareerApplication
 
 	currentFilter := getPipelineTabs()[m.activeTab].filter
@@ -1497,7 +1653,7 @@ func (m *PipelineModel) adjustScroll() {
 }
 
 func (m PipelineModel) cursorLineEstimate() int {
-	if m.viewMode != "grouped" {
+	if m.viewMode != "grouped" || m.onPendingTab() {
 		return m.cursor
 	}
 	// Account for group headers
@@ -1642,7 +1798,7 @@ func (m PipelineModel) renderSearchBar() string {
 	}
 
 	tabFiltered := m.countForFilter(getPipelineTabs()[m.activeTab].filter)
-	matchInfo := hintStyle.Render(fmt.Sprintf(i18n.Current.SearchMatching, len(m.filtered), tabFiltered))
+	matchInfo := hintStyle.Render(fmt.Sprintf(i18n.Current.SearchMatching, m.shownCount(), tabFiltered))
 
 	hint := ""
 	if m.searchInput {
@@ -1780,6 +1936,9 @@ func (m PipelineModel) renderTabs() string {
 }
 
 func (m PipelineModel) countForFilter(filter string) int {
+	if filter == filterPending {
+		return len(m.pending)
+	}
 	count := 0
 	for _, app := range m.apps {
 		norm := data.NormalizeStatus(app.Status)
@@ -1804,6 +1963,9 @@ func (m PipelineModel) countForFilter(filter string) int {
 }
 
 func (m PipelineModel) renderMetrics() string {
+	if m.onPendingTab() {
+		return m.renderPendingSummary()
+	}
 	style := lipgloss.NewStyle().
 		Background(m.theme.Surface).
 		Padding(0, 2)
@@ -1858,6 +2020,9 @@ func (m PipelineModel) renderMetrics() string {
 }
 
 func (m PipelineModel) renderSortBar() string {
+	if m.onPendingTab() {
+		return m.renderPendingSortBar()
+	}
 	style := lipgloss.NewStyle().
 		Foreground(m.theme.Subtext).
 		Padding(0, 2)
@@ -1883,6 +2048,9 @@ func (m PipelineModel) renderBody() string {
 // selected row stays one line too. The split below still counts a real wrap
 // if one ever slips through.
 func (m PipelineModel) renderBodyWindow(start, height int) []string {
+	if m.onPendingTab() {
+		return m.renderPendingBodyWindow(start, height)
+	}
 	lines := make([]string, 0, min(height, len(m.filtered)+8))
 	line := 0 // index of the next display line
 	emit := func(s string) bool {
@@ -2189,6 +2357,9 @@ func (m PipelineModel) renderPayCell(app model.CareerApplication, width int) str
 
 // renderColumnHeader labels the table columns; widths mirror renderAppLine.
 func (m PipelineModel) renderColumnHeader() string {
+	if m.onPendingTab() {
+		return m.renderPendingColumnHeader()
+	}
 	cw := m.columnWidths()
 	h := lipgloss.NewStyle().Foreground(m.theme.Subtext).Bold(true)
 	cell := func(label string, width int) string {
@@ -2328,15 +2499,63 @@ func (m PipelineModel) renderAppLine(app model.CareerApplication, selected bool)
 			Background(m.theme.Overlay).
 			Width(inner).
 			MaxHeight(1)
+		// Every cell above ends with an ANSI reset, which would cancel the row
+		// background after the first column. Re-apply it after each reset so the
+		// whole line is highlighted.
+		line = keepBackground(line, selStyle)
 		return padStyle.MaxWidth(max(1, m.width)).MaxHeight(1).Render(selStyle.Render(line))
 	}
 	return padStyle.MaxWidth(max(1, m.width)).MaxHeight(1).Render(line)
+}
+
+// truncateToCells cuts s to at most width terminal cells, ending in "..."
+// when at least three cells are left. ansi.Truncate and ansi.StringWidth can
+// disagree on a grapheme such as a keycap emoji (1️⃣), so the result is
+// measured again and cut shorter until ansi.StringWidth agrees that it fits.
+// @param s The text to fit.
+// @param width The number of cells available.
+// @returns s, or a prefix of it, at most width cells wide.
+func truncateToCells(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(s) <= width {
+		return s
+	}
+	tail := "..."
+	if width < ansi.StringWidth(tail) {
+		tail = ""
+	}
+	for limit := width; limit > 0; limit-- {
+		if out := ansi.Truncate(s, limit, tail); ansi.StringWidth(out) <= width {
+			return out
+		}
+	}
+	return ""
+}
+
+// keepBackground re-applies style's background escape after every ANSI reset
+// in s, so pre-styled cells do not cut the highlight short. It is a no-op when
+// the terminal profile emits no colour sequences.
+func keepBackground(s string, style lipgloss.Style) string {
+	const marker = "\x00"
+	rendered := style.UnsetWidth().UnsetMaxHeight().Render(marker)
+	idx := strings.Index(rendered, marker)
+	if idx <= 0 {
+		return s
+	}
+	bg := rendered[:idx]
+	const reset = "\x1b[0m"
+	return strings.ReplaceAll(s, reset, reset+bg)
 }
 
 // renderPreview renders the selected application's details within the current terminal width.
 // @param None.
 // @returns The newline-separated preview.
 func (m PipelineModel) renderPreview() string {
+	if m.onPendingTab() {
+		return m.renderPendingPreview()
+	}
 	app, ok := m.CurrentApp()
 	if !ok {
 		return ""
@@ -2391,25 +2610,19 @@ func (m PipelineModel) renderPreview() string {
 	if summary, ok := m.reportCache[app.ReportPath]; ok {
 		if summary.archetype != "" {
 			lines = append(lines, padStyle.Render(
-				labelStyle.Render("Archetype: ")+valueStyle.Render(summary.archetype)))
+				labelStyle.Render(i18n.Current.LabelArchetype)+valueStyle.Render(summary.archetype)))
 		}
 		if summary.tldr != "" {
 			label := "TL;DR: "
 			value := summary.tldr
 			valueWidth := max(0, m.width-4-ansi.StringWidth(label))
-			if ansi.StringWidth(value) > valueWidth {
-				if valueWidth <= ansi.StringWidth("...") {
-					value = ansi.Truncate(value, valueWidth, "")
-				} else {
-					value = ansi.Truncate(value, valueWidth, "...")
-				}
-			}
+			value = truncateToCells(value, valueWidth)
 			lines = append(lines, padStyle.Render(
 				labelStyle.Render(label)+valueStyle.Render(value)))
 		}
 		if summary.comp != "" {
 			lines = append(lines, padStyle.Render(
-				labelStyle.Render("Comp: ")+valueStyle.Render(summary.comp)))
+				labelStyle.Render(i18n.Current.LabelComp)+valueStyle.Render(summary.comp)))
 		}
 		if summary.remote != "" {
 			lines = append(lines, padStyle.Render(
@@ -2503,6 +2716,14 @@ func (m PipelineModel) renderHelp() string {
 		budget = 1
 	}
 
+	if prompt := m.rankPrompt(); prompt != "" {
+		promptStyle := lipgloss.NewStyle().
+			Foreground(m.theme.Peach).
+			Background(m.theme.Surface).
+			Padding(0, 1)
+		return oneLine(m.width, promptStyle, fitPlain(budget, sanitizeFlash(prompt)))
+	}
+
 	if m.flash != "" {
 		flashStyle := lipgloss.NewStyle().
 			Foreground(m.theme.Yellow).
@@ -2556,56 +2777,55 @@ func (m PipelineModel) renderHelp() string {
 	manifestoLink := "\x1b]8;;https://career-ops.org/manifesto?utm_source=dashboard\x1b\\built on the CareerOps Manifesto\x1b]8;;\x1b\\"
 	brand := lipgloss.NewStyle().Foreground(m.theme.Overlay).Render(manifestoLink + " · career-ops by santifer.io")
 
-	keys := joinHelp(budget, []helpPiece{
-		piece("↑↓/jk", i18n.Current.HelpNav, false),
-		piece("←→/hl", i18n.Current.HelpTabs, false),
-		piece("/", i18n.Current.HelpSearch, false),
-		piece("s", i18n.Current.HelpSort, false),
-		piece("r", i18n.Current.HelpRefresh, false),
-		piece("Enter", i18n.Current.HelpReport, false),
-		piece("o", i18n.Current.HelpOpenURL, false),
-		piece("d", i18n.Current.HelpOpenPDF, false),
-		piece("y", i18n.Current.HelpCopyPDF, false),
-		piece("D", i18n.Current.HelpRegenPDF, false),
-		piece("c", i18n.Current.HelpChange, false),
-		piece("C", i18n.Current.HelpColumns, false),
-		piece("v", i18n.Current.HelpView, false),
-		piece("p", i18n.Current.HelpProgress, false),
-		piece("S", i18n.Current.HelpStats, false),
-		piece("t", i18n.Current.HelpLanguage, false),
-		piece("m", i18n.Current.HelpManifesto, false),
-		piece("g/G", i18n.Current.HelpTopEnd, false),
-		piece("?", i18n.Current.HelpKeys, true),
-		piece("q", i18n.Current.HelpQuit, true),
-	}, brandPlain, brand)
-	return oneLine(m.width, style, keys)
+	// The footer offers the same keys as the `?` list, in the same order, with
+	// the key list and quit always kept.
+	items := m.keyHelpItems()
+	pieces := make([]helpPiece, 0, len(items))
+	for _, it := range items {
+		pieces = append(pieces, piece(it.key, it.desc, it.key == "?" || it.key == "q"))
+	}
+	return oneLine(m.width, style, joinHelp(budget, pieces, brandPlain, brand))
+}
+
+// keyHelpItem is one binding in the footer and the `?` list.
+type keyHelpItem struct{ key, desc string }
+
+// keyHelpItems are the bindings of the active tab. The Inbox offers only its
+// allowlist (pipeline_pending.go).
+func (m PipelineModel) keyHelpItems() []keyHelpItem {
+	if m.onPendingTab() {
+		return pendingHelpItems()
+	}
+	return []keyHelpItem{
+		{"↑↓/jk", i18n.Current.HelpNav},
+		{"←→/hl", i18n.Current.HelpTabs},
+		{"/", i18n.Current.HelpSearch},
+		{"s", i18n.Current.HelpSort},
+		{"r", i18n.Current.HelpRefresh},
+		{"Enter", i18n.Current.HelpReport},
+		{"o", i18n.Current.HelpOpenURL},
+		{"d", i18n.Current.HelpOpenPDF},
+		{"y", i18n.Current.HelpCopyPDF},
+		{"D", i18n.Current.HelpRegenPDF},
+		{"c", i18n.Current.HelpChange},
+		{"C", i18n.Current.HelpColumns},
+		{"v", i18n.Current.HelpView},
+		{"p", i18n.Current.HelpProgress},
+		{"S", i18n.Current.HelpStats},
+		{"t", i18n.Current.HelpLanguage},
+		{"m", i18n.Current.HelpManifesto},
+		{"g/G", i18n.Current.HelpTopEnd},
+		{"?", i18n.Current.HelpKeys},
+		{"q", i18n.Current.HelpQuit},
+	}
 }
 
 // renderKeysHelp draws the bindings the footer had to drop. Two columns once
 // the terminal is wide enough that a single column would waste the row.
 func (m PipelineModel) renderKeysHelp(maxLines int) string {
-	type kv struct{ key, desc string }
-	items := []kv{
-		{"↑↓/jk", strings.TrimSpace(i18n.Current.HelpNav)},
-		{"←→/hl", strings.TrimSpace(i18n.Current.HelpTabs)},
-		{"/", strings.TrimSpace(i18n.Current.HelpSearch)},
-		{"s", strings.TrimSpace(i18n.Current.HelpSort)},
-		{"r", strings.TrimSpace(i18n.Current.HelpRefresh)},
-		{"Enter", strings.TrimSpace(i18n.Current.HelpReport)},
-		{"o", strings.TrimSpace(i18n.Current.HelpOpenURL)},
-		{"d", strings.TrimSpace(i18n.Current.HelpOpenPDF)},
-		{"y", strings.TrimSpace(i18n.Current.HelpCopyPDF)},
-		{"D", strings.TrimSpace(i18n.Current.HelpRegenPDF)},
-		{"c", strings.TrimSpace(i18n.Current.HelpChange)},
-		{"C", strings.TrimSpace(i18n.Current.HelpColumns)},
-		{"v", strings.TrimSpace(i18n.Current.HelpView)},
-		{"p", strings.TrimSpace(i18n.Current.HelpProgress)},
-		{"S", strings.TrimSpace(i18n.Current.HelpStats)},
-		{"t", strings.TrimSpace(i18n.Current.HelpLanguage)},
-		{"m", strings.TrimSpace(i18n.Current.HelpManifesto)},
-		{"g/G", strings.TrimSpace(i18n.Current.HelpTopEnd)},
-		{"?", strings.TrimSpace(i18n.Current.HelpKeys)},
-		{"q", strings.TrimSpace(i18n.Current.HelpQuit)},
+	items := m.keyHelpItems()
+	for i := range items {
+		items[i].desc = strings.TrimSpace(items[i].desc)
 	}
 	pad := lipgloss.NewStyle().Padding(0, 2).MaxWidth(max(1, m.width)).MaxHeight(1)
 	var rows []string
@@ -2696,36 +2916,36 @@ func (m PipelineModel) overlayHiredFlow() string {
 	switch m.hiredStep {
 	case 1:
 		winContent = lipgloss.JoinVertical(lipgloss.Center,
-			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render("🎉 CONGRATULATIONS! 🎉"),
+			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render(i18n.Current.HiredCongrats),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("You landed the job!"),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredTitle),
 			lipgloss.NewStyle().Foreground(m.theme.Text).Render(fmt.Sprintf("%s @ %s", m.hiredApp.Role, m.hiredApp.Company)),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render("This moment belongs entirely to you. Celebrate the win!"),
+			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(i18n.Current.HiredSubtitle),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Blue).Render("Press [ Enter ] to continue..."),
+			lipgloss.NewStyle().Foreground(m.theme.Blue).Render(i18n.Current.HiredContinue),
 		)
 	case 2:
 		winContent = lipgloss.JoinVertical(lipgloss.Center,
-			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render("Share your story? 🚀"),
+			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render(i18n.Current.HiredShareTitle),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("We'd love to hear your story on GitHub!"),
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("Your story helps others in the community see what's possible."),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredShareBody1),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredShareBody2),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Blue).Render("Press [ Y ] to open template in browser / [ N ] to skip"),
+			lipgloss.NewStyle().Foreground(m.theme.Blue).Render(i18n.Current.HiredShareKeys),
 		)
 	case 3:
 		weeks := m.calculateWeeksToHire()
 		winContent = lipgloss.JoinVertical(lipgloss.Center,
-			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render("Opt-in Anonymous Stat? 📊"),
+			lipgloss.NewStyle().Foreground(m.theme.Green).Bold(true).Render(i18n.Current.HiredStatTitle),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("Help us count community hires in the public README:"),
-			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf("- Role: %s", m.hiredApp.Role)),
-			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf("- Weeks to hire: %d", weeks)),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredStatBody),
+			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf(i18n.Current.HiredStatRole, m.hiredApp.Role)),
+			lipgloss.NewStyle().Foreground(m.theme.Subtext).Render(fmt.Sprintf(i18n.Current.HiredStatWeeks, weeks)),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Text).Render("No names, no companies, and no salaries are shared."),
+			lipgloss.NewStyle().Foreground(m.theme.Text).Render(i18n.Current.HiredStatPrivacy),
 			"",
-			lipgloss.NewStyle().Foreground(m.theme.Blue).Render("Press [ Y ] to opt-in / [ N ] to keep completely local"),
+			lipgloss.NewStyle().Foreground(m.theme.Blue).Render(i18n.Current.HiredStatKeys),
 		)
 	}
 
@@ -2749,7 +2969,7 @@ func (m PipelineModel) overlayPDFPicker(body string) string {
 		Bold(true)
 
 	var picker []string
-	picker = append(picker, padStyle.Render(borderStyle.Render("Open CV PDF:")))
+	picker = append(picker, padStyle.Render(borderStyle.Render(i18n.Current.PickerOpenPDF)))
 
 	for i, choice := range m.pdfChoices {
 		style := lipgloss.NewStyle().Foreground(m.theme.Text).Width(pickerWidth)
@@ -2822,16 +3042,17 @@ func (m PipelineModel) scoreStyle(score float64) lipgloss.Style {
 
 func (m PipelineModel) statusColorMap() map[string]lipgloss.Color {
 	return map[string]lipgloss.Color{
-		"hired":      m.theme.Green, // terminal success — never uncoloured (default) like an unknown status
-		"interview":  m.theme.Green,
-		"offer":      m.theme.Green,
-		"applied":    m.theme.Sky,
-		"responded":  m.theme.Blue,
-		"assessment": m.theme.Mauve,
-		"evaluated":  m.theme.Text,
-		"skip":       m.theme.Red,
-		"rejected":   m.theme.Subtext,
-		"discarded":  m.theme.Subtext,
+		"hired":       m.theme.Green, // terminal success — never uncoloured (default) like an unknown status
+		"interview":   m.theme.Green,
+		"offer":       m.theme.Green,
+		"applied":     m.theme.Sky,
+		"responded":   m.theme.Blue,
+		"assessment":  m.theme.Mauve,
+		"evaluated":   m.theme.Text,
+		"speculative": m.theme.Pink,
+		"skip":        m.theme.Red,
+		"rejected":    m.theme.Subtext,
+		"discarded":   m.theme.Subtext,
 	}
 }
 
@@ -2898,7 +3119,7 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 
 	if m.discardCustomInput {
 		// Free-text sub-mode
-		picker = append(picker, padStyle.Render(titleStyle.Render("─── Reason (type + Enter) ───────────────")))
+		picker = append(picker, padStyle.Render(titleStyle.Render(i18n.Current.DiscardReasonInput)))
 		cursor := lipgloss.NewStyle().Foreground(m.theme.Blue).Render("█")
 		// Show the end of a long reason so the text being typed and the cursor
 		// stay on screen. Room is the row minus padding, "> ", and the cursor.
@@ -2909,18 +3130,18 @@ func (m PipelineModel) overlayDiscardPicker(body string) string {
 			}
 		}
 		picker = append(picker, padStyle.Render(inputStyle.Render("> "+typed+cursor)))
-		picker = append(picker, padStyle.Render(hintStyle.Render("Enter: confirm   Esc: back")))
+		picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardReasonInputHint)))
 	} else {
 		numPredicted := m.discardPredictedCount
 
-		heading := "─── Discard reason (↑↓ navigate · Enter confirm · Esc skip) ─"
+		heading := i18n.Current.DiscardReasonHeading
 		picker = append(picker, padStyle.Render(titleStyle.Render(heading)))
 		if numPredicted > 0 {
-			picker = append(picker, padStyle.Render(hintStyle.Render("  ★ Predicted by agent:")))
+			picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardPredicted)))
 		}
 		for i, opt := range m.discardOptions {
 			if i == numPredicted && numPredicted > 0 {
-				picker = append(picker, padStyle.Render(hintStyle.Render("  ── Other options:")))
+				picker = append(picker, padStyle.Render(hintStyle.Render(i18n.Current.DiscardOther)))
 			}
 			style := lipgloss.NewStyle().Foreground(m.theme.Text).Width(pickerWidth)
 			if i == m.discardCursor {

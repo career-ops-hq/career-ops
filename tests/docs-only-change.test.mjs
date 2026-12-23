@@ -1,5 +1,5 @@
 // tests/docs-only-change.test.mjs — what counts as a docs-only change, and what
-// test.yml does with the answer (#6402).
+// test.yml does with the answer (#6402, #5723).
 //
 // The failure that matters is a wrong "yes": it removes checks from code and
 // stays green. So most cases here are things that must NOT count as docs, and
@@ -166,6 +166,54 @@ test('a merge that changes nothing is not docs-only', () => {
   assert.match(reason, /empty/);
 });
 
+/**
+ * A clone holding what actions/checkout gives a merge_group run with
+ * fetch-depth: 2: the entry's squash commit and its parent, which is the head of
+ * the entry ahead of it. A push to main checks out the same shape: the pushed
+ * commit and its parent. Returns the clone and the sha after each change.
+ */
+function queueCheckout(...changes) {
+  const origin = tempDir();
+  git(origin, 'init', '-q', '-b', 'main');
+  write(origin, 'scan.mjs', 'export {};\n');
+  write(origin, 'README.md', '# hello\n');
+  commitAll(origin, 'main');
+  const shas = [git(origin, 'rev-parse', 'HEAD').trim()];
+  for (const change of changes) {
+    change(origin);
+    commitAll(origin, 'an entry');
+    shas.push(git(origin, 'rev-parse', 'HEAD').trim());
+  }
+  const clone = join(tempDir(), 'clone');
+  git(dirname(clone), 'clone', '-q', '--depth=2', pathToFileURL(origin).href, clone);
+  return { clone, shas };
+}
+
+const editDocs = (repo) => write(repo, 'docs/a.md', 'changed\n');
+const editCode = (repo) => write(repo, 'scan.mjs', 'export const x = 1;\n');
+
+test('a docs entry in the merge queue is docs-only', () => {
+  const { clone, shas } = queueCheckout(editDocs);
+  assert.equal(classifyCheckout(clone, shas[0]).docsOnly, true);
+});
+
+test('a code entry in the merge queue is not docs-only', () => {
+  const { clone, shas } = queueCheckout(editCode);
+  assert.equal(classifyCheckout(clone, shas[0]).docsOnly, false);
+});
+
+test('a docs entry behind a code entry is judged on its own change', () => {
+  const { clone, shas } = queueCheckout(editCode, editDocs);
+  assert.equal(classifyCheckout(clone, shas[1]).docsOnly, true);
+});
+
+test('a queue base that is not on disk is not docs-only', () => {
+  const { clone, shas } = queueCheckout(editCode, editDocs);
+  const { docsOnly, reason } = classifyCheckout(clone, shas[0]);
+  assert.equal(docsOnly, false);
+  assert.match(reason, /could not read the diff/);
+});
+
 // ── The command line, as the workflow step runs it ──────────────────────────
 
 function runScript(cwd, env = {}, args = []) {
@@ -176,6 +224,14 @@ test('the script writes its answer to GITHUB_OUTPUT', () => {
   const clone = prCheckout((repo) => write(repo, 'docs/a.md', 'changed\n'));
   const output = join(tempDir(), 'output');
   const r = runScript(clone, { GITHUB_OUTPUT: output });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(output, 'utf8'), 'docs_only=true\n');
+});
+
+test('the script reads the base from BASE_SHA', () => {
+  const { clone, shas } = queueCheckout(editDocs);
+  const output = join(tempDir(), 'output');
+  const r = runScript(clone, { GITHUB_OUTPUT: output, BASE_SHA: shas[0] });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(output, 'utf8'), 'docs_only=true\n');
 });
@@ -202,28 +258,130 @@ before(() => {
   jobs = load(readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8')).jobs;
 });
 
-test('the three required legs keep their names, so the checks still report', () => {
-  assert.deepEqual(jobs.test.strategy.matrix.os, ['ubuntu-latest', 'macos-latest', 'windows-latest']);
-  assert.equal(jobs.test.name, undefined, 'a job name would change the required check names');
+// The three required checks, by the name each job reports under.
+const checkName = (id, job) => job.name ?? (job.strategy?.matrix?.os ? `${id} (${job.strategy.matrix.os[0]})` : id);
+const reporters = (check) => Object.entries(jobs).filter(([id, job]) => checkName(id, job) === check).map(([id]) => id);
+
+test('the three required checks are each reported by exactly one job', () => {
+  // A second job under the same name would make the check ambiguous; none
+  // would leave it waiting forever.
+  assert.deepEqual(jobs.test.strategy.matrix.os, ['ubuntu-latest']);
+  assert.equal(jobs.test.name, undefined, 'a job name would change the Ubuntu check name');
+  assert.deepEqual(reporters('test (ubuntu-latest)'), ['test']);
+  assert.deepEqual(reporters('test (macos-latest)'), ['test-macos']);
+  assert.deepEqual(reporters('test (windows-latest)'), ['test-windows']);
 });
 
-test('a failed or skipped classifier cannot stop the required legs', () => {
-  assert.equal(jobs.test.needs, 'changes');
-  assert.match(jobs.test.if, /!cancelled\(\)/);
-  assert.doesNotMatch(jobs.test.if, /docs_only/, 'the job must run so its check reports; only its steps skip');
-});
-
-test('only a docs-only answer skips a leg, and never the Ubuntu one', () => {
-  assert.equal(jobs.test.env.SKIP_LEG, "${{ needs.changes.outputs.docs_only == 'true' && matrix.os != 'ubuntu-latest' }}");
-});
-
-test('every step of a skipped leg is skipped, apart from the one saying why', () => {
-  const [notice, ...rest] = jobs.test.steps;
-  assert.equal(notice.if, "env.SKIP_LEG == 'true'");
-  for (const step of rest) {
-    assert.match(String(step.if), /env\.SKIP_LEG != 'true'/, `step without the guard: ${step.name || step.run || step.uses}`);
+test('a failed or skipped classifier cannot stop a required check', () => {
+  for (const id of ['test', 'test-macos', 'test-windows', 'suite-ubuntu']) {
+    assert.match(jobs[id].if, /^\$\{\{ !cancelled\(\) \}\}$/, id);
   }
-  assert.ok(rest.some((step) => step.run === 'node test-all.mjs --quick'), 'the suite is still a step of this job');
+  assert.equal(jobs['suite-ubuntu'].needs, 'changes');
+  assert.deepEqual(jobs.test.needs, ['changes', 'suite-ubuntu']);
+});
+
+test('Ubuntu runs the whole suite for every change, in two shards, and its gate never accepts a skip', () => {
+  const job = jobs['suite-ubuntu'];
+  assert.equal(job['runs-on'], 'ubuntu-latest');
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2]);
+  assert.equal(job.strategy['fail-fast'], false);
+  for (const step of job.steps) assert.doesNotMatch(String(step.if ?? ''), /SKIP_LEG|docs_only|event_name/, step.name || step.run || step.uses);
+  assert.ok(job.steps.some((step) => step.run === 'node test-all.mjs --quick --shard "${{ matrix.shard }}/2"'));
+  const [gate] = jobs.test.steps;
+  assert.equal(gate.env.RESULT, '${{ needs.suite-ubuntu.result }}');
+  assert.equal(gate.env.MAY_SKIP, undefined);
+  if (process.platform !== 'win32') {
+    const outcome = (RESULT) => spawnSync('bash', ['-c', gate.run], { env: { ...process.env, RESULT }, encoding: 'utf8' }).status;
+    assert.equal(outcome('success'), 0);
+    for (const r of ['skipped', 'failure', 'cancelled', '']) assert.equal(outcome(r), 1, `"${r}"`);
+  }
+});
+
+const SHARDED = { macos: { suite: 'suite-macos', gate: 'test-macos', os: 'macos-latest', n: 2 }, windows: { suite: 'suite-windows', gate: 'test-windows', os: 'windows-latest', n: 3 } };
+
+test('macOS and Windows shards run in the merge queue and on a push to main, for a change that is not docs-only', () => {
+  for (const { suite, os, n } of Object.values(SHARDED)) {
+    const job = jobs[suite];
+    assert.equal(job['runs-on'], os);
+    assert.equal(job.if, "${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.docs_only != 'true' }}", suite);
+    assert.deepEqual(job.strategy.matrix.shard, Array.from({ length: n }, (_, i) => i + 1), suite);
+    assert.equal(job.strategy['fail-fast'], false, `${suite}: one shard failing must not cancel the others`);
+    const run = job.steps.find((step) => String(step.run).startsWith('node test-all.mjs'));
+    assert.equal(run.run, `node test-all.mjs --quick --shard "\${{ matrix.shard }}/${n}"`, suite);
+  }
+});
+
+test('the shard rule, evaluated: the queue and a push run them for code, never on a PR, and a failed classifier runs them', () => {
+  const runs = ({ event, docsOnly }) => event !== 'pull_request' && docsOnly !== 'true';
+  assert.equal(runs({ event: 'merge_group', docsOnly: 'false' }), true);
+  assert.equal(runs({ event: 'merge_group', docsOnly: '' }), true, 'classifier failed');
+  assert.equal(runs({ event: 'merge_group', docsOnly: 'true' }), false);
+  assert.equal(runs({ event: 'pull_request', docsOnly: 'false' }), false);
+  assert.equal(runs({ event: 'push', docsOnly: 'false' }), true);
+  assert.equal(runs({ event: 'push', docsOnly: 'true' }), false);
+});
+
+test('every OS runs the same steps, so the legs cannot drift apart', () => {
+  const strip = (steps) => JSON.stringify(steps).replace(/\/[23]\\"/g, '/N\\"');
+  assert.equal(strip(jobs['suite-macos'].steps), strip(jobs['suite-windows'].steps));
+  assert.equal(strip(jobs['suite-ubuntu'].steps), strip(jobs['suite-windows'].steps));
+});
+
+test('a gate passes on every shard passing, or on a skip that was meant, and on nothing else', () => {
+  for (const { suite, gate } of Object.values(SHARDED)) {
+    const job = jobs[gate];
+    assert.equal(job['runs-on'], 'ubuntu-latest', `${gate} must not wait for a macOS or Windows runner`);
+    assert.deepEqual(job.needs, ['changes', suite]);
+    const [step] = job.steps;
+    assert.equal(step.env.RESULT, `\${{ needs.${suite}.result }}`);
+    assert.equal(step.env.MAY_SKIP, "${{ github.event_name == 'pull_request' || needs.changes.outputs.docs_only == 'true' }}");
+    // The script, run for every outcome GitHub reports.
+    const outcome = (RESULT, MAY_SKIP) => spawnSync('bash', ['-c', step.run], { env: { ...process.env, RESULT, MAY_SKIP }, encoding: 'utf8' }).status;
+    if (process.platform === 'win32') continue; // bash semantics checked where bash is native
+    assert.equal(outcome('success', 'false'), 0);
+    assert.equal(outcome('skipped', 'true'), 0, 'a PR or docs-only change');
+    assert.equal(outcome('skipped', 'false'), 1, 'skipped in a merge queue run of code: never green');
+    for (const r of ['failure', 'cancelled', '']) assert.equal(outcome(r, 'true'), 1, `"${r}"`);
+  }
+});
+
+test('the workflow still runs in the merge queue', () => {
+  const on = load(readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8')).on;
+  assert.ok(Object.hasOwn(on, 'merge_group'), 'without merge_group the queue would never run the macOS and Windows shards');
+});
+
+test('a push to main that skipped the merge queue runs the workflow, and a queued merge does not run it twice', () => {
+  const on = load(readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8')).on;
+  assert.ok(Object.hasOwn(on, 'workflow_call'), 'tests-on-main.yml calls this workflow');
+  const caller = load(readFileSync(join(ROOT, '.github', 'workflows', 'tests-on-main.yml'), 'utf8'));
+  assert.deepEqual(caller.on, { push: { branches: ['main'] } });
+  assert.deepEqual(caller.permissions, { contents: 'read' });
+  const [job, ...rest] = Object.values(caller.jobs);
+  assert.equal(rest.length, 0);
+  assert.equal(job.uses, './.github/workflows/test.yml');
+  // The queue lands the commit it already tested; its push comes from this bot.
+  assert.match(job.if, /&& github\.actor != 'github-merge-queue\[bot\]'$/);
+  // Each push is classified against main before it, so a later docs-only push
+  // must not cancel the run of an earlier code push.
+  const { concurrency } = load(readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8'));
+  assert.match(concurrency.group, /\(github\.event_name == 'push' && github\.sha\)/);
+});
+
+test('the Go dashboard tests start early and still decide the leg (shard 1 only when sharded)', () => {
+  for (const id of ['suite-ubuntu', 'suite-macos', 'suite-windows']) {
+    const steps = jobs[id].steps;
+    const start = steps.findIndex((step) => step.id === 'go_start');
+    const wait = steps.findIndex((step) => step.name === 'Go dashboard tests');
+    const suite = steps.findIndex((step) => String(step.run).startsWith('node test-all.mjs'));
+    const install = steps.findIndex((step) => step.run === 'npm install --ignore-scripts');
+    // After the install: the Go tests run the repo's Node scripts, which need
+    // the dependencies (the first run of #7778 failed on js-yaml).
+    assert.ok(install > 0 && install < start && start < suite && suite < wait, `${id}: install ${install}, start ${start}, suite ${suite}, wait ${wait}`);
+    assert.match(steps[start].run, /go test \.\/\.\.\./);
+    assert.match(steps[wait].if, /steps\.go_start\.outcome == 'success'/, 'never wait for a run that did not start');
+    assert.match(steps[wait].run, /exit "\$\(cat "\$out\/go-test\.exit"\)"/, 'the leg ends with the Go exit code');
+    assert.equal(steps[start].if, '${{ matrix.shard == 1 }}', id);
+  }
 });
 
 test('the optional jobs skip on a docs-only PR, and a failed classifier runs them', () => {
@@ -233,6 +391,12 @@ test('the optional jobs skip on a docs-only PR, and a failed classifier runs the
     assert.match(job.if, /!cancelled\(\)/, name);
     assert.match(job.if, /needs\.changes\.outputs\.docs_only != 'true'/, name);
   }
+});
+
+test('the classifier runs in the merge queue too, and is told the base', () => {
+  assert.equal(jobs.changes.if, undefined, 'a condition here could leave the queue on the full matrix unnoticed');
+  const step = jobs.changes.steps.find((s) => s.id === 'classify');
+  assert.equal(step.env.BASE_SHA, '${{ github.event.merge_group.base_sha || github.event.before }}');
 });
 
 test('the classifier sees both parents of the test merge', () => {

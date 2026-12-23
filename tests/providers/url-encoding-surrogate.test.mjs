@@ -52,6 +52,17 @@ try {
     ([bad, good]) => bad === null && good !== null && good.url.includes('ok-123'),
   );
 
+  // goldman.toJob — role URL built from externalSource.sourceId.
+  const { toJob: goldmanToJob } = await load('goldman.mjs');
+  check(
+    'goldman.toJob',
+    () => [
+      goldmanToJob({ jobTitle: 'Bad', externalSource: { sourceId: `${LONE}bad` } }, 'Acme'),
+      goldmanToJob({ jobTitle: 'Good', externalSource: { sourceId: 'g-1' } }, 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url.endsWith('/roles/g-1'),
+  );
+
   // deel.parseDeelBoard — .map() over the board's jobPostings array.
   const { parseDeelBoard } = await load('deel.mjs');
   const deelPage = (rows) => `<script>self.__next_f.push([1,${JSON.stringify(`2:{"jobPostings":${JSON.stringify(rows)}}\n`)}])</script>`;
@@ -73,6 +84,69 @@ try {
       'X', 'https://x.bamboohr.com',
     ),
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://x.bamboohr.com/careers/5',
+  );
+
+  // emply.parseEmplyPage — slug and short id of a vacancy feed the posting URL.
+  const { parseEmplyPage } = await load('emply.mjs');
+  check(
+    'emply.parseEmplyPage',
+    () => parseEmplyPage(
+      `proceedBatch({ vacancies : JSON.parse('${JSON.stringify([
+        { title: 'Bad Slug', titleAsUrl: `${LONE}bad`, shortId: 'a1' },
+        { title: 'Bad Short Id', titleAsUrl: 'ok', shortId: `${LONE}x` },
+        { title: 'Good', titleAsUrl: 'good-job', shortId: 'b2' },
+      ]).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}') })`,
+      'acme', 'X',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.career.emply.com/ad/good-job/b2',
+  );
+
+  // cvwarehouse.parseJobPage — the job-link slug comes from the page.
+  const { parseJobPage: parseCvwarehouse } = await load('cvwarehouse.mjs');
+  const cvwBlock = (id, slug, title) => `<div data-item-collection="c-${id}" data-filter-city="X" data-filter-keywordsearchtitle="${title}" class=""><a class="jobLink" data-jobid="${id}" data-titleslug="${slug}" href="x">`;
+  check(
+    'cvwarehouse.parseJobPage',
+    () => parseCvwarehouse(
+      `<div id="no-jobs-on-filter"></div>${cvwBlock(1, `${LONE}bad`, 'Bad Slug')}${cvwBlock(2, 'good-slug', 'Good Slug')}`,
+      '00000000-0000-0000-0000-000000000000', 'X',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url.includes('&job=2&q=good-slug'),
+  );
+
+  // appone.parseAppOneResponse — for…of over jobPosts[]; jobPostId feeds the posting URL.
+  const { parseAppOneResponse } = await load('appone.mjs');
+  check(
+    'appone.parseAppOneResponse',
+    () => parseAppOneResponse(
+      { jobPosts: [{ jobPostId: `${LONE}bad`, jobTitle: 'Bad Id' }, { jobPostId: 'ok5', jobTitle: 'Good Id' }] },
+      'x', 'X',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://apply.appone.com/job/ok5',
+  );
+
+  // inhire.parseInhireResponse — for…of over jobsPage[]; jobId feeds the posting URL.
+  const { parseInhireResponse } = await load('inhire.mjs');
+  check(
+    'inhire.parseInhireResponse',
+    () => parseInhireResponse(
+      { jobsPage: [
+        { jobId: `${LONE}bad`, displayName: 'Bad Id', status: 'published' },
+        { jobId: 'ok-5', displayName: 'Good Id', status: 'published' },
+      ] },
+      'X', 'x',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://x.inhire.app/vagas/ok-5/good-id',
+  );
+
+  // taleez.parseTaleezResponse — for…of over the site's jobs[]; slug feeds the posting URL.
+  const { parseTaleezResponse } = await load('taleez.mjs');
+  check(
+    'taleez.parseTaleezResponse',
+    () => parseTaleezResponse(
+      { jobs: [{ id: 1, label: 'Bad Slug', slug: `${LONE}bad` }, { id: 2, label: 'Good Slug', slug: 'ok-2' }] },
+      'X', 'x',
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://taleez.com/apply/ok-2',
   );
 
   // hibob.parseHibobJobAds — for…of over jobAdDetails; id feeds the posting URL.
@@ -108,6 +182,17 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://x.darwinbox.in/ms/candidatev2/main/careers/jobDetails/a5',
   );
 
+  // turbohire.parseTurbohireResponse — for…of over the Result array.
+  const { parseTurbohireResponse } = await load('turbohire.mjs');
+  check(
+    'turbohire.parseTurbohireResponse',
+    () => parseTurbohireResponse(
+      { Total: 2, Result: [{ JobIdObfuscated: `${LONE}bad`, JobTitle: 'Bad Id' }, { JobIdObfuscated: 'a5', JobTitle: 'Good Id' }] },
+      'X', { tenant: 'x', origin: 'https://x.turbohire.co' },
+    ),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://x.turbohire.co/job/publicjobs/a5',
+  );
+
   // jibeapply.parseJibeapplyResponse — .map().filter(Boolean) over one page.
   const { parseJibeapplyResponse } = await load('jibeapply.mjs');
   const jibeEntry = { name: 'Acme', careers_url: 'https://acme.jibeapply.com/jobs' };
@@ -140,6 +225,17 @@ try {
       'Acme',
     ).jobs,
     (jobs) => jobs.length === 1 && jobs[0].url.includes('g-1'),
+  );
+
+  // tiktok.parseTikTokResponse: for…of over data.job_post_list; id builds the posting URL.
+  const { parseTikTokResponse } = await load('tiktok.mjs');
+  check(
+    'tiktok.parseTikTokResponse',
+    () => parseTikTokResponse(
+      { code: 0, data: { job_post_list: [{ title: 'Bad', id: `${LONE}bad` }, { title: 'Good', id: '7100' }], count: 2 } },
+      'Acme',
+    ).jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url.endsWith('/7100'),
   );
 
   // dover.parseDoverPage — for…of over results[]; id builds the apply URL (the dedup key).
@@ -185,6 +281,28 @@ try {
       { origin: 'https://x.phenom.com', urlPrefix: 'careers' },
     ).rows,
     (rows) => rows.length === 1 && rows[0].id === 'g-1',
+  );
+
+  // harri.parseHarriPage — for…of over data.results; the id is the dedup key.
+  const { parseHarriPage } = await load('harri.mjs');
+  check(
+    'harri.parseHarriPage',
+    () => parseHarriPage({ data: { hits: 2, results: [
+      { id: `${LONE}bad`, aliasPosition: 'Bad' },
+      { id: 'g-1', aliasPosition: 'Good' },
+    ] } }, 'acme', 'X').jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://harri.com/acme/job/g-1',
+  );
+
+  // higherme.parseHigherMePage — for…of over data; the id is the dedup key.
+  const { parseHigherMePage } = await load('higherme.mjs');
+  check(
+    'higherme.parseHigherMePage',
+    () => parseHigherMePage({ data: [
+      { id: `${LONE}bad`, attributes: { title: 'Bad', status: 'published' } },
+      { id: 'g-1', attributes: { title: 'Good', status: 'published' } },
+    ], meta: { last_page: 1 } }, 'acme', 'X').jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://app.higherme.com/jobs/g-1',
   );
 
   // tkms.parseQuery — for…of over jobs[].data; id is the dedup key.
@@ -331,6 +449,40 @@ try {
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://jobs.polymer.co/acme/1008',
   );
 
+  // candidateportal.parseVacancy — one vacancy row; the guid feeds the posting URL.
+  const { parseVacancy: cpParse } = await load('candidateportal.mjs');
+  check(
+    'candidateportal.parseVacancy',
+    () => [
+      cpParse({ guid: `${LONE}bad`, jobTitle: 'Bad Id' }, 'acme', 'Acme'),
+      cpParse({ guid: 'good-1', jobTitle: 'Good Id' }, 'acme', 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url === 'https://acme.uhigher.com/sv/job-details?job=good-1',
+  );
+
+  // ripplehire.parseItem — one search row; jobSeq feeds the posting URL fragment.
+  const { parseItem: rippleParse, resolveBoard: rippleBoard } = await load('ripplehire.mjs');
+  const rippleB = rippleBoard({ careers_url: 'https://acme.ripplehire.com/candidate/?token=AbCdEf0123456789' });
+  check(
+    'ripplehire.parseItem',
+    () => [
+      rippleParse({ jobSeq: `${LONE}bad`, jobTitle: 'Bad Id' }, rippleB, 'Acme'),
+      rippleParse({ jobSeq: '77', jobTitle: 'Good Id' }, rippleB, 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url.endsWith('#detail/job/77'),
+  );
+
+  // yobber.parseListing — one posting row; the row id feeds the posting URL.
+  const { parseListing: yobberParse } = await load('yobber.mjs');
+  check(
+    'yobber.parseListing',
+    () => [
+      yobberParse({ id: `${LONE}bad`, title: 'Bad Id' }, 'acme-ab-1', 'Acme'),
+      yobberParse({ id: 'good-1', title: 'Good Id' }, 'acme-ab-1', 'Acme'),
+    ],
+    ([bad, good]) => bad === null && good !== null && good.url === 'https://nya.yobber.se/acme-ab-1/jobs/good-1',
+  );
+
   // zoho-recruit.parseZohoJobsPage — for…of over the id="jobs" records; id feeds the posting URL.
   const { parseZohoJobsPage } = await load('zoho-recruit.mjs');
   const zohoRecord = (id, title) => ({ id, Posting_Title: title, Is_Locked: false, Publish: true });
@@ -342,6 +494,22 @@ try {
       'Acme',
     ),
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.zohorecruit.com/jobs/Careers/101',
+  );
+
+  // manatal.parseManatalResponse — for…of over results[]; hash feeds the posting URL.
+  const { parseManatalResponse } = await load('manatal.mjs');
+  check(
+    'manatal.parseManatalResponse',
+    () => parseManatalResponse({ results: [{ hash: `${LONE}bad`, position_name: 'Bad Id' }, { hash: 'AB12', position_name: 'Good Id' }] }, 'Acme', 'acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.careers-page.com/acme/job/AB12',
+  );
+
+  // paycom.parsePaycom — for…of over jobPostingPreviews; jobId feeds the posting URL.
+  const { parsePaycom } = await load('paycom.mjs');
+  check(
+    'paycom.parsePaycom',
+    () => parsePaycom({ jobPostingPreviews: [{ jobId: `${LONE}bad`, jobTitle: 'Bad Id' }, { jobId: 101, jobTitle: 'Good Id' }] }, '0123456789ABCDEF0123456789ABCDEF', 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.paycomonline.net/v4/ats/web.php/portal/0123456789ABCDEF0123456789ABCDEF/jobs/101',
   );
 
   // paylocity.parsePaylocityBoard — for…of over window.pageData.Jobs; JobId feeds the posting URL.
@@ -392,6 +560,83 @@ try {
     ).jobs,
     (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.aldi-nord.de/karriere/detail/good-id-101.html',
   );
+
+  // talentlink.parseJobsResponse — for…of over the FO jobs[]; id feeds the posting URL.
+  const { parseJobsResponse: parseTalentlinkJobs, parseCriteria: parseTalentlinkCriteria } = await load('talentlink.mjs');
+  check(
+    'talentlink.parseJobsResponse',
+    () => parseTalentlinkJobs(
+      { globals: { jobsCount: 2 }, jobs: [{ id: `${LONE}bad`, jobFields: { jobTitle: 'Bad Id' } }, { id: 101, jobFields: { jobTitle: 'Good Id' } }] },
+      { detailPage: 'https://acme.recruitmentplatform.com/details.html', company: 'Acme', locations: parseTalentlinkCriteria(null) },
+    ).jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://acme.recruitmentplatform.com/details.html?jobId=101',
+  );
+
+  // themuse.parseSearchPage — for…of over the /search cards; the title-link
+  // href feeds the posting URL, so a lone surrogate in it must drop just
+  // that card (the href is validated against a /jobs/{company}/{slug}
+  // shape, and lone surrogates are rejected explicitly).
+  const { parseSearchPage: parseMusePage } = await load('themuse.mjs');
+  const museCard = (href, title) =>
+    `<article class="sr-tile" data-job-id="00000000-0000-0000-0000-000000000000"><div class="sr-tile__body"><h2 class="sr-tile__title"><a href="${href}">${title}</a></h2><div class="sr-tile__details"><p>At <a href="/profiles/acme">Acme</a> - Berlin</p><p>Posted on Nov 10</p></div></div></article>`;
+  check(
+    'themuse.parseSearchPage',
+    () => parseMusePage(
+      `<h1 class="sr-count"><strong>2</strong> jobs</h1>${museCard(`/jobs/acme/${LONE}bad`, 'Bad Id')}${museCard('/jobs/acme/good-id', 'Good Id')}`,
+    ).jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://www.themuse.com/jobs/acme/good-id',
+  );
+
+  // successfactors-classic.parseSearchReply — for…of over the DWR search
+  // reply's postings; the posting id ends the public detail URL (the dedup key).
+  const { parseSearchReply: parseSfClassicReply } = await load('successfactors-classic.mjs');
+  check(
+    'successfactors-classic.parseSearchReply',
+    () => parseSfClassicReply(
+      [{
+        detailURLPrefix: '/career?career%5fns=job%5flisting&company=ACME001&navBarLevel=JOB%5fSEARCH&rcm%5fsite%5flocale=es%5fES&career_job_req_id=',
+        postingCount: 2,
+        postings: [{ id: `${LONE}9`, title: 'Bad' }, { id: 7, title: 'Good' }],
+      }],
+      { origin: 'https://career5.successfactors.eu', company: 'ACME001' },
+      'Acme',
+      'es',
+    ).jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url.endsWith('career_job_req_id=7'),
+  );
+
+  // epam.parseSearchPage — for…of over data.jobs; the seo.url slug ends the posting URL.
+  const { parseSearchPage: parseEpamPage } = await load('epam.mjs');
+  check(
+    'epam.parseSearchPage',
+    () => parseEpamPage({ data: { jobs: [
+      { name: 'Bad', seo: { url: `/en/vacancy/bad-${LONE}_en` } },
+      { name: 'Good', seo: { url: '/en/vacancy/good-blt1_en' } },
+    ] } }, 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://careers.epam.com/en/vacancy/good-blt1_en',
+  );
+
+  // flatchr.parseFlatchrResponse — the vacancy slug ends the posting URL.
+  const { parseFlatchrResponse } = await load('flatchr.mjs');
+  check(
+    'flatchr.parseFlatchrResponse',
+    () => parseFlatchrResponse({ items: [
+      { vacancy: { id: 'a', slug: `${LONE}bad`, title: 'Bad' } },
+      { vacancy: { id: 'b', slug: 'good-1', title: 'Good' } },
+    ] }, 'acme', 'Acme'),
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://careers.flatchr.io/company/acme/vacancy/good-1/',
+  );
+
+  // bite.parseBitePage — a posting without its own url falls back to jobs.b-ite.com/jobposting/<id>.
+  const { parseBitePage } = await load('bite.mjs');
+  check(
+    'bite.parseBitePage',
+    () => parseBitePage({ jobPostings: [
+      { id: `${LONE}bad`, title: 'Bad' },
+      { id: 'ok1', title: 'Good' },
+    ] }, { customer: 'acme', listing: 'main' }, 'Acme').jobs,
+    (jobs) => jobs.length === 1 && jobs[0].url === 'https://jobs.b-ite.com/jobposting/ok1',
+  );
 } catch (e) {
   fail(`per-provider surrogate tests crashed: ${e.message}`);
 }
@@ -423,31 +668,49 @@ try {
     'aldi-nord.mjs',
     'alibaba.mjs',
     'apple.mjs',
+    'appone.mjs',
     'arbeitsagentur.mjs',
     'bamboohr.mjs',
+    'bite.mjs',
     'bulldogjob.mjs',
+    'candidateportal.mjs',
+    'cvwarehouse.mjs',
     'darwinbox.mjs',
     'deel.mjs',
     'dover.mjs',
+    'emply.mjs',
+    'epam.mjs',
     'feishu-jobs.mjs',
+    'flatchr.mjs',
     'garena.mjs',
+    'harri.mjs',
     'hibob.mjs',
+    'higherme.mjs',
+    'inhire.mjs',
     'jibeapply.mjs',
     'kalibrr.mjs',
     'keka.mjs',
+    'manatal.mjs',
     'manfred.mjs',
     'meituan.mjs',
     'mokahr.mjs',
+    'paycom.mjs',
     'paylocity.mjs',
     'phenom.mjs',
     'platsbanken.mjs',
     'polymer.mjs',
     'remote-com.mjs',
+    'ripplehire.mjs',
+    'taleez.mjs',
+    'talentlink.mjs',
     'techinasia.mjs',
     'thehub.mjs',
+    'tiktok.mjs',
     'tkms.mjs',
     'trakstar.mjs',
+    'turbohire.mjs',
     'vdab.mjs',
+    'yobber.mjs',
     'zoho-recruit.mjs',
   ];
 

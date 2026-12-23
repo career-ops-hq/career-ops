@@ -14,6 +14,13 @@
  *   node fetch-jd.mjs <url>
  *
  * JD text on stdout, exit 0, when a known ATS answers with real content.
+ * Exit 3 with `CLOSED_POSTING <evidence>` on stdout when the posting's own source
+ * says it is closed: an ATS API flag (Workday canApply: false, SmartRecruiters
+ * active: false, Zoho Recruit's filled state, UKG OpportunityIsClosed), closure
+ * text in the API's own description, a JobPosting past its validThrough date,
+ * closure text in the visible page, or a page that answers HTTP 404 or 410.
+ * Exit 4 with `AMBIGUOUS_POSTING` on stdout, only with --visible, when the page lists several
+ * postings, so a caller does not read the same listing in a browser as one JD.
  * Exit 1 with empty stdout and no stderr noise otherwise — a miss is the
  * expected "fall back to the browser path" case, not an error condition, and
  * a visible miss is the whole point: never a fabricated JD.
@@ -21,13 +28,18 @@
  * Coverage is JD_TEXT_API_ATS (liveness-api.mjs), including company careers
  * pages that carry only a Greenhouse `?gh_jid=`, and canonical/share-link
  * Workable postings (description, requirements and benefits).
- * Every fetch runs through fetchJdViaKnownApi() in browser-extract.mjs
+ * When no API covers the host, the page's own schema.org JobPosting (JSON-LD)
+ * is read next (lib/jd-page-fetch.mjs, behind the same egress guard). Phenom and
+ * bespoke career sites render the JD from script data, so their visible HTML is
+ * a shell that any text conversion, WebFetch included, reports as empty.
+ * Every API fetch runs through fetchJdViaKnownApi() in browser-extract.mjs
  * — the same dispatch its own `jd` mode uses — so this script and the
  * interactive extractor cannot drift on which ATS is API-fetchable.
  */
 
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
 
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
@@ -36,22 +48,47 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
-  node fetch-jd.mjs <url>
+  node fetch-jd.mjs <url> [--page-only] [--visible]
   node fetch-jd.mjs --help
 
 Options:
-  --help, -h  Print this usage block and exit`);
+  --page-only  Skip the ATS API after a caller already tried it
+  --visible    After the API and JSON-LD tiers miss, accept the page's visible text
+               when it is posting-sized (for callers whose own WebFetch is blocked)
+  --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
 
-  const url = args[0];
+  // A mistyped flag used to be read as part of the positional arguments (or
+  // silently dropped after the URL), so `fetch-jd.mjs --page-only <url>` probed
+  // "--page-only" as the URL and `fetch-jd.mjs <url> --pageonyl` fetched with
+  // the API path the caller meant to skip — each reported as a plain miss at
+  // exit 1, indistinguishable from "the posting is not there".
+  const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--page-only' && arg !== '--visible');
+  if (unknown.length) {
+    console.error(`fetch-jd: unknown option(s): ${unknown.join(', ')}`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    process.exit(1);
+  }
+  const positional = args.filter((arg) => !arg.startsWith('-'));
+  if (positional.length > 1) {
+    console.error(`fetch-jd: expected exactly one URL, got ${positional.length} arguments`);
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    process.exit(1);
+  }
+  const url = positional[0];
+  const visible = args.includes('--visible');
 
   if (!url) {
-    console.error('usage: node fetch-jd.mjs <url>');
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
     process.exit(1);
   }
 
-  const result = await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS);
+  // Tier 1: the ATS's public API. Tier 2: the page's own JSON-LD JobPosting, for
+  // template-driven boards no API covers (Phenom, bespoke sites) whose visible
+  // HTML carries no JD at all.
+  const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
+    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }));
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.
@@ -66,8 +103,27 @@ Options:
     return;
   }
 
-  const header = result.title ? `${result.title}\n\n` : '';
-  process.stdout.write(header + result.text);
+  // The posting's own data says it is closed: an ATS API flag such as Workday's
+  // canApply: false, the page's JobPosting, or its visible text. Say so with a
+  // distinct exit code instead of a plain miss, so a caller does not fall back
+  // to a fetch that could return the JD from the visible page and score it.
+  if (result.closed) {
+    process.stdout.write(`CLOSED_POSTING ${result.evidence}`);
+    process.exitCode = 3;
+    return;
+  }
+
+  // The page lists several postings (only asked for with --visible): not one JD, and not a miss
+  // either, since a browser read of the same page would be the same listing.
+  if (result.ambiguous) {
+    process.stdout.write('AMBIGUOUS_POSTING');
+    process.exitCode = 4;
+    return;
+  }
+
+  // The structured-page reader already includes the posting title in its text.
+  const header = result.title && result.method !== 'ld+json' ? `${result.title}\n\n` : '';
+  process.stdout.write(header + markCappedAtsText(result.text, TEXT_CAP));
 }
 
 if (isMainModule(import.meta.url)) {

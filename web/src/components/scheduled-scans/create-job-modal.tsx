@@ -6,7 +6,9 @@ import type { ScanEngine } from "@/lib/scheduled-jobs";
 import { DEFAULT_FILTERS, type ExploreFilters } from "@/lib/explore";
 import { FilterBuilder } from "@/components/explore/filter-builder";
 import { Modal } from "@/components/ui/modal";
+import { WeekdayPicker } from "@/components/scheduled-scans/weekday-picker";
 import { cadenceMinimum, cadenceValueForUnit, createScheduledJobRequest } from "@/lib/scheduled-job-client.mjs";
+import { FILTER_FALLBACK_NOTE, scanEngineDetail, scanEngineLabel } from "@/lib/schedule-label.mjs";
 
 export function CreateJobModal({
   isOpen,
@@ -21,6 +23,7 @@ export function CreateJobModal({
   const [engine, setEngine] = useState<ScanEngine>("full");
   const [every, setEvery] = useState(6);
   const [unit, setUnit] = useState<"minutes" | "hours" | "days">("hours");
+  const [weekdays, setWeekdays] = useState<number[]>([]);
   const [filters, setFilters] = useState<ExploreFilters>({
     ...DEFAULT_FILTERS,
     ats: [...DEFAULT_FILTERS.ats],
@@ -39,7 +42,7 @@ export function CreateJobModal({
     setError("");
 
     try {
-      await createScheduledJobRequest({ name, engine, every, unit, filters });
+      await createScheduledJobRequest({ name, engine, every, unit, weekdays, filters });
 
       onCreated();
       onClose();
@@ -59,7 +62,7 @@ export function CreateJobModal({
             </div>
             <div>
               <h2 id="create-scheduled-scan-title" className="text-lg font-semibold text-foreground">Create Scheduled Scan</h2>
-              <p className="text-xs text-muted">Configure a persistent background job for automatic role discovery.</p>
+              <p className="text-xs text-muted">Choose which boards to check, and how often.</p>
             </div>
           </div>
           <button
@@ -90,20 +93,16 @@ export function CreateJobModal({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-[13px] font-medium text-foreground">Scan Engine</label>
+              <label className="mb-1 block text-[13px] font-medium text-foreground">Where to check</label>
               <select
                 value={engine}
                 onChange={(e) => setEngine(e.target.value as ScanEngine)}
                 className="w-full rounded-xl border border-border bg-surface-hover/60 px-3.5 py-2 text-sm text-foreground outline-none focus:border-brand/60"
               >
-                <option value="full">Full ATS Dataset Sweep</option>
-                <option value="portals">Zero-Token Portals.yml</option>
+                <option value="full">{scanEngineLabel("full")}</option>
+                <option value="portals">{scanEngineLabel("portals")}</option>
               </select>
-              <p className="mt-1 text-[11px] text-faint">
-                {engine === "full"
-                  ? "Sweeps public Greenhouse/Lever/Ashby datasets."
-                  : "Scans pre-configured portals.yml companies (0 AI cost)."}
-              </p>
+              <p className="mt-1 text-[11px] text-faint">{scanEngineDetail(engine)}</p>
             </div>
 
             <div>
@@ -133,9 +132,12 @@ export function CreateJobModal({
             </div>
           </div>
 
+          <WeekdayPicker value={weekdays} onChange={setWeekdays} />
+
           {/* ─── Reuse FilterBuilder from Explore ─── */}
           <div className="rounded-xl border border-border bg-surface/30 p-4">
             <FilterBuilder filters={filters} onChange={setFilters} />
+            <p className="mt-3 text-xs text-muted">{FILTER_FALLBACK_NOTE}</p>
           </div>
 
           {/* ─── Actions ─── */}

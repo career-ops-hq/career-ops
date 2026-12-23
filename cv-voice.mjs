@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { metricClaims, stripMarkup } from './verify-cv-facts.mjs';
+import { comparisonUsesZh, latexBody, metricClaims, sourceMetricClaims, stripMarkup } from './verify-cv-facts.mjs';
 
 export const BANNED_PHRASES = [
   'passionate about',
@@ -35,6 +35,10 @@ export const BANNED_PHRASES = [
 const EM_DASH = '\u2014';
 const EN_DASH = '\u2013';
 
+const CONNECTOR_REGEX = /\b(resulting in|thereby|by utilizing|by leveraging|enabling seamless)\b/i;
+const BULLET_VERB_ED_REGEX = /^[-*+]\s+(?:[A-Z][a-z]+ed|Built)\b/;
+const BULLET_PREFIX_REGEX = /^[-*+]\s+/;
+
 function norm(text) {
   return String(text).toLowerCase().replace(/\s+/g, ' ').trim();
 }
@@ -50,17 +54,33 @@ const DATE_RANGE_DASH = new RegExp(
 );
 
 function linesOf(text) {
-  const broken = String(text)
+  // LaTeX comments go before the bullet markers below go in. The marker starts
+  // a new line, so "% \item old bullet" left its "%" on the line above and the
+  // commented text was read as printed: one banned phrase there blocked the .tex.
+  const broken = latexBody(text)
     // The <head> is not printed. Its <title> carries the template's own
     // "Name — CV" separator, which the candidate never wrote.
     .replace(/<head[\s>][\s\S]*?<\/head>/gi, '\n')
     .replace(/<!--[\s\S]*?-->/g, '\n')
+    .replace(/<li\b[^>]*>\s*/gi, '\n- ')
+    .replace(/<\/(?:p|li|h\d|div|tr|section|article)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|li|h\d|div|tr|section|article)>/gi, '\n');
+    // A LaTeX bullet is a bullet too. stripMarkup drops the command, so the
+    // marker goes in first. \resumeItemListStart and \itemsep are not bullets.
+    .replace(/\\(resumeItem|item)(?![A-Za-z])/g, '\n- \\$1');
   return stripMarkup(broken, { keepLineBreaks: true })
     .split(/\n+/)
-    .map((line) => line.replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
+    // stripMarkup turns each block tag into ". ", so a printed line starts with
+    // a period its source line never had. Left in, "I built it." in an answer
+    // and in the letter were two different lines, and the answer's own dash
+    // was still reported. Inside a bullet (<li><p>…) the period sits after
+    // the marker, and left there the bullet no longer read as one.
+    .map((line) => line
+      .replace(/^(?:\.\s+)+/, '')
+      .replace(/^([-*+]\s+)(?:\.\s+)+/, '$1')
+      .replace(/\s+/g, ' ')
+      .trim())
+    .filter((line) => line && line !== '.' && line !== '-');
 }
 
 // The PDF path prints a long dash as "-", a curly quote as a straight one, and
@@ -138,19 +158,21 @@ export function candidateOwnWords(root) {
   const dnaPath = join(root, 'voice-dna.md');
   if (existsSync(dnaPath)) chunks.push(wordingFromVoiceDna(readFileSync(dnaPath, 'utf8')));
   const factsPath = join(root, 'config', 'cv-facts.json');
-  if (existsSync(factsPath)) chunks.push(wordingFromFacts(readFileSync(factsPath, 'utf8')));
+  if (existsSync(factsPath)) chunks.push(wordingFromFacts(readFileSync(factsPath, 'utf8').replace(/^\uFEFF/, '')));
   return chunks.filter(Boolean).join('\n');
 }
 
 /**
  * @param {string} generated
  * @param {string} source
- * @returns {{kind: 'banned-phrase'|'em-dash'|'invented-number', value: string}[]}
+ * @returns {{kind: 'banned-phrase'|'em-dash'|'invented-number'|'connector'|'bullet-verb-ed', value: string}[]}
  */
 export function voiceIssues(generated, source) {
   const sourceText = String(source ?? '');
+  const cleanBullet = (s) => s.replace(BULLET_PREFIX_REGEX, '');
   const sourceLineNorms = linesOf(sourceText).map(norm);
   const sourceLines = new Set(sourceLineNorms);
+  const sourceCleanLines = new Set(sourceLineNorms.map(cleanBullet));
   // Emphasis is still the candidate's phrase: "best **practices**" matches
   // "best practices". Line breaks stay, so two neighboring lines do not join.
   const sourcePhrases = wordingOf(stripMarkup(sourceText, { keepLineBreaks: true }));
@@ -160,16 +182,24 @@ export function voiceIssues(generated, source) {
     const key = `${kind}:${value.toLowerCase()}`;
     if (seen.has(key)) return;
     seen.add(key);
-    issues.push({ kind, value });
+    issues.push({
+      kind,
+      value,
+      toString() { return this.value; },
+    });
   };
 
-  for (const line of linesOf(generated)) {
+  const genLines = linesOf(generated);
+
+  for (const line of genLines) {
     // A whole source line counts at any length, so a copied "2021–2024" stays.
     // A fragment has to be long enough, and it has to sit inside one source
     // line. Searching the collapsed CV would join "best" and "practices".
     const lineNorm = norm(line);
+    const cleanLine = cleanBullet(lineNorm);
     const alreadyInSource = sourceLines.has(lineNorm)
-      || (lineNorm.length >= 12 && sourceLineNorms.some((sourceLine) => sourceLine.includes(lineNorm)));
+      || sourceCleanLines.has(cleanLine)
+      || (cleanLine.length >= 12 && sourceLineNorms.some((sourceLine) => cleanBullet(sourceLine).includes(cleanLine)));
     if (alreadyInSource) continue;
     const prose = line.replace(DATE_RANGE_DASH, '$1 ');
     if (prose.includes(EM_DASH)) push('em-dash', 'em dash');
@@ -182,8 +212,29 @@ export function voiceIssues(generated, source) {
     }
   }
 
-  const allowed = metricClaims(sourceText);
-  for (const claim of metricClaims(String(generated ?? ''))) {
+  // 1. Robotic connector phrasing ("resulting in", "thereby", etc.)
+  const connectorHits = genLines.filter((l) => CONNECTOR_REGEX.test(l));
+  if (connectorHits.length > 0) {
+    push('connector', `Found ${connectorHits.length} template connector(s) ("resulting in", "thereby", etc.)`);
+  }
+
+  // 2. Four or more consecutive bullets starting with "<Verb>ed ..."
+  let edStreak = 0;
+  for (const line of genLines) {
+    if (BULLET_VERB_ED_REGEX.test(line)) {
+      edStreak += 1;
+      if (edStreak >= 4) {
+        push('bullet-verb-ed', '4+ consecutive bullets start with "<Verb>ed ..."; vary bullet structure');
+        break;
+      }
+    } else {
+      edStreak = 0;
+    }
+  }
+
+  const zhOwned = comparisonUsesZh(generated, sourceText);
+  const allowed = sourceMetricClaims(sourceText, { zhOwned });
+  for (const claim of metricClaims(String(generated ?? ''), { zhOwned })) {
     if (!allowed.has(claim)) push('invented-number', claim);
   }
   return issues;
@@ -211,9 +262,17 @@ export function voiceTellMessage(issues, label) {
  * @returns {string|null}
  */
 export function voiceDashWarning(issues, label) {
+  const warnings = [];
   const dashes = issues.filter((issue) => issue.kind === 'em-dash');
-  if (!dashes.length) return null;
-  const where = label ? ` for ${label}` : '';
-  const bits = [...new Set(dashes.map((issue) => issue.value))];
-  return `Voice check warning${where}: ${bits.map((value) => `an ${value}`).join(', ')}. The build continues. PDF generation normalizes long dashes for ATS. LaTeX and CV Studio leave the dash in the text.`;
+  if (dashes.length) {
+    const where = label ? ` for ${label}` : '';
+    const bits = [...new Set(dashes.map((issue) => issue.value))];
+    warnings.push(`Voice check warning${where}: ${bits.map((value) => `an ${value}`).join(', ')}. The build continues. PDF generation normalizes long dashes for ATS. LaTeX and CV Studio leave the dash in the text.`);
+  }
+  const toneIssues = issues.filter((issue) => issue.kind === 'connector' || issue.kind === 'bullet-verb-ed');
+  for (const issue of toneIssues) {
+    const where = label ? ` for ${label}` : '';
+    warnings.push(`Voice check warning${where}: ${issue.value}.`);
+  }
+  return warnings.length ? warnings.join('\n') : null;
 }

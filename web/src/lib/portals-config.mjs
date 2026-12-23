@@ -1,6 +1,8 @@
 import fs from "node:fs";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 /**
  * A configuration error that lets the route distinguish a broken user-layer
@@ -17,6 +19,19 @@ export class PortalsConfigError extends Error {
     this.name = "PortalsConfigError";
     this.kind = kind;
   }
+}
+
+/**
+ * Absolute portals.yml path: CAREER_OPS_PORTALS when set, else <root>/portals.yml.
+ * Plain .mjs so the .mjs readers (workplace-policy.mjs) share it with career-ops.ts.
+ *
+ * @param {string} root Absolute data root (careerOpsRoot()).
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string}
+ */
+export function portalsConfigPath(root, env = process.env) {
+  const override = env.CAREER_OPS_PORTALS?.trim();
+  return override ? path.resolve(override) : path.join(root, "portals.yml");
 }
 
 /** @param {unknown} value */
@@ -55,7 +70,7 @@ export function loadPortalsDocument(file, templateFile) {
 
   let parsed;
   try {
-    parsed = yaml.load(source);
+    parsed = loadYaml(source);
   } catch (error) {
     throw new PortalsConfigError(
       seeded ? "portals template contains invalid YAML" : "portals.yml contains invalid YAML",
@@ -170,8 +185,8 @@ export function patchPortalFiltersText(source, roles, locations) {
   if (!lines) return null;
   const text = lines.join(eol);
   try {
-    const expected = mergePortalFilters(/** @type {Record<string, unknown>} */ (yaml.load(source)), roles, locations);
-    return isDeepStrictEqual(yaml.load(text), expected) ? text : null;
+    const expected = mergePortalFilters(/** @type {Record<string, unknown>} */ (loadYaml(source)), roles, locations);
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
   } catch {
     return null;
   }

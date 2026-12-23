@@ -129,6 +129,9 @@ config/privacy.yml
 # update-system.mjs. Gitignored on purpose: it describes THIS clone, not the
 # project, and must survive the sync that overwrites update-system.mjs (#2421).
 config/local-paths.txt
+# System files this checkout three-way merges with upstream on update (#4326).
+# Same reason as above: it describes this clone, not the project.
+config/system-overlay.txt
 portals.yml
 modes/_profile.md
 modes/_custom.md
@@ -236,6 +239,9 @@ data/model-blacklist.json
 .idea/
 .vscode/
 
+# direnv local environment cache (machine-local, never shared)
+.direnv/
+
 # CLI-specific local config
 .claude/settings.local.json
 .claude/memory/
@@ -307,3 +313,9 @@ data/interview-prep/
 .next/
 web/.next/
 web/out/
+
+# harvest-buildlist.mjs output — a generated, user-specific company list
+# (which companies YOU chose to track), and its --resume progress file.
+# Regenerate with `npm run harvest:buildlist`.
+buildlist-*.yml
+buildlist-*.yml.progress.json

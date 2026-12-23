@@ -27,7 +27,10 @@
  * Matching rule (deliberately NOT fuzzy, per the issue): pair a tailored-CV
  * entry with a cv.md entry by {company, dates} — normalized on case/whitespace
  * only, via the same normalizeCompany() the rest of the tracker ecosystem uses
- * for company-name grouping (tracker-utils.mjs). Title is the field being
+ * for company-name grouping (tracker-utils.mjs). Dates also fold translated
+ * month names, "present" words and a trailing duration through an exact
+ * lookup table (normalizeDates), so a CV tailored into another language
+ * pairs with cv.md's dates. Title is the field being
  * checked, so it can never also be the matching key. An exact string match
  * (case/whitespace-normalized, no fuzzy similarity scoring) is a silent pass;
  * any other difference is a warning printed with both strings side by side so
@@ -54,13 +57,14 @@
  *   node cv-title-check.mjs --self-test
  */
 
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   boldLineText, findExperienceSections, headingText, toPlainText, EXPERIENCE_HEADING_NAMES,
@@ -89,6 +93,21 @@ const CV_PATH = join(getCareerOpsRoot(), 'cv.md');
 // Lines go through lib/cv-markdown.mjs first, so the same entry written as
 // Pandoc Markdown (`### **Acme** --- City`, `**Title**\`, `**2020 -- 2024**`,
 // `## **[Professional Experience]{.smallcaps}**`) parses identically (#4879).
+//
+// The heading is also written the other way round in the wild —
+// `### Job Title — Employer`, with the dates inside the bold line
+// (`**Lyon | January 2021 – December 2025**`) instead of on a line of their
+// own. Both halves of the canonical shape are still read exactly as before;
+// the other order is taken only when the bold line says so, by holding a
+// date range (a title line never does). Reading it by position instead
+// swapped title and employer, took the first bullet as the dates, and left
+// the entry unable to pair with its payload counterpart (#9637).
+
+// `[text](url)` and `[text](url "title")` → `text`. Only inline links are
+// rewritten; brackets without a following `(…)` stay as written.
+function stripMarkdownLinks(text) {
+  return String(text ?? '').replace(/\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)/g, '$1');
+}
 
 export function parseCvExperience(cvText) {
   const entries = [];
@@ -101,8 +120,13 @@ export function parseCvExperience(cvText) {
       const heading = headingText(lines[i], 3);
       if (heading === null) continue;
 
-      const [companyPart] = heading.split(/\s+[-–—]{1,2}\s+/);
-      const company = companyPart.trim();
+      const headingSep = /^(.+?)\s+[-–—]{1,2}\s+(.+)$/.exec(heading);
+      const companyPart = headingSep ? headingSep[1] : heading;
+      const otherPart = headingSep ? headingSep[2] : null;
+      // A linked heading (`### [Acme](https://acme.com) — City`) names the
+      // company by its link text; the raw markup never matched a payload's
+      // plain company name, so every entry went unpaired.
+      const company = toPlainText(stripMarkdownLinks(companyPart));
       if (!company) continue;
 
       // Walk forward for the bolded title line, then the dates line, skipping
@@ -120,6 +144,16 @@ export function parseCvExperience(cvText) {
             title = bold;
             continue;
           }
+          // A cv.md entry may keep its dates on the title line instead of a
+          // separate dates line: "**Title** (Июнь 2026 - настоящее время)".
+          // Read that shape too; otherwise the entry is dropped and the whole
+          // check degrades to "cv.md entries could not be parsed".
+          const inline = next.match(/^(\*\*|__)(.+?)\1\s*[（(]\s*(.+?)\s*[)）]\s*$/);
+          if (inline) {
+            title = toPlainText(inline[2]);
+            dates = toPlainText(inline[3]);
+            break;
+          }
           break; // first non-blank line after the heading must be the title
         }
         if (dates === null) {
@@ -128,11 +162,71 @@ export function parseCvExperience(cvText) {
         break;
       }
 
+      // The heading is written in the other order in the wild too:
+      // `### Delivery Manager — Acme Agency`, with the dates inside the bold
+      // line (`**Lyon | January 2021 – December 2025**`) instead of on a line
+      // of their own. Read by position, that heading named a job title as the
+      // company, the bold dates line as the title and the first bullet as the
+      // dates, so the entry could never pair with its payload counterpart.
+      // The bold line says which order this is: a title line never carries a
+      // date range. Only then is the heading read the other way round. The
+      // entry needs no line after the bold one: it may end at EOF or at the
+      // next heading, with `dates` still null. A following line that is itself
+      // a date line keeps the canonical reading.
+      if (title && otherPart && looksLikeDates(title) && !(dates && looksLikeDates(dates))) {
+        const datePart = datesInBoldLine(title);
+        // Two dated halves on the bold line ("Paris 2020 | 2021 – 2025") read
+        // both ways: skip the entry rather than fall through to the canonical
+        // push, which would name the job title as the company and the next
+        // line as the dates.
+        if (!datePart) continue;
+        const employer = toPlainText(stripMarkdownLinks(otherPart));
+        const role = toPlainText(stripMarkdownLinks(companyPart));
+        if (employer && role) {
+          entries.push({ company: employer, title: role, dates: datePart });
+          continue;
+        }
+      }
+
       if (title && dates) entries.push({ company, title, dates });
     }
   }
 
   return entries;
+}
+
+// Whether the bold line under a heading reads as a date range rather than a
+// job title. A range needs the shape of one: a year, a dash, and a second end
+// (another year, "present", a month). Two year tokens with no range between
+// them belong to the title ("Windows Server 2019/2022 Engineer"), and one year
+// with no month or "present" word beside it does too: "**Senior ML Engineer**"
+// stays a title. "aujourd'hui" and "à ce jour" spell the present with an
+// apostrophe or a space, so neither is one word in PRESENT_WORDS.
+function looksLikeDates(text) {
+  const folded = foldAccents(String(text ?? '').toLowerCase());
+  const years = folded.match(/\b(?:19|20)\d{2}\b/g) ?? [];
+  if (years.length === 0) return false;
+  const spelled = folded
+    .replace(/aujourd['’]hui/g, 'present')
+    .replace(/\ba ce jour\b/g, 'present');
+  // normalizeDates folds month names to m01..m12 and every dash spell to "-":
+  // "January 2021 – December 2025" is "m01 2021-m12 2025" by then.
+  const range = /(?:19|20)\d{2}\s*-\s*(?:(?:m\d\d|\d{1,2}[/.])\s*)?(?:(?:19|20)\d{2}\b|present\b)/;
+  if (range.test(normalizeDates(spelled))) return true;
+  if (years.length >= 2) return false;
+  const words = spelled.split(/[^\p{L}]+/u).filter(Boolean);
+  return words.some(word => PRESENT_WORDS.has(word) || MONTH_TOKENS.has(word));
+}
+
+// The dates part of that bold line: "Lyon | January 2021 – December 2025" →
+// "January 2021 – December 2025". A bold line with no separator is the dates
+// alone; one whose separator leaves two dated halves is ambiguous and is not
+// guessed at.
+function datesInBoldLine(text) {
+  const segments = String(text ?? '').split(/\s*[|·]\s*/);
+  if (segments.length === 1) return text.trim();
+  const dated = segments.filter(segment => /\b(?:19|20)\d{2}\b/.test(foldAccents(segment.toLowerCase())));
+  return dated.length === 1 ? dated[0].trim() : null;
 }
 
 // ── Tailored-CV payload parsing (modes/pdf.md Step 17 JSON schema) ──
@@ -186,16 +280,87 @@ export function parseTailoredExperience(payload) {
 
 // ── Normalization / matching ────────────────────────────────────────
 
-// Case/whitespace/dash normalization only — no fuzzy similarity. Any run of
-// hyphens, en dashes and em dashes is one separator, so Pandoc's
-// "09/2021 -- Present" pairs with a payload's "09/2021 - Present". A date
-// phrasing that differs in more than punctuation/spacing (e.g. "2020-2024"
-// on the cv.md side vs "June 2020 - Present" on the tailored side) will not
-// match, and the pair is reported as unmatched rather than forced together.
+// Month names and "present" words, for the Latin-script output languages, each
+// folded to one canonical token. A CV tailored into another language
+// translates its dates ("Setembro 2024 - Presente") while cv.md keeps
+// "September 2024 - Present". Both name the same dates, so they must give the
+// same key. This is an exact lookup table, not fuzzy matching: a word that is
+// not in it is left alone. Three-letter abbreviations ("Sep", "set.", "Dez")
+// come from the full names, and a prefix two months share ("jui": juin,
+// juillet) is dropped instead of guessed. Keys are accent-folded, like the
+// text they are matched against.
+const MONTH_NAMES = [
+  ['january', 'janeiro', 'enero', 'janvier', 'januar', 'gennaio', 'januari', 'styczen', 'stycznia'],
+  ['february', 'fevereiro', 'febrero', 'fevrier', 'februar', 'febbraio', 'februari', 'luty', 'lutego'],
+  ['march', 'marco', 'marzo', 'mars', 'marz', 'maart', 'marzec', 'marca'],
+  ['april', 'abril', 'avril', 'aprile', 'kwiecien', 'kwietnia'],
+  ['may', 'maio', 'mayo', 'mai', 'maggio', 'mei', 'maj', 'maja'],
+  ['june', 'junho', 'junio', 'juin', 'juni', 'giugno', 'czerwiec', 'czerwca'],
+  ['july', 'julho', 'julio', 'juillet', 'juli', 'luglio', 'lipiec', 'lipca'],
+  ['august', 'agosto', 'aout', 'augustus', 'sierpien', 'sierpnia'],
+  ['september', 'setembro', 'septiembre', 'septembre', 'settembre', 'wrzesien', 'wrzesnia'],
+  ['october', 'outubro', 'octubre', 'octobre', 'oktober', 'ottobre', 'pazdziernik', 'pazdziernika'],
+  ['november', 'novembro', 'noviembre', 'novembre', 'listopad', 'listopada'],
+  ['december', 'dezembro', 'diciembre', 'decembre', 'dezember', 'dicembre', 'grudzien', 'grudnia'],
+];
+const MONTH_TOKENS = (() => {
+  const tokens = new Map();
+  const prefixes = new Map();
+  MONTH_NAMES.forEach((names, index) => {
+    const token = `m${String(index + 1).padStart(2, '0')}`;
+    for (const name of names) {
+      tokens.set(name, token);
+      const prefix = name.slice(0, 3);
+      prefixes.set(prefix, prefixes.has(prefix) && prefixes.get(prefix) !== token ? null : token);
+    }
+  });
+  for (const [prefix, token] of prefixes) {
+    if (token && !tokens.has(prefix)) tokens.set(prefix, token);
+  }
+  // "sept" is a common English and French abbreviation.
+  tokens.set('sept', 'm09');
+  return tokens;
+})();
+const PRESENT_WORDS = new Set([
+  'present', 'current', 'now', 'today',
+  'presente', 'atual', 'atualmente', 'hoje',
+  'actual', 'actualidad', 'actualmente', 'hoy',
+  'heute', 'aktuell', 'oggi', 'attuale', 'nu', 'heden', 'obecnie',
+]);
+
+// A trailing duration such as "(3 years 3 months)" or "(5 meses)". It is
+// derived from the dates, so it adds nothing to the key, and a translated CV
+// translates it or drops it. It goes only when it follows the dates and reads
+// as a duration: one- or two-digit counts, each followed by a unit word, with
+// an optional connector between them ("3 anos e 3 meses", "1 year, 1 month").
+// A parenthesized range such as "(2019 - 2021)" is the dates themselves and
+// stays, so two such roles at one company keep different keys.
+const DURATION_SUFFIX = /(?<=\S)\s*\(\s*\d{1,2}\s*\p{L}+\.?(?:[\s,]+(?:\p{L}+\s+)?\d{1,2}\s*\p{L}+\.?)*\s*\)\s*$/u;
+
+function foldAccents(s) {
+  return s.normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l');
+}
+
+// Case/whitespace/dash normalization plus the month and "present" tables
+// above — no fuzzy similarity. Any run of hyphens, en dashes and em dashes is
+// one separator, so Pandoc's "09/2021 -- Present" pairs with a payload's
+// "09/2021 - Present", and "Setembro de 2024 - Presente" pairs with
+// "September 2024 - Present". A date phrasing that differs in more than that
+// (e.g. "2020-2024" on the cv.md side vs "June 2020 - Present" on the tailored
+// side) will not match, and the pair is reported as unmatched rather than
+// forced together.
 export function normalizeDates(s) {
-  return String(s ?? '')
-    .toLowerCase()
-    .replace(/[–—]/g, '-')
+  return foldAccents(String(s ?? '').toLowerCase())
+    .replace(DURATION_SUFFIX, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/aujourd['’]hui/g, 'present')
+    .replace(/\p{L}+\.?/gu, word => {
+      const bare = word.replace(/\.$/, '');
+      if (PRESENT_WORDS.has(bare)) return 'present';
+      return MONTH_TOKENS.get(bare) ?? word;
+    })
+    // "setembro de 2024", "marzo del 2019": the connector goes with the month.
+    .replace(/\b(m\d\d)\s+(?:de|del)\s+(?=\d)/g, '$1 ')
     .replace(/\s*-+\s*/g, '-')
     .replace(/\s+/g, ' ')
     .trim();
@@ -364,6 +529,54 @@ function runSelfTest() {
   const cvEntries = parseCvExperience(cvText);
   eq('parses two experience entries from cv.md', cvEntries.length, 2);
   eq('does not parse ### headings outside Work Experience', cvEntries.some(e => e.company === 'Not A Job'), false);
+  const inlineDatesCv = [
+    "# CV -- Jane Doe",
+    "",
+    "## Experience",
+    "",
+    "### Сбербанк — Москва",
+    "**Главный инженер по разработке** (Июнь 2026 – настоящее время)",
+    "",
+    "- Did things",
+    "",
+    "### Acme Corp -- Remote",
+    "**Engineer** (2018-2020)",
+    ""
+  ].join("\n");
+
+  const inlineEntries = parseCvExperience(inlineDatesCv);
+  eq('parses entries whose dates sit on the title line', inlineEntries.length, 2);
+  eq('reads the bold title before the parenthesised dates', inlineEntries[0]?.title, 'Главный инженер по разработке');
+  eq('reads the parenthesised dates from the title line', inlineEntries[0]?.dates, 'Июнь 2026 – настоящее время');
+
+  // The heading the other way round: `### {Job Title} — {Employer}`, dates in
+  // the bold line, and a bold line that ends in an italic note (#9637).
+  const invertedCv = [
+    "# CV -- Jane Doe",
+    "",
+    "## Professional Experience",
+    "",
+    "### Delivery Manager / CTO — Acme Agency",
+    "**Lyon | January 2021 – December 2025** *(contract signed in October 2020)*",
+    "",
+    "- Led delivery for a 25-person agency.",
+    "",
+    "### Chief Digital Officer — Beta Engineering",
+    "**Lyon | September 2019 – June 2020**",
+    "",
+    "- Owned the digital roadmap.",
+    ""
+  ].join("\n");
+  const invertedEntries = parseCvExperience(invertedCv);
+  eq('parses an inverted ### Title — Employer heading', invertedEntries.length, 2);
+  eq('takes the employer from the second half of an inverted heading', invertedEntries[0]?.company, 'Acme Agency');
+  eq('takes the job title from the first half of an inverted heading', invertedEntries[0]?.title, 'Delivery Manager / CTO');
+  eq('reads the dates from the bold line of an inverted entry', invertedEntries[0]?.dates, 'January 2021 – December 2025');
+  eq('parses a bold dates line that ends in an italic note', invertedEntries[0]?.company, 'Acme Agency');
+  const invertedPayload = { experience: [{ company: 'Acme Agency', role: 'Chief Information Officer', dates: 'January 2021 – December 2025' }] };
+  const invertedResult = checkTitles(invertedEntries, parseTailoredExperience(invertedPayload));
+  eq('an inverted cv.md entry pairs with its payload entry', invertedResult.mismatches.length, 1);
+  eq('the pairing reports the cv.md title of the inverted entry', invertedResult.mismatches[0]?.cvTitle, 'Delivery Manager / CTO');
 
   // Case 1: title unchanged -> no warning.
   const unchangedPayload = { experience: [{ company: 'Acme Corp', role: 'Senior Software Engineer', dates: '2020-2024' }] };
@@ -719,18 +932,19 @@ never fuzzy). Warn-only: it edits neither file.
   --self-test   run the built-in cases against no payload
   --help, -h    show this message
 `;
+const KNOWN_FLAGS = ['--summary', '--self-test', '--help', '-h'];
 
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
 const payloadPathArg = args.find(a => !a.startsWith('--'));
 
 if (isMainModule(import.meta.url)) {
-  // Checked before the operand, which --self-test also legitimately lacks:
-  // without this, `--help` fell through to the "Usage:" error path and exited 1
-  // while the real work was skipped for the wrong reason.
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(USAGE);
-  } else if (selfTestMode) {
+  // BEFORE any work: an unrecognized or mistyped flag (`--sumary`) was
+  // silently ignored and the check ran in the wrong mode. validateFlags
+  // rejects the unknown flag first, then handles --help/-h. No value-taking
+  // flags here, so no valueFlags/requireOperand options apply.
+  validateFlags(args, KNOWN_FLAGS, USAGE);
+  if (selfTestMode) {
     runSelfTest();
   } else {
     if (!payloadPathArg || !existsSync(payloadPathArg)) {
@@ -751,7 +965,15 @@ if (isMainModule(import.meta.url)) {
       process.exit(1);
     }
 
-    const cvEntries = parseCvExperience(readFileSync(CV_PATH, 'utf-8'));
+    let cvText;
+    try {
+      if (!statSync(CV_PATH).isFile()) throw new Error('expected a file');
+      cvText = readFileSync(CV_PATH, 'utf-8');
+    } catch (err) {
+      console.error(`Error: could not read canonical CV at ${CV_PATH}: ${err.message}`);
+      process.exit(1);
+    }
+    const cvEntries = parseCvExperience(cvText);
     let tailoredEntries;
     try {
       tailoredEntries = parseTailoredExperience(payload);

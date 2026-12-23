@@ -20,6 +20,8 @@
  * 15. portals.yml entries no provider claims (see #3251)
  * 16. No invisible control characters in tracker cells (error — see #3892)
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
+ * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
+ * 19. Row URL matches its linked report: verify-tracker-url-match.mjs's findings (error, see #6061)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -35,16 +37,22 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
-  extractReqNumber,
+  extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
 } from './tracker-parse.mjs';
-import { CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS } from './tracker-utils.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import {
+  CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
+  resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+} from './tracker-utils.mjs';
+import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
 import { checkTrackerSync } from './tracker-sync-check.mjs';
 import { normalizeStatus } from './followup-cadence.mjs';
 import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
-import { machineSummarySection } from './lib/machine-summary-section.mjs';
+import { checkOutputNames } from './check-output-names.mjs';
+import { runCheck as checkTrackerUrlMatch } from './verify-tracker-url-match.mjs';
+import { loadMachineSummary } from './lib/machine-summary.mjs';
+import { summaryText } from './lib/machine-summary-section.mjs';
 
 const USAGE = `Usage: node verify-pipeline.mjs [--no-hints]
 
@@ -109,9 +117,18 @@ function warn(msg, hint) { console.log(`⚠️  ${msg}`); printHint(hint); warni
 function ok(msg) { console.log(`✅ ${msg}`); }
 
 // --- Read applications.md ---
+// Check 15 runs first. A fresh checkout has no tracker, and returning here used
+// to skip an unknown provider in portals.yml.
 if (!existsSync(APPS_FILE)) {
+  await checkPortalsCoverage();
   console.log('\n📊 No applications.md found. This is normal for a fresh setup.');
   console.log('   The file will be created when you evaluate your first offer.\n');
+  if (errors > 0) {
+    console.log('\n' + '='.repeat(50));
+    console.log(`📊 Pipeline Health: ${errors} errors, ${warnings} warnings`);
+    console.log('🔴 Pipeline has errors — fix before proceeding');
+    process.exit(1);
+  }
   process.exit(0);
 }
 const content = readFileSync(APPS_FILE, 'utf-8');
@@ -133,8 +150,10 @@ const MAX_IDX = Math.max(...Object.values(COLMAP));
 
 const entries = [];
 for (const line of lines) {
-  if (!line.startsWith('|')) continue;
-  const parts = line.split('|').map(s => s.trim());
+  // Indented and tab-separated rows are live applications to set-status and
+  // merge-tracker, so they must be checked here too (#9269).
+  if (!line.trimStart().startsWith('|')) continue;
+  const parts = splitTrackerCells(line.trimStart()).map(s => s.trim());
   if (parts.length <= MAX_IDX) continue;
   const num = parseInt(parts[COLMAP.num]);
   if (isNaN(num)) continue;
@@ -150,6 +169,7 @@ for (const line of lines) {
     pdf: parts[COLMAP.pdf],
     report: parts[COLMAP.report],
     notes: COLMAP.notes != null ? (parts[COLMAP.notes] || '') : '',
+    url: COLMAP.url != null ? extractCellUrl(parts[COLMAP.url]) : '',
   });
 }
 
@@ -178,7 +198,7 @@ for (const e of entries) {
   // Check for dates in status
   if (/\d{4}-\d{2}-\d{2}/.test(e.status)) {
     error(`#${e.num}: Status contains date: "${e.status}" — dates go in date column`,
-      "run node normalize-statuses.mjs to strip the date from the status cell (add --dry-run to preview); put the date in the Date column by hand if it matters");
+      "run node normalize-statuses.mjs to leave the state in the status cell and move the dated cell to Notes (add --dry-run to preview)");
     badStatuses++;
   }
 }
@@ -211,18 +231,39 @@ for (const e of entries) {
     buckets.get(bucketKey).push({ entry: e, companyKey, tokens });
   }
 }
+// Two rows are different openings when they carry distinct requisition IDs,
+// or two posting URLs that name different postings: the rule dedup-tracker.mjs
+// applies before it keeps both rows. A row's posting URL is its URL cell, or
+// else its report's **URL:** header (the default tracker has no URL cell). A
+// missing ID or URL is not enough to rule out a duplicate.
+const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
+const postingUrls = new Map();
+function postingUrl(e) {
+  if (!isUnsetUrlCell(e.url)) return e.url;
+  if (!postingUrls.has(e.report)) {
+    let url = '';
+    try {
+      url = reportUrlToken(containedReportFile(e.report, REPORTS_ROOT));
+    } catch {
+      // Unreadable report: no URL is known, so the pair still warns.
+    }
+    postingUrls.set(e.report, url);
+  }
+  return postingUrls.get(e.report);
+}
+function distinctOpenings(a, b) {
+  const reqA = extractReqNumber(a.notes);
+  const reqB = extractReqNumber(b.notes);
+  if (reqA && reqB && reqA !== reqB) return true;
+  return postingUrlRelation(postingUrl(a), postingUrl(b)) === 'distinct';
+}
 for (const [key, group] of companyRoleMap) {
   if (group.length > 1) {
     let hasPossibleDuplicate = false;
 
     for (let i = 0; i < group.length && !hasPossibleDuplicate; i++) {
       for (let j = i + 1; j < group.length; j++) {
-        const reqA = extractReqNumber(group[i].notes);
-        const reqB = extractReqNumber(group[j].notes);
-
-        // Distinct known requisition IDs mean distinct openings.
-        // Missing IDs are not enough to rule out a duplicate.
-        if (!reqA || !reqB || reqA === reqB) {
+        if (!distinctOpenings(group[i], group[j])) {
           hasPossibleDuplicate = true;
           break;
         }
@@ -231,7 +272,7 @@ for (const [key, group] of companyRoleMap) {
 
     if (hasPossibleDuplicate) {
       warn(`Possible duplicates: ${group.map(e => `#${e.num}`).join(', ')} (${group[0].company} — ${group[0].role})`,
-        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column so they stay distinct");
+        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct");
       dupes++;
     }
   }
@@ -251,11 +292,9 @@ for (const group of [...roleMap.values()].flatMap(buckets => [...buckets.values(
           || !corporateFormTokensMatch(left.tokens, right.tokens)) continue;
       const a = left.entry;
       const b = right.entry;
-      const reqA = extractReqNumber(a.notes);
-      const reqB = extractReqNumber(b.notes);
-      if (reqA && reqB && reqA !== reqB) continue;
+      if (distinctOpenings(a, b)) continue;
       warn(`Possible duplicates: #${a.num}, #${b.num} (${a.company} — ${a.role})`,
-        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column so they stay distinct");
+        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct");
       dupes++;
     }
   }
@@ -395,11 +434,8 @@ const normalizeKey = normalizeTextKey;
 // skipped rather than grouped by company alone, which would false-positive
 // on two different roles at the same company.
 function extractRole(reportContent) {
-  const fence = machineSummarySection(reportContent).match(/^##\s*Machine Summary\s*\n+```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```/i);
-  if (fence) {
-    const m = fence[1].match(/^role:\s*["']?(.+?)["']?\s*$/m);
-    if (m && m[1].trim()) return m[1].trim();
-  }
+  const role = summaryText(loadMachineSummary(reportContent)?.role);
+  if (role) return role;
   const title = reportContent.split('\n').find(l => l.startsWith('# '));
   if (title) {
     const parts = title.split(/[—–]/);
@@ -422,6 +458,31 @@ function extractReportUrlKey(reportContent) {
   return normalizeUrl(unwrapReportUrlToken(m[1]));
 }
 
+// Report numbers a tracker row's Report cell links: the [NNN] link text(s) and
+// the NNN- prefix of the linked filename(s). Shared with Check 10.
+function linkedReportNums(cell) {
+  const nums = [];
+  for (const link of parseMarkdownLinks(cell)) {
+    if (/^\d+$/.test(link.label)) nums.push(parseInt(link.label, 10));
+    const m = link.target.split(/[\\/]/).pop().match(/^(\d+)-/);
+    if (m) nums.push(parseInt(m[1], 10));
+  }
+  return nums;
+}
+
+// A re-evaluation keeps the earlier report on the same row (#5780): both links
+// in the Report cell, or merge-tracker's `Superseded report [N]` marker in
+// Notes. Map each report number to the rows that keep it on record.
+const SUPERSEDED_RE = /Superseded report \[(\d+)\]/gi;
+const rowsByReport = new Map();
+entries.forEach((e, row) => {
+  const superseded = [...e.notes.matchAll(SUPERSEDED_RE)].map(m => parseInt(m[1], 10));
+  for (const n of [...linkedReportNums(e.report), ...superseded]) {
+    if (!rowsByReport.has(n)) rowsByReport.set(n, new Set());
+    rowsByReport.get(n).add(row);
+  }
+});
+
 const reportFiles = existsSync(REPORTS_DIR)
   ? readdirSync(REPORTS_DIR).filter(f => REPORT_FILE_RE.test(f))
   : [];
@@ -429,7 +490,7 @@ const reportFiles = existsSync(REPORTS_DIR)
 let dupReports = 0;
 const reportsByRole = new Map();
 for (const name of reportFiles) {
-  const companySlug = name.match(REPORT_FILE_RE)[2];
+  const [, num, companySlug] = name.match(REPORT_FILE_RE);
   let role = null;
   let urlKey = '';
   try {
@@ -442,7 +503,7 @@ for (const name of reportFiles) {
   if (!role) continue;
   const key = normalizeKey(companySlug) + '::' + normalizeKey(role);
   if (!reportsByRole.has(key)) reportsByRole.set(key, []);
-  reportsByRole.get(key).push({ name, urlKey });
+  reportsByRole.get(key).push({ name, urlKey, num: parseInt(num, 10) });
 }
 for (const group of reportsByRole.values()) {
   if (group.length < 2) continue;
@@ -453,8 +514,14 @@ for (const group of reportsByRole.values()) {
   // a key and no two share one.
   const keys = group.map(r => r.urlKey);
   if (keys.every(Boolean) && new Set(keys).size === keys.length) continue;
+  // One tracker row keeping every report on record is a re-evaluation, not a
+  // concurrent-worker race. An unreferenced report, reports split across rows,
+  // or two files sharing one number still warn.
+  const nums = group.map(r => r.num);
+  const rows = new Set(nums.flatMap(n => [...(rowsByReport.get(n) ?? [])]));
+  if (new Set(nums).size === nums.length && nums.every(n => rowsByReport.has(n)) && rows.size === 1) continue;
   warn(`Duplicate reports for same company+role: ${group.map(r => r.name).join(', ')}`,
-       "open both reports and delete or archive the stale one if it is a concurrent-worker duplicate; keep both if the JD changed (re-evaluation) or the openings differ (add the posting URL)");
+       "open both reports and delete or archive the stale one if it is a concurrent-worker duplicate; for a re-evaluation, keep both on one row (link both in its Report cell); if the openings differ, add each posting URL");
   dupReports++;
 }
 if (dupReports === 0) ok('No duplicate reports for the same company+role');
@@ -478,19 +545,18 @@ if (dupReports === 0) ok('No duplicate reports for the same company+role');
 // [902](…)" is the documented form for a re-evaluation that keeps both reports
 // on record — and a single .match() sees only the first, so every later link
 // in the cell false-positives as an orphan.
+//
+// A re-evaluation's earlier report is on record too: merge-tracker keeps it in
+// Notes as `Superseded report [N]`, the marker Check 9 reads (#8988).
 const referencedNums = new Set();
 for (const e of entries) {
-  const linkTexts = [...e.report.matchAll(/\[(\d+)\]/g)];
-  const linkTargets = parseMarkdownLinks(e.report).map(link => link.target);
-  if (linkTexts.length === 0 && linkTargets.length === 0) {
+  for (const m of e.notes.matchAll(SUPERSEDED_RE)) referencedNums.add(parseInt(m[1], 10));
+  const nums = linkedReportNums(e.report);
+  if (nums.length === 0 && parseMarkdownLinks(e.report).length === 0) {
     referencedNums.add(e.num);
     continue;
   }
-  for (const lt of linkTexts) referencedNums.add(parseInt(lt[1], 10));
-  for (const lt of linkTargets) {
-    const m = lt.split(/[\\/]/).pop().match(/^(\d+)-/);
-    if (m) referencedNums.add(parseInt(m[1], 10));
-  }
+  for (const n of nums) referencedNums.add(n);
 }
 
 let orphanReports = 0;
@@ -698,65 +764,75 @@ if (!existsSync(FOLLOWUPS_FILE)) {
 // jobs?) needs 170 fetches and stays a separate command: `node audit-portals.mjs`.
 //
 // portals.yml is user-layer and gitignored, so its absence is not a finding.
-const PORTALS_FILE = process.env.CAREER_OPS_PORTALS || join(CAREER_OPS, 'portals.yml');
-if (!existsSync(PORTALS_FILE)) {
-  ok('No portals.yml yet — nothing to coverage-check');
-} else {
-  try {
-    const { findUnclaimedEntries } = await import('./audit-portals.mjs');
-    const { loadProviders } = await import('./providers/_registry.mjs');
-    const { mergeProviderPlugins } = await import('./plugins/_engine.mjs');
-    const { loadYaml } = await import('./lib/yaml-document.mjs');
+// Also called before the fresh-setup return, so a tracker-less checkout still
+// hears about an unknown provider. The body stays here so a tracker that exists
+// keeps this check in its original place.
+async function checkPortalsCoverage() {
+  const PORTALS_FILE = process.env.CAREER_OPS_PORTALS || join(CAREER_OPS, 'portals.yml');
+  if (!existsSync(PORTALS_FILE)) {
+    ok('No portals.yml yet — nothing to coverage-check');
+  } else {
+    try {
+      const { findUnclaimedEntries } = await import('./audit-portals.mjs');
+      const { loadProviders } = await import('./providers/_registry.mjs');
+      const { mergeProviderPlugins } = await import('./plugins/_engine.mjs');
+      const { loadYaml } = await import('./lib/yaml-document.mjs');
 
-    const cfg = loadYaml(readFileSync(PORTALS_FILE, 'utf-8')) || {};
-    // Both sections, because scan.mjs resolves both through the same registry:
-    // an unclaimed aggregator board is exactly as dead as an unclaimed company.
-    const entries = [
-      ...(Array.isArray(cfg.tracked_companies) ? cfg.tracked_companies : []),
-      ...(Array.isArray(cfg.job_boards) ? cfg.job_boards : []),
-    ];
-    // providers/ and plugins/ both ship in the code layer — resolve them from
-    // CODE_ROOT (scan.mjs does the same). Without mergeProviderPlugins() the
-    // health check sees only providers/*.mjs and reports every enabled
-    // plugin-provider entry as an unknown provider that "never scans", while
-    // the scanner resolves and scans it (#4026). No-op for a plugin-free
-    // install: mergeProviderPlugins returns before any work when
-    // config/plugins.yml is absent.
-    const providers = await loadProviders(join(CODE_ROOT, 'providers'));
-    await mergeProviderPlugins(providers, { root: CODE_ROOT, dataRoot: CAREER_OPS });
-    const { silent, handoff, unknownProvider } = findUnclaimedEntries(entries, providers);
+      const cfg = loadYaml(readFileSync(PORTALS_FILE, 'utf-8')) || {};
+      // Both sections, because scan.mjs resolves both through the same registry:
+      // an unclaimed aggregator board is exactly as dead as an unclaimed company.
+      const entries = [
+        ...(Array.isArray(cfg.tracked_companies) ? cfg.tracked_companies : []),
+        ...(Array.isArray(cfg.job_boards) ? cfg.job_boards : []),
+      ];
+      // providers/ and plugins/ both ship in the code layer — resolve them from
+      // CODE_ROOT (scan.mjs does the same). Without mergeProviderPlugins() the
+      // health check sees only providers/*.mjs and reports every enabled
+      // plugin-provider entry as an unknown provider that "never scans", while
+      // the scanner resolves and scans it (#4026). No-op for a plugin-free
+      // install: mergeProviderPlugins returns before any work when
+      // config/plugins.yml is absent.
+      const providers = await loadProviders(join(CODE_ROOT, 'providers'));
+      await mergeProviderPlugins(providers, { root: CODE_ROOT, dataRoot: CAREER_OPS });
+      const { silent, handoff, unknownProvider } = findUnclaimedEntries(entries, providers);
 
-    // findUnclaimedEntries silently skips an entry with no (or blank) `name` —
-    // it can't report what it can't label. Without this, that entry vanishes
-    // from silent/handoff/unknownProvider entirely, and the enabled count
-    // below (which doesn't share the same eligibility rule) would still
-    // include it — so a malformed entry never gets a provider check AND the
-    // "All N entries resolve" success line claims it as resolved anyway.
-    const malformed = entries.filter(e => e && e.enabled !== false && (typeof e.name !== 'string' || !e.name.trim()));
-    for (const e of malformed) {
-      warn(`portals.yml: an enabled entry has no name (careers_url: ${e.careers_url || 'none'}) — it cannot be provider-checked; give it a name`,
-           "add a name: field to that portals.yml entry, or set enabled: false");
-    }
+      // findUnclaimedEntries silently skips an entry with no (or blank) `name` —
+      // it can't report what it can't label. Without this, that entry vanishes
+      // from silent/handoff/unknownProvider entirely, and the enabled count
+      // below (which doesn't share the same eligibility rule) would still
+      // include it — so a malformed entry never gets a provider check AND the
+      // "All N entries resolve" success line claims it as resolved anyway.
+      const malformed = entries.filter(e => e && e.enabled !== false && (typeof e.name !== 'string' || !e.name.trim()));
+      for (const e of malformed) {
+        warn(`portals.yml: an enabled entry has no name (careers_url: ${e.careers_url || 'none'}) — it cannot be provider-checked; give it a name`,
+             "add a name: field to that portals.yml entry, or set enabled: false");
+      }
 
-    for (const e of unknownProvider) {
-      error(`portals.yml: "${e.name}" sets an unknown provider — ${e.error}. The entry never scans (see providers/ for valid ids)`,
-            "correct the provider: value in portals.yml to an id from providers/, or remove the field to auto-detect");
+      for (const e of unknownProvider) {
+        error(`portals.yml: "${e.name}" sets an unknown provider — ${e.error}. The entry never scans (see providers/ for valid ids)`,
+              "correct the provider: value in portals.yml to an id from providers/, or remove the field to auto-detect");
+      }
+      for (const e of silent) {
+        warn(`portals.yml: "${e.name}" is enabled but no provider claims ${e.careers_url || 'its careers_url'} — scan.mjs skips it on every run without naming it (run node audit-portals.mjs)`,
+           "run node audit-portals.mjs for the per-entry diagnosis; fix the careers_url or set enabled: false");
+      }
+      if (silent.length === 0 && unknownProvider.length === 0 && malformed.length === 0) {
+        const enabled = entries.filter(e => e && e.enabled !== false).length;
+        ok(handoff.length > 0
+          ? `All ${enabled - handoff.length} scannable portals.yml entries resolve to a provider (${handoff.length} on websearch handoff)`
+          : `All ${enabled} enabled portals.yml entries resolve to a provider`);
+      }
+    } catch (err) {
+      // A check that could not run is a failed check, as for the sync check
+      // below: warn() leaves the exit code at 0, so a portals.yml that no longer
+      // parses read as a pass, and its unknown-provider errors went unreported.
+      error(`Portal coverage check could not run — portals.yml was NOT checked: ${err.message}`,
+           "check portals.yml parses as YAML and run node audit-portals.mjs for the underlying error");
     }
-    for (const e of silent) {
-      warn(`portals.yml: "${e.name}" is enabled but no provider claims ${e.careers_url || 'its careers_url'} — scan.mjs skips it on every run without naming it (run node audit-portals.mjs)`,
-         "run node audit-portals.mjs for the per-entry diagnosis; fix the careers_url or set enabled: false");
-    }
-    if (silent.length === 0 && unknownProvider.length === 0 && malformed.length === 0) {
-      const enabled = entries.filter(e => e && e.enabled !== false).length;
-      ok(handoff.length > 0
-        ? `All ${enabled - handoff.length} scannable portals.yml entries resolve to a provider (${handoff.length} on websearch handoff)`
-        : `All ${enabled} enabled portals.yml entries resolve to a provider`);
-    }
-  } catch (err) {
-    warn(`Portal coverage check could not run: ${err.message}`,
-         "check portals.yml parses as YAML and run node audit-portals.mjs for the underlying error");
   }
 }
+
+await checkPortalsCoverage();
 
 // --- Check 16: invisible control bytes already in tracker cells (#3892) ---
 // cell() in tracker-utils.mjs strips these on the way in, which stops new ones
@@ -811,6 +887,35 @@ if (jdArchiveMissing.length === 0 && jdArchiveReviewDue.length === 0 && jdArchiv
   ok(jdArchiveResult.reportsScanned === 0
     ? 'No reports yet — nothing to check for JD archives'
     : `All ${jdArchiveResult.reportsScanned} report(s) have an archived JD or a resolvable jds/ capture`);
+}
+
+// --- Check 18: output filename standard (#6667) ---
+// Soft only: names with no report number keep their legacy form and are not
+// judged. A name that starts with a report number is held to the standard.
+const outputNamesResult = checkOutputNames(join(CAREER_OPS, 'output'), REPORTS_DIR);
+for (const f of outputNamesResult.findings) warn(`output/${f.file}: ${f.message}`,
+  'run node check-output-names.mjs for details; see modes/pdf.md for the naming standard');
+if (outputNamesResult.findings.length === 0) {
+  ok(outputNamesResult.checked === 0
+    ? 'No report-numbered artifacts in output/ — nothing to check for the filename standard'
+    : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
+}
+
+// --- Check 19: row URL matches its linked report (#6061) ---
+// verify-tracker-url-match.mjs compares each row's URL cell with the **URL:**
+// header of the report it links; Check 3 only proves that report exists and
+// Check 9 only compares reports with each other. Error, as the script's own
+// exit 1 is: it flags only two distinct employer-controlled postings, and
+// skips aggregators, one-sided ?language=, missing URLs and a row that agrees
+// with one of its reports.
+const urlMatchResult = checkTrackerUrlMatch();
+for (const m of urlMatchResult.mismatches) error(
+  `#${m.num}: row URL names a different posting than its linked report ${m.reportFile}: row ${m.rowUrl}, report ${m.reportUrl}`,
+  'open both and correct the row URL cell or the report header (node verify-tracker-url-match.mjs --summary lists every mismatch)');
+if (urlMatchResult.mismatches.length === 0) {
+  ok(urlMatchResult.checked === 0
+    ? 'No rows with both a URL and a report link, nothing to compare'
+    : `No row URL disagrees with its linked report (${urlMatchResult.checked} row(s) checked)`);
 }
 
 // --- Summary ---

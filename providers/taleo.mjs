@@ -30,7 +30,11 @@ function parseUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const url = new URL(raw.trim());
-    if (url.protocol !== 'https:' || url.hostname.toLowerCase() === TALEO_BUSINESS_EDITION_HOST || !TALEO_HOST_RE.test(url.hostname)) return null;
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    if (url.port && url.port !== '443') return null;
+    const hostname = url.hostname.replace(/\.$/, '').toLowerCase();
+    if (hostname === TALEO_BUSINESS_EDITION_HOST || !TALEO_HOST_RE.test(hostname)) return null;
+    url.hostname = hostname;
     const match = url.pathname.match(SECTION_RE);
     if (!match) return null;
     return { url, section: match[1] };
@@ -44,6 +48,7 @@ function assertTaleoUrl(raw) {
 }
 
 function resolveBoard(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   for (const raw of [entry.api, entry.careers_url]) {
     const parsed = parseUrl(raw);
     if (parsed) return parsed;

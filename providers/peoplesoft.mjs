@@ -104,7 +104,7 @@
 // same convention as adp-workforcenow.mjs/vdab.mjs.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { htmlToText, DESCRIPTION_CAP } from './_html-to-text.mjs';
+import { htmlToText } from './_html-to-text.mjs';
 import { fetchResponseWithRetry, sleep, BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 
@@ -323,7 +323,7 @@ export function extractById(html, id) {
 export function extractTextById(html, id) {
   const raw = extractById(html, id);
   if (raw === null) return null;
-  return decodeEntities(raw.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(raw.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -701,8 +701,7 @@ export function parseJobDetail(html, expectedJobId) {
   const descriptionText = sections
     .map((s) => (s.label ? `${s.label}\n` : '') + s.text)
     .join('\n\n')
-    .trim()
-    .slice(0, DESCRIPTION_CAP);
+    .trim();
 
   return {
     valid: true,

@@ -8,7 +8,9 @@ import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
-import { cvUploadError, MAX_CV_SOURCE_CHARS } from "@/lib/cv/upload.mjs";
+import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
+import { cvUploadError, MAX_CV_SOURCE_CHARS, MAX_CV_UPLOAD_BYTES } from "@/lib/cv/upload.mjs";
+import { readBytesUpTo } from "@/lib/json-body";
 import { pdfText } from "@/lib/cv/pdf-text.mjs";
 import { cvOutputReader } from "@/lib/cv/ingest-output.mjs";
 
@@ -70,6 +72,15 @@ ${source}`;
 const TEXT_SRC = (t: string) => `SOURCE (the user's CV text or LaTeX source — convert it):\n"""\n${t}\n"""`;
 const FILE_SRC = (p: string) => `SOURCE: the user's CV is the file at this local path — READ it with your file/Read tool, then convert it:\n${p}`;
 
+// The body is read with a cap, so an oversized request is never held in full.
+// JSON text: MAX_CV_SOURCE_CHARS characters at up to six bytes each once
+// JSON-escaped, plus the CLI id. Upload: the 10 MB file rule plus room for the
+// multipart boundaries and the cliId field.
+const MAX_JSON_BODY_BYTES = 6 * MAX_CV_SOURCE_CHARS + 64 * 1024;
+const MAX_UPLOAD_BODY_BYTES = MAX_CV_UPLOAD_BYTES + 64 * 1024;
+const TOO_MUCH_TEXT = "That CV contains too much text. Upload a shorter CV.";
+const uploadTooLarge = () => Response.json({ error: "That file is too large. Choose a CV under 10 MB." }, { status: 413 });
+
 export async function POST(req: Request) {
   const ctype = req.headers.get("content-type") || "";
   let cliId = "";
@@ -79,14 +90,22 @@ export async function POST(req: Request) {
 
   try {
     if (ctype.includes("application/json")) {
-      const body = (await req.json()) as { text?: string; cliId?: string };
+      // Counted as it arrives: a body past the cap cannot hold an acceptable CV.
+      const raw = await readBytesUpTo(req, MAX_JSON_BODY_BYTES);
+      if (raw === null) return Response.json({ error: TOO_MUCH_TEXT }, { status: 413 });
+      const body = JSON.parse(new TextDecoder().decode(raw)) as { text?: string; cliId?: string };
       cliId = body.cliId || "";
       const text = (body.text || "").trim();
       if (!text) return Response.json({ error: "empty cv text" }, { status: 400 });
-      if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: "That CV contains too much text. Upload a shorter CV." }, { status: 413 });
+      if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: TOO_MUCH_TEXT }, { status: 413 });
       promptSource = TEXT_SRC(text);
     } else if (ctype.includes("multipart/form-data")) {
-      const form = await req.formData();
+      // Counted as it arrives and dropped past the 10 MB rule, as /api/jd/extract does.
+      const declared = Number(req.headers.get("content-length"));
+      if (Number.isFinite(declared) && declared > MAX_UPLOAD_BODY_BYTES) return uploadTooLarge();
+      const raw = await readBytesUpTo(req, MAX_UPLOAD_BODY_BYTES);
+      if (raw === null) return uploadTooLarge();
+      const form = await new Response(raw as BodyInit, { headers: { "content-type": ctype } }).formData();
       cliId = String(form.get("cliId") || "");
       const file = form.get("file");
       if (!(file instanceof File)) return Response.json({ error: "no file" }, { status: 400 });
@@ -102,7 +121,7 @@ export async function POST(req: Request) {
           const bytes = await file.arrayBuffer();
           const text = /\.pdf$/i.test(file.name) ? await pdfText(bytes) : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
           if (!text.trim() || text.includes("\0")) return Response.json({ error: "That file contains no readable CV text." }, { status: 400 });
-          if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: "That CV contains too much text. Upload a shorter CV." }, { status: 413 });
+          if (text.length > MAX_CV_SOURCE_CHARS) return Response.json({ error: TOO_MUCH_TEXT }, { status: 413 });
           promptSource = TEXT_SRC(text);
         } catch (error) {
           return Response.json({ error: error instanceof Error ? error.message : "Couldn't read that CV file." }, { status: 400 });
@@ -135,10 +154,10 @@ export async function POST(req: Request) {
   const substitution = cliSubstitutionNotice(resolved);
   const prompt = ingestPrompt(promptSource);
   const isClaude = cliId === "claude";
-  const args = isClaude
+  const buildArgs = (p: string) => isClaude
     ? [
         "-p",
-        prompt,
+        p,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -152,20 +171,38 @@ export async function POST(req: Request) {
         "--disallowedTools",
         ADVISOR_SCOPE.disallowed,
       ]
-    : spec.args(prompt);
+    : spec.args(p);
 
   let child;
+  let spill: ReturnType<typeof spillOversizedPrompt> | undefined;
   try {
+    // The prompt inlines the whole CV, up to MAX_CV_SOURCE_CHARS (60,000)
+    // characters. That passes the Windows command-line cap of 32,767 UTF-16
+    // units, and a CV in a script of three UTF-8 bytes a character passes the
+    // POSIX 128 KiB per-argument cap, so the spawn failed with an opaque
+    // ENAMETOOLONG or E2BIG. A launch that would not fit gets the prompt in a
+    // file under the data root (cwd) and a pointer in argv, as /api/run (#6743)
+    // and the apply planner (#7150) do. Every CLI here can read it: the scope
+    // this route grants includes Read, and Codex gets a read-only sandbox. A
+    // prompt that fits is passed as before.
+    spill = spillOversizedPrompt({
+      prompt,
+      buildArgs,
+      binPath,
+      fencing: { cliId, capabilities: CAPS.localReadOnly },
+      root: careerOpsRoot(),
+    });
     // Reads the CV and proposes; cannot write, and does not fetch — the
     // Claude branch denies WebFetch/WebSearch outright, so this is the strictest
     // record and Codex gets a true read-only sandbox.
     child = spawnHeadlessCli(
       binPath,
-      args,
+      spill.args,
       { cwd: careerOpsRoot(), env: process.env },
       { cliId, capabilities: CAPS.localReadOnly },
     );
   } catch (e) {
+    spill?.cleanup?.(); // the spilled prompt holds the CV too
     if (tempFile) cleanupTemp(tempFile); // never leak the CV temp if spawn throws sync
     return Response.json({ error: e instanceof Error ? e.message : "failed to start the CLI" }, { status: 500 });
   }
@@ -194,6 +231,7 @@ export async function POST(req: Request) {
           closed = true;
           if (killer) clearTimeout(killer);
           if (tempFile) cleanupTemp(tempFile);
+          spill?.cleanup?.();
           try {
             controller.close();
           } catch {
@@ -246,6 +284,7 @@ export async function POST(req: Request) {
         /* ignore */
       }
       if (tempFile) cleanupTemp(tempFile);
+      spill?.cleanup?.();
     },
   });
 

@@ -34,7 +34,7 @@ function countingFs({ maxRead = Infinity } = {}) {
           stats.bytes += r.bytesRead;
           return r;
         },
-        stat: () => h.stat(),
+        stat: (options) => h.stat(options),
         close: () => h.close(),
       };
     },
@@ -194,6 +194,55 @@ test("a file replaced by a larger one is read again from the start", async () =>
     const scanner = createUsageScanner({ root, now: () => NOW });
     assert.equal((await scanner.compute()).window5h.tokens, 20);
     // A new file (new inode) moved over the old one, longer than it was.
+    const replacement = join(root, "proj-a", "s1.jsonl.tmp");
+    writeFileSync(replacement, line(1, 1) + line(1, 1) + line(1, 1));
+    renameSync(replacement, file);
+    assert.equal((await scanner.compute()).window5h.tokens, 3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Two inodes measured on NTFS for a file and the one renamed over it. As
+// Numbers both round to 9007199255073780.
+const INO_A = 9007199255073779n;
+const INO_B = 9007199255073781n;
+
+// Gives each distinct file the next inode from `inos`, as a BigInt for a
+// bigint stat and as a Number otherwise, the way Node reports a real one.
+function inodeFs(inos) {
+  const given = new Map();
+  const relabel = (s, options) => {
+    const real = String(s.ino);
+    if (!given.has(real)) given.set(real, inos[given.size]);
+    s.ino = options?.bigint ? given.get(real) : Number(given.get(real));
+    return s;
+  };
+  return {
+    ...fsPromises,
+    async stat(p, options) {
+      return relabel(await fsPromises.stat(p, options), options);
+    },
+    async open(p, flags) {
+      const h = await fsPromises.open(p, flags);
+      return {
+        read: (...args) => h.read(...args),
+        stat: async (options) => relabel(await h.stat(options), options),
+        close: () => h.close(),
+      };
+    },
+  };
+}
+
+test("a replacement whose inode rounds to the old one as a Number is still a new file", async () => {
+  assert.notEqual(INO_A, INO_B);
+  assert.equal(Number(INO_A), Number(INO_B), "test premise: the two inodes collide as Numbers");
+  const root = setup();
+  try {
+    const file = join(root, "proj-a", "s1.jsonl");
+    writeFileSync(file, line(1, 10) + line(1, 10));
+    const scanner = createUsageScanner({ root, now: () => NOW, fs: inodeFs([INO_A, INO_B]) });
+    assert.equal((await scanner.compute()).window5h.tokens, 20);
     const replacement = join(root, "proj-a", "s1.jsonl.tmp");
     writeFileSync(replacement, line(1, 1) + line(1, 1) + line(1, 1));
     renameSync(replacement, file);

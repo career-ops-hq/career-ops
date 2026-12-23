@@ -134,7 +134,7 @@ Keep feedback tight. One or two things to sharpen per answer — not a full rewr
 
 ### Write Session Transcript
 
-After the summary, write a machine-readable session transcript to `interview-prep/sessions/{company-slug}-{role-slug}-{round}-{YYYY-MM-DD}.md` (use `practice` for the company/role slug if this wasn't a company-specific session). This is a structured record of the round for downstream analysis modes; the speaker-labelled turns let a consumer read either side without re-inferring who spoke. The full contract lives in `interview-prep/sessions/README.md`.
+After the summary, write a machine-readable session transcript to `interview-prep/sessions/{company-slug}-{role-slug}-{round}-{YYYY-MM-DD}.md` (use `practice` for the company/role slug if this wasn't a company-specific session). If that file already exists, do not overwrite it: add the next free counter (`-2`, `-3`, ...) before `.md`, as described in the README's "File names" section. This is a structured record of the round for downstream analysis modes; the speaker-labelled turns let a consumer read either side without re-inferring who spoke. The full contract lives in `interview-prep/sessions/README.md`.
 
 Format:
 
@@ -238,6 +238,16 @@ Mix in at least 2 situational / forward-looking questions from the set below —
 4. What does a high-performing team look like to you?
 5. Tell me about a time you simplified something complex.
 6. Tell me about a time you solved a problem that wasn't yours to solve.
+
+**First-job alternative for question 2.** Use this only when question 2 is a generated fallback (tier 3 above) and the candidate has no production example: `cv.md`, `article-digest.md` and the story bank show no shipped or professional work, or the candidate says so. Do not ask the candidate whether they lack one, and do not announce the swap. Ask this instead:
+
+> "Tell me about a time something you made or organized didn't work for the person who needed it. What first told you there was a problem?"
+
+After a complete answer, ask one follow-up in place of the "what changed" half of the original question:
+
+> "What did you change yourself, and how did you check whether it helped?"
+
+This keeps the original question's focus on noticing a failure and checking a change, and it accepts a lab, class project or volunteer example. Questions that came from `interview-prep/question-bank.md` or the role-specific prep file keep their original wording, because those are what the employer actually asked. Feedback follows the usual rules: the Reflection check still applies, and the stronger version uses only what the candidate said.
 
 ---
 

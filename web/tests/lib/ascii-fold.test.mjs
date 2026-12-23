@@ -20,6 +20,11 @@ const CASES = [
   // naive NFD-only mirror would get wrong.
   "Ørsted", "Æther", "Œuvre", "Straße", "Đorđević", "Łódź", "Þór", "Ðan",
   "Ħamrun", "Iğdır", "Ŋaro", "Ŧorp", "Kalaallit ĸ", "ſharp",
+  // Compatibility forms only NFKD folds: fullwidth letters and ligatures.
+  "ＮＴＴ Ｄａｔａ", "ﬃ",
+  // Compatibility forms with no case mapping at all: lowercase has to come
+  // AFTER NFKD, or these stay uppercase and the strip deletes them.
+  "\u{1D400}\u{1D402}\u{1D40C}\u{1D404} Corp", "\u{1D40A}\u{1D428}\u{1D425}\u{1D422}\u{1D427}",
   // No Latin content at all.
   "日本電産", "Яндекс", "Ελλάδα",
   // Plain ASCII must be untouched.

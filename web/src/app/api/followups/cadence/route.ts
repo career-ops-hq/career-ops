@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
+import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { atomicWriteWithBackup } from "@/lib/core/safe-write";
-import { getProfilePath } from "@/lib/core/profile-path.mjs";
+import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
+import { getProfilePath, coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { isMapping } from "@/lib/portals-config.mjs";
 import { firstProfileText, patchProfileText } from "@/lib/profile-yaml-edit.mjs";
 import { PROFILE_CADENCE_KEYS, type ProfileCadenceKey } from "@/lib/followups";
@@ -59,7 +60,7 @@ async function readCoreDefaults(): Promise<Partial<Record<ProfileCadenceKey, num
   const stdout = await new Promise<string>((resolve) => {
     // process.execPath + windowsHide: see api/doctor/route.ts — a stale inherited
     // console kills every child with 0xC0000142 on Windows; never inherit one.
-    execFile(process.execPath, [script, "--json"], { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 12_000, windowsHide: true }, (_e, out) =>
+    execFile(process.execPath, [script, "--json"], { cwd: resolveCodeRoot(process.cwd(), process.env), env: coreProfileEnv(careerOpsRoot()), timeout: 12_000, windowsHide: true }, (_e, out) =>
       resolve(out || ""),
     );
   });
@@ -88,7 +89,19 @@ async function readCoreDefaults(): Promise<Partial<Record<ProfileCadenceKey, num
   }
 }
 
-export async function GET() {
+// Matches positiveInteger in followup-cadence.mjs. A string has to be the
+// whole token ("12", "+12"). "10.5", "10 days", and "0x10" are not numbers
+// this cadence uses. parseInt accepts all three.
+function wholeCadenceNumber(value: unknown): number | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\+?\d+$/.test(trimmed)) return null;
+    value = Number(trimmed);
+  }
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export async function GET(req?: Request) {
   const file = getProfilePath(careerOpsRoot());
   const overrides: Partial<Record<ProfileCadenceKey, number>> = {};
   let enabled = true;
@@ -109,7 +122,7 @@ export async function GET() {
     revision = textRevision(raw);
     let profile: Record<string, unknown> = {};
     try {
-      const parsed = yaml.load(raw);
+      const parsed = loadYaml(raw);
       // A list or a single value is not a profile. Defaults here would look
       // like the saved cadence, and a later save is refused anyway.
       if (!isMapping(parsed)) {
@@ -124,9 +137,13 @@ export async function GET() {
     enabled = followupsEnabledFromProfile(profile);
     const source = isObj(profile.followup_cadence) ? profile.followup_cadence : {};
     for (const key of PROFILE_CADENCE_KEYS) {
-      const n = Number.parseInt(String(source[key]), 10);
-      if (Number.isFinite(n) && n >= 0) overrides[key] = n;
+      const n = wholeCadenceNumber(source[key]);
+      if (n !== null) overrides[key] = n;
     }
+  }
+  // Ask only needs the switch. Avoid spawning the cadence CLI during navigation.
+  if (req && new URL(req.url).searchParams.get("only") === "enabled") {
+    return Response.json({ enabled });
   }
   const defaults = await readCoreDefaults();
   // `defaultsAvailable: false` tells the form to render its placeholders as
@@ -142,8 +159,10 @@ export async function POST(req: Request) {
   const cadence: Record<string, number> = {};
   for (const key of PROFILE_CADENCE_KEYS) {
     if (body[key] == null) continue;
-    const n = Number.parseInt(String(body[key]), 10);
-    if (!Number.isInteger(n) || n < 0) {
+    // Same rule as positiveInteger in followup-cadence.mjs. parseInt("10.5")
+    // is 10 and parseInt("0x10") is 0, and a saved 0 marks a reply due now.
+    const n = wholeCadenceNumber(body[key]);
+    if (n === null) {
       return Response.json({ error: `${key} must be a non-negative integer` }, { status: 400 });
     }
     cadence[key] = n;
@@ -166,7 +185,7 @@ export async function POST(req: Request) {
     // First create: seed from the example so we never leave a cadence-only profile.
     try {
       source = firstProfileText(fs.readFileSync(path.join(resolveCodeRoot(process.cwd(), process.env), "config", "profile.example.yml"), "utf8"));
-      const seeded = yaml.load(source);
+      const seeded = loadYaml(source);
       base = isObj(seeded) ? seeded : {};
     } catch {
       source = "";
@@ -179,7 +198,7 @@ export async function POST(req: Request) {
     try {
       source = fs.readFileSync(file, "utf8");
       currentRevision = textRevision(source);
-      parsed = yaml.load(source);
+      parsed = loadYaml(source);
     } catch {
       return Response.json({ error: "config/profile.yml exists but could not be read as YAML — refusing to overwrite it." }, { status: 409 });
     }
@@ -216,7 +235,7 @@ export async function POST(req: Request) {
     // included, stays as the user wrote it (#5662). A shape the line edit
     // cannot place falls back to yaml.dump; the backup holds the prior bytes.
     text = patchProfileText(source, patch, merged) ?? yaml.dump(merged, { lineWidth: 100, noRefs: true });
-    atomicWriteWithBackup(file, text);
+    atomicWriteWithBackup(resolveUserFileWriteTarget(file), text);
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : "write failed" }, { status: 500 });
   }

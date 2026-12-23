@@ -13,7 +13,7 @@ const TRANSIENT = 'transient';
 try {
   const workdayModule = await import(pathToFileURL(join(ROOT, 'providers/workday.mjs')).href);
   const workday = workdayModule.default;
-  const { parseWorkdayResponse, workdayDedupKey } = workdayModule;
+  const { parseWorkdayResponse, workdayDedupKey, normalizeWorkdaySearchTerms, resolveWorkdaySearchTerms, isLocationCountPlaceholder } = workdayModule;
 
   // dedupKey (#3439) — one requisition served under several sites of the same
   // tenant must collapse to one key; different tenants/instances must not.
@@ -489,6 +489,52 @@ try {
   if (noLocParsed[2]?.location === 'Remote, Hungary') pass('parseWorkdayResponse prefers locationsText over URL path when present');
   else fail(`parseWorkdayResponse locationsText priority: expected "Remote, Hungary", got ${JSON.stringify(noLocParsed[2]?.location)}`);
 
+  // "<City> Area" (Workday's wording for a town's catchment) names the town; the suffix is dropped
+  // from the URL-path fallback ("Santiago-De-Quertaro_Area") and from locationsText ("Getafe Area"),
+  // but a region that merely ends in "Area" ("San Francisco Bay Area") is left alone.
+  const areaJson = {
+    jobPostings: [
+      { title: 'A', externalPath: '/job/Santiago-De-Quertaro_Area/A_JR1' },
+      { title: 'B', externalPath: '/job/Kuala-Lumpur-Area/B_JR2', locationsText: 'Kuala Lumpur Area' },
+      { title: 'C', externalPath: '/job/Getafe-Area/C_JR3', locationsText: 'Getafe Area' },
+      { title: 'D', externalPath: '/job/San-Francisco-Bay-Area/D_JR4', locationsText: 'San Francisco Bay Area' },
+      { title: 'E', externalPath: '/job/Greater-Boston-Area/E_JR5' },
+    ],
+  };
+  const areaParsed = parseWorkdayResponse(areaJson, noLocEntry).map((j) => j.location);
+  const areaWant = ['Santiago De Quertaro', 'Kuala Lumpur', 'Getafe', 'San Francisco Bay Area', 'Greater Boston Area'];
+  if (JSON.stringify(areaParsed) === JSON.stringify(areaWant)) pass('parseWorkdayResponse reads "<City> Area" as the named place and keeps regions');
+  else fail(`parseWorkdayResponse area suffix: expected ${JSON.stringify(areaWant)}, got ${JSON.stringify(areaParsed)}`);
+
+  // Filters read job.location — the same field the suffix drop writes; there is no separate
+  // display field to keep the raw wording in. Matching is substring-based, so a plain city
+  // allow/block entry decides a "<City> Area" posting the same before and after the drop:
+  // "Getafe" matched "Getafe Area" as a substring, and still matches "Getafe".
+  {
+    const { buildLocationFilter } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const getafe = parseWorkdayResponse(areaJson, noLocEntry)[2];
+    const passes = (cfg) => buildLocationFilter(cfg)(getafe.location, getafe.url, getafe.title, getafe);
+    if (passes({ allow: ['Getafe'] }) && !passes({ block: ['Getafe'] }) && passes({ block: ['Madrid'] })) pass('location_filter city entries decide a "<City> Area" posting the same after the Area-suffix drop');
+    else fail(`location_filter on a "<City> Area" posting: allow Getafe / block Getafe / block Madrid -> ${passes({ allow: ['Getafe'] })}/${passes({ block: ['Getafe'] })}/${passes({ block: ['Madrid'] })}`);
+  }
+
+  // Underscore slugs name a region the same way as hyphenated ones, a hostile separator run is
+  // scanned in linear time, and a non-string locationsText skips to the path instead of throwing.
+  const weirdParsed = parseWorkdayResponse({
+    jobPostings: [
+      { title: 'F', externalPath: '/job/Greater_Boston_Area/F_JR6' },
+      { title: 'G', externalPath: '/job/Getafe-Area/G_JR7', locationsText: { toString: null } },
+      { title: 'H', externalPath: '/job/Getafe-Area/H_JR8', locationsText: 42 },
+    ],
+  }, noLocEntry).map((j) => j.location);
+  if (JSON.stringify(weirdParsed) === JSON.stringify(['Greater Boston Area', 'Getafe', 'Getafe'])) pass('parseWorkdayResponse keeps an underscore region and falls back to the path on a non-string locationsText');
+  else fail(`parseWorkdayResponse weird locations: got ${JSON.stringify(weirdParsed)}`);
+  const sepT0 = Date.now();
+  const sepRun = `City${' '.repeat(40000)}X`;
+  const sepOut = workdayModule.stripAreaSuffix(sepRun) === sepRun && workdayModule.stripAreaSuffix(`City${' '.repeat(40000)}Area`) === 'City';
+  if (sepOut && Date.now() - sepT0 < 500) pass('stripAreaSuffix is linear on a long separator run');
+  else fail(`stripAreaSuffix separator run: ok=${sepOut} took ${Date.now() - sepT0}ms`);
+
   // parseWorkdayResponse — malformed percent-encoding in the URL path segment
   // must not throw (decodeURIComponent) and must not abort processing of
   // other job records in the same response.
@@ -577,6 +623,33 @@ try {
     pass('workday.fetch() warns (console.error) when the cap truncates real results');
   } else {
     fail(`workday fetch cap: expected a truncation warning, got ${JSON.stringify(capturedWarnings)}`);
+  }
+  if (fetchedHugeWorkday.truncated?.reason === 'page-cap' && fetchedHugeWorkday.truncated?.fetched === 2000
+    && fetchedHugeWorkday.truncated?.total === 1_000_000 && fetchedHugeWorkday.workdayTruncated === undefined) {
+    pass('workday.fetch() marks a page-capped board with jobs.truncated, leaving workdayTruncated (retry hint) unset');
+  } else {
+    fail(`workday cap flag: truncated=${JSON.stringify(fetchedHugeWorkday.truncated)} workdayTruncated=${fetchedHugeWorkday.workdayTruncated}`);
+  }
+  {
+    const page = () => ({ total: 1_000_000, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) });
+    const { result: probed, errors: probeWarnings } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, max_pages: 1 }, { ...mkWorkdayCtx(async () => page()), maxPages: 1 }));
+    !probed.truncated && !probeWarnings.some((w) => /truncated at/.test(w))
+      ? pass('workday.fetch() neither flags nor warns on a probe when entry and probe caps are both 1')
+      : fail(`workday probe with max_pages 1: truncated=${JSON.stringify(probed.truncated)} warnings=${JSON.stringify(probeWarnings)}`);
+    // No total and a short first page under max_pages: 1 is the natural end.
+    const { result: short, errors: shortWarnings } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, max_pages: 1 }, mkWorkdayCtx(async () => ({ jobPostings: Array.from({ length: 5 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) }))));
+    short.length === 5 && !short.truncated && !shortWarnings.some((w) => /truncated at/.test(w))
+      ? pass('workday.fetch() treats a short last page as complete even at max_pages (no flag, no warning)')
+      : fail(`workday short page at cap: ${short.length} jobs, truncated=${JSON.stringify(short.truncated)} warnings=${JSON.stringify(shortWarnings)}`);
+    const { result: exact } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, max_pages: 2 }, mkWorkdayCtx(async () => ({ ...page(), total: 40 }))));
+    // total === max_pages x 20 is what Workday's server clamp reports, so a
+    // full walk to it cannot be told from a clamped one: it stays marked.
+    exact.length === 40 && exact.truncated?.reason === 'page-cap' && exact.truncated?.total === 40
+      ? pass('workday.fetch() keeps a board whose total equals max_pages x 20 marked (indistinguishable from a server clamp)')
+      : fail(`workday exact-cap board: ${exact.length} jobs, truncated=${JSON.stringify(exact.truncated)}`);
   }
 
   // Which cap warning fires is keyed on ENTRY PROVENANCE, not on the date
@@ -793,8 +866,8 @@ try {
   }
 
   // fetch() retry — a hostile or misconfigured Retry-After (e.g. 86400s = a
-  // full day) must not be honored verbatim: it's clamped to
-  // RETRY_MAX_DELAY_MS * 4 (32s) so a single bad header can't stall a
+  // full day) must not be honored verbatim: a 429 is clamped to the rate-limit
+  // ladder's maxDelayMs * 2 (60s) so a single bad header can't stall a
   // tenant's fetch indefinitely, defeating the point of a bounded backoff.
   let hostileRetrySleepCalls = [];
   let hostileRetryAttempts = 0;
@@ -804,10 +877,52 @@ try {
     if (hostileRetryAttempts === 1) { const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '86400'; throw err; }
     return { total: 0, jobPostings: [] };
   }, { sleep: async (ms) => { hostileRetrySleepCalls.push(ms); } }));
-  if (hostileRetrySleepCalls[0] === 32_000) {
-    pass('workday.fetch() clamps an oversized Retry-After to RETRY_MAX_DELAY_MS * 4');
+  if (hostileRetrySleepCalls[0] === 60_000) {
+    pass('workday.fetch() clamps an oversized 429 Retry-After to 60 s');
   } else {
-    fail(`workday retry-after clamp: expected 32000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+    fail(`workday retry-after clamp: expected 60000ms, got ${JSON.stringify(hostileRetrySleepCalls)}`);
+  }
+
+  // A burst of 429s without Retry-After walks the slower rate-limit ladder
+  // (6 retries, 2 s doubling, 30 s cap) instead of giving up after 4 quick tries.
+  {
+    const sleeps = [];
+    let attempts = 0;
+    const entry = { name: 'BurstCo', careers_url: 'https://burstco.wd1.myworkdayjobs.com/careers' };
+    const jobs = await workday.fetch(entry, mkWorkdayCtx(async () => {
+      attempts++;
+      if (attempts <= 6) { const err = new Error('HTTP 429'); err.status = 429; throw err; }
+      return { total: 1, jobPostings: [{ title: 'After Burst', externalPath: '/job/board/after-burst' }] };
+    }, { sleep: async (ms) => { sleeps.push(ms); } }));
+    const backoffs = sleeps.filter((ms) => ms >= 1000);
+    const doubling = backoffs.length === 6 && backoffs.every((ms, i) => ms >= Math.min(2000 * 2 ** i, 29_750) && ms <= Math.min(2000 * 2 ** i, 29_750) + 250);
+    if (attempts === 7 && jobs.length === 1 && doubling) {
+      pass('workday.fetch() rides out six 429s with exponential backoff (2 s doubling to a 30 s cap)');
+    } else {
+      fail(`workday 429 ladder: attempts=${attempts}, jobs=${jobs.length}, sleeps=${JSON.stringify(sleeps)}`);
+    }
+  }
+
+  // Two boards on the same tenant never have requests in flight together, and
+  // a request backing off after a 429 keeps the tenant's other requests waiting.
+  {
+    let inFlight = 0;
+    let peak = 0;
+    const order = [];
+    const ctx = mkWorkdayCtx(async (_url, opts) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      const body = JSON.parse(opts.body);
+      order.push(body.searchText || 'all');
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { total: 1, jobPostings: [{ title: `Job ${order.length}`, externalPath: `/job/board/j${order.length}` }] };
+    });
+    const a = { name: 'SameTenant A', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    const b = { name: 'SameTenant B', careers_url: 'https://sametenant.wd1.myworkdayjobs.com/careers' };
+    await Promise.all([workday.fetch(a, ctx), workday.fetch(b, ctx)]);
+    if (peak === 1) pass('workday.fetch() keeps one request in flight per tenant across concurrent boards');
+    else fail(`per-tenant concurrency: peak ${peak} concurrent requests to one tenant`);
   }
 
   // fetch() retry — a non-retryable 4xx (e.g. malformed request) breaks
@@ -853,6 +968,19 @@ try {
   }
   if (deadFetchTextOpts?.redirect === 'manual') pass('workday.fetch() passes redirect:"manual" on the careers-page confirmation fetch (inspects Location, never follows it — SSRF guard)');
   else fail(`workday dead-tenant confirmation fetch: expected redirect:"manual", got ${JSON.stringify(deadFetchTextOpts)}`);
+
+  // The keyword path keeps the same dead-board relabel: the first keyword's
+  // failure must still confirm the careers page, not surface a raw 422.
+  try {
+    await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(
+      async () => { const err = new Error('HTTP 422'); err.status = 422; throw err; },
+      { fetchText: async () => '<script>window.location.href = "https://community.workday.com/maintenance-page";</script>' },
+    ));
+    fail('workday.fetch() should have thrown for a confirmed-dead tenant on the keyword path');
+  } catch (err) {
+    if (err.status === 404) pass('workday.fetch() relabels a dead tenant as a synthetic 404 on the keyword path too');
+    else fail(`workday keyword dead-tenant relabel: expected status 404, got ${JSON.stringify(err.status)}`);
+  }
 
   // fetch() dead-board detection — a page-0 401/403 followed by a careers
   // page redirecting to Workday's own outage page is also relabeled as a
@@ -958,6 +1086,8 @@ try {
   const wideSinceMs = nowMs - WIDE_SINCE_DAYS * 86_400_000;
   let wideRequests = 0;
   const wideJobs = await workday.fetch(entry, mkWorkdayCtx(async (_url, opts) => {
+    // A single-location "30+" posting is dated from its detail document; only list pages count here.
+    if (!opts?.body) return {};
     wideRequests++;
     const body = JSON.parse(opts.body);
     if (body.offset === 0) {
@@ -1134,6 +1264,290 @@ try {
     pass('workday.fetch() stays silent (no truncation warning) under the liveness probe cap');
   } else {
     fail(`workday probe should emit no warning, got: ${JSON.stringify(probeWarnings)}`);
+  }
+
+  // isLocationCountPlaceholder — the search-endpoint rollup shape that hides
+  // the real multi-location list (verified live: a multi-state bank posting).
+  const placeholderCases = [
+    ['6 Locations', true],
+    ['1 Location', true],
+    ['2 locations', true],
+    ['  3  Locations ', true],
+    ['Chicago, IL', false],
+    ['Green Bay, WI; Chicago, IL', false],
+    ['', false],
+    [undefined, false],
+    [null, false],
+    ['Locations', false], // no leading count — not the rollup shape
+  ];
+  let placeholderFails = 0;
+  for (const [input, expected] of placeholderCases) {
+    const got = isLocationCountPlaceholder(input);
+    if (got !== expected) {
+      placeholderFails++;
+      fail(`isLocationCountPlaceholder(${JSON.stringify(input)}) = ${got}, expected ${expected}`);
+    }
+  }
+  if (placeholderFails === 0) pass('isLocationCountPlaceholder classifies all cases correctly');
+
+  // enrichLocation — the multi-location rollup case (a multi-state bank posting shape).
+  // Detail endpoint = origin + /wday/cxs/{tenant}/{site} + externalPath, GET,
+  // jobPostingInfo.location + jobPostingInfo.additionalLocations.
+  const rollupJob = {
+    title: 'Risk Manager - Example Team',
+    url: 'https://examplebank.wd1.myworkdayjobs.com/external_careers/job/WI-Green-Bay/Risk-Manager---Example-Team_JR100001',
+    company: 'Example Bank',
+    location: '6 Locations',
+  };
+  let enrichRequests = 0;
+  let enrichRequestedUrl = null;
+  await workday.enrichLocation(rollupJob, mkWorkdayCtx(async (url) => {
+    enrichRequests++;
+    enrichRequestedUrl = url;
+    return {
+      jobPostingInfo: {
+        location: 'WI Green Bay',
+        additionalLocations: ['MN Minneapolis', 'NE Omaha', 'WI Milwaukee', 'IL Chicago', 'WI Stevens Point'],
+      },
+    };
+  }));
+  if (enrichRequests === 1 && enrichRequestedUrl === 'https://examplebank.wd1.myworkdayjobs.com/wday/cxs/examplebank/external_careers/job/WI-Green-Bay/Risk-Manager---Example-Team_JR100001') {
+    pass('workday.enrichLocation() fetches the CXS detail endpoint derived from job.url');
+  } else {
+    fail(`enrichLocation detail request: requests=${enrichRequests}, url=${JSON.stringify(enrichRequestedUrl)}`);
+  }
+  if (rollupJob.location === 'WI Green Bay · MN Minneapolis · NE Omaha · WI Milwaukee · IL Chicago · WI Stevens Point'
+      && rollupJob.location.includes('IL Chicago')) {
+    pass('workday.enrichLocation() replaces the "N Locations" placeholder with the real joined list, including Chicago');
+  } else {
+    fail(`enrichLocation result location = ${JSON.stringify(rollupJob.location)}`);
+  }
+
+  // enrichLocation — a job that already has a real (non-placeholder) single
+  // location must NOT trigger a detail-page fetch at all.
+  const singleLocJob = {
+    title: 'Software Engineer',
+    url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Austin-TX/Software-Engineer_JR999',
+    company: 'Acme',
+    location: 'Austin, TX',
+  };
+  let singleLocRequests = 0;
+  await workday.enrichLocation(singleLocJob, mkWorkdayCtx(async () => {
+    singleLocRequests++;
+    return { jobPostingInfo: { location: 'Austin, TX', additionalLocations: [] } };
+  }));
+  if (singleLocRequests === 0 && singleLocJob.location === 'Austin, TX') {
+    pass('workday.enrichLocation() no-ops (no detail fetch) for a job that already has a real location');
+  } else {
+    fail(`enrichLocation should skip a real location: requests=${singleLocRequests}, location=${JSON.stringify(singleLocJob.location)}`);
+  }
+
+  // enrichLocation — a detail-page failure leaves the placeholder location
+  // unchanged (the caller's try/catch policy; this pins that a rejection
+  // propagates rather than being silently swallowed inside the provider).
+  const failJob = { title: 'X', url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Multi/X_JR1', location: '3 Locations' };
+  let enrichThrew = false;
+  const failLog = await captureConsoleErrors(async () => {
+    try {
+      const err = new Error('forbidden');
+      err.status = 403;
+      await workday.enrichLocation(failJob, mkWorkdayCtx(async () => { throw err; }));
+    } catch {
+      enrichThrew = true;
+    }
+  });
+  if (!enrichThrew && failJob.location === '3 Locations' && failJob.locationUnresolved === true
+      && failLog.errors.some((line) => line.includes('status 403'))) {
+    pass('workday.enrichLocation() logs the status, flags the posting unresolved, and leaves the placeholder unchanged');
+  } else {
+    fail(`enrichLocation failure handling: threw=${enrichThrew}, location=${JSON.stringify(failJob.location)}, flag=${failJob.locationUnresolved}, log=${JSON.stringify(failLog.errors)}`);
+  }
+
+  // A multi-location posting that is already flagged costs no second request.
+  let flaggedRequests = 0;
+  await workday.enrichLocation({ ...failJob, locationUnresolved: true }, mkWorkdayCtx(async () => { flaggedRequests++; return {}; }));
+  if (flaggedRequests === 0) pass('workday.enrichLocation() spends no extra request on an already-unresolved posting');
+  else fail(`enrichLocation re-fetched an unresolved posting: ${flaggedRequests}`);
+
+  // enrichLocation — a health probe (ctx.maxPages) spends no detail request.
+  const enrichProbeJob = { title: 'Z', url: 'https://acme.wd12.myworkdayjobs.com/acme-jobs/job/Multi/Z_JR2', location: '4 Locations' };
+  let enrichProbeRequests = 0;
+  await workday.enrichLocation(enrichProbeJob, mkWorkdayCtx(async () => { enrichProbeRequests++; return {}; }, { maxPages: 1 }));
+  if (enrichProbeRequests === 0 && enrichProbeJob.location === '4 Locations' && enrichProbeJob.locationUnresolved === undefined) {
+    pass('workday.enrichLocation() makes no detail request during a health probe');
+  } else {
+    fail(`enrichLocation during a probe: requests=${enrichProbeRequests}, location=${JSON.stringify(enrichProbeJob.location)}, flag=${enrichProbeJob.locationUnresolved}`);
+  }
+
+  // enrichLocation — a job.url that doesn't match the Workday CXS shape (e.g.
+  // a malformed or non-Workday URL) must no-op rather than throw.
+  const badUrlJob = { title: 'Y', url: 'not-a-url', location: '2 Locations' };
+  let badUrlThrew = false;
+  try {
+    await workday.enrichLocation(badUrlJob, mkWorkdayCtx(async () => { throw new Error('should not be called'); }));
+  } catch {
+    badUrlThrew = true;
+  }
+  if (!badUrlThrew && badUrlJob.location === '2 Locations') {
+    pass('workday.enrichLocation() no-ops on an unresolvable job.url instead of throwing');
+  } else {
+    fail(`enrichLocation bad-url handling: threw=${badUrlThrew}, location=${JSON.stringify(badUrlJob.location)}`);
+  }
+
+  // Per-tenant retry budget: a tenant that keeps answering 429 is skipped for
+  // the run once its backoff budget is spent, with one warning, and later
+  // calls for it make no requests.
+  {
+    workdayModule.resetWorkdayRetryBudgets();
+    const budgetEntry = { name: 'BudgetCo', careers_url: 'https://budgetco.wd5.myworkdayjobs.com/careers' };
+    let budgetCalls = 0;
+    const slept = [];
+    const always429 = async () => { budgetCalls++; const err = new Error('HTTP 429'); err.status = 429; err.retryAfter = '60'; throw err; };
+    const ctxBudget = mkWorkdayCtx(always429, { sleep: async (ms) => { slept.push(ms); } });
+    const { errors } = await captureConsoleErrors(async () => {
+      for (let i = 0; i < 3; i++) {
+        try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* terminal failure is fine */ }
+      }
+    });
+    const spent = slept.reduce((a, b) => a + b, 0);
+    const callsAfterFirst = budgetCalls;
+    if (spent <= workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS && spent > 0) pass('workday retry backoff stays within the per-tenant budget');
+    else fail(`workday retry budget: slept ${spent} ms, budget ${workdayModule.WORKDAY_TENANT_RETRY_BUDGET_MS}`);
+    if (errors.filter(w => /budgetco\.wd5\.myworkdayjobs\.com skipped for the rest of this run/.test(w)).length === 1) {
+      pass('workday logs one skip warning when a tenant exhausts its retry budget');
+    } else {
+      fail(`workday skip warning: ${JSON.stringify(errors)}`);
+    }
+    try { await workday.fetch(budgetEntry, ctxBudget); } catch { /* skipped tenant */ }
+    if (budgetCalls === callsAfterFirst) pass('workday makes no further requests to a tenant skipped for the run');
+    else fail(`workday skipped tenant still fetched: ${budgetCalls - callsAfterFirst} extra calls`);
+    workdayModule.resetWorkdayRetryBudgets();
+  }
+
+  // Explicit keyword search (#8477): each keyword is one CXS searchText query,
+  // the union is deduped on the posting URL, and the result declares the
+  // query scope so scan.mjs can report it as keyword-scoped.
+  {
+    const normalized = normalizeWorkdaySearchTerms([' Engineer ', 'engineer', '', 42, 'Data']);
+    if (JSON.stringify(normalized) === JSON.stringify(['Engineer', 'Data'])) {
+      pass('normalizeWorkdaySearchTerms() trims, drops non-strings/empty, and dedupes case-insensitively');
+    } else {
+      fail(`normalizeWorkdaySearchTerms() = ${JSON.stringify(normalized)}`);
+    }
+    if (JSON.stringify(resolveWorkdaySearchTerms({ keywords: ['Engineer', 'ENGINEER', 'Data'] })) === JSON.stringify(['Engineer', 'Data'])) {
+      pass('resolveWorkdaySearchTerms() reads and normalizes entry.keywords');
+    } else {
+      fail('resolveWorkdaySearchTerms() did not normalize entry.keywords');
+    }
+
+    const bodies = [];
+    const keywordJobs = await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async (_url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return {
+        total: 2,
+        jobPostings: [
+          { title: 'Platform Engineer', externalPath: '/job/USA/Platform-Engineer_R1' },
+          { title: 'Data Engineer', externalPath: '/job/USA/Data-Engineer_R2' },
+        ],
+      };
+    }));
+    const sent = bodies.map((body) => body.searchText);
+    if (JSON.stringify(sent) === JSON.stringify(['Engineer', 'Data']) && keywordJobs.length === 2) {
+      pass('workday.fetch() sends one searchText query per keyword and dedupes overlapping results');
+    } else {
+      fail(`keyword search: searchText=${JSON.stringify(sent)}, jobs=${keywordJobs.length}`);
+    }
+    if (JSON.stringify(keywordJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer', 'Data'] })) {
+      pass('workday.fetch() marks keyword results with queryScope keywords');
+    } else {
+      fail(`keyword queryScope: ${JSON.stringify(keywordJobs.queryScope)}`);
+    }
+
+    const noKeywordBodies = [];
+    await workday.fetch({ ...entry, keywords: [] }, mkWorkdayCtx(async (_url, opts) => {
+      noKeywordBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R3' }] };
+    }));
+    if (noKeywordBodies.length === 1 && noKeywordBodies[0].searchText === '') {
+      pass('workday.fetch() keeps the blind whole-board walk when keywords is empty');
+    } else {
+      fail(`empty keywords body: ${JSON.stringify(noKeywordBodies.map((b) => b.searchText))}`);
+    }
+
+    let probeBodies = 0;
+    const probeKeywordJobs = await workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async (_url, opts) => {
+      probeBodies++;
+      if (JSON.parse(opts.body).offset > 0) throw new Error('probe budget: no second page');
+      return { total: 100, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Engineer ${i}`, externalPath: `/job/USA/Engineer_${i}` })) };
+    }, { maxPages: 1 }));
+    if (probeBodies === 1 && probeKeywordJobs.length === 20 && probeKeywordJobs.queryScope === undefined) {
+      pass('workday.fetch() does not fan out keywords under ctx.maxPages=1');
+    } else {
+      fail(`keyword probe: requests=${probeBodies}, jobs=${probeKeywordJobs?.length}, scope=${JSON.stringify(probeKeywordJobs?.queryScope)}`);
+    }
+
+    let keywordCalls = 0;
+    const { result: partialKeywordJobs, errors: keywordWarnings } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, keywords: ['Engineer', 'Data'] }, mkWorkdayCtx(async () => {
+        keywordCalls++;
+        if (keywordCalls === 2) {
+          const err = new Error('keyword query failed');
+          err.status = 400; // non-retryable, so fetchJsonWithRetry does not turn it into a success
+          throw err;
+        }
+        return { total: 1, jobPostings: [{ title: 'Platform Engineer', externalPath: '/job/USA/Platform-Engineer_R4' }] };
+      })));
+    if (partialKeywordJobs.length === 1 && partialKeywordJobs.truncated?.reason === 'fetch-error'
+      && JSON.stringify(partialKeywordJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer'] })
+      && keywordWarnings.some((w) => /keyword "Data" failed/.test(String(w)))) {
+      pass('workday.fetch() keeps earlier keyword results and marks a later keyword failure partial');
+    } else {
+      fail(`partial keyword fetch: jobs=${partialKeywordJobs.length}, truncated=${JSON.stringify(partialKeywordJobs.truncated)}, scope=${JSON.stringify(partialKeywordJobs.queryScope)}`);
+    }
+
+    const singleTermBodies = [];
+    const singleTermJobs = await workday.fetch({ ...entry, keywords: ['Engineer'] }, mkWorkdayCtx(async (_url, opts) => {
+      singleTermBodies.push(JSON.parse(opts.body));
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R4' }] };
+    }));
+    if (JSON.stringify(singleTermBodies.map((body) => body.searchText)) === JSON.stringify(['Engineer'])
+      && JSON.stringify(singleTermJobs.queryScope) === JSON.stringify({ config: 'keywords', queries: ['Engineer'] })) {
+      pass('workday.fetch() sends a single keyword through the existing split path and still marks queryScope');
+    } else {
+      fail(`single keyword: searchText=${JSON.stringify(singleTermBodies.map((body) => body.searchText))}, scope=${JSON.stringify(singleTermJobs.queryScope)}`);
+    }
+
+    let capBodies = 0;
+    const { result: capJobs, errors: capWarnings } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, keywords: ['Engineer', 'Data'], max_pages: 1 }, mkWorkdayCtx(async (_url, opts) => {
+        capBodies++;
+        const searchText = JSON.parse(opts.body).searchText;
+        return {
+          total: 40,
+          jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `${searchText} ${i}`, externalPath: `/job/USA/${searchText}-${i}` })),
+        };
+      })));
+    if (capBodies === 2 && capJobs.truncated?.reason === 'page-cap' && capJobs.length === 40
+      && capJobs.queryScope?.queries.length === 2
+      && capWarnings.some((w) => /keyword "Engineer" truncated at max_pages=1/.test(String(w)))) {
+      pass('workday.fetch() marks a multi-keyword page cap partial and keeps every keyword result');
+    } else {
+      fail(`multi-keyword cap: calls=${capBodies}, jobs=${capJobs.length}, truncated=${JSON.stringify(capJobs.truncated)}, warnings=${JSON.stringify(capWarnings)}`);
+    }
+
+    const sixTerms = ['a', 'b', 'c', 'd', 'e', 'f'];
+    let budgetCalls = 0;
+    const budgetJobs = await workday.fetch({ ...entry, keywords: sixTerms, max_pages: 1 }, mkWorkdayCtx(async () => {
+      budgetCalls++;
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R5' }] };
+    }));
+    if (budgetCalls === 5 && budgetJobs.truncated?.reason === 'page-budget'
+      && budgetJobs.queryScope?.queries.length === 5
+      && budgetJobs.workdayTruncated === 'structural') {
+      pass('workday.fetch() shares pageBudget across keywords and marks the unqueried tail');
+    } else {
+      fail(`keyword page budget: calls=${budgetCalls}, truncated=${JSON.stringify(budgetJobs.truncated)}, scope=${JSON.stringify(budgetJobs.queryScope)}, workdayTruncated=${budgetJobs.workdayTruncated}`);
+    }
   }
 
 } catch (e) {

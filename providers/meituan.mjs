@@ -3,6 +3,7 @@
 
 import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
 
 // Meituan careers provider — posts to the public zhaopin.meituan.com JSON API
 // (no auth, no browser, no special headers). Verified 2026-07 by capturing the
@@ -74,9 +75,10 @@ export function parseMeituanResponse(json, companyName) {
 
   const jobs = [];
   for (const p of list) {
-    const title = p.name || '';
+    if (!p || typeof p !== 'object') continue;
+    const title = typeof p.name === 'string' ? p.name.trim() : '';
     const id = p.jobUnionId;
-    if (!title || !id) continue;
+    if (!title || id == null || id === '') continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
     // aborts this loop, losing every job on the page. Drop just this one.
     const encodedId = safeEncodeURIComponent(id);
@@ -86,19 +88,17 @@ export function parseMeituanResponse(json, companyName) {
       url: DETAIL + encodedId,
       company: companyName,
       location: names(p.cityList),
-      // Meituan posts carry full-text JDs (duty + requirements), much longer
-      // than other boards' summaries — cap to keep scan payloads sane.
       description: [
         names(p.department) && `部门: ${names(p.department)}`,
         p.jobFamily && `序列: ${p.jobFamily}`,
         p.workYear && `经验: ${p.workYear}`,
         p.jobDuty,
         p.jobRequirement,
-      ].filter(Boolean).join('\n').slice(0, 4000),
+      ].filter(Boolean).join('\n'),
       postedAt: toEpochMs(p.refreshTime ?? p.firstPostTime),
     });
   }
-  return { jobs, total };
+  return { jobs, total, rawCount: list.length };
 }
 
 /** @type {Provider} */
@@ -107,11 +107,15 @@ export default {
 
   detect(entry) {
     // Match the host, not a path segment, to avoid spoofed URLs.
+    if (!entry || typeof entry !== 'object') return null;
     const url = entry.careers_url;
     if (typeof url !== 'string') return null;
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== 'https:' || u.hostname !== API_HOST) return null;
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    if (u.port && u.port !== '443') return null;
+    const hostname = u.hostname.replace(/\.$/, '').toLowerCase();
+    if (hostname !== API_HOST) return null;
     return { url };
   },
 
@@ -119,22 +123,28 @@ export default {
     const keywords = Array.isArray(entry.keywords) && entry.keywords.length
       ? entry.keywords
       : DEFAULT_KEYWORDS;
-    const entryMaxPages = Number(entry.max_pages) > 0 ? Number(entry.max_pages) : DEFAULT_MAX_PAGES;
+    const entryLimit = Number(entry.max_pages);
+    const probeLimit = Number(ctx?.maxPages);
+    const entryMaxPages = Number.isSafeInteger(entryLimit) && entryLimit > 0 ? entryLimit : DEFAULT_MAX_PAGES;
     // Honor the ctx.maxPages pagination hint (verify-portals' health probe passes 1).
-    const probeMaxPages = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
+    const probeMaxPages = Number.isSafeInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
     const maxPages = Math.min(entryMaxPages, probeMaxPages);
 
     /** @type {Map<string, import('./_types.js').Job>} */
     const seen = new Map();
     let firstRequest = true;
     let succeededOnce = false;
+    // Why part of the board went unread, first cause first; null while it is whole.
+    /** @type {'source-reports-more' | 'page-cap' | null} */
+    let partialReason = null;
 
-    for (const keyword of keywords) {
+    for (const [keywordIndex, keyword] of keywords.entries()) {
       let total = 0;
 
       for (let pageNo = 1; pageNo <= maxPages; pageNo++) {
         /** @type {import('./_types.js').Job[]|null} */
         let jobs = null;
+        let rawCount = 0;
 
         for (let attempt = 0; attempt <= EMPTY_RETRIES; attempt++) {
           if (firstRequest) firstRequest = false;
@@ -155,18 +165,21 @@ export default {
             // can legitimately match 0 jobs, so seen.size is not the signal.
             if (!succeededOnce) throw err;
             console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
-            return [...seen.values()];
+            // The rest of the board was never read: the result says so, so scan.mjs
+            // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
+            return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
           }
           const parsed = parseMeituanResponse(json, entry.name || '美团');
           succeededOnce = true;
           if (parsed.total) total = parsed.total;
-          if (parsed.jobs.length > 0) { jobs = parsed.jobs; break; }
+          if (parsed.jobs.length > 0) { jobs = parsed.jobs; rawCount = parsed.rawCount; break; }
           if (total && (pageNo - 1) * PAGE_SIZE >= total) break; // legitimately past the end
         }
 
         if (!jobs) {
           if (total && (pageNo - 1) * PAGE_SIZE < total) {
             console.error(`  ⚠ meituan: keyword "${keyword}" page ${pageNo} still empty after ${EMPTY_RETRIES} retries — keeping the ${seen.size} jobs collected so far`);
+            partialReason ??= 'source-reports-more';
           }
           break;
         }
@@ -178,12 +191,17 @@ export default {
         if (total && pageNo * PAGE_SIZE >= total) break;
         // The page cap, not the board, ended this keyword. Stay quiet when the
         // cap is the health probe's, not max_pages.
-        if (pageNo === maxPages && probeMaxPages > entryMaxPages) {
+        // A short page is the board's natural end, even at the cap and with no
+        // totalCount: the cut needs a full page by the source's own row count.
+        if (pageNo === maxPages && rawCount >= PAGE_SIZE && probeMaxPages > entryMaxPages) {
           console.error(`  ⚠ meituan: keyword "${keyword}" truncated at ${pageNo * PAGE_SIZE}${total ? ` of ${total}` : ''} postings — raise max_pages on this entry for complete coverage`);
+          partialReason ??= 'page-cap';
         }
       }
     }
 
-    return [...seen.values()];
+    const result = [...seen.values()];
+    if (partialReason) markTruncated(result, partialReason, { fetched: result.length });
+    return markKeywordScope(result, 'keywords', keywords);
   },
 };

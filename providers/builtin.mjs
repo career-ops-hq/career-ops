@@ -178,7 +178,7 @@ function assertHost(url) {
 
 /** @param {string} s */
 function stripTags(s) {
-  return decodeEntities(String(s).replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(String(s).replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -204,12 +204,31 @@ function fieldAfterIcon(seg, icon) {
   return '';
 }
 
+const UNIT_MS = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 2_592_000_000, year: 31_536_000_000 };
+const RELATIVE_BADGE = /^(\d+|an?)(\+?)\s+(minute|hour|day|week|month|year)s?\s+ago$/i;
+
+/**
+ * Read a badge's count, unit and open-ended "+" ("30+ Days Ago").
+ * @param {string} text
+ * @returns {{ms: number, open: boolean}|undefined} ms is the count times the unit
+ */
+function readBadge(text) {
+  if (typeof text !== 'string') return undefined;
+  const m = RELATIVE_BADGE.exec(text.replace(/^reposted\s+/i, '').trim());
+  if (!m) return undefined;
+  const n = /^an?$/i.test(m[1]) ? 1 : Number(m[1]);
+  if (!Number.isFinite(n)) return undefined;
+  return { ms: n * UNIT_MS[m[3].toLowerCase()], open: m[2] === '+' };
+}
+
 /**
  * Parse a posted-freshness badge into epoch ms.
  *
  * Built In writes relative text ("2 Hours Ago", "Reposted 15 Days Ago",
  * "Yesterday", "30+ Days Ago"). Anything unrecognised returns undefined, which
- * scan.mjs treats as "no date" and passes.
+ * scan.mjs treats as "no date" and passes. "30+ Days Ago" is a lower bound,
+ * not a date: it also returns undefined, and parseMinAgeDays carries the bound,
+ * as Workday does for "Posted 30+ Days Ago" (#7514).
  *
  * @param {string} text
  * @param {number} [now] epoch ms; injectable for tests
@@ -220,13 +239,20 @@ export function parsePostedAt(text, now = Date.now()) {
   const t = text.replace(/^reposted\s+/i, '').trim();
   if (/^today$/i.test(t)) return now;
   if (/^yesterday$/i.test(t)) return now - 86_400_000;
-  const m = /^(\d+|an?)\+?\s+(minute|hour|day|week|month|year)s?\s+ago$/i.exec(t);
-  if (!m) return undefined;
-  const n = /^an?$/i.test(m[1]) ? 1 : Number(m[1]);
-  if (!Number.isFinite(n)) return undefined;
-  const unit = m[2].toLowerCase();
-  const ms = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 2_592_000_000, year: 31_536_000_000 }[unit];
-  return ms ? now - n * ms : undefined;
+  const badge = readBadge(t);
+  return badge && !badge.open ? now - badge.ms : undefined;
+}
+
+/**
+ * The least age in days an open-ended badge ("30+ Days Ago") gives, or
+ * undefined for any other text. scan.mjs reads it as `minAgeDays`.
+ *
+ * @param {string} text
+ * @returns {number|undefined}
+ */
+export function parseMinAgeDays(text) {
+  const badge = readBadge(text);
+  return badge?.open ? badge.ms / UNIT_MS.day : undefined;
 }
 
 /**
@@ -283,7 +309,7 @@ export function composeLocation(mode, places) {
  * yields nothing simply contributes nothing.
  *
  * @param {string} html
- * @returns {Map<string, {company: string, location: string, salary?: {min: number, max: number}, postedAt?: number}>}
+ * @returns {Map<string, {company: string, location: string, salary?: {min: number, max: number}, postedAt?: number, minAgeDays?: number}>}
  */
 export function parseCards(html, now = Date.now()) {
   /** @type {Map<string, any>} */
@@ -333,11 +359,13 @@ export function parseCards(html, now = Date.now()) {
       // No tooltip → places stays empty on purpose (see composeLocation).
     }
 
+    const badge = fieldAfterIcon(seg, 'fa-clock');
     out.set(id, {
       company,
       location: composeLocation(mode, places),
       salary: parseSalary(fieldAfterIcon(seg, 'fa-sack-dollar')),
-      postedAt: parsePostedAt(fieldAfterIcon(seg, 'fa-clock'), now),
+      postedAt: parsePostedAt(badge, now),
+      minAgeDays: parseMinAgeDays(badge),
     });
   }
   return out;
@@ -359,7 +387,7 @@ function jobIdFromUrl(url) {
  * existed: title, url, description, and empty company/location.
  *
  * @param {string} html
- * @returns {Array<{title: string, url: string, company: string, location: string, description: string, salary?: object, postedAt?: number}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, description: string, salary?: object, postedAt?: number, minAgeDays?: number}>}
  */
 export function parseListPage(html, now = Date.now()) {
   const jobs = [];
@@ -382,6 +410,7 @@ export function parseListPage(html, now = Date.now()) {
       job.location = enrich.location || '';
       if (enrich.salary) job.salary = enrich.salary;
       if (enrich.postedAt !== undefined) job.postedAt = enrich.postedAt;
+      if (enrich.minAgeDays !== undefined) job.minAgeDays = enrich.minAgeDays;
     }
     jobs.push(job);
   }
@@ -452,6 +481,8 @@ export default {
   async fetch(entry, ctx) {
     const { queries, categories, maxPages: entryMax, host, scope } = readConfig(entry);
     const maxPages = effectiveMaxPages(entryMax, ctx);
+    // ctx.maxPages is set only by verify-portals.mjs's bounded health probe.
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     const label = entry?.name ?? 'entry';
 
     if (host === null) {
@@ -494,7 +525,13 @@ export default {
             { redirect: 'error', headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT } },
             RETRY_POLICY,
           ));
-        } catch {
+        } catch (err) {
+          // A probe must see the rejection itself (#3096's rule, and
+          // vdab.mjs's probing branch): verify-portals names a live-but-capped
+          // board by its budget-cutoff error, and a broken one by the error
+          // itself. Swallowed here, either reads as a board with no postings.
+          // A real scan (no ctx.maxPages) keeps recall-first tolerance.
+          if (probing) throw err;
           break; // network/HTTP error (e.g. past the last page) — stop this base
         }
         const jobs = parseListPage(html);

@@ -47,9 +47,67 @@
 <!-- How you like results formatted. Examples:
      - Reports: lead with the score and the one-line verdict.
      - Show the per-step token breakdown after a batch run.
-     - Save PDFs date-first: YYYY-MM-DD-company.pdf -->
+     - Save PDFs date-first: YYYY-MM-DD-company.pdf
+     - Terminal job-list cards (avoids wide-table wrapping in 80-120 col terminals):
+       Use a color-striped CAREER-OPS ASCII-art banner + `▌` card layout in a
+       `diff` block with 4-color match tiers (`+ 🟢` STRONG, `! 🟡` GOOD,
+       `@@ 🔵` EXPLORE, `- 🔴` LOW) and `▰▰▰▰▱` meters. Only show numeric scores
+       when an A-F evaluation exists, and omit both the match tier and meter when
+       a listing has insufficient evaluation evidence (such as a URL-only pending
+       listing).
+
+       Sample `diff` layout (copy/adapt above `(none yet ...)` when enabling):
+
+```diff
+@@ ╔══════════════════════════════════════════════════════════════════════╗ @@
++  ║  ______ ___    ____  ______ ______ ____       ____   ____   _____    ║
+!  ║ / ____//   |  / __ \/ ____// ____// __ \     / __ \ / __ \ / ___/    ║
+@@ ║/ /    / /| | / /_/ / __/  / __/  / /_/ /___ / / / // /_/ / \__ \     ║ @@
+-  ║/ /___ / ___ |/ _, _/ /___ / /___ / _, _/___// /_/ // ____/ ___/ /    ║
++  ║\____//_/  |_/_/ |_/_____//_____//_/ |_|     \____//_/     /____/     ║
+@@ ╠══════════════════════════════════════════════════════════════════════╣ @@
+!  ║  🟢 1 Strong · 🟡 1 Good · 🔵 1 Explore · 🔴 1 Low · ⚪ 1 Unrated    ║
+@@ ╚══════════════════════════════════════════════════════════════════════╝ @@
+
++ 🟢 ACME CORP ▸ Systems Engineer Intern                   ▰▰▰▰▰ STRONG 4.6/5
+▌    Remote (US)  ·  Summer 2027  ·  Ashby
+▌    Why  Systems programming in C/Rust; matches core VM/profiling work
+▌    Go   https://jobs.ashbyhq.com/acme/example-1
+
+! 🟡 BETA LABS ▸ ML Engineer Intern                        ▰▰▰▱▱   GOOD 4.1/5
+▌    New York, NY  ·  Summer 2027  ·  Greenhouse
+▌    Why  Applied NLP & retrieval pipelines
+▌    Go   https://boards.greenhouse.io/betalabs/jobs/example-2
+
+@@ 🔵 GAMMA AI ▸ Software Engineer Intern                    ▰▰▰▱▱ EXPLORE @@
+▌    San Francisco, CA  ·  Summer 2027  ·  YC
+▌    Why  Adjacent domain; worth checking stack details
+▌    Go   https://www.ycombinator.com/companies/gamma/jobs/example-3
+
+- 🔴 DELTA CO ▸ Frontend Intern                            ▰▰▱▱▱    LOW 2.5/5
+▌    On-site  ·  Summer 2027  ·  Lever
+▌    Why  UI-only scope; low overlap with target systems/ML roles
+▌    Go   https://jobs.lever.co/deltaco/example-4
+
+  ⚪ PENDING ▸ https://example.com/jobs/unassessed-url
+▌    Pending URL-only entry (no evaluation yet; tier and meter omitted)
+```
+-->
 
 (none yet -- add yours above)
+
+## AI-use disclosure (optional)
+
+<!-- Enable this in config/profile.yml with ai_disclosure.enabled: true.
+     Leave ai_disclosure.wording blank for the standard wording, or put your
+     own wording there. Use the note only if these statements are true for you:
+
+     I use AI to search for and evaluate postings and to tailor applications.
+     I ground the material in my actual experience, review every application
+     before submitting it, and stand behind what I send. I apply selectively
+     to roles that match my experience and interests.
+
+     If you link career-ops, describe it as the open-source tool you use. -->
 
 ## Off-Limits
 

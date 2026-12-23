@@ -5,22 +5,24 @@
  * Maps all non-canonical statuses to canonical ones per states.yml:
  *   Evaluated, Applied, Responded, Assessment, Interview, Offer, Hired, Rejected, Discarded, SKIP
  *
- * Also strips markdown bold (**) and dates from the status field,
- * moving DUPLICADO info to the notes column.
+ * Also strips markdown bold (**) and dates from the status field. A dated
+ * cell, like DUPLICADO info, moves to the notes column whole: its date is often
+ * the only record of when the row reached that state.
  *
  * Run: node career-ops/normalize-statuses.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   openTrackerTransaction, rebuildRow,
-  loadCanonicalStates, resolveCanonicalState, resolveCanonicalStateId, statusTextAfterDate, prependNote, hasNoteEntry,
+  loadCanonicalStates, resolveCanonicalState, resolveCanonicalStateId, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { parseAppliedDate } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 // System Layer files (templates/, modes/, scripts) live in the codebase and are
@@ -29,11 +31,6 @@ import { isMainModule } from './lib/is-main-module.mjs';
 // unreadable under CAREER_OPS_ROOT / .career-ops-data, and the catch below
 // turned that into a silent "everything is unknown" (#3500).
 const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
-const CAREER_OPS = getCareerOpsRoot();
-const APPS_FILE = resolveTrackerPath(CAREER_OPS);
-
-// Ensure required directories exist (fresh setup)
-mkdirSync(join(CAREER_OPS, 'data'), { recursive: true });
 
 // Canonical status mapping
 let statesCache = null;
@@ -56,9 +53,9 @@ function canonicalStates() {
 }
 
 function normalizeStatus(raw) {
-  // A dated cell's state. Text after the date is no part of it, so the whole
-  // cell moves to Notes rather than losing those words.
-  const dated = (status) => (statusTextAfterDate(raw) ? { status, moveToNotes: raw.trim() } : { status });
+  // A dated cell's state. The date, and any text after it, is no part of it,
+  // so the whole cell moves to Notes rather than losing them.
+  const dated = (status) => ({ status, moveToNotes: raw.trim() });
   // Strip markdown bold
   let s = raw.replace(/\*\*/g, '').trim();
   const lower = s.toLowerCase();
@@ -70,7 +67,7 @@ function normalizeStatus(raw) {
 
   // CERRADA / Cancelada / Descartada → Discarded
   if (/^cerrada$/i.test(s)) return { status: 'Discarded' };
-  if (/^cancelada/i.test(s)) return { status: 'Discarded' };
+  if (/^cancelada/i.test(s)) return statusDateInCell(raw) ? dated('Discarded') : { status: 'Discarded' };
   if (/^descartada$/i.test(s)) return { status: 'Discarded' };
   if (/^descartado$/i.test(s)) return { status: 'Discarded' };
 
@@ -92,17 +89,17 @@ function normalizeStatus(raw) {
   if (/^monitor$/i.test(s)) return { status: 'SKIP' };
 
   // GEO BLOCKER → SKIP
-  if (/geo.?blocker/i.test(s)) return { status: 'SKIP' };
+  if (/geo.?blocker/i.test(s)) return statusDateInCell(raw) ? dated('SKIP') : { status: 'SKIP' };
 
-  // Repost #NNN → Discarded
-  if (/^repost/i.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
+  // Repost #NNN → Discarded. Whole word: `Repostulado` is Spanish for "re-applied".
+  if (/^repost(?:ed)?(?![\p{L}\p{M}\p{N}_])/iu.test(s)) return { status: 'Discarded', moveToNotes: raw.trim() };
 
   // "—" (em dash, no status) → Discarded
   if (s === '—' || s === '-' || s === '') return { status: 'Discarded' };
 
   // Already canonical (English, per states.yml) — just fix casing/bold
   const canonical = [
-    'Evaluated', 'Applied', 'Responded', 'Assessment', 'Interview',
+    'Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview',
     'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP',
   ];
   for (const c of canonical) {
@@ -124,9 +121,9 @@ function normalizeStatus(raw) {
   // verify-pipeline's fix for "Status contains date" is to run this script.
   // Only the two Spanish special cases above stripped a date, so every other
   // dated cell was reported as unknown and left in place. Resolve it the way
-  // the readers do: the date goes, the state stays. Text after the date
-  // (`… 2026-01-02 via referral`) is not part of any state, so the cell is
-  // kept in Notes rather than dropped with it.
+  // the readers do: the date leaves the Status cell, the state stays. The date
+  // and any text after it (`… 2026-01-02 via referral`) are not part of any
+  // state, so the cell is kept in Notes rather than dropped with them.
   const datedId = resolveCanonicalStateId(raw, canonicalStates());
   if (datedId) {
     const status = canonicalStates().find(st => st.id.toLowerCase() === datedId).label;
@@ -158,6 +155,8 @@ const args = process.argv.slice(2);
 
 // Unrecognized flags exit 1 naming the flag; --help/-h print USAGE and exit 0.
 validateFlags(args, KNOWN_FLAGS, USAGE);
+
+const APPS_FILE = resolveTrackerPath(getCareerOpsRoot());
 
 // Read applications.md
 if (!existsSync(APPS_FILE)) {
@@ -215,10 +214,10 @@ for (let i = 0; i < lines.length; i++) {
 
   if (result.status === rawStatus) continue; // Already canonical
 
-  // Words after a date (`Applied 2026-01-02 via referral`) move to Notes. A
-  // layout without a Notes column has nowhere to put them, and the bare state
-  // would drop them, so the row stays as it is.
-  if (COLS.notes == null && statusTextAfterDate(rawStatus)) {
+  // A dated cell (`Applied 2026-01-02`, `… 2026-01-02 via referral`) moves to
+  // Notes. A layout without a Notes column has nowhere to put it, and the bare
+  // state would drop the date, so the row stays as it is.
+  if (COLS.notes == null && statusDateInCell(rawStatus)) {
     noNotes.push({ num, rawStatus, line: i + 1 });
     continue;
   }
@@ -230,10 +229,15 @@ for (let i = 0; i < lines.length; i++) {
   // Move DUPLICADO info to notes if needed. A layout without a Notes column
   // has nowhere to put it — dropping the provenance beats appending a cell the
   // table has no header for.
+  // The moved cell goes first, unless Notes already holds an apply date:
+  // parseAppliedDate() takes the first one, and the date the user wrote in
+  // Notes outranks one copied from the Status cell.
   if (result.moveToNotes && COLS.notes != null) {
     const existing = parts[COLS.notes] || '';
     if (!hasNoteEntry(existing, result.moveToNotes)) {
-      parts[COLS.notes] = prependNote(existing, result.moveToNotes);
+      parts[COLS.notes] = parseAppliedDate(existing)
+        ? `${existing}; ${result.moveToNotes}`
+        : prependNote(existing, result.moveToNotes);
     }
   }
 
@@ -248,7 +252,8 @@ for (let i = 0; i < lines.length; i++) {
   let cells = parts.slice(1);
   if (cells.length > 0 && cells[cells.length - 1] === '') cells = cells.slice(0, -1);
   const newLine = separator === '\t' ? '|' + cells.join('\t') + '|' : rebuildRow(parts);
-  lines[i] = newLine;
+  // A CRLF tracker keeps its CR: the cells were trimmed, so it was dropped.
+  lines[i] = line.endsWith('\r') ? newLine + '\r' : newLine;
   changes++;
 
   console.log(`#${num}: "${oldStatus}" → "${result.status}"`);
@@ -262,7 +267,7 @@ if (unknowns.length > 0) {
 }
 
 if (noNotes.length > 0) {
-  console.log(`\n⚠️  ${noNotes.length} dated statuses left as they are: the tracker has no Notes column for the words after the date:`);
+  console.log(`\n⚠️  ${noNotes.length} dated statuses left as they are: the tracker has no Notes column to keep the date in:`);
   for (const u of noNotes) {
     console.log(`  #${u.num} (line ${u.line}): "${u.rawStatus}"`);
   }

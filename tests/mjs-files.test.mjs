@@ -28,8 +28,14 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectMjsFiles, isNestedCheckout, trackedFiles, SKIP_DIRS } from '../lib/mjs-files.mjs';
+import { hermeticGitEnv } from './helpers.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+// Git before 2.32 ignores GIT_CONFIG_GLOBAL, so the home directories point at
+// an empty directory as well and ~/.gitconfig cannot load.
+const home = mkdtempSync(join(tmpdir(), 'mjs-files-home-'));
+process.on('exit', () => rmSync(home, { recursive: true, force: true }));
 
 /**
  * A throwaway repository, and a `git` bound to it.
@@ -45,9 +51,16 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
  */
 function gitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
+  // Global and system config are ignored: settings such as `merge.ff=only`
+  // stop the conflict fixtures from ever reaching a conflict.
+  const env = {
+    ...hermeticGitEnv(join(home, 'gitconfig')),
+    GIT_CONFIG_NOSYSTEM: '1', HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
+  };
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    env,
   });
   git('init', '-q', '-b', 'trunk');
   git('config', 'user.email', 'fixture@example.invalid');
@@ -59,6 +72,23 @@ function gitRepo(prefix) {
   git('config', 'core.hooksPath', join(dir, '.git', 'no-hooks'));
   return { dir, git };
 }
+
+test('gitRepo does not write fixture config into an inherited GIT_CONFIG file', () => {
+  const decoy = join(home, 'decoy-gitconfig');
+  const saved = process.env.GIT_CONFIG;
+  process.env.GIT_CONFIG = decoy;
+  try {
+    const { dir } = gitRepo('mjs-files-gitconfig-');
+    try {
+      assert.equal(existsSync(decoy), false);
+      assert.match(readFileSync(join(dir, '.git', 'config'), 'utf-8'), /fixture@example\.invalid/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CONFIG; else process.env.GIT_CONFIG = saved;
+  }
+});
 
 /** Repo-relative POSIX paths, so an assertion reads the same on every OS. */
 const relPaths = (files, dir) => files.map((f) => f.slice(dir.length + 1).replace(/\\/g, '/'));
@@ -555,6 +585,10 @@ test('every repo-scanning guard enumerates through the shared definition', () =>
     // Walked the working tree until #5307, so a plugin installed into the
     // gitignored plugins.local/ was graded as repository source.
     'tests/help-flag-handled.test.mjs',
+    // Walked the working tree and read every file it listed, so a fixture
+    // another suite created and removed in plugins.local/ mid-scan threw
+    // ENOENT (#6836).
+    'tests/pipeline-lock.test.mjs',
   ]) {
     const src = readFileSync(join(ROOT, caller), 'utf-8');
     assert.match(

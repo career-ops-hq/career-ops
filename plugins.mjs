@@ -17,7 +17,8 @@
  */
 
 import path from 'path';
-import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync, rmSync, mkdirSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
 import * as yaml from 'js-yaml';
 import { hasYamlContent, loadYaml } from './lib/yaml-document.mjs';
@@ -26,18 +27,20 @@ import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import {
   discoverPlugins, pluginRoots, loadPluginConfig, pluginStatus,
   runHook, filterResultsForId, loadDotenvOnce, HOOK_KINDS, loadSkill, resolveSuccessorIds,
-  warnConfigLeftInCodeRoot, ID_RE,
+  warnConfigLeftInCodeRoot, ID_RE, pluginSource,
 } from './plugins/_engine.mjs';
 import { loadRegistry, findInRegistry, classifySource, sourceBadge, successorFor } from './plugins/_registry.mjs';
-import { readLock, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
+import { readLock, readLockForUpdate, writeLockEntry, removeLockEntry, hashPluginTree, consentSurface } from './plugins/_lock.mjs';
 import { installFromRepo, scaffoldNew, parseRepoArg } from './plugin-install.mjs';
 import { appendToPipeline, appendToScanHistory, PORTALS_PATH } from './scan.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { postingKey } from './url-key.mjs';
+import { canonicalJobKey } from './url-key.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { entryLocalRef, entryUrl, pipelineEntries, pipelineUrls } from './lib/pipeline-md.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -48,7 +51,7 @@ const APPLICATIONS_PATH = resolveTrackerPath(DATA_ROOT);
 // lane is honored by the de-dup read, the export snapshot, the write and the
 // log line alike (#6353). Passed to appendToPipeline() explicitly rather than
 // left to its default, so all four always agree on one file.
-const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const PIPELINE_LABEL = process.env.CAREER_OPS_PIPELINE ? PIPELINE_PATH : 'data/pipeline.md';
 
 // A misbehaving plugin's stray rejection should be attributed and not silently
@@ -111,11 +114,7 @@ function trackerSnapshotRows(md) {
 
 /** URLs already present in the pipeline (data/pipeline.md or the CAREER_OPS_PIPELINE lane), for additive de-duplication. */
 function existingPipelineUrls() {
-  const urls = new Set();
-  if (!existsSync(PIPELINE_PATH)) return urls;
-  const text = readFileSync(PIPELINE_PATH, 'utf8');
-  for (const m of text.matchAll(/- \[[ xX]\]\s+(\S+)/g)) urls.add(m[1]);
-  return urls;
+  return new Set(existsSync(PIPELINE_PATH) ? pipelineUrls(readFileSync(PIPELINE_PATH, 'utf8')) : []);
 }
 
 /** portals.yml, for its title_filter and location_filter. An unreadable file stops the run, as in scan.mjs. */
@@ -131,9 +130,9 @@ function loadPortalsConfig() {
 
 /** Jobs whose posting is not in the pipeline yet, one per posting. */
 export function newPipelineJobs(found, pipelineUrls) {
-  const seen = new Set([...pipelineUrls].map(postingKey));
+  const seen = new Set([...pipelineUrls].map((url) => canonicalJobKey(url) || url));
   return found.filter((j) => {
-    const key = postingKey(j.url) || j.url;
+    const key = canonicalJobKey(j.url) || j.url;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -152,7 +151,7 @@ export function newPipelineJobs(found, pipelineUrls) {
  * interview events titled "Interview with Acme") would lose every row to a
  * title filter written for job titles, so they skip those filters.
  *
- * @param {Array<object>} found - Sanitized hook results.
+ * @param {Array<object>} found - Hook results, validated before admission.
  * @param {object} options
  * @param {string} options.id - Plugin id, recorded as the posting's source.
  * @param {boolean} [options.jobPostings] - The manifest's jobPostings flag.
@@ -161,11 +160,17 @@ export function newPipelineJobs(found, pipelineUrls) {
  * @param {object} [options.gateOptions] - Overrides for createAdmissionGate (tests).
  */
 export function admitPluginJobs(found, { id, jobPostings = false, pipelineUrls = new Set(), config = {}, gateOptions = {} }) {
+  found = found.map(sanitizeJob).filter(Boolean);
   const discoveryFilters = jobPostings
     ? { config }
     : { titleFilter: () => true, locationFilter: () => true, blacklist: new Map() };
   const gate = createAdmissionGate({ ...discoveryFilters, ...gateOptions });
-  const { admitted } = gate.partition(newPipelineJobs(found, pipelineUrls).map(j => ({ ...j, source: `plugin:${id}` })));
+  // Dedup against the pipeline entries the gate still holds as seen. A
+  // checked-off entry whose scan-history rows the recheck window released is
+  // not one of them, so it comes back through plugin ingest as it does through
+  // scan.mjs. A pending entry always is, and with no window every entry is.
+  const pinned = new Set([...pipelineUrls].filter((url) => gate.isSeen({ url })));
+  const { admitted } = gate.partition(newPipelineJobs(found, pinned).map(j => ({ ...j, source: `plugin:${id}` })));
   return { jobs: admitted, counts: gate.counts };
 }
 
@@ -175,8 +180,10 @@ function buildSnapshot() {
     ? trackerSnapshotRows(readFileSync(APPLICATIONS_PATH, 'utf8')) : [];
   // pipeline.md uses a checklist format (`- [ ] url`), not a markdown table.
   const pipeline = existsSync(PIPELINE_PATH)
-    ? [...readFileSync(PIPELINE_PATH, 'utf8').matchAll(/- \[[ xX]\]\s+(\S+)/g)]
-        .map(m => Object.freeze({ url: m[1] }))
+    ? pipelineEntries(readFileSync(PIPELINE_PATH, 'utf8'))
+        .map(entry => entryUrl(entry) ?? entryLocalRef(entry))
+        .filter(Boolean)
+        .map(url => Object.freeze({ url }))
     : [];
   return Object.freeze({
     applications: Object.freeze(applications),
@@ -193,8 +200,8 @@ async function cmdList() {
   warnConfigLeftInCodeRoot(ROOT, DATA_ROOT);
   const cfg = await loadPluginConfig(DATA_ROOT);
   await loadDotenvOnce(DATA_ROOT);
-  const overridden = resolveSuccessorIds(ROOT); // ids where an installed successor is active
-  const manifests = discoverPlugins(pluginRoots(ROOT), overridden);
+  const overridden = resolveSuccessorIds(ROOT, DATA_ROOT); // ids where an installed successor is active
+  const manifests = discoverPlugins(pluginRoots(ROOT, DATA_ROOT), overridden);
   if (manifests.length === 0) {
     console.log('No plugins discovered. Bundled plugins live in plugins/; your own in plugins.local/.');
     return;
@@ -206,7 +213,7 @@ async function cmdList() {
       : !configured ? '○ disabled (config/plugins.yml)'
         : `⚠️  missing env: ${missingEnv.join(', ')}`;
     // Annotate the seed/successor relationship.
-    const isLocal = !m.dir.startsWith(path.join(ROOT, 'plugins') + path.sep);
+    const isLocal = pluginSource(m, ROOT) === 'local';
     const succ = successorFor(ROOT, m.id);
     const tag = overridden.has(m.id) && isLocal ? '  🔁 maintained successor (overriding the bundled reference)'
       : succ ? `  🔁 reference seed — maintained version available: ${succ.name}`
@@ -265,7 +272,16 @@ async function cmdRun(args) {
   if (hook === 'ingest' || hook === 'search') {
     const payload = hook === 'search' ? positional.slice(hookArgStart).join(' ') : undefined;
     if (hook === 'search' && !payload) { console.error(`search needs a query: node plugins.mjs run ${id} search "<query>"`); process.exit(1); }
-    const results = filterResultsForId(await runHook(hook, payload, { root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id }), id);
+    const admissionOptions = {
+      id,
+      jobPostings: manifest.jobPostings,
+      pipelineUrls: existingPipelineUrls(),
+      config: manifest.jobPostings ? loadPortalsConfig() : {},
+    };
+    const results = filterResultsForId(await runHook(hook, payload, {
+      root: ROOT, dataRoot: DATA_ROOT, dryRun, pluginId: id,
+      admitJobs: jobs => admitPluginJobs(jobs, admissionOptions).jobs,
+    }), id);
     exitIfPluginDidNotRun(results, id, hook);
     const failed = results.filter(r => !r.ok);
     if (failed.length) {
@@ -279,12 +295,7 @@ async function cmdRun(args) {
       process.exit(1);
     }
     const found = results.filter(r => r.ok && Array.isArray(r.result)).flatMap(r => r.result).map(sanitizeJob).filter(Boolean);
-    const { jobs, counts } = admitPluginJobs(found, {
-      id,
-      jobPostings: manifest.jobPostings,
-      pipelineUrls: existingPipelineUrls(),
-      config: manifest.jobPostings ? loadPortalsConfig() : {},
-    });
+    const { jobs, counts } = admitPluginJobs(found, admissionOptions);
     const skipped = formatSkipCounts(counts);
     console.log(`${id} ${hook}: ${found.length} found, ${jobs.length} new${skipped ? ` (skipped: ${skipped})` : ''}.`);
     if (dryRun) { jobs.slice(0, 20).forEach(j => console.log(`  • ${j.title} — ${j.url}`)); console.log('(--dry-run: pipeline not written)'); return; }
@@ -310,7 +321,10 @@ async function cmdRun(args) {
     exitIfPluginDidNotRun(results, id, 'export');
     let failed = false;
     for (const r of results) {
-      if (r.ok) console.log(`${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
+      // A dry run's count is what would be pushed: nothing left the machine.
+      if (r.ok) console.log(dryRun
+        ? `${r.id} export: would push ${r.result?.pushed ?? 0} record(s) (--dry-run: nothing pushed).`
+        : `${r.id} export: pushed ${r.result?.pushed ?? 0} record(s).`);
       else {
         console.error(`${r.id} export failed: ${r.error}`);
         failed = true;
@@ -326,7 +340,7 @@ async function cmdRun(args) {
     exitIfPluginDidNotRun(results, id, 'notify');
     let failed = false;
     for (const r of results) {
-      if (r.ok) console.log(`${r.id} notify: sent.`);
+      if (r.ok) console.log(dryRun ? `${r.id} notify: checked (--dry-run: nothing sent).` : `${r.id} notify: sent.`);
       else {
         console.error(`${r.id} notify failed: ${r.error}`);
         failed = true;
@@ -347,7 +361,7 @@ function exitIfPluginDidNotRun(results, id, hook) {
 }
 
 function findManifest(id) {
-  return discoverPlugins(pluginRoots(ROOT), resolveSuccessorIds(ROOT)).find(m => m.id === id) || null;
+  return discoverPlugins(pluginRoots(ROOT, DATA_ROOT), resolveSuccessorIds(ROOT, DATA_ROOT)).find(m => m.id === id) || null;
 }
 
 // The registry lists `career-ops-plugin-<id>`, and `plugins.mjs available`
@@ -461,12 +475,157 @@ function readPluginConfigListError(root) {
 // the user's other plugins or non-secret settings).
 export function setPluginEnabled(root, id, on, settings) {
   const file = path.join(root, 'config', 'plugins.yml');
-  const cfg = parsePluginConfig(existsSync(file) ? readFileSync(file, 'utf8') : null, file);
+  // existsSync is false for ELOOP and EACCES as well as a missing file.
+  // Read the path and keep every error except ENOENT, so a long symlink
+  // chain is not replaced with an empty configuration.
+  let raw = null;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const cfg = parsePluginConfig(raw, file);
   if (!cfg.plugins || typeof cfg.plugins !== 'object') cfg.plugins = {};
   const prev = (cfg.plugins[id] && typeof cfg.plugins[id] === 'object') ? cfg.plugins[id] : {};
   cfg.plugins[id] = { ...prev, ...(settings || {}), enabled: on };
   mkdirSync(path.join(root, 'config'), { recursive: true });
-  writeFileSync(file, '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg), 'utf8');
+  const text = '# career-ops plugin activation — see config/plugins.example.yml\n' + yaml.dump(cfg);
+  // Node's default mode is 0o666, and the mode passed to writeFileSync is
+  // still narrowed by the umask. chmod restores the exact bits, so a 0640
+  // config stays 0640 after the rename.
+  const dest = resolvedConfigFile(file);
+  let mode;
+  try {
+    mode = statSync(dest).mode & 0o777;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const tmp = path.join(path.dirname(dest), `.plugins.yml.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, text, mode == null ? 'utf8' : { encoding: 'utf8', mode });
+    if (mode != null) chmodSync(tmp, mode);
+    renameSyncWithRetry(tmp, dest);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+/**
+ * The file rename publishes onto. A symlink stays a symlink: follow the whole
+ * chain and rename onto the last file, even when that file is not there yet.
+ * Directory links are resolved before "..", including ".." inside the link
+ * target, so the save hits the same file the reader loads. A cycle stops
+ * the walk so an intermediate link is not replaced.
+ *
+ * @param {string} file
+ * @returns {string}
+ */
+function resolvedConfigFile(file) {
+  const seen = new Set();
+  let current = path.resolve(file);
+  for (;;) {
+    if (seen.has(current)) return current;
+    seen.add(current);
+    let link;
+    try {
+      if (!lstatSync(current).isSymbolicLink()) return current;
+      link = readlinkSync(current);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return current;
+      throw err;
+    }
+    current = resolveLinkTarget(path.dirname(current), link);
+  }
+}
+
+/**
+ * Walk one symlink target in filesystem order. ".." is applied after a
+ * directory link, and a missing final file stays a missing final file.
+ * A missing or non-directory step fails the save instead of picking another file.
+ *
+ * @param {string} parentDir
+ * @param {string} link
+ * @param {Set<string>} expanding
+ * @param {boolean} [intermediate] true when this link is a step, not the final file
+ * @returns {string}
+ */
+function resolveLinkTarget(parentDir, link, expanding = new Set(), intermediate = false) {
+  let base = parentDir;
+  try {
+    base = realpathSync(parentDir);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const root = path.parse(path.isAbsolute(link) ? link : base).root;
+  let current = path.isAbsolute(link) ? root : base;
+  const body = path.isAbsolute(link) ? link.slice(root.length) : link;
+  // On POSIX a backslash is a filename character. Windows accepts both separators.
+  const separators = path.sep === '\\' ? /[/\\]/ : /\//;
+  // Keep ".". Dropping it turns "regular/." into "regular" and the save
+  // overwrites that file. A dot after a non-directory fails below.
+  const segments = body.split(separators).filter((seg) => seg !== '');
+  // "regular/" is a directory lookup. Splitting drops the empty tail, so
+  // remember the separator and do not treat a file as the final name.
+  const directoryRequired = body.endsWith('/') || (path.sep === '\\' && body.endsWith('\\'));
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, seg);
+    const last = i === segments.length - 1;
+    let st;
+    try {
+      st = lstatSync(next);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      // A missing final file is created. A missing step in the middle is ENOENT,
+      // the same as the reader, so "missing/../target.yml" does not pick another file.
+      if (!last || directoryRequired) throw Object.assign(new Error(`missing path component: ${next}`), { code: 'ENOENT' });
+      return next;
+    }
+    if (!last && st.isSymbolicLink()) {
+      if (expanding.has(next)) throw Object.assign(new Error(`symlink cycle: ${next}`), { code: 'ELOOP' });
+      expanding.add(next);
+      try {
+        current = resolveLinkTarget(path.dirname(next), readlinkSync(next), expanding, true);
+        try {
+          current = realpathSync(current);
+        } catch (err) {
+          if (err?.code !== 'ENOENT') throw err;
+          throw Object.assign(new Error(`dangling link: ${current}`), { code: 'ENOENT' });
+        }
+      } finally {
+        expanding.delete(next);
+      }
+      if (!lstatSync(current).isDirectory()) {
+        throw Object.assign(new Error(`not a directory: ${current}`), { code: 'ENOTDIR' });
+      }
+      continue;
+    }
+    if (!last && !st.isDirectory()) {
+      throw Object.assign(new Error(`not a directory: ${next}`), { code: 'ENOTDIR' });
+    }
+    current = next;
+  }
+  if (!directoryRequired) return current;
+  let st;
+  try {
+    st = lstatSync(current);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+    throw Object.assign(new Error(`missing path component: ${current}`), { code: 'ENOENT' });
+  }
+  const probe = st.isSymbolicLink() ? realpathSync(current) : current;
+  if (!lstatSync(probe).isDirectory()) {
+    throw Object.assign(new Error(`not a directory: ${current}`), { code: 'ENOTDIR' });
+  }
+  // alias -> "nested/" is a directory the rest of the path still walks.
+  // plugins.yml -> "nested/" is the destination, and that stays EISDIR.
+  if (intermediate) return current;
+  throw Object.assign(new Error(`directory: ${current}`), { code: 'EISDIR' });
 }
 
 const setEnabled = (id, on, settings) => setPluginEnabled(DATA_ROOT, id, on, settings);
@@ -522,7 +681,7 @@ async function cmdAvailable() {
 function cmdSkill(args) {
   const id = args[0];
   if (!id) {
-    const withSkill = discoverPlugins(pluginRoots(ROOT), resolveSuccessorIds(ROOT)).filter(m => m.skill);
+    const withSkill = discoverPlugins(pluginRoots(ROOT, DATA_ROOT), resolveSuccessorIds(ROOT, DATA_ROOT)).filter(m => m.skill);
     console.log(withSkill.length ? 'Plugins that ship a skill:\n' + withSkill.map(m => `  ${m.id}`).join('\n') + '\n\nRead one: node plugins.mjs skill <id>' : 'No installed plugin ships a skill.');
     return;
   }
@@ -544,7 +703,7 @@ function cmdEnable(args) {
   if (!resolved.manifest) { console.error(resolved.message); process.exit(1); }
   const m = resolved.manifest;
   const id = m.id;
-  const lock = readLock(ROOT);
+  const lock = readLock(DATA_ROOT, ROOT);
   const entry = lock.plugins?.[id];
   const source = classifySource(m, ROOT, entry);
   if (!confirm) {
@@ -554,12 +713,12 @@ function cmdEnable(args) {
     return;
   }
   const tree = hashPluginTree(m.dir);
-  writeLockEntry(ROOT, id, {
+  writeLockEntry(DATA_ROOT, id, {
     source: source === 'bundled' ? 'bundled' : 'local',
     repo: entry?.repo || null, sha: entry?.sha || null,
     version: m.version || '0.0.0', integrity: tree.integrity, files: tree.files,
     consent: { ...consentSurface(m), acceptedAt: new Date().toISOString() },
-  });
+  }, ROOT);
   setEnabled(id, true);
   console.log(`✅ Enabled ${id}.${m.requiredEnv.length ? ' Add its keys to .env: ' + m.requiredEnv.join(', ') : ''}`);
 }
@@ -570,8 +729,8 @@ function cmdTrust(args) {
   const m = resolved.manifest;
   const id = m.id;
   const tree = hashPluginTree(m.dir);
-  const entry = readLock(ROOT).plugins?.[id] || {};
-  writeLockEntry(ROOT, id, { ...entry, source: classifySource(m, ROOT, entry) === 'bundled' ? 'bundled' : 'local', version: m.version || '0.0.0', integrity: tree.integrity, files: tree.files, consent: { ...consentSurface(m), acceptedAt: new Date().toISOString() } });
+  const entry = readLock(DATA_ROOT, ROOT).plugins?.[id] || {};
+  writeLockEntry(DATA_ROOT, id, { ...entry, source: classifySource(m, ROOT, entry) === 'bundled' ? 'bundled' : 'local', version: m.version || '0.0.0', integrity: tree.integrity, files: tree.files, consent: { ...consentSurface(m), acceptedAt: new Date().toISOString() } }, ROOT);
   console.log(`✓ Re-pinned ${id} to its current files — it will load again.`);
 }
 
@@ -585,12 +744,65 @@ function cmdRemove(args) {
   // path segment and passes; the lookup below turns it into the manifest id.
   if (!ID_RE.test(token)) { console.error(`✗ Invalid plugin id ${JSON.stringify(token)} (need ^[a-z0-9][a-z0-9-]*$)`); process.exit(1); }
   const resolved = resolvePluginArg(token);
-  if (!resolved.manifest) { console.error(resolved.message); process.exit(1); }
-  const id = resolved.manifest.id;
+  // A partial folder delete can take manifest.json before failing on another
+  // child. The leftover then has no manifest to resolve, so a remove retry
+  // exited "Unknown plugin" while the folder stayed, and add refused the
+  // existing destination. The token already passed ID_RE, so it is one name
+  // segment: a surviving directory at plugins.local/<token> is a validated
+  // data-root local-plugin leftover that remove may finish cleaning up.
+  let id = resolved.manifest?.id;
+  if (!id) {
+    const regId = findInRegistry(ROOT, token)?.id;
+    const candidates = [token];
+    if (typeof regId === 'string' && regId !== token && ID_RE.test(regId)) candidates.push(regId);
+    const isDir = (p) => existsSync(p) && statSync(p).isDirectory();
+    const found = candidates.find((c) => isDir(path.join(DATA_ROOT, 'plugins.local', c)) || isDir(path.join(DATA_ROOT, 'plugins.local', `.removing-${c}`)));
+    if (found) {
+      id = found;
+    } else {
+      console.error(resolved.message);
+      process.exit(1);
+    }
+  }
   if (!ID_RE.test(id)) { console.error(`✗ Invalid plugin id ${JSON.stringify(id)} (need ^[a-z0-9][a-z0-9-]*$)`); process.exit(1); }
-  const dir = path.join(ROOT, 'plugins.local', id);
-  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-  removeLockEntry(ROOT, id);
+  // Order matters twice over. The pin must outlive anything that could still
+  // load the files, or a plugin run in that gap would repin tampered files as
+  // new. And a failed step must leave remove runnable again. So the folder is
+  // first moved to a dot-named sibling, which discovery skips: from then on
+  // the plugin cannot be found or loaded, the pin is no longer needed, and the
+  // lock entry and the real delete can follow in any order of failure.
+  const dir = path.join(DATA_ROOT, 'plugins.local', id);
+  const hidden = path.join(DATA_ROOT, 'plugins.local', `.removing-${id}`);
+  const hasDir = existsSync(dir);
+  if (hasDir) {
+    try {
+      // A hidden copy left by an earlier attempt holds nothing the live folder
+      // does not; it has to go or the move below has nowhere to land.
+      if (existsSync(hidden)) rmSync(hidden, { recursive: true, force: true });
+      renameSyncWithRetry(dir, hidden);
+    } catch (err) {
+      console.error(`✗ could not move ${dir} aside: ${err.message}\n  Nothing was removed; fix the folder and run remove again.`);
+      process.exit(1);
+    }
+  }
+  try {
+    removeLockEntry(DATA_ROOT, id, ROOT);
+  } catch (err) {
+    if (hasDir) {
+      try { renameSyncWithRetry(hidden, dir); } catch (restoreErr) {
+        console.error(`✗ ${err.message}\n  Moving ${dir} back failed too: ${restoreErr.message}`);
+        process.exit(1);
+      }
+    }
+    console.error(`✗ ${err.message}`);
+    process.exit(1);
+  }
+  try {
+    if (existsSync(hidden)) rmSync(hidden, { recursive: true, force: true });
+  } catch (err) {
+    console.error(`✗ could not delete ${hidden}: ${err.message}\n  The plugin is already unloadable and unpinned; fix the folder and run remove again.`);
+    process.exit(1);
+  }
   // The files and the lock entry are already gone, so a config problem must not
   // fail the command — but it must not be invisible either. This catch used to
   // swallow nothing worth seeing; now it can catch a real, actionable one, and
@@ -610,7 +822,7 @@ function cmdNew(args) {
   const name = args[0];
   if (!name) { console.error('Usage: node plugins.mjs new <name>'); process.exit(1); }
   let dest;
-  try { dest = scaffoldNew(ROOT, name); } catch (e) { console.error(`✗ ${e.message}`); process.exit(1); }
+  try { dest = scaffoldNew(DATA_ROOT, name, ROOT); } catch (e) { console.error(`✗ ${e.message}`); process.exit(1); }
   console.log(`✓ Scaffolded plugins.local/${name}/`);
   console.log('  Next: edit manifest.json + index.mjs, then either');
   console.log(`    A) develop locally:  node plugins.mjs enable ${name}`);
@@ -635,17 +847,35 @@ async function cmdAdd(args) {
     console.log("⚠️  Not in the career-ops registry — you are installing this author's code with your privileges.");
   }
 
+  // A torn lock throws from writeLockEntry after the clone. Checking it first
+  // keeps a refused install from leaving a half-installed plugin directory.
+  try {
+    readLockForUpdate(DATA_ROOT, ROOT);
+  } catch (err) {
+    console.error(`✗ ${err.message}`);
+    process.exit(1);
+  }
   console.log(`Cloning ${url} @ ${String(useSha).slice(0, 10)} …`);
   let installed;
-  try { installed = installFromRepo(ROOT, { url, sha: useSha }); }
+  try { installed = installFromRepo(DATA_ROOT, { url, sha: useSha }); }
   catch (e) { console.error(`✗ ${e.message}`); process.exit(1); }
 
-  writeLockEntry(ROOT, installed.id, {
-    source: 'local', repo: installed.repo, sha: installed.sha,
-    version: installed.manifest.version || '0.0.0', integrity: installed.integrity, files: installed.files,
-    consent: consentSurface(installed.manifest),
-  });
+  // installFromRepo refuses an existing plugins.local/<id>, so this folder is
+  // the clone made just now. Without its pin it cannot load, and it would stop
+  // the next add at "already exists": take it back out so add can run again.
+  try {
+    writeLockEntry(DATA_ROOT, installed.id, {
+      source: 'local', repo: installed.repo, sha: installed.sha,
+      version: installed.manifest.version || '0.0.0', integrity: installed.integrity, files: installed.files,
+      consent: consentSurface(installed.manifest),
+    }, ROOT);
+  } catch (err) {
+    rmSync(installed.manifest.dir, { recursive: true, force: true });
+    console.error(`✗ ${installed.id} was not installed: its pin could not be written (${err.message})`);
+    process.exit(1);
+  }
   console.log(`✓ Installed plugins.local/${installed.id}  (${approved ? '✓ approved' : '❓ unverified'}, pinned ${String(useSha).slice(0, 7)})`);
+  for (const w of installed.warnings) console.log(`⚠ ${w}`);
   console.log(capabilityCard(installed.manifest, approved ? 'approved' : 'unverified'));
   if (confirm) { setEnabled(installed.id, true); console.log(`\n✅ Enabled.${installed.manifest.requiredEnv.length ? ' Add keys to .env: ' + installed.manifest.requiredEnv.join(', ') : ''}`); }
   else console.log(`\n  To enable it (grants the above), run:  node plugins.mjs enable ${installed.id} --confirm`);

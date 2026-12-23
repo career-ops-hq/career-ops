@@ -38,9 +38,21 @@ test("a block added past H needs no code change", () => {
   assert.equal(authorLetter("Z. Last One"), "Z");
 });
 
-test("the (lead) / (verdict) marker is dropped with the letter", () => {
+test("the (lead) / (verdict) / (draft) marker is dropped with the letter", () => {
   assert.equal(cleanHeading("F) Verdict (lead)"), "Verdict");
   assert.equal(cleanHeading("F) Verdict (verdict)"), "Verdict");
+  // The evaluation modes write "(draft)" on the draft-answers block so the core
+  // reader can find it in any language (#3884); the viewer must not see it either.
+  assert.equal(cleanHeading("H) Draft Application Answers (draft)"), "Draft Application Answers");
+  assert.equal(cleanHeading("G) Чернетки відповідей на форму (draft)"), "Чернетки відповідей на форму");
+});
+
+test("(draft) marks the draft-answers block, never the verdict callout", () => {
+  // Both markers are stripped for display, but only (lead)/(verdict) leads the
+  // report. A draft-answers block rendered as the Verdict callout would put
+  // unsent application answers where the hiring decision belongs.
+  assert.equal(isVerdictHeading("H) Draft Application Answers (draft)"), false);
+  assert.equal(isVerdictHeading("G) Szkice odpowiedzi do aplikacji (draft)"), false);
 });
 
 test("all three delimiters and the spelled-out Block form", () => {
@@ -219,6 +231,17 @@ test("verdictReason reads the header lede above ---", () => {
   );
 });
 
+test("a report with no section break does not reuse its body as the verdict reason", () => {
+  const report = [
+    "# Fixture States Co — Engineer",
+    "",
+    "**URL:** https://jobs.fixture-states.example/engineer",
+    "",
+    "Fictional browser test report.",
+  ].join("\n");
+  assert.equal(verdictReason({ report, intro: "" }), "");
+});
+
 test("verdictReason drops inline Markdown markers", () => {
   assert.equal(
     verdictReason({
@@ -297,4 +320,9 @@ test("sectionPreview prefers prose next to a table and counts a wide table", () 
   assert.equal(sectionPreview("| A | B |\n|---|---|\n| x | y |\n\nStrong fit overall. More detail."), "Strong fit overall.");
   assert.equal(sectionPreview("| Gap | Severity | Mitigation |\n|---|---|---|\n| SQL | Low | Course |\n| K8s | Mid | Lab |"), "2 rows");
   assert.equal(sectionPreview("| # | Situation | S | T | A | R | STAR story |\n|---|---|---|---|---|---|---|\n| 1 | a | b | c | d | e | f |"), "1 interview story");
+});
+
+test("a decimal-comma score is placed against the apply line as a decimal", () => {
+  assert.equal(applyLineLabel("3,8/5"), "Below the apply line");
+  assert.equal(applyLineLabel("4,2/5"), "Recommended");
 });

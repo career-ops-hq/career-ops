@@ -40,6 +40,8 @@
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { hasWholeWord as containsWholeWord } from './_country.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 export const HIREHIVE_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.hirehive\.com$/;
 
@@ -112,21 +114,21 @@ function str(v) {
  * @returns {string | null}
  */
 function postingUrl(raw) {
-  if (typeof raw !== 'string' || !raw) return null;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
   let u;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' || !hireHiveTenantOf(u.hostname)) return null;
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !hireHiveTenantOf(u.hostname)) return null;
   return u.href;
 }
 
 /**
  * Location text: the employer's free-text `location`, followed by the country
- * name when the text does not already contain it, so a country-based
- * location filter can match a posting whose text names only a city.
+ * name when the text does not already contain it as a whole word, so a
+ * country-based location filter can match cities like Indianapolis.
  * @param {any} item
  * @returns {string}
  */
@@ -135,7 +137,7 @@ export function buildLocation(item) {
   const country = str(item?.country?.name);
   if (!country) return text;
   if (!text) return country;
-  return text.toLowerCase().includes(country.toLowerCase()) ? text : `${text}, ${country}`;
+  return containsWholeWord(text, country) ? text : `${text}, ${country}`;
 }
 
 const SALARY_TYPES = new Set(['range_salary', 'fixed_salary']);
@@ -261,6 +263,9 @@ export default {
     }
     if (stoppedAtCap) {
       console.warn(`hirehive: ${entry.name} has more than ${pagesToFetch * PAGE_SIZE} postings; raise max_pages on this entry`);
+      // The same stop marks the result, so scan.mjs logs the board partial
+      // instead of reachable (lib/board-truncation.mjs).
+      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
     }
     return jobs;
   },

@@ -11,10 +11,12 @@ import {
   withResourceLock,
   withScheduledStore,
 } from "../src/lib/scheduled-jobs-store.mjs";
-import { nextScheduledRun } from "../src/lib/scheduled-cadence.mjs";
+import { nextScheduledRun, onAllowedWeekday } from "../src/lib/scheduled-cadence.mjs";
 import { isMainModule } from "../../lib/is-main-module.mjs";
+import { loadYaml } from "../../lib/yaml-document.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
 import { getCareerOpsRoot } from "../../path-resolver.mjs";
+import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
 
@@ -22,6 +24,8 @@ const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 export const MAX_RUNS = 100;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
+const MIN_SCAN_TIMEOUT_MINUTES = 5;
+const MAX_SCAN_TIMEOUT_MINUTES = 600;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 
@@ -37,12 +41,18 @@ export function enqueueDueJobs(store, nowMs = Date.now()) {
     const dueMs = Date.parse(dueAt);
     if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
 
-    if (!store.queue.some((item) => item.jobId === job.id)) {
+    const timezone = job.timezone || "UTC";
+    // A run due on a day the job skips (its first run, or one saved before the
+    // days changed) is passed over, and the schedule moves on. An allowed run
+    // that came due after it and before this tick still queues once.
+    const allowedDue = onAllowedWeekday(dueMs, timezone, job.weekdays)
+      || Date.parse(nextScheduledRun(job.startAt, job.every, job.unit, dueMs, timezone, job.weekdays) ?? "") <= nowMs;
+    if (allowedDue && !store.queue.some((item) => item.jobId === job.id)) {
       store.queue.push({ id: randomUUID(), jobId: job.id, queuedAt: new Date(nowMs).toISOString() });
       queued += 1;
     }
 
-    const nextRunAt = nextScheduledRun(job.startAt, job.every, job.unit, nowMs, job.timezone || "UTC");
+    const nextRunAt = nextScheduledRun(job.startAt, job.every, job.unit, nowMs, timezone, job.weekdays);
     if (nextRunAt) job.nextRunAt = nextRunAt;
     job.updatedAt = new Date(nowMs).toISOString();
   }
@@ -142,10 +152,16 @@ export function extractRolesFound(engine, stdout) {
   return match ? Number(match[1]) : 0;
 }
 
-function writeJobPortals(root, job) {
+// An empty job list keeps the user's own portals.yml list instead of clearing it.
+function listOrFallback(jobList, portalsList) {
+  if (Array.isArray(jobList) && jobList.length) return jobList;
+  return Array.isArray(portalsList) ? portalsList : [];
+}
+
+export function writeJobPortals(root, job) {
   if (!isSafeScheduledId(job.id)) throw new Error("Invalid scheduled job identifier.");
   const portalsPath = path.join(root, "portals.yml");
-  const base = yaml.load(fs.readFileSync(portalsPath, "utf8"));
+  const base = loadYaml(fs.readFileSync(portalsPath, "utf8"));
   if (!base || typeof base !== "object") throw new Error("portals.yml must contain a mapping");
 
   const filters = job.filters || {};
@@ -161,22 +177,130 @@ function writeJobPortals(root, job) {
   base.title_filter = {
     ...(base.title_filter || {}),
     positive: positive.length ? positive : fallbackPositive,
-    negative: Array.isArray(filters.negative) ? filters.negative : [],
+    negative: listOrFallback(filters.negative, base.title_filter?.negative),
   };
-  if (base.title_filter_full) base.title_filter_full = { ...base.title_filter_full, ...base.title_filter };
+  if (base.title_filter_full) {
+    base.title_filter_full = {
+      ...base.title_filter_full,
+      ...base.title_filter,
+      negative: listOrFallback(filters.negative, base.title_filter_full.negative),
+    };
+  }
   base.location_filter = {
     ...(base.location_filter || {}),
-    allow: Array.isArray(filters.allow) ? filters.allow : [],
-    block: Array.isArray(filters.block) ? filters.block : [],
-    block_hard: Array.isArray(filters.blockHard) ? filters.blockHard : [],
-    always_allow: Array.isArray(filters.alwaysAllow) ? filters.alwaysAllow : [],
+    allow: listOrFallback(filters.allow, base.location_filter?.allow),
+    block: listOrFallback(filters.block, base.location_filter?.block),
+    block_hard: listOrFallback(filters.blockHard, base.location_filter?.block_hard),
+    always_allow: listOrFallback(filters.alwaysAllow, base.location_filter?.always_allow),
   };
 
   const tempDir = path.join(root, "data", "tmp");
-  fs.mkdirSync(tempDir, { recursive: true });
+  // The overlay carries the user's own title and location filters. Owner-only
+  // permissions while it lives under data/tmp, the same rule the PII token map
+  // follows: another account on a shared machine has no business reading it.
+  fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
   const tempPath = path.join(tempDir, `scheduled-${job.id}-${randomUUID()}.yml`);
-  fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), "utf8");
+  fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), { encoding: "utf8", mode: 0o600 });
   return tempPath;
+}
+
+function readFullCheckpoint(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, "data", "cache", "ats-full-checkpoint.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function checkpointCurrentResumable(current) {
+  if (current === null) return true;
+  if (!current || typeof current !== "object" || Array.isArray(current)) return false;
+  if (typeof current.name !== "string") return false;
+  if (!Number.isInteger(current.resumeAt) || current.resumeAt < 0) return false;
+  if (!Number.isInteger(current.datasetLen) || current.datasetLen < 0) return false;
+  if (current.deferred === undefined) return true;
+  return Array.isArray(current.deferred)
+    && current.deferred.every((index) => Number.isInteger(index) && index >= 0);
+}
+
+function hasResumableCheckpointShape(root) {
+  const checkpoint = readFullCheckpoint(root);
+  if (!checkpoint || checkpoint.version !== 1) return false;
+  return checkpointCurrentResumable(checkpoint.current);
+}
+
+function parseFullScanResult(stdout) {
+  try {
+    const result = JSON.parse(stdout);
+    if (!result || typeof result !== "object" || Array.isArray(result)) return null;
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function stoppedSweepMessage(saved, postingsKept, checkpointAvailable) {
+  const count = Number(postingsKept);
+  const known = Number.isFinite(count);
+  const resume = checkpointAvailable === true ? " The next run continues this sweep." : "";
+  if (saved === true && known) {
+    return `Sweep stopped before it finished. Saved ${count} matching role${count === 1 ? "" : "s"}.${resume}`;
+  }
+  if (saved === false && known && count > 0) {
+    return `Sweep stopped before it finished. ${count} matching role${count === 1 ? "" : "s"} were not saved.`;
+  }
+  return `Sweep stopped before it finished.${resume}`;
+}
+
+function stoppedSweepResult(startedAt, attempt, saved, postingsKept, checkpointAvailable) {
+  const count = Number(postingsKept);
+  return {
+    state: "failed",
+    attempt,
+    rolesFound: saved === true && Number.isFinite(count) ? count : 0,
+    durationMs: Date.now() - startedAt,
+    message: stoppedSweepMessage(saved, postingsKept, checkpointAvailable),
+  };
+}
+
+function outageStoppedMessage(parsed) {
+  const count = Number(parsed.postingsKept);
+  const known = Number.isFinite(count);
+  const saved = parsed.saved === true;
+  let message;
+  if (saved && known) {
+    message = `Resolver stopped the sweep. Saved ${count} matching role${count === 1 ? "" : "s"}.`;
+  } else if (saved !== true && known && count > 0) {
+    message = `Resolver stopped the sweep. ${count} matching role${count === 1 ? "" : "s"} were not saved.`;
+  } else {
+    message = "Resolver stopped the sweep.";
+  }
+  if (parsed.outageCheckpointWritten === true) {
+    message += " The next run continues this sweep.";
+  }
+  return message;
+}
+
+function outageStoppedResult(startedAt, attempt, parsed) {
+  const count = Number(parsed.postingsKept);
+  return {
+    state: "failed",
+    attempt,
+    rolesFound: parsed.saved === true && Number.isFinite(count) ? count : 0,
+    durationMs: Date.now() - startedAt,
+    message: outageStoppedMessage(parsed),
+    resumable: parsed.outageCheckpointWritten === true,
+  };
+}
+
+/*
+ * A stop the next run continues from a checkpoint is planned, so the process
+ * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * Any other failed result throws, which exits 1.
+ */
+export function completionOutput(claim, result) {
+  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
 /*
@@ -186,8 +310,23 @@ function writeJobPortals(root, job) {
  * not retried: the same sweep would hit the same limit, three times over.
  */
 
+/**
+ * The scan's time limit: the job's own `scanTimeoutMinutes`, then
+ * CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES, then 25 minutes.
+ */
+export function scanTimeoutMs(job, env = process.env) {
+  for (const value of [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES]) {
+    if (value === undefined || value === null || String(value).trim() === "") continue;
+    const minutes = Number(value);
+    if (!Number.isFinite(minutes) || minutes <= 0) continue;
+    return Math.min(MAX_SCAN_TIMEOUT_MINUTES, Math.max(MIN_SCAN_TIMEOUT_MINUTES, Math.round(minutes))) * 60_000;
+  }
+  return SCAN_TIMEOUT_MS;
+}
+
 export function executeJob(root, job, options = {}) {
   const spawnFn = options.spawnFn || spawnSync;
+  const timeoutMs = scanTimeoutMs(job, options.env || process.env);
   const startedAt = Date.now();
   let lastError = "Scan failed";
   let finalAttempt = MAX_ATTEMPTS;
@@ -197,28 +336,85 @@ export function executeJob(root, job, options = {}) {
     try {
       tempPortals = writeJobPortals(root, job);
       const command = buildScanCommand(job);
+      const args = [...command.args];
+      if (command.script === "scan-ats-full.mjs" && hasResumableCheckpointShape(root)) args.push("--resume-if-compatible");
+      const scanRunId = `${startedAt}-${attempt}-${randomUUID()}`;
       const result = spawnFn(
         process.execPath,
-        [command.script, ...command.args],
+        [command.script, ...args],
         {
           cwd: CODE_ROOT,
           env: {
             ...process.env,
             CAREER_OPS_ROOT: root,
             CAREER_OPS_PORTALS: tempPortals,
+            // The scanner stamps this on partialSave. A timeout drops stdout,
+            // and a fallback checkpoint write keeps the previous savedAt, so
+            // the timestamp cannot say which attempt saved the roles.
+            CAREER_OPS_SCAN_RUN: scanRunId,
+            // A run the 15-minute tick started (not one run by hand): the
+            // scanner spreads its first request to the career-ops index.
+            // With it, the time limit below: the spread takes at most half of it.
+            ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
           },
           encoding: "utf8",
-          timeout: SCAN_TIMEOUT_MS,
+          timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_BYTES,
           windowsHide: true,
         },
       );
 
       if (result.status === 0) {
-        const rolesFound = extractRolesFound(job.engine || "full", result.stdout || "");
+        const engine = job.engine || "full";
+        if (engine === "full") {
+          const parsed = parseFullScanResult(result.stdout || "");
+          if (parsed?.stoppedByOutage === true) {
+            return outageStoppedResult(startedAt, attempt, parsed);
+          }
+          if (parsed && parsed.stoppedEarly !== true) {
+            const rolesFound = extractRolesFound(engine, result.stdout || "");
+            return {
+              state: "success",
+              attempt,
+              rolesFound,
+              durationMs: Date.now() - startedAt,
+              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+            };
+          }
+          if (parsed?.stoppedEarly === true) {
+            return {
+              ...stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true),
+              resumable: parsed.checkpointAvailable === true,
+            };
+          }
+          // spawnSync with a timeout drops the handler's stdout and still reports status 0.
+          // partialSave counts only when this attempt stamped it. An older
+          // count stays in the checkpoint and is not reported as this run's.
+          if (result.error?.code === "ETIMEDOUT") {
+            const checkpoint = readFullCheckpoint(root);
+            const partial = checkpoint?.partialSave;
+            const thisRun = partial?.runId === scanRunId;
+            const available = Boolean(checkpoint?.current) && hasResumableCheckpointShape(root);
+            return stoppedSweepResult(
+              startedAt,
+              attempt,
+              thisRun ? partial.saved : undefined,
+              thisRun ? partial.postingsKept : undefined,
+              available,
+            );
+          }
+          return {
+            state: "failed",
+            attempt,
+            rolesFound: 0,
+            durationMs: Date.now() - startedAt,
+            message: "Scanner exited 0 without a readable result.",
+          };
+        }
+        const rolesFound = extractRolesFound(engine, result.stdout || "");
         return {
           state: "success",
           attempt,
@@ -227,7 +423,7 @@ export function executeJob(root, job, options = {}) {
           message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
         };
       }
-      lastError = scanFailureMessage(result, { timeoutMs: SCAN_TIMEOUT_MS });
+      lastError = scanFailureMessage(result, { timeoutMs });
       if (result.error?.code === "ETIMEDOUT") {
         finalAttempt = attempt;
         break;
@@ -293,15 +489,46 @@ function requestedJobId(args) {
   return index >= 0 ? args[index + 1] || null : null;
 }
 
+/**
+ * Stamp `<store>.tick`, the last-check time the Scheduled scans page shows.
+ * The install scripts' cron and launchd lines touch it too; a scheduler that
+ * calls the runner directly gets it from here.
+ */
+export function touchTick(storePath, now = new Date()) {
+  const tick = `${storePath}.tick`;
+  try {
+    fs.mkdirSync(path.dirname(tick), { recursive: true });
+    fs.closeSync(fs.openSync(tick, "a"));
+    fs.utimesSync(tick, now, now);
+  } catch (error) {
+    process.stderr.write(`scheduler tick: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 async function main() {
   const root = getCareerOpsRoot();
+  const args = process.argv.slice(2);
+  const manualJobId = requestedJobId(args);
   const storePath = scheduledStorePath(root);
   const runnerResource = runnerResourcePath(storePath);
-  const manualJobId = requestedJobId(process.argv.slice(2));
+  // A start from the page's "Check due jobs now" is not the outside scheduler
+  // checking in, so it must not refresh the heartbeat the page reports.
+  if (!manualJobId && !args.includes("--interactive")) touchTick(storePath);
 
   return withResourceLock(
     runnerResource,
     async () => {
+      // The inbox belongs to the 15-minute worker. Running one job by hand does not drain it.
+      // The poll shares this lock so two workers cannot plan the same alert.
+      if (!manualJobId) {
+        try {
+          await pollLinkedInInbox(root, {
+            log: (line) => process.stderr.write(`${line}\n`),
+          });
+        } catch (error) {
+          process.stderr.write(`linkedin inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+      }
       let claim;
       if (manualJobId) {
         if (!isSafeScheduledId(manualJobId)) throw new Error("Invalid scheduled job identifier.");
@@ -318,10 +545,9 @@ async function main() {
 
       if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job);
+      const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
       await recordCompletion(storePath, claim, result);
-      if (result.state === "failed") throw new Error(result.message);
-      return { status: "success", jobId: claim.job.id, ...result };
+      return completionOutput(claim, result);
     },
     { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
   );

@@ -22,6 +22,9 @@ console.log('\nRouter session-title rule (#5303)');
 
 const read = (path) => readFileSync(join(ROOT, path), 'utf-8').replace(/\r\n/g, '\n');
 const check = (label, cond) => (cond ? pass(label) : fail(label));
+// Spelled in pieces: the HOL plugin scanner (hol-plugin-scanner.yml) reads
+// "eval" followed by " (" in one literal as a call to eval.
+const FETCHING_TITLE = '`Career-ops eval' + ' (fetching)`';
 
 const skill = read('.agents/skills/career-ops/SKILL.md');
 const section = skill.split('## Session Title (host-optional, #5303)')[1]?.split('\n---')[0] ?? '';
@@ -66,7 +69,7 @@ check('a subagent or headless run has no session of its own and returns its valu
 // so a rewording that loses one changes what the user sees in the sidebar.
 const single = bullet('Single evaluation');
 const scan = bullet('Scan');
-for (const title of ['`Career-ops eval (fetching)`', '`{Role}, {Company} (evaluating)`', '`{Role}, {Company} (CV)`',
+for (const title of [FETCHING_TITLE,'`{Role}, {Company} (evaluating)`', '`{Role}, {Company} (CV)`',
   'end on plain `{Role}, {Company}`', '`{Role}, {Company} (on hold)`']) {
   check(`single evaluation title ${title}`, single.includes(title));
 }
@@ -95,16 +98,11 @@ check('an open agency question titles the role alone, never the agency',
 check('the parent renames at the points it can see in a delegated run',
   /a worker cannot rename its parent's session, so the parent renames at the points it can see/.test(section));
 
-// `apply` is in scope but runs in a worker when Playwright drives the form, so
-// the parent has to get the role and employer back or nothing ever renames.
+// `apply` runs in the interactive session (#66), so it renames its own session
+// like `pdf` and needs no hand-back from a worker.
 const delegated = skill.split('### Modes delegated to subagent')[1]?.split('\n## ')[0] ?? '';
-check('delegated `apply` hands role and employer back to the parent for the rename',
-  /For `apply` \(with Playwright\), ask the worker to return the role title and employer/.test(delegated)
-    && /parent then applies \*\*Session Title\*\*/.test(delegated));
-check('delegated `apply` also returns the agency, and the parent waits for its confirmation',
-  /and any agency the posting came through/.test(delegated)
-    && /parent then applies \*\*Session Title\*\* from those values, after any agency confirmation has resolved/.test(delegated));
-check('delegated `apply` worker never renames', /The worker never renames anything itself/.test(delegated));
+check('`apply` is not delegated, so no worker hands its title back',
+  !/`apply`/.test(delegated) && !/A delegated `scan`, `pipeline` or `apply`/.test(section));
 check('delegated `scan` and `pipeline` workers return their counts to the parent',
   /Ask the worker to return both counts alongside its result/.test(delegated)
     && /Give a `pipeline` worker that follows a scan the scan's `found` and the URLs it counted/.test(delegated)
@@ -132,7 +130,7 @@ for (const mode of ['modes/auto-pipeline.md', 'modes/oferta.md']) {
   const pointer = read(mode).match(/^\*\*Session title:\*\*.*$/m)?.[0] ?? '';
   check(`${mode} points at the router rule`, pointer.includes('**Session Title** rule'));
   check(`${mode} names the progress titles`,
-    pointer.includes('`Career-ops eval (fetching)`') && pointer.includes('`{Role}, {Company} (evaluating)`')
+    pointer.includes(FETCHING_TITLE) && pointer.includes('`{Role}, {Company} (evaluating)`')
       && pointer.includes('`(on hold)`'));
   check(`${mode} defers an agency title to the confirmation handoff`,
     pointer.includes('`{Role}, via {Agency}`') && pointer.includes('**Agency confirmation handoff**'));

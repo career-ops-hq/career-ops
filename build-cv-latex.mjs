@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
+import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, stat } from 'fs/promises';
-import { existsSync, realpathSync } from 'fs';
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { resolve, dirname, basename, join } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
@@ -9,8 +11,9 @@ import { escapeLatex, sanitizeUrl } from './lib/latex-escape.mjs';
 import { resolveTemplate } from './cv-templates.mjs';
 import { stripEmptySections } from './cv-sections-core.mjs';
 import { hasRequiredFields, hasText, validatePayload } from './lib/cv-payload-schema.mjs';
+import { latexPayloadFactHtml } from './lib/cv-payload-facts.mjs';
 import { resolvePageFormat } from './lib/page-format.mjs';
-import { getProfilePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_PATH = resolve(__dirname, 'templates', 'cv-template.tex');
@@ -147,25 +150,52 @@ function buildSkills(categories) {
 
 async function main() {
   const args = process.argv.slice(2);
+  const unknownFlags = args.filter(a => a.startsWith('-') && a !== '--test' && a !== '--help' && a !== '-h' && !a.startsWith('--template='));
+  if (unknownFlags.length > 0) {
+    console.error(`Unknown option(s): ${unknownFlags.join(', ')}`);
+    console.error('Usage: node build-cv-latex.mjs <input.json> <output.tex> [--template=<name>]');
+    process.exit(1);
+  }
 
-  if (args.length === 0 || args.includes('--help')) {
+  const templateFlags = args.filter(a => a.startsWith('--template='));
+  if (templateFlags.length > 1) {
+    console.error('--template specified more than once');
+    process.exit(1);
+  }
+  if (templateFlags.length === 1 && !templateFlags[0].slice('--template='.length).trim()) {
+    console.error('--template= requires a non-empty template name');
+    process.exit(1);
+  }
+
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage:');
+    console.log('  node build-cv-latex.mjs <input.json> <output.tex> [--template=<name>]');
+    console.log('  node build-cv-latex.mjs --test');
+    process.exit(0);
+  }
+
+  if (args.length === 0) {
     console.error('Usage:');
-    console.error('  node build-cv-latex.mjs <input.json> <output.tex>');
+    console.error('  node build-cv-latex.mjs <input.json> <output.tex> [--template=<name>]');
     console.error('  node build-cv-latex.mjs --test');
     process.exit(1);
   }
 
   if (args.includes('--test')) {
+    if (args.some(a => a !== '--test')) {
+      console.error('Usage: node build-cv-latex.mjs --test');
+      process.exit(1);
+    }
     await runSelfTest();
     return;
   }
 
-  const [inputPath, outputPath] = args;
-
-  if (!inputPath || !outputPath) {
-    console.error('Usage: node build-cv-latex.mjs <input.json> <output.tex>');
+  const positionals = args.filter(a => !a.startsWith('-'));
+  if (positionals.length !== 2) {
+    console.error('Usage: node build-cv-latex.mjs <input.json> <output.tex> [--template=<name>]');
     process.exit(1);
   }
+  const [inputPath, outputPath] = positionals;
 
   const absInput = resolve(inputPath);
   const absOutput = resolve(outputPath);
@@ -176,6 +206,11 @@ async function main() {
     process.exit(1);
   }
   const inputStat = await stat(absInput, { bigint: true });
+  const outLstat = lstatSync(absOutput, { throwIfNoEntry: false });
+  if (outLstat && (outLstat.isSymbolicLink() || !outLstat.isFile())) {
+    console.error(`Refusing to overwrite ${outLstat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'}: ${absOutput}`);
+    process.exit(1);
+  }
   const outputStat = existsSync(absOutput) ? await stat(absOutput, { bigint: true }) : null;
   if (outputStat && (realpathSync.native(absOutput) === realpathSync.native(absInput)
     || (inputStat.ino !== 0n && inputStat.dev === outputStat.dev && inputStat.ino === outputStat.ino))) {
@@ -221,6 +256,34 @@ async function main() {
   // Drop the optional sections (projects, education) that have no entries, so
   // an absent one leaves no bare header behind. See cv-sections-core.mjs.
   template = stripEmptySections(template, payload, 'tex');
+
+  // Only the bundled templates have the field/slot contract this projection
+  // understands. Arbitrary TeX and custom templates keep the compiler's final
+  // text gate; their macro semantics cannot be inferred from a JSON key.
+  let factCheck = { verdict: 'skipped', reason: 'structured fact gate supports bundled LaTeX templates only' };
+  const bundledTemplates = [TEMPLATE_PATH, resolve(__dirname, 'templates', 'cv-template.cjk.tex')];
+  if (bundledTemplates.includes(resolve(TEMPLATE_PATH_RESOLVED))) {
+    const root = getCareerOpsRoot();
+    if (!existsSync(join(root, 'cv.md'))) {
+      factCheck = { verdict: 'skipped', reason: `no cv.md in ${root}` };
+    } else {
+      const { assertFacts, printFactWarnings } = await import('./verify-cv-facts.mjs');
+      try {
+        const result = assertFacts(latexPayloadFactHtml(payload, template), {
+          sourcePaths: [join(root, 'cv.md'), join(root, 'article-digest.md')],
+          configPath: join(root, 'config', 'cv-facts.json'), label: basename(absOutput),
+        });
+        factCheck = { verdict: result.verdict, configMissing: result.configMissing };
+        if (result.configMissing) console.error('Warning: no config/cv-facts.json — forbidden/advisory phrase checks did not run.');
+        if (result.verdict === 'warn') printFactWarnings(result, console.error);
+      } catch (err) {
+        console.error(err.message);
+        console.log(JSON.stringify({ valid: false, errors: [err.message], warnings,
+          factCheck: { verdict: 'block', reason: err.message } }, null, 2));
+        process.exit(1);
+      }
+    }
+  }
 
   const emailUrl = sanitizeUrl(payload.email?.url || '');
   const emailDisplay = payload.email?.display || emailUrl;
@@ -271,11 +334,50 @@ async function main() {
   }
 
   if (!existsSync(outDir)) {
-    const { mkdirSync } = await import('fs');
     mkdirSync(outDir, { recursive: true });
   }
 
-  await writeFile(absOutput, template, 'utf-8');
+  const initialStat = lstatSync(absOutput, { throwIfNoEntry: false });
+  if (initialStat && (initialStat.isSymbolicLink() || !initialStat.isFile())) {
+    console.error(`Refusing to overwrite ${initialStat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'}: ${absOutput}`);
+    process.exit(1);
+  }
+  const existingMode = initialStat ? (initialStat.mode & 0o777) : undefined;
+  if (initialStat) {
+    accessSync(absOutput, fsConstants.W_OK);
+  }
+
+  const stagedOut = join(outDir, `.${basename(absOutput)}.part.${process.pid}.${randomUUID()}`);
+  try {
+    await writeFile(stagedOut, template, {
+      encoding: 'utf-8',
+      flag: 'wx',
+      ...(existingMode !== undefined ? { mode: existingMode } : {}),
+    });
+    if (existingMode !== undefined) {
+      chmodSync(stagedOut, existingMode);
+    }
+    const preRenameLstat = lstatSync(absOutput, { throwIfNoEntry: false });
+    if (preRenameLstat && (preRenameLstat.isSymbolicLink() || !preRenameLstat.isFile())) {
+      console.error(`Refusing to overwrite ${preRenameLstat.isSymbolicLink() ? 'symbolic link' : 'non-regular file'}: ${absOutput}`);
+      rmSync(stagedOut, { force: true });
+      process.exit(1);
+    }
+    if (preRenameLstat) {
+      const currentMode = preRenameLstat.mode & 0o777;
+      if (existingMode !== undefined && currentMode !== existingMode) {
+        throw new Error(`Permissions changed concurrently on ${absOutput}; refusing to overwrite with stale mode.`);
+      }
+      if (existingMode === undefined) {
+        chmodSync(stagedOut, currentMode);
+      }
+      accessSync(absOutput, fsConstants.W_OK);
+    }
+    renameSyncWithRetry(stagedOut, absOutput);
+  } catch (err) {
+    rmSync(stagedOut, { force: true });
+    throw err;
+  }
 
   const fileInfo = await stat(absOutput);
   const sizeKB = (fileInfo.size / 1024).toFixed(1);
@@ -297,6 +399,7 @@ async function main() {
       })(),
     },
     warnings,
+    factCheck,
     valid: true,
   };
 
@@ -503,93 +606,94 @@ async function runSelfTest() {
     process.exit(1);
   }
 
-  const testOutput = join(tmpdir(), 'build-cv-latex-test.tex');
+  const testDir = mkdtempSync(join(tmpdir(), 'build-cv-latex-test-'));
+  const testOutput = join(testDir, 'build-cv-latex-test.tex');
   const raw = JSON.stringify(sample, null, 2);
-  const tmpInput = join(tmpdir(), 'build-cv-latex-test-input.json');
-  await writeFile(tmpInput, raw, 'utf-8');
+  const tmpInput = join(testDir, 'build-cv-latex-test-input.json');
+  try {
+    await writeFile(tmpInput, raw, 'utf-8');
 
-  const absInput = resolve(tmpInput);
-  const absOutput = resolve(testOutput);
+    const absInput = resolve(tmpInput);
+    const absOutput = resolve(testOutput);
 
-  if (!existsSync(TEMPLATE_PATH)) {
-    console.error(`Self-test failed: template not found at ${TEMPLATE_PATH}`);
-    process.exit(1);
+    if (!existsSync(TEMPLATE_PATH)) {
+      console.error(`Self-test failed: template not found at ${TEMPLATE_PATH}`);
+      process.exit(1);
+    }
+
+    let template = await readFile(TEMPLATE_PATH, 'utf-8');
+
+    const emailUrl = sanitizeUrl(sample.email?.url || '');
+    const emailDisplay = sample.email?.display || emailUrl;
+    const linkedinUrl = sanitizeUrl(sample.linkedin?.url || '');
+    const linkedinDisplay = sample.linkedin?.display || '';
+    const githubUrl = sanitizeUrl(sample.github?.url || '');
+    const githubDisplay = sample.github?.display || '';
+
+    const substitutions = {
+      NAME: escapeLatex(sample.name),
+      // The sample sets no page_format, so the self-test pins the project
+      // default instead of reading the user's profile: --test must not depend
+      // on config/profile.yml.
+      PAPER: 'letterpaper',
+      CONTACT_LINE: escapeLatex(sample.contact_line),
+      EMAIL_URL: emailUrl,
+      EMAIL_DISPLAY: escapeLatex(emailDisplay),
+      LINKEDIN_URL: linkedinUrl,
+      LINKEDIN_DISPLAY: escapeLatex(linkedinDisplay),
+      GITHUB_URL: githubUrl,
+      GITHUB_DISPLAY: escapeLatex(githubDisplay),
+      EDUCATION: buildEducation(sample.education),
+      EXPERIENCE: buildExperience(sample.experience),
+      PROJECTS: buildProjects(sample.projects),
+      AWARDS: buildAwards(sample.awards),
+      SKILLS: buildSkills(sample.skills),
+    };
+
+    // Replacer function, same reason as the render path above.
+    for (const [key, value] of Object.entries(substitutions)) {
+      template = template.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => value);
+    }
+
+    const unresolved = template.match(PLACEHOLDER_RE);
+    if (unresolved) {
+      console.error(`Self-test failed: unresolved placeholders: ${[...new Set(unresolved)].join(', ')}`);
+      process.exit(1);
+    }
+
+    const outDir = dirname(absOutput);
+    if (!existsSync(outDir)) {
+      mkdirSync(outDir, { recursive: true });
+    }
+
+    await writeFile(absOutput, template, 'utf-8');
+
+    const fileInfo = await stat(absOutput);
+    const sizeKB = (fileInfo.size / 1024).toFixed(1);
+
+    const report = {
+      status: 'self-test-passed',
+      file: basename(absOutput),
+      path: absOutput,
+      sizeKB: parseFloat(sizeKB),
+      counts: {
+        educationEntries: sample.education.length,
+        experienceEntries: sample.experience.length,
+        projectEntries: sample.projects.length,
+        awardEntries: sample.awards.length,
+        skillCategories: sample.skills.length,
+        totalBullets: (() => {
+          const ex = Array.isArray(sample.experience) ? sample.experience.flatMap(e => Array.isArray(e?.bullets) ? e.bullets : []) : [];
+          const pr = Array.isArray(sample.projects) ? sample.projects.flatMap(p => Array.isArray(p?.bullets) ? p.bullets : []) : [];
+          return ex.length + pr.length;
+        })(),
+      },
+    };
+
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    rmSync(testDir, { recursive: true, force: true });
   }
-
-  let template = await readFile(TEMPLATE_PATH, 'utf-8');
-
-  const emailUrl = sanitizeUrl(sample.email?.url || '');
-  const emailDisplay = sample.email?.display || emailUrl;
-  const linkedinUrl = sanitizeUrl(sample.linkedin?.url || '');
-  const linkedinDisplay = sample.linkedin?.display || '';
-  const githubUrl = sanitizeUrl(sample.github?.url || '');
-  const githubDisplay = sample.github?.display || '';
-
-  const substitutions = {
-    NAME: escapeLatex(sample.name),
-    CONTACT_LINE: escapeLatex(sample.contact_line),
-    EMAIL_URL: emailUrl,
-    EMAIL_DISPLAY: escapeLatex(emailDisplay),
-    LINKEDIN_URL: linkedinUrl,
-    LINKEDIN_DISPLAY: escapeLatex(linkedinDisplay),
-    GITHUB_URL: githubUrl,
-    GITHUB_DISPLAY: escapeLatex(githubDisplay),
-    EDUCATION: buildEducation(sample.education),
-    EXPERIENCE: buildExperience(sample.experience),
-    PROJECTS: buildProjects(sample.projects),
-    AWARDS: buildAwards(sample.awards),
-    SKILLS: buildSkills(sample.skills),
-  };
-
-  // Replacer function, same reason as the render path above.
-  for (const [key, value] of Object.entries(substitutions)) {
-    template = template.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => value);
-  }
-
-  const unresolved = template.match(PLACEHOLDER_RE);
-  if (unresolved) {
-    console.error(`Self-test failed: unresolved placeholders: ${[...new Set(unresolved)].join(', ')}`);
-    process.exit(1);
-  }
-
-  const outDir = dirname(absOutput);
-  if (!existsSync(outDir)) {
-    const { mkdirSync } = await import('fs');
-    mkdirSync(outDir, { recursive: true });
-  }
-
-  await writeFile(absOutput, template, 'utf-8');
-
-  const fileInfo = await stat(absOutput);
-  const sizeKB = (fileInfo.size / 1024).toFixed(1);
-
-  const report = {
-    status: 'self-test-passed',
-    file: basename(absOutput),
-    path: absOutput,
-    sizeKB: parseFloat(sizeKB),
-    counts: {
-      educationEntries: sample.education.length,
-      experienceEntries: sample.experience.length,
-      projectEntries: sample.projects.length,
-      awardEntries: sample.awards.length,
-      skillCategories: sample.skills.length,
-      totalBullets: (() => {
-        const ex = Array.isArray(sample.experience) ? sample.experience.flatMap(e => Array.isArray(e?.bullets) ? e.bullets : []) : [];
-        const pr = Array.isArray(sample.projects) ? sample.projects.flatMap(p => Array.isArray(p?.bullets) ? p.bullets : []) : [];
-        return ex.length + pr.length;
-      })(),
-    },
-  };
-
-  console.log(JSON.stringify(report, null, 2));
-
-  await import('fs/promises').then(fs =>
-    Promise.all([
-      fs.rm(tmpInput).catch(() => {}),
-      fs.rm(testOutput).catch(() => {}),
-    ])
-  );
 
   process.exit(0);
 }

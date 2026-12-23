@@ -9,12 +9,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as yaml from "js-yaml";
 import { cleanChips, CHIP_CAP } from "../../src/lib/clean-chips.mjs";
+import { splitChipText } from "../../src/lib/chip-text.mjs";
 
-/** Split a raw input string the same way filter-builder's commit() does —
+/** Split a raw input string with the splitter filter-builder's commit() uses —
  *  on unambiguous item separators only (never bare spaces). */
-function split(text) {
-  return text.split(/[,\n;\t\r]+/);
-}
+const split = splitChipText;
 
 test("comma-separated → 3 chips", () => {
   const parts = split("Afghanistan, Albania, Algeria");
@@ -78,6 +77,18 @@ test("empty/whitespace entries dropped: 'Afghanistan, , , Albania' → 2 chips",
 test("deduplication (case-insensitive): 'Afghanistan, Afghanistan, ALBANIA, albania' → 2 chips", () => {
   const parts = split("Afghanistan, Afghanistan, ALBANIA, albania");
   assert.deepEqual(cleanChips(parts), ["Afghanistan", "ALBANIA"]);
+});
+
+test("deduplication folds Unicode-equivalent spellings (NFC vs NFD)", () => {
+  assert.deepEqual(cleanChips(["café", "cafe\u0301"]), ["café"]);
+});
+
+test("deduplication folds case variants that normalize to the same character", () => {
+  assert.deepEqual(cleanChips(["\u01f0", "J\u030c"]), ["\u01f0"]);
+});
+
+test("deduplication folds compatibility equivalents before lowercasing", () => {
+  assert.deepEqual(cleanChips(["𝐀", "a"]), ["𝐀"]);
 });
 
 test("multi-word entries preserved: 'Costa Rica, South Africa, United States' → 3 chips", () => {

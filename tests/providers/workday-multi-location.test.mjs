@@ -340,6 +340,8 @@ for (const [label, detailImpl] of [
     postedOn: 'Posted Today',
   }));
   let detailRequests = 0;
+  // A caller that quiets ctx.info (a default scan-ats-full sweep, #8848).
+  const quieted = [];
   const { result: jobs, errors } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url, opts) => {
     if (url.endsWith('/jobs')) {
       const offset = JSON.parse(opts?.body || '{}').offset || 0;
@@ -347,7 +349,7 @@ for (const [label, detailImpl] of [
     }
     detailRequests++;
     return DETAIL;
-  })));
+  }, { info: (message) => quieted.push(message) })));
   if (detailRequests === 200) pass('workday.fetch() stops at the 200-request detail cap');
   else fail(`workday.fetch() made ${detailRequests} detail requests, expected the cap to bind at 200`);
   const resolvedCount = jobs.filter((j) => j.location !== '3 Locations').length;
@@ -358,6 +360,11 @@ for (const [label, detailImpl] of [
     pass('the cap is reported out loud, with the number it left behind');
   } else {
     fail(`the cap was not reported: ${JSON.stringify(errors)}`);
+  }
+  if (!quieted.some((m) => m.includes('multi-location placeholder'))) {
+    pass('the cap line does not go through ctx.info, so a quiet caller still sees it');
+  } else {
+    fail(`the cap line was routed to ctx.info: ${JSON.stringify(quieted)}`);
   }
 }
 
@@ -481,10 +488,10 @@ for (const [label, detailImpl] of [
 // records anything. The ctx `extra` argument carries the counting sleep so the
 // assertion is driven by the real production code path.
 //
-// INTER_PAGE_DELAY_MS is 250 (workday.mjs). That value is not re-exported, but
-// the test can infer it from the observed calls: every call must be exactly 250.
+// INTER_PAGE_DELAY_MS is 150 (workday.mjs). That value is not re-exported, but
+// the test can infer it from the observed calls: every call must be exactly 150.
 {
-  const EXPECTED_DELAY_MS = 250; // matches INTER_PAGE_DELAY_MS in workday.mjs
+  const EXPECTED_DELAY_MS = 150; // matches INTER_PAGE_DELAY_MS in workday.mjs
   // Four placeholder postings: first costs zero sleeps, the next three each cost
   // one, for a total of three sleep calls — one fewer than the number attempted.
   const PAGE_WITH_PLACEHOLDERS = {
@@ -876,4 +883,66 @@ for (const [label, detailImpl] of [
   const job = tight.find((j) => j.url.endsWith('/job/Bend-OR/Ops-Lead_R10'));
   if (job?.location === 'Bend, OR · Remote') pass('workday.fetch() keeps Remote on "5 Locations· Remote" after it resolves');
   else fail(`"5 Locations· Remote" resolved to ${JSON.stringify(job?.location)}`);
+}
+
+// An unresolved multi-location posting is undecided, not a location reject:
+// the failed detail fetch is logged with its status and the job is flagged so
+// scan.mjs holds it for the next scan. "Multiple Locations" is flagged too, with
+// no request spent on it.
+{
+  let detailRequests = 0;
+  const { result: jobs, errors } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url) => {
+    if (url.endsWith('/jobs')) {
+      return {
+        total: 3,
+        jobPostings: [
+          { title: 'AML Analyst', externalPath: '/job/McLean-VA/AML-Analyst_R1', postedOn: 'Posted Today', locationsText: '4 Locations' },
+          { title: 'Model Risk Lead', externalPath: '/job/Plano-TX/Model-Risk-Lead_R2', postedOn: 'Posted Today', locationsText: 'Multiple Locations' },
+          { title: 'Writer', externalPath: '/job/Austin-TX/Writer_R3', postedOn: 'Posted Today', locationsText: 'USA - Austin, TX' },
+        ],
+      };
+    }
+    detailRequests++;
+    const err = new Error('forbidden');
+    err.status = 403;
+    throw err;
+  })));
+  const byTitle = (t) => jobs.find((j) => j.title === t);
+  if (byTitle('AML Analyst')?.locationUnresolved === true && byTitle('AML Analyst').location === '4 Locations'
+      && byTitle('Model Risk Lead')?.locationUnresolved === true
+      && byTitle('Writer')?.locationUnresolved === undefined) {
+    pass('failed detail fetches flag multi-location postings unresolved and leave resolved ones alone');
+  } else {
+    fail(`unresolved flags wrong: ${JSON.stringify(jobs.map((j) => [j.title, j.location, j.locationUnresolved]))}`);
+  }
+  if (errors.some((e) => typeof e === 'string' && e.includes('status 403'))) pass('the detail-fetch failure is logged with its status');
+  else fail(`no status in the failure log: ${JSON.stringify(errors)}`);
+  if (detailRequests === 1) pass('"Multiple Locations" costs no detail request');
+  else fail(`expected 1 detail request, got ${detailRequests}`);
+}
+
+// A fully remote count ("5 Locations · Remote") whose detail fetch fails is
+// still undecided; a resolved "Austin · Remote" is not.
+{
+  const { result: jobs } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (url) => {
+    if (url.endsWith('/jobs')) {
+      return {
+        total: 2,
+        jobPostings: [
+          { title: 'Remote Analyst', externalPath: '/job/Remote/Remote-Analyst_R4', postedOn: 'Posted Today', locationsText: '5 Locations', remoteType: 'Fully Remote' },
+          { title: 'Remote Writer', externalPath: '/job/Austin-TX/Remote-Writer_R5', postedOn: 'Posted Today', locationsText: 'Austin', remoteType: 'Fully Remote' },
+        ],
+      };
+    }
+    const err = new Error('unavailable');
+    err.status = 404;
+    throw err;
+  })));
+  const byTitle = (t) => jobs.find((j) => j.title === t);
+  if (byTitle('Remote Analyst')?.location === '5 Locations · Remote' && byTitle('Remote Analyst').locationUnresolved === true
+      && byTitle('Remote Writer')?.location === 'Austin · Remote' && byTitle('Remote Writer').locationUnresolved === undefined) {
+    pass('a failed "5 Locations · Remote" posting is flagged unresolved and "Austin · Remote" is not');
+  } else {
+    fail(`Remote-tagged unresolved flags wrong: ${JSON.stringify(jobs.map((j) => [j.title, j.location, j.locationUnresolved]))}`);
+  }
 }

@@ -31,7 +31,8 @@
  * Issue #1864 — github.com/career-ops-hq/career-ops
  */
 
-import { readFileSync, existsSync, writeFileSync } from 'fs';
+import { readFileSync, existsSync, writeFileSync, rmSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -55,6 +56,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { DEFAULT_SMALL_THRESHOLD, isSmallBoard, smallBoardDetail } from './lib/small-board.mjs';
 import { findBlacklistEntry, loadBlacklist } from './scan.mjs';
+import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -65,7 +67,13 @@ const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data
 // with the SLUG_RE guard in scan-ats-full.mjs and seeds/vc-portfolios.mjs — a
 // tampered or malformed input can never inject unexpected characters into a URL.
 // Mixed case is intentional: Ashby boards are case-sensitive (AlephAlpha, DeepL).
-export const SLUG_RE = /^[A-Za-z0-9._-]+$/;
+// Defined in lib/ats-board-url.mjs next to the URL builders it guards.
+export { SLUG_RE };
+
+// The canonical board URL of a registry row ({ats, region, board, workday_host}),
+// built by the same functions VENDORS uses below. employers/ keys every
+// row on it.
+export { buildBoardUrl } from './lib/ats-board-url.mjs';
 
 // Bounded concurrency for live probes — lower than scan-ats-full.mjs's 20
 // because Ashby's provider holds a ~30s connection per board.
@@ -89,23 +97,25 @@ const DEFAULT_CONCURRENCY = 8;
 // present. Those hosts are matched lowercase-only by their providers, so their
 // buildUrl lowercases the slug rather than emitting a URL the provider would
 // then reject (Ashby is the reason slugs are not lowercased globally: its boards
-// are case-sensitive).
+// are case-sensitive). The buildUrl functions live in lib/ats-board-url.mjs, so
+// the employer registry builds its canonical URLs with exactly these.
 const lower = (s) => String(s).toLowerCase();
+const B = BOARD_URL_BUILDERS;
 
 const VENDORS = {
-  gh:    { id: 'greenhouse', provider: greenhouse, host: 'job-boards.greenhouse.io', buildUrl: (s) => `https://job-boards.greenhouse.io/${s}`, api: (s) => `https://boards-api.greenhouse.io/v1/boards/${s}/jobs` },
-  ashby: { id: 'ashby',      provider: ashby,      host: 'jobs.ashbyhq.com',        buildUrl: (s) => `https://jobs.ashbyhq.com/${s}` },
-  lever: { id: 'lever',      provider: lever,      host: 'jobs.lever.co',           buildUrl: (s) => `https://jobs.lever.co/${s}` },
+  gh:    { id: 'greenhouse', provider: greenhouse, host: 'job-boards.greenhouse.io', buildUrl: B.greenhouse, api: (s) => `https://boards-api.greenhouse.io/v1/boards/${s}/jobs` },
+  ashby: { id: 'ashby',      provider: ashby,      host: 'jobs.ashbyhq.com',        buildUrl: B.ashby },
+  lever: { id: 'lever',      provider: lever,      host: 'jobs.lever.co',           buildUrl: B.lever },
 
   // Long tail, probed only after the three above miss (see VENDOR_ORDER).
-  workable:        { id: 'workable',        provider: workable,        host: 'apply.workable.com',          buildUrl: (s) => `https://apply.workable.com/${s}` },
-  smartrecruiters: { id: 'smartrecruiters', provider: smartrecruiters, host: 'careers.smartrecruiters.com', buildUrl: (s) => `https://careers.smartrecruiters.com/${s}` },
-  rippling:        { id: 'rippling',        provider: rippling,        host: 'ats.rippling.com',            buildUrl: (s) => `https://ats.rippling.com/${s}/jobs` },
-  join:            { id: 'join',            provider: joinProvider,            host: 'join.com',                    buildUrl: (s) => `https://join.com/companies/${s}` },
-  recruitee:       { id: 'recruitee',       provider: recruitee,       hostFor: (s) => `${lower(s)}.recruitee.com`,  buildUrl: (s) => `https://${lower(s)}.recruitee.com` },
-  breezy:          { id: 'breezy',          provider: breezy,          hostFor: (s) => `${lower(s)}.breezy.hr`,      buildUrl: (s) => `https://${lower(s)}.breezy.hr` },
-  bamboohr:        { id: 'bamboohr',        provider: bamboohr,        hostFor: (s) => `${lower(s)}.bamboohr.com`,   buildUrl: (s) => `https://${lower(s)}.bamboohr.com` },
-  pinpoint:        { id: 'pinpoint',        provider: pinpoint,        hostFor: (s) => `${lower(s)}.pinpointhq.com`, buildUrl: (s) => `https://${lower(s)}.pinpointhq.com` },
+  workable:        { id: 'workable',        provider: workable,        host: 'apply.workable.com',          buildUrl: B.workable },
+  smartrecruiters: { id: 'smartrecruiters', provider: smartrecruiters, host: 'careers.smartrecruiters.com', buildUrl: B.smartrecruiters },
+  rippling:        { id: 'rippling',        provider: rippling,        host: 'ats.rippling.com',            buildUrl: B.rippling },
+  join:            { id: 'join',            provider: joinProvider,            host: 'join.com',                    buildUrl: B.join },
+  recruitee:       { id: 'recruitee',       provider: recruitee,       hostFor: (s) => `${lower(s)}.recruitee.com`,  buildUrl: B.recruitee },
+  breezy:          { id: 'breezy',          provider: breezy,          hostFor: (s) => `${lower(s)}.breezy.hr`,      buildUrl: B.breezy },
+  bamboohr:        { id: 'bamboohr',        provider: bamboohr,        hostFor: (s) => `${lower(s)}.bamboohr.com`,   buildUrl: B.bamboohr },
+  pinpoint:        { id: 'pinpoint',        provider: pinpoint,        hostFor: (s) => `${lower(s)}.pinpointhq.com`, buildUrl: B.pinpoint },
 };
 // Slug-resolvable vendors, probed in order for each company (first match wins).
 // Probe order is also a cost decision. resolveCompany probes candidates in this
@@ -128,6 +138,7 @@ const WORKDAY_INSTANCES = ['wd1', 'wd2', 'wd3', 'wd5', 'wd10', 'wd12', 'wd101', 
 const USAGE = `Usage:
   node discover-ats.mjs --in companies.yml            # PREVIEW — resolve + print entries, write nothing
   node discover-ats.mjs --in companies.yml --write    # opt in: append resolved entries to portals.yml
+  node discover-ats.mjs --in companies.yml --dry-run  # preview, even next to --write
   node discover-ats.mjs Stripe Ramp Mollie            # company names as positional args
   node discover-ats.mjs --in companies.yml --summary  # human-readable table
   node discover-ats.mjs --in companies.yml --vendors gh,ashby,lever  # restrict probes
@@ -208,7 +219,7 @@ export function parseCompanyInput(rawYaml, cliNames = []) {
     // object. parseWorkdayHint validates the contents downstream. Warn on a
     // present-but-wrong-typed value (e.g. a number) so it isn't dropped silently.
     if (typeof raw.workday === 'string' && raw.workday.trim()) entry.workday = raw.workday.trim();
-    else if (raw.workday && typeof raw.workday === 'object') entry.workday = raw.workday;
+    else if (raw.workday && typeof raw.workday === 'object' && !Array.isArray(raw.workday)) entry.workday = raw.workday;
     else if (raw.workday !== undefined && raw.workday !== null && raw.workday !== '') {
       warnings.push(`${origin}: ignored "workday" hint for "${name}" — expected a URL string or {tenant, site} object`);
     }
@@ -329,42 +340,37 @@ const WORKDAY_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
  * @returns {{tenant:string, instance:string|null, site:string}|null}
  */
 export function parseWorkdayHint(company) {
+  if (!company || typeof company !== 'object') return null;
   const clean = (v) => (typeof v === 'string' && WORKDAY_SEGMENT_RE.test(v) ? v : null);
 
   // 1. Explicit object form.
-  if (company.workday && typeof company.workday === 'object') {
+  if (company.workday && typeof company.workday === 'object' && !Array.isArray(company.workday)) {
     const tenant = clean(company.workday.tenant);
     const site = clean(company.workday.site);
     const instance = clean(company.workday.instance);
     if (tenant && site) return { tenant, instance: instance || null, site };
   }
 
-  // 2. URL form — check every field that might carry a Workday link. No
-  // substring pre-filter here (CodeQL js/incomplete-url-substring-sanitization):
-  // the anchored regexes below are the actual gate and already reject anything
-  // that isn't a well-formed *.myworkdayjobs.com URL.
+  // 2. URL form — parse through new URL so scheme/userinfo/trailing-dot/case
+  // variations are checked reliably before extracting tenant/instance/site.
   const urlCandidates = [company.workday, company.careers_url, company.website]
     .filter((v) => typeof v === 'string');
   for (const raw of urlCandidates) {
-    // A CXS endpoint carries the site one level deeper, behind /wday/cxs/{tenant}/.
-    // It also matches the careers-page pattern below, which captures the literal
-    // `wday` as the site — here that lands in a generated portals.yml entry as
-    // `careers_url: https://{tenant}.{instance}.myworkdayjobs.com/wday`, a
-    // plausible-looking line for a board that doesn't exist (#3498). Checked
-    // first, same as providers/workday.mjs resolveEndpoint().
-    // Both patterns are anchored: unanchored, they match a Workday URL embedded
-    // anywhere in the candidate (e.g. `https://evil.example/r?next=https://acme
-    // .wd5.myworkdayjobs.com/Careers`), so a redirect wrapper silently yields
-    // coordinates for whatever tenant it carries. Anchoring is also what the
-    // comment above has always claimed this gate does.
-    const cxs = raw.match(/^https?:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/wday\/cxs\/[\w-]+\/([^/?#]+)(?:\/jobs)?(?:[/?#]|$)/);
-    // The tenant comes from the host, not from the /wday/cxs/{tenant}/ segment:
-    // these coordinates rebuild a careers URL host-first (buildWorkdayCandidates),
-    // and the host is what has to stay reachable.
-    const m = cxs
-      || raw.match(/^https?:\/\/([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)/);
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      continue;
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) continue;
+    const host = u.hostname.replace(/\.$/, '').toLowerCase();
+    const hostMatch = host.match(/^([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com$/);
+    if (!hostMatch) continue;
+    const [, tenant, instance] = hostMatch;
+    const cxs = u.pathname.match(/^\/wday\/cxs\/[\w-]+\/([^/?#]+)(?:\/jobs)?(?:\/|$)/);
+    const m = cxs || u.pathname.match(/^\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)/);
     if (!m) continue;
-    const [, tenant, instance, site] = m;
+    const site = m[1];
     if (clean(tenant) && clean(instance) && clean(site)) {
       return { tenant, instance, site };
     }
@@ -388,18 +394,41 @@ export function buildWorkdayCandidates(coords) {
   }));
 }
 
+const YAML_LITERAL_RE = /^(?:true|false|yes|no|on|off|null|~|\.inf|[+-]\.inf|\.nan|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|0x[0-9a-f]+|0o[0-7]+)$/i;
+
 /**
- * Quote a YAML scalar only when it needs it. Bare values stay bare (matching the
- * existing hand-written portals.yml style); values with YAML-special characters
- * are double-quoted and escaped.
+ * Quote and escape a YAML scalar when needed so user/API values can never split
+ * YAML lines via control characters, inject sibling keys, or coerce into booleans/numbers.
  * @param {string} value
  * @returns {string}
  */
 export function yamlScalar(value) {
   const s = String(value ?? '');
-  const needsQuote = s === '' || /^[\s]|[\s]$/.test(s) || /[:#"'{}\[\],&*!|>%@`]/.test(s);
+  const needsQuote = s === ''
+    || /^[\s]|[\s]$/.test(s)
+    || /[\x00-\x1f\x7f-\x9f]/.test(s)
+    || /[:#"'{}\[\],&*!|>%@`]/.test(s)
+    || /^[-?]/.test(s)
+    || YAML_LITERAL_RE.test(s);
   if (!needsQuote) return s;
-  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const escaped = s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return `"${escaped}"`;
+}
+
+function yamlSafeInlineValue(value) {
+  const s = String(value ?? '');
+  // Keep clean URLs/identifiers unquoted verbatim while quoting anything with
+  // whitespace, control characters, comments (#), or leading YAML syntax chars.
+  if (!s || /[\s#"'{}\[\]\x00-\x1f\x7f-\x9f]/.test(s) || /^[-?:,*!&|>%@`]/.test(s)) {
+    return yamlScalar(s);
+  }
+  return s;
 }
 
 /**
@@ -415,9 +444,9 @@ export function yamlScalar(value) {
  */
 export function renderPortalEntry(match) {
   const lines = [`  - name: ${yamlScalar(match.name)}`];
-  lines.push(`    careers_url: ${match.careers_url}`);
-  if (match.api) lines.push(`    api: ${match.api}`);
-  if (match.provider) lines.push(`    provider: ${match.provider}`);
+  lines.push(`    careers_url: ${yamlSafeInlineValue(match.careers_url)}`);
+  if (match.api) lines.push(`    api: ${yamlSafeInlineValue(match.api)}`);
+  if (match.provider) lines.push(`    provider: ${yamlSafeInlineValue(match.provider)}`);
   lines.push(`    enabled: true`);
   if (match.notes) lines.push(`    notes: ${yamlScalar(match.notes)}`);
   // A comment, not a key: portals.yml still parses to the same fields, but the
@@ -495,6 +524,13 @@ export function dedupeAgainstPortals(matches, existingEntries) {
  */
 export function insertIntoTrackedCompanies(fileText, snippets) {
   if (!snippets.length) return fileText;
+  // The splice and the snippets work on "\n". A portals.yml saved with CRLF
+  // (Windows editors) would get LF lines in the middle, so splice it as LF and
+  // give the CRLF back, as fix-slugs does (#8278). A file that already mixes
+  // the two is left as it is.
+  if (/\r\n/.test(fileText) && !/(?<!\r)\n/.test(fileText)) {
+    return insertIntoTrackedCompanies(fileText.replace(/\r\n/g, '\n'), snippets).replace(/\n/g, '\r\n');
+  }
   let block = snippets.join('');
 
   // The header line as a user can legitimately write it: bare, with a trailing
@@ -616,6 +652,21 @@ export function isDefinitiveAbsence(probeError) {
 }
 
 /**
+ * Whether an EMPTY answer to a slug probe establishes nothing, for a candidate
+ * URL that buildCandidateUrls built. SmartRecruiters' public postings API
+ * answers 200 with totalFound:0 for ANY slug, including one that does not
+ * exist (#4179), so an empty SmartRecruiters probe is not a board. The other
+ * probed vendors refuse an unknown slug. resolveCompany and
+ * confirm-at-employer.mjs both apply it.
+ *
+ * @param {string} careersUrl
+ * @returns {boolean}
+ */
+export function emptyProbeProvesNothing(careersUrl) {
+  try { return new URL(careersUrl).hostname === VENDORS.smartrecruiters.host; } catch { return false; }
+}
+
+/**
  * Resolve a Workday board from parsed coordinates. Probes each candidate host
  * (one, when the instance is known; a bounded list otherwise) via the real
  * providers/workday.mjs fetch, capped to a single CXS page (ctx.maxPages: 1 —
@@ -701,7 +752,7 @@ export async function resolveCompany(company, { vendors = VENDOR_ORDER, ctx, inc
       if (cfg.api) resolved.api = cfg.api(candidate.slug);
       return { resolved };
     }
-    if (result.status === 'empty' && candidate.vendor === 'smartrecruiters') {
+    if (result.status === 'empty' && emptyProbeProvesNothing(candidate.careers_url)) {
       // SmartRecruiters' public postings API answers 200 with totalFound:0
       // for ANY slug, including one that does not exist — unlike every other
       // probed vendor, "empty" here establishes nothing. Counting it in
@@ -1102,8 +1153,9 @@ function runSelfTest() {
 // ── CLI arg parsing ──────────────────────────────────────────────────
 
 // --write is the explicit opt-in to modify portals.yml (a user-layer file);
-// without it the run is preview-only. --dry-run is accepted as a harmless alias
-// for "don't write" (the default) so an older invocation never surprises anyone.
+// without it the run is preview-only. --dry-run means "don't write": alone it
+// restates the default, and next to --write it wins, so a run that asks for a
+// dry run never touches portals.yml.
 const KNOWN_FLAGS = ['--in', '--vendors', '--small-threshold', '--write', '--dry-run', '--summary', '--self-test', '--help', '-h'];
 const VALUE_FLAGS = ['--in', '--vendors', '--small-threshold'];
 
@@ -1169,9 +1221,11 @@ function parseArgs(argv) {
     inPath: valueOf('--in'),
     vendors,
     includeWorkday,
-    // Preview by default; only --write may touch portals.yml. --dry-run is an
-    // accepted no-op alias (it just reaffirms the default).
-    write: args.includes('--write'),
+    // Preview by default; only --write may touch portals.yml, and --dry-run
+    // overrides it. Only --write was read before, so `--write --dry-run` wrote
+    // portals.yml.
+    write: args.includes('--write') && !args.includes('--dry-run'),
+    dryRun: args.includes('--dry-run'),
     summary: args.includes('--summary'),
     selfTest: args.includes('--self-test'),
     names,
@@ -1249,12 +1303,16 @@ async function main() {
       const current = readFileSync(PORTALS_PATH, 'utf-8');
       const next = insertIntoTrackedCompanies(current, snippets);
       if (splicedCorrectly(next, existingEntries.length + fresh.length)) {
-        // Write-to-temp-then-rename: atomic on the same filesystem, so a crash
-        // mid-write can't leave the user's portals.yml truncated.
-        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}`;
-        writeFileSync(tmpPath, next, 'utf-8');
-        renameSyncWithRetry(tmpPath, PORTALS_PATH);
-        written = true;
+        // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
+        // prevents predictable-path races and ensures cleanup on failure.
+        const tmpPath = `${PORTALS_PATH}.tmp-${process.pid}-${randomUUID()}`;
+        try {
+          writeFileSync(tmpPath, next, { encoding: 'utf-8', flag: 'wx' });
+          renameSyncWithRetry(tmpPath, PORTALS_PATH);
+          written = true;
+        } finally {
+          rmSync(tmpPath, { force: true });
+        }
       } else {
         // A text splice cannot cover every way tracked_companies can be written.
         // Rather than leave a portals.yml the scanner cannot parse, keep the file
@@ -1264,7 +1322,8 @@ async function main() {
     } else if (opts.write && fresh.length && !existsSync(PORTALS_PATH)) {
       warnings.push(`--write given but portals.yml not found at ${PORTALS_PATH} — printing entries instead`);
     } else if (!opts.write && fresh.length) {
-      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run with --write to append them to portals.yml`);
+      const rerun = opts.dryRun ? 'with --write and without --dry-run' : 'with --write';
+      warnings.push(`preview only — ${fresh.length} new entr${fresh.length === 1 ? 'y' : 'ies'} shown in pendingEntries; re-run ${rerun} to append them to portals.yml`);
     }
     return { fresh, duplicates, snippets, written };
   };
@@ -1294,13 +1353,19 @@ async function main() {
     if (!written) out.pendingEntries = snippets.join('');
     console.log(JSON.stringify(out, null, 2));
   }
-  process.exit(0);
+  // No process.exit(0) here: main() returns, and the process exits 0 once the
+  // event loop drains. On Windows, Node 24 aborts when process.exit() runs right
+  // after a request (nodejs/node#56645): it prints a libuv assertion and exits
+  // with a crash code instead of 0, the crash reported in #3788. Measured
+  // 2026-11-08 on Node 24.14.1: a run that resolved one BambooHR board, or found
+  // no Greenhouse, Ashby or BambooHR board, aborted 4 times out of 4. The exits
+  // earlier in main() run before any request, so they keep process.exit().
 }
 
 // --- Run (CLI only; guarded so the module is safely importable for tests) ---
 if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     console.error(`discover-ats: ${err?.stack || err?.message || err}`);
-    process.exit(1);
+    process.exitCode = 1; // not process.exit(1), for the reason given at the end of main()
   });
 }

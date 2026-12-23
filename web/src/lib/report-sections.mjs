@@ -51,8 +51,14 @@ const HEADING_LETTER = /^(?:Block\s+([A-Z])(?:[).:]|\s)|([A-Z])[).:])/i;
 
 /**
  * Display form of a section heading: author-letter prefix and the trailing
- * "(lead)" / "(verdict)" marker removed. Falls back to the original when
- * stripping would leave nothing.
+ * "(lead)" / "(verdict)" / "(draft)" marker removed. Falls back to the original
+ * when stripping would leave nothing.
+ *
+ * "(draft)" joins the list because the evaluation modes write it on the
+ * draft-answers block (#4272), and it is the first rule `parseDraftAnswersBlockH`
+ * finds that block by, in any language and under any letter (#3884). It is an
+ * authoring signal like the other two, so it is stripped here for the same
+ * reason: the reader needs it, the viewer must not see it.
  * @param {string} h
  * @returns {string}
  */
@@ -61,7 +67,7 @@ import { isStarTableHeader, parsePipeTable } from "./report-tables.mjs";
 export function cleanHeading(h) {
   const stripped = h
     .replace(HEADING_PREFIX, "")
-    .replace(/\s*\((?:lead|verdict)\)\s*$/i, "")
+    .replace(/\s*\((?:lead|verdict|draft)\)\s*$/i, "")
     .trim();
   return stripped || h.trim();
 }
@@ -111,8 +117,14 @@ export function isVerdictHeading(heading) {
 /** Public methodology apply/don't-apply line (career-ops.org + ReportView). */
 export const APPLY_LINE = 4.0;
 
-/** @param {unknown} legitimacy */
-function flaggedPosting(legitimacy) {
+/**
+ * Caution or suspicious legitimacy. Same tiers as the Today grouping and the
+ * quiet Apply control. A high-confidence or unknown tier is not flagged.
+ *
+ * @param {unknown} legitimacy
+ * @returns {boolean}
+ */
+export function flaggedPosting(legitimacy) {
   const s = String(legitimacy ?? "").toLowerCase();
   // Turkish reports (modes/tr/is-ilani.md) write the tier in Turkish:
   // Dikkatli İlerle (caution), Şüpheli (suspicious). Chinese reports
@@ -131,7 +143,7 @@ function flaggedPosting(legitimacy) {
  */
 export function applyLineLabel(score, legitimacy) {
   if (score == null || score === "") return null;
-  const n = typeof score === "number" ? score : Number(String(score).match(/(\d+(?:\.\d+)?)/)?.[1]);
+  const n = typeof score === "number" ? score : Number(String(score).match(/(\d+(?:[.,]\d+)?)/)?.[1]?.replace(",", "."));
   if (!Number.isFinite(n)) return null;
   if (n < APPLY_LINE) return "Below the apply line";
   return flaggedPosting(legitimacy) ? "Check the posting first" : "Recommended";
@@ -196,6 +208,7 @@ export function firstProseParagraph(md) {
 /**
  * Score-why paragraph for the verdict card. Prefers a real Verdict block, then
  * the body intro, then the header lede (oferta.md puts the one-liner above ---).
+ * A report with no --- has no header lede. The leftover prose is the body.
  * @param {{ report?: string, intro?: string, verdictContent?: string }} opts
  * @returns {string}
  */
@@ -204,7 +217,9 @@ export function verdictReason(opts) {
   if (fromVerdict) return plainInline(fromVerdict);
   const fromIntro = firstProseParagraph(opts?.intro ?? "");
   if (fromIntro) return plainInline(fromIntro);
-  const header = String(opts?.report ?? "").split(/^---\s*$/m)[0] ?? "";
+  const report = String(opts?.report ?? "");
+  if (!/^---\s*$/m.test(report)) return "";
+  const header = report.split(/^---\s*$/m)[0] ?? "";
   const stripped = header
     .replace(/^#\s+.*$/m, "")
     .replace(/^\s*\*\*[^*]+:\*\*.*$/gm, "")

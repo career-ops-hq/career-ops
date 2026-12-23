@@ -37,6 +37,10 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 //   queries: text search with `sort=relevance`. Apple's text match is loose (it hits
 //            job descriptions too, so "business operations" reports 2000+ records), but
 //            relevance ranking puts the real title matches on page 1-2 — hence max_pages.
+//   sort:    optional, "relevance" (default) or "newest"; applies to `queries` only.
+//            Relevance order mixes old postings into the first pages. A recurring
+//            scan wants what is new: with "newest", max_pages bounds how far back
+//            one run reads. A window shorter than the gap between runs misses postings.
 //   teams:   team-slug filter (e.g. business-process-management-OPMFG-BPM). Precise and
 //            small. This is how Apple's non-obvious orgs are reachable at all: Apple has
 //            no "Corporate Strategy" title — that work lives in Operations under
@@ -106,10 +110,27 @@ export function parseHydration(html) {
   }
 }
 
+/**
+ * A city arrives as a bare `Cupertino` with `countryName` beside it, and a
+ * location filter that names a country has only this string to match. Level 1
+ * entries are the country already, in a shorter spelling: `United States`
+ * against `United States of America`.
+ *
+ * @param {any} l
+ */
+function placeOf(l) {
+  const name = l?.name;
+  const country = l?.countryName;
+  // Only two strings are joined. Anything else passes through as it did before
+  // the join, where name.includes() would throw and fail the whole page.
+  if (typeof name !== 'string' || typeof country !== 'string') return name;
+  return name && country && l.level !== 1 && !name.includes(country) ? `${name}, ${country}` : name;
+}
+
 /** @param {any} r */
 function locationOf(r) {
   const names = (Array.isArray(r.locations) ? r.locations : [])
-    .map((/** @type {any} */ l) => l?.name)
+    .map(placeOf)
     .filter(Boolean);
   const uniq = [...new Set(names)];
   if (uniq.length) return uniq.join('; ');
@@ -215,6 +236,10 @@ export default {
     const list = (/** @type {unknown} */ v) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []);
     const queries = list(cfg.queries);
     const teams = list(cfg.teams);
+    const sort = cfg.sort ?? 'relevance';
+    if (sort !== 'relevance' && sort !== 'newest') {
+      throw new Error(`apple: entry "${entry.name || 'Apple'}" has apple.sort ${JSON.stringify(sort)} — expected "relevance" or "newest"`);
+    }
     if (!queries.length && !teams.length) {
       throw new Error(`apple: entry "${entry.name || 'Apple'}" needs a non-empty apple.queries or apple.teams list `
         + '(e.g. apple: { queries: ["business operations"] }) — there is no default search');
@@ -228,7 +253,7 @@ export default {
     const maxPages = probing ? Math.min(entryMaxPages, ctxMaxPages) : entryMaxPages;
     /** @type {Record<string,string>[]} */
     const axes = [
-      ...queries.map((q) => ({ search: q, location, sort: 'relevance' })),
+      ...queries.map((q) => ({ search: q, location, sort })),
       ...teams.map((t) => ({ location, team: t })),
     ];
     if (probing) axes.length = 1;
@@ -270,6 +295,10 @@ export default {
       console.error(`⚠️  apple: ${entry.name} hit the ${maxPages}-page cap on at least one search — raise max_pages on this entry for more`);
     }
 
-    return [...byUrl.values()];
+    const result = [...byUrl.values()];
+    // Canonical partial-read signal (lib/board-truncation.mjs): scan.mjs logs
+    // this board `partial` instead of `reachable`.
+    if (truncated) /** @type {any} */ (result).truncated = { reason: 'page-cap', fetched: result.length };
+    return result;
   },
 };

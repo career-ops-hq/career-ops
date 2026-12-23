@@ -7,7 +7,7 @@
  * covers scenarios the self-test does NOT: a full multi-source 3-company
  * JSON-shape scenario (tracker + follow-ups + repost clusters joined
  * together), the --silence-window boundary (window-1 / window / window+1),
- * dateBasis provenance (notes / evaluation-date / status-log priority),
+ * dateBasis provenance (notes / status-log / evaluation-date priority),
  * loading real files from disk via the exported loaders, and CLI smoke
  * tests.
  *
@@ -209,7 +209,7 @@ console.log('\n--- 2. silence-window boundary ---');
 }
 
 // ============================================================================
-// 3. dateBasis provenance (notes / evaluation-date / status-log priority)
+// 3. dateBasis provenance (notes / status-log / evaluation-date priority)
 // ============================================================================
 console.log('\n--- 3. dateBasis provenance ---');
 
@@ -225,11 +225,13 @@ console.log('\n--- 3. dateBasis provenance ---');
   eq('notes present -> dateBasis notes', notesResult.facts[0].dateBasis, 'notes');
   eq('notes present -> appliedDate uses the notes date, not the column', notesResult.facts[0].appliedDate, '2026-01-01');
 
-  // Direct resolveAppliedDate() checks, including status-log's top priority.
-  const statusLogMap = new Map([[300, '2026-05-05']]);
-  eq('resolveAppliedDate: status-log outranks both notes and the column', resolveAppliedDate(rowEval, statusLogMap), { dateStr: '2026-05-05', dateBasis: 'status-log' });
+  // Direct resolveAppliedDate() checks: notes, then the status log, then the column.
+  const statusLogMap = new Map([[300, '2026-05-05'], [301, '2026-05-05']]);
+  eq('resolveAppliedDate: status-log outranks the column', resolveAppliedDate(rowEval, statusLogMap), { dateStr: '2026-05-05', dateBasis: 'status-log' });
   eq('resolveAppliedDate: falls back to evaluation-date column when nothing else applies', resolveAppliedDate(rowEval, null), { dateStr: '2026-01-01', dateBasis: 'evaluation-date' });
   eq('resolveAppliedDate: notes outrank the date column', resolveAppliedDate(rowNotes, null), { dateStr: '2026-01-01', dateBasis: 'notes' });
+
+  eq('resolveAppliedDate: notes outrank the status log', resolveAppliedDate(rowNotes, statusLogMap), { dateStr: '2026-01-01', dateBasis: 'notes' });
 
   // A truthy but unparsable status-log date must NOT take precedence — it
   // would later fail parseDate() in computeResponsiveness and silently drop a
@@ -289,6 +291,27 @@ console.log('\n--- 4. real-file loaders ---');
 
     const counts = buildFollowupCountsByAppNum(followups.rows);
     eq('buildFollowupCountsByAppNum: counts appNum 1 once', counts.get(1), 1);
+
+    const mixedTsv = [
+      'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation',
+      'https://loaderco.example/jobs/1\t2026-01-01\tgreenhouse\tEngineer\tLoaderCo\tadded\tRemote',
+      'https://loaderco.example/jobs/2\t2026-02-15\tgreenhouse\tEngineer\tLoaderCo Inc.\tadded\tRemote',
+      'https://otherco.example/jobs/1\t2026-01-01\tgreenhouse\tEngineer\tOtherCo\tadded\tRemote',
+      'https://otherco.example/jobs/2\t2026-02-15\tgreenhouse\tEngineer\tOtherCo\tadded\tRemote',
+    ].join('\n');
+    const mixedPath = join(tmpDir, 'mixed-scan-history.tsv');
+    writeFileSync(mixedPath, mixedTsv);
+    const full = loadRepostClusters(tmpDir, mixedPath);
+    const scoped = loadRepostClusters(tmpDir, mixedPath, undefined, 'LoaderCo');
+    const sources = { tracker: false, followups: false, scanHistory: true, statusLog: false };
+    const churnOf = (clusters, name) => getCompanyCard(buildCompanyCards(
+      { trackerRows: [], followupRows: [], repostClusters: clusters, sourcesLoaded: sources },
+      { now: NOW, silenceWindowDays: 28 },
+    ), name).postingChurn;
+    eq('scoped load keeps the sibling spelling inside the LoaderCo cluster', churnOf(scoped.clusters, 'LoaderCo'), churnOf(full.clusters, 'LoaderCo'));
+    ok('scoped LoaderCo cluster counted both URLs', churnOf(scoped.clusters, 'LoaderCo').clusters[0]?.repostCount === 2);
+    eq('scoped load leaves OtherCo off the LoaderCo card', churnOf(scoped.clusters, 'OtherCo').label, 'none-detected');
+    eq('full load still clusters OtherCo', churnOf(full.clusters, 'OtherCo').clusters.length, 1);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -380,14 +403,14 @@ try {
 
 // --silence-window validation: non-numeric, zero, and negative must fail fast
 // (a silent fallback hides typos; a 0/negative window labels everything silent).
-for (const bad of ['abc', '0', '--silence-window=-5']) {
+for (const bad of ['abc', '0', '--silence-window=-5', '9007199254740993', '9'.repeat(400)]) {
   const flagArgs = bad.startsWith('--') ? [bad] : ['--silence-window', bad];
   try {
     execFileSync('node', [scriptPath, ...flagArgs], { encoding: 'utf-8', timeout: 10000, cwd: dirname(scriptPath) });
     ok(`--silence-window rejects "${bad}" with exit 1`, false);
   } catch (e) {
     ok(`--silence-window rejects "${bad}" with exit 1`,
-      e.status === 1 && /positive integer/.test(String(e.stderr)));
+      e.status === 1 && /positive whole number of days no larger than 9007199254740991/.test(String(e.stderr)));
   }
 }
 

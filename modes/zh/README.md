@@ -37,11 +37,11 @@ language:
   modes_dir: modes/zh
 ```
 
-在第一次会话时，提醒助手遵守此字段即可。
+career-ops 路由器每次会话都会读取 `config/profile.yml` 中的 `language.modes_dir`，并自动加载 `modes/zh/` 下的模式，无需提醒助手。
 
 ## 翻译了哪些文件？
 
-首批翻译覆盖了四个最高频、高价值的模式：
+首批翻译覆盖了最高频、高价值的模式：
 
 | 文件名 | 基础模板 | 用途 |
 |---|---|---|
@@ -49,6 +49,7 @@ language:
 | `oferta.md` | `modes/oferta.md` | 完整的职位评估（Block A-H） |
 | `apply.md` | `modes/apply.md` | 网页表单填写实时助手 |
 | `pipeline.md` | `modes/pipeline.md` | URL 收件箱 / 收集职位的第二大脑 |
+| `interview/` | `modes/interview/` | 面试：备考计划、带反馈的练习、复盘 |
 
 其他工具相关的模式（如 `scan`、`batch`、`pdf`、`tracker` 等）仍将使用默认的英文版本，因为它们主要包含命令行参数、系统路径和配置指令，保持语言一致性有助于工具稳定运行。
 

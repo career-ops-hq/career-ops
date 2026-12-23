@@ -13,6 +13,16 @@ import { analyzeRoleClarity, MISSING_THRESHOLD, POINTS, SOFT_VERB_PATTERNS } fro
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const status = (r, id) => r.points.find((p) => p.id === id).status;
 
+test('role clarity recognizes heading lines across pasted text line endings', () => {
+  const heading = 'Responsibilities:';
+  const duty = 'Assist with ongoing projects';
+  for (const newline of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const scope = analyzeRoleClarity([heading, duty].join(newline)).points.find((p) => p.id === 'scope');
+    assert.equal(scope.status, 'partial', JSON.stringify(newline));
+    assert.deepEqual(scope.evidence, [heading, duty]);
+  }
+});
+
 const CLEAR = `Learning Systems Lead, Harborview Institute
 
 This role reports directly to the Director of Learning in the Education Department.
@@ -196,6 +206,78 @@ test('supervisor: present only with a named department; incomplete text is not e
   const incomplete = analyzeRoleClarity('Reports to the.');
   assert.notEqual(status(incomplete, 'supervisor'), 'present');
   assert.deepEqual(incomplete.points.find((p) => p.id === 'supervisor').evidence, []);
+});
+
+test('supervisor: a generic team, office or unit is not a named department', () => {
+  for (const other of [
+    'Write unit tests for the payment service.',
+    'You will join a small but growing team.',
+    'Work from your home office two days a week.',
+    'Thrive in a fast-paced team environment.',
+    'Share knowledge with the rest of the team.',
+    'Our team ships every week.',
+    'Join Our team.',
+    'Join OUR team.',
+    'Work in the new team.',
+    'Work in the context of a larger team.',
+    'Strong skills in Microsoft Office and MS Office suite.',
+  ]) {
+    const p = analyzeRoleClarity(`Reports to the CTO.\n${other}`).points.find((x) => x.id === 'supervisor');
+    assert.equal(p.status, 'partial', other);
+    assert.deepEqual(p.evidence, ['Reports to the CTO.'], other);
+  }
+  for (const named of [
+    'You will sit in the Analytics Department.',
+    'Join the Engineering team.',
+    'You will be part of the product team.',
+    'Work within our data platform group.',
+    'Based in the finance department.',
+    'The Student Services Team runs intake.',
+    'INFORMATION SERVICES DEPARTMENT',
+    'DEPARTMENT OF FINANCE',
+    'Join the EUROPE MIDDLE EAST AND AFRICA SALES team.',
+    'Join OUR Engineering team.',
+  ]) {
+    assert.equal(status(analyzeRoleClarity(`Reports to the CTO.\n${named}`), 'supervisor'), 'present', named);
+  }
+});
+
+test('supervisor: a "Reports to:" label line names the reporting line', () => {
+  for (const line of [
+    'Reports to: Head of ML Platform',
+    'Reporting to: Head of ML Platform',
+    'Reports to - Head of ML Platform',
+    'Reports to – Head of ML Platform',
+    '**Reports to:** Director of Engineering',
+    '**Reports to**: Director of Engineering',
+    'Reports to: **Director of Engineering**',
+    '__Reporting to:__ Director of Engineering',
+  ]) {
+    const p = analyzeRoleClarity(line).points.find((x) => x.id === 'supervisor');
+    assert.equal(p.status, 'partial', line);
+    assert.deepEqual(p.evidence, [line]);
+  }
+  assert.equal(status(analyzeRoleClarity('Reports to: Head of ML Platform in the Engineering Department.'), 'supervisor'), 'present');
+  // The label form keeps the article guard, and a bare label is not evidence.
+  for (const line of ['Reports to: the.', 'Reports to - the.', 'Reports to:', 'Reports toward the goal.',
+    'Reports to: N/A', 'Reports to: TBD', 'Reports to - TBC', 'Reports to the TBD.', 'Reporting to: None',
+    'Reports to: Not specified', 'Reports to: **Not disclosed**', 'Reporting to: To be determined',
+    '**Reports to:** TBD', 'Reports to: **N/A**', '**Reports to:**', 'Reports to: _the_.', 'Reports to: __the__', 'Reports to: _TBD_']) {
+    assert.deepEqual(analyzeRoleClarity(line).points.find((x) => x.id === 'supervisor').evidence, [], line);
+  }
+});
+
+test('supervisor: a name that starts with a non-ASCII letter names the reporting line', () => {
+    // "Aïcha" starts like the article "a", and 'A\u0301lvaro' is "Álvaro" typed as A plus a combining accent.
+  for (const line of ['Reports to: Élodie Martin', 'Reports to: Øystein Berg', 'Reporting to: Łukasz Nowak',
+    'Reports to: Aïcha Diallo', 'Reports to: A\u0301lvaro Gómez'])  {
+    const p = analyzeRoleClarity(line).points.find((x) => x.id === 'supervisor');
+    assert.equal(p.status, 'partial', line);
+    assert.deepEqual(p.evidence, [line], line);
+  }
+  for (const line of ['Reports to: TBD', 'Reports to: TBD¹']) {
+    assert.equal(status(analyzeRoleClarity(line), 'supervisor'), 'missing', line);
+  }
 });
 
 test('success: a measure and a horizon in unrelated sentences are only partial', () => {

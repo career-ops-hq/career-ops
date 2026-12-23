@@ -4,6 +4,7 @@
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
 
 // VDAB (Flanders' public employment service) provider — hits the public
 // vindeenjob search API directly (the same endpoint vdab.be's own frontend
@@ -125,8 +126,11 @@ export function extractDescription(detail) {
  * @returns {({title: string, url: string, company: string, location: string, postedAt?: number, id: string}) | null}
  */
 export function normalizeJob(job) {
-  const id = job && job.id && job.id.id;
-  const title = String((job && job.vacaturefunctie && job.vacaturefunctie.naam) || '').trim();
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const rawId = job?.id?.id; // not `job.id && job.id.id`: a numeric job.id of 0 would stand in for the nested id
+  const id = typeof rawId === 'string' ? rawId.trim()
+    : (typeof rawId === 'number' && Number.isSafeInteger(rawId) ? String(rawId) : '');
+  const title = str(job?.vacaturefunctie?.naam);
   if (!id || !title) return null;
   // A lone surrogate in id would throw URIError out of encodeURIComponent and
   // abort the caller's per-job loop; id is also the dedup key (byId / the `id`
@@ -136,9 +140,9 @@ export function normalizeJob(job) {
   const result = {
     title,
     url: DETAIL_BASE + encodedId,
-    company: String((job && job.vacatureBedrijfsnaam) || '').trim(),
-    location: String((job && job.tewerkstellingsLocatieRegioOfAdres) || '').trim(),
-    id: String(id),
+    company: str(job?.vacatureBedrijfsnaam),
+    location: str(job?.tewerkstellingsLocatieRegioOfAdres),
+    id,
   };
   const posted = job && job.eerstePublicatieDatum && Date.parse(job.eerstePublicatieDatum);
   if (Number.isFinite(posted)) result.postedAt = posted;
@@ -318,6 +322,11 @@ export default {
       throw new Error(`vdab: all ${keywords.length} keyword request(s) failed — ${errors[0]}`);
     }
 
-    return [...byId.values()].map(({ id, ...job }) => job);
+    const jobs = [...byId.values()].map(({ id, ...job }) => job);
+    // A keyword that failed was never read, so the board is only partly read.
+    // scan.mjs takes a board's health from the returned array: unmarked, it
+    // logs the board reachable as if every keyword had answered.
+    if (errors.length) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+    return jobs;
   },
 };
