@@ -7484,6 +7484,9 @@ async function main() {
         title: offer.title,
         location: offer.location || '',
         posted_at: postedAtIsoDate(offer.postedAt),
+        // The exact time (epoch ms), so a reader can apply a rolling cutoff the
+        // calendar day above cannot (Explore's ATS path uses one, #9444).
+        ...(postedAtIsoDate(offer.postedAt) ? { posted_ms: offer.postedAt } : {}),
         source: offer.source,
         // What a workplace policy read to keep the offer (eligibleCountries,
         // description...), so a reader that re-checks the policy before saving

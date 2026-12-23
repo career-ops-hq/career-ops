@@ -26,6 +26,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseScanJsonStdout } from "./scan-json.mjs";
+import { stopChildOn } from "./child-stop.mjs";
 
 /**
  * The ids of the core, zero-key providers: the files loadProviders reads from
@@ -98,19 +99,28 @@ export function savedBoardsPortalsYaml(filtersYaml, entries) {
 /** scan.mjs flags for the run. --dry-run is never optional, and --core-only
  *  keeps every enabled provider plugin from loading in the child. */
 export function savedBoardsArgs(sinceDays) {
-  const days = Number.isFinite(sinceDays) && sinceDays > 0 ? Math.round(sinceDays) : 7;
-  return ["--dry-run", "--json", "--quiet", "--core-only", "--since", String(days)];
+  return ["--dry-run", "--json", "--quiet", "--core-only", "--since", String(savedBoardsSinceDays(sinceDays))];
+}
+
+/** The "Posted within" window in whole days (7 when unset), as --since takes it
+ *  and as the rolling cutoff in offersFromReceipt uses it. */
+export function savedBoardsSinceDays(sinceDays) {
+  return Number.isFinite(sinceDays) && sinceDays > 0 ? Math.max(1, Math.round(sinceDays)) : 7;
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * The receipt's added_offers as Explore offers. A row without a company, a
- * title or an http(s) URL is left out.
+ * title or an http(s) URL is left out, and so is one posted before cutoffMs.
+ * scan.mjs's --since cutoff is midnight UTC of the first day; Explore's ATS
+ * path cuts at exactly now − N days, so the same rolling cutoff is applied here
+ * to the exact time (posted_ms) before it is reduced to a calendar day.
  *
  * @param {unknown} receipt Parsed scan.mjs --json receipt.
+ * @param {{ cutoffMs?: number }} [opts]
  */
-export function offersFromReceipt(receipt) {
+export function offersFromReceipt(receipt, { cutoffMs } = {}) {
   const rows = receipt && typeof receipt === "object" && Array.isArray(/** @type {any} */ (receipt).added_offers)
     ? /** @type {any} */ (receipt).added_offers
     : [];
@@ -121,6 +131,7 @@ export function offersFromReceipt(receipt) {
     const company = typeof row.company === "string" ? row.company.trim() : "";
     const title = typeof row.title === "string" ? row.title.trim() : "";
     if (!/^https?:\/\//i.test(url) || !company || !title) continue;
+    if (cutoffMs !== undefined && Number.isFinite(row.posted_ms) && row.posted_ms < cutoffMs) continue;
     const source = typeof row.source === "string" && row.source ? row.source : "portals";
     const evidence = row.geography_evidence;
     offers.push({
@@ -259,35 +270,16 @@ export function runSavedBoardsScan({ script, args, cwd, env, timeoutMs, signal, 
     }
     let out = "";
     let errBuf = "";
-    let timedOut = false;
     let settled = false;
-    let hardKiller;
-    const kill = (sig) => {
-      try {
-        child.kill(sig);
-      } catch {
-        /* already gone */
-      }
-    };
-    const stop = () => {
-      kill("SIGTERM");
-      hardKiller = setTimeout(() => kill("SIGKILL"), 5_000);
-    };
-    const killer = setTimeout(() => {
-      timedOut = true;
-      stop();
-    }, timeoutMs);
-    const onAbort = () => stop();
-    signal?.addEventListener("abort", onAbort, { once: true });
+    // Deadline and abort share one idempotent stop (child-stop.mjs): SIGTERM,
+    // then SIGKILL after a grace period, every timer cleared on settlement.
+    const guard = stopChildOn(child, { timeoutMs, signal });
     const settle = (result) => {
       if (settled) return;
       settled = true;
-      clearTimeout(killer);
-      if (hardKiller) clearTimeout(hardKiller);
-      signal?.removeEventListener("abort", onAbort);
+      guard.dispose();
       resolve(result);
     };
-    if (signal?.aborted) onAbort();
 
     child.stdout.on("data", (d) => {
       out += d.toString();
@@ -302,12 +294,12 @@ export function runSavedBoardsScan({ script, args, cwd, env, timeoutMs, signal, 
       }
     });
     child.on("error", (e) => {
-      settle({ receipt: null, timedOut, failed: e instanceof Error ? e.message : "scanner failed to start" });
+      settle({ receipt: null, timedOut: guard.timedOut(), failed: e instanceof Error ? e.message : "scanner failed to start" });
     });
     child.on("close", () => {
       const parsed = parseScanJsonStdout(out);
       const receipt = parsed && parsed.version === "careerops.scan.receipt@1" ? parsed : null;
-      settle({ receipt, timedOut });
+      settle({ receipt, timedOut: guard.timedOut() });
     });
   });
 }

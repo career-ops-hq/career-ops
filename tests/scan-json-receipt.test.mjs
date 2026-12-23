@@ -268,10 +268,11 @@ test('the receipt lists each added offer with what a reader needs to show it (#9
   assert.deepEqual(receipt.added_offers.map((o) => o.url).sort(), [...receipt.added_urls].sort());
   assert.deepEqual(byUrl[jobUrl(1)], {
     url: jobUrl(1), company: 'Acme', title: 'Data Engineer', location: 'Berlin',
-    posted_at: published.slice(0, 10), source: 'greenhouse-api',
+    posted_at: published.slice(0, 10), posted_ms: Date.parse(published), source: 'greenhouse-api',
   });
   assert.equal(byUrl[jobUrl(2)].location, '');
   assert.equal(byUrl[jobUrl(2)].posted_at, '');
+  assert.equal('posted_ms' in byUrl[jobUrl(2)], false, 'an undated offer carries no exact time');
   assert.equal(readdirSync(join(root, 'data')).length, 0, 'a dry run writes nothing');
 });
 

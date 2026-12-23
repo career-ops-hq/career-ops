@@ -21,6 +21,7 @@ import {
   savedBoardsArgs,
   savedBoardsCoverage,
   savedBoardsPortalsYaml,
+  savedBoardsSinceDays,
 } from "../../src/lib/core/saved-boards.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -181,6 +182,20 @@ test("a failed or partly read board makes the saved boards incomplete", () => {
     { companiesScanned: 1, unreachable: 0, incomplete: false },
   );
   assert.deepEqual(savedBoardsCoverage(null), { companiesScanned: 0, unreachable: 0, incomplete: false });
+});
+
+test("a saved-board posting is held to the same rolling cutoff as the ATS path", () => {
+  const now = Date.parse("2026-12-24T12:00:00Z");
+  const cutoffMs = now - savedBoardsSinceDays(1) * 86_400_000; // 2026-12-23T12:00Z
+  const row = (n, iso) => ({ url: `https://x.test/${n}`, company: "Acme", title: n, posted_at: iso.slice(0, 10), posted_ms: Date.parse(iso), source: "greenhouse-api" });
+  const offers = offersFromReceipt(
+    { added_offers: [row("before", "2026-12-23T06:00:00Z"), row("after", "2026-12-23T18:00:00Z"), { url: "https://x.test/old-core", company: "Acme", title: "old-core", posted_at: "2026-12-23", source: "greenhouse-api" }] },
+    { cutoffMs },
+  );
+  // scan.mjs's midnight-UTC cutoff lets "before" through; the same calendar day cannot tell them apart.
+  assert.deepEqual(offers.map((o) => o.title), ["after", "old-core"]);
+  assert.equal("posted_ms" in offers[0], false, "the exact time stays out of the offer");
+  assert.deepEqual([savedBoardsSinceDays(undefined), savedBoardsSinceDays(0.4), savedBoardsSinceDays(14)], [7, 1, 14]);
 });
 
 test("an undated saved-board posting is left out of a Posted-within search and counted", () => {
@@ -347,7 +362,7 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /guard\.dispose\(\);/);
   // The count is the unique offers both sources returned, with or without an ATS summary.
   assert.match(scan, /matches: offers\.length, sourceId: SAVED_BOARDS_SOURCE/);
-  assert.match(scan, /datedOffers\(offersFromReceipt\(run\.receipt\)/, "saved-board offers pass the ATS date rule");
+  assert.match(scan, /datedOffers\(\s*offersFromReceipt\(run\.receipt, \{ cutoffMs: Date\.now\(\) - savedBoardsSinceDays\(filters\.sinceDays\) \* 86_400_000 \}\)/, "saved-board offers pass the ATS date rule and cutoff");
   assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\)/, "an older scan.mjs that would refuse --core-only gets no saved boards");
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");

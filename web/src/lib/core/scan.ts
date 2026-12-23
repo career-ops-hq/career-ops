@@ -14,7 +14,7 @@ import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
 import { stopChildOn } from "./child-stop.mjs";
-import { datedOffers, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage } from "./saved-boards.mjs";
+import { datedOffers, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage, savedBoardsSinceDays } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -485,7 +485,9 @@ async function runSavedBoards(
     }
     const roleTargets = loadProfileTargets();
     // The ATS path's date rule: no undated posting in a "Posted within" search.
-    const { offers: dated, droppedNoDate } = datedOffers(offersFromReceipt(run.receipt) as DiscoveredOffer[]);
+    const { offers: dated, droppedNoDate } = datedOffers(
+      offersFromReceipt(run.receipt, { cutoffMs: Date.now() - savedBoardsSinceDays(filters.sinceDays) * 86_400_000 }) as DiscoveredOffer[],
+    );
     const offers = dated.map((o) => ({
       ...o,
       matchedKeyword: firstMatch(o.title, filters.positive),

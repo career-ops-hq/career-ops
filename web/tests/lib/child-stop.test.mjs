@@ -32,6 +32,17 @@ test("an abort while the child runs sends SIGTERM, then SIGKILL after the grace 
   guard.dispose();
 });
 
+test("an aborted child whose deadline passes during the grace period is not a timeout", async () => {
+  const child = stubChild();
+  const abort = new AbortController();
+  const guard = stopChildOn(child, { timeoutMs: 10, signal: abort.signal, graceMs: 60_000 });
+  abort.abort();
+  await wait(40);
+  assert.deepEqual(child.kills, ["SIGTERM"]);
+  assert.equal(guard.timedOut(), false);
+  guard.dispose();
+});
+
 test("the deadline stops the child and is reported as a timeout", async () => {
   const child = stubChild();
   const guard = stopChildOn(child, { timeoutMs: 10, graceMs: 60_000 });

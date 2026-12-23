@@ -31,6 +31,9 @@ export function stopChildOn(child, { timeoutMs, signal, graceMs = 5_000 }) {
     hardKiller = setTimeout(() => kill("SIGKILL"), graceMs);
   };
   const killer = setTimeout(() => {
+    // Already stopping (an abort came first): the deadline passing during the
+    // grace period does not make it a timeout.
+    if (disposed || hardKiller) return;
     timedOut = true;
     stop();
   }, timeoutMs);
