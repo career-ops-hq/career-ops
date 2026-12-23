@@ -177,3 +177,75 @@ wait "$waiter"; waiter=""
 [[ -f "$fixture/waiter-entered" ]]
 [[ ! -d "$STATE_LOCK_DIR" ]]
 `));
+
+test('a lock directory whose owner was killed before registering is recovered', () => run(`
+STATE_LOCK_STALE_AGE_SECONDS=1
+mkdir "$STATE_LOCK_DIR"
+acquire_state_lock
+[[ -n "$(find "$STATE_LOCK_DIR" -type f -print)" ]]
+release_state_lock
+[[ ! -d "$STATE_LOCK_DIR" ]]
+`));
+
+test('an owner file left empty by a kill is judged by the PID in its name', () => run(`
+mkdir "$STATE_LOCK_DIR"
+: > "$STATE_LOCK_DIR/owner.99999999.abc"
+acquire_state_lock
+release_state_lock
+[[ ! -d "$STATE_LOCK_DIR" ]]
+# A live PID keeps the lock, whatever the file says.
+mkdir "$STATE_LOCK_DIR"
+: > "$STATE_LOCK_DIR/owner.$$.abc"
+STATE_LOCK_TIMEOUT_SECONDS=1
+if acquire_state_lock 2>/dev/null; then echo 'took a lock from a live owner' >&2; exit 1; fi
+[[ -f "$STATE_LOCK_DIR/owner.$$.abc" ]]
+`));
+
+// The waiter clears the directory of a worker that is only slow. That worker
+// must wait its turn: neither hold the lock too, nor fail.
+for (const waiterHolds of [true, false]) {
+  test(`a slow worker whose lock directory was cleared retries (${waiterHolds ? 'lock taken' : 'lock free'})`, () => run(`
+STATE_LOCK_STALE_AGE_SECONDS=1
+(
+  mktemp() {
+    if [[ ! -f "$fixture/slow-created" ]]; then
+      touch "$fixture/slow-created"
+      wait_for "$fixture/resume-slow"
+    fi
+    command mktemp "$@"
+  }
+  acquire_state_lock
+  touch "$fixture/slow-entered"
+  release_state_lock
+) & waiter=$!
+wait_for "$fixture/slow-created"
+acquire_state_lock
+[[ ! -f "$fixture/slow-entered" ]]
+${waiterHolds ? '' : 'release_state_lock'}
+touch "$fixture/resume-slow"
+${waiterHolds ? `sleep 0.5
+[[ ! -f "$fixture/slow-entered" ]] || { echo 'overlapping critical sections' >&2; exit 1; }
+release_state_lock` : ''}
+wait "$waiter"; waiter=""
+[[ -f "$fixture/slow-entered" ]]
+[[ ! -d "$STATE_LOCK_DIR" ]]
+`));
+}
+
+test('without BASHPID, a dead worker is told apart from the runner that is still alive', () => run(`
+unset BASHPID 2>/dev/null || true
+( acquire_state_lock )
+[[ -n "$(find "$STATE_LOCK_DIR" -type f -print)" ]]
+STATE_LOCK_TIMEOUT_SECONDS=1
+acquire_state_lock
+release_state_lock
+[[ ! -d "$STATE_LOCK_DIR" ]]
+`));
+
+test('a lock directory that cannot hold an owner file still fails', () => run(`
+mktemp() { echo 'No space left on device' >&2; return 1; }
+if acquire_state_lock 2> "$fixture/err"; then exit 1; fi
+grep -q 'Failed to initialize state lock metadata' "$fixture/err"
+[[ "$(grep -c 'No space left' "$fixture/err")" == 1 ]]
+[[ ! -d "$STATE_LOCK_DIR" ]]
+`));
