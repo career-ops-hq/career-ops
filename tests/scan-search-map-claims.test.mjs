@@ -89,7 +89,7 @@ if (process.platform === 'win32') {
     const rejected = after.split('\n').map((l) => l.split('\t'))
       .some((c) => c[0] === URL_HIT && c[2] === 'websearch-api' && c[5] === 'skipped_no_apply_control');
     if (!rejected) fail(`--verify did not set the hit aside: ${after}`);
-    else if (held.includes(URL_HIT)) pass('a set-aside search hit leaves the held Map row');
+    else if (held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) pass('a set-aside search hit leaves the held Map row');
     else fail('the held Map row was deleted for a search hit --verify set aside');
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}\n${err.stderr ?? ''}`);
