@@ -36,7 +36,7 @@ Process multiple job offers via headless workers. By default (`--mode full`) eac
 | `--model NAME` | per CLI | Model for the worker CLI. For `claude`, overrides the model resolved from `spend_tier` in `config/profile.yml` |
 | `--parallel N` | `3` for `claude`, `1` otherwise | Number of concurrent headless workers; after a rate limit the rest of the batch runs on 1 |
 | `--dry-run` | off | Preview pending offers without processing |
-| `--retry-failed` | off | Only retry offers marked as `failed` in state |
+| `--retry-failed` | off | Only retry offers marked as `failed` in state, up to `--max-retries`. An offer that has used its tries needs a higher `--max-retries` |
 | `--resume-paused` | off | Resume offers paused after a session or rate limit |
 | `--start-from N` | `0` | Skip offers with ID below N |
 | `--company A,B` | off | Only process offers whose company matches one of the comma-separated names (case- and punctuation-insensitive substring of the URL or of the company in `notes`, i.e. the part before ` - ` in `Company - Role`); applied before `--limit` |
@@ -127,13 +127,15 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 
 ## Resumability
 
-`batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
+`batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically, and results that the stopped run never merged into the tracker are merged, even when no offer is left to process. They wait while an offer in `batch-input.tsv` is still marked `processing` or `rate_limited`, because its worker may still be running; a run without filters finishes it and merges everything. Use `node merge-tracker.mjs` when `batch-input.tsv` is empty, or when a waiting result belongs to an unfinished offer that is no longer in it. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
 
 `paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. Resume those rows explicitly after the limit resets:
 
 ```bash
 ./batch/batch-runner.sh --resume-paused
 ```
+
+Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
 
 A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. It is created as a hard link, so the filesystem holding `batch/` must support hard links. If a previous run crashed, the stale lock is detected and removed automatically. Only one run at a time can replace a stale lock. If a run is killed while doing so, remove the `batch-runner.pid.recover` directory.
 

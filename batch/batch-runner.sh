@@ -174,7 +174,8 @@ Options:
   --parallel N         Number of parallel workers (default: 3 for claude, 1 otherwise).
                        On a rate limit, the rest of the batch runs on 1 worker.
   --dry-run            Show what would be processed, don't execute
-  --retry-failed       Only retry offers marked as "failed" in state
+  --retry-failed       Only retry offers marked as "failed" in state,
+                       up to --max-retries
   --resume-paused      Resume offers paused by a session or rate limit
   --start-from N       Start from offer ID N (skip earlier IDs)
   --company A,B        Only process offers whose company matches (case- and
@@ -1436,20 +1437,64 @@ apply_ats_comp() {
 # report number. A retry that writes nothing would pass the report-file check
 # on the stale report, and a retry with another slug would leave two reports
 # on one number. The reservation sentinel stays. report_num and id come from
-# the worker that calls this.
+# the worker that calls this, and so does keep_report, for a report that is
+# in use while the tracker file beside it is not.
 quarantine_attempt_artifacts() {
   local reason="$1"
-  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact
+  local retry_quarantine="${LOGS_DIR:-}/quarantine" retry_artifact aside n
   shopt -s nullglob
   # The tracker path is not a glob, so a missing file would still be a loop
   # item. A rate-limit failure often has no report yet. Move only what exists.
-  for retry_artifact in "${REPORTS_DIR:-}/$report_num-"*.md "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv"; do
+  # The tracker files go first: stopped in between, a row without its report
+  # would merge as a dead link, and a report without its row is only a leftover.
+  for retry_artifact in "${TRACKER_DIR:-}/$report_num-"*.tsv "${TRACKER_DIR:-}/$id.tsv" "${REPORTS_DIR:-}/$report_num-"*.md; do
     [[ -e "$retry_artifact" ]] || continue
     [[ "$retry_artifact" == *-RESERVED.md ]] && continue
+    [[ "${keep_report:-false}" == "true" && "$retry_artifact" == "$REPORTS_DIR/"* ]] && continue
     mkdir -p "$retry_quarantine"
-    mv "$retry_artifact" "$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+    aside="$retry_quarantine/$id-${reason}-${retry_artifact##*/}"
+    n=1
+    while [[ -e "$aside" ]]; do n=$((n + 1)); aside="$retry_quarantine/$id-${reason}-$n-${retry_artifact##*/}"; done
+    mv "$retry_artifact" "$aside"
   done
   shopt -u nullglob
+}
+
+# True when more than one state row holds this report number.
+report_num_shared() {
+  awk -F'\t' -v num="$1" '$6 == num { rows++ } END { exit !(rows > 1) }' "$STATE_FILE"
+}
+
+# True when the tracker links to a report with this number, or cannot be read.
+# path-resolver.mjs owns which file that is, as for the data root above.
+report_in_tracker() {
+  local num="$1" report rc tracker="$DATA_ROOT/data/applications.md"
+  if [[ -f "$PROJECT_DIR/path-resolver.mjs" ]]; then
+    tracker="$(node --input-type=module -e '
+      import { statSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const { getCareerOpsRoot, rawTrackerPath } = await import(pathToFileURL(process.argv[1]).href);
+      const root = getCareerOpsRoot();
+      const tracker = rawTrackerPath(root);
+      // Only a file that is certainly not there counts as missing. The default
+      // one too, when it is in use: rawTrackerPath passes it over when data/
+      // cannot be read.
+      const inUse = process.env.CAREER_OPS_TRACKER?.trim() ? [tracker] : [tracker, `${root}/data/applications.md`];
+      for (const file of inUse) {
+        try { statSync(file); } catch (err) { if (err.code !== "ENOENT") throw err; }
+      }
+      process.stdout.write(process.platform === "win32" ? tracker.replace(/\\/g, "/") : tracker);
+    ' "$PROJECT_DIR/path-resolver.mjs" 2>/dev/null)" || return 0
+  fi
+  [[ -e "$tracker" ]] || return 1
+  for report in "$REPORTS_DIR/$num-"*.md; do
+    [[ -e "$report" ]] || continue
+    # grep: 0 is a match, 1 is none, more is a file it could not read.
+    rc=0
+    grep -qF -- "${report##*/}" "$tracker" 2>/dev/null || rc=$?
+    (( rc == 1 )) || return 0
+  done
+  return 1
 }
 
 # Retry wrapper — same rationale as update_state_retrying above. A bare
@@ -1534,7 +1579,24 @@ process_offer() {
     return 0
   fi
 
-  local report_num
+  # The same for an ordinary rerun: the new number replaces the old one in the
+  # state row, and merge-tracker.mjs would then accept the refused attempt's
+  # row. An attempt cut off with its runner is run again too, so what it left
+  # unmerged goes with it. A report the tracker links to stays where it is, and
+  # so does one another offer holds: older runners reused a failed number.
+  local report_num last_num keep_report=false
+  last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
+  if [[ -n "$last_num" && "$last_num" != "-" ]]; then
+    report_num="$last_num"
+    if report_num_shared "$last_num"; then
+      report_num="none"
+    elif report_in_tracker "$last_num"; then
+      keep_report=true
+    fi
+    quarantine_attempt_artifacts "rerun-$last_num"
+    keep_report=false
+  fi
+
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
     return 1
   fi
@@ -2494,21 +2556,65 @@ check_evidence_freshness() {
   echo ""
 }
 
+# A run stopped before its final merge leaves its tracker rows waiting, and with
+# nothing left to process no later run would merge them. The merge takes every
+# waiting row, so it holds off while an offer is unfinished: its worker may have
+# outlived the stopped run and write its row at any moment. That is a `processing`
+# offer, or a `rate_limited` one, which keeps that status while its retry runs.
+# A run without filters picks up such an offer and merges at its end. One that
+# has left the input file never finishes, so it counts only if its row is waiting.
+merge_leftover_results() {
+  local tsv found=false id report_num listed
+  for tsv in "$TRACKER_DIR"/*.tsv; do
+    [[ -f "$tsv" ]] && { found=true; break; }
+  done
+  [[ "$found" == "true" && -f "$STATE_FILE" ]] || return 0
+  while IFS=$'\t' read -r id report_num listed; do
+    if [[ "$listed" == "yes" ]]; then
+      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished."
+      echo "Run batch-runner.sh without filters to finish it and merge them."
+      return 0
+    fi
+    for tsv in "$TRACKER_DIR/$id.tsv" "$TRACKER_DIR/$report_num-"*.tsv; do
+      [[ -f "$tsv" ]] || continue
+      echo "Results from an earlier run are waiting in $TRACKER_DIR, but offer #$id is not finished and is no longer in $INPUT_FILE."
+      echo "Run node merge-tracker.mjs to merge them as they are."
+      return 0
+    done
+  done < <(awk -F '\t' '
+    FNR == NR { if ($2 != "") listed[$1] = 1; next }
+    $3 == "processing" || $3 == "rate_limited" {
+      print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
+    }' "$INPUT_FILE" "$STATE_FILE")
+  echo "Merging results that an earlier run left in $TRACKER_DIR."
+  merge_tracker
+}
+
 # Merge tracker additions into applications.md
 merge_tracker() {
-  echo ""
-  echo "=== Merging tracker additions ==="
-  node "$PROJECT_DIR/merge-tracker.mjs"
-  # A dealbreaker SKIP row holds its report number until it is merged. The
-  # tracker row now holds it for reserve-report-num.mjs, so drop the sentinel.
+  # A dealbreaker SKIP row holds its report number until it is merged. Note the
+  # rows waiting now: an earlier run's skip no longer owns its number, and
+  # another evaluation may have reserved it since.
+  local mid mstatus mnum merror held="" merge_rc=0
   if [[ -f "$STATE_FILE" ]]; then
-    local mid mstatus mnum merror
     while IFS=$'\t' read -r mid _ mstatus _ _ mnum _ merror _; do
-      if [[ "$mid" != "id" && "$mstatus" == "skipped" && "$merror" == dealbreaker:* ]]; then
-        release_report_num "$mnum"
+      if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
+        held+="$mid"$'\t'"$mnum"$'\n'
       fi
     done < "$STATE_FILE"
   fi
+  echo ""
+  echo "=== Merging tracker additions ==="
+  node "$PROJECT_DIR/merge-tracker.mjs" || merge_rc=$?
+  # The tracker row now holds the number for reserve-report-num.mjs, so drop the
+  # sentinel. A row the merge refused is still waiting and still needs it.
+  while IFS=$'\t' read -r mid mnum; do
+    if [[ -n "$mid" && ! -f "$TRACKER_DIR/$mid.tsv" ]]; then
+      release_report_num "$mnum"
+    fi
+  done <<< "$held"
+  # A failed merge can still have taken some rows, so stop only after the release.
+  (( merge_rc == 0 )) || return "$merge_rc"
   echo ""
   echo "=== Reconciling pipeline.md ==="
   node "$PROJECT_DIR/reconcile-pipeline.mjs" || echo "⚠️  Pipeline reconcile had issues (see above)"
@@ -2823,7 +2929,7 @@ main() {
       local retries
       retries=$(get_retries "$id")
       if (( retries >= MAX_RETRIES )); then
-        echo "SKIP #$id: max retries ($MAX_RETRIES) reached"
+        echo "SKIP #$id: max retries reached ($retries used, limit $MAX_RETRIES; raise --max-retries to try again)"
         continue
       fi
     else
@@ -2835,12 +2941,12 @@ main() {
       if [[ "$status" == "paused_rate_limit" ]]; then
         continue
       fi
-      # Skip failed offers that hit retry limit (unless --retry-failed)
+      # Skip failed offers that hit the retry limit. --retry-failed applies the same limit.
       if [[ "$status" == "failed" ]]; then
         local retries
         retries=$(get_retries "$id")
         if (( retries >= MAX_RETRIES )); then
-          echo "SKIP #$id: failed and max retries reached (use --retry-failed to force)"
+          echo "SKIP #$id: failed and max retries reached ($retries used, limit $MAX_RETRIES; raise --max-retries to try again)"
           continue
         fi
       fi
@@ -2860,6 +2966,9 @@ main() {
 
   if (( pending_count == 0 )); then
     echo "No offers to process."
+    if [[ "$DRY_RUN" != "true" ]]; then
+      merge_leftover_results
+    fi
     print_summary
     exit 0
   fi
