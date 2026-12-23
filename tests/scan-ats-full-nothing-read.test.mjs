@@ -18,8 +18,9 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // CAREER_OPS_CONNECTION_SCOPE=0 below sends every request through this fake.
 // By name, a board answers ("up-*"), is a 404 ("gone-*") or a 429 ("busy-*"),
-// answers with JSON that is no board ("odd-*"), or answers its list but not the
-// request with the descriptions ("half-*"). A Workday board answers its first
+// redirects, which fetch refuses ("moved-*"), answers with JSON that is no board
+// ("odd-*"), or answers its list but not the request with the descriptions
+// ("half-*"). A Workday board answers its first
 // page of two. The Y Combinator portfolio, when it is up, holds one company,
 // which Ashby does not know. Every other address refuses the connection. Short
 // retry waits run at once; longer timers keep their real delay.
@@ -29,6 +30,7 @@ globalThis.fetch = async (url, init) => {
   if (String(url).includes('/up-')) return new Response(JSON.stringify({ jobs: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
   if (String(url).includes('/gone-')) return new Response('', { status: 404 });
   if (String(url).includes('/busy-')) return new Response('', { status: 429 });
+  if (String(url).includes('/moved-')) throw Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
   const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   if (String(url).includes('/odd-')) return json({});
   if (String(url).includes('/half-') && !String(url).includes('content=true')) return json({ jobs: [{ title: 'Data Engineer', absolute_url: 'https://job-boards.greenhouse.io/half-1/jobs/1', updated_at: new Date().toISOString(), location: { name: 'Remote' } }] });
@@ -104,8 +106,8 @@ describe('a sweep that read nothing', { concurrency: true }, () => {
     }
   });
 
-  test('one board that answers is enough for exit 0, with a 404 or a 429 too', async () => {
-    for (const lists of [{ greenhouse: ['up-1', 'down-2'], ashby: ['down-3'] }, { greenhouse: ['gone-1', 'down-1'] }, { greenhouse: ['busy-1'] }]) {
+  test('one board that answers is enough for exit 0, with a 404, a 429 or a refused redirect too', async () => {
+    for (const lists of [{ greenhouse: ['moved-1', 'down-1'] }, { greenhouse: ['up-1', 'down-2'], ashby: ['down-3'] }, { greenhouse: ['gone-1', 'down-1'] }, { greenhouse: ['busy-1'] }]) {
       const r = await sweep({ lists });
       assert.equal(r.status, 0, describeSpawn(r));
       assert.doesNotMatch(r.stderr, /^Error:/m);

@@ -211,7 +211,7 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
  * @returns {Promise<any>}
  */
 let httpReplies = 0;
-/** Responses received so far in this process, whatever their status or body. */
+/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
 export function httpReplyCount() {
   return httpReplies;
 }
@@ -268,6 +268,7 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
         dispatcher: requestDispatcher,
       });
     } catch (err) {
+      if (isRefusedRedirectError(err)) httpReplies++;
       if (!dispatcher && ['ENOTFOUND', 'EAI_AGAIN'].includes(err?.cause?.code)
         && (process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY)) {
         err.message += ' (proxy variables are set but provider requests use direct fetch; set CAREER_OPS_TRUST_PROXY_EGRESS=1 only if your proxy blocks private destination addresses)';

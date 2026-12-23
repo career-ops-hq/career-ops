@@ -3378,6 +3378,7 @@ async function main() {
     return exitCode;
   }
   log(`\n→ Run /career-ops pipeline to evaluate new offers.`);
+  return exitCode;
 }
 
 // Only run main() when invoked directly, not when imported by tests.
