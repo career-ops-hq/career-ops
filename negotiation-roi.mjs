@@ -136,14 +136,17 @@ const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:
 // is "to 2:30". A count after the connecting word ("to 2 with 3 engineers", "to 2
 // and three person teams") can mean the 2 counts the same things, so it fails
 // too, unless a span of time follows it ("to 2 every two weeks", "every 12
-// hours", "every 1.5 days", "a three-day sprint"). The count is read whole, so
-// "1.5" and "twenty-one" are not cut to "1" and "twenty" with ".5" or "-one"
-// left over, and it is a word of its own: "3D printing" holds no count, while
-// "three-person teams" does.
+// hours", "every 1.5 days", "every one-and-a-half days", "every 2-3 days", "a
+// three-day sprint"). The count is read whole, so "1.5" and "twenty-one" are
+// not cut to "1" and "twenty" with ".5" or "-one" left over, and it is a word of
+// its own: "3D printing" holds no count, while "three-person teams" does. A
+// fraction right after the second number ("to 2 and a half") means it is not 2.
 const WHOLE_COUNT = String.raw`(?:\d+(?:[.,]\d+)*(?![.,]?\d)\b|${NUMBER_WORD}(?:-${NUMBER_WORD})*\b(?!-${NUMBER_WORD}\b))`;
+const FRACTION_TAIL = String.raw`(?:[\s-]+and[\s-]+(?:an?|one|two|three)[\s-]+(?:half|halves|quarters?|thirds?)\b|\s*\/\s*\d+|\s*[½¼¾⅓⅔⅛])`;
+const RANGE_TAIL = String.raw`(?:\s*[-–—]\s*|\s+(?:to|or)\s+)${WHOLE_COUNT}`;
 const TIME_SPAN = String.raw`(?:minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|quarters?|years?)`;
-const COUNT_AFTER = String.raw`\s+(?:an?\s+)?${WHOLE_COUNT}(?!(?:\s+of)?[\s-]+${TIME_SPAN}\b)`;
-const CV_BARE_HOURS_RE = new RegExp(String.raw`(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?=\s*(?:$|[;!?)]|:(?!\d)|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and)\b(?!${COUNT_AFTER}))`, 'gi');
+const COUNT_AFTER = String.raw`\s+(?:an?\s+)?${WHOLE_COUNT}(?!(?:${FRACTION_TAIL}|${RANGE_TAIL})?(?:\s+of)?[\s-]+${TIME_SPAN}\b)`;
+const CV_BARE_HOURS_RE = new RegExp(String.raw`(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?!${FRACTION_TAIL})(?=\s*(?:$|[;!?)]|:(?!\d)|[.,](?!\d))|\s+(?:by|with|using|through|via|after|per|each|every|for|while|when|and)\b(?!${COUNT_AFTER}))`, 'gi');
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
