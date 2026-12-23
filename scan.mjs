@@ -250,7 +250,9 @@ export function isIgnorableDirectoryFsyncError(err, platform = process.platform)
     || (platform === 'win32' && ['EACCES', 'EPERM'].includes(err?.code));
 }
 
-export function atomicWriteFile(filePath, text) {
+// `onReplaced` runs once the new text is in place. The call can still throw
+// after that, when the folder cannot be flushed.
+export function atomicWriteFile(filePath, text, { onReplaced = null } = {}) {
   const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
   const targetPath = fileStat?.isSymbolicLink() ? realpathSync(filePath) : filePath;
   const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
@@ -265,6 +267,7 @@ export function atomicWriteFile(filePath, text) {
     closeSync(fd);
     fd = null;
     renameSyncWithRetry(tempPath, targetPath);
+    onReplaced?.();
     try {
       directoryFd = openSync(path.dirname(targetPath), 'r');
       fsyncSync(directoryFd);
@@ -4615,8 +4618,7 @@ export async function appendToPipeline(offers, {
       text = text.slice(0, insertAt) + block + text.slice(insertAt);
     }
 
-    atomicWriteFile(pipelinePath, text);
-    onWritten?.(written);
+    atomicWriteFile(pipelinePath, text, { onReplaced: () => onWritten?.(written) });
     return rows.length;
   });
 }

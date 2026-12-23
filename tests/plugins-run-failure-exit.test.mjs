@@ -95,7 +95,7 @@ function run(checkout, root, args = []) {
     cwd: checkout,
     encoding: 'utf8',
     timeout: 20000,
-    env: { ...process.env, CAREER_OPS_ROOT: root, NO_COLOR: '1' },
+    env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: '', NO_COLOR: '1' },
   });
 }
 

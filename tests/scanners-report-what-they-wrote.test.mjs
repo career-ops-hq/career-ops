@@ -149,7 +149,7 @@ console.log('added ' + await addToPipeline(${JSON.stringify([
   },
 ];
 
-function runTool(t, tool, { saveFails = false, emptied = false } = {}) {
+function runTool(t, tool, { saveFails = false, emptied = false, flushFails = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-reports-written-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'data'), { recursive: true });
@@ -168,6 +168,12 @@ function runTool(t, tool, { saveFails = false, emptied = false } = {}) {
 import { syncBuiltinESMExports } from 'node:module';
 const mkdir = fs.mkdirSync;
 let added = false;
+const fsync = fs.fsyncSync;
+let flushFails = ${flushFails};
+fs.fsyncSync = (fd) => {
+  if (flushFails && fs.fstatSync(fd).isDirectory()) { flushFails = false; throw Object.assign(new Error('flush failed'), { code: 'EIO' }); }
+  return fsync(fd);
+};
 fs.mkdirSync = (path, ...rest) => {
   if (${saveFails} && String(path).endsWith('pipeline.md.lock')) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
   if (${emptied} && added && String(path).endsWith('pipeline.md.lock')) fs.writeFileSync(${JSON.stringify(pipeline)}, '# Pipeline\\n\\n## Pending\\n');
@@ -180,7 +186,7 @@ fs.mkdirSync = (path, ...rest) => {
 };
 syncBuiltinESMExports();
 globalThis.fetch = async (url) => { throw new Error('unexpected request: ' + url); };
-${(tool.preload?.(tool.urls) ?? '').replace("from 'playwright'", `from ${href('node_modules/playwright/index.mjs')}`)}
+${(tool.preload?.(tool.urls) ?? '').replace("from 'playwright'", `from ${JSON.stringify(import.meta.resolve('playwright'))}`)}
 `);
   const what = tool.inline ? ['--input-type=module', '-e', tool.inline(dir, tool.urls)] : [join(ROOT, tool.args[0]), ...tool.args.slice(1)];
   const env = { ...process.env };
@@ -210,6 +216,15 @@ test('scan-interamt does not call an offer it could not save new or a duplicate'
   assert.match(result.stdout, /^New offers: +0$/m);
   assert.match(result.stdout, /"Engineer": no space left/);
   assert.doesNotMatch(data('pipeline.md'), /interamt/);
+});
+
+test('scan-interamt counts an offer that is saved although the folder could not be flushed', { skip: process.platform === 'win32' && 'a folder cannot be opened to flush it' }, (t) => {
+  const tool = TOOLS.find(({ name }) => name === 'scan-interamt');
+  const { result, data } = runTool(t, tool, { flushFails: true });
+  assert.match(result.stdout, /"Engineer": flush failed/, describeSpawn(result));
+  assert.match(data('pipeline.md'), /Globex/);
+  assert.match(result.stdout, /^New offers: +1$/m);
+  assert.equal(result.stdout.match(/^ {2}\+ Globex/gm)?.length, 1);
 });
 
 test('scan-interamt names an offer once when a later keyword has to write it again', (t) => {
