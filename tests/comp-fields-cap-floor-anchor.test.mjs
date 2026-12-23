@@ -23,6 +23,8 @@ test('a cap word about something else leaves the pay exact', () => {
   assert.deepEqual(read('$150,000 + up to 20% bonus'), exact(150000));
   assert.deepEqual(read('Up to 10% travel. Salary $150,000'), exact(150000));
   assert.deepEqual(read('$150,000, max 2 days in the office'), exact(150000));
+  assert.deepEqual(read('£45,000, maximum annual bonus 10%'), exact(45000));
+  assert.deepEqual(read('£45,000, maximum pension contribution 5%'), exact(45000));
 });
 
 test('a floor word about something else leaves the pay exact', () => {
@@ -34,6 +36,7 @@ test('a floor word about something else leaves the pay exact', () => {
   assert.deepEqual(read('$55/hr minimum 6 months'), exact(55));
   assert.deepEqual(read('£45,000 min. 2 years experience'), exact(45000));
   assert.deepEqual(read('£45,000 minimum of 2 years experience'), exact(45000));
+  assert.deepEqual(read('£45,000, minimum annual bonus 10%'), exact(45000));
   // The word ends its own sentence.
   assert.deepEqual(read('Minimum. Salary $90,000'), exact(90000));
   assert.deepEqual(read('Minimum 3 years experience. Salary $90,000'), exact(90000));
@@ -56,6 +59,8 @@ test('a cap said of the pay is still a cap', () => {
     'Maximum base salary for this role is $150,000', 'Salary (max): $150,000', 'max. $150,000',
     'up to an annual salary of $150,000', 'up to a yearly base of $150,000', '150,000 euros maximum',
     '$150,000 maximum. 10% bonus', '$150,000 max, 25 days holiday',
+    '$150,000 max plus bonus', '$150,000 max salary plus bonus', '$150,000 maximum including bonus', '$150,000 max for holiday cover',
+    'up to US $150,000', 'up to US$150,000', 'up to a base salary of HK $150,000',
     '$150,000 a year maximum', '$150,000 a year (max)', 'up to a potential $150,000',
     '$150,000 max', '$150,000 per year (maximum)', '$150,000 is the maximum',
     '$150,000 (the absolute maximum)', '$150,000 is our absolute maximum',
@@ -75,6 +80,7 @@ test('a floor said of the pay is still a floor', () => {
     'from a yearly base of $120,000', '120,000 euros minimum', '120,000 euros (min)', '$120,000 minimum. 10% bonus',
     '$120,000 a year minimum', '$120,000 yearly minimum', 'Starting at a guaranteed base salary of $120,000',
     '$120,000 minimum', '$120,000 per year (min)', '$120,000+', '$120,000+ per year', '$120k +',
+    'from US $120,000', 'at least AU $120,000', '$120,000 + p.a.', '$120,000 + p.a. plus equity',
     '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', '$120,000+DOE', '$120k + doe', '$120k + A YEAR',
     '$120,000 a year+', '$120,000 a year +', '120,000 USD+', '120000 (USD)+', '120000 (USD) minimum', 'USD 120,000+', '$120,000+ equity', 'From $120,000, up to 25 days holiday',
   ]) assert.deepEqual(read(text), floor(120000), text);
@@ -84,6 +90,14 @@ test('a shorter period after a plus is the figure\'s own only when nothing follo
   assert.deepEqual(read('$5,000 + a month'), floor(60000));
   assert.deepEqual(read('$5,000 + a month, paid weekly'), floor(60000));
   assert.deepEqual(read('$5,000 + a month of leave'), exact(60000));
+});
+
+test('"and up to" joins a 401K bound to its range, as it does any other', () => {
+  for (const top of [400, 401]) {
+    const p = parseCompText(`$250K and up to $${top}K per year`);
+    assert.deepEqual([p.min, p.max], [250000, top * 1000]);
+  }
+  assert.deepEqual(read('$250K and up to $401k match'), exact(250000));
 });
 
 test('the pay record keeps both sides, so a floor above the pay is a clear no', () => {
