@@ -1425,7 +1425,8 @@ function ConfirmationCard({ part, onConfirm }: {
         </div>
       ) : (
         <div ref={resultRef} tabIndex={-1} aria-labelledby={`${summaryId} ${resultId}`} className="mt-1 rounded text-xs text-faint focus-visible:outline-2 focus-visible:outline-brand">
-          <span id={resultId} role={part.state === "failed" ? "alert" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
+          {/* Focus reads "saving…"; the outcome arrives later, so it is announced. */}
+          <span id={resultId} role={part.state === "failed" ? "alert" : part.state === "saving" || part.saved ? "status" : undefined} className={part.state === "failed" ? "text-red-700 dark:text-red-400" : undefined}>
             {part.message ?? ({ done: part.saved ? t("✓ saved") : t("✓ started"), saving: t("saving…"), failed: t("Save failed."), "not-started": t("Not started"), cancelled: t("cancelled") })[part.state]}
           </span>
         </div>
