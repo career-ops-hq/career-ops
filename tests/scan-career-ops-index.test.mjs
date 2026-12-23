@@ -405,6 +405,9 @@ test('index: a read that keeps its place leaves the places other scans saved', (
   // One date for all searches, from before each had its own: it covers these.
   const single = { consent: 'yes', last_catalog_built_at: '2026-11-20T00:00:00Z' };
   assert.deepEqual(runScan({ index: 'on', args: ['--json'], dirs, state: single }).savedState, single);
+  // Ahead of the clock it is not used, so this scan's own date is saved.
+  const ahead = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', last_catalog_built_at: '2999-01-01T00:00:00Z' } });
+  assert.deepEqual(ahead.savedState.searches, { '[["query","Engineer*"]]': { since: firstSince(ahead.indexRequests) } });
   // The file holds 200 searches. When it is full, this scan's own is still kept.
   const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
   const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });

@@ -6935,11 +6935,12 @@ async function main() {
       // no place yet are added, to the file as it is now: another scan may have
       // saved its own since this one started. This scan's go first, as the file
       // holds a limited number and keeps the first ones.
-      // A file with only the one date for all searches has these covered.
+      // One date for all searches covers these, unless it is ahead of the clock
+      // and was not used.
       const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
       const stored = searches ?? {};
       const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if ((searches || !lastBuiltAt) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      if ((searches || resolveFirstSeenSince(lastBuiltAt) !== lastBuiltAt) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
