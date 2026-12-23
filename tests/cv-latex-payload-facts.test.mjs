@@ -157,7 +157,7 @@ test('a custom template rendered text is checked before the .tex is written', t 
   assert.match(report.factCheck.reason, /forbidden phrases found: prohibited phrase/);
   assert.equal(existsSync(output), false);
 });
-test('projection cannot invent fields from HTML-looking bullet text or absent slots', t => {
+test('projection cannot invent fields from HTML-looking bullet text or absent slots', () => {
   const html = latexPayloadFactHtml({ ...TRUE, ...job({ bullets: ['</div><div class="job-company">Globex</div>'] }) }, '{{EXPERIENCE}}');
   const fields = structuredFieldClaims(html);
   assert.deepEqual(fields.filter(f => f.kind === 'employer').map(f => f.value), ['acme corp']);
@@ -180,7 +180,7 @@ test('literal TeX document boundaries cannot hide unsupported awards', t => {
   assert.match(result.report.factCheck.reason, /award=author/);
   assert.equal(existsSync(result.output), false);
 });
-test('literal TeX subheadings cannot add fake structured fields', t => {
+test('literal TeX subheadings cannot add fake structured fields', () => {
   const html = latexPayloadFactHtml({ ...TRUE,
     ...job({ bullets: [String.raw`\resumeSubheading{Globex}{2019}{Director}{Remote}`] }),
   }, '{{EXPERIENCE}}');
