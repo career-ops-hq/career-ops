@@ -77,10 +77,11 @@ export async function fromKnownApi(url, fetchJd) {
   try {
     fetchJd ??= (await import('../browser-extract.mjs')).fetchJdViaKnownApi;
     const result = await fetchJd(url, 20_000, 15_000);
-    if (!result?.text) return null;
     // A delisted/closed posting is not a JD to rescue: report closure so the chain
     // stops and the runner skips the offer instead of scoring other text from the page.
-    if (result.closed) return { closed: true, evidence: result.evidence };
+    // Checked before the text: closedPosting() carries none.
+    if (result?.closed) return { closed: true, evidence: result.evidence };
+    if (!result?.text) return null;
     // compactText marks a cut with one trailing ellipsis past the cap. That text
     // is not the whole posting, and accepting it would beat the page's own full
     // JSON-LD description with a partial one, so it is a miss.

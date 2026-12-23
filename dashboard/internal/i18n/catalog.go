@@ -765,7 +765,7 @@ var Nb = Catalog{
 	ArchetypeTitle:         "Per arketype",
 	WorkModeTitle:          "Per arbeidsform",
 	LocationTitle:          "Per sted",
-	PayTitle:               "Lønnsspenn (oppgitt topp, kr)",
+	PayTitle:               "Lønnsspenn (oppgitt topp, $)",
 	ColArchetype:           "ARKETYPE",
 	ColCount:               "ANTALL",
 	ColAvgScore:            "SNITT MATCH",
@@ -777,7 +777,7 @@ var Nb = Catalog{
 	InsightVolumeFit:       "Flest stillinger i %s (%d stillinger, %.0f%%) · Best match i %s (%.1f/5 i snitt)",
 	InsightVolumePrimary:   "Viktigste arketype er %s (%d stillinger, %.0f%% av de vurderte)",
 	InsightWorkMode:        "Arbeidsform: %.0f%% av stillingene er %s",
-	InsightPayBenchmark:    "Lønn: median topplønn er %.0fK kr (høyest %.0fK kr) fra %d datapunkter",
+	InsightPayBenchmark:    "Lønn: median topplønn er $%.0fK (høyest $%.0fK) fra %d datapunkter",
 
 	// Seniority levels
 	SeniorityExecutive:      "Toppleder",
