@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, trailingCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -141,7 +141,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -396,10 +396,12 @@ export function buildTitleFilterOverrides(overrides) {
     const extraRaw = Array.isArray(entry.positive_extra) ? entry.positive_extra : [];
     // compilePositiveKeyword (not compileKeyword) so positive_extra supports
     // the same AND-groups / `word:`/`stem:` prefixes as title_filter.positive —
-    // it's an additive positive list, so it should behave like one.
+    // it's an additive positive list, so it should behave like one. foldTitle
+    // (not toLowerCase) for the same reason: buildTitleFilter folds both sides
+    // (#4458 accents, #5161 whitespace), and so must an extra keyword.
     const matchers = extraRaw
       .filter(k => typeof k === 'string')
-      .map(k => k.trim().toLowerCase())
+      .map(k => foldTitle(k).trim())
       .filter(k => k.length > 0)
       .map(compilePositiveKeyword);
     if (matchers.length === 0) continue; // nothing to add — skip the entry entirely
@@ -431,7 +433,7 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
-    const lower = String(title ?? '').toLowerCase();
+    const lower = foldTitle(title);
     if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
@@ -900,7 +902,8 @@ export function buildLocationFilter(locationFilter) {
     if (!workplacePolicy(location, title, offer).eligible) return false;
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
-    const countryCodes = trailingCountryCodes(original);
+    // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
+    const countryCodes = placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
@@ -2112,12 +2115,35 @@ export function buildCooldownFilter(windows, today) {
   }
 
   const genericKeywords = new Set(['all', 'roles', 'role', 'family', 'bucket', 'group', 'team']);
+  // applied_to roles and bucket words match a title as a single title_filter
+  // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
+  // accents are folded and runs of spacing collapse, so a board's "SENIOR
+  // SOFTWARE  ENGINEER" is still the role applied to. A word of two or three
+  // letters matches only as a whole word, so all_PM_roles does not hide
+  // "Equipment Specialist" and all_AI_roles does not hide "Retail Account
+  // Manager". A blank role matches nothing; as a substring it matched every
+  // title. Compiled once, with the windows as they are when the filter is built.
+  const compiled = Object.entries(windows).map(([company, window]) => ({
+    company,
+    window,
+    applied: Array.isArray(window?.applied_to)
+      ? window.applied_to.map((role) => foldTitle(role).trim()).filter(Boolean).map(compileKeyword)
+      : [],
+    bucket: typeof window?.cross_role_bucket === 'string'
+      ? window.cross_role_bucket.split('_').map((kw) => foldTitle(kw).trim())
+        .filter((kw) => kw && !genericKeywords.has(kw))
+        .map((kw) => {
+          const match = compileKeyword(kw);
+          return kw === 'em' ? (title) => match(title) || title.includes('engineering manager') : match;
+        })
+      : [],
+  }));
 
   return (job) => {
     const jobCompany = job.company || '';
-    const jobTitleLower = (job.title || '').toLowerCase();
+    let jobTitleLower = null;
 
-    for (const [windowCompany, window] of Object.entries(windows)) {
+    for (const { company: windowCompany, window, applied, bucket } of compiled) {
       if (companyMatch(jobCompany, windowCompany)) {
         const lastApplyDate = window.last_apply_date;
         const sameRoleDays = Number(window.same_role_days || 0);
@@ -2128,32 +2154,9 @@ export function buildCooldownFilter(windows, today) {
           continue;
         }
 
-        if (Array.isArray(window.applied_to)) {
-          const matchesApplied = window.applied_to.some(role => {
-            const roleLower = role.toLowerCase();
-            return jobTitleLower.includes(roleLower);
-          });
-          if (matchesApplied) {
-            return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
-          }
-        }
-
-        if (window.cross_role_bucket) {
-          const bucketKeywords = window.cross_role_bucket
-            .toLowerCase()
-            .split('_')
-            .filter(kw => kw && !genericKeywords.has(kw));
-
-          const matchesBucket = bucketKeywords.some(kw => {
-            if (kw === 'em') {
-              return /\bem\b/i.test(jobTitleLower) || jobTitleLower.includes('engineering manager');
-            }
-            return jobTitleLower.includes(kw);
-          });
-
-          if (matchesBucket) {
-            return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
-          }
+        jobTitleLower ??= foldTitle(job.title || '');
+        if (applied.some((match) => match(jobTitleLower)) || bucket.some((match) => match(jobTitleLower))) {
+          return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
         }
       }
     }
@@ -2560,10 +2563,18 @@ export function normalizeUrlForDedup(url) {
   return parsed.toString();
 }
 
+// The pipeline writer stores `|`, its cell separator, as `%7C`
+// (sanitizePipelineUrl), so a dedup key reads the two alike. A query already
+// keys them alike; this covers a `|` in the path.
+function pipeEncoded(url) {
+  return url.replace(/\|/g, '%7C');
+}
+
 /** Same-job key for a seen-set. Short ATS ids win; otherwise the URL-shaped key. */
 export function seenJobKey(url) {
   if (typeof url !== 'string' || !url) return url;
-  return canonicalJobKey(url) || normalizeUrlForDedup(url);
+  const encoded = pipeEncoded(url);
+  return canonicalJobKey(encoded) || normalizeUrlForDedup(encoded);
 }
 
 /**
@@ -3952,17 +3963,16 @@ export function sanitizeMarkdownField(value) {
     .replace(/\|/g, '/');
 }
 
-// The inverse of the escapes above, for a reader that matches a stored cell
-// against the text the scanner saw. The `|` → `/` swap cannot be undone.
-export function unescapeMarkdownField(value) {
-  return String(value ?? '').replace(/\\([\\[\]])/g, '$1');
-}
+// The inverse of the escapes above lives with the pipeline reader.
+export { unescapeMarkdownField };
 
 function sanitizePipelineUrl(value) {
-  // Percent-encode the three characters that can break the row's markdown cell:
-  // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
-  // keeps the value a URL (a server decodes it back) where HTML-escaping would
-  // turn it into markup the reader has to unescape.
+  // Percent-encode the characters that can break the row's markdown cell: a
+  // backtick opens inline code, `<`/`>` can be read as HTML, and `|` ends the
+  // cell. Encoding keeps the value a URL (a server decodes it back) where
+  // HTML-escaping would turn it into markup the reader has to unescape. `\`,
+  // `[` and `]` keep the markdown escape; entryUrl and entryPosting
+  // (lib/pipeline-md.mjs) drop it, and pipeEncoded keys `|` and `%7C` alike.
   // Tracking params come off first, so the row a person opens carries no click
   // or campaign ids. Dedup is unaffected: canonicalJobKey already ignores them.
   return stripTrackingParams(safePostingUrl(value))
@@ -4397,7 +4407,7 @@ function sameJobWriteKey(url) {
   // `|| url` fallback gave every `javascript:`/`file:`/placeholder value a
   // non-empty key, so it was written to pipeline.md and scan-history.tsv —
   // exactly the board-authored text the sanitizer above exists to keep out.
-  return canonicalJobKey(url);
+  return canonicalJobKey(pipeEncoded(url));
 }
 
 // An offer whose JD the plugin cached carries `url: local:jds/<file>.md` and the

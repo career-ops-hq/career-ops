@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -78,14 +78,27 @@ function scratchRoot(pipelineText) {
   return root;
 }
 
+// A merge that took the addition: merge-tracker.mjs moves each addition it
+// merged to merged/, which is how persistEvaluation knows the tracker has it.
+function mergedAll(_args, opts) {
+  const dir = join(opts.cwd, "batch", "tracker-additions");
+  if (existsSync(dir)) {
+    mkdirSync(join(dir, "merged"), { recursive: true });
+    for (const f of readdirSync(dir)) {
+      if (f.endsWith(".tsv")) renameSync(join(dir, f), join(dir, "merged", f));
+    }
+  }
+  return { exitCode: 0 };
+}
+
 const routes = () => ({
   "reserve-report-num.mjs": (args) => (args.includes("--release") ? { exitCode: 0 } : { exitCode: 0, stdout: "041\n" }),
   "persist-evaluation-report.mjs": writer,
-  "merge-tracker.mjs": { exitCode: 0 },
+  "merge-tracker.mjs": mergedAll,
 });
 
 function addition(root) {
-  const [header, row] = readFileSync(join(root, "batch", "tracker-additions", "041-fixture-labs.tsv"), "utf8").trimEnd().split("\n").map((l) => l.split("\t"));
+  const [header, row] = readFileSync(join(root, "batch", "tracker-additions", "merged", "041-fixture-labs.tsv"), "utf8").trimEnd().split("\n").map((l) => l.split("\t"));
   const { map } = resolveTsvColumns(header);
   return { header, fields: row, map };
 }
