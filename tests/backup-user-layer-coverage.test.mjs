@@ -79,6 +79,16 @@ test('pending tracker rows are not copied, so a restore cannot merge them again'
   assert.ok(!existsSync(join(dest, 'batch')));
 });
 
+test('pending tracker rows stay out when config/local-paths.txt declares them', () => {
+  const dest = backup('declared-additions', {
+    'cv.md': '# CV\n',
+    'config/local-paths.txt': 'batch/tracker-additions/\n',
+    'batch/tracker-additions/001-acme.tsv': 'num\tcompany\n1\tAcme\n',
+  });
+  assert.ok(existsSync(join(dest, 'config/local-paths.txt')));
+  assert.ok(!existsSync(join(dest, 'batch')));
+});
+
 test('system files next to them are not copied', () => {
   const dest = backup('system', {
     'cv.md': '# CV\n',

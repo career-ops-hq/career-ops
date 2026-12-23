@@ -130,7 +130,8 @@ const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-
 // User Layer files that DATA_CONTRACT.md lists and USER_PATHS does not. The last
 // two are the tracker and its status log in the original root layout, which
 // resolveTrackerPath() still reads when data/applications.md does not exist.
-// batch/tracker-additions/ stays out: its rows wait only for the next
+// batch/tracker-additions/ stays out, and isExcluded() keeps it out when
+// config/local-paths.txt declares it: its rows wait only for the next
 // merge-tracker.mjs run, whose result is in the tracker, and the destination
 // never deletes, so a restore would put rows merged long ago back in the queue
 // for merge-tracker.mjs to apply over newer scores.
@@ -260,6 +261,9 @@ export function isExcluded(relPath, { includeContacts = false, skipAgentSettings
   // URLs can embed tokens) and dependency folders are not.
   if (lower.split('/').some((seg) => seg === '.git' || seg === 'node_modules')) return true;
   if (lower === 'data/cache' || lower.startsWith('data/cache/')) return true;
+  // Pending tracker rows stay out even when config/local-paths.txt declares
+  // them: a restore would merge them again (see MORE_USER_FILES).
+  if (lower === 'batch/tracker-additions' || lower.startsWith('batch/tracker-additions/')) return true;
   if (skipAgentSettings && isAgentSetting(lower)) return true;
   // Any .vcf is a vCard export from contacts.mjs, which takes a custom path.
   if (!includeContacts && isContactFile(dir, base)) return true;
