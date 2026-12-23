@@ -39,3 +39,17 @@ test('a tailored line that cv.md does not hold does not change which entry the b
   assert.deepEqual(crossEntryToolClaims('Reduced deployment time by 40% using Python scripts and Java.', original, CV), []);
   assert.deepEqual(crossEntryToolClaims('Reduced deployment time by 40% using Python scripts and Kafka.', original, CV), ['kafka']);
 });
+
+test('a tool set flush against Chinese text is matched in the rewrite, the bullet and cv.md', () => {
+  const cv = '## 工作经历\n\n### 示例物流\n- 维护订单服务。\n\n## 项目\n\n### 事件中继\n- 使用Kafka搭建消息管道。\n';
+  assert.deepEqual(crossEntryToolClaims('维护订单服务，使用Kafka。', '维护订单服务。', cv), ['kafka']);
+  assert.deepEqual(crossEntryToolClaims('使用Kafka搭建消息管道，并使用Kafka。', '使用Kafka搭建消息管道。', cv), []);
+});
+
+test('a bullet longer than the lookup limit is still found in its own entry', () => {
+  const long = `${'Kept the nightly batch jobs healthy for the warehouse team, '.repeat(9)}and reduced deployment time by 40% using Python scripts.`;
+  assert.ok(long.length > 500);
+  const cv = CV.replace('- Maintained order services in Java.', `- Maintained order services in Java.\n- ${long}`);
+  assert.deepEqual(crossEntryToolClaims(long.replace('Python scripts.', 'Python scripts and Java.'), long, cv), []);
+  assert.deepEqual(crossEntryToolClaims(long.replace('Python scripts.', 'Python scripts and Kafka.'), long, cv), ['kafka']);
+});

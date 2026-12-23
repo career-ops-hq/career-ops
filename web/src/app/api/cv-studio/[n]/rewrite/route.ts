@@ -44,6 +44,7 @@ export async function POST(req: Request, { params }: RouteContext) {
   if (!text) return NextResponse.json({ error: MESSAGES["no-answer"] }, { status: 422 });
   const check = await unsupportedRewriteClaims(text, [bullet.base, bullet.tailored].filter((t) => t !== null).join("\n"));
   if (check.claims.length) return NextResponse.json({ error: `${MESSAGES.unsupported} ${check.claims.join(", ")}.`, claims: check.claims }, { status: 422 });
-  const warning = [run.warning, check.warning].filter((item) => item).join(" ") || null;
+  // The file-access sentence belongs to the CLI's warning only, not to the fact or voice checks.
+  const warning = [run.warning && `${run.warning}. It could read or change files while drafting this.`, check.warning].filter((item) => item).join(" ") || null;
   return NextResponse.json({ text, keywords: (await keywordsInText(n, text)) ?? [], warning });
 }

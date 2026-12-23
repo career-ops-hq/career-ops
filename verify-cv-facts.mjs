@@ -4498,7 +4498,7 @@ export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
   const norm = text => normalizeFact(collapseMarkdownLinks(stripMarkup(String(text ?? ''), { keepLineBreaks: true })));
   const original = norm(originalText);
   const added = [...new Set(factClaims(rewriteText).filter(claim => claim.kind === 'tool').map(claim => claim.value))]
-    .filter(tool => !sourceContainsFact(original, tool));
+    .filter(tool => !sourceNamesZhTool(original, tool));
   if (!added.length) return [];
   const entries = [];
   for (const line of String(cvMarkdown ?? '').split(/\r?\n/)) {
@@ -4507,9 +4507,12 @@ export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
   }
   const entryTexts = entries.map(lines => norm(lines.join('\n')));
   const originalLines = String(originalText ?? '').split(/\r?\n/).map(norm).filter(Boolean);
-  const homes = entryTexts.filter(entry => originalLines.some(line => sourceContainsFact(entry, line)));
+  // A whole bullet can run past the lookup's length limit, so a long one is matched as plain text.
+  const holds = (entry, line) => (line.length > MAX_SOURCE_LOOKUP_LENGTH ? entry.includes(line) : sourceContainsFact(entry, line));
+  const homes = entryTexts.filter(entry => originalLines.some(line => holds(entry, line)));
   const cv = norm(cvMarkdown);
-  return added.filter(tool => sourceContainsFact(cv, tool) && !(homes.length === 1 && sourceContainsFact(homes[0], tool)));
+  // sourceNamesZhTool also finds a name set flush against Chinese text ("使用Kafka").
+  return added.filter(tool => sourceNamesZhTool(cv, tool) && !(homes.length === 1 && sourceNamesZhTool(homes[0], tool)));
 }
 
 /**
