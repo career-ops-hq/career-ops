@@ -62,6 +62,10 @@ const P_POST_LINK_ONLY = post(12454, '2026-08-24T11:00:00+00:00', `Senior .NET D
 // An attributable post whose only links are the channel/social footers: the
 // footer is still a link, so post_link_fallback does not fire.
 const P_FOOTER_ONLY = post(12452, '2026-08-24T09:00:00+00:00', `Senior .NET Developer<br/>🏢 Компания: Acme${FOOTER}`);
+// An attributable post whose only link is the channel itself (a hashtag link
+// on its own preview page): no application path, but nothing else points off
+// the channel, so post_link_fallback fires.
+const P_CHANNEL_ONLY = post(12451, '2026-08-24T08:00:00+00:00', `Senior .NET Developer<br/>🏢 Компания: Acme<br/><a href="https://t.me/s/devjobs?q=%23dotnet">#dotnet</a>`);
 // An attributable post with literally no anchors at all.
 const P_NO_LINKS = post(12453, '2026-08-24T10:00:00+00:00', `Go Developer<br/>🏢 Компания: NoLink Corp`);
 const P_HOMEPAGE = post(12501, '2026-08-23T10:00:00+00:00', `Project Manager | Last Level<br/>Студия Last Level ищет PM.<br/>${A('https://ll-games.com/')}`);
@@ -329,6 +333,20 @@ try {
   const footerOnly = applicationLink(['https://vk.com/x', 'https://max.ru/x', 'https://t.me/s/devjobs?q=%23senior']);
   if (footerOnly.url === null && footerOnly.isFallbackEligible === false) pass('applicationLink() does not treat a post with social-footer links as fallback-eligible');
   else fail(`applicationLink(footerOnly) = ${JSON.stringify(footerOnly)}`);
+  const ownChannelLinks = [
+    ['https://t.me/devjobs', 'the channel page'],
+    ['https://t.me/s/devjobs?q=%23senior', 'its hashtag preview link'],
+    ['?q=%23dotnet', 'a relative hashtag link'],
+    ['https://t.me/devjobs/123', 'one of its own posts'],
+  ];
+  for (const [href, label] of ownChannelLinks) {
+    const own = applicationLink([href], 'devjobs');
+    if (own.url === null && own.isFallbackEligible === true) pass(`applicationLink() treats ${label} as the channel itself`);
+    else fail(`applicationLink([${href}], 'devjobs') = ${JSON.stringify(own)}`);
+  }
+  const ownWithSocial = applicationLink(['https://t.me/s/devjobs?q=%23senior', 'https://vk.com/x'], 'devjobs');
+  if (ownWithSocial.url === null && ownWithSocial.isFallbackEligible === false) pass('applicationLink() does not treat a mixed channel/social-footer set as the channel itself');
+  else fail(`applicationLink(ownWithSocial) = ${JSON.stringify(ownWithSocial)}`);
   const otherChannel = applicationLink(['https://t.me/otherjobs/123'], 'devjobs');
   if (otherChannel.url === null && otherChannel.isFallbackEligible === false) pass('applicationLink() does not treat a link to a different Telegram channel as the channel itself');
   else fail(`applicationLink(otherChannel) = ${JSON.stringify(otherChannel)}`);
@@ -387,6 +405,16 @@ try {
   const footerOnlyPost = parseChannelPage(page(P_FOOTER_ONLY), 'devjobs').posts[0];
   if (postToJob(footerOnlyPost, { postLinkFallback: true }) === null) pass('post_link_fallback still drops a post whose only links are channel/social footers');
   else fail(`post_link_fallback emitted a footer-only post: ${JSON.stringify(postToJob(footerOnlyPost, { postLinkFallback: true }))}`);
+  const channelOnlyPost = parseChannelPage(page(P_CHANNEL_ONLY), 'devjobs').posts[0];
+  if (postToJob(channelOnlyPost) === null) pass('without post_link_fallback, a post whose only link is the channel itself is still dropped');
+  else fail('default policy emitted a channel-only post');
+  const channelOnlyJob = postToJob(channelOnlyPost, { postLinkFallback: true });
+  if (channelOnlyJob?.company === 'Acme' && channelOnlyJob.url === 'https://t.me/devjobs/12451'
+      && channelOnlyJob.title === 'Senior .NET Developer') {
+    pass('post_link_fallback: true uses the t.me permalink for a post whose only link is the channel itself');
+  } else {
+    fail(`post_link_fallback channel-only job = ${JSON.stringify(channelOnlyJob)}`);
+  }
   const noLinksPost = parseChannelPage(page(P_NO_LINKS), 'devjobs').posts[0];
   if (postToJob(noLinksPost) === null) pass('without post_link_fallback, a post with no anchors at all is still dropped');
   else fail('default policy emitted a linkless post');
@@ -550,6 +578,9 @@ try {
   const withFallback = await tg.fetch({ channel: 'devjobs', since_days: 36500, post_link_fallback: true }, { ...quiet, fetchText: async () => page(P_POST_LINK_ONLY, P_NO_LINK) });
   if (withFallback.length === 1 && withFallback[0].company === 'Acme' && withFallback[0].url === 'https://t.me/devjobs/12454') pass('fetch() passes entry.post_link_fallback: true through to postToJob()');
   else fail(`post_link_fallback through fetch() = ${JSON.stringify(withFallback)}`);
+  const withChannelOnly = await tg.fetch({ channel: 'devjobs', since_days: 36500, post_link_fallback: true }, { ...quiet, fetchText: async () => page(P_CHANNEL_ONLY) });
+  if (withChannelOnly.length === 1 && withChannelOnly[0].url === 'https://t.me/devjobs/12451') pass('fetch() passes the channel so own-channel links stay fallback-eligible');
+  else fail(`channel-only fallback through fetch() = ${JSON.stringify(withChannelOnly)}`);
 
   // ctx.maxPages (verify-portals passes 1) wins over the entry's max_pages, silently.
   const capped = [];

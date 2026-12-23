@@ -40,6 +40,7 @@
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { isOwnTelegramChannelLink, telegramPostTarget } from '../lib/telegram-url.mjs';
 
 const CHANNEL_RE = /^[a-z0-9_]{5,32}$/i;
 const MAX_PAGES_CAP = 10;
@@ -454,9 +455,12 @@ export function classifyLink(href) {
  * Exported for tests.
  *
  * @param {string[]} hrefs
+ * @param {string} [channel] - The channel the post came from; lets own-channel
+ *   links (`t.me/<channel>`, its `t.me/s/<channel>` preview, relative `?q=`
+ *   hashtag links) count as "the channel itself" for fallback eligibility.
  * @returns {{ url: string | null, kind: 'employer' | 'board' | null, isFallbackEligible?: boolean }}
  */
-export function applicationLink(hrefs) {
+export function applicationLink(hrefs, channel = '') {
   const seen = new Set();
   const qualified = [];
   for (const href of hrefs) {
@@ -468,7 +472,10 @@ export function applicationLink(hrefs) {
     qualified.push({ url: href, kind });
   }
   if (qualified.length === 0) {
-    return { url: null, kind: null, isFallbackEligible: hrefs.length === 0 };
+    const channelOnly = hrefs.length > 0
+      && Boolean(channel)
+      && hrefs.every((href) => isOwnTelegramChannelLink(href, channel));
+    return { url: null, kind: null, isFallbackEligible: hrefs.length === 0 || channelOnly };
   }
 
   // A digest lists several vacancies of one kind (three board pages, or two
@@ -565,7 +572,7 @@ export function parseChannelPage(html, channel) {
  * it. Exported for tests.
  *
  * @param {ReturnType<typeof parseChannelPage>['posts'][number]} post
- * @param {{ postLinkFallback?: boolean }} [options]
+ * @param {{ postLinkFallback?: boolean, channel?: string }} [options]
  * @returns {{ title: string, url: string, company: string, location: string, description: string, postedAt?: number } | null}
  */
 export function postToJob(post, options = {}) {
@@ -573,7 +580,8 @@ export function postToJob(post, options = {}) {
   if (!company) return null;
   if (ANONYMOUS_RE.test(post.lines.slice(0, 3).join('\n'))) return null;
   if (DISCLOSED_HIDDEN_RE.test(post.description)) return null;
-  const appLink = applicationLink(post.hrefs);
+  const channel = String(options.channel || telegramPostTarget(post.url)?.channel || '').replace(/^@/, '').trim();
+  const appLink = applicationLink(post.hrefs, channel);
   const link = appLink.url;
   // Opt-in `post_link_fallback`: a post with no qualifying vacancy link may
   // use its own permalink as the Job url when it carries no link at all or
@@ -677,7 +685,7 @@ export default {
       read += posts.length;
       for (const post of posts) {
         if (post.postedAt !== undefined && post.postedAt < cutoff) { reachedCutoff = true; continue; }
-        const job = postToJob(post, { postLinkFallback: entry.post_link_fallback === true });
+        const job = postToJob(post, { postLinkFallback: entry.post_link_fallback === true, channel });
         if (job) jobs.push(job);
       }
       if (reachedCutoff) break;

@@ -38,6 +38,7 @@
 
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 import { parseWwrFeed } from './providers/weworkremotely.mjs';
 import { hireHiveTenantOf } from './providers/hirehive.mjs';
 import { ZOHO_HOST_RE, isZohoRecordClosed, parseZohoDetailPage } from './providers/zoho-recruit.mjs';
@@ -1324,6 +1325,13 @@ export const JD_TEXT_API_ATS = new Set([
  *   and could not read it, and no other rung would do better.
  */
 export async function checkLivenessViaApi(url, { boardCache } = {}) {
+  // A Telegram channel post permalink is a message page, not an employer
+  // posting: no ATS API can confirm it, and its 404/410 must not close the
+  // vacancy. Answer conservatively so the caller does not fall through to a
+  // browser check that would also return uncertain.
+  if (isTelegramPostPermalink(url)) {
+    return { result: 'uncertain', code: 'non_employer_post_url', reason: 'Telegram post permalink — a channel message, not an employer posting page' };
+  }
   // Himalayas is not an ATS, but it publishes a single-job API (himalayas-posting.mjs,
   // #6501). Its pages sit behind a Cloudflare challenge, so the browser rung
   // could only report a challenge, and its headed retry put that challenge in

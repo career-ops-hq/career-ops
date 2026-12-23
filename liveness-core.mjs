@@ -2,6 +2,7 @@ import { resolveColumns, parseTrackerRow, linkedReportNumbers, reportUrlForNumbe
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
+import { isTelegramPostPermalink } from './lib/telegram-url.mjs';
 
 // Portals write closure banners with typographic punctuation and accents:
 // WTTJ renders "Cette offre n’est plus disponible." with U+2019, not ASCII "'".
@@ -761,6 +762,14 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   const controlsKnown = rawApplyControls !== null && rawApplyControls !== undefined;
   const applyControls = (Array.isArray(rawApplyControls) ? rawApplyControls : []).map((control) => normalizeForMatch(control));
 
+  // A Telegram channel post permalink is the opt-in post_link_fallback stand-in
+  // url. It is a message page, not the employer's posting: a 404/410, a deleted
+  // post or a closure banner there says nothing about whether the vacancy is
+  // still open. Never closure evidence; leave the row unconfirmed.
+  if (isTelegramPostPermalink(requestedUrl) || isTelegramPostPermalink(finalUrl)) {
+    return { result: 'uncertain', code: 'non_employer_post_url', reason: 'Telegram post permalink — a channel message, not an employer posting page' };
+  }
+
   if (status === 404 || status === 410) {
     return { result: 'expired', code: 'http_gone', reason: `HTTP ${status}` };
   }
@@ -976,7 +985,8 @@ export function isUnreadableVerdict(verdict) {
  * @param {{result?: string, code?: string}|null|undefined} verdict
  * @returns {boolean}
  */
-export function isClosureEvidence(verdict) {
+export function isClosureEvidence(verdict, url = '') {
+  if (isTelegramPostPermalink(verdict?.url) || isTelegramPostPermalink(url)) return false;
   return verdict?.result === 'expired' && !isUnreadableVerdict(verdict);
 }
 
