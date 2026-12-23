@@ -336,7 +336,7 @@ function appendPins(existingContent, pinLines) {
     return `${FOLLOWUPS_HEADER}\n${joined}\n`;
   }
   const eol = eolOf(existingContent);
-  return existingContent + (existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
+  return existingContent + (!existingContent || existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
 }
 
 // --- Core: seed one application --------------------------------------------
@@ -427,7 +427,7 @@ export async function withFollowupsLock(followupsPath, fn, options = {}) {
 const PIN_LINE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-]\s*(.*))?\s*$/i;
 
 function pinLinePattern(appNum) {
-  return new RegExp(`^-\\s+next\\s+#${appNum}\\s`, 'i');
+  return new RegExp(`^-\\s+next\\s+#0*${appNum}\\s`, 'i'); // PIN_LINE reads #007 as 7 too
 }
 
 function lastPin(content, appNum) {
@@ -438,6 +438,11 @@ function lastPin(content, appNum) {
     found = { date: match[2], setDate: match[3] || match[2], why: (match[4] || '').trim() };
   }
   return found;
+}
+
+function pinLines(content, appNum) {
+  const pattern = pinLinePattern(appNum);
+  return String(content ?? '').split(/\r?\n/).filter((line) => pattern.test(line));
 }
 
 function withoutPins(content, appNum) {
@@ -559,6 +564,96 @@ export async function clearNextPin(appNum, options = {}) {
     if (next === existing) return { cleared: false };
     writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
     return { cleared: true };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
+/**
+ * Take back the pin seedFollowup wrote for a move into Applied that was undone.
+ *
+ * Removes only a pin that matches what the seeder writes for that move: no
+ * note, a recorded set date on or after the day of the move, and a due date
+ * that is the cadence default from an apply date the seeder could have used
+ * (the day of the move, or an "Applied YYYY-MM-DD" in the notes). The dashboard
+ * override and debrief-sync also write pins without a note, so the due date is
+ * what tells a seeded pin from a chosen one. Logged follow-ups are never
+ * touched. Without this, a later move into Applied finds the old pin, reports
+ * `already-seeded`, and keeps its date.
+ *
+ * Under the followups lock it re-reads the row and keeps the pin when the row
+ * is Applied again: a concurrent move back into Applied may already have
+ * counted on it. A dry run and `beforeWrite` skip that check, since the tracker
+ * still shows the status the undo has not written.
+ *
+ * @param {number} appNum
+ * @param {object} options
+ * @param {string} options.since - YYYY-MM-DD the undone move into Applied was logged.
+ * @param {string} [options.authoredNotes] - The row's notes, read for an Applied date.
+ * @param {string} [options.trackerPath]
+ * @param {string} [options.followupsPath]
+ * @param {string} [options.profilePath] - profile.yml with cadence overrides.
+ * @param {boolean} [options.beforeWrite] - The undo has not written the row yet, and holds the tracker lock.
+ * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
+ * @param {number} [options.lockTimeoutMs]
+ * @param {string} [options.lockDir]
+ * @returns {Promise<{retracted: boolean, pins: string[], before?: string[], reason?: string}>} `before`: all pins of the row before a removal, for restorePins.
+ */
+export async function retractSeededPin(appNum, options = {}) {
+  if (!Number.isInteger(appNum) || appNum <= 0) {
+    throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);
+  }
+  if (!isRealCalendarDate(options.since)) {
+    throw new SeedError('INVALID_DATE', `since must be a real calendar date in YYYY-MM-DD form: ${options.since}`);
+  }
+  const trackerPath = resolveTrackerPath(options.trackerPath);
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  const { applied_first: appliedFirst } = resolveCadenceConfig({ profilePath: options.profilePath });
+  const appliedDates = [options.since, parseAppliedDate(options.authoredNotes)].filter(isRealCalendarDate);
+  const seededDue = new Set(appliedDates.map((date) => addDays(parseDate(date), appliedFirst)));
+  const plan = (content) => {
+    const pins = [];
+    const kept = content.split('\n').filter((line) => {
+      const text = line.replace(/\r$/, '');
+      const match = text.match(PIN_LINE);
+      const seeded = match && Number(match[1]) === appNum && !match[4]
+        && match[3] && match[3] >= options.since && seededDue.has(match[2]);
+      if (seeded) pins.push(text);
+      return !seeded;
+    });
+    return { pins, next: kept.join('\n') };
+  };
+  if (options.dryRun) {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const { pins } = plan(readFileSync(followupsPath, 'utf8'));
+    return { retracted: pins.length > 0, pins };
+  }
+  return withFollowupsLock(followupsPath, () => {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const row = readTrackerRows(trackerPath).find((r) => r.num === appNum);
+    if (!options.beforeWrite && row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
+    const content = readFileSync(followupsPath, 'utf8');
+    const { pins, next } = plan(content);
+    if (!pins.length) return { retracted: false, pins };
+    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    return { retracted: true, pins, before: pinLines(content, appNum) };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
+/**
+ * Put a row's pins back as they were before retractSeededPin removed some. The
+ * last pin counts, so they keep their order, and pins that changed since the
+ * removal are newer and stay.
+ *
+ * @param {number} appNum
+ * @param {{pins: string[], before: string[]}} retracted - What retractSeededPin returned.
+ * @param {object} [options] - followupsPath, lockTimeoutMs, lockDir.
+ */
+export async function restorePins(appNum, { pins, before }, options = {}) {
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  await withFollowupsLock(followupsPath, () => {
+    const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf8') : null;
+    const left = before.filter((line) => !pins.includes(line));
+    if (pinLines(content, appNum).join('\n') !== left.join('\n')) return;
+    writeFileAtomic(followupsPath, appendPins(content && withoutPins(content, appNum), before), { mode: existingMode(followupsPath) });
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 

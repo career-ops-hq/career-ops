@@ -52,6 +52,7 @@ import {
   fetchJdViaKnownApi,
   resolveJdApi,
   normalizeAshbyJob,
+  withApiTextClosure,
   normalizeGreenhouseJob,
   normalizeLeverJob,
   normalizeSmartRecruitersJob,
@@ -175,7 +176,9 @@ const REQUIRED_CUE = /\b(?:require[ds]?|requirements?|minimum|must|at least|basi
 
 const DEGREE_WORD = /\b(?:degree|bachelor'?s?|master'?s?|mba|ph\.?\s?d|doctorate|b\.?s\.?|b\.?a\.?|m\.?s\.?|m\.?a\.?|bsc|msc|undergraduate|graduate|advanced degree|diploma)\b/i;
 const DEGREE_SUBSTITUTE_AFTER = /^[^.;]{0,50}\b(?:in lieu of|instead of|in place of|as a substitute|equivalent to a degree|without a degree)/i;
-const DEGREE_SUBSTITUTE_OWN = /^(?:'s|')?\s*(?:of\s+)?(?:\w+\s+){0,2}?equivalent\b/i;
+// "or" stays out of the free words: "5 years of experience or equivalent" is a
+// bar with an equivalent tail, not a substitute (#9784).
+const DEGREE_SUBSTITUTE_OWN = /^(?:'s|')?\s*(?:of\s+)?(?:(?!or\b)\w+\s+){0,2}?equivalent\b/i;
 const DEGREE_OR_BEFORE = /\b(?:degree|bachelor'?s?|diploma|b\.?s\.?|b\.?a\.?|bsc)\b[^.;]{0,40}\bor\s+(?:an?\s+)?(?:equivalent\s+)?(?:combination\s+of\s+)?(?:at least\s+|a minimum of\s+|minimum of\s+)?$/i;
 const SUB_LEAD = /\b(?:including|incl\.?|of which|of those|of this|within that|with at least|out of which)\s*(?:at least\s+|a minimum of\s+)?$/i;
 // "with a Bachelor's" names the degree the bar goes with, not a skill.
@@ -845,7 +848,7 @@ export function resolveExperienceFilter(block, profileYears) {
 // JD_TEXT_API_ATS entries (an embed hop, an HTML page) use
 // fetchJdViaKnownApi as-is. Normalizers are browser-extract.mjs's own, so
 // fetch-jd.mjs, `browser-extract.mjs jd` and this read the same text.
-const JSON_JD = /** @type {Record<string, (json: any, resolved: any, url: string, cap: number) => {text: string}|null>} */ ({
+const JSON_JD = /** @type {Record<string, (json: any, resolved: any, url: string, cap: number) => {text: string, closed?: boolean, evidence?: string}|null>} */ ({
   greenhouse: (json, _r, url, cap) => normalizeGreenhouseJob(json, url, cap),
   lever: (json, _r, url, cap) => normalizeLeverJob(json, url, cap),
   ashby: (json, r, url, cap) => normalizeAshbyJob(json, r.parts.jobId, url, cap),
@@ -875,7 +878,7 @@ export async function fetchJdText(url, { boardCache, ctx = makeHttpCtx() } = {})
   if (!normalize) {
     const result = await fetchJdViaKnownApi(url, JD_TEXT_CAP, JD_TIMEOUT_MS);
     if (!result) throw new Error(`${resolved.ats} JD fetch returned nothing`);
-    return result.text;
+    return jdTextOrThrow(result, resolved.ats);
   }
   const apiUrl = resolved.ats === 'greenhouse' ? `${resolved.apiUrl}?content=true` : resolved.apiUrl;
   const get = async () => {
@@ -894,8 +897,14 @@ export async function fetchJdText(url, { boardCache, ctx = makeHttpCtx() } = {})
   } else {
     json = await get();
   }
-  const result = normalize(json, resolved, url, JD_TEXT_CAP);
-  if (!result?.text) throw new Error(`${resolved.ats} answered without a JD for this posting`);
+  return jdTextOrThrow(withApiTextClosure(normalize(json, resolved, url, JD_TEXT_CAP), url, resolved.ats), resolved.ats);
+}
+
+// Both read paths above end here, so a closed posting (closedPosting() in
+// browser-extract.mjs) reads as closed, not as a JD or a fetch that failed.
+function jdTextOrThrow(result, ats) {
+  if (result?.closed) throw new Error(`${ats} says the posting is closed (${result.evidence})`);
+  if (!result?.text) throw new Error(`${ats} answered without a JD for this posting`);
   return result.text;
 }
 
