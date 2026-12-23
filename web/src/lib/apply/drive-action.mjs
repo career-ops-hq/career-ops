@@ -283,7 +283,9 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  whose type follows the step, a common React shape). So the page itself refuses:
  *  - a gesture on the watched control once it has become a submit control, and a
  *    click on any form's own submit button, before the page's handlers see it;
- *  - every submit event, `form.submit()` and `form.requestSubmit()`.
+ *  - every submit event, `form.submit()` and `form.requestSubmit()`;
+ *  - every navigation a form starts. A page that rewrites itself with
+ *    document.open() loses the listeners on its window, but not this one.
  *
  *  The block outlives the action, because a handler can validate first and submit
  *  a moment later. releaseSubmitBlock() lifts it before the human takes over. A
@@ -296,7 +298,7 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *
  *  Not covered, because no form submission passes through here: a handler that
  *  sends the application with its own request from a control that never read as a
- *  submit control, and one that calls a `submit` it saved before the first action.
+ *  submit control.
  *
  *  @param {Element | null} el
  *  @param {{ always: RegExp[], inForm: RegExp[] }} [wording] needed with `el` */
@@ -361,6 +363,11 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
   };
   const heldSubmit = guarded(submit);
   const heldRequest = guarded(requestSubmit);
+  // The last look, for a submission that got past the rest. A link is not one.
+  const onNavigate = (/** @type {any} */ event) => {
+    const source = event.sourceElement;
+    if (event.formData || source instanceof win.HTMLFormElement || (source && submitsForm(source))) stop(event);
+  };
   const gesture = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
   const block = {
     stopped: 0,
@@ -372,6 +379,7 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
     release: () => {
       for (const type of gesture) win.removeEventListener(type, onGesture, true);
       win.removeEventListener("submit", stop, true);
+      win.navigation?.removeEventListener("navigate", onNavigate);
       if (proto.submit === heldSubmit) proto.submit = submit;
       if (proto.requestSubmit === heldRequest) proto.requestSubmit = requestSubmit;
       delete win.__coSubmitBlock;
@@ -383,6 +391,7 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
   try {
     for (const type of gesture) win.addEventListener(type, onGesture, true);
     win.addEventListener("submit", stop, true);
+    win.navigation?.addEventListener("navigate", onNavigate);
     // submit() fires no event at all, so the method itself has to refuse.
     proto.submit = heldSubmit;
     proto.requestSubmit = heldRequest;
@@ -436,12 +445,16 @@ const SETTLE_MS = 3000;
 /** When to stop waiting for a page that keeps trying to submit. */
 const MAX_SETTLE_MS = 10_000;
 
+/** How soon to look again at a page that could not be read. */
+const RETRY_MS = 250;
+
 /** Lift the block once the page is quiet. The human submits from this same page, so
  *  this has to run on every way out of the drive: see endDrive().
  *
  *  A page that never goes quiet keeps the block: without it, the application would
  *  be sent at the page's next try. `held` says so, and such a page must not be
- *  shown to the human, who could not submit it either.
+ *  shown to the human, who could not submit it either. Neither must one that could
+ *  not be read all that time, since its block may still be on.
  *
  *  @param {import("playwright-core").Frame} frame
  *  @param {number} [settleMs]
@@ -464,14 +477,15 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
   }, settleMs);
   let late = 0;
   for (;;) {
-    // A navigation can interrupt the first try. The new page has no block, but the
-    // navigation may also have been abandoned, so look once more.
-    const seen = await look().catch(() => look().catch(() => null));
+    // A navigation can interrupt a look. The new page has no block, but the
+    // navigation may also have been abandoned, so look again. A frame or page that
+    // is gone took its block along.
+    const seen = await look().catch(() => (frame.isDetached() || frame.page().isClosed() ? null : undefined));
     if (typeof seen?.late === "number") late += seen.late;
-    if (!seen || !(seen.left > 0)) return { late, held: false };
+    if (seen === null || (seen && !(seen.left > 0))) return { late, held: false };
     const now = Date.now();
     if (now >= giveUp) return { late, held: true };
-    await new Promise((resolve) => setTimeout(resolve, Math.min(seen.left, settleMs, giveUp - now)));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(seen ? Math.min(seen.left, settleMs) : RETRY_MS, giveUp - now)));
   }
 }
 

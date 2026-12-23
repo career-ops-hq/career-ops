@@ -768,17 +768,19 @@ export async function fillSession(
   cvUploadName?: string,
   /** Answers to compare at read-back. Defaults to the map this call typed. */
   readbackAnswers?: Record<string, string>,
-): Promise<{ steps: FillStep[]; navigated: boolean; issues: ApplyIssue[] }> {
+): Promise<{ steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[] }> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
+  const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
   if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
-    return { steps: [], navigated: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }] };
+    return { steps: [], navigated: !!s.moved, movedNow: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }, ...aboutMove()] };
   }
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the
   // caller can flag it instead of silently "succeeding". `moved` keeps it for
   // every later fill, by the AI too: the application may still have been sent.
+  // `navigated` is that memory, `movedNow` is about this fill alone.
   const documentId = () => s.frame.evaluate(() => performance.timeOrigin).catch(() => null);
   const pathNow = () => {
     try {
@@ -818,19 +820,21 @@ export async function fillSession(
     late = await endDrive(s.page, run);
   }
   const newDocument = await replaced();
-  const navigated = (s.moved ||= newDocument || pathNow() !== startPath);
-  if (run.ended) return { steps, navigated, issues: [fillIssue("fill-ended")] };
+  const movedNow = newDocument || pathNow() !== startPath;
+  const navigated = (s.moved ||= movedNow);
+  if (run.ended) return { steps, navigated, movedNow, issues: [...aboutMove(), fillIssue("fill-ended")] };
   // Read the real form back: did every answer actually land? any validation
   // error? — so we warn the user about silent divergence before the handoff.
   // A new document has none of the fields to read back.
   const issues: ApplyIssue[] = newDocument ? [] : await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
     { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
   ] as ApplyIssue[]);
-  if (navigated) issues.push(fillIssue("page-moved"));
-  else if (!blockable) issues.push(fillIssue("submit-unblockable"));
+  issues.push(...aboutMove());
+  // A page that moved could not be blocked because it was on its way out.
+  if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
   if (run.held) issues.push(fillIssue("submit-held"));
-  else if (late && !navigated) issues.push(fillIssue("submit-stopped"));
-  return { steps, navigated, issues };
+  else if (late && !movedNow) issues.push(fillIssue("submit-stopped"));
+  return { steps, navigated, movedNow, issues };
 }
 
 /** Hand the real (now pre-filled) form to the HUMAN to review + submit. The

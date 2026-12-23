@@ -455,6 +455,31 @@ const frameOf = (page) => ({
   },
 });
 
+test("a page that cannot be looked at is not counted as unblocked", async (t) => {
+  // Given a page that is still blocked, and cannot be read for a moment
+  const page = applicationForm();
+  await act(page, { action: "click", ref: page.ref("next") });
+  let failures = 3;
+  const { evaluate } = frameOf(page);
+  const frame = { isDetached: () => false, page: () => ({ isClosed: () => false }), evaluate: async (fn, arg) => {
+    if (failures-- > 0) throw new Error("Execution context was destroyed");
+    return evaluate(fn, arg);
+  } };
+  assert.equal((await releaseSubmitBlock(frame, 0)).held, false);
+  page.form.submit();
+  assert.equal(page.form.submits, 1, "the block is off");
+
+  // One that never can be is held, so that the next handoff looks again
+  let now = 0;
+  t.mock.method(Date, "now", () => (now += 4000));
+  failures = Infinity;
+  assert.equal((await releaseSubmitBlock(frame, 0)).held, true);
+
+  // A frame that is gone took its block along
+  assert.equal((await releaseSubmitBlock({ ...frame, isDetached: () => true }, 0)).held, false);
+  assert.equal((await releaseSubmitBlock({ ...frame, page: () => ({ isClosed: () => true }) }, 0)).held, false);
+});
+
 test("a submit kept from an earlier action is stopped during a later one, and works after the release", async () => {
   const page = applicationForm();
   await act(page, { action: "click", ref: page.ref("next") });

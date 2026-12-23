@@ -245,10 +245,18 @@ test("the AI is not sent after a fill onto a page that moved on", () => {
 
 test("a page that moved on is shown even when a required answer is missing", async () => {
   const fields = [{ id: "visa", type: "text", label: "Will you require visa sponsorship?", required: true }];
-  resetFixture({ fillResult: { steps: [], navigated: true, issues: [fillIssue("page-moved")] } });
-  const filled = await postFill({ answers: {}, fields });
+  const fill = async (movedNow) => {
+    resetFixture({ fillResult: { steps: [], navigated: true, movedNow, issues: [fillIssue("page-moved")] } });
+    return await postFill({ answers: {}, fields });
+  };
+  const filled = await fill(true);
   assert.equal(filled.handedOff, true);
   assert.deepEqual(filled.issues.map((issue) => issue.code), ["page-moved", "screening-empty"], "and what is missing is still said");
+
+  // A later fill of the page it landed on is held to that page's own answers.
+  const later = await fill(false);
+  assert.equal(later.handedOff, false);
+  assert.deepEqual(later.issues.map((issue) => issue.code), ["page-moved", "screening-empty"]);
 });
 
 test("a résumé resolve failure still blocks a required résumé and reports the error", async () => {

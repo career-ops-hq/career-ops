@@ -83,6 +83,7 @@ function blank(value) {
  *   unmetLabels?: string[],
  *   blankAnswersBlock?: boolean,
  *   issues?: { code?: string }[],
+ *   movedNow?: boolean,
  * }} [input]
  * @returns {{ handoff: boolean, gaps: { level: "warn", code: string, message: string, field?: string }[] }}
  */
@@ -94,11 +95,9 @@ export function handoffDecision({
   unmetLabels = [],
   blankAnswersBlock = true,
   issues = [],
+  movedNow = false,
 } = {}) {
   const page = new Set(issues.map((issue) => issue?.code));
-  // The person has to see what became of a page that moved on, whatever is still
-  // empty: the application may have been sent.
-  const moved = page.has("page-moved");
   const unblockable = page.has("submit-unblockable");
   const kept = unblockable || page.has("submit-held") || page.has("fill-ended");
   // verifyFill names empty fields by label. It does not send field ids, so one
@@ -139,8 +138,11 @@ export function handoffDecision({
     }
   }
 
+  // The person has to see what became of a page that moved on during this fill,
+  // whatever is still empty: the application may have been sent. A later fill, of
+  // the page it landed on, is held to its own answers.
   // Filling an unblockable page again cannot help, so what it still lacks is no advice.
-  return { handoff: !kept && (moved || gaps.length === 0), gaps: unblockable ? [] : gaps };
+  return { handoff: !kept && (movedNow || gaps.length === 0), gaps: unblockable ? [] : gaps };
 }
 
 /** What a fill reports about the page itself, as opposed to one of its fields. Only
@@ -148,7 +150,7 @@ export function handoffDecision({
 const FILL_ISSUE = {
   "submit-stopped": "This form tried to submit itself while it was being filled, and career-ops stopped it. Review it, then submit it yourself.",
   "submit-held": "This form keeps trying to submit itself, so career-ops is still blocking it. If its window is open, the submit button there won't work. Open the posting in your own browser and fill it in there.",
-  "submit-unblockable": "This page can't be stopped from submitting itself, so career-ops did not fill it. Open the posting in your own browser and fill it in there.",
+  "submit-unblockable": "This page can't be stopped from submitting itself, so career-ops could not safely finish filling it. Open the posting in your own browser and fill it in there.",
   "page-moved": "The form's page changed after career-ops started filling it, so the application may already have been sent. Check the real page before you submit anything.",
   "fill-ended": "This fill stopped because another one started on the same form, or the form was being opened for you.",
 };

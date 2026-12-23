@@ -63,6 +63,7 @@ export async function POST(req: Request) {
       steps: result.steps,
       unmetLabels,
       issues: result.issues,
+      movedNow: result.movedNow,
     });
     const issues = [...(result.issues ?? [])];
     for (const gap of decision.gaps) {

@@ -127,7 +127,7 @@ export async function POST(req: Request) {
           // the résumé only. `supplied` is what read-back compares.
           const attached = cvPath
             ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
-            : { steps: [], issues: [...await verifyFill(s.frame, s.fields, supplied), ...aboutPage] };
+            : { steps: [], movedNow: false, issues: [...await verifyFill(s.frame, s.fields, supplied), ...aboutPage] };
           const unmetLabels = (attached.issues ?? []).flatMap((issue) =>
             issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
           );
@@ -138,6 +138,7 @@ export async function POST(req: Request) {
             steps: attached.steps,
             unmetLabels,
             issues: attached.issues,
+            movedNow: attached.movedNow,
           });
           // Only `false` means the form stayed closed. A window that could not be
           // raised has no block on it.

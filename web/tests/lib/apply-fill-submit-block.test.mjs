@@ -58,6 +58,19 @@ const WHEN_COMPLETE = (once) => `<script>let sent = false; setInterval(() => {
   sent = ${once}; form.requestSubmit();
 }, 300)</script>`;
 
+/** Replaces the page with a new form and presses its button, all in one handler. The
+ *  rewrite drops every listener on the window. */
+const REWRITE = (method = "post", within = false) => {
+  const press = "document.getElementById('send').click()";
+  const fresh = `<form method="${method}" action="/sent"><input name="name" aria-label="Full name"><button id="send">Send</button></form>`;
+  return `<script>function rewrite() {
+    document.open();
+    document.write(${JSON.stringify(fresh)}${within ? ` + "<script>${press}<" + "/script>"` : ""});
+    document.close();
+    ${within ? "" : press}
+  }</script>`;
+};
+
 /** For the human's own actions: a busy CI machine can take long over a click. */
 const SLOW = { timeout: 40_000 };
 
@@ -124,6 +137,15 @@ test("a form that submits itself during a fill is not sent, and the human can st
         await Promise.all([page.waitForResponse((r) => r.request().method() === "POST", SLOW), how()]);
         assert.equal(seen.posts, before + 1, "the human's own submit goes through");
       },
+      /** A real mouse press. Playwright's own click waits for a navigation that the
+       *  block has cancelled. */
+      pressesSend: async () => {
+        const [x, y] = await frame.evaluate(() => {
+          const box = document.getElementById("send").getBoundingClientRect();
+          return [box.x + box.width / 2, box.y + box.height / 2];
+        });
+        await page.mouse.click(x, y);
+      },
       close: async () => {
         globalThis.__coApplySessions.delete(id);
         await context.close();
@@ -177,6 +199,37 @@ test("a form that submits itself during a fill is not sent, and the human can st
     assert.equal(form.seen.posts, 0);
     assert.ok(codes(result).includes("submit-stopped"));
     await form.humanSubmits(() => form.frame.click("#apply", SLOW));
+    await form.close();
+  });
+
+  for (const [how, within] of [["presses the new button", false], ["whose own script presses the new button", true]]) {
+    add(`a form that rewrites itself during a fill and ${how} is not sent`, async () => {
+      const form = await open(NAME + NOTICE("rewrite()") + REWRITE("post", within));
+      const result = await form.post();
+      await form.page.waitForTimeout(700);
+      assert.equal(form.seen.posts, 0);
+      assert.equal(await form.frame.locator("[name=notice]").count(), 0, "it did rewrite itself");
+      assert.ok(codes(result).includes("submit-stopped"), JSON.stringify(codes(result)));
+      assert.equal(result.handedOff, true);
+      await form.humanSubmits(form.pressesSend);
+      await form.close();
+    });
+  }
+
+  add("a rewritten form that sends its answers in the address is not sent either", async () => {
+    const form = await open(NAME + NOTICE("rewrite()") + REWRITE("get"));
+    const result = await form.fill();
+    await form.page.waitForTimeout(700);
+    assert.equal(new URL(form.page.url()).pathname, "/form");
+    assert.ok(codes(result).includes("submit-stopped"), JSON.stringify(codes(result)));
+    await Promise.all([form.page.waitForRequest("**/sent*", SLOW), form.pressesSend()]);
+    await form.close();
+  });
+
+  add("the block leaves a link alone", async () => {
+    const form = await open(`${NAME}<a id="next" href="/step-2">Next page</a>`);
+    await form.page.evaluate(armSubmitBlock, null);
+    await Promise.all([form.page.waitForURL("**/step-2", SLOW), form.frame.click("#next", SLOW)]);
     await form.close();
   });
 
@@ -322,6 +375,48 @@ test("a form that submits itself during a fill is not sent, and the human can st
     assert.equal(await form.frame.inputValue("[name=name]"), "");
     assert.ok(codes(result).includes("submit-unblockable"));
     await form.humanSubmits();
+    await form.close();
+  });
+
+  add("a page that stops being blockable partway is not said to be unfilled", async () => {
+    const form = await open(NAME + NOTICE("Object.freeze(HTMLFormElement.prototype)") + CITY);
+    const result = await form.fill();
+    assert.equal(await form.frame.inputValue("[name=name]"), "Jane Doe", "it had started");
+    assert.equal(await form.frame.inputValue("[name=city]"), "");
+    const issue = result.issues.find((one) => one.code === "submit-unblockable");
+    assert.ok(issue, JSON.stringify(codes(result)));
+    assert.doesNotMatch(issue.message, /did not fill/);
+    await form.humanSubmits();
+    await form.close();
+  });
+
+  add("a later fill that stops early still says that the page moved", async () => {
+    const form = await open(NAME + NOTICE("location.reload()"));
+    assert.ok(codes(await form.fill()).includes("page-moved"));
+    await form.page.evaluate(() => document.forms[0].notice.removeAttribute("onchange"));
+
+    // When something else takes the page from the next fill
+    const filling = form.post();
+    await form.page.waitForFunction(() => document.forms[0].name.value, null, SLOW);
+    await takeDrive(form.page).then((run) => endDrive(form.page, run));
+    assert.deepEqual(codes(await filling).sort(), ["fill-ended", "page-moved"]);
+
+    // And when the page asks for a password by the one after that
+    await form.page.evaluate(() => document.forms[0].insertAdjacentHTML("beforeend", `<input type="password">`));
+    const walled = await form.fill();
+    assert.deepEqual(codes(walled).sort(), ["login-wall", "page-moved"]);
+    assert.equal(walled.navigated, true);
+    await form.close();
+  });
+
+  add("a later fill on a page that moved still says when that page cannot be blocked", async () => {
+    const form = await open(NAME + NOTICE("location.reload()"));
+    assert.ok(codes(await form.fill()).includes("page-moved"));
+    await form.page.evaluate(() => Object.freeze(HTMLFormElement.prototype));
+    const again = await form.post();
+    assert.ok(codes(again).includes("page-moved"));
+    assert.ok(codes(again).includes("submit-unblockable"), JSON.stringify(codes(again)));
+    assert.equal(again.handedOff, false);
     await form.close();
   });
 
