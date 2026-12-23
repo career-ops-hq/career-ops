@@ -17,9 +17,11 @@
 // Posts that name no employer, link only to Telegram/social/footer hosts,
 // hide the employer ("название скрыто", "our client"), or bundle several
 // vacancies are not emitted. Opt-in: an entry with `post_link_fallback: true`
-// keeps an attributable post that has no qualifying vacancy link and uses its
-// t.me permalink as the Job url, so a channel whose posts apply through a
-// contact handle is still readable. 
+// keeps an attributable post that has no link at all or only links to the
+// channel itself and uses its t.me permalink as the Job url (that url points to
+// the post, not to an employer), so a channel whose posts apply through a
+// contact handle is still readable. A post linking to a form, shortener,
+// homepage or digest-post stays dropped. 
 // Measured 2026-09-03 over 809 posts from 17
 // public channels, before hashtag-template support: 137 pass (25% of the
 // RU/CIS corpus, none of the EN one, whose channels mirror boards career-ops
@@ -55,6 +57,8 @@ const NON_APPLY_HOSTS = /(^|\.)(t\.me|telegram\.me|telegram\.org|telegra\.ph|tel
 const SHORTENER_HOSTS = /(^|\.)(goo\.gl|bit\.ly|t\.co|cjl\.ist|clck\.ru|tglink\.io|tinyurl\.com|cutt\.ly|is\.gd|ow\.ly|rb\.gy|surl\.li)$/i;
 // A form names no employer and cannot be checked for liveness.
 const FORM_HOSTS = /(^|\.)(forms\.gle|docs\.google\.com|forms\.yandex\.ru|typeform\.com|tally\.so|airtable\.com|notion\.site|notion\.so)$/i;
+// Telegram's own pages: a post linking only here has no application path.
+const TELEGRAM_HOSTS = /(^|\.)(t\.me|telegram\.me|telegram\.org)$/i;
 // Multi-employer boards that channels mirror. A per-vacancy page there is the
 // shortest path the post exposes and is accepted; the board's own company or
 // category pages are not a listing. When the post also carries the
@@ -435,17 +439,22 @@ export function classifyLink(href) {
 }
 
 /**
- * The link a Job should carry, from the post's hrefs, or null.
+ * The link a Job should carry, from the post's hrefs.
  *
  * The employer's own page beats a board mirror of the same vacancy; within a
  * class the first link in the post wins. A post that carries two or more
- * distinct vacancy pages is a digest, not a listing, and yields null: the
- * scanner has no way to split it into the jobs it bundles.
+ * distinct vacancy pages is a digest, not a listing, and yields
+ * `{ url: null, kind: null, isFallbackEligible: false }`: the scanner has no
+ * way to split it into the jobs it bundles.
+ *
+ * When nothing qualifies, returns `{ url: null, kind: null, isFallbackEligible }`,
+ * where `isFallbackEligible` is true only for a post with no links at all or
+ * with links only to the channel itself.
  *
  * Exported for tests.
  *
  * @param {string[]} hrefs
- * @returns {{ url: string, kind: 'employer' | 'board' } | null}
+ * @returns {{ url: string | null, kind: 'employer' | 'board' | null, isFallbackEligible?: boolean }}
  */
 export function applicationLink(hrefs) {
   const seen = new Set();
@@ -458,15 +467,24 @@ export function applicationLink(hrefs) {
     seen.add(key);
     qualified.push({ url: href, kind });
   }
-  if (qualified.length === 0) return null;
+  if (qualified.length === 0) {
+    return { url: null, kind: null, isFallbackEligible: hrefs.length === 0 };
+  }
+
   // A digest lists several vacancies of one kind (three board pages, or two
   // employer pages; every qualifying link is a vacancy page by now). One
   // board page plus the employer's own page is the same vacancy mirrored,
   // which is the normal shape and must not count.
-  for (const kind of ['employer', 'board']) {
-    if (qualified.filter((q) => q.kind === kind).length > 1) return null;
+  const employerPages = qualified.filter((q) => q.kind === 'employer');
+  const boardPages = qualified.filter((q) => q.kind === 'board');
+  // A digest (several vacancy pages of one kind) cannot be split into jobs,
+  // and it did carry links on purpose: never eligible for the fallback.
+  if (employerPages.length > 1 || boardPages.length > 1) {
+    return { url: null, kind: null, isFallbackEligible: false };
   }
-  return qualified.find((q) => q.kind === 'employer') || qualified[0];
+
+  // Prefer the employer's own page; otherwise take whatever is there.
+  return employerPages[0] ?? qualified[0];
 }
 
 /**
@@ -555,13 +573,13 @@ export function postToJob(post, options = {}) {
   if (!company) return null;
   if (ANONYMOUS_RE.test(post.lines.slice(0, 3).join('\n'))) return null;
   if (DISCLOSED_HIDDEN_RE.test(post.description)) return null;
-  const link = applicationLink(post.hrefs);
-  // Opt-in `post_link_fallback`: when the post carries no qualifying vacancy
-  // link at all, use the post's own permalink as the Job url. A digest with
-  // several qualifying links is still refused: one job cannot be split into
-  // the vacancies it bundles.
-  const noQualifyingLink = !post.hrefs.some((href) => classifyLink(href) !== null);
-  const usePostLink = !link && options.postLinkFallback === true && noQualifyingLink;
+  const appLink = applicationLink(post.hrefs);
+  const link = appLink.url;
+  // Opt-in `post_link_fallback`: a post with no qualifying vacancy link may
+  // use its own permalink as the Job url when it carries no link at all or
+  // only links to the channel itself. That url points to the post, not to an
+  // employer page. A rejected form/shortener/homepage link stays dropped.
+  const usePostLink = link === null && options.postLinkFallback === true && appLink.isFallbackEligible === true;
   if (!link && !usePostLink) return null;
   // A hashtag-first post needs a later title: skip tags, the matched employer
   // (bare or recognized metadata), and bare links. An empty first line below
@@ -585,7 +603,7 @@ export function postToJob(post, options = {}) {
   const source = `\n\nSource: ${post.url}`;
   return {
     title,
-    url: link ? link.url : post.url,
+    url: link ?? post.url,
     company,
     location: '',
     description: post.description + source,
