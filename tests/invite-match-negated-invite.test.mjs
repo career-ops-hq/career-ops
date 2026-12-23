@@ -57,6 +57,7 @@ for (const text of [
   // A refused scheduling refuses the rest of its clause, as "invite you" does.
   'We cannot schedule an interview with you at this time.',
   'We cannot schedule an interview until you complete the assessment for the phone screen.',
+  'We cannot set up a phone screen or schedule your interview.',
   "We're not able to set up a phone screen with you at this time.",
   'We will not be arranging a video interview with you.',
   'We cannot book you in for an interview with the team.',
@@ -147,6 +148,8 @@ for (const [text, strength] of [
   ['We cannot set up a phone screen but can do a video interview.', 'weak'],
   ['We cannot set up a phone screen and can offer a video interview.', 'weak'],
   ['We cannot set up a phone screen, please join us for a video interview.', 'weak'],
+  ['We cannot arrange a call unless you book a time in the portal.', 'weak'],
+  ['We cannot set up a phone screen until you pick a slot.', 'weak'],
   ['We cannot set up a phone screen but do not anticipate any problems being available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but have no problem arranging a video interview if everyone is available.', 'weak'],
   ['We cannot set up a phone screen but have no conflicts and are available for a video interview.', 'weak'],
