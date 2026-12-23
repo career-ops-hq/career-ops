@@ -37,8 +37,7 @@ function fixture(root) {
         env: { ...process.env, CALLS: calls, PATH: bin + delimiter + process.env.PATH },
       });
       assert.ifError(result.error);
-      assert.equal(result.status, 0, describeSpawn(result, '\n'));
-      return result.stdout;
+      return result;
     },
   };
 }
@@ -48,12 +47,19 @@ test('an offer out of tries is skipped with advice that works', () => {
   try {
     const f = fixture(root);
     for (const args of [[], ['--retry-failed']]) {
-      const skip = f.run(...args).split('\n').find((line) => line.startsWith('SKIP #1'));
+      const result = f.run(...args);
+      assert.equal(result.status, 0, describeSpawn(result, '\n'));
+      const skip = result.stdout.split('\n').find((line) => line.startsWith('SKIP #1'));
       assert.match(skip ?? '', /2 used, limit 2; raise --max-retries/, `args: ${args.join(' ') || '(none)'}`);
       assert.doesNotMatch(skip, /use --retry-failed/);
       assert.equal(f.calls(), 0, 'no worker starts while the offer is out of tries');
     }
-    f.run('--max-retries', '3');
+    // The advice starts a worker, and this stub worker fails: the run reports
+    // that in its status now, where it used to exit 0 with the failure only in
+    // the summary.
+    const retried = f.run('--max-retries', '3');
     assert.equal(f.calls(), 1, 'the advice starts a worker');
+    assert.equal(retried.status, 1, describeSpawn(retried, '\n'));
+    assert.match(retried.stdout, /Hard failures: 1 — this run failed/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

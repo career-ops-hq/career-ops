@@ -4,7 +4,7 @@
 // and records how many workers were live as each offer started. The two live
 // in separate files because each batch run costs seconds, and test-all.mjs
 // gives every suite its own time budget.
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -74,13 +74,17 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
     ].join('\n') + '\n');
     chmodSync(join(binDir, 'claude'), 0o755);
     chmodSync(join(binDir, 'curl'), 0o755);
-    const stdout = execFileSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--max-retries', '1', '--rate-limit-sleep', '1', ...args], {
+    // spawnSync, not execFileSync: this stub CLI exits 1 on purpose, so the run
+    // ends as a hard failure and the runner reports that in its status. The
+    // suites that use this fixture assert on what the workers did, not on it.
+    const result = spawnSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--max-retries', '1', '--rate-limit-sleep', '1', ...args], {
       cwd: dir,
       env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH}`, FIXTURE_DIR: dir },
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: 60000,
     });
+    const stdout = result.stdout ?? '';
     const starts = Object.fromEntries(readFileSync(join(dir, 'starts.log'), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([, id, , live]) => [id, Number(live)]));
     const launchLog = join(dir, 'launches.log');
     const launches = existsSync(launchLog) ? readFileSync(launchLog, 'utf8').trim().split('\n') : [];

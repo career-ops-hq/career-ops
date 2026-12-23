@@ -10,7 +10,7 @@
 // it. No gh, no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -85,7 +85,10 @@ function runBatch(status, { mode = 'full' } = {}) {
     chmodSync(join(binDir, 'claude'), 0o755);
     chmodSync(join(binDir, 'curl'), 0o755);
 
-    execFileSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--parallel', '1', '--max-retries', '0', '--rate-limit-sleep', '0', '--mode', mode], {
+    // spawnSync, not execFileSync: this stub CLI exits non-zero on purpose, so
+    // the run ends as a hard failure and the runner reports that in its status.
+    // What this suite is about is the prompt each worker received.
+    spawnSync(getBash(), [join(batchDir, 'batch-runner.sh'), '--parallel', '1', '--max-retries', '0', '--rate-limit-sleep', '0', '--mode', mode], {
       cwd: dir,
       env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH}`, CAPTURE_DIR: captureDir },
       stdio: ['ignore', 'pipe', 'pipe'],

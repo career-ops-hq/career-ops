@@ -50,7 +50,10 @@ test('a batch state file with no header row gets its header back before any upda
       '9\thttp://localhost/jobs/9\tskipped\t2026-12-02T12:00:00Z\t2026-12-02T12:01:00Z\t005\t-\tdealbreaker: "travel > 25%"\t0\n');
     const result = f.run(['--model', 'test-model']);
     assert.ifError(result.error);
-    assert.equal(result.status, 0, describeSpawn(result, `\n`));
+    // The stub worker exits 1 on purpose, so this run is a hard failure and
+    // the runner reports that in its status. What this test is about is the
+    // header repair below.
+    assert.equal(result.status, 1, describeSpawn(result, `\n`));
     const lines = readFileSync(join(f.batch, 'batch-state.tsv'), 'utf8').split('\n').filter(Boolean);
     const context = ` | batch-state.tsv=${JSON.stringify(lines)}`;
     assert.equal(lines[0].split('\t')[0], 'id', `header row missing${context}`);

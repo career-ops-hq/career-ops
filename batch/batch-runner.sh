@@ -1237,6 +1237,20 @@ is_rate_limit_log() {
   grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
+# Whether a recorded `failed` row is one a rerun can pick up, rather than a hard
+# failure. The runner already distinguishes these outcomes in its own control
+# flow (rate_limited, paused_rate_limit, retries), but every one of them lands
+# in batch-state.tsv as `failed` with an error string, so the summary and the
+# exit status have to read that string to tell them apart.
+is_resumable_failure() {
+  local error_text="$1"
+  # Every failed row this runner writes carries a message, so an empty one came
+  # from a hand-written or older state file: it is left out of the hard count
+  # rather than failing a run over a row this runner did not record.
+  [[ -z "$error_text" || "$error_text" == "-" ]] && return 0
+  printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|retryable|timed out|timeout)'
+}
+
 # True when the log shows a Claude Code session or usage limit, such as
 # "Claude AI usage limit reached", "5-hour limit reached", "You've hit your
 # session limit · resets 3pm" or a gateway's "spend limit reached". These
@@ -1245,6 +1259,7 @@ is_rate_limit_log() {
 # "credit limit reached". Those fail again on every --resume-paused, and a
 # pause keeps the retry count, so the offer paused the batch each time and
 # never failed.
+
 is_session_limit_log() {
   local log_file="$1"
   grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
@@ -2615,7 +2630,12 @@ print_summary() {
     return
   fi
 
-  local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0
+  local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0 hard_failed=0
+  local rate_limited=0 paused_rate_limit=0 resumable=0
+  # Read by the caller to decide the run's exit status: a hard failure and a
+  # resumable one both leave the run unfinished, and only the first is a run
+  # that failed.
+  BATCH_SUMMARY_HARD_FAILED=0
   local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
   local -a dead_lines=()
@@ -2634,13 +2654,34 @@ print_summary() {
         [[ "$serror" == dealbreaker:* ]] && dealbreaker_lines+=("#$sid $surl — $serror")
         [[ "$serror" == "posting closed (liveness)"* ]] && dead_lines+=("#$sid $surl — $serror")
         ;;
-      failed) failed=$((failed + 1)) ;;
+      failed) failed=$((failed + 1))
+        if is_resumable_failure "$serror"; then
+          resumable=$((resumable + 1))
+        else
+          hard_failed=$((hard_failed + 1))
+        fi
+        ;;
+      # The runner records a pause under its own status, not as `failed`, so the
+      # summary has to read those two the way print_status_table already does
+      # or a paused run reads as pending work.
+      rate_limited) rate_limited=$((rate_limited + 1)); resumable=$((resumable + 1)) ;;
+      paused_rate_limit) paused_rate_limit=$((paused_rate_limit + 1)); resumable=$((resumable + 1)) ;;
       needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
       *) pending=$((pending + 1)) ;;
     esac
   done < "$STATE_FILE"
 
-  echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
+  echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation | Rate limited: $rate_limited | Paused: $paused_rate_limit"
+  BATCH_SUMMARY_HARD_FAILED=$hard_failed
+  if (( hard_failed > 0 || resumable > 0 )); then
+    if (( hard_failed == 0 )); then
+      echo "Resumable rows: $resumable (rate limit, pause or retryable) — picked up next run, this run did not fail"
+    elif (( resumable == 0 )); then
+      echo "Hard failures: $hard_failed — this run failed"
+    else
+      echo "Hard failures: $hard_failed — this run failed; $resumable resumable row(s) picked up next run"
+    fi
+  fi
 
   if (( ${#dealbreaker_lines[@]} > 0 )); then
     echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows merged; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
@@ -3074,6 +3115,20 @@ main() {
 
   # Print summary
   print_summary
+
+  # A hard failure is a run that failed: the row stays in batch-state.tsv for
+  # the next run either way, and the summary above is the only place it shows.
+  # A resumable row (rate limit, pause, retryable) is the runner working as
+  # designed, so it keeps exit 0. The fatal-worker path above already returns
+  # non-zero; this covers the worker that reported failure without crashing.
+  #
+  # Only what this run attempted counts. A run that found nothing to do exits 0
+  # whatever the state file already held, so a batch that has used its tries
+  # does not fail every rerun.
+  if (( ${BATCH_SUMMARY_HARD_FAILED:-0} > 0 )); then
+    echo "ERROR: ${BATCH_SUMMARY_HARD_FAILED} offer(s) failed hard; their rows stay in batch-state.tsv. Inspect the worker logs, then rerun to retry." >&2
+    exit 1
+  fi
 
   exit 0
 }
