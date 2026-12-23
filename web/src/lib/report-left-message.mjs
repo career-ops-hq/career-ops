@@ -29,9 +29,39 @@ export function reportLeftMessage(reason, files = []) {
       return "Application #{n} was removed, but {file} could not be deleted: the file is not writable by this process.";
     case "tracker-unreadable":
       return "Application #{n} was removed. Your tracker could not be read afterwards, so {file} was kept. Delete it from your reports folder if nothing else uses it.";
+    case "kept-others":
+      return "Application #{n} was removed and its report was deleted. These reports from the same row are still on disk: {file}.";
     case "outside-reports":
       return "Application #{n} was removed. {file} is not a report inside your reports folder, so it was left alone.";
     default:
       return "Application #{n} was removed, but its report file ({file}) could not be deleted. You can delete it from your reports folder.";
   }
+}
+
+/**
+ * What the panel does once the route answers. Kept out of the component so the
+ * unticked path can be pinned by a test.
+ *
+ * - The box was unticked: nothing was asked for, so the page leaves for the
+ *   pipeline exactly as it did before this feature, whatever stayed on disk.
+ * - The box was ticked and the report stayed: say why, and name the files.
+ * - The box was ticked, the report went, but the row linked others: a neutral
+ *   sentence, because nothing failed.
+ *
+ * @param {{ removeReport: boolean, reportRemoved?: boolean, reportRemoveReason?: unknown, reportsKept?: unknown, orphan?: string | null }} result
+ * @returns {{ navigate: true } | { panel: { reason: string, files: string[] } }}
+ */
+export function deleteOutcome({ removeReport, reportRemoved, reportRemoveReason, reportsKept, orphan }) {
+  const kept = Array.isArray(reportsKept) ? reportsKept.filter((value) => typeof value === "string") : [];
+  if (!removeReport) return { navigate: true };
+  if (!reportRemoved) {
+    return {
+      panel: {
+        reason: typeof reportRemoveReason === "string" ? reportRemoveReason : "unlink-failed",
+        files: kept.length ? kept : orphan ? [orphan] : [],
+      },
+    };
+  }
+  if (kept.length) return { panel: { reason: "kept-others", files: kept } };
+  return { navigate: true };
 }

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { removeReportFile, reportInUse, reportLinksInRow, reportPathInRoot, reportRemovalDecision, trackerUnreadable } from "../../src/lib/orphan-report.mjs";
+import { keptReportFiles, removeReportFile, reportInUse, reportLinksInRow, reportPathInRoot, reportRemovalDecision, trackerUnreadable } from "../../src/lib/orphan-report.mjs";
 
 function dataRoot() {
   // realpath: on macOS the temp folder is a link and paths start with /private.
@@ -210,4 +210,35 @@ test("the row's own links skip http destinations", () => {
     "| 7 | 2026-10-02 | Acme | Designer | 3.8/5 | Applied | — | [7](../reports/007-acme.md) | [posting](https://acme.example/jobs/7) |",
   ].join("\n");
   assert.deepEqual(reportLinksInRow(markdown, "7"), ["reports/007-acme.md"]);
+});
+
+test("a row with no closing pipe keeps its last cell, and a tracker whose # is not first still finds the row", () => {
+  const noClosingPipe = [
+    "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 44 | 2026-10-02 | Acme | Designer | 3.8/5 | Applied | — | [44](../reports/044-acme.md) | also [2](../reports/002-acme.md)",
+  ].join("\n");
+  const roots = [path.resolve(import.meta.dirname, "../../..")];
+  assert.deepEqual(reportLinksInRow(noClosingPipe, "44", { roots }), ["reports/044-acme.md", "reports/002-acme.md"]);
+
+  const movedColumn = [
+    "| Date | # | Company | Role | Score | Status | PDF | Report | Notes |",
+    "|---|---|---|---|---|---|---|---|---|",
+    "| 2026-10-02 | 45 | Acme | Designer | 3.8/5 | Applied | — | [45](../reports/045-acme.md) | |",
+  ].join("\n");
+  assert.deepEqual(reportLinksInRow(movedColumn, "45", { roots }), ["reports/045-acme.md"], "the # column is found wherever it is");
+});
+
+test("only files that still exist under reports/ count as kept", () => {
+  const root = dataRoot();
+  fs.writeFileSync(path.join(root, "reports", "044-acme.md"), "# Acme\n");
+  const kept = keptReportFiles(root, [
+    "reports/044-acme.md",
+    "reports/099-gone.md",
+    "output/001.pdf",
+    "pdfs/44.pdf",
+    "https://acme.example/44",
+    { toString: null },
+  ]);
+  assert.deepEqual(kept, ["reports/044-acme.md"]);
 });

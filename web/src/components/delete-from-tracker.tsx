@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Trash2, Loader2 } from "lucide-react";
 import { useT } from "@/components/i18n-provider";
-import { reportLeftMessage } from "@/lib/report-left-message.mjs";
+import { deleteOutcome, reportLeftMessage } from "@/lib/report-left-message.mjs";
 
 // disc#9: remove a bogus tracker row (e.g. a job marked Evaluated after the CLI
 // errored mid-run). Hard delete via the core write-gate (/api/tracker/delete →
@@ -61,13 +61,16 @@ export function DeleteFromTracker({ n }: { n: string }) {
       // The row is gone. If the report was asked for and stayed behind, say so
       // here: the delete control went with the row, so sending the user back to
       // repeat a delete that already happened would be wrong.
-      const kept = Array.isArray(d.reportsKept) ? d.reportsKept.filter((value: unknown): value is string => typeof value === "string") : [];
-      if ((removeReport && !d.reportRemoved) || kept.length > 0) {
+      const outcome = deleteOutcome({
+        removeReport,
+        reportRemoved: !!d.reportRemoved,
+        reportRemoveReason: d.reportRemoveReason,
+        reportsKept: d.reportsKept,
+        orphan,
+      });
+      if ("panel" in outcome) {
         setBusy(false);
-        setLeft({
-          reason: typeof d.reportRemoveReason === "string" ? d.reportRemoveReason : "unlink-failed",
-          files: kept.length ? kept : orphan ? [orphan] : [],
-        });
+        setLeft(outcome.panel);
         return;
       }
       router.push("/pipeline");

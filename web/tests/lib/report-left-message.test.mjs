@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reportLeftMessage } from "../../src/lib/report-left-message.mjs";
+import { deleteOutcome, reportLeftMessage } from "../../src/lib/report-left-message.mjs";
 
 const REASONS = ["missing", "changed", "in-use", "no-permission", "outside-reports", "tracker-unreadable", "unlink-failed"];
 
@@ -38,4 +38,28 @@ test("more than one kept report gets the plural sentence, and one keeps the reas
   assert.equal(reportLeftMessage("in-use", ["reports/044-acme.md"]), reportLeftMessage("in-use"), "one file reads exactly as before");
   assert.equal(reportLeftMessage("in-use", []), reportLeftMessage("in-use"));
   assert.equal(reportLeftMessage("in-use", "not an array"), reportLeftMessage("in-use"), "a non-array is ignored");
+});
+
+test("an unticked box leaves for the pipeline, whatever stayed on disk", () => {
+  assert.deepEqual(deleteOutcome({ removeReport: false, reportRemoved: false, reportsKept: ["reports/044-acme.md"] }), { navigate: true });
+  assert.deepEqual(deleteOutcome({ removeReport: false, reportRemoved: false, reportsKept: [], orphan: "reports/044-acme.md" }), { navigate: true });
+});
+
+test("a ticked box that kept the report says why, and a report that merely stayed gets the neutral sentence", () => {
+  assert.deepEqual(
+    deleteOutcome({ removeReport: true, reportRemoved: false, reportRemoveReason: "in-use", reportsKept: ["reports/044-acme.md"] }),
+    { panel: { reason: "in-use", files: ["reports/044-acme.md"] } },
+  );
+  assert.deepEqual(
+    deleteOutcome({ removeReport: true, reportRemoved: false, orphan: "reports/044-acme.md" }),
+    { panel: { reason: "unlink-failed", files: ["reports/044-acme.md"] } },
+    "no reason from the route falls back to the generic one",
+  );
+  assert.deepEqual(
+    deleteOutcome({ removeReport: true, reportRemoved: true, reportsKept: ["reports/002-acme.md"] }),
+    { panel: { reason: "kept-others", files: ["reports/002-acme.md"] } },
+    "nothing failed, so the neutral sentence is used",
+  );
+  assert.match(reportLeftMessage("kept-others"), /its report was deleted/);
+  assert.deepEqual(deleteOutcome({ removeReport: true, reportRemoved: true, reportsKept: [] }), { navigate: true });
 });

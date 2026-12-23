@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { realInside } from "./safe-path.mjs";
 import { markdownLinkTargets } from "./posting-url.mjs";
+import { parseApplications } from "./tracker-table.mjs";
 
 // Every value here arrives from a JSON body or a file, so nothing is coerced:
 // String({toString: null}) throws, and that would throw after the row is gone.
@@ -183,28 +184,57 @@ export function reportRemovalDecision({ orphan, previewed, deleteReport }) {
  * cell would leave the second one behind unmentioned; this is what lets the
  * panel say both were kept.
  *
+ * The row is read with the tracker's own parser (tracker-table.mjs), so a row
+ * with no closing pipe and a tracker whose `#` column is not the first one are
+ * read the same way the rest of the app reads them.
+ *
  * @param {string | null | undefined} markdown - The tracker's contents, read
  *   before the row is removed.
- * @param {string | number} n - The application number the row starts with.
- * @param {{ linkTargets?: (cell: string) => string[] }} [options]
- * @returns {string[]} The report paths the row links, without a leading `../`.
+ * @param {string | number} n - The application number the row carries.
+ * @param {{ roots?: string[], parse?: (md: string, ...roots: string[]) => object[], linkTargets?: (cell: string) => string[] }} [options]
+ *   `roots` are the data root and the checkout, which is where the header
+ *   aliases come from: without them a tracker whose `#` column is not the first
+ *   one cannot be mapped.
+ * @returns {string[]} The paths the row links, without a leading `../`.
  */
-export function reportLinksInRow(markdown, n, { linkTargets = markdownLinkTargets } = {}) {
+export function reportLinksInRow(markdown, n, { roots = [], parse = parseApplications, linkTargets = markdownLinkTargets } = {}) {
   const wanted = String(n ?? "").trim();
   if (!wanted) return [];
-  for (const line of String(markdown ?? "").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("|")) continue;
-    const cells = trimmed.split("|").slice(1, -1);
-    if (cells.length === 0 || cells[0].trim() !== wanted) continue;
-    const links = [];
-    for (const cell of cells) {
-      for (const target of linkTargets(cell)) {
-        const named = stripDots(target);
-        if (named && !/^https?:\/\//i.test(named) && !links.includes(named)) links.push(named);
-      }
-    }
-    return links;
+  let rows;
+  try {
+    rows = parse(String(markdown ?? ""), ...roots);
+  } catch {
+    return [];
   }
-  return [];
+  const row = (Array.isArray(rows) ? rows : []).find((candidate) => String(candidate?.n ?? "").trim() === wanted);
+  if (!row) return [];
+  const links = [];
+  for (const value of Object.values(row)) {
+    if (typeof value !== "string") continue;
+    for (const target of linkTargets(value)) {
+      const named = stripDots(target);
+      if (named && !/^https?:\/\//i.test(named) && !links.includes(named)) links.push(named);
+    }
+  }
+  return links;
+}
+
+/**
+ * The entries of `links` that are still report files under <root>/reports.
+ * A row can link a PDF, an http page or a report that is already gone; none of
+ * those is a report that was kept, and naming them would be wrong.
+ *
+ * @param {string} root - The career-ops data root.
+ * @param {unknown[]} links
+ * @param {{ exists?: (file: string) => boolean }} [options]
+ * @returns {string[]}
+ */
+export function keptReportFiles(root, links, { exists = fs.existsSync } = {}) {
+  const kept = [];
+  for (const link of Array.isArray(links) ? links : []) {
+    const target = reportPathInRoot(root, link);
+    if (!target || !exists(target)) continue;
+    kept.push(stripDots(link));
+  }
+  return kept;
 }

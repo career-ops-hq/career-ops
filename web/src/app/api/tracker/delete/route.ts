@@ -3,7 +3,7 @@ import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { isTrackerWriting } from "@/lib/core/run-registry";
 import { parseOrphanReport } from "@/lib/tracker-delete-output.mjs";
-import { removeReportFile, reportInUse, reportLinksInRow, reportRemovalDecision, trackerUnreadable } from "@/lib/orphan-report.mjs";
+import { keptReportFiles, removeReportFile, reportInUse, reportLinksInRow, reportRemovalDecision, trackerUnreadable } from "@/lib/orphan-report.mjs";
 import { readTrackerFile } from "@/lib/core/tracker-files.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -59,7 +59,9 @@ export async function POST(req: Request) {
   let rowReports: string[] = [];
   if (!dryRun) {
     try {
-      rowReports = reportLinksInRow(readTrackerFile(careerOpsRoot()), num);
+      rowReports = reportLinksInRow(readTrackerFile(careerOpsRoot()), num, {
+        roots: [careerOpsRoot(), resolveCodeRoot(process.cwd(), process.env)],
+      });
     } catch {
       rowReports = [];
     }
@@ -176,7 +178,9 @@ export async function POST(req: Request) {
     // report this request removed.
     const normalize = (value: string) => value.trim().replace(/^(?:\.\.\/)+/, "");
     const gone = removed?.removed && orphan ? normalize(orphan) : "";
-    const reportsKept = dryRun ? [] : rowReports.filter((link) => normalize(link) !== gone);
+    // Only files that still exist under reports/: a row can also link a PDF, an
+    // http page or a report that is already gone, and none of those was kept.
+    const reportsKept = dryRun ? [] : keptReportFiles(careerOpsRoot(), rowReports.filter((link) => normalize(link) !== gone));
     return Response.json({
       ok: true,
       dryRun,
