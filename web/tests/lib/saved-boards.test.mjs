@@ -362,7 +362,10 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /guard\.dispose\(\);/);
   // The count is the unique offers both sources returned, with or without an ATS summary.
   assert.match(scan, /matches: offers\.length, sourceId: SAVED_BOARDS_SOURCE/);
-  assert.match(scan, /datedOffers\(\s*offersFromReceipt\(run\.receipt, \{ cutoffMs: Date\.now\(\) - savedBoardsSinceDays\(filters\.sinceDays\) \* 86_400_000 \}\)/, "saved-board offers pass the ATS date rule and cutoff");
+  assert.match(scan, /datedOffers\(\s*offersFromReceipt\(run\.receipt, \{ cutoffMs \}\)/, "saved-board offers pass the ATS date rule and cutoff");
+  // The cutoff is fixed before the child starts, as scan-ats-full.mjs fixes its own at launch.
+  const savedFn = scan.slice(scan.indexOf("async function runSavedBoards("), scan.indexOf("export async function runExploreDiscovery("));
+  assert.ok(savedFn.indexOf("const cutoffMs = Date.now()") > -1 && savedFn.indexOf("const cutoffMs = Date.now()") < savedFn.indexOf("runSavedBoardsScan("), "cutoff captured before the scan");
   assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\)/, "an older scan.mjs that would refuse --core-only gets no saved boards");
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");

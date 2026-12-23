@@ -462,6 +462,9 @@ async function runSavedBoards(
   signal?: AbortSignal,
 ): Promise<SavedBoardsRun> {
   onEvent({ kind: "atsStart", ats: SAVED_BOARDS_SOURCE, companies: boards.length });
+  // Fixed before the child starts, as scan-ats-full.mjs fixes its cutoff at
+  // launch: a long scan must not move the window and drop postings near it.
+  const cutoffMs = Date.now() - savedBoardsSinceDays(filters.sinceDays) * 86_400_000;
   let tempPortals = "";
   try {
     tempPortals = writeTempPortals(filters, boards);
@@ -486,7 +489,7 @@ async function runSavedBoards(
     const roleTargets = loadProfileTargets();
     // The ATS path's date rule: no undated posting in a "Posted within" search.
     const { offers: dated, droppedNoDate } = datedOffers(
-      offersFromReceipt(run.receipt, { cutoffMs: Date.now() - savedBoardsSinceDays(filters.sinceDays) * 86_400_000 }) as DiscoveredOffer[],
+      offersFromReceipt(run.receipt, { cutoffMs }) as DiscoveredOffer[],
     );
     const offers = dated.map((o) => ({
       ...o,
