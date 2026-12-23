@@ -23,6 +23,10 @@ import { writeEvaluationArtifacts } from "../../../persist-evaluation-report.mjs
 import { resolveTsvColumns, TSV_ADDITION_HEADER } from "../../../tracker-parse.mjs";
 import { applyLineLabel } from "../../src/lib/report-sections.mjs";
 
+// persistEvaluation reads the tracker itself, so a setting in the shell that
+// runs these tests must not send it to another one.
+for (const key of Object.keys(process.env)) if (key.startsWith("CAREER_OPS_")) delete process.env[key];
+
 function fakeChild({ stdout = "", stderr = "", exitCode = 0, spawnError = null, onStdin = null } = {}) {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
@@ -718,4 +722,310 @@ test("persistEvaluation: refuses a non-ISO today rather than joining it into a p
   });
   assert.equal(result.ok, false);
   assert.match(result.error, /Invalid evaluation date/);
+});
+
+// A save stopped between writing its report and the merge: the app was closed,
+// or the merge failed. The report and its addition are on disk, with no row.
+function interruptedSave(t, { url = "https://acme.com/jobs/7", pipeline = "", ...first } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "co-evalpersist-interrupted-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const coreRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  mkdirSync(join(root, "data"));
+  if (pipeline) writeFileSync(join(root, "data", "pipeline.md"), pipeline);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("CAREER_OPS_")));
+  env.CAREER_OPS_ROOT = root;
+  env.CAREER_OPS_BATCH_STATE = join(root, "batch", "batch-state.tsv");
+  // Every script is the real one. `merge` replaces only merge-tracker.mjs.
+  const save = ({ merge = null, ...args } = {}) => {
+    const fakes = merge && makeRouterSpawn({ "merge-tracker.mjs": merge });
+    return persistEvaluation({
+      spawnFn: (command, argv, opts) => fakes && basename(argv[0]) === "merge-tracker.mjs"
+        ? fakes.spawnFn(command, argv, opts)
+        : spawn(command, argv, { ...opts, env: { ...process.env, ...env } }),
+      execPath: process.execPath, root, coreRoot, markdown: REPORT, url, today: "2026-08-04", ...args,
+    });
+  };
+  const list = (dir, ext) => existsSync(join(root, dir)) ? readdirSync(join(root, dir)).filter((f) => f.endsWith(ext)).sort() : [];
+  return {
+    root,
+    save,
+    stop: (args = {}) => save({ ...first, ...args, merge: () => ({ exitCode: 1, stderr: "stopped" }) }),
+    reports: () => list("reports", ".md"),
+    waiting: () => list(join("batch", "tracker-additions"), ".tsv"),
+    rows: () => existsSync(join(root, "data", "applications.md"))
+      ? readFileSync(join(root, "data", "applications.md"), "utf8").split("\n").filter((line) => /^\| \d/.test(line))
+      : [],
+  };
+}
+
+const AGAIN = REPORT.replace("score: 4.2", "score: 3.1").replace("A role.", "The second text.");
+
+test("persistEvaluation: evaluating again finishes an interrupted save", { timeout: 60_000 }, async (t) => {
+  const pipeline = "## Pending\n- [ ] https://acme.com/jobs/7 | Acme | Engineer\n";
+  const run = interruptedSave(t, { pipeline });
+  const first = await run.stop({ postedAt: "2026-08-01" });
+  assert.equal(first.ok, false);
+  assert.deepEqual(run.reports(), ["001-acme-ai-2026-08-04.md"]);
+  assert.deepEqual(run.waiting(), ["001-acme-ai.tsv"]);
+  assert.deepEqual(run.rows(), []);
+
+  // A day later, with another score and without the posting date.
+  const again = await run.save({ markdown: AGAIN, today: "2026-08-05" });
+  assert.equal(again.ok, true, again.error);
+  assert.equal(again.num, "001");
+  assert.equal(again.reportFile, "001-acme-ai-2026-08-04.md");
+  assert.match(again.warnings.join("\n"), /report 001 \(2026-08-04, 4\.2\/5\).*this run's report was not saved/is);
+  assert.equal(again.verdict, "VERDICT: 4.2/5 — Earlier evaluation kept, report 001");
+  assert.deepEqual(run.reports(), ["001-acme-ai-2026-08-04.md"]);
+  assert.equal(readFileSync(join(run.root, "reports", again.reportFile), "utf8"), REPORT, "the first text is kept");
+  assert.deepEqual(run.waiting(), []);
+  const [row, ...others] = run.rows();
+  assert.deepEqual(others, []);
+  assert.match(row, /\| 4\.2\/5 \|/);
+  assert.match(row, /001-acme-ai-2026-08-04\.md/);
+  assert.doesNotMatch(row, /Re-eval/);
+  assert.equal(readFileSync(join(run.root, "data", "pipeline.md"), "utf8"), pipeline.replace("[ ]", "[x]"));
+
+  // The save is finished, so the next evaluation is a re-evaluation as before.
+  const third = await run.save({ markdown: AGAIN, today: "2026-08-05" });
+  assert.equal(third.verdict, undefined);
+  assert.equal(third.num, "002");
+  assert.match(run.rows()[0], /\| 3\.1\/5 \|.*Re-eval/);
+});
+
+test("persistEvaluation: an interrupted save is finished in the tracker CAREER_OPS_TRACKER names", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  const tracker = join(run.root, "elsewhere.md");
+  process.env.CAREER_OPS_TRACKER = tracker;
+  t.after(() => { delete process.env.CAREER_OPS_TRACKER; });
+  await run.stop();
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "001", again.error);
+  assert.match(readFileSync(tracker, "utf8"), /001-acme-ai-2026-08-04\.md/);
+  assert.deepEqual(run.rows(), []);
+});
+
+test("persistEvaluation: an interrupted save of a pasted job description is finished too", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t, { url: "local:jds/2026-08-04_acme-ai_engineer_0123456789abcdef.md" });
+  await run.stop();
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "001", again.error);
+  assert.deepEqual(run.reports(), ["001-acme-ai-2026-08-04.md"]);
+  assert.equal(run.rows().length, 1);
+
+  // Another pasted job at the same company is its own evaluation.
+  await run.stop();
+  const other = await run.save({ url: "local:jds/2026-08-04_acme-ai_analyst_fedcba9876543210.md", markdown: REPORT.replaceAll("Senior Engineer", "Analyst") });
+  assert.equal(other.num, "003", other.error);
+});
+
+test("persistEvaluation: when the merge fails again, no second report is written", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  const again = await run.stop({ markdown: AGAIN });
+  assert.equal(again.ok, false);
+  // The route cuts a long error short, so what happened to the report comes first.
+  assert.match(again.error, /^This run's report was not saved: .*report 001.*stopped/);
+  assert.deepEqual(run.reports(), ["001-acme-ai-2026-08-04.md"], "no report, and no number left reserved");
+  assert.deepEqual(run.waiting(), ["001-acme-ai.tsv"]);
+
+  const third = await run.save({ markdown: AGAIN });
+  assert.equal(third.num, "001", third.error);
+  assert.equal(run.rows().length, 1);
+});
+
+test("persistEvaluation: a waiting addition the merge refuses does not stop a new save", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  writeFileSync(join(run.root, "batch", "batch-state.tsv"), "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\n1\t-\tfailed\t-\t-\t001\n");
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.ok, true, again.error);
+  assert.equal(again.num, "002");
+  assert.deepEqual(run.waiting(), ["001-acme-ai.tsv"]);
+  assert.equal(readFileSync(join(run.root, "reports", again.reportFile), "utf8"), AGAIN);
+  assert.equal(run.rows().length, 1);
+});
+
+test("persistEvaluation: a refused addition is not finished by another job's row with its number", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  writeFileSync(join(run.root, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-08-01 | Other Co | Designer | 2.5/5 | Evaluated | ❌ | [001](../reports/001-other-co-2026-08-01.md) |  | https://other.example/jobs/1 |\n");
+  writeFileSync(join(run.root, "batch", "batch-state.tsv"), "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\n1\t-\tfailed\t-\t-\t001\n");
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "002", again.error);
+  assert.equal(again.verdict, undefined);
+  assert.equal(run.rows().length, 2);
+});
+
+test("persistEvaluation: an addition the merge took counts as finished when another one failed it", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  const again = await run.save({
+    markdown: AGAIN,
+    merge: (argv, opts) => {
+      writeFileSync(join(run.root, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-08-04 | Acme AI | Senior Engineer | 4.2/5 | Evaluated | ❌ | [001](../reports/001-acme-ai-2026-08-04.md) |  | https://acme.com/jobs/7 |\n");
+      return { ...mergedAll(argv, opts), exitCode: 1, stderr: "another addition could not be merged" };
+    },
+  });
+  assert.equal(again.num, "001", again.error);
+  assert.match(again.warnings.join("\n"), /another addition could not be merged/);
+  assert.deepEqual(run.reports(), ["001-acme-ai-2026-08-04.md"]);
+});
+
+for (const [name, first, second] of [
+  ["another posting", { url: "https://acme.com/jobs/70" }, {}],
+  ["another posting on a board that names it after the #", { url: "https://acme.com/careers#/position?id=1" }, { url: "https://acme.com/careers#/position?id=2" }],
+  ["a focused evaluation, after a full one", {}, { evaluationSections: ["research"] }],
+  ["a full evaluation, after a focused one", { evaluationSections: ["research"] }, {}],
+]) {
+  test(`persistEvaluation: ${name} is saved on its own`, { timeout: 60_000 }, async (t) => {
+    const run = interruptedSave(t);
+    await run.stop(first);
+    const again = await run.save({ markdown: AGAIN, ...second });
+    assert.equal(again.ok, true, again.error);
+    assert.equal(again.num, "002");
+    assert.match(readFileSync(join(run.root, "reports", again.reportFile), "utf8"), /The second text/);
+  });
+}
+
+for (const [name, edit] of [
+  ["notes", (tsv) => tsv.replace(".md)\t", ".md)\tStrong fit on platform work")],
+  ["its own number format", (tsv) => tsv.replace("\n001\t", "\n1\t")],
+  ["another score", (tsv) => tsv.replace("4.2/5", "2.0/5")],
+  ["no notes column", (tsv) => tsv.replace("\tnotes\t", "\t").replace(".md)\t\t", ".md)\t")],
+]) {
+  test(`persistEvaluation: an addition another tool left for the posting, with ${name}, is not taken over`, { timeout: 60_000 }, async (t) => {
+    const run = interruptedSave(t);
+    await run.stop();
+    const tsv = join(run.root, "batch", "tracker-additions", "001-acme-ai.tsv");
+    const before = readFileSync(tsv, "utf8");
+    writeFileSync(tsv, edit(before));
+    assert.notEqual(readFileSync(tsv, "utf8"), before);
+    const again = await run.save({ markdown: AGAIN });
+    assert.equal(again.num, "002", again.error);
+    assert.equal(readFileSync(join(run.root, "reports", again.reportFile), "utf8"), AGAIN);
+  });
+}
+
+test("persistEvaluation: the same posting with a tracking parameter finishes the save", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  const again = await run.save({ markdown: AGAIN, url: "https://acme.com/jobs/7?utm_source=mail" });
+  assert.equal(again.num, "001", again.error);
+  assert.equal(run.rows().length, 1);
+});
+
+test("persistEvaluation: the number a closed app still held is released", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  writeFileSync(join(run.root, "reports", "001-RESERVED.md"), "");
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "001", again.error);
+  assert.deepEqual(run.reports(), ["001-acme-ai-2026-08-04.md"]);
+});
+
+test("persistEvaluation: a number is released also when another addition takes the row", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  await run.stop({ markdown: AGAIN, evaluationSections: ["research"] });
+  writeFileSync(join(run.root, "reports", "001-RESERVED.md"), "");
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "003", again.error);
+  assert.deepEqual(run.reports().filter((file) => file.includes("RESERVED")), []);
+});
+
+test("persistEvaluation: a save stopped after its row was written is not called interrupted", { timeout: 60_000 }, async (t) => {
+  // merge-tracker.mjs writes "|" as "/", so only the report link says whose row it is.
+  const markdown = REPORT.replaceAll("Senior Engineer", "Engineer | Platform");
+  const run = interruptedSave(t, { url: "local:jds/2026-08-04_acme-ai_engineer_0123456789abcdef.md", markdown });
+  await run.stop();
+  const dir = join(run.root, "batch", "tracker-additions");
+  const addition = readFileSync(join(dir, "001-acme-ai.tsv"), "utf8");
+  await run.save({ markdown });
+  writeFileSync(join(dir, "001-acme-ai.tsv"), addition); // stopped before it was archived
+  const again = await run.save({ markdown });
+  assert.equal(again.num, "002", again.error);
+  assert.equal(again.verdict, undefined);
+});
+
+for (const header of ["", "| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n"]) {
+  test(`persistEvaluation: an addition refused earlier does not replace a newer report${header && ", without a URL column"}`, { timeout: 60_000 }, async (t) => {
+    const run = interruptedSave(t);
+    if (header) writeFileSync(join(run.root, "data", "applications.md"), `# Applications Tracker\n\n${header}`);
+    await run.stop();
+    const batchState = join(run.root, "batch", "batch-state.tsv");
+    writeFileSync(batchState, "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\n1\t-\tfailed\t-\t-\t001\n");
+    assert.equal((await run.save({ markdown: AGAIN })).num, "002");
+    unlinkSync(batchState);
+    const third = await run.save({ markdown: AGAIN });
+    assert.equal(third.num, "003", third.error);
+    assert.ok(run.rows()[0].includes(third.reportFile));
+  });
+}
+
+test("persistEvaluation: when another waiting addition takes the row, this run's report is saved", { timeout: 60_000 }, async (t) => {
+  for (const other of ["another scope", "a batch run"]) {
+    const run = interruptedSave(t);
+    await run.stop();
+    if (other === "another scope") {
+      const stopped = await run.stop({ markdown: AGAIN, evaluationSections: ["research"] });
+      assert.equal(stopped.ok, false);
+    } else {
+      const dir = join(run.root, "batch", "tracker-additions");
+      writeFileSync(join(run.root, "reports", "002-acme-ai-2026-08-04.md"), AGAIN);
+      writeFileSync(join(dir, "002-acme-ai.tsv"), readFileSync(join(dir, "001-acme-ai.tsv"), "utf8")
+        .replaceAll("001", "002").replace("4.2/5", "2.0/5").replace(".md)\t", ".md)\tFrom a batch run"));
+    }
+    assert.equal(run.waiting().length, 2, other);
+    const again = await run.save({ markdown: AGAIN });
+    assert.equal(again.num, "003", `${other}: ${again.error}`);
+    assert.equal(again.verdict, undefined, other);
+    assert.equal(run.rows().length, 1, other);
+    assert.ok(run.rows()[0].includes(again.reportFile), other);
+  }
+});
+
+test("persistEvaluation: a waiting addition whose report is gone does not replace this run's report", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  unlinkSync(join(run.root, "reports", "001-acme-ai-2026-08-04.md"));
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.ok, true, again.error);
+  assert.deepEqual(run.reports(), [again.reportFile]);
+  assert.equal(readFileSync(join(run.root, "reports", again.reportFile), "utf8"), AGAIN);
+  assert.equal(run.rows().length, 1);
+  assert.ok(run.rows()[0].includes(again.reportFile));
+});
+
+test("persistEvaluation: with two additions waiting, the result is the report the row links to", { timeout: 60_000 }, async (t) => {
+  // The pair an earlier version left behind.
+  const run = interruptedSave(t);
+  await run.stop();
+  const dir = join(run.root, "batch", "tracker-additions");
+  writeFileSync(join(dir, "002-acme-ai.tsv"), readFileSync(join(dir, "001-acme-ai.tsv"), "utf8").replaceAll("001", "002"));
+  writeFileSync(join(run.root, "reports", "002-acme-ai-2026-08-04.md"), REPORT);
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "002", again.error);
+  assert.equal(run.rows().length, 1);
+  assert.ok(run.rows()[0].includes(again.reportFile));
+});
+
+test("persistEvaluation: with two additions waiting and the newer report gone, this run's report is saved", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  await run.stop();
+  const dir = join(run.root, "batch", "tracker-additions");
+  writeFileSync(join(dir, "002-acme-ai.tsv"), readFileSync(join(dir, "001-acme-ai.tsv"), "utf8").replaceAll("001", "002"));
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.ok, true, again.error);
+  assert.equal(readFileSync(join(run.root, "reports", again.reportFile), "utf8"), AGAIN);
+  assert.ok(run.rows()[0].includes(again.reportFile));
+});
+
+test("persistEvaluation: an addition that cannot be read does not lose this run's report", { timeout: 60_000 }, async (t) => {
+  const run = interruptedSave(t);
+  mkdirSync(join(run.root, "batch", "tracker-additions", "001-unreadable.tsv"), { recursive: true });
+  const result = await run.save();
+  assert.equal(result.ok, false, "merge-tracker.mjs cannot read it either");
+  assert.match(result.error, /The report was saved but merge-tracker\.mjs failed/);
+  assert.equal(run.reports().length, 1);
 });
