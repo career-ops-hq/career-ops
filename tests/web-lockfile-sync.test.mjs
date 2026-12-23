@@ -249,22 +249,37 @@ const installedFor = (from, name) => {
 
 // npm overrides replace the range of every edge for that name. A string
 // override is the range every dependent now has to satisfy; "$name" means the
-// range web/package.json declares for `name`. Other override forms (the
-// nested object) are not read here and keep the old skip.
-const overrideRanges = new Map();
-for (const [name, spec] of Object.entries(pkg.overrides ?? {})) {
-  if (typeof spec !== 'string') continue;
-  const ref = /^\$([^$]+)$/.exec(spec.trim());
-  const range = ref ? (pkg.dependencies?.[ref[1]] ?? pkg.devDependencies?.[ref[1]] ?? null) : spec;
-  if (range === null) {
-    fail(`overrides.${name} refers to $${ref[1]} but web/package.json declares no dependency of that name`);
-    continue;
+// range the manifest declares for `name`. Other override forms (the nested
+// object, e.g. {"." : "$postcss"}) are not read here and keep the old skip, so
+// a fixture reader is what decides this — not the live manifest's shape.
+const overrideRangesFrom = (manifest) => {
+  const ranges = new Map();
+  for (const [name, spec] of Object.entries(manifest.overrides ?? {})) {
+    if (typeof spec !== 'string') continue;
+    const ref = /^\$([^$]+)$/.exec(spec.trim());
+    const range = ref ? (manifest.dependencies?.[ref[1]] ?? manifest.devDependencies?.[ref[1]] ?? null) : spec;
+    ranges.set(name, range);
   }
-  overrideRanges.set(name, range);
+  return ranges;
+};
+
+// Literal manifest fixtures: a string override with "$name" resolves to the
+// declared range and one with a plain range is used as written; the object
+// form is skipped (never handed to satisfies as undefined).
+const stringOverride = overrideRangesFrom({ overrides: { postcss: '$postcss' }, devDependencies: { postcss: '^8.5.34' } });
+ok(stringOverride.get('postcss') === '^8.5.34', 'a "$name" override resolves to the declared range');
+ok(satisfies('8.5.20', stringOverride.get('postcss')) === false, 'an older postcss does not satisfy the override range');
+ok(satisfies('8.6.0', stringOverride.get('postcss')) === true, 'an installed postcss inside the range does');
+const plainOverride = overrideRangesFrom({ overrides: { postcss: '^8.6.0' } });
+ok(plainOverride.get('postcss') === '^8.6.0', 'a plain range override is used as written');
+const objectOverride = overrideRangesFrom({ overrides: { postcss: { '.': '$postcss' } }, devDependencies: { postcss: '^8.5.34' } });
+ok(!objectOverride.has('postcss'), 'the object-form override keeps the skip');
+
+const overrideRanges = overrideRangesFrom(pkg);
+for (const [name, range] of overrideRanges) {
+  if (range === null) fail(`overrides.${name} refers to a $name that web/package.json declares no dependency of`);
 }
 const overridden = new Set([...Object.keys(pkg.overrides ?? {}), ...overrideRanges.keys()]);
-ok(overrideRanges.get('postcss') === pkg.devDependencies?.postcss, 'overrides.postcss "$postcss" resolves to the declared range');
-ok(satisfies('8.5.20', overrideRanges.get('postcss')) === false, 'an older postcss does not satisfy the override range');
 let compared = 0;
 let unsupported = 0;
 

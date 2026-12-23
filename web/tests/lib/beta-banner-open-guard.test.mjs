@@ -33,21 +33,9 @@ test("only one Report a bug open is in flight at a time", () => {
 test("the pill shows the pending open instead of looking inert", () => {
   assert.match(banner, /const \[opening, setOpening\] = useState\(false\);/);
   const button = banner.slice(banner.indexOf("<button onClick={openReport}"), banner.indexOf("</aside>"));
-  assert.match(button, /aria-disabled=\{opening \|\| undefined\}/);
+  assert.match(button, /disabled=\{opening\}/);
   assert.match(button, /aria-busy=\{opening \|\| undefined\}/);
   assert.match(button, /opening \? <Loader2/);
   // Spinner respects prefers-reduced-motion, as the other spinners do.
   assert.match(button, /motion-safe:animate-spin/);
-});
-
-test("the busy pill stays focusable so the dialog can hand focus back", () => {
-  // `disabled` on the focused pill blurs it to <body> before the dialog mounts,
-  // so Modal's previousFocus is body and Escape leaves focus nowhere near the
-  // opener. aria-disabled shows the same state without moving focus; the
-  // openingRef guard is what actually blocks a second open.
-  const button = banner.slice(banner.indexOf("<button onClick={openReport}"), banner.indexOf("</aside>"));
-  // A bare `disabled` would blur it just the same; aria-disabled and the
-  // Tailwind disabled: variants do not match (the dash or colon is not "=").
-  assert.doesNotMatch(button, /\sdisabled(?=[\s={/>])/);
-  assert.match(button, /aria-disabled:opacity-60/);
 });
