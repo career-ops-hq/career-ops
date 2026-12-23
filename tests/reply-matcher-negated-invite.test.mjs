@@ -364,6 +364,11 @@ for (const task of ['before you complete the online test', 'unless you complete 
   if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Responded') pass(`a refused call keeps the task "${task}"`);
   else fail(`a refused call keeps the task "${task}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
+{
+  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: 'We cannot arrange a call unless you schedule a time in the portal.' });
+  if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Interview') pass('a refused call keeps a booking request\'s Interview suggestion');
+  else fail(`a refused call keeps a booking request's Interview suggestion: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
 // Nor does it hide an interview the email confirms, wherever its time stands.
 for (const [subject, body] of [
   ['Interview', 'Your interview has been confirmed.\nWhen: 12 January 2027 at 10:00.\nWe cannot set up a call for the Data Analyst role.'],

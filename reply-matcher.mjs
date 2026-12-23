@@ -1196,7 +1196,11 @@ export function classifyReply(cand) {
   const liveSubject = frenchDropsSubject ? ' '.repeat(subject.length) : subject;
   const replyText = `${cand.from || ''}\n${liveSubject}\n${body}`;
   const subjectSpan = { start: subjectAt, end: subjectAt + subject.length };
-  const live = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan, interviewKeywords);
+  // Dates are read relative to when the email arrived.
+  const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
+  const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  const live = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
+    interviewKeywords, { scheduling: invite.refusedCall });
   const liveLower = live.toLowerCase();
   // Requests are read with each refusal cut at "until": a prerequisite about an
   // interview is not an invitation, but "until you complete the assessment for
@@ -1210,9 +1214,7 @@ export function classifyReply(cand) {
   // everything below; a direct invitation without one (a named sender, "we
   // would like to invite you to an interview") skips the receipt check and is
   // an Interview unless it asks for an action first. Receipt wording alone
-  // still reads as one. Dates are read relative to when the email arrived.
-  const received = new Date(cand?.received_at ?? cand?.receivedAt ?? cand?.email_date ?? cand?.date ?? NaN);
-  const invite = inviteEvidence({ subject: frenchDropsSubject ? '' : subject, text: body, from: cand.from || '', ...(Number.isNaN(received.getTime()) ? {} : { date: received }) });
+  // still reads as one.
   // An interview that still has to be booked ("pick a time", a Calendly link) is
   // a Need Action below, as before; the evidence only keeps it from reading as a receipt.
   // An assessment the reply only mentions as a later step ("si votre profil
@@ -1242,9 +1244,13 @@ export function classifyReply(cand) {
   }
 
   if (isAction) {
-    const hasSchedulingWording = liveLower.includes('schedule') || liveLower.includes('pick a time') || liveLower.includes('book a time') || liveLower.includes('book a slot') ||
-                                 liveLower.includes('choose a time') || liveLower.includes('select a time') || liveLower.includes('appointment') ||
-                                 live.includes('预约') || live.includes('选择时间') || live.includes('选择面试') || live.includes('安排时间');
+    // Read past a refused scheduling, as the request is: "we cannot arrange a
+    // call unless you schedule a time in the portal" asks for a booking.
+    const asked = withoutRefusedInvites(replyText, [...interviewKeywords, ...actionKeywords], subjectSpan,
+      interviewKeywords, { scheduling: false }).toLowerCase();
+    const hasSchedulingWording = asked.includes('schedule') || asked.includes('pick a time') || asked.includes('book a time') || asked.includes('book a slot') ||
+                                 asked.includes('choose a time') || asked.includes('select a time') || asked.includes('appointment') ||
+                                 asked.includes('预约') || asked.includes('选择时间') || asked.includes('选择面试') || asked.includes('安排时间');
     return {
       type: 'Need Action',
       evidence: Array.from(new Set(evidence)),

@@ -145,6 +145,8 @@ for (const [text, strength] of [
   ['We cannot set up a phone screen but have no doubt all of you are available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but please join us for a video interview.', 'weak'],
   ['We cannot set up a phone screen but can do a video interview.', 'weak'],
+  ['We cannot set up a phone screen and can offer a video interview.', 'weak'],
+  ['We cannot set up a phone screen, please join us for a video interview.', 'weak'],
   ['We cannot set up a phone screen but do not anticipate any problems being available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but have no problem arranging a video interview if everyone is available.', 'weak'],
   ['We cannot set up a phone screen but have no conflicts and are available for a video interview.', 'weak'],
@@ -171,6 +173,14 @@ for (const [text, strength] of [
   else fail(`invite kept (${strength}): ${text}: got ${r.classification}/${r.phraseStrength}`);
 }
 
+// Nor does it weaken an invite the same email gives: the subject stays a strong phrase.
+{
+  const slot = new Date(Date.now() + 20 * 864e5);
+  const day = `${String(slot.getDate()).padStart(2, '0')}.${String(slot.getMonth() + 1).padStart(2, '0')}.${slot.getFullYear()}`;
+  const r = analyzeInvite(`Subject: Invitation to interview\n\nYour interview is on ${day} at 10:00. We cannot arrange a further call.`, [], { clarificationDraft: false });
+  if (r.classification === 'invite' && r.phraseStrength === 'strong') pass('a refused call keeps a dated invitation strong');
+  else fail(`a refused call keeps a dated invitation strong: got ${r.classification}/${r.phraseStrength}`);
+}
 // A refused call leaves the time to the reading it always had: a past interview
 // the body mentions does not replace the one the subject confirms.
 {
