@@ -11,7 +11,7 @@
 // additions: for each fixture, the runner flags a file only when the merge
 // refuses it too.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, existsSync, chmodSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -75,13 +75,14 @@ ${resultCode}
 }
 handle_result
 `);
-  const handle = ({ tsv, name = '1.tsv' } = {}) => {
+  const handle = ({ tsv, name = '1.tsv', others = {} } = {}) => {
     for (const f of ['state', 'recovery', 'released']) rmSync(join(work, f), { force: true });
     rmSync(join(work, 'tracker-additions'), { recursive: true, force: true });
     mkdirSync(join(work, 'tracker-additions'), { recursive: true });
     for (const f of readdirSync(join(work, 'reports'))) rmSync(join(work, 'reports', f), { force: true });
     writeFileSync(join(work, 'reports', REPORT), '# Fictional report\n');
     if (tsv !== undefined) writeFileSync(join(work, 'tracker-additions', name), tsv);
+    for (const [other, text] of Object.entries(others)) writeFileSync(join(work, 'tracker-additions', other), text);
     writeFileSync(join(work, 'worker.log'), `\`\`\`json\n${JSON.stringify(completedPayload)}\n\`\`\`\n`);
     const res = spawnSync(getBash(), [harness], { encoding: 'utf8', timeout: 30000 });
     return {
@@ -124,6 +125,12 @@ handle_result
   check('an addition named after the report number counts as the offer\'s addition', () => {
     const { fields, output } = handle({ tsv: VALID, name: '042-acme-example.tsv' });
     assert.equal(fields[7], '-', output);
+  });
+
+  check('a failed attempt\'s malformed id-named file does not hide this attempt\'s report-number addition', () => {
+    const { fields, output } = handle({ tsv: VALID, name: '042-acme-example.tsv', others: { '1.tsv': `${row()}\n` } });
+    assert.equal(fields[7], '-', output);
+    assert.match(output, /✅ Completed \(score: 4\.1, report: 042\)/);
   });
 
   const bad = [
@@ -192,7 +199,13 @@ print_summary
       writeFileSync(join(batchDir, 'batch-prompt.md'), 'Fixture prompt for {{URL}} {{ID}}\n');
       writeFileSync(join(batchDir, 'batch-input.tsv'), 'id\turl\tsource\tnotes\n1\thttps://jobs.example.test/acme/1\tfixture\t-\n');
       writeFileSync(join(batchDir, 'batch-state.tsv'), `${STATE_HEADER}\n${flagged(1, '2026-01-30T10:00:00Z', '041')}\n`);
-      const res = spawnSync(getBash(), [copy], { cwd: dir, encoding: 'utf8', timeout: 60000, env: { ...process.env, LC_ALL: 'C' } });
+      // check_prerequisites wants the worker CLI on PATH before it looks for
+      // pending offers. Nothing is pending, so this stub never runs.
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+      const env = { ...process.env, LC_ALL: 'C', PATH: `${bin}${delimiter}${process.env.PATH}` };
+      const res = spawnSync(getBash(), [copy], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
       const out = res.stdout + res.stderr;
       assert.match(out, /No offers to process\./, out);
       assert.match(out, /Total: 1 \| Completed: 1/, out);

@@ -1346,7 +1346,9 @@ has_report_file() {
 # it has the shape batch-prompt.md Step 5 asks for: a header row that names
 # every required column once, and one data row with those cells filled. The
 # addition is {id}.tsv (the full prompt) or {report_num}-*.tsv (the match
-# prompt).
+# prompt). The report-number name is read first: a failed attempt keeps its
+# {id}.tsv, and report numbers are never reused, so only {report_num}-*.tsv is
+# certain to be this attempt's.
 # merge-tracker.mjs stays the judge of the values; this only catches a file
 # that is missing or that the merge would refuse on its shape, so the offer is
 # not reported as a clean completion while its report never gets a row. The
@@ -1354,12 +1356,11 @@ has_report_file() {
 # from. Prints nothing when node cannot run the check.
 tracker_addition_problem() {
   local id="$1" report_num="$2" addition="" f
-  if [[ -f "$TRACKER_DIR/$id.tsv" ]]; then
+  for f in "$TRACKER_DIR/$report_num-"*.tsv; do
+    [[ -f "$f" ]] && { addition="$f"; break; }
+  done
+  if [[ -z "$addition" && -f "$TRACKER_DIR/$id.tsv" ]]; then
     addition="$TRACKER_DIR/$id.tsv"
-  else
-    for f in "$TRACKER_DIR/$report_num-"*.tsv; do
-      [[ -f "$f" ]] && { addition="$f"; break; }
-    done
   fi
   if [[ -z "$addition" ]]; then
     echo "no tracker addition file ($id.tsv or $report_num-*.tsv)"
