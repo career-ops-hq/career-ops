@@ -280,6 +280,30 @@ test('a pin removed after the tracker write comes back too when the undo is not 
   }
 });
 
+test('a pin that replaced the others during an undo that is not logged comes back alone', () => {
+  const s = applied();
+  try {
+    const file = join(s.dir, 'data', 'follow-ups.md');
+    writeFileSync(file, '- next #7 2026-02-08 (set 2026-02-01)\n- next #7 2026-02-10 (set 2026-02-03)\n');
+    // The dashboard's override drops every pin of the row and writes one.
+    const replacement = '- next #7 2026-02-10 (set 2026-02-04)\n';
+    const r = s.runPatched(`const { appendFileSync, openSync, writeFileSync } = fs;
+    const full = (to) => { if (String(to).endsWith('status-log.tsv')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); };
+    let replaced = false;
+    fs.renameSync = (from, to) => {
+      rename(from, to);
+      if (String(to).endsWith('applications.md') && !replaced) { replaced = true; writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(replacement)}); }
+      full(to);
+    };
+    fs.appendFileSync = (to, ...rest) => { full(to); return appendFileSync(to, ...rest); };
+    fs.writeFileSync = (to, ...rest) => { full(to); return writeFileSync(to, ...rest); };
+    fs.openSync = (to, flags, ...rest) => { if (flags !== 'r') full(to); return openSync(to, flags, ...rest); };`, ['--row', '7', '--undo', '--json']);
+    assert.equal(r.status, 1, describeSpawn(r));
+    assert.match(r.stdout + r.stderr, /undo-not-logged/);
+    assert.equal(s.followupsText(), replacement);
+  } finally { s.cleanup(); }
+});
+
 test('a reminder set while a failing undo runs stays the only one', () => {
   const s = applied();
   try {

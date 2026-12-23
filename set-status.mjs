@@ -1012,8 +1012,12 @@ try {
     const late = await retractPin({});
     if (late.retracted) {
       const { pins, before } = followupRetracted;
-      // What the row had before either removal: the late pins came last.
-      followupRetracted = { ...late, pins: [...pins, ...late.pins], before: before ? [...before, ...late.pins] : late.before };
+      // What the row had before either removal: the late pins came last. When
+      // the other pins changed in between, they were replaced, and only what the
+      // second removal found is current.
+      const left = (all, gone) => all.filter((line) => !gone.includes(line)).join('\n');
+      const same = before && left(before, pins) === left(late.before, late.pins);
+      followupRetracted = { ...late, pins: [...pins, ...late.pins], before: same ? [...before, ...late.pins] : late.before };
     }
     else if (late.reason) followupRetracted = { ...late, ...followupRetracted };
   }
