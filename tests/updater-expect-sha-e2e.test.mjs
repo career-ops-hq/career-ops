@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * End-to-end check of `update-system.mjs apply --expect-sha`.
+ * End-to-end check of `update-system.mjs apply --expect-sha` and `--expect-ref`.
  *
  * The upstream is a local bare repository. Git's url.<base>.insteadOf rewrites
  * the canonical GitHub URL to it for the child process only, and a preload
@@ -132,6 +132,16 @@ cp.execSync = function (command) {
   // The upstream moves after the preview (first.sha was what was previewed).
   const second = release(2);
 
+  {
+    const r = apply(inst, '--channel', 'release', '--expect-ref', first.tag);
+    const backups = git(inst, 'branch', '--list', 'backup-pre-update-*');
+    if (r.status === 1 && /target changed/i.test(r.stderr) && state(inst) === before
+      && !backups && !existsSync(join(inst, '.update-lock'))) {
+      pass('release channel: a new release after the offer stops before backup or installation');
+    } else fail(`release channel: stale offer not refused cleanly (status ${r.status}) ${(r.stderr + r.stdout).slice(-300)}`);
+    reset(inst);
+  }
+
   for (const [label, flag] of [
     ['a SHA the remote no longer serves (moved after the preview)', first.sha],
     ['a short SHA', first.sha.slice(0, 12)],
@@ -184,7 +194,7 @@ cp.execSync = function (command) {
   }
   reset(inst);
   {
-    const r = apply(inst, '--channel', 'release', `--expect-sha=${second.sha}`);
+    const r = apply(inst, '--channel', 'release', `--expect-ref=${second.tag}`, `--expect-sha=${second.sha}`);
     const v = readFileSync(join(inst, 'VERSION'), 'utf-8').trim();
     if (r.status === 0 && v === second.v) pass('release channel: the annotated tag resolves to the commit and a matching SHA installs');
     else fail(`release channel: matching install failed (status ${r.status}, VERSION ${v}) ${(r.stderr + r.stdout).slice(-400)}`);

@@ -55,6 +55,15 @@ async function withProfile(fn, { create = true } = {}) {
   }
 }
 
+test("an enabled-only read sees the latest toggle without returning cadence defaults", async () => {
+  await withProfile(async () => {
+    const read = () => GET(new Request("http://fixture.invalid/api/followups/cadence?only=enabled"));
+    assert.deepEqual(await (await read()).json(), { enabled: true });
+    assert.equal((await POST(post({ enabled: false }))).status, 200);
+    assert.deepEqual(await (await read()).json(), { enabled: false });
+  });
+});
+
 test("a stale cadence revision is refused and the first save stays", async () => {
   await withProfile(async (file) => {
     const loaded = await (await GET()).json();

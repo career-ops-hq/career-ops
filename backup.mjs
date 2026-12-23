@@ -6,7 +6,7 @@
  * profile, portals, tracker and everything under data/, reports/, output/,
  * jds/ ...) from the data root to a destination folder. Nothing is ever
  * deleted at the destination, so a file you removed locally stays in the
- * backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json and
+ * backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json, data/references.md and
  * output/contacts.vcf (the default vCard export)
  * hold other people's contact details and are left out unless you pass
  * --include-contacts.
@@ -123,7 +123,7 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // Files that hold other people's contact details (DATA_CONTRACT.md: third-party
 // PII). Any other .vcf file is left out too. All of it stays out unless the
 // caller opts in with --include-contacts.
-const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'output/contacts.vcf'];
+const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'data/references.md', 'output/contacts.vcf'];
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
@@ -716,7 +716,7 @@ const USAGE = `Usage:
   node backup.mjs --provider google-drive  # <drive>/Backups/career-ops; also dropbox | onedrive | icloud
   node backup.mjs --provider <name> --account <text>   # pick one drive when several are signed in
   node backup.mjs --provider <name> --folder <relative/path>   # folder under the drive (default Backups/career-ops)
-  node backup.mjs ... --include-contacts # also copy Connections.csv, contacts.tsv, reply-candidates.json, output/contacts.vcf and any other .vcf (other people's contact details); not with --provider or a --dest inside a recognized sync folder unless --allow-synced-contacts is also given (a synced folder moved from its default location is not detected, so verify yourself that the destination is not synced)
+  node backup.mjs ... --include-contacts # also copy Connections.csv, contacts.tsv, reply-candidates.json, data/references.md (including consent records), output/contacts.vcf and any other .vcf (other people's contact details); not with --provider or a --dest inside a recognized sync folder unless --allow-synced-contacts is also given (a synced folder moved from its default location is not detected, so verify yourself that the destination is not synced)
   node backup.mjs ... --include-contacts --allow-synced-contacts # say the contact files may be uploaded by a sync client; the run still warns
   node backup.mjs ... --include-claude-memory # also copy Claude Code's auto-memory for this checkout (~/.claude/projects/<checkout>/memory/) into claude-memory/
   node backup.mjs ... --claude-memory-dir <dir> # the same, from a memory folder you name (when Claude Code keeps it elsewhere)

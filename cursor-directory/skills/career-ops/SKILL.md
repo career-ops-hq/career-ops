@@ -132,7 +132,7 @@ Inject this directive after loading the mode instructions and before producing a
 
 Hosts that title sessions automatically name them after the invocation, so every evaluation ends up called something like "Career ops LinkedIn job", and a scan keeps its opening title however far it gets. Rename the current session after the posting it handles, and let the title show where a scan or an evaluation has got to.
 
-- **Scope:** progress titles for a scan (`scan`, then `pipeline` on what it found) and for a single evaluation (`auto-pipeline`, `oferta`, a single-URL `pipeline`), as set out below. The other single-posting modes, `pdf`, `apply`, `contacto` and `interview-prep`, rename once to plain `{Role}, {Company}` when they have identified their posting from a JD or report. Skip `batch`, `ofertas`, a `pipeline` run on 2+ URLs that did not follow a scan, and every headless or subagent worker (`-p`, `exec`, subagent): a worker never renames anything; only an interactive session does, and only its own (see **Whose session**). A delegated `scan`, `pipeline` or `apply` hands its counts, or its role and employer, back to the parent for this (see the subagent section under Context Loading).
+- **Scope:** progress titles for a scan (`scan`, then `pipeline` on what it found) and for a single evaluation (`auto-pipeline`, `oferta`, a single-URL `pipeline`), as set out below. The other single-posting modes, `pdf`, `apply`, `contacto` and `interview-prep`, rename once to plain `{Role}, {Company}` when they have identified their posting from a JD or report. Skip `batch`, `ofertas`, a `pipeline` run on 2+ URLs that did not follow a scan, and every headless or subagent worker (`-p`, `exec`, subagent): a worker never renames anything; only an interactive session does, and only its own (see **Whose session**). A delegated `scan` or `pipeline` hands its counts back to the parent for this (see the subagent section under Context Loading).
 - **Whose session:** rename only your own session (`self`, or the host's equivalent), never another session by its id. A session the user can open and talk to counts as interactive even when another session started it, so it titles itself from its own run, and the session that started it leaves that title alone. A subagent or a headless run (`-p`, `exec`) has no session of its own: it returns its values to the session that runs it, as described here.
 - **Single evaluation** (`auto-pipeline`, `oferta`, a single-URL `pipeline`): start as `Career-ops eval (fetching)` while the JD is read. Once the role and employer are known, switch to `{Role}, {Company} (evaluating)`, then `{Role}, {Company} (CV)` if a CV is generated, and end on plain `{Role}, {Company}`. If a gate stops the run (dead posting, blacklist hit, dealbreaker, agency question), end on `{Role}, {Company} (on hold)` until the user answers, or on `Career-ops eval (on hold)` when the role and employer are not known yet.
 - **Scan** (`scan`, then `pipeline` on what it found): start as `Career-ops scan (scanning)` before running the scanner and the search queries. Once candidates are in hand, add a counter of `{remaining}/{found}` and name the stage beside it: `Career-ops scan (checking, 5/15)`, `Career-ops scan (evaluating, 3/15)`. `checking` covers deduplication, liveness, the title and location filters and the pre-screen; `evaluating` starts with the first full evaluation. While 2 or more postings remain, this title stands in for the per-posting titles `auto-pipeline` and `oferta` would set.
@@ -263,6 +263,8 @@ Applies to: `auto-pipeline`, `oferta`, `ofertas`, `pdf`, `text`, `contacto`, `ga
 
 Run `gambit` here, in the interactive session, never in a worker, even though its research is heavy: its Step 3 checkpoint shows the candidate the role theses and waits for their choice before any document is generated, and a worker cannot ask the candidate anything.
 
+Run `apply` here too, in the interactive session, never in a worker. It waits for the candidate at several points: the Step 5 preflight and any agency confirmation, the review of the drafted answers, and the candidate's word that they submitted the form. A worker returns once, so it cannot wait for any of them. `apply` may hand a worker a read-only sub-step that returns data, such as listing the form's questions from the page. That worker never types into, selects, uploads to, clicks or saves the form: only the interactive session drives it.
+
 ### Standalone modes with profile and custom context
 
 Read `modes/_profile.md` (if exists) + `modes/_custom.md` (if exists) + `modes/{mode}.md`
@@ -281,7 +283,7 @@ the whole capture and buy nothing.
 
 ### Modes delegated to subagent
 
-For `scan`, `apply` (with Playwright), and `pipeline` (3+ URLs): launch as a worker/subagent with the resolved shared context + `_profile.md` (if exists) + `_custom.md` (if exists) + the resolved selected mode file injected into the worker prompt. If your CLI exposes an `Agent(...)` primitive, the call looks like this:
+For `scan` and `pipeline` (3+ URLs): launch as a worker/subagent with the resolved shared context + `_profile.md` (if exists) + `_custom.md` (if exists) + the resolved selected mode file injected into the worker prompt. If your CLI exposes an `Agent(...)` primitive, the call looks like this:
 
 ```python
 Agent(
@@ -290,8 +292,6 @@ Agent(
   description="career-ops {mode}"
 )
 ```
-
-For `apply` (with Playwright), ask the worker to return the role title and employer it found (and any agency the posting came through) alongside its result. The interactive parent then applies **Session Title** from those values, after any agency confirmation has resolved. The worker never renames anything itself.
 
 For `scan` and `pipeline`, put the `found` and `remaining` definitions from **Session Title** in the worker prompt, since the worker reads the mode file and not this router. Ask the worker to return both counts alongside its result. A `scan` worker also returns the URLs of the postings still counted, and a `pipeline` worker, when one posting remains, also returns its role, employer and whether it was evaluated or is on hold. Give a `pipeline` worker that follows a scan the scan's `found` and the URLs it counted, so the counter keeps one denominator and moves only when one of those postings is removed. The interactive parent renames from those values; the worker never renames anything itself.
 

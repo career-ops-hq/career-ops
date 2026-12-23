@@ -337,7 +337,17 @@ function addEntry(args, mode = 'add') {
     const m = args[i].match(/^--(company|report|platform|subject|threshold|score|stale|kind|deadline|deliverable|requirements-url|submitted-at|proof)(?:=([\s\S]*))?$/);
     if (m) {
       if (m[2] !== undefined) fields[m[1]] = m[2];
-      else { fields[m[1]] = args[i + 1] ?? ''; i++; }
+      else {
+        // A value flag followed by another flag has no operand. Taking that flag
+        // as the value wrote it into the append-only log and dropped its own
+        // value (`--stale --threshold 70` stored "--threshold" as the stale note).
+        if (args[i + 1] === undefined || args[i + 1].startsWith('--')) {
+          console.error(`assessment-log: --${m[1]} requires a value.`);
+          console.error(USAGE);
+          process.exit(1);
+        }
+        fields[m[1]] = args[++i];
+      }
     }
   }
   // LOCAL day: this is the date written into the appended assessments.tsv row,

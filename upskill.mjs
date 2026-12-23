@@ -27,7 +27,7 @@ import { join, dirname, relative, resolve, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, parseScore } from './tracker-parse.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { loadCanonicalStates, resolveCanonicalStateId } from './tracker-utils.mjs';
 import { rankSkipBlockers, parseRequirementImportance } from './skip-blockers.mjs';
@@ -487,10 +487,12 @@ function analyze(minReports) {
     reportsRead += 1;
     const { score, gapText, hasMachineSummary, requirements } = parseReportGaps(content);
     if (hasMachineSummary) reportsWithMachineSummary += 1;
-    const trackerScore = parseFloat(row.score);
+    // The shared reader: `4,5/5`, `４.５/5` and `**4.5/5**` are all 4.5 (#9272).
+    // Its 0 means the cell holds no number, so the report's score stands in.
+    const trackerScore = parseScore(row.score);
     parsedReports.push({
       num: row.num,
-      score: Number.isFinite(trackerScore) ? trackerScore : score,
+      score: trackerScore > 0 ? trackerScore : score,
       gapText,
       date: row.date,
       state: resolveCanonicalStateId(row.status, states),

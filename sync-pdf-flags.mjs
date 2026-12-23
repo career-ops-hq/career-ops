@@ -26,7 +26,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
 import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction, writeFileAtomic, backupFileAtomically, resolveWorkspaceRoot, pathIsInsideCanonical } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withPipelineLock, LockTimeoutError } from './pipeline-lock.mjs';
@@ -48,9 +48,11 @@ const USAGE = 'Usage: node sync-pdf-flags.mjs [--dry-run] [--json]\n       node 
  * @param {object} options
  * @param {string} options.appsFile - Tracker to reconcile (canonical path).
  * @param {string} options.pdfManifest - PDF manifest (data/pdf-index.tsv).
- * @param {string} [options.dataRoot] - Root the manifest's PDF paths resolve
- *   against, as generate-pdf.mjs writes them (#3169). Defaults to the
- *   tracker's workspace, the same default merge-tracker.mjs uses.
+ * @param {string} [options.dataRoot] - The workspace the manifest's PDF paths
+ *   are relative to: the one generate-pdf.mjs wrote them from, which is the
+ *   workspace its TRACKER lives in (#3169). Defaults to the given tracker's
+ *   workspace, never to CAREER_OPS_TRACKER's, the same default
+ *   merge-tracker.mjs uses.
  * @param {{dryRun?: boolean, json?: boolean, prune?: boolean, write?: boolean}} [options.flags]
  * @param {string} [options.lockDir] - Tracker lock; defaults to the one derived from appsFile.
  * @param {{timeoutMs?: number, retryMs?: number, staleMs?: number}} [options.lock] - Lock timing.
@@ -116,8 +118,13 @@ export async function syncTrackerPdfFlags(options = {}) {
       }
 
       // The workspace root is needed to resolve the workspace-relative pdf paths
-      // stored in the manifest (e.g. "output/042-acme-cv.pdf").
-      const workspaceRoot = resolveWorkspaceRoot(APPS_FILE);
+      // stored in the manifest (e.g. "output/042-acme-cv.pdf"). It is the base the
+      // writer used, which is the workspace its tracker lives in — not the
+      // manifest's own folder, which CAREER_OPS_PDF_INDEX can move to another
+      // workspace while the writer keeps recording rows from the tracker's. That
+      // is DATA_ROOT: the caller's, or the given tracker's workspace, never the
+      // environment's.
+      const workspaceRoot = resolve(DATA_ROOT);
       const outputDir = resolve(workspaceRoot, 'output');
 
       const inputLines = rawContent.split('\n');
@@ -401,7 +408,9 @@ if (isMainModule(import.meta.url)) {
       // Derived from the TRACKER, not from this script's location, so a redirected
       // CAREER_OPS_TRACKER moves the whole workspace together (#2471).
       pdfManifest: resolvePdfIndexPath(appsFile),
-      dataRoot: DATA_ROOT,
+      // The writer's base: the workspace the tracker lives in, which an
+      // overridden CAREER_OPS_PDF_INDEX does not move.
+      dataRoot: resolveWorkspaceRootFor(DATA_ROOT),
       flags,
     });
   }
