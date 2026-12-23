@@ -1009,3 +1009,142 @@ test("an addition another merge takes while a kit is saved does not stop it", as
     assert.match(row, /Other Co .*\| Applied \|/);
   });
 });
+
+/** Swaps the tracker right after the route has first read it, before set-status takes the lock. */
+function changeTrackerAfterRead(t, change) {
+  const read = fs.readFileSync;
+  let changed = false;
+  t.mock.method(fs, "readFileSync", (file, ...options) => {
+    const content = read(file, ...options);
+    if (!changed && String(file).endsWith("applications.md")) {
+      changed = true;
+      writeFileSync(file, change(String(content)));
+    }
+    return content;
+  });
+  return () => changed;
+}
+
+for (const [change, row, edited] of [
+  ["whose number went to another job", "| 7 | 2026-12-15 | Other Co | Designer | 3/5 | Evaluated | ❌ | — | Mine |", null],
+  ["whose notes were edited", "| 7 | 2026-12-14 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Call them back; Application kit: kit-moved |", 7],
+]) {
+  test(`a save stops when it read a row ${change}, and can be repeated`, async (t) => {
+    const kit = { id: "kit-moved", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
+    await withInterruptedSave(kit, async ({ additionsDir, trackerPath, rows }) => {
+      await rm(additionsDir, { recursive: true });
+      const header = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, `${header}| 7 | 2026-12-14 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Application kit: kit-moved |\n`);
+      const changed = changeTrackerAfterRead(t, () => `${header}${row}\n`);
+      await assert.rejects(syncKitToTracker({ ...kit }), /Status update failed for row #7.*changed since review/s);
+      assert.ok(changed());
+      assert.deepEqual(await rows(), [row]);
+
+      const { rowNum } = await syncKitToTracker({ ...kit });
+      const after = await rows();
+      if (edited) assert.equal(rowNum, edited);
+      else assert.ok(after.includes(row));
+      const own = after.filter((line) => line.includes("Retry Co"));
+      assert.equal(own.length, 1);
+      assert.match(own[0], /\| Applied \|/);
+    });
+  });
+}
+
+/** Saves an unsaved kit through the page's request, and reads every place that holds the applied date. */
+async function saveLate(altRoot, kit) {
+  const kitFile = join(altRoot, "data", "application-kits", `${kit.id}.json`);
+  await mkdir(join(altRoot, "data", "application-kits"), { recursive: true });
+  await writeFile(kitFile, JSON.stringify(kit));
+  const response = await patch({ id: kit.id, coverLetter: "A truthful letter." });
+  const text = async (name) => readFile(join(altRoot, "data", name), "utf8").catch(() => "");
+  return {
+    status: response.status,
+    applied: applicationDate(JSON.parse(await readFile(kitFile, "utf8")).appliedAt),
+    ledger: (await text("status-log.tsv")).split("\n").filter((line) => line.includes("Applied")).map((line) => line.split("\t")[1]),
+    followups: await text("follow-ups.md"),
+  };
+}
+
+for (const stopped of ["before", "after"]) {
+  test(`a save stopped ${stopped} the merge keeps the day of the first click`, async () => {
+    const kit = { ...initialKit, id: "kit-late", company: "Retry Co", matchScore: 4 };
+    await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, reports, rows }) => {
+      if (stopped === "after") {
+        execFileSync(process.execPath, [join(repoRoot, "merge-tracker.mjs")], { env: process.env });
+        assert.match((await rows())[0], /\| Evaluated \|/);
+      }
+      const saved = await saveLate(altRoot, kit);
+      assert.equal(saved.status, 200);
+      assert.equal(saved.applied, "2026-02-03");
+      assert.deepEqual(saved.ledger, ["2026-02-03"]);
+      // A week after the click, not after the retry.
+      assert.match(saved.followups, /next #1 2026-02-10 /);
+      assert.deepEqual(await reports(), ["001-retry-co-2026-02-03.md"]);
+      assert.match((await rows())[0], /\| 2026-02-03 \|.*\| Applied \|/);
+    });
+  });
+}
+
+test("the first of several stopped saves gives the applied date, also on a row added since", async () => {
+  const kit = { ...initialKit, id: "kit-late-twice", company: "Retry Co", matchScore: 4 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, trackerPath }) => {
+    const first = await readFile(join(additionsDir, "001-retry-co.tsv"), "utf8");
+    await writeFile(join(additionsDir, "002-retry-co.tsv"), first.replaceAll("2026-02-03", "2026-02-05").replaceAll("001", "002"));
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-02-04 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Mine |\n`);
+    assert.equal((await saveLate(altRoot, kit)).applied, "2026-02-03");
+  });
+});
+
+test("a kit uses today when nothing tells the day of its first click", async () => {
+  const kit = { ...initialKit, id: "kit-today", company: "Retry Co", matchScore: 4 };
+  for (const [name, addition] of [
+    ["the row was evaluated earlier and has the marker", null],
+    ["the addition has a date to come", "2999-01-01"],
+    ["the addition has no real date", "2026-02-30"],
+  ]) {
+    await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, trackerPath }) => {
+      const header = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, `${header}| 7 | 2026-01-05 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Application kit: kit-today |\n`);
+      const waiting = join(additionsDir, "001-retry-co.tsv");
+      const content = await readFile(waiting, "utf8");
+      await rm(waiting);
+      if (addition) {
+        await mkdir(join(additionsDir, "merged"), { recursive: true });
+        await writeFile(join(additionsDir, "merged", "001-retry-co.tsv"), content.replace("\t2026-02-03\t", `\t${addition}\t`));
+      }
+      const before = applicationDate(undefined);
+      const { status, applied, ledger } = await saveLate(altRoot, kit);
+      assert.equal(status, 200, name);
+      assert.ok([before, applicationDate(undefined)].includes(applied), name);
+      assert.deepEqual(ledger, [applied], name);
+    });
+  }
+});
+
+test("a kit that is already saved keeps its own applied date", async () => {
+  const kit = { ...initialKit, id: "kit-kept-date", company: "Retry Co", matchScore: 4 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot }) => {
+    const saved = await saveLate(altRoot, { ...kit, appliedAt: "2026-02-10T17:00:00.000Z" });
+    assert.equal(saved.applied, "2026-02-10");
+    assert.deepEqual(saved.ledger, ["2026-02-10"]);
+  });
+});
+
+test("an empty Report cell is not stored as the kit's report", async () => {
+  const kit = { id: "kit-dash", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ additionsDir, trackerPath }) => {
+    await rm(additionsDir, { recursive: true });
+    const header = await readFile(trackerPath, "utf8");
+    for (const cell of ["—", "-", "N/A", ""]) {
+      for (const [notes, link] of [
+        ["Application kit: kit-dash Report: [001](../reports/001-retry-co-2026-12-14.md).", "[001](../reports/001-retry-co-2026-12-14.md)"],
+        ["Application kit: kit-dash", ""],
+      ]) {
+        await writeFile(trackerPath, `${header}| 7 | 2026-12-14 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | ${cell} | ${notes} |\n`);
+        assert.equal((await syncKitToTracker({ ...kit })).reportLink, link, `${cell || "empty"} / ${notes}`);
+      }
+    }
+  });
+});
