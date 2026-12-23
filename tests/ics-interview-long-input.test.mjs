@@ -18,14 +18,17 @@ const calendar = (...eventProps) => [
 ].join('\r\n');
 
 // Ten times the input may take ten times as long, not a hundred. A slow runner
-// alone does not fail it: the large run must also take over a second.
-function assertLinear(label, build) {
+// alone does not fail it: the large run must also take over a second. `check`
+// asserts the parsed event at both sizes, so a parse that drops or cuts the
+// long value cannot pass by skipping the work being timed.
+function assertLinear(label, build, check) {
   const time = (n) => {
     const ics = build(n);
     const started = performance.now();
     const out = parseIcs(ics, { displayZone: 'UTC' });
     const ms = performance.now() - started;
     assert.ok(out.event, `${label}: event parsed`);
+    check(out.event, n);
     return ms;
   };
   const small = N / 10;
@@ -37,13 +40,19 @@ function assertLinear(label, build) {
 
 for (const prop of ['ORGANIZER', 'ATTENDEE']) {
   test(`parseIcs: a long ${prop} CN with no '@' parses in linear time`, () => {
-    assertLinear(`${prop} CN`, (n) => calendar(`${prop};CN=${'a'.repeat(n)}:mailto:x@example.com`));
+    assertLinear(`${prop} CN`, (n) => calendar(`${prop};CN=${'a'.repeat(n)}:mailto:x@example.com`), (event, n) => {
+      const name = 'a'.repeat(n);
+      if (prop === 'ORGANIZER') assert.equal(event.organizer, name, `${prop} CN kept whole at ${n}`);
+      else assert.deepEqual(event.attendees, [name], `${prop} CN kept whole at ${n}`);
+    });
   });
 }
 
 for (const prop of ['DESCRIPTION', 'LOCATION']) {
   test(`parseIcs: a URL followed by a long run of dots in ${prop} parses in linear time`, () => {
-    assertLinear(`${prop} dot run`, (n) => calendar(`${prop}:https://zoom.us/j/1${'.'.repeat(n)}x`));
+    assertLinear(`${prop} dot run`, (n) => calendar(`${prop}:https://zoom.us/j/1${'.'.repeat(n)}x`), (event, n) => {
+      assert.equal(event.meetingUrl, `https://zoom.us/j/1${'.'.repeat(n)}x`, `${prop} URL kept whole at ${n}`);
+    });
   });
 }
 
