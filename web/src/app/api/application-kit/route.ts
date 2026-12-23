@@ -163,10 +163,13 @@ export function kitMarker(id: string) {
 
 export function hasKitMarker(notes: string, id: string): boolean {
   const target = kitMarker(id);
-  // set-status joins notes with "; ", merge-tracker with ". ". In a tracker with
-  // no Report column merge-tracker also adds " Report: <link>." to them.
-  const segments = String(notes || "").split(/;|\.\s|\s(?=Report: \[)/).map((s) => s.trim());
-  return segments.includes(target);
+  // The marker starts a "; " entry, but merge-tracker can add text right after it
+  // (". Re-eval ...", " Report: ..."). So it ends where the id does: at the first
+  // character an id cannot have.
+  return String(notes || "").split(";").some((entry) => {
+    const text = entry.trim();
+    return text.startsWith(target) && !/^[A-Za-z0-9-]/.test(text.slice(target.length));
+  });
 }
 
 type TrackerRow = {

@@ -203,6 +203,11 @@ test("marker token matching prevents prefix collisions like kit-1 matching kit-1
   // merge-tracker joins a later re-evaluation on with ". ".
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1. Re-eval 2026-12-20 (3.5→4.5)", "kit-1"), true);
   assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-10. Re-eval 2026-12-20 (3.5→4.5)", "kit-1"), false);
+  // Without a Report column it adds the link after a space.
+  assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1 Report: [001](reports/001-acme.md).", "kit-1"), true);
+  assert.equal(hasKitMarker("Applied via Workspace; Application kit: kit-1-b Report: [001](reports/001-acme.md).", "kit-1"), false);
+  // A note that mentions the kit is not its marker.
+  assert.equal(hasKitMarker("Duplicate of #7. Application kit: kit-1", "kit-1"), false);
 });
 
 test("applicationDate uses the local calendar day for timestamped appliedAt values", () => {
