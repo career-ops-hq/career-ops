@@ -10,7 +10,7 @@ console.log('\nProvider — larajobs');
 const check = (ok, label, got) => (ok ? pass(label) : fail(`${label}, got: ${JSON.stringify(got)}`));
 
 // One posted ad, with the fields and value shapes the live page carried on
-// 2026-12-02.
+// 2026-12-02: an ad moved over from the old site, so its id starts with v3-.
 const ad = (over = {}) => ({
   id: 'v3-1-acme-laravel-developer',
   title: 'Laravel & Vue Developer',
@@ -77,6 +77,15 @@ try {
   };
   check(JSON.stringify(jobs[0]) === JSON.stringify(expected), 'normalizes title, company, location, url, employment type and date', jobs[0]);
   check(jobs.truncated === undefined, 'a complete list is not marked partial', jobs.truncated);
+
+  // An ad posted since the rebuild (as on 2026-12-23): a new id, and often a
+  // details page too. The URL is still the apply link.
+  const newAd = parseLarajobsPage(homePage([ad({
+    id: 'acme-php-developer-01abc',
+    applyUrl: '/jobs/acme-php-developer-01abc/apply',
+    detailsUrl: '/jobs/acme-php-developer-9620',
+  })]))[0];
+  check(newAd?.url === 'https://larajobs.com/jobs/acme-php-developer-01abc/apply', 'reads an ad posted since the rebuild, keyed on its apply link', newAd);
 
   // Location and work model
   const one = (over) => parseLarajobsPage(homePage([ad(over)]))[0];

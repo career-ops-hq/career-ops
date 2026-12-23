@@ -8,7 +8,10 @@
 // provider read, now answers 404, and the board became two lists under one
 // roof. Measured 2026-12-02, the home page showed 2,520 jobs:
 //   - "Posted on LaraJobs", 7 jobs: ads employers place on the board. This is
-//     what the old feed carried, and the ids carry on from it (`v3-3958`).
+//     what the old feed carried. An ad moved over from the old site kept its
+//     number (`/job/3955` became `/jobs/v3-3955-{slug}/apply`); an ad posted
+//     since gets a 26-character id instead (`/jobs/{slug}-{id}/apply`). Both
+//     were on the board on 2026-12-18; by 2026-12-23 every v3 ad had closed.
 //   - "From other job boards", 2,513 jobs: postings collected from Indeed,
 //     LinkedIn, Built In, SEEK and others.
 // Only the first list is this source's own. The second is cross-source
@@ -22,9 +25,11 @@
 // apart under `props.groups.direct` and `props.groups.imported`. One request
 // returns every ad with its company, location and date.
 //
-// `applyUrl` is the only page an ad has on the board (`detailsUrl` is null): it
-// redirects to the employer's own application page, which the payload does not
-// carry. Pay is free text ("$180,000-$250,000 + bonus"), so no `salary` is set.
+// A job's URL is its `applyUrl`, which redirects to the employer's own
+// application page (the payload does not carry that address). Some ads also
+// have a `detailsUrl` page on the board, but not all (2 of 3 on 2026-12-23), so
+// it is not used. Pay is free text ("$180,000-$250,000 + bonus"), so no
+// `salary` is set.
 
 import { employmentTypeField } from './_employment-type.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
