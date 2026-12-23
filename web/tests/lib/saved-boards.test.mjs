@@ -366,7 +366,8 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   // The cutoff is fixed before the child starts, as scan-ats-full.mjs fixes its own at launch.
   const savedFn = scan.slice(scan.indexOf("async function runSavedBoards("), scan.indexOf("export async function runExploreDiscovery("));
   assert.ok(savedFn.indexOf("const cutoffMs = Date.now()") > -1 && savedFn.indexOf("const cutoffMs = Date.now()") < savedFn.indexOf("runSavedBoardsScan("), "cutoff captured before the scan");
-  assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\)/, "an older scan.mjs that would refuse --core-only gets no saved boards");
+  assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\) && src\.includes\("posted_ms:"\)/, "only a scan.mjs with --core-only and exact posting times gets saved boards");
+  assert.match(readFileSync(SCAN, "utf8"), /posted_ms:/, "the core scanner this web ships with passes that check");
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");
   assert.match(view, /sources\[SAVED_BOARDS_SOURCE\] \? " " \+ t\("Your saved boards were read as saved in portals\.yml, including any region or filter kept on a board\."\)/);

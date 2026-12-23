@@ -440,9 +440,11 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
  */
 export function scannerListsOffers(): boolean {
   try {
-    // --core-only too: an older scan.mjs refuses a flag it does not know.
+    // --core-only too: an older scan.mjs refuses a flag it does not know. And
+    // posted_ms: without the exact time, the rolling "Posted within" cutoff
+    // cannot be held on the saved boards.
     const src = fs.readFileSync(rootScript("scan"), "utf8");
-    return src.includes("added_offers") && src.includes("'--core-only'");
+    return src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:");
   } catch {
     return false;
   }
