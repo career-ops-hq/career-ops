@@ -35,19 +35,23 @@ test('a "+" after the figure does not separate it from its period', () => {
 test('a plus that introduces the next item leaves the figure its own period', () => {
   // Read as "per day", the training days of a teaching post made it 11,700,000 a year.
   for (const text of [
-    '£45,000 + PD days', '£45,000+ PD days', '£45,000 PD days', '£45,000 + PD budget', '£45,000 + PH',
+    '£45,000 + PD days', '£45,000+ PD days', '£45,000 PD days', '£45,000 P.D. days', '£45,000 + PD budget', '£45,000 + PH',
   ]) {
     const pay = parseCompText(text);
     assert.deepEqual([pay.min, pay.period, pay.statedPeriod], [45000, 'year', null], text);
   }
   assert.deepEqual(read('£30,000 + pa, paid monthly'), [30000, null, 'GBP', 'year', 'year']);
+  // The other periods, and a day rate in front of "day shift", are not training days.
+  assert.deepEqual(read('£25 ph day shift'), [25, 25, 'GBP', 'hour', 'hour']);
+  assert.deepEqual(read('£30,000 pa day shift, paid monthly'), [30000, 30000, 'GBP', 'year', 'year']);
+  assert.deepEqual(read('£150 pd day shift'), [39000, 39000, 'GBP', 'year', 'day']);
 });
 
 test('a "+" on a bare count is not a money figure', () => {
   // The count comes first, so tying "a year" to it would win over "monthly". The
   // maximum is left unchecked: the count also marks the pay as a floor, a
   // separate fault that these cases must not pin.
-  for (const [text, min] of [['3+ a year, $8,000 monthly', 96000], ['5+ PD days, £2,500 per month', 30000]]) {
+  for (const [text, min] of [['3+ a year, $8,000 monthly', 96000], ['5+ PD days, £2,500 per month', 30000], ['3+ CADA year, $8,000 monthly', 96000]]) {
     const pay = parseCompText(text);
     assert.equal(pay.min, min, text);
     assert.equal(pay.statedPeriod, 'month', text);
