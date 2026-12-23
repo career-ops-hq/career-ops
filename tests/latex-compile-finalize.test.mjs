@@ -12,9 +12,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
@@ -109,6 +109,50 @@ test('a failed tectonic compile removes the patched ._tectonic.tex', { skip }, (
     assert.equal(result.report.compiled, false);
     assert.ok(result.report.compileError, 'no compileError reported');
     assert.ok(!existsSync(join(work, 'cv._tectonic.tex')), 'cv._tectonic.tex was left behind');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pdflatex compiles a private snapshot of the checked source', { skip }, () => {
+  const { dir, work } = makeWorkspace();
+  try {
+    rmSync(join(dir, 'tectonic'));
+    const log = join(dir, 'pdflatex.log');
+    const fake = join(dir, 'pdflatex');
+    writeFileSync(fake, `#!${process.execPath}
+const { appendFileSync, writeFileSync } = require('fs');
+const { basename, join } = require('path');
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('pdflatex 0.0.0-fake');
+} else {
+  const input = args[args.length - 1];
+  appendFileSync(process.env.FAKE_PDFLATEX_LOG, input + '\\n');
+  const outdir = args.find((a) => a.startsWith('-output-directory=')).slice('-output-directory='.length);
+  writeFileSync(join(outdir, basename(input, '.tex') + '.pdf'), '%PDF-1.4 fake');
+}
+`);
+    chmodSync(fake, 0o755);
+    const target = join(work, 'out.pdf');
+    const result = spawnSync(process.execPath, [join(dir, 'generate-latex.mjs'), join(work, 'cv.tex'), target, '--compile-only', '--skip-fact-check'], {
+      cwd: dir,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: { ...process.env, PATH: dir, FAKE_PDFLATEX_LOG: log },
+    });
+    assert.equal(result.status, 0, describeSpawn(result, 'want exit 0'));
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.engine, 'pdflatex');
+    assert.equal(report.compiled, true);
+    const inputs = readFileSync(log, 'utf8').trim().split('\n');
+    assert.equal(inputs.length, 2, 'two pdflatex passes');
+    for (const input of inputs) {
+      assert.notEqual(join(input), join(work, 'cv.tex'));
+      assert.match(basename(input), /^cv\._pdflatex\./);
+      assert.equal(existsSync(input), false, 'staged source must be removed');
+    }
+    assert.deepEqual(readdirSync(work).sort(), ['cv.tex', 'out.pdf']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
