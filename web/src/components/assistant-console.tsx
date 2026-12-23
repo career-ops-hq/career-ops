@@ -620,13 +620,10 @@ export function AssistantConsole() {
         return jobsRef.current.find((j) => j.kind === "evaluate" && j.input === url);
       },
       estimateCost: (kind, count) => estimateRunCost(jobsRef.current, kind, count),
-      rememberFact: (fact) => {
-        fetch("/api/memory", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fact }),
-        }).catch(() => {});
-      },
+      rememberFact: (fact) =>
+        postAssistantWrite("/api/memory", { fact }).then((failure) =>
+          failure ? t("This was NOT saved to your profile: {failure}.", { failure }) : null,
+        ),
       writeStatus: async (n, status) => {
         await writeAssistantStatus(n, status);
         router.refresh();

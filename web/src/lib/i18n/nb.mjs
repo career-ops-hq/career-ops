@@ -965,6 +965,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "This removal is not saved yet. Reloading brings the view back.": "Denne fjerningen er ikke lagret ennå. Omlasting bringer visningen tilbake.",
   "This row can’t be removed.": "Denne raden kan ikke fjernes.",
   "This view stays on this page only.": "Denne visningen forblir kun på denne siden.",
+  "This was NOT saved to your profile: {failure}.": "Dette ble IKKE lagret i profilen din: {failure}.",
   "This will permanently remove <b>“</b>{title}<b>”</b> from disk. This cannot be undone.": "Dette vil permanent fjerne <b>«</b>{title}<b>»</b> fra disken. Dette kan ikke angres.",
   "Timeline": "Tidslinje",
   "Timeline shows newest applications first": "Tidslinjen viser de nyeste søknadene først",
