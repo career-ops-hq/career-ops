@@ -363,6 +363,12 @@ for (const task of ['before you complete the online test', 'unless you complete 
   if (r.type === 'Need Action' && r.suggestedTrackerUpdate === 'Responded') pass(`a refused call keeps the task "${task}"`);
   else fail(`a refused call keeps the task "${task}": got ${r.type} / ${r.suggestedTrackerUpdate}`);
 }
+// The employer's own work is no task for the candidate.
+for (const wait of ['we have reviewed your assessment', 'we have scored the assessment', 'the panel has reviewed your online test']) {
+  const r = classifyReply({ from: FROM, subject: 'Your application', body_snippet: `We cannot set up a call until ${wait}.` });
+  if (r.type === 'Unknown') pass(`a refused call "until ${wait}" asks for nothing`);
+  else fail(`a refused call "until ${wait}" asks for nothing: got ${r.type} / ${r.suggestedTrackerUpdate}`);
+}
 expectNotInterview('a refused call under a kept "Re: Interview invitation"', {
   subject: 'Re: Interview invitation', body_snippet: 'We cannot set up a call at this time.',
 });
