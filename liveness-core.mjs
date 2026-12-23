@@ -24,7 +24,10 @@ function normalizeForMatch(text = '', { keepLineBreaks = false } = {}) {
     // the kana dakuten/handakuten NFD splits off a voiced kana, and the
     // Japanese closure patterns are spelled in the unvoiced base kana.
     .replace(/[̀-゙゚ͯ]/g, '')
-    .replace(/\s+/g, (run) => (keepLineBreaks && run.includes('\n') ? '\n' : ' '));
+    // A run of two or more line breaks is a paragraph break, and a notice under
+    // one stands on its own line; collapsing it to a single break made it read
+    // as a wrapped sentence (#9675 review).
+    .replace(/\s+/g, (run) => (keepLineBreaks ? (run.replace(/[^\n]/g, '').length > 1 ? '\n\n' : (run.includes('\n') ? '\n' : ' ')) : ' '));
 }
 
 // What follows a present-tense French closure word when it announces a
@@ -61,7 +64,144 @@ const JA_PAST_YEARS = (() => {
 // into か and a bare か cannot be told from が.
 const JA_CLOSURE_BODY = '(?:この|本)?(?:求人|募集|ホシション)は?(?:既に|すてに)?(?:掲載を|募集を)?(?:終了|受付終了)(?:しました|いたしました|となりました)(?!ら|か[?？]|[?？])';
 
+// ── English closure subject ──────────────────────────────────────────
+// The noun a closure sentence names the posting by: "this job", "this
+// posting", "the job listing", "that vacancy". Boards use all of them, so the
+// subject is one grammar and every closure predicate reads it, instead of each
+// pattern spelling out the two or three nouns it happened to meet.
+const CLOSURE_NOUN = String.raw`(?:job|position|role|posting|listing|opening|vacancy|advert(?:isement)?|requisition|req)`;
+const CLOSURE_SUBJECT = String.raw`\b(?:this|the|that)\s+${CLOSURE_NOUN}(?:\s+(?:posting|listing|advert(?:isement)?|opening|vacancy))?(?:\s+you(?:'re| are)?\s+(?:looking|searching)\s+for)?`;
+// A notice can open with the noun and no determiner ("Posting no longer
+// available."). That form counts only at the start of a line, where a notice
+// stands on its own: mid-sentence the same noun belongs to another subject
+// ("The former posting has expired", "Ensure each purchase requisition is
+// closed after delivery"), and reading those closed a live posting. Only the
+// nouns a notice uses as its own subject, so "requisition" and "req" keep the
+// determiner.
+const CLOSURE_BARE_NOUN = String.raw`(?:posting|listing|advert(?:isement)?|vacancy)`;
+// "closed from 1 January", "removed from Indeed": a channel or date qualifier,
+// not the posting's own closure. "expired on <date>" still matches, and a dated
+// closure is read by CLOSED_ON_DATE_PATTERNS below.
+const CLOSURE_CHANNEL_GUARD = String.raw`(?!\s+(?:from|on|via|through)\b)`;
+// Live copy about where the role sits: "no longer available in your region",
+// "not available for remote work in the EU", "offered remotely".
+const CLOSURE_SCOPE_GUARD = String.raw`(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:on|via|through|near|remotely|on[- ]?site|hybrid|in[- ]?office|in[- ]person)\b)(?!\s+at\s+(?!this\s+time\b))`;
+// Live copy about who may apply: "closed to external candidates", "no longer
+// available to applicants based in the EU", "not available for agencies". A
+// group the guard's own allow-list names ("to new applicants") stays a closure.
+const CLOSURE_GROUP_GUARD = String.raw`(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|anyone|everyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))(?!\s+for\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|anyone|everyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))`;
+// The tail every "no longer ..." closure shares. "accepting applications" takes
+// its object with it so the channel guard sees the "via LinkedIn Easy Apply"
+// that makes that sentence live copy, and "taking on ad hoc duties" never
+// matches at all.
+const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|offered(?!\s+in\s+(?!this\s+(?:role|job|position)\b))(?!\s+(?:remotely|on[- ]?site|hybrid|full[- ]?time|part[- ]?time|at\s+this|on|via|through|by)\b)|(?:posted|listed|advertised)(?!\s+(?:on|via|through|by)\b)|vacant|hiring|exists?|(?:accepting|taking)\s+(?:new\s+)?(?:(?:job\s+)?applications?|applicants?|candidates?|submissions?)\b(?!\s+(?:(?:via|through|by|using|outside)\b(?!\s+(?:any|all|every|each)\b)|from\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:candidates?|applicants?|anyone|everyone|the\s+public)\b)))|being\s+(?:accepted|considered|advertised)(?!\s+(?:on|via|through|by)\b))`;
+// A completed hire can say who filled the role ("filled with an internal
+// candidate", "filled with a highly experienced internal candidate"), and that
+// closes the posting. Live copy describes the work instead ("filled with
+// opportunities for candidates to learn"), so the person noun has to be the head
+// of a phrase that starts with a determiner or a hire adjective, not a noun
+// buried a few words later (CodeRabbit on #9675).
+const FILLED_WORD = String.raw`(?!(?:for|of|to|in|on|with|at|from|by|who|which|that|about)\b)(?![^\s]*[.!?;:\u2026])\S+\s+`;
+const FILLED_WITH_GUARD = String.raw`(?!\s+with\b(?!\s+(?:(?:a|an|the|another|one|our|their|his|her|this)\s+)?(?:${FILLED_WORD}){0,4}(?:candidates?|applicants?|hires?)\b))`;
+const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
+const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
+// The bare form reads the line-preserving text, so `^` is the start of a
+// line and not of the flattened body.
+const CLOSURE_LINE_NOTICE = new RegExp(`^[ \\t]*${CLOSURE_BARE_NOUN}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'im');
+// A line that ends a sentence, optionally after a closing quote or bracket.
+const LINE_ENDS_SENTENCE = /[.!?:;]["'”’)\]]*$/;
+// A word that cannot end a sentence: the noun after it is the one the next line
+// opens with. "The previous" / "If the" wrapped above "posting has expired"
+// name the posting as part of a longer subject or condition, so that line is no
+// notice of its own (#9675 review).
+const CONTINUING_WORDS = new Set([
+  'a', 'an', 'the', 'this', 'that', 'these', 'those', 'its', 'their', 'our', 'your', 'his', 'her', 'my',
+  'in', 'on', 'at', 'by', 'for', 'to', 'of', 'with', 'from', 'about', 'into', 'over', 'under', 'within',
+  'without', 'via', 'through', 'near', 'per', 'as',
+  'if', 'when', 'whenever', 'while', 'unless', 'since', 'because', 'after', 'before', 'until', 'till',
+  'whether', 'once', 'and', 'or', 'but', 'nor', 'so', 'yet',
+  'previous', 'former', 'same', 'following', 'above', 'below', 'original', 'current', 'last', 'next', 'new',
+]);
+// A heading is a short line whose last word can end a phrase; it does not
+// continue into the line below it.
+const HEADING_MAX_WORDS = 6;
+// A title is longer than that and still no sentence: "Senior Platform Engineer,
+// Distributed Systems, Remote United States (Hybrid)" is a heading over the
+// notice below it, not the sentence the notice continues. Its words are mostly
+// capitalised, where a wrapped sentence's are not.
+const TITLE_CAPITALISED_SHARE = 0.6;
+
+/**
+ * Whether a line reads as a title or heading rather than a sentence.
+ *
+ * @param {string} line - One line of the body, trimmed.
+ * @returns {boolean}
+ */
+function looksLikeTitle(line) {
+  const words = line.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+  if (words.length === 0) return false;
+  const capitalised = words.filter((w) => /^\P{L}*\p{Lu}/u.test(w)).length;
+  return capitalised / words.length >= TITLE_CAPITALISED_SHARE;
+}
+
+/**
+ * Whether the line starting at `index` continues the sentence above it.
+ *
+ * @param {string} text - The line-preserving body.
+ * @param {number} index - Offset of the line's first character.
+ * @returns {boolean}
+ */
+function continuesPreviousLine(text, index) {
+  if (index === 0) return false;
+  const prevLineEnd = text.lastIndexOf('\n', index - 1);
+  if (prevLineEnd === -1) return false;
+  const prevLineStart = text.lastIndexOf('\n', prevLineEnd - 1) + 1;
+  const prev = text.slice(prevLineStart, prevLineEnd).trim();
+  if (!prev) return false;
+  if (LINE_ENDS_SENTENCE.test(prev)) return false;
+  const words = prev.split(/\s+/);
+  const lastWord = words[words.length - 1].toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '');
+  // A word that cannot end a phrase continues into the next line whatever its
+  // case: "IF THE" above "POSTING IS UNAVAILABLE" is a condition, not a heading.
+  if (CONTINUING_WORDS.has(lastWord)) return true;
+  if (looksLikeTitle(prev)) return false;
+  if (words.length <= HEADING_MAX_WORDS) return false;
+  return true;
+}
+
+/**
+ * The first bare-noun closure notice that stands on its own line.
+ *
+ * @param {string} text - The line-preserving body.
+ * @returns {RegExpExecArray|null}
+ */
+function firstStandaloneLineNotice(text) {
+  const re = new RegExp(CLOSURE_LINE_NOTICE.source, 'gim');
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index === re.lastIndex) re.lastIndex += 1;
+    if (!continuesPreviousLine(text, match.index)) return match;
+  }
+  return null;
+}
+
+// The same notices written as sentences, verb included: "Cette offre a
+// expiré", "Le poste a été pourvu", "Les candidatures sont closes". A past
+// tense states a closure, its date included ("Le recrutement a été clôturé le
+// 15 novembre"). A present tense followed by a date or a condition announces
+// a deadline instead ("sont closes le 15 janvier", "est pourvu dès que le
+// candidat signe"), so FRENCH_NOT_DEADLINE rules those out. "Le poste est à
+// pourvoir" (still to fill) and "L'offre expire le 31 janvier" never match. A
+// condition in front ("Si le poste est pourvu, ...") is FRENCH_CONDITION_CLAUSE.
+//
+// They are their own array because a notice can be set as its own paragraph
+// ("Cette offre" / blank line / "a expiré."), and these are spelled with a
+// space: they are read a second time with paragraph breaks flattened, while
+// every other hard pattern keeps the line boundaries it was written against
+// (CodeRabbit on #9675).
 const HARD_EXPIRED_PATTERNS = [
+  CLOSURE_SENTENCE,
   /(?<!\bthis\s+)job (?:is )?no longer available(?!\s+(?:in\b|on\b|via\b|through\b|near\b|remotely\b|on[- ]?site\b|hybrid\b|in[- ]office\b|in[- ]person\b|at\s+(?!this\s+time\b)|to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|anyone|everyone|the\s+public)\b)))/i,
   // "is no longer open" must stay on one sentence of the job copy. "no longer
   // open to relocation only" is prose about who may apply, not a closed posting,
@@ -144,7 +284,10 @@ const HARD_EXPIRED_PATTERNS = [
   // A trailing "?" makes it a question, not a statement about this posting:
   // Phenom career sites (Truist) put "Applications closed? Don't see what you're
   // looking for?" on every search page, so the question form is boilerplate.
-  /applications?\s+(?:(?:have|are|is)\s+)?closed(?!\s*\?)/i,
+  // "Applications closed" with the posting named in between: "Applications for
+  // this job are now closed" is the same notice as "Applications closed". A
+  // "to <group>" qualifier keeps it live copy, as the closure sentences do.
+  /applications?\s+(?:for\s+(?:this|the)\s+(?:job|position|role|posting|listing|opening|vacancy)\s+)?(?:(?:have|are|is|were)\s+)?(?:now\s+)?closed(?!\s*\?)(?!\s+to\b(?!\s+(?:new\s+|all\s+|further\s+)?(?:applicants?|applications?|candidates?|submissions?|anyone|everyone|the\s+public)\b(?!\s+(?:outside|in|from|who|based|residing|living|located|within|except|other|without|that|with|currently|not)\b)))/i,
   // "Was closed on 15 December" is a closure; standalone/metadata lines and
   // posting-subjected closures are checked via CLOSED_ON_DATE_PATTERNS on
   // line-preserving text so unrelated sentences ("Our Series B funding round
@@ -395,7 +538,7 @@ const DEADLINE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 // itself is still open, and an impossible date (31/02) says nothing, so it is
 // not read as a closure: a false `expired` costs the posting every later scan.
 function deadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const railFreeLines = cutAtRelatedRail(bodyLines);
+  const railFreeLines = cutAtRelatedRail(bodyLines).replace(/\n+/g, '\n');
   const railFreeText = railFreeLines.replace(/\n/g, ' ');
   const match = DEADLINE_PATTERN.exec(railFreeText);
   if (!match) return null;
@@ -475,7 +618,7 @@ function cutAtRelatedRail(text) {
 const HISTORICAL_DEADLINE_PREFIX = /\b(?:last|previous|prior|past|earlier|former)\s+(?:year|cycle|round|intake|season|term|session|semester)(?:'s|s')?(?:\s+[a-z-]+){0,2}\s*[:,-]?\s*$/i;
 
 function genericDeadlinePassed(bodyText, now, bodyLines = bodyText) {
-  const scan = cutAtRelatedRail(bodyLines);
+  const scan = cutAtRelatedRail(bodyLines).replace(/\n+/g, '\n');
   const found = [];
   for (const match of scan.matchAll(LABELLED_DEADLINE)) {
     // "Last year's application deadline: ..." names a past window, not this
@@ -608,7 +751,7 @@ const SPANISH_CONDITION_CLAUSE = new RegExp(
 );
 const SPANISH_MATCH_START = /^(?:(?:esta|la) )?(?:oferta|vacante|convocatoria|publicacion|posicion)\b/i;
 const FRENCH_CONDITION_CLAUSE = new RegExp(
-  String.raw`\b(?:si|s'il|lorsque|lorsqu'\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
+  String.raw`\b(?:si|s'il|lorsque|lorsqu'\s*\p{L}+|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que) (?:[^\s.,;:!?…|•·]+ ){0,9}[^\s.,;:!?…|•·]+$`, 'iu',
 );
 const FRENCH_MATCH_START = /^(?:(?:cette|ce|le|les) |l')?(?:offre|poste|annonce|candidatures|recrutement)\b/i;
 const DIRECT_CONDITION = new RegExp(String.raw`${CONDITION_MARKER.source} (?:the |this )?$`, 'iu');
@@ -626,6 +769,33 @@ const DEADLINE_NOUN_START = /^s[øo]knadsfrist/iu;
 // and its date, in any of the spellings the closed-on patterns take.
 const CLOSED_ON_BREAK = /\bclosed on\n\s*(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))/i;
 
+// Where the closure's own sentence starts: a sentence end or a line break in the
+// text before the match closes every condition in front of it, so a contact line
+// on its own line is not read as the notice's condition. The sentence patterns
+// run on text whose runs of breaks are already one break, so a paragraph break
+// arrives here as a newline. A break inside the match is not cut: the condition
+// there is the notice's own subject ("Si le poste" / break / "est pourvu").
+const CLAUSE_SENTENCE_BREAK = /[.!?;\u2026](?=\s|$)|\n/gu;
+// A line that holds only the opener of a French condition continues into the
+// next one ("Si" / "le poste est pourvu, cette annonce sera retiree"), so that
+// break is not a clause boundary.
+const FRENCH_OPENER_AT_LINE_END = new RegExp(
+  String.raw`^[ \t]*(?:si|s'il|lorsque|lorsqu'|quand|des que|une fois que|apres que|avant que|jusqu'a ce que|au cas ou|dans le cas ou|des lors que)[ \t]*$`, 'iu',
+);
+
+function clauseTail(before) {
+  let start = 0;
+  // The line the last break ended, so each break tests one line and the scan
+  // stays linear on a long body (CodeRabbit on #9675).
+  let lineStart = 0;
+  for (const boundary of before.matchAll(CLAUSE_SENTENCE_BREAK)) {
+    if (boundary[0] === '\n' && FRENCH_OPENER_AT_LINE_END.test(before.slice(lineStart, boundary.index))) continue;
+    start = boundary.index + boundary[0].length;
+    lineStart = start;
+  }
+  return before.slice(start);
+}
+
 function opensTimeOrConditionClause(lines, match) {
   const end = match.index + match[0].length;
   // The closure patterns accept one break: the one between "closed on" and its
@@ -639,7 +809,17 @@ function opensTimeOrConditionClause(lines, match) {
   const within = CLOSED_ON_BREAK.test(raw) ? raw.replace(/\n/g, ' ') : raw;
   const clauseText = before + within;
   if (TIME_OR_CONDITION_CLAUSE.test(clauseText)) return true;
-  if (FRENCH_MATCH_START.test(match[0]) && FRENCH_CONDITION_CLAUSE.test(clauseText)) return true;
+  // A French condition can be set off by a paragraph break ("Si le poste" /
+  // blank line / "est pourvu, cette annonce sera retiree"), and the clause text
+  // keeps its line breaks: the condition reads the same text with them closed up
+  // (CodeRabbit on #9675). Closing them up also joined a sentence that had
+  // already ended to the notice ("Contactez-nous si besoin" / blank line /
+  // "Cette offre a expire", which read as the condition "si besoin Cette offre a
+  // expire"), so only the closure's own sentence is read: the text before the
+  // match is cut at its last sentence end or line break, while a break inside
+  // the match still belongs to the condition (pre-push gate on #9675).
+  if (FRENCH_MATCH_START.test(match[0])
+    && FRENCH_CONDITION_CLAUSE.test((clauseTail(before) + within).replace(/\n+/g, ' '))) return true;
   if (SPANISH_MATCH_START.test(match[0]) && SPANISH_CONDITION_CLAUSE.test(clauseText)) return true;
   // A wrapped condition can introduce a filled role directly ("once the
   // position has been filled"). Never join a completed clause to a banner.
@@ -665,7 +845,7 @@ const CLOSED_ON_DATE_RE = new RegExp(
 // patterns match on the joined text, as every other check here does, so a
 // banner broken over two lines still matches; only the clause test sees the
 // breaks.
-function firstStatedMatch(patterns, lines = '') {
+function firstStatedMatch(patterns, lines = '', { datedClosure = true } = {}) {
   const text = lines.replace(/\n/g, ' ');
   const hard = patterns.find((pattern) => {
     for (const match of text.matchAll(new RegExp(pattern, `${pattern.flags}g`))) {
@@ -674,6 +854,10 @@ function firstStatedMatch(patterns, lines = '') {
     return false;
   });
   if (hard) return hard;
+  // The dated closure is checked once, against the text with its line breaks:
+  // it reads a job noun up to 40 characters from "closed on", and a heading on
+  // its own line above the copy is not that subject (CodeRabbit on #9675).
+  if (!datedClosure) return undefined;
   for (const match of lines.matchAll(CLOSED_ON_DATE_RE)) {
     if (!opensTimeOrConditionClause(lines, match)) return CLOSED_ON_DATE_RE;
   }
@@ -753,7 +937,7 @@ const SIGN_IN_BODY_PATTERNS = [
 
 export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '', bodyText: rawBodyText = '', applyControls: rawApplyControls = null, expectedTitle = '', now = new Date() } = {}) {
   const bodyLines = normalizeForMatch(rawBodyText, { keepLineBreaks: true });
-  const bodyText = bodyLines.replace(/\n/g, ' ');
+  const bodyText = bodyLines.replace(/\n+/g, ' ');
   // An omitted `applyControls` means the caller never read the page's controls
   // (a text-only fetch such as lib/jd-page-fetch.mjs:771), which is a different
   // claim from `[]`: a page that was read and offered none. Only a confirmed
@@ -833,8 +1017,15 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // query names one.
   const signInUrl = firstMatch(SIGN_IN_URL_PATTERNS, finalUrl);
   const signInCopy = firstMatch(SIGN_IN_BODY_PATTERNS, bodyText);
+  // The guard reads the same one-break text as the closure scan below: with the
+  // paragraph breaks kept, joining them left two spaces and a notice set under a
+  // break ("Job" / blank line / "not found.") missed, so the page read as a
+  // sign-in wall instead of a closed posting (CodeRabbit on #9675).
+  const structuralText = cutAtRelatedRail(bodyLines);
   if (lostJobId && !reissued && (signInUrl
-    || (signInCopy && !firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines))))) {
+    || (signInCopy
+      && !firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText.replace(/\n+/g, '\n'))
+      && !firstStandaloneLineNotice(structuralText)))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
@@ -844,7 +1035,15 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
 
   // A closure line under a related-jobs rail describes another job's card, not
   // this posting: the scan stops at the rail the way the deadline scan does.
-  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, cutAtRelatedRail(bodyLines));
+  // Two readings of the same page: the bare-notice check needs the paragraph
+  // break it stands under, and a sentence pattern needs one space where a
+  // paragraph break sits ("Job" / blank line / "not found." is one notice).
+  const sentenceText = structuralText.replace(/\n+/g, '\n');
+  const bareNotice = firstStandaloneLineNotice(structuralText);
+  if (bareNotice) {
+    return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${bareNotice[0].trim()}` };
+  }
+  const expiredBody = firstStatedMatch(HARD_EXPIRED_PATTERNS, sentenceText);
   if (expiredBody) {
     return { result: 'expired', code: 'expired_body', reason: `pattern matched: ${expiredBody.source}` };
   }
