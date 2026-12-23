@@ -29,6 +29,7 @@ import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { splitReasoning } from './lib/tracker-addition.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
@@ -400,6 +401,8 @@ const endpoint = `${baseUrl}/api/chat`;
 console.log(`🤖  Calling Ollama (${modelName})... this may take a minute.\n`);
 
 let evaluationText;
+// Shown on screen, and kept out of everything that is parsed or saved.
+let evaluationReasoning = '';
 let evaluationUsage = null;
 try {
   // Privacy gate: inspect the complete serialized request before the network
@@ -482,8 +485,12 @@ try {
   }
   consumeLine(buf + decoder.decode());
   if (!completed) throw new Error('Incomplete evaluation: stream ended before done:true');
-  evaluationText = acc.trim();
-  if (!evaluationText) throw new Error('Ollama returned an empty response.');
+  const reply = splitReasoning(acc);
+  evaluationReasoning = reply.reasoning;
+  evaluationText = reply.answer.trim();
+  if (!evaluationText) {
+    throw new Error(evaluationReasoning ? 'The model returned its reasoning and no answer.' : 'Ollama returned an empty response.');
+  }
   if (evaluationUsage) tracker.record('evaluation', evaluationUsage);
 } catch (err) {
   if (err.name === 'TimeoutError') {
@@ -505,6 +512,7 @@ evaluationText = withIntegrityLine(evaluationText, posting.findings);
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');
 console.log('═'.repeat(66) + '\n');
+if (evaluationReasoning) console.log(`<think>\n${evaluationReasoning}\n</think>\n`);
 console.log(evaluationText);
 
 // ---------------------------------------------------------------------------
