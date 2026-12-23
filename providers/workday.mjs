@@ -1242,10 +1242,10 @@ export default {
 
     // Incremental read (lib/incremental-read.mjs). Postings come newest-first,
     // so once a whole page is postings an earlier scan recorded, every later
-    // page is older still and was read before: stop there. The stable posting
+    // page is older still: stop there. That those pages were read before is the
+    // caller's to know: it sets ctx.fullRead when it cannot. The stable posting
     // id decides (workdayDedupKey via ctx.isKnownPosting), never the "Posted N
-    // Days Ago" label, which jitters and stops at "30+". ctx.fullRead (the
-    // board's rotation day) and callers that pass no predicate read in full.
+    // Days Ago" label, which jitters and stops at "30+". ctx.fullRead and callers that pass no predicate read in full.
     const isKnownPosting = ctxCap === Infinity && ctx?.fullRead !== true && typeof ctx?.isKnownPosting === 'function'
       ? ctx.isKnownPosting
       : null;

@@ -19,8 +19,11 @@ import workday, { resetWorkdayRetryBudgets, workdayDedupKey } from '../providers
 import { boardTruncation } from '../lib/board-truncation.mjs';
 import {
   boardRotationKey,
+  boardSettingsHash,
+  coverageAllowsStop,
   isFullReadDay,
   knownPostingPredicate,
+  nextCoverage,
   observedKeyFn,
   resolveFullReadEveryDays,
 } from '../lib/incremental-read.mjs';
@@ -157,4 +160,33 @@ test('full_read_every_days: 1 turns incremental reads off; junk falls back to th
   assert.equal(isFullReadDay('x', '2026-12-15', 1), true);
   assert.equal(resolveFullReadEveryDays({ scan_history: { full_read_every_days: 'soon' } }), 7);
   assert.equal(resolveFullReadEveryDays({}), 7);
+});
+
+test('settings hash: any filter or entry change moves it; target lists, key order and _keys do not', () => {
+  const config = { title_filter: { positive: ['a'], negative: ['b'] }, tracked_companies: [entry] };
+  const base = boardSettingsHash(config, entry, { years: 3 });
+  assert.equal(boardSettingsHash({ tracked_companies: [], title_filter: { negative: ['b'], positive: ['a'] } }, { ...entry, _provider: {} }, { years: 3 }), base);
+  assert.notEqual(boardSettingsHash({ ...config, title_filter: { positive: ['a', 'c'], negative: ['b'] } }, entry, { years: 3 }), base);
+  assert.notEqual(boardSettingsHash({ ...config, a_filter_added_later: true }, entry, { years: 3 }), base);
+  assert.notEqual(boardSettingsHash(config, { ...entry, max_pages: 3 }, { years: 3 }), base);
+  assert.notEqual(boardSettingsHash(config, entry, { years: 4 }), base);
+});
+
+test('coverage allows a stop only under its own settings and within one cycle', () => {
+  const record = { fullReadOn: '2026-12-10', settings: 's' };
+  assert.equal(coverageAllowsStop(record, 's', '2026-12-17', 7), true);
+  assert.equal(coverageAllowsStop(record, 's', '2026-12-18', 7), false, 'the rotation day passed with no scan');
+  assert.equal(coverageAllowsStop(record, 's', '2026-12-09', 7), false, 'a record from the future');
+  assert.equal(coverageAllowsStop(record, 'other', '2026-12-11', 7), false);
+  for (const junk of [undefined, null, 'x', {}, { settings: 's' }]) assert.equal(coverageAllowsStop(junk, 's', '2026-12-11', 7), false);
+});
+
+test('only a read with no gap leaves coverage, and a known-stop keeps the last full-read day', () => {
+  const record = { fullReadOn: '2026-12-10', settings: 's' };
+  const read = { settings: 's', date: '2026-12-12', stoppedAtKnown: false, truncated: false, dateWindow: false };
+  assert.deepEqual(nextCoverage(undefined, read), { fullReadOn: '2026-12-12', settings: 's' });
+  assert.deepEqual(nextCoverage(record, { ...read, stoppedAtKnown: true }), record);
+  assert.equal(nextCoverage(record, { ...read, truncated: true }), null);
+  assert.equal(nextCoverage(record, { ...read, dateWindow: true }), null);
+  assert.equal(nextCoverage(record, { ...read, stoppedAtKnown: true, settings: 'other' }), null);
 });

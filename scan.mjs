@@ -141,7 +141,7 @@ import { locationNameVariants, localizedTitleSignalsRemote } from './providers/_
 import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
-import { boardRotationKey, isFullReadDay, knownPostingPredicate, observedKeyFn, resolveFullReadEveryDays } from './lib/incremental-read.mjs';
+import { BOARD_COVERAGE_DIR, boardRotationKey, boardSettingsHash, coverageAllowsStop, isFullReadDay, knownPostingPredicate, nextCoverage, observedKeyFn, resolveFullReadEveryDays } from './lib/incremental-read.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
@@ -6174,6 +6174,23 @@ async function main() {
   // Values providers resolve once and reuse on later scans (provider-id-cache.mjs).
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));
 
+  // Which incremental boards were read down to their end, and under which
+  // settings (lib/incremental-read.mjs). Same store format as the id cache.
+  const coverageStore = openProviderIdCache(path.join(DATA_ROOT, BOARD_COVERAGE_DIR));
+  /** @type {Map<any, { slice: any, key: string, next: any }>} */
+  const coverageReads = new Map();
+  const boardCoverage = (company, provider) => {
+    const slice = provider.incremental === true ? coverageStore.forProvider(provider.id) : undefined;
+    if (!slice) return null;
+    const key = `${boardRotationKey(company, provider.id)}|${company.name}`;
+    const settings = boardSettingsHash(config, company, {
+      candidateCountry,
+      experienceFilter,
+      blacklisted: !includeBlacklisted && Boolean(findBlacklistEntry(blacklist, company.name || '', '')),
+    });
+    return { slice, key, settings, record: slice.get(key) };
+  };
+
   // Fetch every target concurrently, but filter board copies only after all
   // employers have made their location decisions for this scan's URLs.
   const deferredBoards = [];
@@ -6208,6 +6225,7 @@ async function main() {
     let provider = company._provider;
     const st = boardStat(company);
     const observation = { requests: 0, successfulResponses: 0, lastStatus: null };
+    const coverage = boardCoverage(company, provider);
     // includeUndated is deliberately ALWAYS true, independent of the window.
     // It does not mean "include undated postings in the results" — scan.mjs
     // already decides that downstream, where buildPostedDateFilter passes a
@@ -6246,9 +6264,15 @@ async function main() {
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
       idCache: idCaches.forProvider(provider.id),
       // Incremental read: stop at the first page of postings scan-history
-      // already has, except on this board's full-read day (rotation by date).
-      ...(isKnownPosting && provider.incremental === true
-        ? { isKnownPosting, fullRead: isFullReadDay(boardRotationKey(company, provider.id), date, fullReadEveryDays) }
+      // already has. Read in full on this board's rotation day, and whenever
+      // nothing proves the postings below that page were read under today's
+      // settings (a capped or failed earlier read, a changed filter).
+      ...(isKnownPosting && coverage
+        ? {
+          isKnownPosting,
+          fullRead: !coverageAllowsStop(coverage.record, coverage.settings, date, fullReadEveryDays)
+            || isFullReadDay(boardRotationKey(company, provider.id), date, fullReadEveryDays),
+        }
         : {}),
     };
     applyEntryResponseCap(ctx, company);
@@ -6317,6 +6341,19 @@ async function main() {
       const truncation = boardTruncation(jobs);
       if (/** @type {any} */ (jobs).incrementalRead) incrementalBoards++;
       else if (ctx.fullRead === true) fullReadBoards++;
+      if (coverage) {
+        coverageReads.set(company, {
+          slice: coverage.slice,
+          key: coverage.key,
+          next: nextCoverage(coverage.record, {
+            settings: coverage.settings,
+            date,
+            stoppedAtKnown: Boolean(/** @type {any} */ (jobs).incrementalRead),
+            truncated: truncation !== null,
+            dateWindow: Boolean(effectiveAfter || postedBefore),
+          }),
+        });
+      }
       if (jobs.queryScope) {
         queryScopedTargets.set(company, { company: company.name, provider: provider.id, ...jobs.queryScope });
       }
@@ -6772,6 +6809,19 @@ async function main() {
       console.warn(`⚠️  could not save the provider id cache: ${err.message}`);
     }
   }
+  // Board coverage is withdrawn before this run's postings reach scan-history
+  // and restored once they all have: a run that dies in between leaves some
+  // postings known and others unrecorded, and the next scan must not stop there.
+  const saveCoverage = async () => {
+    if (dryRun) return;
+    try {
+      await coverageStore.save();
+    } catch (err) {
+      console.warn(`⚠️  could not save board coverage: ${err.message}. Run the next scan with --full-read.`);
+    }
+  };
+  for (const { slice, key } of coverageReads.values()) slice.delete(key);
+  await saveCoverage();
 
   // 5.5. Optional liveness verification — drop expired and guard-rejected postings
   let verifiedOffers = newOffers;
@@ -7039,6 +7089,12 @@ async function main() {
       await appendToScanHistory(group, date, status);
     }
   }
+
+  // Every posting read is now in scan-history: record which boards it covers.
+  for (const [company, { slice, key, next }] of coverageReads) {
+    if (next && !failedBoards.has(company._targetId)) slice.set(key, next);
+  }
+  await saveCoverage();
 
   // 7. Print summary
   printScanSummaryHeader('Portal Scan', date);
@@ -7378,7 +7434,7 @@ async function main() {
     }
   }
   if (incrementalBoards > 0 || fullReadBoards > 0) {
-    console.log(`\nℹ️  Incremental reads: ${incrementalBoards} board(s) read down to postings already in scan-history; ${fullReadBoards} read in full on their rotation day (every ${fullReadEveryDays} days; --full-read reads all).`);
+    console.log(`\nℹ️  Incremental reads: ${incrementalBoards} board(s) read down to postings already in scan-history; ${fullReadBoards} read in full (on their rotation day, every ${fullReadEveryDays} days, or because no complete read under the current settings is on record; --full-read reads all).`);
   }
   const queryScoped = targets.flatMap(target => queryScopedTargets.has(target) ? [queryScopedTargets.get(target)] : []);
   if (queryScoped.length > 0) {

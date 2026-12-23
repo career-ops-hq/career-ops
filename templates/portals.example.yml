@@ -36,8 +36,11 @@
 # board only down to the first page made entirely of postings scan-history
 # already has, so an unchanged board costs one request instead of every page.
 # Every board is still read in full once every full_read_every_days days (each
-# board on its own day of the cycle), and `node scan.mjs --full-read` reads all
-# of them in full now. Set it to 1 to read every board in full on every run.
+# board on its own day of the cycle), and also when its last read was cut short
+# (a page cap, a failed request), when a filter or the board's own entry has
+# changed since, or after a scan with --since / --posted-after / --posted-before
+# that read it. `node scan.mjs --full-read` reads all of them in full now. Set
+# it to 1 to read every board in full on every run.
 #
 # scan_history:
 #   full_read_every_days: 7
