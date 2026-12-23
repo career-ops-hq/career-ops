@@ -147,6 +147,13 @@ handle_result
     assert.equal(fields[7], '-', output);
   });
 
+  check('the link destination decides which report it is, not the label', () => {
+    const current = handle({ tsv: `${HEADER}\n${row({ report: `[reports/041-old.md](reports/${REPORT})` })}\n` });
+    assert.equal(current.fields[7], '-', current.output);
+    const earlier = handle({ tsv: `${HEADER}\n${row({ report: `[reports/${REPORT}](reports/041-old.md)` })}\n` });
+    assert.equal(earlier.fields[7], 'no valid tracker addition: tracker addition links report 041, not 042 (1.tsv)', earlier.output);
+  });
+
   const bad = [
     ['no addition at all', undefined, /^no tracker addition file \(1\.tsv or 042-\*\.tsv\)$/],
     ['an addition with no header row', `${row()}\n`, /^tracker addition has no header row \(1\.tsv\)$/],

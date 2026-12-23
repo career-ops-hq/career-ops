@@ -1372,7 +1372,7 @@ tracker_addition_problem() {
   import { basename } from "node:path";
   import { pathToFileURL } from "node:url";
   const [file, parser, reportNum] = process.argv.slice(1);
-  const { looksLikeTsvHeaderRow, resolveTsvColumns, TSV_REQUIRED_FIELDS } = await import(pathToFileURL(parser).href);
+  const { extractTrackerReportLinks, looksLikeTsvHeaderRow, resolveTsvColumns, TSV_REQUIRED_FIELDS } = await import(pathToFileURL(parser).href);
   // Splits a row as merge-tracker.mjs splitAdditionCells does.
   const cells = (line) => line.startsWith("|")
     ? line.split("|").map((s) => s.trim()).slice(1, line.trimEnd().endsWith("|") ? -1 : undefined)
@@ -1388,8 +1388,9 @@ tracker_addition_problem() {
     const row = cells(lines[1]);
     const empty = TSV_REQUIRED_FIELDS.filter((k) => !String(row[map[k]] ?? "").trim());
     if (empty.length) return `tracker addition leaves ${empty.join(", ")} empty`;
-    const linked = /reports\/(\d+)-/.exec(row[map.report] ?? "")?.[1];
-    return linked && Number(linked) !== Number(reportNum) ? `tracker addition links report ${linked}, not ${reportNum}` : "";
+    // The link destination decides, not its label.
+    const linked = extractTrackerReportLinks(row[map.report])[0]?.target;
+    return linked && linked !== Number(reportNum) ? `tracker addition links report ${String(linked).padStart(3, "0")}, not ${reportNum}` : "";
   })();
   if (problem) console.log(`${problem} (${basename(file)})`);
 ' "$addition" "$PROJECT_DIR/tracker-parse.mjs" "$report_num" 2>/dev/null || true
