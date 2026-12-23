@@ -80,12 +80,36 @@ try {
 
   // An ad posted since the rebuild (as on 2026-12-23): a new id, and often a
   // details page too. The URL is still the apply link.
+  const ULID = '01m90yrgy8dk6hyjydk6zfmzq1';
   const newAd = parseLarajobsPage(homePage([ad({
-    id: 'acme-php-developer-01abc',
-    applyUrl: '/jobs/acme-php-developer-01abc/apply',
+    id: `acme-php-developer-${ULID}`,
+    applyUrl: `/jobs/acme-php-developer-${ULID}/apply`,
     detailsUrl: '/jobs/acme-php-developer-9620',
   })]))[0];
-  check(newAd?.url === 'https://larajobs.com/jobs/acme-php-developer-01abc/apply', 'reads an ad posted since the rebuild, keyed on its apply link', newAd);
+  check(newAd?.url === `https://larajobs.com/jobs/acme-php-developer-${ULID}/apply`, 'reads an ad posted since the rebuild, keyed on its apply link', newAd);
+
+  // The ULID that ends the id is the ad's identity; the slug before it is not.
+  const identity = newAd?.listingIdentity;
+  check(identity?.ats_provider === 'larajobs' && identity.board_slug === 'larajobs' && identity.posting_id === ULID && Object.keys(identity).length === 3,
+    'an ad posted since the rebuild has the larajobs/larajobs/<ULID> listingIdentity', identity);
+  check(!('listingIdentity' in jobs[0]), 'an ad moved over from the old site, with no ULID in its id, has no listingIdentity', jobs[0]);
+  for (const id of [null, 42, '', ULID, `acme-${ULID.toUpperCase()}`, `acme-${ULID.slice(1)}`, `acme-${ULID}x`, `acme-${ULID.replace('m', 'i')}`, `acme-${ULID}/apply`]) {
+    const row = parseLarajobsPage(homePage([ad({ id })]))[0];
+    check(row && !('listingIdentity' in row), `an id without a ULID at its end sets no listingIdentity (${JSON.stringify(id)})`, row);
+  }
+
+  // An employer edits the title: the slug, and with it the link, changes. The
+  // scanner still knows the ad (listingIdentity dedup).
+  {
+    const { isOfferSeen, markOfferSeen } = await import(pathToFileURL(join(ROOT, 'scan.mjs')).href);
+    const [before] = parseLarajobsPage(homePage([ad({ id: `acme-php-developer-${ULID}`, applyUrl: `/jobs/acme-php-developer-${ULID}/apply`, title: 'PHP Developer' })]));
+    const [after] = parseLarajobsPage(homePage([ad({ id: `acme-senior-php-engineer-${ULID}`, applyUrl: `/jobs/acme-senior-php-engineer-${ULID}/apply`, title: 'Senior PHP Engineer' })]));
+    const [other] = parseLarajobsPage(homePage([ad({ id: 'acme-php-developer-01m9v5ec9d9vnms5cmn3vyyqa7', applyUrl: '/jobs/acme-php-developer-01m9v5ec9d9vnms5cmn3vyyqa7/apply', title: 'PHP Developer II' })]));
+    const seen = new Set();
+    markOfferSeen(before, seen);
+    check(before.url !== after.url && isOfferSeen(after, seen), 'an ad whose title and link changed is already seen', after);
+    check(!isOfferSeen(other, seen), 'another ad of the same company is not', other);
+  }
 
   // Location and work model
   const one = (over) => parseLarajobsPage(homePage([ad(over)]))[0];

@@ -25,6 +25,14 @@
 // apart under `props.groups.direct` and `props.groups.imported`. One request
 // returns every ad with its company, location and date.
 //
+// ONE AD, ONE LISTING. An ad's id is its company and title as a slug, then a
+// 26-character ULID ("mailerlite-engineering-manager-01m90yrgy8dk6hyjydk6zfmzq1"),
+// and its apply link is built from that id. So an employer who edits the title
+// changes the link too, and the scanner, which knows a posting by its URL, would
+// take the ad for a new one. The ULID is the part that stays: it is the ad's
+// `listingIdentity`, which the scanner reads next to the URL. An ad moved over
+// from the old site ("v3-3955-...") has no ULID and is known by its URL alone.
+//
 // A job's URL is its `applyUrl`, which redirects to the employer's own
 // application page (the payload does not carry that address). Some ads also
 // have a `detailsUrl` page on the board, but not all (2 of 3 on 2026-12-23), so
@@ -58,6 +66,17 @@ function cleanUrl(value) {
   }
 }
 
+// The ULID that ends an ad's id: 26 characters of Crockford base 32, which has
+// no i, l, o or u. Read from the payload's `id`, never from a URL, and kept
+// as given.
+const AD_ULID_RE = /-([0-9a-hjkmnp-tv-z]{26})$/;
+
+/** @param {unknown} id */
+function listingIdentityField(id) {
+  const ulid = typeof id === 'string' ? id.match(AD_ULID_RE)?.[1] : undefined;
+  return ulid ? { listingIdentity: { ats_provider: 'larajobs', board_slug: 'larajobs', posting_id: ulid } } : {};
+}
+
 /** @param {any} row */
 function normalizeRow(row) {
   const title = cleanText(row?.title);
@@ -82,6 +101,7 @@ function normalizeRow(row) {
     location: places.join(' · '),
     ...(locations.length > 0 ? { locations } : {}),
     url,
+    ...listingIdentityField(row.id),
     // An ad open to several work models has no single workplaceType.
     ...(workplaces.length === 1 ? workplaceField(workplaces[0]) : {}),
     ...employmentTypeField(row.employment),
@@ -95,7 +115,7 @@ function normalizeRow(row) {
  * as does one whose rows are all unreadable.
  *
  * @param {string} html
- * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number}>}
+ * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>}
  */
 export function parseLarajobsPage(html) {
   const raw = String(html ?? '').match(PAGE_DATA_RE)?.[1];
