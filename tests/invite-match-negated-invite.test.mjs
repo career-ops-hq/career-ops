@@ -150,6 +150,9 @@ for (const [text, strength] of [
   // Only a negation of the availability itself, or of its subject, denies it.
   ['We cannot set up a phone screen but do not anticipate any problems being available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but have no problem arranging a video interview if everyone is available.', 'weak'],
+  ['We cannot set up a phone screen but have no conflicts and are available for a video interview.', 'weak'],
+  ['We cannot set up a phone screen but have no conflicts on our side and are available for a video interview.', 'weak'],
+  ['We cannot set up a phone screen but have no problem if everyone is available.', 'weak'],
   ['We cannot set up a phone screen but expect no trouble being available for a video interview.', 'weak'],
   // A confirmed meeting keeps the invite, whatever else its sentence dates.
   ['Your interview is confirmed, please send the form by January 12, but we cannot set up a phone screen.', 'weak'],
