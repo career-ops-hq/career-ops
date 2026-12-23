@@ -431,12 +431,18 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
     return block ? block.actedAt + ms - Date.now() : 0;
   }, settleMs).catch(() => 0);
   if (left > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(left, settleMs)));
-  const late = await takeLateStops(frame);
-  const lift = () => /** @type {any} */ (window).__coSubmitBlock?.release();
+  // The count is read in the same step that lifts the block: a submission stopped
+  // between the two would go unreported.
+  const lift = () => {
+    const block = /** @type {any} */ (window).__coSubmitBlock;
+    if (!block) return 0;
+    block.release();
+    return block.late + block.stopped - block.read;
+  };
   // A navigation can interrupt the first try. The new page has no block, but the
   // navigation may also have been abandoned, so look once more.
-  await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => {}));
-  return late;
+  const late = await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => 0));
+  return typeof late === "number" ? late : 0;
 }
 
 /** The drive that owns each page. On globalThis for the reason session.ts keeps
@@ -449,14 +455,24 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
  *  @type {WeakMap<object, DriveRun>} */
 const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
 
+/** How many handoffs are putting each page in front of the human right now.
+ *
+ *  @type {WeakMap<object, number>} */
+const HANDOFFS = (/** @type {any} */ (globalThis).__coApplyHandoffs ??= new WeakMap());
+
 /** Make the caller the only drive on this page. A client that lost its stream can
  *  start a second one while the first still runs, and the first to finish would
  *  lift the block from under the other. The older one ends here: it does not act
  *  again, and its cleanup is either over before this resolves or never starts.
  *
+ *  During a handoff the caller gets a run that is already ended: it would act on
+ *  the page the human is about to see. Once the handoff is over, a drive is a new
+ *  action by the user.
+ *
  *  @param {import("playwright-core").Page} page
  *  @returns {Promise<DriveRun>} */
 export async function takeDrive(page) {
+  if (HANDOFFS.has(page)) return { ended: true, acting: Promise.resolve() };
   const previous = RUNS.get(page);
   const run = { ended: false, acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
   RUNS.set(page, run);
@@ -482,6 +498,23 @@ export async function endDrive(page, run) {
     if (RUNS.get(page) === owner) RUNS.delete(page);
   }
   return late;
+}
+
+/** Hand the page to the human: end its drive, then `show` the window. No drive
+ *  starts in between, nor while the window is being shown.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @param {() => Promise<void>} show */
+export async function handOver(page, show) {
+  HANDOFFS.set(page, (HANDOFFS.get(page) ?? 0) + 1);
+  try {
+    await endDrive(page);
+    await show();
+  } finally {
+    const others = (HANDOFFS.get(page) ?? 1) - 1;
+    if (others) HANDOFFS.set(page, others);
+    else HANDOFFS.delete(page);
+  }
 }
 
 /**

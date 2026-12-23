@@ -27,7 +27,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { endDrive, executeAction, factsOf, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops } from "../../src/lib/apply/drive-action.mjs";
+import { endDrive, executeAction, factsOf, handOver, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops } from "../../src/lib/apply/drive-action.mjs";
 import { isSubmitControl, snapshotLabel } from "../../src/lib/apply/submit-guard.mjs";
 
 // ── The fake page ──
@@ -558,6 +558,54 @@ test("a submit stopped during the settling time is handed to the drive's cleanup
   setTimeout(() => page.form.requestSubmit(), 50);
   assert.equal(await endDrive(page, run), 1);
   assert.equal(page.form.submits, 0);
+});
+
+test("a submit stopped right before the block comes off is reported too", async () => {
+  // Given a page that submits between any two evaluations of the cleanup
+  const page = applicationForm();
+  const run = await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+  page.window.__coSubmitBlock.actedAt = 0;
+  let stops = 0;
+  const { evaluate } = frameOf(page);
+  page.mainFrame = () => ({
+    evaluate: async (fn, arg) => {
+      if (page.window.__coSubmitBlock) { page.form.requestSubmit(); stops++; }
+      return evaluate(fn, arg);
+    },
+  });
+
+  // When the drive cleans up, then every one of those stops is reported
+  assert.equal(await endDrive(page, run), stops);
+  assert.ok(stops > 0);
+  assert.equal(page.form.submits, 0);
+});
+
+test("a drive that starts while the window is being shown is ended before it acts", async () => {
+  // Given a handoff that has ended the drive and is showing the window
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+  page.window.__coSubmitBlock.actedAt = 0;
+  let during;
+  await handOver(page, async () => {
+    assert.equal(page.window.__coSubmitBlock, undefined);
+    // Another handoff of the same page that is over does not open the gap again.
+    await handOver(page, async () => {});
+    during = await takeDrive(page);
+  });
+
+  // Then a drive that started meanwhile may not act, and a later one may
+  assert.equal(during.ended, true);
+  assert.equal((await takeDrive(page)).ended, false);
+});
+
+test("a handoff that fails to show the window does not keep later drives out", async () => {
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  await assert.rejects(handOver(page, async () => { throw new Error("no window"); }), /no window/);
+  assert.equal((await takeDrive(page)).ended, false);
 });
 
 test("a drive that takes over waits for the action still in flight", async () => {
@@ -1152,7 +1200,7 @@ test("driveSession lifts the submit block on every way out", () => {
   // The planner takes seconds, and the page can change hands meanwhile.
   assert.match(DRIVE_CODE, /if \(run\.ended\) return ended\(turn - 1\);\s*const acting = executeAction\(/);
   const session = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/lib/apply/session.ts"), "utf8");
-  assert.match(session, /await endDrive\(s\.page\);\s*try \{\s*const cdp/, "the human gets the page only once the drive is off it");
+  assert.match(session, /await handOver\(s\.page, async \(\) => \{\s*try \{\s*const cdp[\s\S]*?bringToFront\(\)\.catch\(\(\) => \{\}\);\s*\}\);/, "the human gets the page only once the drive is off it");
 });
 
 test("drive.ts does nothing to an element itself", () => {
