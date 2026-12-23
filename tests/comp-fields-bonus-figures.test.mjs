@@ -146,3 +146,11 @@ test('a bonus after a dash does not take the top of the salary range', () => {
     assert.equal(parseCompText(text), null, text);
   }
 });
+
+test('a salary range still reads through a removed bonus figure', () => {
+  // The sentinel that keeps a removed bonus's cue word out of the salary is no
+  // barrier between the two bounds of a range.
+  assert.deepEqual(range('$80,000 + $5,000 signing bonus - $90,000 + $7,000 signing bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('$80,000 + $5,000 signing bonus to $90,000 + $7,000 signing bonus'), [80000, 90000, 'USD', 'year']);
+  assert.deepEqual(range('£45,000 + £3,000 sign-on bonus - £55,000 + £4,000 sign-on bonus'), [45000, 55000, 'GBP', 'year']);
+});
