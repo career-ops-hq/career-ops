@@ -100,3 +100,15 @@ test('the band consistency check reads a range across a removed bonus span', () 
   // must not hide either range from the check.
   assert.equal(parseCompText('$80,000 + $5,000 signing bonus - $90,000 per year; $5,000 + $1,000 signing bonus - $6,000 per month'), null);
 });
+
+test('a hyphen before the cue still counts', () => {
+  assert.deepEqual(flat('Gehalt-ab 50.000 €'), [50000, null, 'EUR', false, true]);
+  assert.deepEqual(flat('Gehalt-bis zu 60.000 €'), [null, 60000, 'EUR', true, false]);
+});
+
+test('a removed schedule does not hide the figure from the pay period', () => {
+  // "$1,000 40 hours per week a week": the schedule's sentinel must not stop
+  // "a week" from naming the pay period, so the figure stays weekly (52k/yr).
+  const p = parseCompText('$1,000 40 hours per week a week');
+  assert.deepEqual([p.min, p.max, p.period], [52000, 52000, 'year']);
+});
