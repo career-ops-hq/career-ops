@@ -61,6 +61,8 @@ test('the figure is compared by value, not by spelling', () => {
     ['$30,000.00 - $35,000.00 /Year', '$30,000 - $35,000'],
     ['£10.72 p/h which is paid weekly', '£10.72 per hour (about £22,300 a year)'],
     ['Grade 7 106,086 - 118,816 AUD', '106,086 - 118,816 AUD'],
+    ['Ward Manager\n£31,000 - £41,000\nLiverpool', '£31,000/year - £41,000/year'],
+    ['A$90,000 plus super', '90,000 AUD'],
   ]) assertKept(posting, bullet(figure));
 });
 
@@ -81,6 +83,30 @@ test('a number that is not money in the posting does not confirm a pay figure', 
   assertUnknown('You will support 120 stores.', bullet('$120k'));
   assertUnknown('Raised $50M in Series B.', bullet('$50M'));
   assertUnknown('Revenue of $7.0 billion.', bullet('$7'));
+  // "try" is TRY only in capitals.
+  assertUnknown('You will try 40 tools.', bullet('$40/hour'));
+});
+
+test('a number of a thousand or more without a currency is pay only behind a pay word', () => {
+  assertUnknown('We have 120,000 employees. Competitive salary.', bullet('$120K'));
+  assertUnknown('Competitive salary for our 12,000 staff.', bullet('$12,000'));
+  assertUnknown('Leipzig office, 04552 Borna', bullet('€4,552'));
+  assertKept('Salaris tussen 2500-2900 bruto per maand', bullet('€2,500 - €2,900 per month'));
+  assertKept('Salary: from 95000 up to 120000', bullet('$95,000 - $120,000'));
+});
+
+test('another currency, or money of another kind, does not confirm a pay figure', () => {
+  assertUnknown('€50,000 signing budget', bullet('$50,000'));
+  assertUnknown('£50,000 a year', bullet('€50,000'));
+  assertUnknown('You will run a $500,000 budget.', bullet('$500,000'));
+  assertUnknown('$1,500 sign-on bonus', bullet('$1,500 a week'));
+});
+
+test('both ends of a range are looked up, with a period behind the first one too', () => {
+  const posting = 'Ward Manager\n£31,000 - £41,000\nLiverpool';
+  for (const figure of ['£31,000 - £99,000', '£31,000/year - £99,000/year', '£31,000 per annum to £99,000 per annum', '£31,000 p.a. - £99,000 p.a.']) {
+    assertUnknown(posting, bullet(figure));
+  }
 });
 
 test('"not stated" next to a market figure is not a stated figure', () => {
