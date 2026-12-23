@@ -4487,7 +4487,19 @@ export function auditClaims(targetText, sourceText, config = {}) {
  * way (40% and 40 percent) is not counted as lost.
  */
 export function droppedMetricClaims(rewriteText, originalText) {
-  return auditClaims(originalText, rewriteText).invented;
+  // Both ends of an original "3-5 engineers" count; the plain read keeps only the second.
+  const dropped = new Set([
+    ...auditClaims(originalText, rewriteText).invented,
+    ...auditClaims(spellRanges(originalText), rewriteText).invented,
+  ]);
+  // "to 5 minutes from 10" keeps the 10 minutes of "from 10 to 5 minutes": the
+  // number is still there and so is its unit.
+  const kept = sourceMetricClaims(rewriteText);
+  const rewriteWords = metricText(rewriteText).toLowerCase();
+  return [...dropped].filter(claim => {
+    const [, number, unit] = claim.match(/^(\S+)\s+(.+)$/u) || [];
+    return !(unit && kept.has(bareNumberKey(number)) && rewriteWords.includes(unit));
+  });
 }
 
 /**

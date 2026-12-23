@@ -16,3 +16,10 @@ test('a metric kept, or written another way, is not reported', () => {
   assert.deepEqual(droppedMetricClaims('Reduced deployment time by 40 percent using Python scripts.', ORIGINAL), []);
   assert.deepEqual(droppedMetricClaims('Led a team of 5.', 'Led a team.'), []);
 });
+
+test('both ends of a range count, in either order', () => {
+  assert.deepEqual(droppedMetricClaims('Managed 5 engineers.', 'Managed 3–5 engineers.'), ['3 engineers']);
+  assert.deepEqual(droppedMetricClaims('Managed 3 to 5 engineers.', 'Managed 3–5 engineers.'), []);
+  assert.deepEqual(droppedMetricClaims('Cut build time to 5 minutes from 10.', 'Cut build time from 10 to 5 minutes.'), []);
+  assert.deepEqual(droppedMetricClaims('Cut build time to 5 minutes.', 'Cut build time from 10 to 5 minutes.'), ['10 minutes']);
+});
