@@ -156,6 +156,7 @@ test('--json emits exactly one clean successful receipt', () => {
       duplicates: 0,
       added: 0,
       added_urls: [],
+      added_offers: [],
       errors: [],
       failed_boards: [],
       recovered_boards: [],
@@ -244,6 +245,34 @@ test('an offer with no safe URL is named as dropped, not reported as new', (t) =
     assert.match(stderr, /New offers added: +1 \(1 dropped: no safe http\(s\) URL\)\n {2}- Acme \| Platform Engineer$/m);
     assert.doesNotMatch(stderr, /^ {2}\+ Acme \| Platform Engineer /m);
   }
+});
+
+test('the receipt lists each added offer with what a reader needs to show it (#9444)', (t) => {
+  const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preload = join(root, 'fetch.mjs');
+  const published = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const jobs = [
+    { id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Berlin' }, first_published: published },
+    { id: 2, title: 'Platform Engineer', absolute_url: jobUrl(2), location: { name: '' } },
+  ];
+  writeFileSync(preload, `globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 2 } });
+};
+`);
+  const result = runJson(root, preload);
+  assert.equal(result.status, 0, describeSpawn(result));
+  const receipt = JSON.parse(result.stdout);
+  const byUrl = Object.fromEntries(receipt.added_offers.map((o) => [o.url, o]));
+  assert.deepEqual(receipt.added_offers.map((o) => o.url).sort(), [...receipt.added_urls].sort());
+  assert.deepEqual(byUrl[jobUrl(1)], {
+    url: jobUrl(1), company: 'Acme', title: 'Data Engineer', location: 'Berlin',
+    posted_at: published.slice(0, 10), source: 'greenhouse-api',
+  });
+  assert.equal(byUrl[jobUrl(2)].location, '');
+  assert.equal(byUrl[jobUrl(2)].posted_at, '');
+  assert.equal(readdirSync(join(root, 'data')).length, 0, 'a dry run writes nothing');
 });
 
 test('a receipt larger than the pipe buffer drains completely', () => {

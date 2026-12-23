@@ -3,14 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { employerRequest, CHINA_PRESET } from "@/lib/employer-preset.mjs";
 import { runEmployerDiscovery } from "@/lib/core/employer-discovery.mjs";
-import { runDiscovery } from "@/lib/core/scan";
+import { runExploreDiscovery } from "@/lib/core/scan";
 import { rootScript } from "@/lib/career-ops";
 import { parseExplorePatch, DEFAULT_FILTERS, type DiscoveredOffer, type ScanEvent } from "@/lib/explore";
 import { scannerMissingBody, SCANNER_MISSING_STATUS } from "@/lib/explore-error.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
-// Discovery is HTTP-bound across many ATS boards; give it room. It is FREE —
-// zero LLM tokens (the scanner only does HTTP + JSON, and --dry-run writes nothing).
+// Discovery is HTTP-bound across many ATS boards, plus the user's saved
+// portals.yml boards (#9444); give it room. It is FREE — zero LLM tokens (the
+// scanners only do HTTP + JSON, and --dry-run writes nothing).
 export const runtime = "nodejs";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -52,7 +53,7 @@ export async function POST(req: NextRequest) {
       try {
         offers = employer
           ? await runEmployerDiscovery(body, { codeRoot: path.dirname(rootScript("scan")), signal: abort.signal, onEvent: (e: ScanEvent) => send(e) })
-          : await runDiscovery(filters, (e: ScanEvent) => send(e));
+          : await runExploreDiscovery(filters, (e: ScanEvent) => send(e), { signal: abort.signal });
       } catch (err) {
         send({ kind: "error", message: err instanceof Error ? err.message : "discovery failed" } satisfies ScanEvent);
       }

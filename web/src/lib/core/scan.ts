@@ -4,15 +4,16 @@ import path from "node:path";
 import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { writeTempPortals, cleanupTempPortals } from "./portals";
+import { writeTempPortals, cleanupTempPortals, readSavedBoards } from "./portals";
 import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
 import { getProfilePath, coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { titleFit } from "@/lib/title-fit.mjs";
 import { resolveScanTimeoutMs, scanTimeoutMessage } from "./scan-timeout.mjs";
-import { ATS_LABEL, ATS_SOURCES, type AtsSource, type DiscoveredOffer, type ExploreFilters, type FitBand, type ScanEvent } from "@/lib/explore";
+import { ATS_LABEL, ATS_SOURCES, SAVED_BOARDS_LABEL, SAVED_BOARDS_SOURCE, type AtsSource, type DiscoveredOffer, type ExploreFilters, type FitBand, type ScanEvent } from "@/lib/explore";
 import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
+import { mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -446,4 +447,118 @@ export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEve
   } finally {
     cleanupTempPortals(tempPortals);
   }
+}
+
+/**
+ * Does the local scan.mjs list its offers in the --json receipt (#9444)? web/
+ * updates apart from the core, and an older scan.mjs without `added_offers`
+ * would make every saved board read as empty, so its boards are left out.
+ * Probed from the source like scannerSupportsJson: cheap, no spawn.
+ */
+export function scannerListsOffers(): boolean {
+  try {
+    return fs.readFileSync(rootScript("scan"), "utf8").includes("added_offers");
+  } catch {
+    return false;
+  }
+}
+
+type SavedBoardsRun = { offers: DiscoveredOffer[]; coverage: ReturnType<typeof savedBoardsCoverage> | null };
+
+/**
+ * The saved-boards source (#9444): scan.mjs in a dry run over the enabled
+ * tracked_companies, with the Explore filters and the same time budget as
+ * each ATS child. Never throws: a failure is reported and yields no offers.
+ */
+async function runSavedBoards(
+  filters: ExploreFilters,
+  boards: Record<string, unknown>[],
+  onEvent: (e: ScanEvent) => void,
+  signal?: AbortSignal,
+): Promise<SavedBoardsRun> {
+  onEvent({ kind: "atsStart", ats: SAVED_BOARDS_SOURCE, companies: boards.length });
+  let tempPortals = "";
+  try {
+    tempPortals = writeTempPortals(filters, boards);
+    const timeoutMs = readScanTimeoutMs();
+    const run = await runSavedBoardsScan({
+      script: rootScript("scan"),
+      args: savedBoardsArgs(filters.sinceDays),
+      cwd: resolveCodeRoot(process.cwd(), process.env),
+      env: { ...coreProfileEnv(careerOpsRoot()), CAREER_OPS_PORTALS: tempPortals },
+      timeoutMs,
+      signal,
+      onProgress: (done, total) => onEvent({ kind: "progress", ats: SAVED_BOARDS_SOURCE, scanned: done, total, matches: 0 }),
+    });
+    if (!run.receipt) {
+      const why = run.timedOut
+        ? `not finished within ${timeoutMs / 1000}s, so its results are missing. Raise scan.timeout_seconds in config/profile.yml, or leave it out of this search.`
+        : run.failed || NO_OUTPUT;
+      onEvent({ kind: "log", line: `${SAVED_BOARDS_LABEL}: ${why}` });
+      onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: boards.length });
+      return { offers: [], coverage: null };
+    }
+    const roleTargets = loadProfileTargets();
+    const offers = (offersFromReceipt(run.receipt) as DiscoveredOffer[]).map((o) => ({
+      ...o,
+      matchedKeyword: firstMatch(o.title, filters.positive),
+      ...fitField(o.title, roleTargets),
+    }));
+    const coverage = savedBoardsCoverage(run.receipt);
+    onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: coverage.unreachable });
+    return { offers, coverage };
+  } catch (err) {
+    onEvent({ kind: "log", line: `${SAVED_BOARDS_LABEL}: ${err instanceof Error ? err.message : "scan failed"}` });
+    onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: boards.length });
+    return { offers: [], coverage: null };
+  } finally {
+    if (tempPortals) cleanupTempPortals(tempPortals);
+  }
+}
+
+/**
+ * Explore's free scan: the ATS network (runDiscovery) and, unless the filters
+ * leave them out, the user's saved boards, side by side. Offers are emitted
+ * once per URL whichever source finds them first; one summary covers both, and
+ * a source that fails never takes the other's results with it.
+ */
+export async function runExploreDiscovery(
+  filters: ExploreFilters,
+  onEvent: (e: ScanEvent) => void,
+  { signal, boards = filters.savedBoards === false || !scannerListsOffers() ? [] : readSavedBoards() }: { signal?: AbortSignal; boards?: Record<string, unknown>[] } = {},
+): Promise<DiscoveredOffer[]> {
+  if (!boards.length) return runDiscovery(filters, onEvent);
+
+  const seen = new Set<string>();
+  const offers: DiscoveredOffer[] = [];
+  const emit = (offer: DiscoveredOffer) => {
+    if (seen.has(offer.url)) return;
+    seen.add(offer.url);
+    offers.push(offer);
+    onEvent({ kind: "offer", offer });
+  };
+  // Set from callbacks, so typed with `as`: a plain `= null` would narrow them.
+  let atsSummary = null as Extract<ScanEvent, { kind: "summary" }> | null;
+  let atsError = null as string | null;
+  const ats = runDiscovery(filters, (e) => {
+    if (e.kind === "offer") emit(e.offer);
+    else if (e.kind === "summary") atsSummary = e;
+    else if (e.kind === "error") atsError = e.message;
+    else onEvent(e);
+  }).catch((err: unknown) => {
+    atsError = err instanceof Error ? err.message : "discovery failed";
+    return [] as DiscoveredOffer[];
+  });
+  const [atsOffers, saved] = await Promise.all([ats, runSavedBoards(filters, boards, onEvent, signal)]);
+  for (const o of atsOffers) emit(o);
+  const before = offers.length;
+  for (const o of saved.offers) emit(o);
+
+  // No ATS summary means no ATS source finished: name them all as incomplete.
+  const atsBase = atsSummary ?? { kind: "summary" as const, companiesScanned: 0, unreachable: 0, matches: 0, incomplete: [...filters.ats] };
+  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, offerCount: offers.length - before, sourceId: SAVED_BOARDS_SOURCE }) as ScanEvent);
+  // After the summary, as runDiscovery sends it: the client keeps any offers
+  // and shows the ATS problem beside them.
+  if (atsError) onEvent({ kind: "error", message: atsError });
+  return offers;
 }

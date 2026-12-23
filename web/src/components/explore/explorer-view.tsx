@@ -43,11 +43,13 @@ const CLI_NAMES: Record<string, string> = {
 
 export function ExplorerView({
   seed,
+  savedBoardCount = 0,
   inboxUrls,
   evaluated,
   rootExists,
 }: {
   seed: { filters: ExploreFilters; seededFrom: string[] };
+  savedBoardCount?: number;
   inboxUrls: string[];
   evaluated: { n: string; company: string; role: string; url?: string }[];
   rootExists: boolean;
@@ -190,14 +192,14 @@ export function ExplorerView({
               </button>
               {refineOpen && (
                 <div className="space-y-4 border-t border-border p-4">
-                  <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+                  <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} savedBoardCount={savedBoardCount} disabled={running} />
                   <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label={t("Re-cast (free)")} filters={filters} />
                 </div>
               )}
             </div>
           ) : (
             <div className="mb-6 rounded-2xl border border-border bg-surface/30 p-5">
-              <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} disabled={running} />
+              <FilterBuilder filters={filters} onChange={setFilters} seededFrom={seed.seededFrom} savedBoardCount={savedBoardCount} disabled={running} />
               <div className="mt-5">
                 <DiscoverBar canDiscover={canDiscover} onDiscover={discover} label={t("Discover (free)")} filters={filters} />
               </div>

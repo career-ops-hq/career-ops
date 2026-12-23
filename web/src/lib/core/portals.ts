@@ -8,6 +8,7 @@ import { DEFAULT_FILTERS, cleanChips, type ExploreFilters } from "@/lib/explore"
 import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { workplacePolicyConfig } from "./workplace-policy.mjs";
+import { enabledSavedBoards, savedBoardsPortalsYaml } from "./saved-boards.mjs";
 
 /**
  * ACL for portals.yml — the core's scan-filter config (a CONTRACT entry-point,
@@ -35,8 +36,9 @@ function listFrom(v: unknown): string[] {
 export { serializePortals } from "./portals-serialize.mjs";
 import { serializePortals } from "./portals-serialize.mjs";
 
-/** Write the ephemeral filter file to a temp path; caller cleans it up. */
-export function writeTempPortals(f: FilterLists): string {
+/** Write the ephemeral filter file to a temp path; caller cleans it up. With
+ *  savedBoards, the file also lists those tracked_companies for scan.mjs (#9444). */
+export function writeTempPortals(f: FilterLists, savedBoards?: Record<string, unknown>[]): string {
   const file = path.join(os.tmpdir(), `career-ops-explore-${randomUUID()}.yml`);
   // Conditional workplace policy is a profile constraint, not a search chip.
   // Keep it in ad-hoc scans too; malformed config must not disable the guard.
@@ -47,8 +49,15 @@ export function writeTempPortals(f: FilterLists): string {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  fs.writeFileSync(file, serializePortals(f, policy), "utf8");
+  const filters = serializePortals(f, policy);
+  fs.writeFileSync(file, savedBoards ? savedBoardsPortalsYaml(filters, savedBoards) : filters, "utf8");
   return file;
+}
+
+/** The enabled tracked_companies of the real portals.yml, read-only. A missing
+ *  or unreadable file has none: Explore then searches the ATS network alone. */
+export function readSavedBoards(): Record<string, unknown>[] {
+  return enabledSavedBoards(readYamlMapping(portalsConfigPath()));
 }
 
 export function cleanupTempPortals(file: string): void {

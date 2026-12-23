@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { ApplyBackdrop } from "@/components/apply/apply-backdrop";
 import { instrumentSerif } from "@/lib/fonts";
-import { ATS_LABEL, ATS_SOURCES, type AtsSource } from "@/lib/explore";
+import { ATS_SOURCES, SAVED_BOARDS_SOURCE, discoverySourceLabel } from "@/lib/explore";
 import { renderExploreMsg, useExplore, type SourceState } from "./explore-provider";
 import { useT } from "@/components/i18n-provider";
 import { intlLocale } from "@/lib/i18n";
@@ -47,7 +47,7 @@ export function useCountUp(target: number): number {
   return Math.round(val);
 }
 
-function SourceChip({ ats, s }: { ats: AtsSource; s?: SourceState }) {
+function SourceChip({ ats, s }: { ats: string; s?: SourceState }) {
   const t = useT();
   const state = s?.state ?? "queued";
   const pct = s?.total ? Math.min(100, Math.round(((s.done ?? 0) / s.total) * 100)) : state === "swept" || state === "noisy" ? 100 : 0;
@@ -60,7 +60,7 @@ function SourceChip({ ats, s }: { ats: AtsSource; s?: SourceState }) {
       ) : (
         <span className="size-2.5 rounded-full border border-current opacity-40" />
       )}
-      <span className="text-[13px] font-medium text-foreground">{ATS_LABEL[ats]}</span>
+      <span className="text-[13px] font-medium text-foreground">{t(discoverySourceLabel(ats))}</span>
       <div className="ml-auto flex flex-col items-end gap-1">
         {state === "noisy" && <span className="text-[10px] text-faint">{t("~{n} skipped", { n: s?.unreachable ?? 0 })}</span>}
         <div className="co-src__track">
@@ -99,6 +99,7 @@ export function DiscoveringState() {
           {ATS_SOURCES.map((a) => (
             <SourceChip key={a} ats={a} s={sources[a]} />
           ))}
+          {sources[SAVED_BOARDS_SOURCE] && <SourceChip ats={SAVED_BOARDS_SOURCE} s={sources[SAVED_BOARDS_SOURCE]} />}
         </div>
 
         <p className="flex items-center gap-2 text-[13px] text-faint">

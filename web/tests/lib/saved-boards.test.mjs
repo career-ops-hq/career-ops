@@ -1,0 +1,246 @@
+// Explore's saved-boards source (#9444): the enabled tracked_companies of
+// portals.yml, scanned by scan.mjs in a dry run beside the ATS network.
+//
+// Run:  node --experimental-strip-types --test tests/lib/saved-boards.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadYaml } from "../../src/lib/core/yaml-document.mjs";
+import { serializePortals } from "../../src/lib/core/portals-serialize.mjs";
+import {
+  enabledSavedBoards,
+  mergeSavedBoardsSummary,
+  offersFromReceipt,
+  runSavedBoardsScan,
+  savedBoardsArgs,
+  savedBoardsCoverage,
+  savedBoardsPortalsYaml,
+} from "../../src/lib/core/saved-boards.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SRC = join(HERE, "..", "..", "src");
+const SCAN = join(HERE, "..", "..", "..", "scan.mjs");
+const NO_FILTERS = { positive: [], negative: [], allow: [], block: [], alwaysAllow: [], blockHard: [] };
+
+test("only named entries that are not turned off are saved boards, without their own title_filter", () => {
+  const boards = enabledSavedBoards({
+    tracked_companies: [
+      { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme", title_filter: { positive: ["Designer"] } },
+      { name: "Off", careers_url: "https://jobs.lever.co/off", enabled: false },
+      { name: "Kept", careers_url: "https://jobs.lever.co/kept", enabled: "false" },
+      { name: "   ", careers_url: "https://jobs.lever.co/blank" },
+      { careers_url: "https://jobs.lever.co/nameless" },
+      "not a mapping",
+      null,
+      ["a list"],
+    ],
+  });
+  assert.deepEqual(boards, [
+    { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme" },
+    // scan.mjs turns an entry off only for a real boolean false.
+    { name: "Kept", careers_url: "https://jobs.lever.co/kept", enabled: "false" },
+  ]);
+});
+
+test("a portals.yml without usable tracked_companies has no saved boards", () => {
+  for (const doc of [null, undefined, "text", [], {}, { tracked_companies: "x" }, { tracked_companies: null }]) {
+    assert.deepEqual(enabledSavedBoards(doc), [], JSON.stringify(doc));
+  }
+});
+
+test("the ephemeral file carries the Explore filters, the boards, and keeps the index off", () => {
+  const entries = [
+    { name: 'Evil: "co"\n- injected', careers_url: "https://job-boards.greenhouse.io/evil", api: "x: y" },
+    { name: "Plain", careers_url: "https://jobs.lever.co/plain" },
+  ];
+  const filters = serializePortals({ ...NO_FILTERS, positive: ["Engineer"], allow: ["Berlin"] });
+  const doc = loadYaml(savedBoardsPortalsYaml(filters, entries));
+  assert.deepEqual(doc.title_filter, { positive: ["Engineer"] });
+  assert.deepEqual(doc.location_filter, { allow: ["Berlin"] });
+  assert.equal(doc.index, "off");
+  assert.deepEqual(doc.job_boards, []);
+  assert.deepEqual(doc.tracked_companies, entries);
+  // With no filter lines at all, the document is still well formed.
+  assert.deepEqual(loadYaml(savedBoardsPortalsYaml("", entries)).tracked_companies, entries);
+});
+
+test("the scan.mjs flags always include --dry-run and --json", () => {
+  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--since", "14"]);
+  for (const bad of [undefined, NaN, 0, -3]) assert.deepEqual(savedBoardsArgs(bad).slice(-1), ["7"]);
+});
+
+test("receipt offers become Explore offers, and a row missing a field is left out", () => {
+  const offers = offersFromReceipt({
+    added_offers: [
+      { url: "https://job-boards.greenhouse.io/acme/jobs/1", company: "Acme", title: "Data Engineer", location: "Berlin", posted_at: "2026-12-20", source: "greenhouse-api" },
+      { url: "https://jobs.example.com/2", company: "Beta", title: "PM", location: "", posted_at: "", source: "" },
+      { url: "javascript:alert(1)", company: "Bad", title: "Bad" },
+      { url: "https://jobs.example.com/3", company: "", title: "No company" },
+      { url: "https://jobs.example.com/4", company: "No title", title: " " },
+      { url: "https://jobs.example.com/5", company: "Odd date", title: "Role", posted_at: "yesterday" },
+      null,
+    ],
+  });
+  assert.deepEqual(offers, [
+    { company: "Acme", title: "Data Engineer", location: "Berlin", postedAt: "2026-12-20", ats: "greenhouse", source: "greenhouse-api", url: "https://job-boards.greenhouse.io/acme/jobs/1" },
+    { company: "Beta", title: "PM", location: "", postedAt: "", ats: "portals", source: "portals", url: "https://jobs.example.com/2" },
+    { company: "Odd date", title: "Role", location: "", postedAt: "", ats: "portals", source: "portals", url: "https://jobs.example.com/5" },
+  ]);
+  assert.deepEqual(offersFromReceipt(null), []);
+  assert.deepEqual(offersFromReceipt({ added_urls: ["https://x.example/1"] }), [], "an older scan.mjs without added_offers");
+});
+
+test("a failed or partly read board makes the saved boards incomplete", () => {
+  assert.deepEqual(savedBoardsCoverage({ scanned: 3, failed_boards: [], partial: [] }), { companiesScanned: 3, unreachable: 0, incomplete: false });
+  assert.deepEqual(savedBoardsCoverage({ scanned: 3, failed_boards: [{ company: "A" }], partial: [] }), { companiesScanned: 3, unreachable: 1, incomplete: true });
+  assert.deepEqual(savedBoardsCoverage({ scanned: 3, failed_boards: [], partial: [{ company: "B", reason: "page-cap" }] }), { companiesScanned: 3, unreachable: 0, incomplete: true });
+  // Every posting came back, only without descriptions: nothing is missing.
+  assert.deepEqual(
+    savedBoardsCoverage({ scanned: 1, failed_boards: [], partial: [{ company: "Anthropic", reason: "descriptions-omitted", fetched: 0, total: 736 }] }),
+    { companiesScanned: 1, unreachable: 0, incomplete: false },
+  );
+  assert.equal(savedBoardsCoverage({ scanned: 2, partial: [{ reason: "descriptions-omitted" }, { reason: "cap-or-fetch-error" }] }).incomplete, true);
+  assert.deepEqual(savedBoardsCoverage(null), { companiesScanned: 0, unreachable: 0, incomplete: false });
+});
+
+test("one summary covers both sources and keeps the ATS health signals", () => {
+  const ats = { kind: "summary", companiesScanned: 100, unreachable: 2, matches: 7, capHit: true, datasetStatus: { lever: "ok" }, companiesAvailable: 900 };
+  assert.deepEqual(
+    mergeSavedBoardsSummary(ats, { coverage: { companiesScanned: 4, unreachable: 0, incomplete: false }, offerCount: 3, sourceId: "portals" }),
+    { ...ats, companiesScanned: 104, unreachable: 2, matches: 10 },
+  );
+  assert.deepEqual(
+    mergeSavedBoardsSummary({ ...ats, incomplete: ["workday"] }, { coverage: { companiesScanned: 4, unreachable: 1, incomplete: true }, offerCount: 0, sourceId: "portals" }).incomplete,
+    ["workday", "portals"],
+  );
+  // No receipt at all: the saved boards are named as incomplete, the ATS counts stay.
+  const noReceipt = mergeSavedBoardsSummary(ats, { coverage: null, offerCount: 0, sourceId: "portals" });
+  assert.deepEqual([noReceipt.companiesScanned, noReceipt.matches, noReceipt.incomplete], [100, 7, ["portals"]]);
+  // No ATS summary: the saved boards still report.
+  const alone = mergeSavedBoardsSummary(null, { coverage: { companiesScanned: 2, unreachable: 0, incomplete: false }, offerCount: 1, sourceId: "portals" });
+  assert.deepEqual(alone, { kind: "summary", companiesScanned: 2, unreachable: 0, matches: 1 });
+});
+
+test("the Explore address keeps saved boards off only when they were turned off", async () => {
+  const { DEFAULT_FILTERS, filtersToParams, paramsToFilters, parseExplorePatch } = await import("../../src/lib/explore.ts");
+  assert.equal(filtersToParams(DEFAULT_FILTERS), "", "the default search needs no parameter");
+  const off = { ...DEFAULT_FILTERS, savedBoards: false };
+  assert.equal(filtersToParams(off), "saved=0");
+  assert.equal(paramsToFilters(new URLSearchParams("saved=0")).savedBoards, false);
+  assert.equal(paramsToFilters(new URLSearchParams("")).savedBoards, undefined);
+  // The route reads the posted filters through the same codec.
+  assert.equal(parseExplorePatch({ savedBoards: false }).savedBoards, false);
+  assert.equal("savedBoards" in parseExplorePatch({ savedBoards: true }, off), false, "turned back on");
+});
+
+function workspace(t) {
+  const root = mkdtempSync(join(tmpdir(), "career-ops-saved-boards-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "data"), { recursive: true });
+  mkdirSync(join(root, "config"), { recursive: true });
+  writeFileSync(join(root, "config", "profile.yml"), "{}\n");
+  return root;
+}
+
+function env(root, portals, extra = {}) {
+  return {
+    ...process.env,
+    CAREER_OPS_ROOT: root,
+    CAREER_OPS_PORTALS: portals,
+    CAREER_OPS_PROFILE: join(root, "config", "profile.yml"),
+    CAREER_OPS_PIPELINE: join(root, "data", "pipeline.md"),
+    CAREER_OPS_SCAN_HISTORY: join(root, "data", "scan-history.tsv"),
+    ...extra,
+  };
+}
+
+test("scan.mjs reads a saved board with the Explore filters and writes nothing", async (t) => {
+  const root = workspace(t);
+  const unexpected = join(root, "unexpected-hosts.txt");
+  const preload = join(root, "fetch.mjs");
+  const recent = new Date(Date.now() - 86_400_000).toISOString();
+  const jobs = [
+    { id: 1, title: "Data Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/1", location: { name: "Berlin" }, first_published: recent },
+    { id: 2, title: "Product Designer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/2", location: { name: "Berlin" }, first_published: recent },
+    { id: 3, title: "Platform Engineer", absolute_url: "https://job-boards.greenhouse.io/acme/jobs/3", location: { name: "Tokyo" }, first_published: recent },
+  ];
+  writeFileSync(preload, `import { appendFileSync } from "node:fs";
+globalThis.fetch = async (input) => {
+  const url = new URL(input);
+  if (url.hostname === "boards-api.greenhouse.io") return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: ${jobs.length} } });
+  appendFileSync(${JSON.stringify(unexpected)}, url.hostname + "\\n");
+  throw new Error("unexpected request: " + url.href);
+};
+`);
+  // The saved entry's own title_filter would keep only designers; Explore's chips win.
+  const boards = enabledSavedBoards({
+    tracked_companies: [
+      { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme", title_filter: { positive: ["Designer"] } },
+      { name: "Paused", careers_url: "https://job-boards.greenhouse.io/paused", enabled: false },
+    ],
+  });
+  const portals = join(root, "explore-portals.yml");
+  writeFileSync(portals, savedBoardsPortalsYaml(serializePortals({ ...NO_FILTERS, positive: ["Engineer"], allow: ["Berlin"] }), boards));
+  const progress = [];
+  const run = await runSavedBoardsScan({
+    script: SCAN,
+    args: savedBoardsArgs(7),
+    cwd: root,
+    env: env(root, portals, { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }),
+    timeoutMs: 60_000,
+    onProgress: (done, total) => progress.push([done, total]),
+  });
+  assert.equal(run.timedOut, false);
+  assert.ok(run.receipt, "scan.mjs returned its receipt");
+  assert.equal(run.receipt.dry_run, true);
+  assert.deepEqual(
+    offersFromReceipt(run.receipt).map((o) => [o.company, o.title, o.location, o.source]),
+    [["Acme", "Data Engineer", "Berlin", "greenhouse-api"]],
+  );
+  assert.deepEqual(savedBoardsCoverage(run.receipt), { companiesScanned: 1, unreachable: 0, incomplete: false });
+  assert.ok(progress.length > 0 && progress.at(-1)[0] === progress.at(-1)[1], `progress reached the end: ${JSON.stringify(progress)}`);
+  assert.deepEqual(readdirSync(join(root, "data")), [], "a dry run leaves the data folder empty");
+  assert.equal(existsSync(unexpected), false, existsSync(unexpected) ? `unexpected hosts: ${readFileSync(unexpected, "utf8")}` : "");
+});
+
+test("a scan that outlives its budget is stopped and reported as timed out", async (t) => {
+  const root = workspace(t);
+  const slow = join(root, "slow.mjs");
+  writeFileSync(slow, "setTimeout(() => {}, 60_000);\n");
+  const started = Date.now();
+  const run = await runSavedBoardsScan({ script: slow, args: [], cwd: root, env: process.env, timeoutMs: 300 });
+  assert.deepEqual([run.receipt, run.timedOut], [null, true]);
+  assert.ok(Date.now() - started < 20_000, "the child was killed, not waited out");
+});
+
+test("an aborted request stops the scan", async (t) => {
+  const root = workspace(t);
+  const slow = join(root, "slow.mjs");
+  writeFileSync(slow, "setTimeout(() => {}, 60_000);\n");
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 200);
+  const run = await runSavedBoardsScan({ script: slow, args: [], cwd: root, env: process.env, timeoutMs: 60_000, signal: abort.signal });
+  assert.deepEqual([run.receipt, run.timedOut], [null, false]);
+});
+
+test("output that is not a scan receipt yields no receipt", async (t) => {
+  const root = workspace(t);
+  const other = join(root, "other.mjs");
+  writeFileSync(other, 'process.stdout.write(JSON.stringify({ version: "something-else", added_offers: [] }));\n');
+  const run = await runSavedBoardsScan({ script: other, args: [], cwd: root, env: process.env, timeoutMs: 10_000 });
+  assert.equal(run.receipt, null);
+});
+
+test("Explore runs the saved boards beside the ATS network and never writes from the scan route", () => {
+  const route = readFileSync(join(SRC, "app/api/explore/route.ts"), "utf8");
+  const scan = readFileSync(join(SRC, "lib/core/scan.ts"), "utf8");
+  assert.match(route, /runExploreDiscovery\(filters, .*\{ signal: abort\.signal \}\)/);
+  assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays\)/, "the saved-boards child takes its flags from savedBoardsArgs");
+  assert.match(scan, /Promise\.all\(\[ats, runSavedBoards\(/, "both sources run side by side");
+  assert.match(scan, /filters\.savedBoards === false \|\| !scannerListsOffers\(\) \? \[\] : readSavedBoards\(\)/);
+  assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");
+});

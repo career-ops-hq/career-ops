@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useRouter } from "next/navigation";
 import {
   DEFAULT_FILTERS,
-  ATS_LABEL,
+  discoverySourceLabel,
   filtersToParams,
   aiToParams,
   isBroadSearch,
@@ -252,7 +252,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       switch (ev.kind) {
         case "atsStart":
           setPhase("scanning");
-          setStatus(msg("Walking {ats} — {n} companies", { ats: ATS_LABEL[ev.ats as AtsSource] ?? ev.ats, n: ev.companies }, true));
+          setStatus(msg("Walking {ats} — {n} companies", { ats: discoverySourceLabel(ev.ats), n: ev.companies }, true));
           setSources((s) => ({ ...s, [ev.ats]: { ...s[ev.ats as AtsSource], state: "active", companies: ev.companies } }));
           break;
         case "progress":

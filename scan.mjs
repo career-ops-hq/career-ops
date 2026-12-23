@@ -7471,6 +7471,16 @@ async function main() {
       duplicates: totalDupes,
       added: addedOffers.length,
       added_urls: addedOffers.map(offer => offer.url),
+      // The same offers with what a reader needs to show them (#9444): the
+      // web's Explore lists a dry run's offers without reading pipeline.md.
+      added_offers: addedOffers.map(offer => ({
+        url: offer.url,
+        company: offer.company,
+        title: offer.title,
+        location: offer.location || '',
+        posted_at: postedAtIsoDate(offer.postedAt),
+        source: offer.source,
+      })),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
       failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),
