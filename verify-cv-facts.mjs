@@ -504,9 +504,10 @@ const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]';
 // figure with a currency or a subunit of its own does not need the unit
 // ("step 2 zł 40 gr"), and a unit that touches the first one closes it.
 const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
-const YEAR_ALT = anyCase('in|since|w|v|ve|rok|roku|roce');
-const NUMBERED = String.raw`(?<=(?<!\p{L}|\b[Pp]er\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}\s)))[\d.]{1,6}`;
-const OWN_UNIT = String.raw`\s?-?\s?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|[Dd]ollars?|[Ee]uros?|${LOCAL_CURRENCY_ALT}|gr|grosz[ey]?|hal|haléř[eů]?)(?!\p{L}))`;
+const YEAR_ALT = anyCase('in|since|during|until|year|w|v|ve|během|rok|roku|roce');
+const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}\s)))[\d.]{1,6}`;
+const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
+const OWN_UNIT = String.raw`\s?-?\s?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')}|${LOCAL_CURRENCY_ALT}|${SUBUNIT_ALT})(?!\p{L}))`;
 const LOCAL_AMOUNT_RE = new RegExp(
   String.raw`\b(?!${NUMBERED}\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
   String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
