@@ -426,3 +426,44 @@ test("syncKitToTracker uses the row chosen by merge-tracker when it renumbers th
   }
 });
 
+
+for (const [company, expectedSlug] of [
+  ["Société Générale", "societe-generale"],
+  ["Ørsted", "orsted"],
+  ["Socie\u0301te\u0301 Ge\u0301ne\u0301rale", "societe-generale"],
+  ["Example Inc. Ltd. GmbH", "example-inc-ltd-gmbh"],
+  ["東京", "application"],
+]) {
+  test(`syncKitToTracker names report and TSV consistently for ${company}`, async () => {
+    const altRoot = await mkdtemp(join(tmpdir(), "career-ops-kit-slug-"));
+    const savedRoot = process.env.CAREER_OPS_ROOT;
+    const savedTracker = process.env.CAREER_OPS_TRACKER;
+    const savedBatchState = process.env.CAREER_OPS_BATCH_STATE;
+    process.env.CAREER_OPS_ROOT = altRoot;
+    process.env.CAREER_OPS_BATCH_STATE = join(altRoot, "batch", "batch-state.tsv");
+    delete process.env.CAREER_OPS_TRACKER;
+    try {
+      const kit = { id: "kit-slug", company, role: "Platform Engineer", appliedAt: "2026-12-14" };
+      const result = await syncKitToTracker(kit);
+      const reportLink = `reports/001-${expectedSlug}-2026-12-14.md`;
+      assert.equal(result.rowNum, 1);
+      assert.equal(result.reportLink, reportLink);
+      assert.equal(kit.reportLink, reportLink);
+      const report = await readFile(join(altRoot, reportLink), "utf8");
+      assert.ok(report.includes(company));
+      const tsv = await readFile(join(altRoot, "batch", "tracker-additions", "merged", `001-${expectedSlug}.tsv`), "utf8");
+      assert.ok(tsv.includes(`[001](${reportLink})`));
+      const tracker = await readFile(join(altRoot, "data", "applications.md"), "utf8");
+      assert.ok(tracker.includes(reportLink));
+      assert.ok(tracker.includes(company));
+      assert.match(tracker, /\| Applied \|/);
+    } finally {
+      if (savedRoot === undefined) delete process.env.CAREER_OPS_ROOT;
+      else process.env.CAREER_OPS_ROOT = savedRoot;
+      if (savedTracker === undefined) delete process.env.CAREER_OPS_TRACKER;
+      else process.env.CAREER_OPS_TRACKER = savedTracker;
+      if (savedBatchState === undefined) delete process.env.CAREER_OPS_BATCH_STATE;
+      else process.env.CAREER_OPS_BATCH_STATE = savedBatchState;
+    }
+  });
+}

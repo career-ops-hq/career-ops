@@ -109,61 +109,23 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
 ]);
 const SR_POSTING_PATH_RE = /^\/([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9]+)(?:-[^/]*)?\/?$/i;
 
+// A Workday apply link is the posting path plus /apply (and further steps such as
+// /apply/useMyLastApplication). The CXS job endpoint has no such resource, so the
+// suffix would make a live posting answer 404 and read as removed.
+function withoutApplySuffix(jobPath) {
+  return jobPath.replace(/\/apply(?:\/.*)?$/i, '');
+}
+
+// Boards whose own link names the posting, so a gh_jid on it is a leftover (ids from
+// ats-vendor.mjs, or the hostname where it has none). Not every such board is here.
+// A site that can front another ATS, such as CareerPuck, must stay off the list.
+const OWN_ID_BOARDS = new Set([
+  'lever', 'ashby', 'workable', 'jobs.workable.com', 'workday', 'smartrecruiters',
+  'jobvite', 'teamtailor', 'recruitee', 'icims', 'personio', 'breezy', 'bamboohr',
+  'rippling', 'hirehive', 'zoho-recruit', 'ultipro', 'hibob',
+]);
+
 const ATS_PROVIDERS = [
-  {
-    id: 'greenhouse-embedded',
-    // Company careers pages can expose only gh_jid, with no Greenhouse board.
-    // The embed redirect supplies the board; a second per-job API request is
-    // still required because even closed jobs can have an embed redirect.
-    // Scanners often record these pages as plain http (http://block.xyz/careers/
-    // jobs/N?gh_jid=N); only the gh_jid matters and both API hosts are fixed, so
-    // the page's scheme is accepted. Without this the posting fell to the browser,
-    // which timed out or saw the id dropped by a redirect and answered uncertain.
-    acceptsHttp: true,
-    match(u) {
-      if (GREENHOUSE_BOARD_HOSTS.has(u.hostname)) {
-        if (u.protocol !== 'https:' || !/^\/embed\/job_app\/?$/.test(u.pathname) || u.searchParams.has('for')) return null;
-        const id = u.searchParams.get('token');
-        return id && /^\d+$/.test(id) ? { id } : null;
-      }
-      if (/(^|\.)greenhouse\.io$/.test(u.hostname)) return null;
-      const id = u.searchParams.get('gh_jid');
-      if (!id || !/^\d+$/.test(id)) return null;
-      // The careers domain's name (block.xyz, careers.stripe.com) is the usual
-      // board slug. It is only a guess, so followEmbed uses it only after the
-      // embed endpoint has no public job under this id, and only when that
-      // board exists.
-      const labels = u.hostname.toLowerCase().split('.');
-      const boardHint = labels.length >= 2 ? labels[labels.length - 2] : '';
-      return /^[a-z0-9-]+$/.test(boardHint) ? { id, boardHint } : { id };
-    },
-    api: ({ id }) => `https://boards.greenhouse.io/embed/job_app?token=${id}`,
-    async followEmbed(res, { id, boardHint }, signal) {
-      // A closed job answers the embed with 404 and no board, so the per-job
-      // API is asked on the board the careers domain names. A 404 there then
-      // reads as removed, as on any mapped Greenhouse board; a guessed board
-      // that does not exist leaves the posting to the browser.
-      if (res.status === 404 && boardHint) {
-        const board = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardHint}`, {
-          headers: { 'user-agent': DEFAULT_USER_AGENT, accept: 'application/json' },
-          redirect: 'error',
-          signal,
-        });
-        await board.body?.cancel().catch(() => {});
-        return board.status === 200 ? `https://boards-api.greenhouse.io/v1/boards/${boardHint}/jobs/${id}` : null;
-      }
-      if (res.status !== 301 && res.status !== 302) return null;
-      let target;
-      try { target = new URL(res.headers.get('location'), 'https://boards.greenhouse.io'); }
-      catch { return null; }
-      if (target.protocol !== 'https:' || !/(^|\.)greenhouse\.io$/.test(target.hostname)) return null;
-      const board = target.searchParams.get('for');
-      // The board is one URL path segment. isSafeValue also accepts Workday's
-      // multi-segment paths, so reject a decoded slash here explicitly.
-      if (!isSafeValue(board) || board.includes('/') || target.searchParams.get('token') !== id) return null;
-      return `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
-    },
-  },
   {
     id: 'greenhouse',
     // boards[.eu].greenhouse.io and job-boards[.eu].greenhouse.io: /{board}/jobs/{id} or /embed/job_app?for={board}&token={id}
@@ -312,15 +274,15 @@ const ATS_PROVIDERS = [
         /^([\w-]+)\.(wd[\w-]*)\.myworkdayjobs\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/?#]+)\/job\/(.+?)\/?$/
       );
       if (jobs) {
-        const [, tenant, shard, site, jobPath] = jobs;
-        return { hostKind: 'jobs', tenant, shard, site, jobPath };
+        const [, tenant, shard, site, rawPath] = jobs;
+        return { hostKind: 'jobs', tenant, shard, site, jobPath: withoutApplySuffix(rawPath) };
       }
       const siteMatch = `${u.hostname}${u.pathname}`.match(
         /^(wd[\w-]*)\.myworkdaysite\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?recruiting\/([\w-]+)\/([^/?#]+)\/job\/(.+?)\/?$/
       );
       if (!siteMatch) return null;
-      const [, shard, tenant, site, jobPath] = siteMatch;
-      return { hostKind: 'site', tenant: tenant.toLowerCase(), shard, site, jobPath };
+      const [, shard, tenant, site, rawPath] = siteMatch;
+      return { hostKind: 'site', tenant: tenant.toLowerCase(), shard, site, jobPath: withoutApplySuffix(rawPath) };
     },
     api: ({ hostKind, tenant, shard, site, jobPath }) => hostKind === 'site'
       ? `https://${shard}.myworkdaysite.com/wday/cxs/${tenant}/${site}/job/${jobPath}`
@@ -736,6 +698,63 @@ const ATS_PROVIDERS = [
       let json;
       try { json = await res.json(); } catch { return null; }
       return classifyVdabVacancy(json, id, res.status);
+    },
+  },
+  {
+    id: 'greenhouse-embedded',
+    // Last in the list, so a board with its own entry answers for its own links.
+    // Company careers pages can expose only gh_jid, with no Greenhouse board.
+    // The embed redirect supplies the board; a second per-job API request is
+    // still required because even closed jobs can have an embed redirect.
+    // Scanners often record these pages as plain http (http://block.xyz/careers/
+    // jobs/N?gh_jid=N); only the gh_jid matters and both API hosts are fixed, so
+    // the page's scheme is accepted. Without this the posting fell to the browser,
+    // which timed out or saw the id dropped by a redirect and answered uncertain.
+    acceptsHttp: true,
+    match(u) {
+      if (GREENHOUSE_BOARD_HOSTS.has(u.hostname)) {
+        if (u.protocol !== 'https:' || !/^\/embed\/job_app\/?$/.test(u.pathname) || u.searchParams.has('for')) return null;
+        const id = u.searchParams.get('token');
+        return id && /^\d+$/.test(id) ? { id } : null;
+      }
+      if (/(^|\.)greenhouse\.io$/.test(u.hostname)) return null;
+      // On these boards the link's path is the posting; a gh_jid in the query is a leftover.
+      if (OWN_ID_BOARDS.has(atsVendorOf(u.href))) return null;
+      const id = u.searchParams.get('gh_jid');
+      if (!id || !/^\d+$/.test(id)) return null;
+      // The careers domain's name (block.xyz, careers.stripe.com) is the usual
+      // board slug. It is only a guess, so followEmbed uses it only after the
+      // embed endpoint has no public job under this id, and only when that
+      // board exists.
+      const labels = u.hostname.toLowerCase().split('.');
+      const boardHint = labels.length >= 2 ? labels[labels.length - 2] : '';
+      return /^[a-z0-9-]+$/.test(boardHint) ? { id, boardHint } : { id };
+    },
+    api: ({ id }) => `https://boards.greenhouse.io/embed/job_app?token=${id}`,
+    async followEmbed(res, { id, boardHint }, signal) {
+      // A closed job answers the embed with 404 and no board, so the per-job
+      // API is asked on the board the careers domain names. A 404 there then
+      // reads as removed, as on any mapped Greenhouse board; a guessed board
+      // that does not exist leaves the posting to the browser.
+      if (res.status === 404 && boardHint) {
+        const board = await fetch(`https://boards-api.greenhouse.io/v1/boards/${boardHint}`, {
+          headers: { 'user-agent': DEFAULT_USER_AGENT, accept: 'application/json' },
+          redirect: 'error',
+          signal,
+        });
+        await board.body?.cancel().catch(() => {});
+        return board.status === 200 ? `https://boards-api.greenhouse.io/v1/boards/${boardHint}/jobs/${id}` : null;
+      }
+      if (res.status !== 301 && res.status !== 302) return null;
+      let target;
+      try { target = new URL(res.headers.get('location'), 'https://boards.greenhouse.io'); }
+      catch { return null; }
+      if (target.protocol !== 'https:' || !/(^|\.)greenhouse\.io$/.test(target.hostname)) return null;
+      const board = target.searchParams.get('for');
+      // The board is one URL path segment. isSafeValue also accepts Workday's
+      // multi-segment paths, so reject a decoded slash here explicitly.
+      if (!isSafeValue(board) || board.includes('/') || target.searchParams.get('token') !== id) return null;
+      return `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${id}`;
     },
   },
 ];
