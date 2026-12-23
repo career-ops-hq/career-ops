@@ -14,7 +14,7 @@ import { toAnswers } from "@/lib/apply/planner-answers.mjs";
 import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
 import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
 import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/lib/apply/answers-revision.mjs";
-import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
+import { MAX_ANSWERS_BODY_BYTES, pastLimit, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
 
@@ -60,6 +60,8 @@ type Stored = {
   revision: string;
   /** The whole section, for the core writer to compare. Missing with an older core. */
   identity?: string;
+  /** What the saved section holds past the panel's caps, "" when `freeText` is all of it. */
+  pastLimit: string;
   /** The three groups this panel does not edit, carried so a save cannot drop them. */
   rest: { selections: unknown[]; fieldValues: unknown[]; files: unknown[] };
 };
@@ -120,7 +122,7 @@ async function readStored(file: string): Promise<Stored> {
     // The report cannot be opened at all, so whether it holds a section is
     // unknowable. Assume it does: a refused save is recoverable, a replaced
     // section is not.
-    return { present: true, readable: false, date: "", state: "", freeText: [], revision: NO_ANSWERS, rest: EMPTY_REST };
+    return { present: true, readable: false, date: "", state: "", freeText: [], pastLimit: "", revision: NO_ANSWERS, rest: EMPTY_REST };
   }
 
   const mod = await loadCore();
@@ -193,6 +195,10 @@ export async function POST(req: Request) {
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
 
+  // Said before anything is cut: a save replaces the whole list, so a question
+  // dropped here would be one the candidate believes is saved.
+  const tooMuch = pastLimit(body.questions);
+  if (tooMuch) return Response.json({ error: `Nothing was saved: ${tooMuch}.` }, { status: 400 });
   const questions = sanitizeQuestions(body.questions);
   if (questions.length === 0) return Response.json({ error: "add at least one question" }, { status: 400 });
   // Optional, so an existing caller keeps working, but an unusable value is a
@@ -208,7 +214,10 @@ export async function POST(req: Request) {
   // same report in that window (see buildSaveFromCurrent).
   const stored = await readStored(file);
   if (!mayReplaceSection(stored)) {
-    return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
+    const error = stored.readable
+      ? `Nothing was saved: this report holds more than this page can show (${stored.pastLimit}), and saving would delete the rest. Edit the Application Answers section in the report instead.`
+      : UNREADABLE_SECTION;
+    return Response.json({ error }, { status: 409 });
   }
   const core = await loadCore();
   if (answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });

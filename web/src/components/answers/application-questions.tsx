@@ -66,6 +66,9 @@ export function ApplicationQuestions({ n }: { n: string }) {
   // what is stored, so until then saving (and drafting, which ends in a save)
   // stays blocked: the screen would be writing an unread report.
   const [loadedOk, setLoadedOk] = useState(false);
+  // What the report holds past what this page can show. A save would delete it,
+  // so saving and drafting stay off and the page says why.
+  const [pastLimit, setPastLimit] = useState("");
   // The list as the report last confirmed holding it, or null while nothing has
   // been written. "Saved" is then a comparison rather than a flag, so no edit
   // path can forget to clear it and an edit typed and undone goes back to saved.
@@ -89,6 +92,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
       base.current = typeof j.revision === "string" ? j.revision : undefined;
       setLoadedOk(true);
       setError(null);
+      setPastLimit(typeof j.pastLimit === "string" ? j.pastLimit : "");
     } catch {
       // A failed read is not an empty section. Saving is blocked until the
       // saved answers load, or a paste-and-save writes over what was never shown.
@@ -201,6 +205,13 @@ export function ApplicationQuestions({ n }: { n: string }) {
         </p>
       )}
 
+      {pastLimit && (
+        <p className="mt-2 rounded-lg border border-border bg-surface/40 px-3 py-2 text-xs text-rose-400">
+          This report holds more than this page can show ({pastLimit}). Saving is off here, because it
+          would delete the rest. Edit the Application Answers section in the report instead.
+        </p>
+      )}
+
       {questions.length > 0 && (
         <ol className="mt-4 space-y-4">
           {questions.map((q, i) => {
@@ -266,7 +277,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({ draft: true, cliId: cli }, "draft")}
-            disabled={!loadedOk || busy !== null || draftable === 0 || !cli}
+            disabled={!loadedOk || pastLimit !== "" || busy !== null || draftable === 0 || !cli}
             title={
               !cli
                 ? "Choose an AI tool in Config first"
@@ -285,7 +296,7 @@ export function ApplicationQuestions({ n }: { n: string }) {
           <button
             type="button"
             onClick={() => post({}, "save")}
-            disabled={!canSaveAnswers({ loaded: loadedOk, busy, count: questions.length })}
+            disabled={pastLimit !== "" || !canSaveAnswers({ loaded: loadedOk, busy, count: questions.length })}
             className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-50"
           >
             {busy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : saved ? <Check className="size-3.5" /> : null}
