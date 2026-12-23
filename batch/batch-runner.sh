@@ -141,6 +141,8 @@ LAST_WORKER_FAILURE_ID=""
 FAILURE_STREAK_STOPPED=false
 # The offer that keeps such a run from merging its results, if one does.
 MERGE_HELD_BY=""
+# Set in a parallel run, where offers collected in one pass have no known order.
+STREAK_ORDER_NOTE=""
 # Set by process_offer when the worker CLI failed on its offer. A parallel
 # worker is a subshell, so it hands this to the scheduler as its exit status,
 # one that no command in process_offer uses.
@@ -2612,7 +2614,7 @@ note_offer_outcome() {
 
 print_failure_streak_stop() {
   FAILURE_STREAK_STOPPED=true
-  echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR). The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
+  echo "=== Stopped: the $CLI CLI failed on $WORKER_FAILURES_IN_A_ROW offers in a row (last #${LAST_WORKER_FAILURE_ID:-?}, logs in $LOGS_DIR).$STREAK_ORDER_NOTE The offers not started keep their status and retries. Check the CLI login, install or service status, then run the same command again. ==="
   # A worker can pause its offer just before the stop. A plain rerun leaves it out.
   if [[ -f "$PAUSE_FILE" ]]; then
     echo "=== A session or rate limit also paused at least one offer. Resume paused offers later with --resume-paused. ==="
@@ -2698,7 +2700,7 @@ unstarted_offer_holding_merge() {
 }
 
 print_merge_held() {
-  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. The next run that gets to offer #$MERGE_HELD_BY can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs: it can take the row of that attempt too. ==="
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. Next, run batch-runner.sh with the same --max-retries and without --limit, --company, --start-from, --retry-failed or --resume-paused, so that it gets to offer #$MERGE_HELD_BY and can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs or a run that leaves that offer out: both can take the row of that attempt too. ==="
 }
 
 # Merge tracker additions into applications.md
@@ -3152,6 +3154,7 @@ main() {
     local running=0
     local parallel_rc=0 worker_rc=0 failed_id
     local failure_streak_stop=false
+    STREAK_ORDER_NOTE=" Offers ran in parallel, so this order is approximate."
     local -a cli_failed_ids=()
     local -a pids=()
     local -a pid_ids=()

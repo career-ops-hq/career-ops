@@ -338,6 +338,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   const outage = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 1' });
   assert.equal(outage.calls, 3, outage.output);
   assert.match(outage.output, /=== Stopped: the claude CLI failed on 3 offers in a row \(last #3,/);
+  assert.doesNotMatch(outage.output, /order is approximate/, 'one worker at a time has a known order');
   assert.match(outage.output, /Batch Summary[\s\S]*=== Stopped: the claude CLI failed/, 'the stop is repeated after the summary');
   assert.deepEqual(outage.rows.map(r => [r[0], r[2], r[8]]), [['1', 'failed', '1'], ['2', 'failed', '1'], ['3', 'failed', '1']],
     'offers 4 and 5 were never started');
@@ -350,7 +351,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   // In parallel, the workers already running when the third failure comes in
   // still finish: at most WORKER_FAILURE_STREAK + parallel - 1 offers start.
   const parallel = run({ offers: 6, acts: Array(6).fill('outage'), args: '--parallel 2' });
-  assert.match(parallel.output, /=== Stopped: the claude CLI failed on 3 offers in a row/, parallel.output);
+  assert.match(parallel.output, /=== Stopped: the claude CLI failed on 3 offers in a row .* this order is approximate\./, parallel.output);
   assert.ok(parallel.calls >= 3 && parallel.calls <= 4, `${parallel.calls} workers started`);
   assert.ok(parallel.rows.length <= 4, 'the run stopped starting offers');
 
@@ -421,7 +422,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     const label = `${status} with ${files.join() || 'no row'} at --parallel ${parallel}`;
     const held = run({ ids: parallel > 1 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 5, 6], acts: Array(4).fill('outage'), args: `--parallel ${parallel}`, state: earlier(status, files) });
     assert.doesNotMatch(held.output, /merge sees/, `${label}\n${held.output}`);
-    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed.* keep .*batch-state\.tsv /g)?.length, 2, `${label}\n${held.output}`);
+    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed.* same --max-retries and without --limit, .*--retry-failed or --resume-paused, .* keep .*batch-state\.tsv /g)?.length, 2, `${label}\n${held.output}`);
     assert.deepEqual(readdirSync(additions).sort(), [...files, '6.tsv'].sort(), label);
     assert.ok(existsSync(report) && !existsSync(quarantine), `${label}: nothing is moved`);
     assert.equal(held.rows.find(r => r[0] === '5')[2], status, label);
