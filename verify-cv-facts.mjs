@@ -510,7 +510,17 @@ const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]|CZK';
 // CZK 12 500").
 const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
 const YEAR_ALT = anyCase('in|since|during|until|year|w|v|ve|během|rok|roku|roce');
-const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT}|[QqHh][1-4])\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
+// Month names in the languages these units are written in, with the cases and the
+// abbreviations a date uses ("December 2023", "w grudniu 2023", "Dez. 2023").
+const MONTH_ALT = anyCase([
+  'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec',
+  'styczeń|stycznia|styczniu|luty|lutego|lutym|marzec|marca|marcu|kwiecień|kwietnia|kwietniu|maj|maja|maju|czerwiec|czerwca|czerwcu',
+  'lipiec|lipca|lipcu|sierpień|sierpnia|sierpniu|wrzesień|września|wrześniu|październik|października|październiku|listopad|listopada|listopadzie|grudzień|grudnia|grudniu',
+  'leden|ledna|lednu|únor|února|únoru|březen|března|březnu|duben|dubna|dubnu|květen|května|květnu|červen|června|červnu|červenec|července|červenci',
+  'srpen|srpna|srpnu|září|říjen|října|říjnu|listopadu|prosinec|prosince|prosinci',
+  'januar|februar|märz|mai|juni|juli|oktober|dezember|okt|dez',
+].join('|'));
+const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT}|[QqHh][1-4]|(?:${MONTH_ALT})\.?)\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
 const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
 // A code, symbol or unit with a figure after it belongs to that figure ("Phase 2
 // zł 12 Kč 700"). A currency word or a subunit never stands in front of one.
@@ -528,15 +538,13 @@ const NOT_AN_AMOUNT = String.raw`${NUMBERED}${UNIT_GAP}${LEADING_UNIT}[^\S\n]?\d
 // The row is followed back 40 amounts: more than a CV lists, and a limit that keeps
 // the time linear in the length of the text.
 const ROW_FIGURE = String.raw`\d(?:[\d,.]*\d)?${MAGNITUDE_ALT}?`;
-const closes = (start) => String.raw`(?<=(?<![\p{L}\d,.#/]|\p{L}-|${LEADING_UNIT}\s?)(?!${NOT_AN_AMOUNT})${start}${ROW_FIGURE}(?:${UNIT_GAP}?${LEADING_UNIT}\s?${ROW_FIGURE}){0,40}${UNIT_GAP}?)`;
-const CLOSES = closes('');
+const CLOSES = String.raw`(?<=(?<![\p{L}\d,.#/]|\p{L}-|${LEADING_UNIT}\s?)(?!${NOT_AN_AMOUNT})${ROW_FIGURE}(?:${UNIT_GAP}?${LEADING_UNIT}\s?${ROW_FIGURE}){0,40}${UNIT_GAP}?)`;
 const PRICED = String.raw`(?<=(?!${CLOSES})${LEADING_UNIT}\s?[\d,.]{0,15})\d[\d,.]*`;
 // A code or symbol that closes an earlier figure does not own the next one, when
 // that one has a unit of its own: "500 EUR 900 Kč" is not EUR 900, and "12 PLN 700
 // mln CHF" is not PLN 700m. Rows of codes and symbols without "mln" or "Mio" are
-// not guarded, nor is a row that may start with a year ("December 2023 EUR 500 zł
-// 900"): the code keeps its figure there.
-const TRAILING_ROW = String.raw`(?!${closes(String.raw`(?!(?:19|20)\d{2}${UNIT_GAP})`)}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*(?:\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')})(?!\p{L}))|(?<![.,](?=\s))${MAGNITUDE_ALT}?${UNIT_GAP}?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
+// not guarded.
+const TRAILING_ROW = String.raw`(?!${CLOSES}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*(?:\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')})(?!\p{L}))|(?<![.,](?=\s))${MAGNITUDE_ALT}?${UNIT_GAP}?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
 // A figure with a currency in front is not read again with the next word, and a
 // unit does not reach back over the end of a sentence ("in 2023. Kč reserves").
 // "500,- Kč" is an amount.

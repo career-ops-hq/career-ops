@@ -157,6 +157,8 @@ test('a figure with its own currency leaves the unit to the next one', () => {
     ['500 EUR, 12 500 Kč', ['czk12500', '€500']],
     // A figure inside a label does not start the row.
     ['Q3 EUR 500 Kč 900', ['czk900', '€500']], ['B2B EUR 500 zł 900', ['pln900', '€500']], ['Q3 2023 zł 900 000', ['pln900000']],
+    // A year is one only in a date.
+    ['Paid 2000 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€2000']], ['W grudniu 2023 zł 900 000', ['pln900000']], ['V prosinci 2023 Kč 900', ['czk900']], ['Dez. 2023 zł 900', ['pln900']],
     // The row starts with a figure, so each unit closes the figure before it.
     ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500']], ['500-EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500']],
     ['500 EUR - 900 Kč - 40 zł', ['czk900', 'pln40', '€500']], ['500 € 900 Kč', ['czk900']], ['5 USD 2m zł', ['$5', 'pln2m']],
@@ -176,12 +178,14 @@ test('a figure with its own currency leaves the unit to the next one', () => {
     assert.deepEqual(claims(text).filter((key) => /^(?:pln|czk)/.test(key)), keys, text);
   }
   assert.deepEqual(claims(`${'7 EUR '.repeat(39)}9 Kč 10 zł`).filter((key) => /^(?:pln|czk)/.test(key)), ['czk9', 'pln10']);
-  for (const source of ['500 EUR 900 Kč 40 zł', '500-EUR 900 Kč 40 zł', '500 EUR 900 CZK']) {
+  for (const source of ['500 EUR 900 Kč 40 zł', '500-EUR 900 Kč 40 zł', '500 EUR 900 CZK', 'Paid 2000 EUR 900 Kč 40 zł']) {
     assert.deepEqual(invented('Managed EUR 900', source), ['€900'], source);
   }
   for (const source of ['Q3 EUR 500 Kč 900', 'COVID-19 EUR 500 zł 900', '#3 EUR 500 zł 900', '24/7 EUR 500 zł 900', 'Q3 2023 EUR 500 zł 900', 'December 2023 EUR 500 zł 900']) {
     assert.deepEqual(invented('Managed EUR 500', source), [], source);
+    assert.deepEqual(invented('Managed PLN 500', source), ['pln500'], source);
   }
+  assert.deepEqual(invented('Managed PLN 900', 'December 2023 EUR 500 zł 900'), []);
   for (const source of ['EUR 500 zł 900', 'In 2023 EUR 500 zł 900', 'EUR 500 - zł 900']) {
     assert.deepEqual(invented('Managed PLN 900', source), [], source);
     assert.deepEqual(invented('Managed PLN 500', source), ['pln500'], source);
