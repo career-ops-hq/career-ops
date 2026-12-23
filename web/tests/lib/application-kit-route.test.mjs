@@ -683,3 +683,43 @@ test("a kit with a tracker row is saved when the waiting additions cannot be lis
     assert.match(row, /\| Applied \|/);
   });
 });
+
+test("a save stops before writing anything when a waiting addition cannot be read", async (t) => {
+  const kit = { id: "kit-unread", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ additionsDir, reports, waiting, rows }) => {
+    const addition = join(additionsDir, "001-retry-co.tsv");
+    const readFileSync = fs.readFileSync;
+    const reading = t.mock.method(fs, "readFileSync", (file, ...args) => {
+      if (file === addition) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      return readFileSync(file, ...args);
+    });
+    // The merge runs in another process and can read the file, so a second
+    // addition would merge into the first as a re-evaluation.
+    await assert.rejects(syncKitToTracker({ ...kit }), /EIO/);
+    reading.mock.restore();
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    assert.deepEqual(await waiting(), ["001-retry-co.tsv"]);
+    assert.equal((await rows()).length, 0);
+
+    const { reportLink } = await syncKitToTracker({ ...kit });
+    assert.equal(reportLink, "reports/001-retry-co-2026-12-14.md");
+  });
+});
+
+test("an addition another merge takes while a kit is saved does not stop it", async (t) => {
+  const kit = { id: "kit-taken", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ additionsDir, rows }) => {
+    const addition = join(additionsDir, "001-retry-co.tsv");
+    const readFileSync = fs.readFileSync;
+    const reading = t.mock.method(fs, "readFileSync", (file, ...args) => {
+      if (file === addition) fs.rmSync(addition, { force: true });
+      return readFileSync(file, ...args);
+    });
+    await syncKitToTracker({ ...kit, id: "kit-next", company: "Other Co" });
+    assert.ok(reading.mock.calls.some(({ arguments: [file] }) => file === addition));
+    reading.mock.restore();
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /Other Co .*\| Applied \|/);
+  });
+});

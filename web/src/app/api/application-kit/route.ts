@@ -200,8 +200,8 @@ export function applicationDate(appliedAt: unknown) {
 /**
  * The tracker additions earlier saves of this kit left waiting. Such a save
  * wrote its report and its addition, then stopped before the merge took them.
- * A file that cannot be read is left to merge-tracker, which reports it. A
- * folder that cannot be listed throws: it may hold one of them.
+ * A folder that cannot be listed or a file that cannot be read throws: it may
+ * be one of them. A file gone since the listing was taken by another merge.
  */
 function waitingAdditions(additionsDir: string, id: string) {
   let files: string[] = [];
@@ -213,7 +213,11 @@ function waitingAdditions(additionsDir: string, id: string) {
   const waiting: { date: string; link: string }[] = [];
   for (const file of files) {
     let content = "";
-    try { content = fs.readFileSync(path.join(additionsDir, file), "utf8"); } catch {}
+    try {
+      content = fs.readFileSync(path.join(additionsDir, file), "utf8");
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err;
+    }
     const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
     const [, date, , , , , , report = "", notes = ""] = row.split("\t");
     const link = report.match(/^\[\d+\]\((reports\/[^/\\()]+\.md)\)$/)?.[1];
@@ -282,18 +286,19 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   };
 
   // Read before the tracker, so an addition another merge takes in between is
-  // seen in one of the two. A folder that cannot be listed stops only a kit with
-  // no row: saving it as new could repeat an addition that is waiting there.
+  // seen in one of the two. An addition that cannot be read stops only a kit with
+  // no row: saving it as new could repeat one that is waiting, and merge-tracker
+  // fails on a file it cannot read.
   const additionsDir = path.join(root, "batch", "tracker-additions");
   let waiting: ReturnType<typeof waitingAdditions> = [];
-  let listingError: unknown;
+  let additionsError: unknown;
   try {
     waiting = waitingAdditions(additionsDir, String(kit.id));
   } catch (err) {
-    listingError = err;
+    additionsError = err;
   }
   let selected = findRow();
-  if (!selected && listingError) throw listingError;
+  if (!selected && additionsError) throw additionsError;
   if (!selected && waiting.length) {
     // Finish the save that was cut short. A second report and addition would
     // merge as a re-evaluation of the first. An addition the merge refuses
