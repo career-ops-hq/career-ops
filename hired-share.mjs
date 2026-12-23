@@ -277,17 +277,23 @@ export function hiredRows(trackerText) {
   return out;
 }
 
+// The states that close an application: an Offer before one of them is not
+// the offer that led to a later hire.
+const CLOSED_STATES = new Set(['Rejected', 'Discarded', 'SKIP']);
+
 /**
  * Where "Time from first scan to offer" ends, from status-log.tsv: the day the
- * row moved to Offer, or the day it moved to Hired when the log has no dated
- * Offer move. The tracker's own Date is the evaluation date, often weeks
- * earlier. Null when the log does not show the current hire: its last entry
- * for the row is not the move to Hired (or the log has none), or that move and
- * every Offer move were set by hand or reconstructed (`backfill`).
+ * row moved to Offer, for the offer that led to its current hire. The tracker's
+ * own Date is the evaluation date, often weeks earlier. Null, so the tracker
+ * date is used as before, when the log cannot say: its last entry for the row
+ * is not the move to Hired (or the log has none), or no dated Offer move comes
+ * after the row last closed (Rejected, Discarded, SKIP). The Hired date is not
+ * used in its place, because the form asks for the offer.
  *
  * "Last" is in log order, the change `set-status --undo` would take back: a
  * status restored with `--on` can carry an earlier date than the change it
- * undid. The Offer is the latest by date.
+ * undid. The Offer is the latest by date, and a reconstructed (`backfill`) one
+ * does not count.
  *
  * @param {string} statusLogText
  * @param {number} num - Tracker row number, not the report number.
@@ -295,10 +301,29 @@ export function hiredRows(trackerText) {
  */
 export function offerDateFromStatusLog(statusLogText, num) {
   const entries = replayObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
-  const hire = entries.at(-1);
-  if (hire?.to !== 'Hired') return null;
-  const offer = entries.filter((o) => o.to === 'Offer' && o.dayMath).map((o) => o.date).sort().at(-1);
-  return offer ?? (hire.dayMath ? hire.date : null);
+  if (entries.at(-1)?.to !== 'Hired') return null;
+  const closedOn = entries.filter((o) => CLOSED_STATES.has(o.to)).map((o) => o.date).sort().at(-1) ?? '';
+  return entries.filter((o) => o.to === 'Offer' && o.dayMath && o.date > closedOn).map((o) => o.date).sort().at(-1) ?? null;
+}
+
+/**
+ * How many tracker rows carry tracker number `num`. status-log.tsv knows a row
+ * by its number only, so it cannot tell two rows that share one apart.
+ *
+ * @param {string} trackerText
+ * @param {number} num
+ * @returns {number}
+ */
+export function rowsWithNumber(trackerText, num) {
+  const lines = trackerText.split('\n');
+  const colmap = resolveColumns(lines);
+  let count = 0;
+  for (const line of lines) {
+    if (!line.startsWith('|') || isSeparatorRow(line) || isHeaderRow(line)) continue;
+    const row = parseTrackerRow(line, colmap);
+    if (row && Number(row.num) === Number(num)) count++;
+  }
+  return count;
 }
 
 /**
@@ -464,12 +489,15 @@ async function main() {
   if (!weeks) {
     const shPath = join(root, 'data', 'scan-history.tsv');
     const logPath = join(dirname(trackerPath), 'status-log.tsv');
-    // The log is optional: one that cannot be read leaves the tracker date.
+    // The log is optional: one that cannot be read, or a tracker number two
+    // rows share, leaves the tracker date.
     let offeredOn = null;
-    try {
-      if (existsSync(logPath)) offeredOn = offerDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num);
-    } catch (e) {
-      console.error(`Warning: cannot read ${logPath} (${e.message}); time to hire runs to the tracker date.`);
+    if (rowsWithNumber(tracker, hire.num) === 1) {
+      try {
+        if (existsSync(logPath)) offeredOn = offerDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num);
+      } catch (e) {
+        console.error(`Warning: cannot read ${logPath} (${e.message}); time to hire runs to the tracker date.`);
+      }
     }
     weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', offeredOn ?? hire.date) ?? '';
   }

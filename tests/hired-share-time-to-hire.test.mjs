@@ -25,13 +25,15 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 
 let roots = 0;
 // Row #4 carries report 12, so reading the log by report number finds nothing.
-function timeToHire({ log = null, logDir = false, evaluated = '2026-06-08', extra = [] } = {}) {
+function timeToHire({ log = null, logDir = false, shared = false, evaluated = '2026-06-08', extra = [] } = {}) {
   const root = join(tmp, `root-${roots++}`);
   mkdirSync(join(root, 'data'), { recursive: true });
   writeFileSync(join(root, 'data', 'applications.md'), [
     '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
     '|---|---|---|---|---|---|---|---|---|',
     `| 4 | ${evaluated} | Acme | Backend Engineer | 4.2/5 | Hired | ❌ | [12](../reports/012-acme.md) | |`,
+    // A second row with the same tracker number, which the log cannot tell apart.
+    ...(shared ? ['| 4 | 2026-06-09 | Globex | Data Engineer | 3.9/5 | Evaluated | ❌ | [13](../reports/013-globex.md) | |'] : []),
     '',
   ].join('\n'));
   writeFileSync(join(root, 'data', 'scan-history.tsv'), 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n'
@@ -64,8 +66,13 @@ test('the weeks run to the day the row moved to Offer', () => {
   assert.equal(timeToHire({ log: LOG }), '11 weeks');
 });
 
-test('without an Offer move, the weeks run to the day the row became Hired', () => {
-  assert.equal(timeToHire({ log: NO_OFFER }), '13 weeks');
+test('without a dated Offer move, the tracker date is used as before', () => {
+  // The form asks for the offer, so the day of the hire does not stand in for it.
+  assert.equal(timeToHire({ evaluated: '2026-07-13', log: NO_OFFER }), '6 weeks');
+});
+
+test('a tracker number two rows share leaves the tracker date', () => {
+  assert.equal(timeToHire({ evaluated: '2026-07-13', log: LOG, shared: true }), '6 weeks');
 });
 
 test('without a log, or with none for this row, the tracker date is used', () => {
@@ -83,32 +90,38 @@ test('--weeks still wins', () => {
 
 test('a corrected date replaces the logged one, and a retracted hire has none', () => {
   assert.equal(offerDateFromStatusLog(text([...LOG, ['4', '2026-08-18', 'Applied', 'Offer', 'correction', '']]), 4), '2026-08-18');
-  assert.equal(offerDateFromStatusLog(text([...NO_OFFER, ['4', '2026-08-24', 'Applied', 'Hired', 'correction', '']]), 4), '2026-08-24');
   assert.equal(offerDateFromStatusLog(text([...LOG, ['4', '2026-09-01', 'Hired', '-', 'correction', '']]), 4), null);
 });
 
-test('a reconstructed date is not trusted as the day of the hire', () => {
-  assert.equal(offerDateFromStatusLog('4\t2026-08-31\t-\tHired\tbackfill\t', 4), null);
+test('a reconstructed Offer is not trusted, and a reconstructed hire still counts as the hire', () => {
+  assert.equal(offerDateFromStatusLog(text([['4', '2026-08-20', 'Applied', 'Offer', 'backfill', ''], LOG[2]]), 4), null);
   assert.equal(offerDateFromStatusLog(text([LOG[1], ['4', '2026-08-31', 'Offer', 'Hired', 'backfill', '']]), 4), '2026-08-20');
 });
 
 test('a hire restored with an earlier date is still the current hire', () => {
   // Hired, then Interview by mistake, then Hired again with --on 2026-08-31.
   assert.equal(offerDateFromStatusLog(text([
-    ...NO_OFFER,
+    ...LOG,
     ['4', '2026-09-02', 'Hired', 'Interview', 'set-status', ''],
     ['4', '2026-08-31', 'Interview', 'Hired', 'set-status', ''],
-  ]), 4), '2026-08-31');
+  ]), 4), '2026-08-20');
 });
 
 test('a status log that cannot be read leaves the tracker date', () => {
   assert.equal(timeToHire({ evaluated: '2026-07-13', logDir: true }), '6 weeks');
 });
 
-test('a hire that was undone and set again by hand does not keep its first date', () => {
-  assert.equal(offerDateFromStatusLog(text([
-    ...NO_OFFER,
-    ['4', '2026-09-02', 'Hired', 'Interview', 'set-status', ''],
-    ['4', '2026-09-10', 'Interview', 'Hired', 'backfill', ''],
-  ]), 4), null);
+test('a row that is no longer Hired has no offer date', () => {
+  assert.equal(offerDateFromStatusLog(text([...LOG, ['4', '2026-09-02', 'Hired', 'Interview', 'set-status', '']]), 4), null);
+});
+
+test('an offer that closed before the hire is not the one that led to it', () => {
+  const reopened = [
+    ['4', '2026-08-01', 'Interview', 'Offer', 'set-status', ''],
+    ['4', '2026-08-05', 'Offer', 'Discarded', 'set-status', ''],
+    ['4', '2026-08-20', 'Discarded', 'Interview', 'set-status', ''],
+    ['4', '2026-09-10', 'Interview', 'Hired', 'set-status', ''],
+  ];
+  assert.equal(offerDateFromStatusLog(text(reopened), 4), null);
+  assert.equal(offerDateFromStatusLog(text([...reopened.slice(0, 3), ['4', '2026-09-01', 'Interview', 'Offer', 'set-status', ''], reopened[3]]), 4), '2026-09-01');
 });
