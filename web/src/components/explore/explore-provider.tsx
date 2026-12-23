@@ -24,7 +24,7 @@ import { isAbortError, isScannerMissing } from "@/lib/explore-error.mjs";
 import { postNdjsonXhr } from "@/lib/post-ndjson-xhr.mjs";
 import { settledExploreUrl } from "@/lib/explore-url.mjs";
 import { createRunOwner } from "@/lib/explore-run.mjs";
-import { durabilityNotice, holdSkipChain, queueInboxSkip } from "@/lib/inbox-skip-client.mjs";
+import { durabilityNotice, holdSkipChain, queueInboxSkip, reconcileSkipped } from "@/lib/inbox-skip-client.mjs";
 import { intlLocale, type T, type Vars } from "@/lib/i18n";
 
 export type ExploreMsg =
@@ -891,7 +891,28 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setError(isExploreMsg(snap.error) ? snap.error : typeof snap.error === "string" ? rawMsg(snap.error) : null);
     setScannerMissing(!!snap.scannerMissing);
     setAdded(new Set(Array.isArray(snap.added) ? snap.added : []));
-    setSkipped(new Set(Array.isArray(snap.skipped) ? snap.skipped : []));
+    const restoredSkipped = Array.isArray(snap.skipped) ? snap.skipped.filter((u): u is string => typeof u === "string") : [];
+    setSkipped(new Set(restoredSkipped));
+    // A Skip marker means the posting's row is closed in the pipeline. A row
+    // reopened outside Explore (the Inbox toggle, another tab, the file
+    // itself) is not skipped anymore, so a restored marker is kept only while
+    // a fresh pipeline read still answers it closed — otherwise its card stays
+    // hidden and skipOffer refuses the posting for the whole tab session. A
+    // read that fails keeps nothing hidden: an unverified marker must not hide
+    // a posting indefinitely.
+    if (restoredSkipped.length > 0) {
+      void fetch("/api/pipeline")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((d) => reconcileSkipped(restoredSkipped, (d as { inbox?: unknown } | null)?.inbox))
+        .then((keep) => {
+          setSkipped((current) => {
+            const next = new Set(current);
+            for (const url of restoredSkipped) if (!keep.has(url)) next.delete(url);
+            return next.size === current.size ? current : next;
+          });
+        });
+    }
     setAiTrace(Array.isArray(snap.aiTrace) ? snap.aiTrace : []);
     setAiCost(snap.aiCost ?? { searches: 0, candidates: 0, fetches: 0 });
     if (typeof snap.aiIntent === "string") setAiIntent(snap.aiIntent);

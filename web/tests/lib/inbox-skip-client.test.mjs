@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxSkipActions, durabilityNotice, holdSkipChain, queueInboxSkip, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
+import { createInboxSkipActions, durabilityNotice, holdSkipChain, queueInboxSkip, reconcileSkipped, reportSkipRejections, restoreSkippedUrls } from "../../src/lib/inbox-skip-client.mjs";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 test("a failed skip is reported before the rest of the batch settles", async () => {
   let release;
@@ -224,4 +227,35 @@ test("a durability warning becomes one sentence the callers show beside the comm
     durabilityNotice("EIO: i/o error, fsync"),
     "The row changed, but the pipeline file could not be synced to disk: EIO: i/o error, fsync",
   );
+});
+
+test("a restored Skip marker stays only while the pipeline still holds its row closed", () => {
+  const closedRow = "https://example.com/fixture-closed";
+  const reopenedRow = "https://example.com/fixture-reopened";
+  const goneRow = "https://example.com/fixture-gone";
+  const kept = reconcileSkipped([closedRow, reopenedRow, goneRow], [
+    { url: closedRow, done: true },
+    { url: reopenedRow, done: false },
+  ]);
+  assert.deepEqual([...kept], [closedRow]);
+});
+
+test("a marker matches the row's stored URL spelling, as the writer matches it", () => {
+  const plain = "https://example.com/fixture-[bracket]";
+  const stored = "https://example.com/fixture-\\[bracket\\]";
+  assert.deepEqual([...reconcileSkipped([plain], [{ url: stored, done: true }])], [plain]);
+});
+
+test("a pipeline read that gave no list keeps nothing hidden", () => {
+  const url = "https://example.com/fixture-closed";
+  assert.equal(reconcileSkipped([url], null).size, 0);
+  assert.equal(reconcileSkipped([url], undefined).size, 0);
+  assert.equal(reconcileSkipped([url], []).size, 0);
+  assert.equal(reconcileSkipped([url], [{ url, done: true }]).has(url), true);
+});
+
+test("Explore restores Skip markers through that reconciliation", () => {
+  const provider = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/components/explore/explore-provider.tsx"), "utf8");
+  assert.match(provider, /fetch\("\/api\/pipeline"\)/);
+  assert.match(provider, /reconcileSkipped\(restoredSkipped,/);
 });

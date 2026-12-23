@@ -147,3 +147,37 @@ export function holdSkipChain(chains, key) {
   void tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
   return { release: () => release(), ready: previous };
 }
+
+/**
+ * The restored Skip markers the pipeline still holds closed.
+ *
+ * Explore hides a card by its Skip marker, and a marker means one thing: the
+ * posting's pipeline row is closed. A row reopened outside Explore (the Inbox
+ * toggle, another tab, an edit of pipeline.md) is not skipped anymore, so a
+ * marker restored from sessionStorage would keep that card hidden and
+ * skipOffer would refuse the posting for the rest of the tab session. Restore
+ * keeps only the markers a fresh pipeline read still answers closed.
+ *
+ * `inbox` is the /api/pipeline inbox list ({ url, done }): its url is the cell
+ * as stored, so the markdown escapes are undone before the match, the way
+ * lib/inbox-skip.mjs matches a row (a Skip wrote the same URL the offer
+ * named). A read that gave no list keeps nothing hidden: an unverifiable
+ * marker must not hide a posting indefinitely.
+ *
+ * @param {unknown} urls the restored markers (offer URLs)
+ * @param {unknown} inbox the inbox rows from /api/pipeline
+ * @returns {Set<string>} the markers to keep
+ */
+export function reconcileSkipped(urls, inbox) {
+  const closed = new Set();
+  for (const row of Array.isArray(inbox) ? inbox : []) {
+    if (!row || row.done !== true || typeof row.url !== "string" || row.url === "") continue;
+    closed.add(row.url);
+    closed.add(row.url.replace(/\\([\\[\]])/g, "$1"));
+  }
+  const keep = new Set();
+  for (const url of Array.isArray(urls) ? urls : []) {
+    if (typeof url === "string" && closed.has(url)) keep.add(url);
+  }
+  return keep;
+}
