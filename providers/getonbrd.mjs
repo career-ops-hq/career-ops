@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { resolvePageBound } from './_page-bound.mjs';
 
 // Get on Board provider — board-wide category feeds
 // (https://www.getonbrd.com/api/v0/categories/{category}/jobs). Public,
@@ -89,10 +90,8 @@ function assertGetonbrdUrl(url) {
 }
 
 /** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+function resolveMaxPages(entry, ctx) {
+  return resolvePageBound(entry, ctx, { defaultMax: DEFAULT_MAX_PAGES, cap: MAX_PAGES_CAP });
 }
 
 /**
@@ -188,11 +187,7 @@ export default {
     // one, and verify-portals passes 1 to read a single page per category. It was
     // ignored here, so a health probe walked 3 pages per category (up to 12
     // categories) instead of one.
-    const entryMaxPages = resolveMaxPages(entry);
-    const probeMaxPages = Number(ctx?.maxPages);
-    const maxPages = Number.isInteger(probeMaxPages) && probeMaxPages > 0
-      ? Math.min(entryMaxPages, probeMaxPages)
-      : entryMaxPages;
+    const maxPages = resolveMaxPages(entry, ctx);
     const fallbackCompany = entry?.name;
     const out = [];
     // A posting can appear under several categories; first sighting wins so the

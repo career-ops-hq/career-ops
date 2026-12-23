@@ -15,6 +15,7 @@
 import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
+import { resolvePageBound } from './_page-bound.mjs';
 
 // ~20 postings/page → 30 pages covers 600 postings; tenants bigger than that
 // are rare on iCIMS and a reverse scan only needs the fresh slice anyway.
@@ -140,13 +141,16 @@ export function movedIcimsOrigin(origin, location) {
  */
 async function fetchPortal(origin, entry, ctx, hops = 0) {
   const all = [];
+  // The entry's own max_pages and a caller's bound both narrow the walk; the
+  // constant is only the default.
+  const maxPages = resolvePageBound(entry, ctx, { defaultMax: ICIMS_MAX_PAGES });
   let prevFirstUrl = null;
   // Distinguishes "walked the whole board" from "stopped at the page cap".
   // Exhausting the cap silently would drop every later posting and look
   // identical to a complete board — the same failure mode the Workday
   // truncation tag exists to prevent.
   let reachedEnd = false;
-  for (let pageNum = 0; pageNum < ICIMS_MAX_PAGES; pageNum++) {
+  for (let pageNum = 0; pageNum < maxPages; pageNum++) {
     if (pageNum > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
     let html;
     try {
