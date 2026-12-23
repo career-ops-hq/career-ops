@@ -578,35 +578,42 @@ const REGION_SEATS = [
     RS: 'porto alegre', SE: 'aracaju', TO: 'palmas',
   },
 ];
-// The names of those countries' regions, as a board prints them between the city and
-// the code: "Firenze, Toscana, FI", "Aarau, Kanton Aargau, AG". A canton with its
-// city's own name needs no entry.
-const SEAT_REGION_NAMES = ('abruzzo|basilicata|calabria|campania|emilia romagna|friuli venezia giulia|lazio|latium'
-  + '|liguria|lombardia|lombardy|marche|molise|piemonte|piedmont|puglia|apulia|sardegna|sardinia|sicilia|sicily|toscana'
-  + '|tuscany|trentino|alto adige|south tyrol|sudtirol|suedtirol|umbria|valle d aosta|aosta valley|veneto'
-  + '|aargau|basel landschaft|baselland|graubunden|graubuenden|grisons|thurgau'
-  + '|amazonas|bahia|minas gerais|parana|pernambuco|rio grande do sul|rondonia|sergipe|tocantins').split('|');
+// The names of each country's regions, in the order of REGION_SEATS, as a board prints
+// them between the city and the code: "Firenze, Toscana, FI", "Aarau, Kanton Aargau,
+// AG". A canton with its city's own name needs no entry.
+const SEAT_REGION_NAMES = [
+  'abruzzo|basilicata|calabria|campania|emilia romagna|friuli venezia giulia|lazio|latium|liguria|lombardia'
+  + '|lombardy|marche|molise|piemonte|piedmont|puglia|apulia|sardegna|sardinia|sicilia|sicily|toscana|tuscany'
+  + '|trentino|alto adige|south tyrol|sudtirol|suedtirol|umbria|valle d aosta|aosta valley|veneto',
+  'aargau|basel landschaft|baselland|graubunden|graubuenden|grisons|thurgau',
+  'amazonas|bahia|minas gerais|parana|pernambuco|rio grande do sul|rondonia|sergipe|tocantins',
+].map((names) => names.split('|'));
 // "St.Gallen", "Saint-Gallen" and "L’Aquila" without their punctuation.
 const plainName = (text) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 // The same for a part of an address, without its work mode and postcode: "50123
 // Firenze (Hybrid)", "CH-3011 Bern", "40010-000 Salvador".
 const plainPlace = (part) => plainName(withoutWorkModeWords(part)).replace(/^(?:[a-z]{1,2} )?\d{4,5}(?: \d{3})? | \d{4,5}(?: \d{3})?$/g, '');
+// Each code's cities, one entry per country: FR is Frosinone in Italy and Fribourg in
+// Switzerland, and neither city is a region of the other's.
 const SEATS_BY_CODE = new Map();
-for (const [code, names] of REGION_SEATS.flatMap(Object.entries)) {
-  const seats = SEATS_BY_CODE.get(code) ?? new Set();
-  for (const name of names.split('|').flatMap(locationNameVariants)) seats.add(plainName(name));
-  SEATS_BY_CODE.set(code, seats);
-}
+REGION_SEATS.forEach((codes, country) => {
+  for (const [code, names] of Object.entries(codes)) {
+    const cities = names.split('|').flatMap(locationNameVariants).map(plainName);
+    const entry = { cities, regions: [...cities, ...SEAT_REGION_NAMES[country]] };
+    SEATS_BY_CODE.set(code, [...(SEATS_BY_CODE.get(code) ?? []), entry]);
+  }
+});
 // Whether the code after this text is the region of the city it names: "Firenze, FI",
 // "Firenze, Toscana, FI", "Genève, Canton of Geneva, GE". The city has to be the whole
 // address. With another place beside it ("Helsinki, FI, Firenze, FI", "Bern, Ghent, BE")
 // the code can be the country, and it stays one.
 function isOwnRegionCode(head, code) {
-  const seats = SEATS_BY_CODE.get(code);
-  if (!seats) return false;
+  const entries = SEATS_BY_CODE.get(code);
+  if (!entries) return false;
   const [city, region = '', ...more] = placeParts(head).map(plainPlace);
-  if (more.length || !seats.has(city)) return false;
-  return !region || [...seats, ...SEAT_REGION_NAMES].some(name => ` ${region} `.includes(` ${name} `));
+  if (more.length) return false;
+  return entries.some(({ cities, regions }) => cities.includes(city)
+    && (!region || regions.some((name) => ` ${region} `.includes(` ${name} `))));
 }
 function foreignSlotEvidence(slot, code) {
   const head = placeParts(slot.head);

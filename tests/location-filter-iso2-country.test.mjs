@@ -67,6 +67,12 @@ const PLACES = [
   ['Fribourg, Lyon, FR', 'France'],
   ['Rue de Fribourg, FR', 'France'],
   ['Rue de Fribourg, Colmar, FR', 'France'],
+  // The city or region of another country that has the same code is another place too.
+  ['Frosinone, Fribourg, FR', 'France'],
+  ['Fribourg, Frosinone, FR', 'France'],
+  ['Firenze, Bahia, FI', 'Finland'],
+  ['Bern, Toscana, BE', 'Belgium'],
+  ['Salvador, Aargau, BA', 'Bosnia & Herzegovina'],
   ['Remote, FR', 'France'],
   ['Hybrid, UK', 'United Kingdom'],
   ['Austin, TX; Remote, FR', 'France'],
