@@ -37,13 +37,13 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
-  extractReqNumber, extractCellUrl, isUnsetUrlCell, splitTrackerCells,
+  extractCellUrl, splitTrackerCells,
 } from './tracker-parse.mjs';
 import {
-  CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
-  resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+  CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
-import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
+import { normalizeUrl } from './url-key.mjs';
+import { createTrackerIdentity, isBlindRow, reqNumsConflict, roleKey } from './lib/tracker-identity.mjs';
 import { checkTrackerSync } from './tracker-sync-check.mjs';
 import { normalizeStatus } from './followup-cadence.mjs';
 import { checkFollowupsSchema } from './stats.mjs';
@@ -205,96 +205,52 @@ for (const e of entries) {
 if (badStatuses === 0) ok('All statuses are canonical');
 
 // --- Check 2: Duplicates ---
-const companyRoleMap = new Map();
-const roleMap = new Map();
+// Row identity is lib/tracker-identity.mjs, shared with merge-tracker.mjs and
+// dedup-tracker.mjs. This check only warns, so it groups at role tolerance
+// `folded`, which also ignores punctuation, and flags a pair unless it is
+// proven to be two openings: distinct requisition IDs, two posting URLs that
+// name different postings, or two different pasted JDs. A missing one proves nothing. An
+// unreadable report reads as "no URL", so the pair still warns.
+const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
+const identity = createTrackerIdentity({ reportsRoot: REPORTS_ROOT, unreadableReportIsUnknown: true })
+  .snapshot({ viaColumn: COLMAP.via != null });
+const DUPLICATE_HINT = "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct";
+const openingGroups = new Map();
+const roleBuckets = new Map();
 let dupes = 0;
 for (const e of entries) {
-  // Unicode-aware (#2393): an [a-z0-9] strip erases non-Latin scripts outright,
-  // so every Japanese company and every Japanese role keyed to '' and unrelated
-  // rows were reported as "possible duplicates".
-  // Company '?' (unknown end employer, #1596) means company+role alone cannot
-  // tell two postings apart: fold in Via (the agency), the only field that
-  // separates genuinely different anonymous openings.
-  const key = String(e.company || '').trim() === '?'
-    ? normalizeTextKey(e.company) + '::' + normalizeTextKey(e.role) + '::' + normalizeTextKey(e.via)
-    : normalizeTextKey(e.company) + '::' + normalizeTextKey(e.role);
-  if (!companyRoleMap.has(key)) companyRoleMap.set(key, []);
-  companyRoleMap.get(key).push(e);
-  if (String(e.company || '').trim() !== '?') {
-    const roleKey = normalizeTextKey(e.role);
-    const companyKey = normalizeTextKey(e.company);
-    const tokens = normalizeTextKey(e.company, ' ').split(' ').filter(Boolean);
-    if (!roleMap.has(roleKey)) roleMap.set(roleKey, new Map());
-    const buckets = roleMap.get(roleKey);
-    const bucketKey = companyKey.slice(0, MIN_STEM_CHARS);
-    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
-    buckets.get(bucketKey).push({ entry: e, companyKey, tokens });
+  const key = identity.openingKey(e, 'folded');
+  if (!openingGroups.has(key)) openingGroups.set(key, []);
+  openingGroups.get(key).push(e);
+  if (!isBlindRow(e)) {
+    const bucket = roleKey(e.role, 'folded') + '::' + identity.bucketKey(e);
+    if (!roleBuckets.has(bucket)) roleBuckets.set(bucket, []);
+    roleBuckets.get(bucket).push(e);
   }
 }
-// Two rows are different openings when they carry distinct requisition IDs,
-// or two posting URLs that name different postings: the rule dedup-tracker.mjs
-// applies before it keeps both rows. A row's posting URL is its URL cell, or
-// else its report's **URL:** header (the default tracker has no URL cell). A
-// missing ID or URL is not enough to rule out a duplicate.
-const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
-const postingUrls = new Map();
-function postingUrl(e) {
-  if (!isUnsetUrlCell(e.url)) return e.url;
-  if (!postingUrls.has(e.report)) {
-    let url = '';
-    try {
-      url = reportUrlToken(containedReportFile(e.report, REPORTS_ROOT));
-    } catch {
-      // Unreadable report: no URL is known, so the pair still warns.
-    }
-    postingUrls.set(e.report, url);
-  }
-  return postingUrls.get(e.report);
-}
-function distinctOpenings(a, b) {
-  const reqA = extractReqNumber(a.notes);
-  const reqB = extractReqNumber(b.notes);
-  if (reqA && reqB && reqA !== reqB) return true;
-  return postingUrlRelation(postingUrl(a), postingUrl(b)) === 'distinct';
-}
-for (const [key, group] of companyRoleMap) {
-  if (group.length > 1) {
-    let hasPossibleDuplicate = false;
-
-    for (let i = 0; i < group.length && !hasPossibleDuplicate; i++) {
-      for (let j = i + 1; j < group.length; j++) {
-        if (!distinctOpenings(group[i], group[j])) {
-          hasPossibleDuplicate = true;
-          break;
-        }
-      }
-    }
-
-    if (hasPossibleDuplicate) {
-      warn(`Possible duplicates: ${group.map(e => `#${e.num}`).join(', ')} (${group[0].company} — ${group[0].role})`,
-        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct");
-      dupes++;
-    }
+for (const group of openingGroups.values()) {
+  if (group.length < 2) continue;
+  // Only rows in at least one unproven pair: a row whose req ID or URL sets it
+  // apart from every other row in the group is not a possible duplicate.
+  const flagged = group.filter((a) => group.some(b => b !== a && !identity.distinctOpenings(a, b)));
+  if (flagged.length > 0) {
+    warn(`Possible duplicates: ${flagged.map(e => `#${e.num}`).join(', ')} (${flagged[0].company} — ${flagged[0].role})`, DUPLICATE_HINT);
+    dupes++;
   }
 }
-// Exact groups above retain their existing warnings. Compare different company
-// keys pairwise as well: corporate-form twins otherwise never meet (#4421).
-// Do not cluster these matches: "Acme" matches both "Acme Solutions" and
-// "Acme Technologies", but the latter two must never be reported as one group.
-// The matcher guarantees matching names share this normalized prefix.
-// Cache keys and tokens once per row, then compare only within that bucket.
-for (const group of [...roleMap.values()].flatMap(buckets => [...buckets.values()])) {
+// The groups above hold one company key each. Corporate-form twins ("Acme" and
+// "Acme Technologies") never meet there (#4421), so compare them pairwise
+// within a role and company-stem bucket. Do not cluster these matches: "Acme"
+// matches both "Acme Solutions" and "Acme Technologies", but the latter two
+// must never be reported as one group.
+for (const group of roleBuckets.values()) {
   for (let i = 0; i < group.length; i++) {
     for (let j = i + 1; j < group.length; j++) {
-      const left = group[i];
-      const right = group[j];
-      if (left.companyKey === right.companyKey
-          || !corporateFormTokensMatch(left.tokens, right.tokens)) continue;
-      const a = left.entry;
-      const b = right.entry;
-      if (distinctOpenings(a, b)) continue;
-      warn(`Possible duplicates: #${a.num}, #${b.num} (${a.company} — ${a.role})`,
-        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct");
+      const a = group[i];
+      const b = group[j];
+      if (identity.companyKey(a).key === identity.companyKey(b).key) continue;
+      if (!identity.sameEmployer(a, b) || identity.distinctOpenings(a, b)) continue;
+      warn(`Possible duplicates: #${a.num}, #${b.num} (${a.company} — ${a.role})`, DUPLICATE_HINT);
       dupes++;
     }
   }
@@ -624,21 +580,31 @@ for (const e of entries) {
 // it never got told about (geo_blocker, uygun değil) and drift from Check 1.
 const isNeverSubmitted = (status) => normalizeStatus(String(status || '')) === 'skip';
 const normalizeChannel = (v) => normalizeVia(v ?? '') || 'direct';
-const channelsByRole = new Map();
+// Company and role group through the same opening key Check 2 uses. Within a
+// group, two different job IDs are two jobs, not a double submission. Two
+// different URLs or pasted JDs are not that proof: an agency's repost of a
+// direct listing has its own, and that pair is what this check exists for.
+const rowsByRole = new Map();
 for (const e of entries) {
   const company = String(e.company || '').trim();
-  if (!company || company === '?') continue;
+  if (!company || isBlindRow(e)) continue;
   if (isNeverSubmitted(e.status)) continue;
-  const key = `${company.toLowerCase()}::${String(e.role || '').trim().toLowerCase()}`;
-  if (!channelsByRole.has(key)) channelsByRole.set(key, new Map());
-  const channels = channelsByRole.get(key);
-  const norm = normalizeChannel(e.via);
-  if (!channels.has(norm)) channels.set(norm, { raw: String(e.via || '').trim() || '—', num: e.num });
+  const key = identity.openingKey(e, 'folded');
+  if (!rowsByRole.has(key)) rowsByRole.set(key, []);
+  rowsByRole.get(key).push(e);
 }
-for (const [key, vias] of channelsByRole) {
-  if (vias.size > 1) {
-    const list = [...vias.values()];
-    warn(`Cross-channel duplicate — ${key.replace('::', ' / ')} reached via ${list.map(v => v.raw).join(' AND ')} (rows ${list.map(v => `#${v.num}`).join(', ')}) — double-submission risk, resolve by hand`,
+for (const rows of rowsByRole.values()) {
+  const channels = new Map();
+  for (const a of rows) {
+    const norm = normalizeChannel(a.via);
+    const doubled = rows.some(b => normalizeChannel(b.via) !== norm && !reqNumsConflict(a, b));
+    if (doubled && !channels.has(norm)) {
+      channels.set(norm, { raw: String(a.via || '').trim() || '—', num: a.num, label: `${String(a.company).trim()} / ${String(a.role || '').trim()}` });
+    }
+  }
+  if (channels.size > 1) {
+    const list = [...channels.values()];
+    warn(`Cross-channel duplicate — ${list.map(v => `#${v.num} ${v.label} via ${v.raw}`).join(' AND ')} — double-submission risk, resolve by hand`,
          "apply through one channel and mark the other row SKIP with node set-status.mjs <report#|company> SKIP (a SKIP row is not counted as a channel)");
     viaIssues++;
   }

@@ -841,7 +841,7 @@ export function linkedReportNumbers(reportCell, notesCell) {
  *
  * Customized trackers with no dedicated Report column embed the link in Notes
  * prose instead — the layout merge-tracker.mjs learned to read in 8668ac1, via
- * its own `extractReportNum(reportStr, notesStr)`. set-status.mjs read only the
+ * `reportNumOf(reportStr, notesStr)` (lib/tracker-identity.mjs). set-status.mjs read only the
  * Report cell, so `--report N` could not find a row merge-tracker had linked
  * happily (#3075).
  *
