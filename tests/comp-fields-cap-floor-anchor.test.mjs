@@ -62,6 +62,8 @@ test('a cap said of the pay is still a cap', () => {
     // The code between the figure and its label is cut before the label is read.
     '150000 (USD) maximum', '$150,000 (USD) max', '€150,000 (euros) maximum',
     // What follows does not change it.
+    // However many pay words stand between them.
+    `up to a ${'competitive attractive '.repeat(8)}base salary of $150,000`,
     'up to $150,000 + equity', 'up to $150,000, 5+ years', 'Base up to $150k, work from home',
   ]) assert.deepEqual(read(text), cap(150000), text);
 });
@@ -73,9 +75,15 @@ test('a floor said of the pay is still a floor', () => {
     'from a yearly base of $120,000', '120,000 euros minimum', '120,000 euros (min)', '$120,000 minimum. 10% bonus',
     '$120,000 a year minimum', '$120,000 yearly minimum', 'Starting at a guaranteed base salary of $120,000',
     '$120,000 minimum', '$120,000 per year (min)', '$120,000+', '$120,000+ per year', '$120k +',
-    '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', '$120k + doe', '$120k + A YEAR',
+    '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', '$120,000+DOE', '$120k + doe', '$120k + A YEAR',
     '$120,000 a year+', '$120,000 a year +', '120,000 USD+', '120000 (USD)+', '120000 (USD) minimum', 'USD 120,000+', '$120,000+ equity', 'From $120,000, up to 25 days holiday',
   ]) assert.deepEqual(read(text), floor(120000), text);
+});
+
+test('a shorter period after a plus is the figure\'s own only when nothing follows it', () => {
+  assert.deepEqual(read('$5,000 + a month'), floor(60000));
+  assert.deepEqual(read('$5,000 + a month, paid weekly'), floor(60000));
+  assert.deepEqual(read('$5,000 + a month of leave'), exact(60000));
 });
 
 test('the pay record keeps both sides, so a floor above the pay is a clear no', () => {
