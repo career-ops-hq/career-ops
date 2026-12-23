@@ -13,7 +13,8 @@ import { ATS_LABEL, ATS_SOURCES, SAVED_BOARDS_LABEL, SAVED_BOARDS_SOURCE, type A
 import { mergeScanResults, timedOutMessage } from "./scan-merge.mjs";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { scannerArgs } from "./scan-args.mjs";
-import { mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage } from "./saved-boards.mjs";
+import { stopChildOn } from "./child-stop.mjs";
+import { datedOffers, mergeSavedBoardsSummary, offersFromReceipt, runSavedBoardsScan, savedBoardsArgs, savedBoardsCoverage } from "./saved-boards.mjs";
 
 export type { DiscoveredOffer, ScanEvent, AtsSource } from "@/lib/explore";
 export { ATS_SOURCES } from "@/lib/explore";
@@ -225,47 +226,18 @@ function runScanner(
 
     // A broad ATS sweep can legitimately outlast the default budget (the scanner
     // probes every company in a source, not just --limit of them). Extend it in
-    // config/profile.yml via scan.timeout_seconds. If our own timer fires, remember
-    // it so the caller can say so honestly (and the scanner flushes the
-    // matches found so far as a partial --json result on SIGTERM).
-    let timedOut = false;
-    let hardKiller: ReturnType<typeof setTimeout> | undefined;
+    // config/profile.yml via scan.timeout_seconds. If our own timer fires, the
+    // guard remembers it so the caller can say so honestly (and the scanner
+    // flushes the matches found so far as a partial --json result on SIGTERM).
+    // The guard also stops the child when the browser leaves (the route aborts).
+    const guard = stopChildOn(child, { timeoutMs, signal });
     let settled = false;
     const settle = (run: ScannerRun) => {
       if (settled) return;
       settled = true;
-      clearTimeout(killer);
-      if (hardKiller) clearTimeout(hardKiller);
-      signal?.removeEventListener("abort", stop);
+      guard.dispose();
       resolve(run);
     };
-
-    // SIGTERM, then SIGKILL after a grace period: if the child can't flush its
-    // partial JSON and exit, force it so a wedged scan can't hold the request
-    // open to the route's maxDuration.
-    const stop = () => {
-      if (hardKiller) return;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* ignore */
-      }
-      hardKiller = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-      }, 5_000);
-    };
-    const killer = setTimeout(() => {
-      timedOut = true;
-      stop();
-    }, timeoutMs);
-    // The browser left (the route aborts): stop the child instead of letting it
-    // run on to its deadline.
-    signal?.addEventListener("abort", stop, { once: true });
-    if (signal?.aborted) stop();
 
     // Live progress (atsStart / progress / atsDone) — in --json mode these human
     // lines arrive on STDERR; in legacy mode on STDOUT (handled inside handleLine).
@@ -371,16 +343,16 @@ function runScanner(
     });
 
     child.on("error", (e) => {
-      settle({ json: null, timedOut, failed: e instanceof Error ? e.message : "scanner failed to start" });
+      settle({ json: null, timedOut: guard.timedOut(), failed: e instanceof Error ? e.message : "scanner failed to start" });
     });
     child.on("close", () => {
       if (useJson) {
         const j = parseScanJsonStdout(jsonOut) as ScanJson | null;
-        settle({ json: j && Array.isArray(j.offers) ? j : null, timedOut });
+        settle({ json: j && Array.isArray(j.offers) ? j : null, timedOut: guard.timedOut() });
         return;
       }
       if (outBuf.trim()) handleLine(outBuf);
-      settle({ json: null, timedOut });
+      settle({ json: null, timedOut: guard.timedOut() });
     });
   });
 }
@@ -476,7 +448,7 @@ export function scannerListsOffers(): boolean {
   }
 }
 
-type SavedBoardsRun = { offers: DiscoveredOffer[]; coverage: ReturnType<typeof savedBoardsCoverage> | null };
+type SavedBoardsRun = { offers: DiscoveredOffer[]; coverage: ReturnType<typeof savedBoardsCoverage> | null; droppedNoDate: number };
 
 /**
  * The saved-boards source (#9444): scan.mjs in a dry run over the enabled
@@ -509,21 +481,23 @@ async function runSavedBoards(
         : run.failed || NO_OUTPUT;
       onEvent({ kind: "log", line: `${SAVED_BOARDS_LABEL}: ${why}` });
       onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: boards.length });
-      return { offers: [], coverage: null };
+      return { offers: [], coverage: null, droppedNoDate: 0 };
     }
     const roleTargets = loadProfileTargets();
-    const offers = (offersFromReceipt(run.receipt) as DiscoveredOffer[]).map((o) => ({
+    // The ATS path's date rule: no undated posting in a "Posted within" search.
+    const { offers: dated, droppedNoDate } = datedOffers(offersFromReceipt(run.receipt) as DiscoveredOffer[]);
+    const offers = dated.map((o) => ({
       ...o,
       matchedKeyword: firstMatch(o.title, filters.positive),
       ...fitField(o.title, roleTargets),
     }));
     const coverage = savedBoardsCoverage(run.receipt);
     onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: coverage.unreachable });
-    return { offers, coverage };
+    return { offers, coverage, droppedNoDate };
   } catch (err) {
     onEvent({ kind: "log", line: `${SAVED_BOARDS_LABEL}: ${err instanceof Error ? err.message : "scan failed"}` });
     onEvent({ kind: "atsDone", ats: SAVED_BOARDS_SOURCE, unreachable: boards.length });
-    return { offers: [], coverage: null };
+    return { offers: [], coverage: null, droppedNoDate: 0 };
   } finally {
     if (tempPortals) cleanupTempPortals(tempPortals);
   }
@@ -573,7 +547,7 @@ export async function runExploreDiscovery(
 
   // No ATS summary means no ATS source finished: name them all as incomplete.
   const atsBase = atsSummary ?? { kind: "summary" as const, companiesScanned: 0, unreachable: 0, matches: 0, incomplete: [...filters.ats] };
-  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, matches: offers.length, sourceId: SAVED_BOARDS_SOURCE }) as ScanEvent);
+  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, matches: offers.length, sourceId: SAVED_BOARDS_SOURCE, droppedNoDate: saved.droppedNoDate }) as ScanEvent);
   // After the summary, as runDiscovery sends it: the client keeps any offers
   // and shows the ATS problem beside them.
   if (atsError) onEvent({ kind: "error", message: atsError });

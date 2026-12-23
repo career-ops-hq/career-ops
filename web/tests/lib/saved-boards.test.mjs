@@ -13,6 +13,7 @@ import { loadYaml } from "../../src/lib/core/yaml-document.mjs";
 import { serializePortals } from "../../src/lib/core/portals-serialize.mjs";
 import {
   coreProviderIds,
+  datedOffers,
   enabledSavedBoards,
   mergeSavedBoardsSummary,
   offersFromReceipt,
@@ -182,6 +183,25 @@ test("a failed or partly read board makes the saved boards incomplete", () => {
   assert.deepEqual(savedBoardsCoverage(null), { companiesScanned: 0, unreachable: 0, incomplete: false });
 });
 
+test("an undated saved-board posting is left out of a Posted-within search and counted", () => {
+  const offers = offersFromReceipt({
+    added_offers: [
+      { url: "https://x.test/1", company: "Acme", title: "Dated", posted_at: "2026-12-20", source: "greenhouse-api" },
+      { url: "https://x.test/2", company: "Acme", title: "Undated", posted_at: null, source: "greenhouse-api" },
+      { url: "https://x.test/3", company: "Acme", title: "Misread", posted_at: "Dec 20", source: "greenhouse-api" },
+    ],
+  });
+  const { offers: kept, droppedNoDate } = datedOffers(offers);
+  assert.deepEqual(kept.map((o) => o.title), ["Dated"]);
+  assert.equal(droppedNoDate, 2);
+  // The count joins the ATS one, so Explore explains the skip instead of saying "all caught up".
+  const base = { kind: "summary", companiesScanned: 10, unreachable: 0, matches: 1, postingsDroppedNoDate: 3 };
+  const merged = mergeSavedBoardsSummary(base, { coverage: { companiesScanned: 1, unreachable: 0, incomplete: false }, matches: 1, sourceId: "portals", droppedNoDate });
+  assert.equal(merged.postingsDroppedNoDate, 5);
+  const none = mergeSavedBoardsSummary({ ...base, postingsDroppedNoDate: undefined }, { coverage: null, matches: 1, sourceId: "portals" });
+  assert.equal(none.postingsDroppedNoDate, undefined);
+});
+
 test("one summary covers both sources and keeps the ATS health signals", () => {
   const ats = { kind: "summary", companiesScanned: 100, unreachable: 2, matches: 7, capHit: true, datasetStatus: { lever: "ok" }, companiesAvailable: 900 };
   assert.deepEqual(
@@ -322,10 +342,12 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /if \(!boards\.length\) return runDiscovery\(filters, onEvent, signal\);/);
   assert.match(scan, /\}, signal\)\.catch\(/, "the combined run hands its signal to the ATS run");
   assert.equal((scan.match(/roleTargets, signal\)/g) || []).length, 2, "every ATS child gets the signal");
-  assert.match(scan, /signal\?\.addEventListener\("abort", stop, \{ once: true \}\);/);
-  assert.match(scan, /signal\?\.removeEventListener\("abort", stop\);/);
+  // stopChildOn's behaviour is tested in child-stop.test.mjs; each ATS child goes through it.
+  assert.match(scan, /const guard = stopChildOn\(child, \{ timeoutMs, signal \}\);/);
+  assert.match(scan, /guard\.dispose\(\);/);
   // The count is the unique offers both sources returned, with or without an ATS summary.
   assert.match(scan, /matches: offers\.length, sourceId: SAVED_BOARDS_SOURCE/);
+  assert.match(scan, /datedOffers\(offersFromReceipt\(run\.receipt\)/, "saved-board offers pass the ATS date rule");
   assert.match(scan, /src\.includes\("added_offers"\) && src\.includes\("'--core-only'"\)/, "an older scan.mjs that would refuse --core-only gets no saved boards");
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");

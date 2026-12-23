@@ -138,6 +138,22 @@ export function offersFromReceipt(receipt) {
   return offers;
 }
 
+/**
+ * The offers Explore's "Posted within" window can vouch for. scan.mjs's
+ * --since lets an undated posting through (it never penalizes missing data),
+ * but the ATS path drops one, so a recent search never lists a posting with no
+ * evidence that it is recent. The dropped count feeds the summary's
+ * postingsDroppedNoDate, which Explore already explains.
+ *
+ * @template {{ postedAt: string }} T
+ * @param {T[]} offers offersFromReceipt output.
+ * @returns {{ offers: T[], droppedNoDate: number }}
+ */
+export function datedOffers(offers) {
+  const dated = offers.filter((o) => ISO_DAY.test(o.postedAt));
+  return { offers: dated, droppedNoDate: offers.length - dated.length };
+}
+
 /** The receipt error scan.mjs adds when a local parser failed and the API
  *  fallback then read the board: that board was read. */
 const RECOVERED_BY_FALLBACK = /^local parser failed, used API fallback/;
@@ -195,12 +211,12 @@ export function savedBoardsCoverage(receipt) {
  * still gets the single summary it reads (a second one would overwrite it).
  *
  * @param {Record<string, any> | null} atsSummary The ATS summary, or null when the ATS run sent none.
- * @param {{ coverage: ReturnType<typeof savedBoardsCoverage> | null, matches: number, sourceId: string }} saved
+ * @param {{ coverage: ReturnType<typeof savedBoardsCoverage> | null, matches: number, sourceId: string, droppedNoDate?: number }} saved
  *   coverage is null when the saved-boards run returned no receipt. matches is
  *   the count of unique offers both sources returned, so an ATS offer kept
  *   from a child that sent no summary is still counted.
  */
-export function mergeSavedBoardsSummary(atsSummary, { coverage, matches, sourceId }) {
+export function mergeSavedBoardsSummary(atsSummary, { coverage, matches, sourceId, droppedNoDate = 0 }) {
   const base = atsSummary ?? { kind: "summary", companiesScanned: 0, unreachable: 0, matches: 0 };
   const incomplete = [...(Array.isArray(base.incomplete) ? base.incomplete : [])];
   if (!coverage || coverage.incomplete) incomplete.push(sourceId);
@@ -210,6 +226,7 @@ export function mergeSavedBoardsSummary(atsSummary, { coverage, matches, sourceI
     companiesScanned: (base.companiesScanned || 0) + (coverage?.companiesScanned ?? 0),
     unreachable: (base.unreachable || 0) + (coverage?.unreachable ?? 0),
     matches,
+    ...(droppedNoDate > 0 ? { postingsDroppedNoDate: (base.postingsDroppedNoDate || 0) + droppedNoDate } : {}),
     ...(incomplete.length ? { incomplete } : {}),
   };
 }
