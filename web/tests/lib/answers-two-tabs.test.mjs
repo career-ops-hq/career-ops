@@ -11,14 +11,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
 // No AI tool runs here: the planner answers with what globalThis.__planner returns.
+// The route's writer is the real one; globalThis.__written runs before the route hears it finished.
 const stubs = {
+  "node:child_process": `import * as real from "node:child_process";
+    export const execFile = (file, args, opts, done) => real.execFile(file, args, opts, async (...result) => {
+      await globalThis.__written?.(args);
+      done(...result);
+    });`,
   "@/lib/clis": `export const resolveCli = () => ({ spec: {}, binPath: "/fixture/never-run" });`,
   "@/lib/apply/planner": `export const runPlanner = async () => ({ buf: JSON.stringify(await globalThis.__planner()), code: 0, signal: null });`,
 };
 register(`data:text/javascript,${encodeURIComponent(`
   export function resolve(specifier, context, nextResolve) {
     const stubs = ${JSON.stringify(stubs)};
-    if (Object.hasOwn(stubs, specifier)) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
+    if (Object.hasOwn(stubs, specifier) && !context.parentURL?.startsWith("data:")) return { url: "data:text/javascript," + encodeURIComponent(stubs[specifier]), shortCircuit: true };
     return nextResolve(specifier, context);
   }
 `)}`, import.meta.url);
@@ -29,7 +35,10 @@ const report = join(dataRoot, "reports", "001-acme-2026-12-01.md");
 mkdirSync(join(dataRoot, "reports"));
 Object.assign(process.env, { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: dataRoot });
 after(() => rmSync(dataRoot, { recursive: true, force: true }));
-beforeEach(() => writeFileSync(report, "# Acme - Engineer\n\nReport body.\n"));
+beforeEach(() => {
+  globalThis.__written = undefined;
+  writeFileSync(report, "# Acme - Engineer\n\nReport body.\n");
+});
 
 const { GET, POST } = await import("../../src/app/api/answers/route.ts");
 const core = await import(pathToFileURL(join(codeRoot, "application-answers.mjs")).href);
@@ -79,6 +88,78 @@ test("answers the CLI saved meanwhile are kept", async () => {
   const before = readFileSync(report, "utf8");
   assert.equal((await save([WHEN], revision)).status, 409);
   assert.equal(readFileSync(report, "utf8"), before);
+});
+
+const cliSaves = (freeText) =>
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), { state: "submitted", freeText }));
+
+test("answers the CLI saves right after this one are not taken for this page's own", async () => {
+  const { revision } = await load();
+  globalThis.__written = () => {
+    globalThis.__written = undefined;
+    cliSaves([WHEN]);
+  };
+  const first = await save([WHY], revision);
+  assert.equal(first.status, 200);
+  assert.equal((await save([WHY, { question: "Anything else?", answer: "No." }], first.revision)).status, 409);
+  assert.deepEqual(await saved(), [["When can you start?", "In March."]]);
+});
+
+test("a CLI change past the panel's limits is a change", async () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({ question: `Question ${i + 1}`, answer: "Yes." }));
+  const long = "word ".repeat(4_100).trim();
+  for (const [before, after] of [
+    [many, [...many, WHY]],
+    [[{ ...WHY, answer: long }], [{ ...WHY, answer: `${long} and more` }]],
+  ]) {
+    cliSaves(before);
+    const { revision, freeText } = await load();
+    cliSaves(after);
+    const kept = readFileSync(report, "utf8");
+    assert.equal((await save([...freeText.slice(1), WHEN], revision)).status, 409);
+    assert.equal(readFileSync(report, "utf8"), kept);
+  }
+});
+
+test("other answer groups the CLI saves do not count as changed answers", async () => {
+  const { revision } = await load();
+  writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), { files: [{ label: "Resume", file: "cv.pdf" }] }));
+  assert.equal((await save([WHY], revision)).status, 200);
+  assert.match(readFileSync(report, "utf8"), /cv\.pdf/);
+});
+
+test("a retry matches answers the core stores differently, also in a CRLF report", async () => {
+  for (const text of ["# Acme - Engineer\n\nReport body.\n", "# Acme - Engineer\r\n\r\nReport body.\r\n"]) {
+    writeFileSync(report, text);
+    const { revision } = await load();
+    const list = [{ question: "Why us?", answer: "Not recorded." }, { question: "What did you build?", answer: "One\r\nTwo" }];
+    const first = await save(list, revision);
+    assert.equal(first.status, 200);
+    assert.equal(first.revision, (await load()).revision);
+    assert.equal((await save(list, revision)).status, 200);
+  }
+});
+
+test("a slow save on one report does not hold up another", async () => {
+  const other = join(dataRoot, "reports", "002-harbor-2026-12-02.md");
+  writeFileSync(other, "# Harbor - Analyst\n");
+  let release;
+  let started;
+  const slow = new Promise((resolve) => { started = resolve; });
+  globalThis.__written = (args) => {
+    if (!args.includes(report)) return undefined;
+    started();
+    return new Promise((resolve) => { release = resolve; });
+  };
+  const first = save([WHY], (await load()).revision);
+  await slow;
+  const second = await Promise.race([
+    save([WHEN], undefined, { n: "2" }).then((r) => r.status),
+    new Promise((resolve) => { setTimeout(resolve, 10_000, "held up").unref(); }),
+  ]);
+  release();
+  assert.equal(second, 200);
+  assert.equal((await first).status, 200);
 });
 
 const BLANK = { question: "What did you build?", answer: "" };

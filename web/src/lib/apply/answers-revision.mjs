@@ -14,18 +14,43 @@ import { createHash } from "node:crypto";
 /** The revision of a report with no saved answers. Block H drafts are not saved. */
 export const NO_ANSWERS = "";
 
-const hashOf = (questions) =>
-  createHash("sha256")
-    .update(JSON.stringify(questions.map((q) => [String(q.question ?? "").trim(), String(q.answer ?? "").trim()])))
-    .digest("hex");
+const hashOf = (freeText) =>
+  Array.isArray(freeText) && freeText.length > 0
+    ? createHash("sha256").update(JSON.stringify(freeText.map((q) => [q.question, q.answer]))).digest("hex")
+    : NO_ANSWERS;
 
 /**
- * @param {{source?: string, freeText?: Array<{question: string, answer?: string}>}} stored
- *   What readAnswersSection returned.
+ * The revision of the answers saved in a report. Taken from the core parser and
+ * not from the list the panel shows, which is cut to the panel's limits: an
+ * answer the CLI added past those limits is a change too.
+ *
+ * @param {Record<string, Function> | null} core The loaded application-answers.mjs.
+ * @param {string} report The report's full markdown.
  * @returns {string}
  */
-export function answersRevision(stored) {
-  return stored.source === "saved" ? hashOf(stored.freeText ?? []) : NO_ANSWERS;
+export function answersRevision(core, report) {
+  try {
+    return hashOf(core?.parseApplicationAnswersSection?.(report)?.freeText);
+  } catch {
+    return NO_ANSWERS; // readAnswersSection marks this section unreadable, so no save replaces it
+  }
+}
+
+/**
+ * The revision a report has once these questions are saved. They are written and
+ * read back by the core, in memory, because it changes some answers on the way
+ * ("Not recorded." comes back blank, CRLF as LF).
+ *
+ * @param {Record<string, Function> | null} core
+ * @param {Array<{question: string, answer?: string}>} questions
+ * @returns {string}
+ */
+export function savedRevision(core, questions) {
+  try {
+    return answersRevision(core, core?.upsertApplicationAnswersSection?.("", { freeText: questions }) ?? "");
+  } catch {
+    return NO_ANSWERS;
+  }
 }
 
 /**
@@ -36,11 +61,10 @@ export function answersRevision(stored) {
  * exactly these questions is not a conflict either: that is a retry whose first
  * reply was lost.
  *
- * @param {{stored: Parameters<typeof answersRevision>[0], base?: string, questions: Array<{question: string, answer?: string}>}} opts
+ * @param {{current: string, base?: string, sent: string}} opts `current` is the
+ *   report's revision, `sent` the savedRevision of the list being saved.
  * @returns {boolean}
  */
-export function answersMovedOn({ stored, base, questions }) {
-  if (base === undefined) return false;
-  const current = answersRevision(stored);
-  return current !== NO_ANSWERS && current !== base && current !== hashOf(questions);
+export function answersMovedOn({ current, base, sent }) {
+  return base !== undefined && current !== NO_ANSWERS && current !== base && current !== sent;
 }

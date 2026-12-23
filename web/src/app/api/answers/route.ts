@@ -13,7 +13,7 @@ import { runPlanner, type PlannerField } from "@/lib/apply/planner";
 import { toAnswers } from "@/lib/apply/planner-answers.mjs";
 import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
 import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
-import { answersMovedOn, answersRevision } from "@/lib/apply/answers-revision.mjs";
+import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/lib/apply/answers-revision.mjs";
 import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
@@ -56,6 +56,8 @@ type Stored = {
   state: string;
   freeText: Question[];
   source?: "saved" | "block-h";
+  /** Which saved answers these are, see answers-revision.mjs. */
+  revision: string;
   /** The three groups this panel does not edit, carried so a save cannot drop them. */
   rest: { selections: unknown[]; fieldValues: unknown[]; files: unknown[] };
 };
@@ -73,12 +75,15 @@ const ANSWERS_CHANGED = {
   code: "answers-changed",
 };
 
-// One save at a time: each compares the report with its base and then writes
-// through a child process, and two saves in between would both pass.
-let saving: Promise<unknown> = Promise.resolve();
-function oneSaveAtATime<T>(fn: () => Promise<T>): Promise<T> {
-  const run = saving.then(fn, fn);
-  saving = run.catch(() => undefined);
+// One save per report at a time: each compares the report with its base and then
+// writes through a child process, and two saves in between would both pass.
+const saving = new Map<string, Promise<unknown>>();
+function oneSaveAtATime<T>(file: string, fn: () => Promise<T>): Promise<T> {
+  const run = (saving.get(file) ?? Promise.resolve()).then(fn);
+  const settled = run.catch(() => undefined).then(() => {
+    if (saving.get(file) === settled) saving.delete(file);
+  });
+  saving.set(file, settled);
   return run;
 }
 
@@ -110,11 +115,11 @@ async function readStored(file: string): Promise<Stored> {
     // The report cannot be opened at all, so whether it holds a section is
     // unknowable. Assume it does: a refused save is recoverable, a replaced
     // section is not.
-    return { present: true, readable: false, date: "", state: "", freeText: [], rest: EMPTY_REST };
+    return { present: true, readable: false, date: "", state: "", freeText: [], revision: NO_ANSWERS, rest: EMPTY_REST };
   }
 
   const mod = await loadCore();
-  return readAnswersSection(mod, text) as Stored;
+  return { ...(readAnswersSection(mod, text) as Omit<Stored, "revision">), revision: answersRevision(mod, text) };
 }
 
 /**
@@ -161,7 +166,7 @@ export async function GET(req: Request) {
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
   const { rest: _rest, readable: _readable, ...stored } = await readStored(file);
-  return Response.json({ ...stored, revision: answersRevision(stored) });
+  return Response.json(stored);
 }
 
 /**
@@ -197,13 +202,15 @@ export async function POST(req: Request) {
   if (!mayReplaceSection(stored)) {
     return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
   }
-  if (answersMovedOn({ stored, base, questions })) return Response.json(ANSWERS_CHANGED, { status: 409 });
+  const core = await loadCore();
+  if (answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });
   // A draft changes the list while the planner runs, so the save is compared
   // with what this check accepted, not with a base the report already left.
-  const accepted = base === undefined ? undefined : answersRevision(stored);
-  const save = (qs: Question[]) => oneSaveAtATime(async () => {
+  const accepted = base === undefined ? undefined : stored.revision;
+  const save = (qs: Question[]) => oneSaveAtATime(file, async () => {
+    const sent = savedRevision(core, qs);
     const current = await readStored(file);
-    if (answersMovedOn({ stored: current, base: accepted, questions: qs })) return { ok: false as const, moved: true as const };
+    if (answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
     const planned = await buildSaveFromCurrent({
       readCurrent: () => current,
       questions: qs,
@@ -213,9 +220,9 @@ export async function POST(req: Request) {
       return { ok: false as const, conflict: true as const };
     }
     const written = await writeStored(file, planned.payload);
-    // Read back, not computed from the request: the core decides how an answer
-    // is written, and the next save is compared with what the report holds.
-    return { ...written, conflict: false as const, revision: written.ok ? answersRevision(await readStored(file)) : undefined };
+    // What this save wrote, not what the report holds by now: the CLI can save
+    // right after it, and the page has not seen those answers.
+    return { ...written, conflict: false as const, revision: sent };
   });
 
   if (!body.draft) {
