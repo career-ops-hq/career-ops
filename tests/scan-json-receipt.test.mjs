@@ -375,9 +375,11 @@ test('--dated-only drops an undated posting before the dedupe and counts it in f
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const preload = join(root, 'fetch.mjs');
   const published = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  // Same company and role, undated first: without --dated-only it claims the
+  // company+role key and the dated posting is the duplicate.
   const jobs = [
-    { id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Berlin' }, first_published: published },
-    { id: 2, title: 'Platform Engineer', absolute_url: jobUrl(2), location: { name: 'Berlin' } },
+    { id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Berlin' } },
+    { id: 2, title: 'Data Engineer', absolute_url: jobUrl(2), location: { name: 'Berlin' }, first_published: published },
   ];
   writeFileSync(preload, `globalThis.fetch = async (input) => {
   if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
@@ -385,12 +387,12 @@ test('--dated-only drops an undated posting before the dedupe and counts it in f
 };
 `);
   const plain = JSON.parse(runJson(root, preload).stdout);
-  assert.equal('filtered_undated' in plain, false, 'without the flag, no breakdown and the undated posting is kept');
-  assert.equal(plain.added_urls.length, 2);
+  assert.equal('filtered_undated' in plain, false, 'without the flag, no breakdown');
+  assert.deepEqual(plain.added_urls, [jobUrl(1)], 'without the flag, the undated posting wins the key');
   const result = runJson(root, preload, ['--dry-run', '--json', '--dated-only']);
   assert.equal(result.status, 0, describeSpawn(result));
   const receipt = JSON.parse(result.stdout);
-  assert.deepEqual(receipt.added_urls, [jobUrl(1)]);
+  assert.deepEqual(receipt.added_urls, [jobUrl(2)], 'dropped before the dedupe, so the dated posting is kept');
   assert.equal(receipt.filtered_undated, 1);
   assert.equal(receipt.filtered, plain.filtered + 1, 'the aggregate includes the undated drop');
 });

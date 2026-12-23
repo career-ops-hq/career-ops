@@ -16,6 +16,8 @@ import {
   datedOffers,
   receiptUndatedCount,
   enabledSavedBoards,
+  exploreTempName,
+  reapAbandonedExploreFiles,
   mergeSavedBoardsSummary,
   offersFromReceipt,
   runSavedBoardsScan,
@@ -114,6 +116,25 @@ test("the ephemeral file carries the Explore filters, the boards, and keeps the 
   assert.deepEqual(doc.tracked_companies, entries);
   // With no filter lines at all, the document is still well formed.
   assert.deepEqual(loadYaml(savedBoardsPortalsYaml("", entries)).tracked_companies, entries);
+});
+
+test("an Explore temp file a dead web process left is reclaimed, a live one's never", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "career-ops-explore-reap-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [dead, live] = [process.pid + 1001, process.pid + 2002];
+  const uuid = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+  const names = {
+    dead: exploreTempName(uuid, dead),
+    live: exploreTempName(uuid, live),
+    own: exploreTempName(uuid),
+    legacy: `career-ops-explore-${uuid}.yml`,
+    other: "career-ops-explore-date-test-abc",
+  };
+  for (const name of Object.values(names)) writeFileSync(join(dir, name), "x");
+  reapAbandonedExploreFiles(dir, (pid) => pid === live);
+  assert.deepEqual(readdirSync(dir).sort(), [names.legacy, names.live, names.other, names.own].sort());
+  assert.equal(names.own, `career-ops-explore-${process.pid}-${uuid}.yml`);
+  reapAbandonedExploreFiles(join(dir, "missing")); // not an error
 });
 
 test("the scan.mjs flags always include --dry-run and --json", () => {
@@ -401,6 +422,7 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   // The copy holds the user's portals.yml entries; os.tmpdir() can be shared.
   const portals = readFileSync(join(SRC, "lib/core/portals.ts"), "utf8");
   assert.match(portals, /savedBoardsPortalsYaml\(filters, savedBoards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
+  assert.match(portals, /reapAbandonedExploreFiles\(os\.tmpdir\(\)\);\n  const file = path\.join\(os\.tmpdir\(\), exploreTempName\(randomUUID\(\)\)\);/, "a crashed process's copy is reclaimed before each write");
   assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");
   assert.match(readFileSync(SCAN, "utf8"), /if \(!coreOnly\) await mergeProviderPlugins\(/, "--core-only loads no provider plugin");
 });

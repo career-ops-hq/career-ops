@@ -113,6 +113,60 @@ export function scannerSourceListsOffers(src) {
   return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp") && src.includes("'--dated-only'");
 }
 
+/** Explore's ephemeral portals file: career-ops-explore-<pid>-<uuid>.yml. */
+const EXPLORE_TEMP = /^career-ops-explore-(\d+)-[0-9a-f-]+\.yml$/;
+
+/** The name writeTempPortals gives a file, owned by this process. */
+export function exploreTempName(uuid, pid = process.pid) {
+  return `career-ops-explore-${pid}-${uuid}.yml`;
+}
+
+/**
+ * Remove the Explore temp files of web processes that are gone. A crash or a
+ * kill between writeTempPortals and its cleanup leaves the file, which with
+ * saved boards holds the user's portals.yml entries, and the next search
+ * writes under a new name. A file whose process still runs is that search's
+ * live copy and is left alone; so is a name without a pid, whose owner cannot
+ * be told. A symlinked folder is never cleaned through.
+ *
+ * @param {string} dir os.tmpdir()
+ * @param {(pid: number) => boolean} [isAlive]
+ */
+export function reapAbandonedExploreFiles(dir, isAlive = processIsAlive) {
+  try {
+    if (fs.lstatSync(dir).isSymbolicLink()) return;
+  } catch {
+    return;
+  }
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const m = EXPLORE_TEMP.exec(name);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || isAlive(pid)) continue;
+    try {
+      fs.unlinkSync(path.join(/* turbopackIgnore: true */ dir, name));
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+function processIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to someone else.
+    return /** @type {any} */ (err)?.code === "EPERM";
+  }
+}
+
 /** scan.mjs flags for the run. --dry-run is never optional, and --core-only
  *  keeps every enabled provider plugin from loading in the child. With
  *  cutoffMs, --posted-after carries the exact rolling cutoff in place of
