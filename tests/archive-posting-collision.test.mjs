@@ -49,6 +49,40 @@ try {
     assert.equal(readdirSync(join(root, 'jds')).length, 7);
     for (const result of concurrent) assert.equal(read(result), firstBytes);
   });
+  // An older publisher can claim the destination without taking a directory lock.
+  const realRename = fs.renameSync;
+  const realLink = fs.linkSync;
+  let claimed;
+  const compete = publish => (source, target) => {
+    if (!claimed && target.endsWith('.pdf')) {
+      fs.writeFileSync(target, 'older capture', { flag: 'wx' });
+      claimed = target;
+    }
+    return publish(source, target);
+  };
+  fs.renameSync = compete(realRename);
+  fs.linkSync = compete(realLink);
+  syncBuiltinESMExports();
+  try {
+    const result = await capture(urls[0]);
+    check('a destination claimed at publication keeps its original bytes', () => {
+      assert.equal(readFileSync(claimed, 'utf8'), 'older capture');
+      assert.equal(read(result), firstBytes);
+    });
+  } finally {
+    fs.renameSync = realRename;
+    fs.linkSync = realLink;
+    syncBuiltinESMExports();
+  }
+
+  const lockDir = join(root, 'jds', '.posting-capture.lock');
+  fs.mkdirSync(lockDir);
+  fs.writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'released' }));
+  const recovered = await capture(urls[0]);
+  check('a leftover capture lock cannot block publication', () => {
+    assert.equal(read(recovered), firstBytes);
+  });
+
   const realOpen = fs.promises.open;
   const realUnlink = fs.promises.unlink;
   const pendingUrl = 'https://boards.greenhouse.io/fictional/jobs/303';

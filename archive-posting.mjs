@@ -25,7 +25,7 @@
 
 import { open, unlink, readFile } from 'fs/promises';
 import { createHash, randomUUID } from 'crypto';
-import { existsSync, lstatSync, mkdirSync } from 'fs';
+import { existsSync, linkSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -37,8 +37,6 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
-import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
-import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -524,24 +522,22 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     try {
       await file.writeFile(pdfBuffer);
       await file.close();
-      // Capture lookups see only complete PDFs. Serialize destination selection
-      // and the rename so concurrent captures still keep separate snapshots.
-      const lock = await acquireDirLock(join(JDS_DIR, '.posting-capture.lock'), {
-        timeoutMs: 8_000, retryMs: 80, staleMs: 30_000,
-      });
-      try {
-        filename = baseFilename;
-        for (let suffix = 2; lstatSync(join(JDS_DIR, filename), { throwIfNoEntry: false }); suffix++) {
-          filename = baseFilename.replace(/\.pdf$/, `-${suffix}.pdf`);
+      // Publish complete bytes exclusively, even against writers that do
+      // not coordinate with us. A copy would expose a partial PDF again.
+      for (let attempt = 0; ; attempt++) {
+        filename = attempt ? baseFilename.replace(/\.pdf$/, `-${attempt + 1}.pdf`) : baseFilename;
+        try {
+          linkSync(stagedPath, join(JDS_DIR, filename));
+          break;
+        } catch (err) {
+          if (err.code !== 'EEXIST') throw err;
         }
-        renameSyncWithRetry(stagedPath, join(JDS_DIR, filename));
-      } finally {
-        releaseOrWarn(lock);
       }
     } catch (err) {
       await file.close().catch(() => {});
-      await unlink(stagedPath).catch(() => {});
       throw err;
+    } finally {
+      await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
     }
     const reference = `local:jds/${filename}`;
     console.log(`   Output:  jds/${filename}`);
