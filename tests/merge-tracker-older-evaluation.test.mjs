@@ -58,7 +58,7 @@ function runMerge(env, { killAfterTrackerWrite = false, args = [] } = {}) {
   if (killAfterTrackerWrite) {
     const stop = join(env.base, 'stop.cjs');
     writeFileSync(stop, `const fs = require('fs'); const rename = fs.renameSync;
-fs.renameSync = (from, to) => { rename(from, to); if (/applications\\.md$/.test(String(to))) process.kill(process.pid, 'SIGKILL'); };
+fs.renameSync = (from, to) => { rename(from, to); if (/applications\\.md$/.test(String(to))) { fs.writeSync(1, 'KILLED'); process.kill(process.pid, 'SIGKILL'); } };
 require('module').syncBuiltinESMExports();
 `);
     pre.push('--require', stop);
@@ -349,7 +349,10 @@ for (const [name, [seed, change]] of Object.entries(crashCases)) {
       writeTracker(env, seed);
       addTsv(env, '2.tsv', { num: 2, date: '2026-12-01', score: '4.4/5', report: 2, notes: 'Remote', ...change });
       const killed = runMerge(env, { killAfterTrackerWrite: true });
-      assert.equal(killed.signal, 'SIGKILL', describeSpawn(killed, 'the merge should be killed after the tracker write'));
+      assert.match(killed.stdout, /KILLED$/, describeSpawn(killed, 'the merge should be killed after the tracker write'));
+      // Windows reports no signal for a process that kills itself: it exits 1.
+      if (process.platform === 'win32') assert.equal(killed.status, 1, describeSpawn(killed));
+      else assert.equal(killed.signal, 'SIGKILL', describeSpawn(killed));
       assert.ok(existsSync(join(env.addDir, '2.tsv')), 'the TSV should still be pending');
       const written = readFileSync(env.tracker, 'utf-8');
       assert.match(written, /\[2\]\(/);
