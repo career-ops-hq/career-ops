@@ -250,7 +250,8 @@ test('re-requesting Applied takes the date written after Applied, not the evalua
   const r = setStatus(f, ['--row', '42', 'Applied', '--json']);
   assert.equal(r.status, 0, describeSpawn(r));
   const log = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8');
-  assert.equal(log.trim().split('\t')[1], '2026-12-05');
+  // The row this run appended is the last one.
+  assert.equal(log.trim().split('\n').at(-1).split('\t')[1], '2026-12-05');
 });
 
 test('an undated last Applied does not borrow the date of an earlier one', t => {
