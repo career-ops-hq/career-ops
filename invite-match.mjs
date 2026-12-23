@@ -934,6 +934,13 @@ const REJECTION_PHRASES_STRONG = [
   'not able to offer you a position',
 ];
 
+// A negation right before a strong phrase reverses it: "we are no longer
+// pursuing other candidates" is good news, not a rejection.
+const STRONG_REJECTION_PATTERNS = REJECTION_PHRASES_STRONG.map(phrase => ({
+  phrase,
+  pattern: new RegExp(`(?<!(?:\\b(?:not|never|no|no longer)|n['\u2019]t)(?: (?:be|been|currently|actively|yet))* )${phrase}`),
+}));
+
 // Corroborating-only: too generic to trigger a `rejection` classification by
 // itself (e.g. "Unfortunately we need to reschedule your interview" is a
 // benign reschedule, not a rejection). Only counts toward `rejection` when
@@ -1048,7 +1055,7 @@ function invitePhrasesIn(text) {
 export function classifyEmail(text) {
   if (!text) return { classification: 'unknown', matchedPhrases: [], phraseStrength: null };
   const lower = text.toLowerCase();
-  const strongMatches = REJECTION_PHRASES_STRONG.filter(p => lower.includes(p));
+  const strongMatches = STRONG_REJECTION_PATTERNS.filter(({ pattern }) => pattern.test(lower)).map(({ phrase }) => phrase);
   const weakMatches = REJECTION_PHRASES_WEAK.filter(p => lower.includes(p));
   const isStrongRejection = strongMatches.length > 0;
   const isRejection = isStrongRejection || weakMatches.length >= 2;

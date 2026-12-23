@@ -21,10 +21,11 @@ import { matchCandidates, classifyReply } from './reply-matcher.mjs';
 import { resolveColumns, parseTrackerRow, trackerRowIdentity } from './tracker-parse.mjs';
 import { resolveTrackerPath, loadCanonicalStates } from './tracker-utils.mjs';
 import { readReplyProposals, hasProposalReceipt } from './lib/reply-proposals.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, canonicalizeTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { parseFollowups } from './followup-cadence.mjs';
+import { compareLifecycle, normalizeStatus } from './tracker-sync-check.mjs';
 import { performance } from 'node:perf_hooks';
 
 // Every file here is user layer, so it resolves against the data root
@@ -35,6 +36,10 @@ export const DEFAULT_CANDIDATES_PATH = process.env.CAREER_OPS_REPLY_CANDIDATES
   || path.join(DATA_ROOT, 'data', 'reply-candidates.json');
 export const APPS_FILE = resolveTrackerPath(DATA_ROOT);
 export const FOLLOWUPS_FILE = path.join(DATA_ROOT, 'data', 'follow-ups.md');
+// One line per reply already reviewed: `{message key}\t{date}`. A rerun over the
+// same mailbox skips these, so an old email is not proposed again. It sits next
+// to the tracker, like status-log.tsv, because a review is against that tracker.
+export const SEEN_FILE = path.join(path.dirname(APPS_FILE), 'reply-watch-seen.tsv');
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 // CAREER_OPS_DEBUG=1 turns on the timing output (it always reports the sync
 // time and forwards tracker.mjs's parse/ledger/write timing), and a sync slower
@@ -137,9 +142,61 @@ function loadFollowups() {
   return parseFollowups(fs.readFileSync(FOLLOWUPS_FILE, 'utf-8'));
 }
 
+// A digest of the tracker and the fields that identify the email, so the seen
+// file holds no sender or subject text, a hand-written candidate without a
+// message_id still gets a stable key, and a reply reviewed against one tracker
+// is still new to another tracker in the same folder. The received date is part
+// of it because matching depends on it: a company-wide rejection without one
+// proposes nothing, and adding the date has to make the reply new again.
+function messageKey(cand) {
+  const identity = [canonicalizeTrackerPath(APPS_FILE), cand.message_id ?? null,
+    cand.from ?? '', cand.subject ?? '', cand.body_snippet ?? '',
+    cand.received_at ?? cand.receivedAt ?? cand.email_date ?? cand.date ?? null];
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+function loadSeenKeys() {
+  if (!fs.existsSync(SEEN_FILE)) return new Set();
+  return new Set(fs.readFileSync(SEEN_FILE, 'utf-8').split('\n').map(line => line.split('\t')[0]).filter(Boolean));
+}
+
+function recordSeenKeys(keys) {
+  if (keys.size === 0) return;
+  const today = new Date().toISOString().slice(0, 10);
+  fs.mkdirSync(path.dirname(SEEN_FILE), { recursive: true });
+  fs.appendFileSync(SEEN_FILE, [...keys].map(key => `${key}\t${today}\n`).join(''), 'utf-8');
+}
+
+// Only a match the matcher is sure of may propose a status. The company-wide
+// rejection is the one medium result that qualifies: the matcher returns it
+// only for a role-less rejection from a single company with a reliable
+// received date, and lists every eligible row (#4825).
+function isConfidentMatch(match) {
+  return match.confidence === 'high' || (match.signals ?? []).includes('company-wide-rejection');
+}
+
+// A reply moves an application forward or not at all. An unknown status, or two
+// different terminal outcomes (Rejected and Hired), is not comparable, so it is
+// not proposed either.
+export function isForwardMove(fromStatus, toStatus) {
+  const { comparable, cmp } = compareLifecycle(normalizeStatus(fromStatus), normalizeStatus(toStatus));
+  return comparable && cmp === -1;
+}
+
+// Sender and subject are untrusted email text: JSON quoting escapes any
+// terminal control sequence in them.
+function printReplies(replies, indent) {
+  for (const reply of replies) {
+    console.log(`${indent}From: ${JSON.stringify(reply.from)}  Subject: ${JSON.stringify(reply.subject)}`);
+  }
+}
+
 // Apply an approved batch in one locked read/modify/write transaction. Reading
 // after lock acquisition matters because the review prompt can remain open
 // while another process merges or updates tracker rows.
+//
+// A backward transition is never an update, but it still counts as evidence
+// that disagrees with a forward one for the same row, which makes a conflict.
 function groupStatusRecommendations(recommendations) {
   const byApplication = new Map();
   for (const recommendation of recommendations) {
@@ -150,8 +207,14 @@ function groupStatusRecommendations(recommendations) {
     if (existing) {
       existing.count++;
       existing.proposals.push(...(recommendation.proposals ?? []));
+      existing.replies.push(...(recommendation.replies ?? []));
     } else {
-      transitions.set(key, { ...recommendation, proposals: [...(recommendation.proposals ?? [])], count: 1 });
+      transitions.set(key, {
+        ...recommendation,
+        proposals: [...(recommendation.proposals ?? [])],
+        replies: [...(recommendation.replies ?? [])],
+        count: 1,
+      });
     }
   }
 
@@ -159,6 +222,7 @@ function groupStatusRecommendations(recommendations) {
   const conflicts = [];
   for (const [num, transitions] of byApplication) {
     const choices = [...transitions.values()];
+    if (!choices.some(choice => isForwardMove(choice.oldStatus, choice.newStatus))) continue;
     if (choices.length === 1) updates.push(choices[0]);
     else conflicts.push({ num, choices });
   }
@@ -223,11 +287,11 @@ function applyProposalUpdate(update) {
   const matches = apps.filter(app => app.num === update.num);
   if (matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(update.snapshot)) {
     console.warn(`Skipped #${update.num}: tracker row changed during review; review again`);
-    return true;
+    return 'skipped';
   }
   if (update.proposals.some(p => hasProposalReceipt(apps, p.receipt))) {
     console.warn(`Skipped #${update.num}: proposal was already accepted during review`);
-    return true;
+    return 'skipped';
   }
   const digest = createHash('sha256').update(content).digest('hex');
   const { result, error } = runSetStatus(['--row', String(update.num), update.newStatus, '--source', 'reply-watch',
@@ -235,10 +299,10 @@ function applyProposalUpdate(update) {
   if (result) {
     console.log(`Updated #${result.num} to ${result.newStatus}`);
     reportHooks(result, `Warning: status-log append failed for #${result.num}; status and receipt were saved`);
-    return true;
+    return 'applied';
   }
   console.warn(`Skipped #${update.num}: ${error.code ?? 'canonical writer failed; review again before retrying'}`);
-  return !isLockFailure(error);
+  return isLockFailure(error) ? 'lock-failed' : 'skipped';
 }
 
 // The candidates path hands the writer the snapshot that was on screen, and the
@@ -249,7 +313,8 @@ function applyProposalUpdate(update) {
 // write to some other row meanwhile is not a reason to refuse, which is why
 // this does not use --expect-tracker the way the proposal path must.
 //
-// Returns false when the tracker lock could not be taken.
+// Returns 'applied' (including a row already at the new status), 'skipped', or
+// 'lock-failed' when the tracker lock could not be taken.
 function applyReviewedUpdate(update) {
   const count = update.count > 1 ? ` (${update.count} replies)` : '';
   const { result, error } = runSetStatus(['--row', String(update.num), update.newStatus, '--source', 'reply-watch',
@@ -261,7 +326,7 @@ function applyReviewedUpdate(update) {
       console.log(`Updated #${update.num} to ${update.newStatus}${count}`);
       reportHooks(result, `Warning: failed to append to status-log.tsv for #${update.num}; the status was saved`);
     }
-    return true;
+    return 'applied';
   }
   if (error.code === 'status-changed') {
     console.warn(`Skipped #${update.num}: status changed from ${update.oldStatus} to ${error.currentStatus} during review`);
@@ -272,7 +337,7 @@ function applyReviewedUpdate(update) {
   } else {
     console.warn(`Skipped #${update.num}: ${error.error ?? error.code ?? 'canonical writer failed'}; review again before retrying`);
   }
-  return !isLockFailure(error);
+  return isLockFailure(error) ? 'lock-failed' : 'skipped';
 }
 
 const KNOWN_FLAGS = ['--help', '-h'];
@@ -306,15 +371,22 @@ async function main() {
   const apps = loadTrackerApps();
   const followups = loadFollowups();
 
-  const matched = matchCandidates(candidates, apps, followups);
+  const seenKeys = loadSeenKeys();
+  const fresh = candidates.filter(cand => !seenKeys.has(messageKey(cand)));
 
-  console.log(`\nToday: ${candidates.length} application updates need review\n`);
+  console.log(`\nToday: ${fresh.length} application updates need review\n`);
+  if (fresh.length < candidates.length) {
+    console.log(`Skipped ${candidates.length - fresh.length} replies already reviewed in an earlier run\n`);
+  }
 
   const recommendations = [];
 
-  matched.forEach((match, index) => {
-    const cand = candidates.find(c => c.message_id === match.message_id);
+  // One candidate per call, so each match stays tied to its own email even
+  // when several candidates share or lack a message_id.
+  fresh.forEach((cand, index) => {
+    const [match] = matchCandidates([cand], apps, followups);
     const classification = classifyReply(cand);
+    const reply = { key: messageKey(cand), from: cand.from ?? '', subject: cand.subject ?? '' };
 
     let headerStr = '';
     const matchedApplicationNums = Array.isArray(match.application_nums)
@@ -332,6 +404,7 @@ async function main() {
     }
 
     console.log(`${index + 1}. ${headerStr}`);
+    printReplies([reply], '   ');
     console.log(`   Type: ${classification.type}`);
 
     // Print Signal for Interview classification when meaningful
@@ -345,36 +418,49 @@ async function main() {
     }
 
     console.log(`   Suggested tracker update: ${classification.suggestedTrackerUpdate}`);
-    console.log('');
 
-    if (matchedApplicationNums.length > 0 && classification.suggestedTrackerUpdate !== 'none' && classification.suggestedTrackerUpdate !== 'Needs Review') {
-      for (const applicationNum of matchedApplicationNums) {
-        const app = apps.find(a => a.num === applicationNum);
-        if (app && app.status !== classification.suggestedTrackerUpdate) {
+    const newStatus = classification.suggestedTrackerUpdate;
+    if (matchedApplicationNums.length > 0 && newStatus !== 'none' && newStatus !== 'Needs Review') {
+      if (!isConfidentMatch(match)) {
+        console.log(`   Not proposed: ${match.confidence}-confidence match`);
+      } else {
+        for (const applicationNum of matchedApplicationNums) {
+          const app = apps.find(a => a.num === applicationNum);
+          if (!app || app.status === newStatus) continue;
+          if (!isForwardMove(app.status, newStatus)) {
+            console.log(`   Not proposed: #${app.num} is ${app.status}, and ${newStatus} would move it back`);
+          }
           recommendations.push({
             num: app.num,
             company: app.company,
             role: app.role,
             oldStatus: app.status,
-            newStatus: classification.suggestedTrackerUpdate,
+            newStatus,
             snapshot: app,
+            replies: [reply],
           });
         }
       }
     }
+    console.log('');
   });
 
   const proposals = readReplyProposals(DATA_ROOT, APPS_FILE, apps,
     loadCanonicalStates(path.join(CODE_ROOT, 'templates', 'states.yml')));
   for (const warning of proposals.warnings) console.warn(warning);
   for (const recommendation of proposals.recommendations) {
+    if (!isForwardMove(recommendation.oldStatus, recommendation.newStatus)) {
+      console.warn(`Skipped proposal for #${recommendation.num}: ${recommendation.oldStatus} → ${recommendation.newStatus} moves it back`);
+      recommendations.push(recommendation);
+      continue;
+    }
     const proposal = recommendation.proposals[0];
     console.log(`Proposal for #${recommendation.num}: ${JSON.stringify(recommendation.company)} — ${JSON.stringify(recommendation.role)}`);
     console.log(`   Source (unverified): ${proposal.source.kind}/${proposal.source.account_id}/${proposal.source.message_id}`);
     console.log(`   Evidence (quoted, untrusted): ${JSON.stringify(proposal.evidence)}`);
     console.log(`   Suggested tracker update: ${recommendation.oldStatus} → ${recommendation.newStatus}\n`);
+    recommendations.push(recommendation);
   }
-  recommendations.push(...proposals.recommendations);
 
   const groupedRecommendations = groupStatusRecommendations(recommendations);
   if (groupedRecommendations.conflicts.length > 0) {
@@ -388,12 +474,24 @@ async function main() {
     console.log('');
   }
 
-  if (groupedRecommendations.updates.length > 0) {
-    const updates = groupedRecommendations.updates;
+  // A reply is consumed once nothing about it waits on the user: it fed no
+  // update, or every update it fed was applied or left out of an explicit row
+  // selection. Declining the batch (N, EOF, an invalid answer) or a failed write
+  // leaves it for the next run, as it does for proposals, and so does a conflict,
+  // which waits on a manual fix.
+  const updates = groupedRecommendations.updates;
+  const pendingKeys = new Set(updates.flatMap(u => u.replies.map(r => r.key)));
+  const conflictKeys = new Set(groupedRecommendations.conflicts
+    .flatMap(conflict => conflict.choices.flatMap(choice => choice.replies.map(r => r.key))));
+  const consumed = new Set(fresh.map(messageKey).filter(key => !pendingKeys.has(key) && !conflictKeys.has(key)));
+  try {
+    if (updates.length === 0) return;
+
     console.log('Suggested status updates to apply:');
     updates.forEach(r => {
       const count = r.count > 1 ? ` (${r.count} replies)` : '';
       console.log(`  #${r.num} ${r.company} (${r.role}): ${r.oldStatus} → ${r.newStatus}${count}`);
+      printReplies(r.replies, '      ');
     });
     console.log('');
 
@@ -402,46 +500,54 @@ async function main() {
     const acceptAll = answer === 'y' || answer === 'yes';
     const selected = acceptAll ? updates : rowIds.length > 0 && rowIds.every(num => updates.some(u => u.num === num))
       ? updates.filter(u => rowIds.includes(u.num)) : [];
-    if (selected.length > 0) {
-      // One row at a time, so each is checked against the tracker as it is
-      // when its own write takes the lock.
-      let lockAvailable = true;
-      for (const update of selected) {
-        lockAvailable = update.proposals.length === 0 ? applyReviewedUpdate(update) : applyProposalUpdate(update);
-        if (!lockAvailable) break;
-      }
-      if (!lockAvailable) {
-        console.error('\nCould not take the tracker lock; the remaining updates were not applied. Run reply-watch again.');
-        process.exitCode = 1;
-        return;
-      }
-      console.log('\n✅ Tracker review complete');
-
-      // Sync tracker DB if tracker.mjs exists. Time the call so a stall shows
-      // where the time goes; written to stderr so it cannot alter stdout output.
-      const syncStartedAt = performance.now();
-      try {
-        const stdio = DEBUG ? ['ignore', 'ignore', 'inherit'] : 'ignore';
-        execFileSync(process.execPath, [path.join(CODE_ROOT, 'tracker.mjs'), 'sync'], {
-          stdio,
-          env: { ...process.env, CAREER_OPS_ROOT: DATA_ROOT, CAREER_OPS_TRACKER: APPS_FILE },
-        });
-        console.log('Synced database index (applications.db).');
-      } catch (e) {
-        // ignore
-      } finally {
-        const syncDurationMs = Math.round(performance.now() - syncStartedAt);
-        // Surface a slow sync even when debug is off, but keep stdout untouched
-        // and the normal fast path silent. Debug builds forward tracker.mjs's
-        // own stderr timing line through as well. Runs in finally so it also
-        // fires when execFileSync throws.
-        if (DEBUG || syncDurationMs > 5000) {
-          console.error(`tracker.mjs sync took ${syncDurationMs}ms`);
-        }
-      }
-    } else {
+    if (selected.length === 0) {
       console.log('Updates skipped.');
+      return;
     }
+
+    // One row at a time, so each is checked against the tracker as it is
+    // when its own write takes the lock.
+    const unresolvedKeys = new Set();
+    let lockAvailable = true;
+    for (const update of selected) {
+      const outcome = lockAvailable
+        ? (update.proposals.length === 0 ? applyReviewedUpdate(update) : applyProposalUpdate(update))
+        : 'lock-failed';
+      if (outcome === 'lock-failed') lockAvailable = false;
+      if (outcome !== 'applied') for (const reply of update.replies) unresolvedKeys.add(reply.key);
+    }
+    for (const key of pendingKeys) if (!unresolvedKeys.has(key) && !conflictKeys.has(key)) consumed.add(key);
+    if (!lockAvailable) {
+      console.error('\nCould not take the tracker lock; the remaining updates were not applied. Run reply-watch again.');
+      process.exitCode = 1;
+      return;
+    }
+    console.log('\n✅ Tracker review complete');
+
+    // Sync tracker DB if tracker.mjs exists. Time the call so a stall shows
+    // where the time goes; written to stderr so it cannot alter stdout output.
+    const syncStartedAt = performance.now();
+    try {
+      const stdio = DEBUG ? ['ignore', 'ignore', 'inherit'] : 'ignore';
+      execFileSync(process.execPath, [path.join(CODE_ROOT, 'tracker.mjs'), 'sync'], {
+        stdio,
+        env: { ...process.env, CAREER_OPS_ROOT: DATA_ROOT, CAREER_OPS_TRACKER: APPS_FILE },
+      });
+      console.log('Synced database index (applications.db).');
+    } catch (e) {
+      // ignore
+    } finally {
+      const syncDurationMs = Math.round(performance.now() - syncStartedAt);
+      // Surface a slow sync even when debug is off, but keep stdout untouched
+      // and the normal fast path silent. Debug builds forward tracker.mjs's
+      // own stderr timing line through as well. Runs in finally so it also
+      // fires when execFileSync throws.
+      if (DEBUG || syncDurationMs > 5000) {
+        console.error(`tracker.mjs sync took ${syncDurationMs}ms`);
+      }
+    }
+  } finally {
+    recordSeenKeys(consumed);
   }
 }
 
