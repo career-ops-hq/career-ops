@@ -22,13 +22,15 @@ const ADAPTER = pathToFileURL(path.join(ROOT, 'web/src/lib/core/pipeline.ts')).h
 const LOADER = pathToFileURL(path.join(ROOT, 'web/tests/helpers/web-ts-alias-loader.mjs')).href;
 
 const code = `
-  const { skipOffersToPipeline, addOffersToPipeline } = await import(${JSON.stringify(ADAPTER)});
+  const { skipOffersToPipeline, addOffersToPipeline, closedOffersInPipeline } = await import(${JSON.stringify(ADAPTER)});
   let text = '';
   for await (const chunk of process.stdin) text += chunk;
   const input = JSON.parse(text);
-  const out = input.add
-    ? await addOffersToPipeline(input.offers)
-    : await skipOffersToPipeline(input.offers);
+  const out = input.closed
+    ? await closedOffersInPipeline(input.closed)
+    : input.add
+      ? await addOffersToPipeline(input.offers)
+      : await skipOffersToPipeline(input.offers);
   console.log(JSON.stringify(out));
 `;
 
@@ -340,3 +342,81 @@ test('a locked pipeline file fails Skip as busy and appends nothing: no open row
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// The read Explore's restore reconciles its sessionStorage Skip markers with
+// (closedOffersInPipeline): a posting is closed while the file still holds a
+// row for that posting closed — by posting identity, not by the spelling of the
+// link, and with a struck-through row counting as closed. These are the cases
+// the Inbox list gets wrong, which is why the answer is the core's own.
+
+test('the closed read answers a ticked row, a struck-through row and leaves a reopened one out', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.writeFileSync(path.join(root, 'data/pipeline.md'), [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [x] https://boards.greenhouse.io/acme/jobs/5 | Acme | Data Analyst 5',
+    '- [ ] ~~https://boards.greenhouse.io/acme/jobs/6 | Acme | Data Analyst 6~~ — posting expired (liveness sweep)',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/7 | Acme | Data Analyst 7', '',
+    '## Processed', '',
+  ].join('\n'));
+  const result = call(root, { closed: [offer('5').url, offer('6').url, offer('7').url, offer('8').url] });
+  assert.equal(result.status, 0, describeSpawn(result, 'the closed read answers'));
+  assert.deepEqual(JSON.parse(result.stdout), {
+    closed: [offer('5').url, offer('6').url],
+  }, 'ticked and struck through are closed, an open row and a posting with no row are not');
+}));
+
+test('the closed read matches a posting by identity, so a link carrying ?gh_src= names the same posting', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.writeFileSync(path.join(root, 'data/pipeline.md'), [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [x] https://boards.greenhouse.io/acme/jobs/2?gh_src=abc123 | Acme | Data Analyst 2', '',
+    '## Processed', '',
+  ].join('\n'));
+  // The marker names the offer's own URL; the row holds the tracked spelling.
+  // canonicalJobKey folds both to one posting, so the marker stays.
+  const result = call(root, { closed: [offer('2').url] });
+  assert.equal(result.status, 0, describeSpawn(result, 'the closed read folds the posting identity'));
+  assert.deepEqual(JSON.parse(result.stdout), { closed: [offer('2').url] });
+}));
+
+test('the closed read resolves a cached-JD row through its frontmatter url', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.mkdirSync(path.join(root, 'jds'));
+  fs.writeFileSync(path.join(root, 'jds/acme-7.md'), '---\nurl: https://boards.greenhouse.io/acme/jobs/7\ncompany: Acme\n---\n\nJob text.\n');
+  fs.writeFileSync(path.join(root, 'data/pipeline.md'), [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [x] local:jds/acme-7.md | Acme | Data Analyst 7', '',
+    '## Processed', '',
+  ].join('\n'));
+  const result = call(root, { closed: [offer('7').url] });
+  assert.equal(result.status, 0, describeSpawn(result, 'the closed read resolves the cached-JD row'));
+  assert.deepEqual(JSON.parse(result.stdout), { closed: [offer('7').url] });
+}));
+
+test('the closed read follows the Skip scope: an open row outside Pending does not close the posting', () => withRoot((root) => {
+  fs.mkdirSync(path.join(root, 'data'));
+  fs.writeFileSync(path.join(root, 'data/pipeline.md'), [
+    '# Pipeline — Pending URLs', '', '## Pending', '',
+    '- [x] https://boards.greenhouse.io/acme/jobs/9 | Acme | Data Analyst 9', '',
+    '## Processed', '',
+    '- [ ] https://boards.greenhouse.io/acme/jobs/9 | Acme | Data Analyst 9', '',
+  ].join('\n'));
+  const result = call(root, { closed: [offer('9').url] });
+  assert.equal(result.status, 0, describeSpawn(result, 'the closed read follows the Skip scope'));
+  assert.deepEqual(JSON.parse(result.stdout), { closed: [offer('9').url] },
+    'the in-scope row decides while it exists: it is closed, so Skip would leave the posting skipped');
+}));
+
+test('the closed read answers nothing for an empty ask and reports an error instead of guessing', () => withRoot((root) => {
+  const empty = call(root, { closed: [] });
+  assert.equal(empty.status, 0, describeSpawn(empty, 'an empty ask reads nothing'));
+  assert.deepEqual(JSON.parse(empty.stdout), { closed: [] });
+
+  // A checkout with no scan.mjs is data-only: no reader, no answer — never a
+  // made-up closed set, and never a silent "nothing is closed" garbled as one.
+  const dataOnly = call(root, { closed: [offer('5').url] }, { CAREER_OPS_CODE_ROOT: path.join(root, 'nowhere') });
+  assert.equal(dataOnly.status, 0, describeSpawn(dataOnly, 'a data-only checkout still answers'));
+  const out = JSON.parse(dataOnly.stdout);
+  assert.deepEqual(out.closed, []);
+  assert.match(out.error, /data-only/);
+}));

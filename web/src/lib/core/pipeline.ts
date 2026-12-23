@@ -145,6 +145,81 @@ function skipRows(value: unknown): SkipRow[] {
   return rows;
 }
 
+/** The core modules a child loads by URL, and the root it runs in. */
+type CoreChildPaths = {
+  codeRoot: string;
+  scanUrl: string;
+  pipelineMdUrl: string;
+  inboxSkipUrl: string;
+  lockUrl: string;
+  urlKeyUrl: string;
+};
+
+/**
+ * Where the children run and which core modules they import — the core's own
+ * files, in the user's checkout, never a copy of them here (the web↔core
+ * contract). null when the checkout has no scan.mjs to import at all.
+ */
+function coreChildPaths(): CoreChildPaths | null {
+  if (!fs.existsSync(rootScript("scan"))) return null;
+  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
+  return {
+    codeRoot,
+    scanUrl: pathToFileURL(rootScript("scan")).href,
+    pipelineMdUrl: pathToFileURL(path.join(codeRoot, "lib", "pipeline-md.mjs")).href,
+    inboxSkipUrl: pathToFileURL(path.join(codeRoot, "lib", "inbox-skip.mjs")).href,
+    lockUrl: pathToFileURL(path.join(codeRoot, "pipeline-lock.mjs")).href,
+    urlKeyUrl: pathToFileURL(path.join(codeRoot, "url-key.mjs")).href,
+  };
+}
+
+/**
+ * What every child reads a pipeline row the same way with: which posting a row
+ * names, and whether the file still holds that posting closed.
+ *
+ * Both children (Skip, and the read the Explore restore reconciles its Skip
+ * markers with) share this text, so a marker cannot be judged closed by one
+ * rule and closed by another: a row names its posting by its http(s) URL — the
+ * stored spelling, its markdown escapes undone — or, for a cached-JD row
+ * (`local:jds/…`), by the URL that file's frontmatter records, the same rule
+ * the scanner's own dedup uses (keysInPipeline in scan.mjs). The key is the
+ * core's canonicalJobKey, so `?gh_src=…` and the like name the same posting as
+ * the link without it. A row counts as closed when it is checked, struck
+ * through (expired), or filed under Processed (finished).
+ *
+ * The scope rule is Skip's own: rows in the section the writer edits (the first
+ * Pending section, lib/inbox-skip.mjs skipScope) decide, and a posting with no
+ * row there is closed only when every row it has anywhere is closed — the same
+ * question `skipped` answers in the Skip child below.
+ */
+function postingRowsCode(): string {
+  return `
+const read = () => (existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, "utf8") : "");
+const keyOf = (url) => canonicalJobKey(url || "");
+// The stored URL is the escaped spelling the row was written with (its
+// brackets backslash-escaped), while an offer carries the plain URL, so the
+// inverse (scan.mjs unescapeMarkdownField) is applied before the key is
+// computed. The row's own stored text is left alone: the close writer compares
+// that cell exactly.
+const rowUrl = (row) => {
+  const stored = entryUrl(row);
+  if (stored) return unescapeMarkdownField(stored);
+  return entryLocalRef(row) ? localJdPostingUrl(entryLocalRef(row)) : null;
+};
+const isClosed = (row) => row.finished || row.expired;
+const rowsFor = (text, key) => (key ? pipelineEntries(text).filter((e) => keyOf(rowUrl(e)) === key) : []);
+const postingClosed = (text, scope, url) => {
+  const rows = rowsFor(text, keyOf(url));
+  if (rows.length === 0) return false;
+  const inScope = rows.filter((row) => scope[row.index]);
+  // Closed in the scope the writer edits is closed; with no row there, a
+  // posting closed elsewhere (under Processed, struck through) counts as
+  // closed too, and one still open elsewhere is not.
+  return inScope.length > 0 ? inScope.every(isClosed) : rows.every(isClosed);
+};
+`;
+}
+
 /**
  * "Skip" from Explore — the third answer to a discovered offer, next to
  * "Add to pipeline" and "Evaluate". A skipped role leaves the results card and
@@ -178,16 +253,12 @@ export function skipOffersToPipeline(offers: DiscoveredOffer[]): Promise<SkipRes
     }));
   if (clean.length === 0) return Promise.resolve({ skipped: 0, rows: [] });
 
-  if (!fs.existsSync(rootScript("scan"))) {
+  const paths = coreChildPaths();
+  if (!paths) {
     return Promise.resolve({ skipped: 0, rows: [], error: "This checkout is data-only — the pipeline writer (scan.mjs) isn't available." });
   }
 
-  const codeRoot = resolveCodeRoot(process.cwd(), process.env);
-  const scanUrl = pathToFileURL(rootScript("scan")).href;
-  const pipelineMdUrl = pathToFileURL(path.join(codeRoot, "lib", "pipeline-md.mjs")).href;
-  const inboxSkipUrl = pathToFileURL(path.join(codeRoot, "lib", "inbox-skip.mjs")).href;
-  const lockUrl = pathToFileURL(path.join(codeRoot, "pipeline-lock.mjs")).href;
-  const urlKeyUrl = pathToFileURL(path.join(codeRoot, "url-key.mjs")).href;
+  const { codeRoot, scanUrl, pipelineMdUrl, inboxSkipUrl, lockUrl, urlKeyUrl } = paths;
   const code = `
 import { appendToPipeline, atomicWriteFile, formatPipelineOffer, PIPELINE_PATH, localJdPostingUrl, pipelineUrlCellLength, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
 import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
@@ -195,6 +266,7 @@ import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
 import { inboxRowTarget, MAX_URL_LEN, removeRows, setInboxSkip, skipScope } from ${JSON.stringify(inboxSkipUrl)};
 import { withPipelineLock } from ${JSON.stringify(lockUrl)};
 import { existsSync, readFileSync } from "node:fs";
+${postingRowsCode()}
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => { input += d; });
@@ -231,22 +303,6 @@ process.stdin.on("end", async () => {
       }));
       return;
     }
-    const read = () => (existsSync(PIPELINE_PATH) ? readFileSync(PIPELINE_PATH, "utf8") : "");
-    const keyOf = (url) => canonicalJobKey(url || "");
-    // A row names its posting either by its http(s) URL or, for a cached-JD
-    // row (local:jds/...), by the URL that file's frontmatter records — the
-    // same rule the scanner's own dedup uses (keysInPipeline in scan.mjs).
-    // The stored URL is the escaped spelling the row was written with (its
-    // brackets backslash-escaped), while an offer carries the plain URL, so the
-    // inverse (scan.mjs unescapeMarkdownField) is applied before the key is
-    // computed. The row's own stored text is left alone: the close writer
-    // compares that cell exactly.
-    const rowUrl = (row) => {
-      const stored = entryUrl(row);
-      if (stored) return unescapeMarkdownField(stored);
-      return entryLocalRef(row) ? localJdPostingUrl(entryLocalRef(row)) : null;
-    };
-    const isClosed = (row) => row.finished || row.expired;
     // What the writer can flip: a row in the Skip scope lib/inbox-skip.mjs
     // edits (the first Pending section — skipScope) whose checkbox cell names
     // the posting (inboxRowTarget, the writer's own match). The same scope
@@ -257,7 +313,6 @@ process.stdin.on("end", async () => {
     // written from is that text with the escapes undone, and the length cap
     // and the writer's match both apply to the URL, not to the escaped cell.
     const rowTarget = (row) => inboxRowTarget(unescapeMarkdownField(row.cells[0])) || "";
-    const rowsFor = (text, key) => (key ? pipelineEntries(text).filter((e) => keyOf(rowUrl(e)) === key) : []);
     const openRows = (rows, scope) => rows.filter((row) => scope[row.index] && !isClosed(row));
 
     const before = read();
@@ -266,11 +321,10 @@ process.stdin.on("end", async () => {
     for (const offer of offers) {
       const rows = rowsFor(before, keyOf(offer.url));
       if (rows.length === 0) { append.push(offer); continue; }
-      const inScope = rows.filter((row) => scopeBefore[row.index]);
-      // Closed in the scope the writer edits is skipped; with no row there, a
-      // posting closed elsewhere (under Processed, struck through) counts as
-      // skipped too, and one still open elsewhere is left for the final error.
-      if (inScope.length > 0 ? inScope.every(isClosed) : rows.every(isClosed)) skipped += 1;
+      // A posting the pipeline already holds closed is skipped; one still open
+      // anywhere is left for the final error (postingClosed, the same rule the
+      // marker reconciliation asks of a posting).
+      if (postingClosed(before, scopeBefore, offer.url)) skipped += 1;
     }
     // The lines this Skip may append (formatPipelineOffer is the formatter
     // appendToPipeline writes every row with). Registered before the append,
@@ -419,6 +473,102 @@ process.stdin.on("end", async () => {
       resolve({ skipped: 0, rows: [], error: failed.error ?? "skip failed" });
     });
     child.stdin.write(JSON.stringify(clean));
+    child.stdin.end();
+  });
+}
+
+export type ClosedResult = { closed: string[]; error?: string };
+
+/**
+ * Which of these postings the pipeline still holds closed — the read Explore's
+ * snapshot restore reconciles its sessionStorage Skip markers with.
+ *
+ * A Skip marker means one thing: the posting's row is closed in the pipeline. A
+ * row reopened outside Explore (the Inbox toggle, another tab, an edit of the
+ * file) is not skipped anymore, and a marker the file no longer answers for
+ * would keep the card hidden and make skipOffer refuse the posting for the rest
+ * of the tab session. So after restoring the markers the provider asks here
+ * which ones the file still holds closed and drops the rest.
+ *
+ * This is the core's own answer, read in a short-lived child in the user's
+ * checkout — not the Inbox list: the Inbox reader drops a struck-through row
+ * and matches the stored URL string, while a Skip closes a posting by its
+ * identity (canonicalJobKey) and counts a struck-through row as closed. A
+ * posting that arrived with `?gh_src=…` on one side only, a cached-JD
+ * `local:jds/…` row, and a row `~~struck through~~` once it expired are all
+ * rows Skip leaves closed, and a literal comparison gets all three wrong.
+ *
+ * The URLs come back as they were asked about: the marker stays the offer's
+ * own URL. A read that fails answers an error, never a made-up closed set — the
+ * caller keeps nothing hidden then, so a failed read cannot hide a posting for
+ * the rest of the tab session either.
+ */
+export function closedOffersInPipeline(urls: string[]): Promise<ClosedResult> {
+  const asked = urls.filter((url) => typeof url === "string" && url !== "");
+  if (asked.length === 0) return Promise.resolve({ closed: [] });
+
+  const paths = coreChildPaths();
+  if (!paths) {
+    return Promise.resolve({ closed: [], error: "This checkout is data-only — the pipeline reader (scan.mjs) isn't available." });
+  }
+
+  const { codeRoot, scanUrl, pipelineMdUrl, inboxSkipUrl, urlKeyUrl } = paths;
+  const code = `
+import { PIPELINE_PATH, localJdPostingUrl, unescapeMarkdownField } from ${JSON.stringify(scanUrl)};
+import { pipelineEntries, entryUrl, entryLocalRef } from ${JSON.stringify(pipelineMdUrl)};
+import { canonicalJobKey } from ${JSON.stringify(urlKeyUrl)};
+import { skipScope } from ${JSON.stringify(inboxSkipUrl)};
+import { existsSync, readFileSync } from "node:fs";
+${postingRowsCode()}
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => { input += d; });
+process.stdin.on("end", () => {
+  let asked = [];
+  try {
+    const parsed = JSON.parse(input);
+    asked = Array.isArray(parsed && parsed.urls) ? parsed.urls.filter((u) => typeof u === "string" && u !== "") : [];
+  } catch {
+    process.stdout.write(JSON.stringify({ error: "bad request" }));
+    return;
+  }
+  const text = read();
+  const scope = skipScope(text);
+  const closed = asked.filter((url) => postingClosed(text, scope, url));
+  process.stdout.write(JSON.stringify({ closed }));
+});
+`;
+
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      cwd: codeRoot,
+      env: coreProfileEnv(careerOpsRoot()),
+      // windowsHide: see api/doctor/route.ts — a stale inherited console kills
+      // every child with 0xC0000142 on Windows; never inherit one.
+      windowsHide: true,
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    child.on("error", (e) => resolve({ closed: [], error: e instanceof Error ? e.message : "spawn failed" }));
+    child.on("close", (exit, signal) => {
+      const last = out.trim().split("\n").pop()?.trim() ?? "";
+      try {
+        const answer = JSON.parse(last) as { closed?: unknown };
+        if (Array.isArray(answer.closed)) {
+          resolve({ closed: answer.closed.filter((url): url is string => typeof url === "string") });
+          return;
+        }
+      } catch {
+        // Not the reader's answer; the exit status below reports it.
+      }
+      // A child that died before answering must read as a failed read, never
+      // as "nothing is closed".
+      const failed = pipelineWriterResult(out, err, { code: exit, signal });
+      resolve({ closed: [], error: failed.error ?? "pipeline read failed" });
+    });
+    child.stdin.write(JSON.stringify({ urls: asked }));
     child.stdin.end();
   });
 }

@@ -896,15 +896,22 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // A Skip marker means the posting's row is closed in the pipeline. A row
     // reopened outside Explore (the Inbox toggle, another tab, the file
     // itself) is not skipped anymore, so a restored marker is kept only while
-    // a fresh pipeline read still answers it closed — otherwise its card stays
-    // hidden and skipOffer refuses the posting for the whole tab session. A
-    // read that fails keeps nothing hidden: an unverified marker must not hide
-    // a posting indefinitely.
+    // the pipeline still holds that posting closed — otherwise its card stays
+    // hidden and skipOffer refuses the posting for the whole tab session. The
+    // answer is the core's own (posting identity, a cached-JD row resolved
+    // through its frontmatter, a struck-through row closed), so the question
+    // goes to /api/explore/skipped rather than being judged here. A read that
+    // fails keeps nothing hidden: an unverified marker must not hide a posting
+    // indefinitely.
     if (restoredSkipped.length > 0) {
-      void fetch("/api/pipeline")
+      void fetch("/api/explore/skipped", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls: restoredSkipped }),
+      })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null)
-        .then((d) => reconcileSkipped(restoredSkipped, (d as { inbox?: unknown } | null)?.inbox))
+        .then((d) => reconcileSkipped(restoredSkipped, (d as { closed?: unknown } | null)?.closed))
         .then((keep) => {
           setSkipped((current) => {
             const next = new Set(current);

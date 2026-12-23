@@ -229,21 +229,12 @@ test("a durability warning becomes one sentence the callers show beside the comm
   );
 });
 
-test("a restored Skip marker stays only while the pipeline still holds its row closed", () => {
+test("a restored Skip marker stays only while the pipeline still holds its posting closed", () => {
   const closedRow = "https://example.com/fixture-closed";
   const reopenedRow = "https://example.com/fixture-reopened";
   const goneRow = "https://example.com/fixture-gone";
-  const kept = reconcileSkipped([closedRow, reopenedRow, goneRow], [
-    { url: closedRow, done: true },
-    { url: reopenedRow, done: false },
-  ]);
+  const kept = reconcileSkipped([closedRow, reopenedRow, goneRow], [closedRow]);
   assert.deepEqual([...kept], [closedRow]);
-});
-
-test("a marker matches the row's stored URL spelling, as the writer matches it", () => {
-  const plain = "https://example.com/fixture-[bracket]";
-  const stored = "https://example.com/fixture-\\[bracket\\]";
-  assert.deepEqual([...reconcileSkipped([plain], [{ url: stored, done: true }])], [plain]);
 });
 
 test("a pipeline read that gave no list keeps nothing hidden", () => {
@@ -251,11 +242,12 @@ test("a pipeline read that gave no list keeps nothing hidden", () => {
   assert.equal(reconcileSkipped([url], null).size, 0);
   assert.equal(reconcileSkipped([url], undefined).size, 0);
   assert.equal(reconcileSkipped([url], []).size, 0);
-  assert.equal(reconcileSkipped([url], [{ url, done: true }]).has(url), true);
+  assert.equal(reconcileSkipped([url], ["", url, 42]).has(url), true);
+  assert.equal(reconcileSkipped([url], ["", 42, null]).size, 0);
 });
 
 test("Explore restores Skip markers through that reconciliation", () => {
   const provider = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/components/explore/explore-provider.tsx"), "utf8");
-  assert.match(provider, /fetch\("\/api\/pipeline"\)/);
+  assert.match(provider, /fetch\("\/api\/explore\/skipped", \{\s*method: "POST"/);
   assert.match(provider, /reconcileSkipped\(restoredSkipped,/);
 });

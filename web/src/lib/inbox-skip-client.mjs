@@ -156,28 +156,28 @@ export function holdSkipChain(chains, key) {
  * toggle, another tab, an edit of pipeline.md) is not skipped anymore, so a
  * marker restored from sessionStorage would keep that card hidden and
  * skipOffer would refuse the posting for the rest of the tab session. Restore
- * keeps only the markers a fresh pipeline read still answers closed.
+ * keeps only the markers the pipeline read still answers closed.
  *
- * `inbox` is the /api/pipeline inbox list ({ url, done }): its url is the cell
- * as stored, so the markdown escapes are undone before the match, the way
- * lib/inbox-skip.mjs matches a row (a Skip wrote the same URL the offer
- * named). A read that gave no list keeps nothing hidden: an unverifiable
- * marker must not hide a posting indefinitely.
+ * `closed` is what POST /api/explore/skipped answered: the ask's own URLs the
+ * pipeline still holds closed. The comparison is not made here — the core's
+ * Skip matches a row by posting identity (canonicalJobKey, a cached-JD
+ * `local:jds/…` row resolved through its frontmatter) and counts a struck
+ * through row as closed, so the server answers which postings are closed and
+ * this only keeps the markers it named. A read that gave no list keeps nothing
+ * hidden: an unverifiable marker must not hide a posting indefinitely.
  *
  * @param {unknown} urls the restored markers (offer URLs)
- * @param {unknown} inbox the inbox rows from /api/pipeline
+ * @param {unknown} closed the still-closed URLs from /api/explore/skipped
  * @returns {Set<string>} the markers to keep
  */
-export function reconcileSkipped(urls, inbox) {
-  const closed = new Set();
-  for (const row of Array.isArray(inbox) ? inbox : []) {
-    if (!row || row.done !== true || typeof row.url !== "string" || row.url === "") continue;
-    closed.add(row.url);
-    closed.add(row.url.replace(/\\([\\[\]])/g, "$1"));
+export function reconcileSkipped(urls, closed) {
+  const still = new Set();
+  for (const url of Array.isArray(closed) ? closed : []) {
+    if (typeof url === "string" && url !== "") still.add(url);
   }
   const keep = new Set();
   for (const url of Array.isArray(urls) ? urls : []) {
-    if (typeof url === "string" && closed.has(url)) keep.add(url);
+    if (typeof url === "string" && still.has(url)) keep.add(url);
   }
   return keep;
 }
