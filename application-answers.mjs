@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'crypto';
-import { readFileSync, writeFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -1151,6 +1151,12 @@ async function main() {
     state: args.state || input.state,
   };
   const reportPath = resolve(args.report);
+  // Loaded only to save: it needs an installed package, and reading answers does not.
+  const { replaceUserFile } = await import('./tracker-utils.mjs').catch((err) => {
+    // A missing file of career-ops itself has the same code, and npm install does not bring it back.
+    if (err?.code !== 'ERR_MODULE_NOT_FOUND' || !err.message.startsWith('Cannot find package')) throw err;
+    throw new Error(`saving answers needs the career-ops packages: run npm install in ${import.meta.dirname} (${err.message.split('\n')[0]})`, { cause: err });
+  });
   const lock = await acquireReportLock(reportPath);
   try {
     const report = readFileSync(reportPath, 'utf-8');
@@ -1160,7 +1166,9 @@ async function main() {
       return;
     }
     const updated = upsertApplicationAnswersSection(report, snapshot);
-    writeFileSync(reportPath, updated, 'utf-8');
+    // Never in place: that empties the report first, and a full disk or a crash
+    // then loses the evaluation and the archived posting with it.
+    replaceUserFile(reportPath, updated);
   } finally {
     releaseOrWarn(lock);
   }
