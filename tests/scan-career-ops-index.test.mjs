@@ -74,7 +74,7 @@ const PRELOAD = [
   '  const mkdir = fs.mkdirSync;',
   '  fs.mkdirSync = (path, ...rest) => {',
   "    if (/career-ops-map-held\\.jsonl\\.lock$/.test(String(path))) {",
-  "      if (process.env.FAKE_AT_HELD_LOCK === 'stop') process.exit(130);",
+  "      if (process.env.FAKE_AT_HELD_LOCK === 'stop') process.kill(process.pid, 'SIGKILL');",
   "      fs.writeFileSync('data/.career-ops-map-recheck.jsonl', process.env.FAKE_AT_HELD_LOCK);",
   '    }',
   '    return mkdir(path, ...rest);',
@@ -697,7 +697,8 @@ test('index_per_company: with a held list that cannot be read, the recheck list 
     assert.equal(result.status, 0, describeSpawn(result));
     assert.match(result.stderr, /could not read data\/career-ops-map-held\.jsonl/);
     assert.equal(recheck, jsonl(STORED));
-    assert.ok(!pipeline.includes(STORED.url) && !receipt.added_urls.includes(STORED.url), pipeline);
+    assert.equal(pipeline.split(STORED.url).length, 1, pipeline);
+    assert.deepEqual(receipt.added_urls.filter((url) => url === STORED.url), []);
     if (args.length === 1) assert.match(result.stderr, /searches keep their place: data\/career-ops-map-held\.jsonl failed/);
   }
 });
@@ -740,7 +741,7 @@ function runVerify(extraEnv) {
       ...extraEnv,
     },
   });
-  assert.ok(run.pipeline.includes(fresh), describeSpawn(run.result));
+  assert.equal(run.pipeline.split(fresh).length, 2, describeSpawn(run.result));
   return run;
 }
 
@@ -754,7 +755,7 @@ test('--verify: an undecided offer goes on the recheck list even when the held l
 
 test('--verify: a scan stopped while it waits for the held list loses no undecided or held offer', () => {
   const { result, recheck } = runVerify({ FAKE_AT_HELD_LOCK: 'stop' });
-  assert.equal(result.status, 130, describeSpawn(result));
+  assert.notEqual(result.status, 0, describeSpawn(result));
   assert.deepEqual(recheckUrls(recheck), [STORED.url, UNDECIDED_URL], describeSpawn(result));
 });
 
