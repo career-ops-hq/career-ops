@@ -155,6 +155,8 @@ test('a figure with its own currency leaves the unit to the next one', () => {
     ['EUR 12,500 zł 900', ['pln900', '€12500']], ['$5 mln Kč 120 mln', ['$5m', 'czk120m']], ['PLN 30 CZK 180', ['czk180', 'pln30']],
     ['CZK 500 CZK 900', ['czk500', 'czk900']], ['30 zł CZK 4000', ['czk4000', 'pln30']], ['30 CZK 2023', ['czk30']],
     ['500 EUR, 12 500 Kč', ['czk12500', '€500']],
+    // A figure inside a label does not start the row.
+    ['Q3 EUR 500 Kč 900', ['czk900', '€500']], ['B2B EUR 500 zł 900', ['pln900', '€500']], ['Q3 2023 zł 900 000', ['pln900000']],
     // The row starts with a figure, so each unit closes the figure before it.
     ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500']], ['500-EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500']],
     ['500 EUR - 900 Kč - 40 zł', ['czk900', 'pln40', '€500']], ['500 € 900 Kč', ['czk900']], ['5 USD 2m zł', ['$5', 'pln2m']],
@@ -177,6 +179,9 @@ test('a figure with its own currency leaves the unit to the next one', () => {
   for (const source of ['500 EUR 900 Kč 40 zł', '500-EUR 900 Kč 40 zł', '500 EUR 900 CZK']) {
     assert.deepEqual(invented('Managed EUR 900', source), ['€900'], source);
   }
+  for (const source of ['Q3 EUR 500 Kč 900', 'COVID-19 EUR 500 zł 900', '#3 EUR 500 zł 900', '24/7 EUR 500 zł 900', 'Q3 2023 EUR 500 zł 900', 'December 2023 EUR 500 zł 900']) {
+    assert.deepEqual(invented('Managed EUR 500', source), [], source);
+  }
   for (const source of ['EUR 500 zł 900', 'In 2023 EUR 500 zł 900', 'EUR 500 - zł 900']) {
     assert.deepEqual(invented('Managed PLN 900', source), [], source);
     assert.deepEqual(invented('Managed PLN 500', source), ['pln500'], source);
@@ -192,6 +197,8 @@ test('mln and Mio after one currency are not read again with the next', () => {
     ['Raised zł 2 mln. CHF reserves were unchanged', ['pln2m']], ['Raised EUR 2 mln. Kč reserves were unchanged', ['€2m']],
     ['Raised €2 mln. Dollars were scarce', ['€2m']], ['Raised EUR 500. Kč reserves were unchanged', ['€500']],
     ['Paid 12 EUR 500. Kč reserves were unchanged', ['€12', '€500']],
+    ['Raised 2 mln. CHF reserves were unchanged', []], ['Phase 2 zł 3 mln. CHF reserves were unchanged', ['pln3m']],
+    ['Budżet 2 mln. zł rocznie', ['pln2m']], ['Umsatz 2 Mio. CHF', ['chf2m']],
     ['Closed in 2023. Kč reserves were unchanged', []], ['Cena 500,- Kč', ['czk500']],
   ]) {
     assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);

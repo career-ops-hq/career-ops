@@ -475,7 +475,9 @@ const NOUN_SYNONYMS = new Map([
 // a currency ("7,4 mln zł", "2 Mio. CHF"). They have a map of their own because
 // the count extractor reads SPELLED_MAGNITUDES too.
 const LOCAL_MAGNITUDES = new Map([['mln', 'm'], ['mio', 'm']]);
-const LOCAL_MAGNITUDE_ALT = String.raw`(?:[Mm]ln|MLN|[Mm]io|MIO)(?!\p{L})\.?`;
+// "Mio." is written with a full stop and "mln" is not, so "mln." before a capital
+// ends a sentence: "Raised 2 mln. CHF reserves".
+const LOCAL_MAGNITUDE_ALT = String.raw`(?:(?:[Mm]ln|MLN)(?!\p{L})(?:\.(?!\s+\p{Lu}))?|(?:[Mm]io|MIO)(?!\p{L})\.?)`;
 const MAGNITUDE_ALT = String.raw`(?:\s?(?:thousand|million|billion|lakhs?|crores?)\b|\s?${LOCAL_MAGNITUDE_ALT}|\s?(?:[kKmMbBL]|Cr)(?![\p{L}]))`;
 // After a symbol, a spaced letter is a magnitude only when it stands alone or
 // starts a magnitude word: the "b" of "$40 bonus" was read as billion ("$40b").
@@ -508,7 +510,7 @@ const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]|CZK';
 // CZK 12 500").
 const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
 const YEAR_ALT = anyCase('in|since|during|until|year|w|v|ve|během|rok|roku|roce');
-const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
+const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT}|[QqHh][1-4])\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
 const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
 // A code, symbol or unit with a figure after it belongs to that figure ("Phase 2
 // zł 12 Kč 700"). A currency word or a subunit never stands in front of one.
@@ -520,19 +522,21 @@ const UNIT_GAP = String.raw`(?:\s?-\s?|\s)`;
 // figure ("500 EUR 900 Kč 40 zł"), and owns the second when the row starts with a
 // currency ("zł 12 mln EUR 3 mln CHF 5"). A phase number or a year does not start
 // a row ("In 2023 EUR 500 zł 900"), and a full stop or a comma ends one ("We hired
-// 12. EUR 500 zł 900").
+// 12. EUR 500 zł 900"). Nor does a figure inside a label ("Q3 EUR 500 Kč 900").
 const LEADING_UNIT = String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})|[$€£₹¥])`;
 const NOT_AN_AMOUNT = String.raw`${NUMBERED}${UNIT_GAP}${LEADING_UNIT}[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT})`;
 // The row is followed back 40 amounts: more than a CV lists, and a limit that keeps
 // the time linear in the length of the text.
 const ROW_FIGURE = String.raw`\d(?:[\d,.]*\d)?${MAGNITUDE_ALT}?`;
-const CLOSES = String.raw`(?<=(?<![\d,.]|${LEADING_UNIT}\s?)(?!${NOT_AN_AMOUNT})${ROW_FIGURE}(?:${UNIT_GAP}?${LEADING_UNIT}\s?${ROW_FIGURE}){0,40}${UNIT_GAP}?)`;
+const closes = (start) => String.raw`(?<=(?<![\p{L}\d,.#/]|\p{L}-|${LEADING_UNIT}\s?)(?!${NOT_AN_AMOUNT})${start}${ROW_FIGURE}(?:${UNIT_GAP}?${LEADING_UNIT}\s?${ROW_FIGURE}){0,40}${UNIT_GAP}?)`;
+const CLOSES = closes('');
 const PRICED = String.raw`(?<=(?!${CLOSES})${LEADING_UNIT}\s?[\d,.]{0,15})\d[\d,.]*`;
 // A code or symbol that closes an earlier figure does not own the next one, when
 // that one has a unit of its own: "500 EUR 900 Kč" is not EUR 900, and "12 PLN 700
 // mln CHF" is not PLN 700m. Rows of codes and symbols without "mln" or "Mio" are
-// not guarded.
-const TRAILING_ROW = String.raw`(?!${CLOSES}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*(?:\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')})(?!\p{L}))|(?<![.,](?=\s))${MAGNITUDE_ALT}?${UNIT_GAP}?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
+// not guarded, nor is a row that may start with a year ("December 2023 EUR 500 zł
+// 900"): the code keeps its figure there.
+const TRAILING_ROW = String.raw`(?!${closes(String.raw`(?!(?:19|20)\d{2}${UNIT_GAP})`)}(?:US\$|[$€£₹¥]|${CURRENCY_CODE_ALT})\s?\d[\d,.]*(?:\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')})(?!\p{L}))|(?<![.,](?=\s))${MAGNITUDE_ALT}?${UNIT_GAP}?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})))`;
 // A figure with a currency in front is not read again with the next word, and a
 // unit does not reach back over the end of a sentence ("in 2023. Kč reserves").
 // "500,- Kč" is an amount.
