@@ -25,7 +25,7 @@ async function until(what, ready) {
 }
 
 // Start the runner on two offers with a fake CLI, wait until `ready`, then stop it.
-async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SIGTERM', tee = false, mkdir = '', head = '', mv = '' }, verify) {
+async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SIGTERM', tee = false, mkdir = '', head = '', mv = '', sleep = '' }, verify) {
   const root = mkdtempSync(join(tmpdir(), 'batch-stop-waits-'));
   const marks = join(root, 'marks');
   const seen = (kind) => readdirSync(marks).filter((name) => name.startsWith(`${kind}-`));
@@ -44,6 +44,7 @@ async function stopRun({ parallel, signal, worker, ready, group = signal !== 'SI
     if (mkdir) writeFileSync(join(root, 'bin/flock'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
     if (mkdir) writeFileSync(join(root, 'bin/mkdir'), `#!/usr/bin/env bash\nmarks='${marks}'\n${mkdir}\n`, { mode: 0o755 });
     if (head) writeFileSync(join(root, 'bin/head'), `#!/usr/bin/env bash\nmarks='${marks}'\n${head}\n`, { mode: 0o755 });
+    if (sleep) writeFileSync(join(root, 'bin/sleep'), `#!/usr/bin/env bash\nmarks='${marks}'\n${sleep}\n`, { mode: 0o755 });
     if (mv) writeFileSync(join(root, 'bin/mv'), `#!/usr/bin/env bash\nmarks='${marks}'\n${mv}\n`, { mode: 0o755 });
     const args = [join(root, 'batch/batch-runner.sh'), '--model', 'test-model', '--parallel', String(parallel), '--rate-limit-sleep', '60'];
     if (tee) args.unshift('-c', 'bash "$@" 2>&1 | tee "$0"; exit "${PIPESTATUS[0]}"', join(root, 'tee.log'));
@@ -137,7 +138,8 @@ for (const signal of ['SIGINT', 'SIGHUP']) {
 
 for (const parallel of [1, 2]) {
   test(`a result whose write fails during a stop keeps its recovery record, with --parallel ${parallel}`, { skip }, async () => {
-    const mv = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/saving-1"; ' + UNTIL_SIGNALLED + '; exit 1; }\ncommand -p mv "$@"';
+    // Only the save of a result: the other worker may still be saving its start.
+    const mv = '[[ "$*" == *batch-state.tsv ]] && grep -q "\tfailed\t" "${@: -2:1}" && { touch "$marks/saving-1"; ' + UNTIL_SIGNALLED + '; exit 1; }\ncommand -p mv "$@"';
     const worker = 'touch "$marks/started-$$"\nexit 1';
     await stopRun({ parallel, signal: 'SIGTERM', mv, worker, ready: ({ seen, out }) => seen('saving').length > 0 || /Summary/.test(out) }, (end) => {
       assert.ok(end.records.some((record) => record.includes('failed')), `${JSON.stringify(end.records)} ${end.out}`);
@@ -151,7 +153,9 @@ for (const parallel of [1, 2]) {
 test('a stop between two tries to save a result does not try again', { skip }, async () => {
   const mv = '[[ "$*" == *batch-state.tsv ]] && ls "$marks" | grep -q started && { touch "$marks/saving-$$"; exit 1; }\ncommand -p mv "$@"';
   const worker = 'touch "$marks/started-$$"\nexit 1';
-  await stopRun({ parallel: 1, signal: 'SIGTERM', mv, worker, ready: ({ out }) => /retrying in 2s/.test(out) }, (end) => {
+  // The wait between two tries, held open until the signal is out.
+  const sleep = '[[ "$1" == 2 ]] && { touch "$marks/pausing-1"; ' + UNTIL_SIGNALLED + '; }\ncommand -p sleep "$@"';
+  await stopRun({ parallel: 1, signal: 'SIGTERM', mv, sleep, worker, ready: ({ seen }) => seen('pausing').length > 0 }, (end) => {
     assert.equal(end.seen('saving').length, 1, end.out);
     assert.ok(end.records.some((record) => record.includes('failed')), end.out);
     assert.equal(end.code, 130, end.out);
