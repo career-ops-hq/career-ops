@@ -276,7 +276,9 @@ export function unitHints(claim, cvText) {
   if (claim.type !== 'time-reduction') return [];
   return cvSentences(String(cvText || ''))
     .filter((sentence) => [...sentence.matchAll(CV_NO_SECOND_UNIT_RE)]
-      .some((m) => Number(m[1]) === claim.before.value && Number(m[2]) === claim.after.value))
+      // The digits as the gate will look for them: "8.0 hours to 2" would still
+      // not verify an "8 hours" claim once the unit is written.
+      .some((m) => m[1] === String(claim.before.value) && m[2] === String(claim.after.value)))
     .map((sentence) => sentence.trim().replace(/^[-*+]\s+/, ''));
 }
 
