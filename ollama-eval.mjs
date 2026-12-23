@@ -512,7 +512,7 @@ console.log(evaluationText);
 // Parse score summary
 // ---------------------------------------------------------------------------
 const block      = parseScoreSummary(evaluationText);
-const summary    = block ?? parseReportVerdict(evaluationText, `${postingUrl} ${jdText}`);
+const summary    = block ?? parseReportVerdict(evaluationText, `${postingUrl}\n${jdText}`);
 if (summary && !block) {
   console.log(`\nℹ️   The reply has no SCORE_SUMMARY block, so ${summary.company ? 'company, role' : 'role'} and score were read from the report.`);
   if (!summary.company) console.log('    The posting does not name the company the report gives, so that was left out.');

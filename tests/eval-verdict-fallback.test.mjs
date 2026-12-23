@@ -36,12 +36,21 @@ const parseReportVerdict = (text, posting = 'Acme - Labs and Globex are hiring.'
 
 test('the header of the report gives the verdict', () => {
   assert.deepEqual(parseReportVerdict(`Here is the evaluation:\n\n${HEADER}${BODY}`), VERDICT);
-  // The title in German, and with a hyphen for the dash.
-  for (const title of ['# Bewertung: Acme \u2014 Backend Engineer', '# Evaluation: Acme - Backend Engineer', '# **Evaluation:** Acme \u2013 Backend Engineer']) {
+  // The titles of the German, Dutch, French and Hindi templates, and other ways to write the dash.
+  for (const title of ['# Bewertung: Acme \u2014 Backend Engineer', '# Evaluatie: Acme -- Backend Engineer', '# Evaluation : Acme -- Backend Engineer',
+    '# \u092e\u0942\u0932\u094d\u092f\u093e\u0902\u0915\u0928: Acme -- Backend Engineer', '# Evaluation: Acme - Backend Engineer', '# **Evaluation:** Acme \u2013 Backend Engineer']) {
     assert.deepEqual(parseReportVerdict(HEADER.replace(/^.*/, title) + BODY), VERDICT, title);
   }
   const { company, role } = parseReportVerdict(HEADER.replace('Acme', 'Acme - Labs').replace('Backend Engineer', 'Engineer - Payments') + BODY);
   assert.deepEqual([company, role], ['Acme - Labs', 'Engineer - Payments']);
+  // A section with a score of its own can have the shape of a title, one level down.
+  assert.deepEqual(parseReportVerdict(`## Match: Labs \u2014 Strong\n**Score:** 3/5\n\n${HEADER.slice(1)}${BODY}`), VERDICT);
+});
+
+test('a score counts when it is stated out of five', () => {
+  for (const [written, score] of [['4.2/5 (3/4 requirements met)', '4.2'], ['4,2 / 5.', '4.2'], ['4.2', '4.2'], ['4,2/5,5', null], ['4.2/5.5', null], ['4.2 (strong)/10', null]]) {
+    assert.equal(parseReportVerdict(HEADER.replace('4.2/5', written))?.score ?? null, score, written);
+  }
 });
 
 test('summary lines without their markers give the verdict, and come before the header', () => {
@@ -60,6 +69,11 @@ test('a company the posting does not name is left out', () => {
   for (const posting of ['CAFE\u0301 NORD is hiring.', 'https://jobs.example.com/cafe-nord/42 We need an engineer.', '\u201cCaf\u00e9-Nord\u201d is hiring.']) {
     assert.equal(parseReportVerdict(`${cafe}${BODY}`, posting).company, 'Caf\u00e9 Nord', posting);
   }
+  // A name has to stand there as words of its own. Chinese puts no space around it.
+  for (const [name, posting, named] of [['Meta', 'We make metal parts.', false], ['Meta', 'Meta\u2019s team is hiring.', true], ['-', 'We make metal parts.', false],
+    ['Acme Labs', 'https://acmelabs.example.com/42', true], ['Acme, Inc.', 'Acme is hiring.', true], ['\u5b57\u8282\u8df3\u52a8', '\u6211\u4eec\u662f\u5b57\u8282\u8df3\u52a8\u516c\u53f8', true]]) {
+    assert.equal(parseReportVerdict(HEADER.replace('Acme', name), posting).company, named ? name : '', posting);
+  }
 });
 
 test('the posting and the reasoning are not read for a verdict', () => {
@@ -67,12 +81,20 @@ test('the posting and the reasoning are not read for a verdict', () => {
     `[UNTRUSTED INPUT START] JOB DESCRIPTION TO EVALUATE:\n${POSTING}\n[UNTRUSTED INPUT END]`,
     `## Job Description (archived verbatim)\n\n${POSTING}`,
     `<think>\n${POSTING}\n</think>`,
+    // Neither one closed, and the posting copied twice.
+    `[UNTRUSTED INPUT START] JOB DESCRIPTION TO EVALUATE:\n${POSTING}`,
+    `<think>\n${POSTING}`,
+    `## Job Description\n\n${POSTING}\n\n## Block B\n\nGaps.\n\n## Job Description (archived verbatim)\n\n${POSTING}`,
   ]) {
     assert.deepEqual(parseReportVerdict(`${HEADER}${BODY}\n${other}\n`), VERDICT, other);
     assert.equal(parseReportVerdict(`${BODY}\n${other}\n`), null, other);
   }
   // The report goes on after a posting it copied.
   assert.deepEqual(parseReportVerdict(`${BODY}\n## Job Description (archived verbatim)\n\n${POSTING}\n\n## Machine Summary\n${LINES}`), VERDICT);
+  // A posting can hold a heading of the report. Its score is still the posting's.
+  const copied = `## Block A\n\n${POSTING}`;
+  assert.equal(read(`${BODY}\n## Job Description\n\n${copied}\n`, `Globex is hiring.\n${copied}`), null);
+  assert.deepEqual(read(`${HEADER}${BODY}\n${copied}\n`, `Acme is hiring.\n${copied}`), VERDICT);
 });
 
 test('a report that does not state all three gives no verdict', () => {
@@ -95,7 +117,10 @@ function evaluate(script, reply, posting) {
       ? `${JSON.stringify({ message: { content: reply } })}\n${JSON.stringify({ done: true })}\n`
       : `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\ndata: [DONE]\n\n`;
     const preload = join(dir, 'preload.mjs');
-    writeFileSync(preload, `globalThis.fetch = async (url) => new Response(String(url).endsWith('/api/tags') ? '{"models":[]}' : ${JSON.stringify(event)});\n`);
+    writeFileSync(join(dir, 'reply.txt'), event);
+    writeFileSync(preload, `import { readFileSync } from 'node:fs';
+const reply = readFileSync(new URL('./reply.txt', import.meta.url), 'utf8');
+globalThis.fetch = async (url) => new Response(String(url).endsWith('/api/tags') ? '{"models":[]}' : reply);\n`);
     mkdirSync(join(dir, 'config'));
     writeFileSync(join(dir, 'cv.md'), '# Test Candidate\n\nWrites Go services.\n');
     writeFileSync(join(dir, 'config', 'profile.yml'), 'candidate:\n  full_name: Test Candidate\n');
