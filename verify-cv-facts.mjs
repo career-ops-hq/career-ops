@@ -4481,6 +4481,38 @@ export function auditClaims(targetText, sourceText, config = {}) {
 }
 
 /**
+ * Tools a one-bullet rewrite adds that cv.md names, but not under the entry the
+ * bullet came from (#9916). verifyFacts reads cv.md as one source, so a tool
+ * from a project passed when a rewrite moved it into a job's bullet. This is a
+ * warning, not a refusal: the candidate may have used the tool in both places
+ * and written it down once.
+ *
+ * An entry is a heading and the lines up to the next heading. The bullet's entry
+ * is the one that holds a line of `originalText`. When no entry or more than one
+ * holds it (two roles with the same bullet), the entry cannot be told apart and
+ * every added tool cv.md names is reported. A tool cv.md does not name at all is
+ * left to verifyFacts, which refuses it.
+ */
+// shortcut: entries split at headings only, so two roles under one employer heading (bold titles) count as one entry; split at those titles if that lets a tool through.
+export function crossEntryToolClaims(rewriteText, originalText, cvMarkdown) {
+  const norm = text => normalizeFact(collapseMarkdownLinks(stripMarkup(String(text ?? ''), { keepLineBreaks: true })));
+  const original = norm(originalText);
+  const added = [...new Set(factClaims(rewriteText).filter(claim => claim.kind === 'tool').map(claim => claim.value))]
+    .filter(tool => !sourceContainsFact(original, tool));
+  if (!added.length) return [];
+  const entries = [];
+  for (const line of String(cvMarkdown ?? '').split(/\r?\n/)) {
+    if (!entries.length || /^\s{0,3}#{1,6}\s/.test(line)) entries.push([]);
+    entries.at(-1).push(line);
+  }
+  const entryTexts = entries.map(lines => norm(lines.join('\n')));
+  const originalLines = String(originalText ?? '').split(/\r?\n/).map(norm).filter(Boolean);
+  const homes = entryTexts.filter(entry => originalLines.some(line => sourceContainsFact(entry, line)));
+  const cv = norm(cvMarkdown);
+  return added.filter(tool => sourceContainsFact(cv, tool) && !(homes.length === 1 && sourceContainsFact(homes[0], tool)));
+}
+
+/**
  * Load and validate the optional fact-gate configuration file.
  *
  * The empty config is a fine default and a terrible silent one: forbidden_phrases

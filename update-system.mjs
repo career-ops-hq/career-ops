@@ -3053,7 +3053,7 @@ export async function snapshotConfiguredTemplateVariantsAcrossProfiles({ profile
 export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
   const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const refuse = (reason, cause) => new Error(
-    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack; fix the lock or move it aside.`,
+    `templates.lock ${reason}. Refusing to update because the update could overwrite an installed template pack. Fix the lock or restore it from a backup; without it, \`apply --force\` can replace pack files.`,
     { cause },
   );
   let lock;
@@ -3064,12 +3064,17 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
     throw refuse(`could not be read (${err.message})`, err);
   }
   if (!isObject(lock?.checkouts) || !Object.values(lock.checkouts).every(isObject)) throw refuse('has an unexpected shape');
+  // .native gives the on-disk letter case, which can differ from the one typed,
+  // but not every volume supports it.
+  const real = (p) => { try { return realpathSync.native(p); } catch { return realpathSync(p); } };
+  // Resolved outside the loop's catch: failing here must stop the update.
+  const checkout = real(root);
+  const base = realpathSync(dataRoot);
   const found = [];
   for (const [key, packs] of Object.entries(lock.checkouts)) {
-    // Records are grouped by the checkout's path from the data root. .native
-    // gives the on-disk letter case, which can differ from the one typed.
+    // Records are grouped by the checkout's path from the data root.
     let here = false;
-    try { here = realpathSync.native(resolve(realpathSync(dataRoot), key)) === realpathSync.native(root); } catch { /* that checkout is gone */ }
+    try { here = real(resolve(base, key)) === checkout; } catch { /* not a folder that resolves, so not this one */ }
     if (!here) continue;
     for (const [id, record] of Object.entries(packs)) {
       if (!isObject(record?.files)) throw refuse(`has an invalid record for pack "${id}"`);
@@ -3082,7 +3087,7 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
 }
 
 /**
- * Which paths the checkout must leave out so that no installed pack file is
+ * Which paths the checkout must leave out so that no recorded pack file is
  * lost. Every one that exists is listed, not only those the target ships by
  * the same name: a target can also ship a file where the pack has its folder,
  * or a folder where it has a file, and the checkout's collision checks refuse
@@ -3097,7 +3102,14 @@ export function installedPackFiles({ root = ROOT, dataRoot = root } = {}) {
  */
 export function protectedPackFiles(packFiles, otherPaths, root = ROOT) {
   const stat = (file) => lstatSync(join(root, ...file.split('/')), { bigint: true, throwIfNoEntry: false });
-  const existing = packFiles.filter((file) => stat(file));
+  const existing = packFiles.filter((file) => {
+    try {
+      return stat(file);
+    } catch (err) {
+      if (err?.code === 'ENOTDIR') return false; // the pack folder is a file now
+      throw err;
+    }
+  });
   if (existing.length === 0) return { existing, aliases: [] };
   const known = new Set(existing);
   // A filesystem without file ids reports 0 for all of them, which identifies nothing.
@@ -3131,7 +3143,7 @@ export function symlinkedPackCollision(packFiles, preservedPaths, upstreamFiles,
     const below = `${foldedPath(link)}/`;
     const written = upstreamFiles.find((file) => !preserved.has(file) && foldedPath(file).startsWith(below));
     if (written) {
-      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, or remove the pack, then run the update again.`;
+      return `Cannot check out ${written}: ${link} is a symlinked folder that holds an installed template pack, and the update would replace the link. Move the folder back to ${link}, then run the update again.`;
     }
   }
   return null;
@@ -3155,8 +3167,8 @@ async function lockTemplateInstalls() {
   /** @type {ReturnType<typeof tryAcquireDirLockSync>} */
   let held = tryAcquireDirLockSync(lockDir, { staleMs: 30_000 });
   if (!held) {
-    throw new Error('A template pack is being installed or removed, or a backup is copying one. No system file was updated; '
-      + `run the update again when it has finished. If nothing is running, delete ${lockDir} first.`);
+    throw new Error('A template pack is being installed or removed, or a backup is copying one, so the update stopped. '
+      + `Run it again when that has finished. If nothing is running, delete ${lockDir} first.`);
   }
   return () => {
     if (held) releaseOrWarn(held);
@@ -7102,8 +7114,11 @@ async function apply() {
     for (const warning of configuredSnapshot.warnings) console.log(`Warning: ${warning}`);
     const configuredReferencePaths = configuredSnapshot.localFiles;
     const configuredAtRisk = configuredSnapshot.preservedPaths;
-    // Installed template pack files are the user's, so not even --force takes a
-    // release's version of one. One that is not on disk has nothing to keep.
+    // Pack files this templates.lock records are the user's, so not even --force
+    // takes a release's version of one. One that is not on disk has nothing to
+    // keep, and one no record names is a local file like any other (3b). After a
+    // self-bootstrap the updater's own files are already the target's here; the
+    // parent puts them back when this throws.
     releaseTemplateInstalls = await lockTemplateInstalls();
     const packFiles = installedPackFiles({ dataRoot });
     const packProtected = protectedPackFiles(packFiles, `${upstreamTreeOutput}\0${git('ls-files', '-z')}`.split('\0').filter(Boolean));

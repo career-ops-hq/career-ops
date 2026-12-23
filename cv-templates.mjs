@@ -1196,8 +1196,9 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
   if (baseTag) {
     try {
       const declared = new URL(urlValue(baseTag.raw, 'href'), inheritedBase);
-      // The browser ignores a data: or javascript: base and keeps the document's own (probed).
-      if (declared.protocol !== 'data:' && declared.protocol !== 'javascript:') base = declared;
+      // The browser ignores a data: or javascript: base and keeps the document's own. It takes
+      // a vbscript: one, and then no relative file loads, so that file is reported too (probed).
+      if (declared.protocol !== 'data:' && declared.protocol !== 'javascript:' && declared.protocol !== 'vbscript:') base = declared;
     } catch { /* an unparsable base is ignored */ }
   }
   // Classify the resolved URL rather than pattern-match the text, so every
@@ -1228,6 +1229,7 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
     // A value that is one placeholder is the user's own URL. A placeholder with
     // a file name after it ({{NAME}}.png) resolves to a file beside the template.
     if (v === '' || /^\{\{[A-Za-z0-9_]+\}\}$/.test(v)) return false;
+    if (/^[a-z]:[\\/](?![\\/])/i.test(v)) return true; // C:\pics\a.png, which the URL parser reads as a scheme
     // `#id` is the page itself unless a <base> sends it to a file. In CSS url()
     // it is always a reference inside the page, as isRemote reads it.
     if (v.startsWith('#') && (sameDocFragment || base.href === DOCUMENT_URL)) return false;

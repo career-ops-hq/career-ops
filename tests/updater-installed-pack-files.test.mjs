@@ -5,7 +5,7 @@
 // updater-apply-e2e-guards.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { installPack } from '../lib/templates-install.mjs';
@@ -73,6 +73,19 @@ test('a checkout recorded in another letter case is still this one', (t) => {
   if (!existsSync(other)) { t.skip('case-sensitive filesystem'); return; }
   install(other, dataRoot);
   assert.deepEqual(installedPackFiles({ root, dataRoot }), [FILE]);
+});
+
+// Some volumes (a Windows RAM disk, say) cannot answer the native lookup.
+test('a volume where the native realpath fails still protects its packs', () => {
+  const root = checkout();
+  install(root, root);
+  const native = realpathSync.native;
+  realpathSync.native = () => { throw Object.assign(new Error('EISDIR: illegal operation on a directory'), { code: 'EISDIR' }); };
+  try {
+    assert.deepEqual(installedPackFiles({ root, dataRoot: root }), [FILE]);
+  } finally {
+    realpathSync.native = native;
+  }
 });
 
 test('no templates.lock means no installed files', () => {
@@ -188,6 +201,12 @@ test('a symlinked folder above a pack file is refused only when the target write
 
 test('a pack file that is not on disk is not protected, so a release can still ship it', () => {
   const root = checkout();
+  assert.deepEqual(protectedPackFiles([FILE], [FILE], root), { existing: [], aliases: [] });
+});
+
+test('a pack folder the user replaced with a file holds nothing to protect', () => {
+  const root = checkout();
+  writeFileSync(join(root, dirname(FILE)), 'mine');
   assert.deepEqual(protectedPackFiles([FILE], [FILE], root), { existing: [], aliases: [] });
 });
 
