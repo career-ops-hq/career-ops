@@ -3110,8 +3110,9 @@ main() {
   else
     # Parallel processing with job control
     local running=0
-    local parallel_rc=0 worker_rc=0 cli_failed=false
+    local parallel_rc=0 worker_rc=0 failed_id
     local failure_streak_stop=false
+    local -a cli_failed_ids=()
     local -a pids=()
     local -a pid_ids=()
 
@@ -3125,21 +3126,18 @@ main() {
       # that has finished, even with a slot free, so a run of worker failures
       # stops the run before the next offer starts.
       while :; do
+        cli_failed_ids=()
         for j in "${!pids[@]}"; do
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            cli_failed=false
             if (( worker_rc == WORKER_CLI_FAILED_RC )); then
-              cli_failed=true
-            elif (( worker_rc != 0 )); then
-              parallel_rc=$worker_rc
-            fi
-            # Counting ends with the stop, so a success collected after it does
-            # not change the number the notice repeats.
-            if [[ "$failure_streak_stop" == "false" ]] && note_offer_outcome "${pid_ids[$j]}" "$cli_failed"; then
-              failure_streak_stop=true
-              print_failure_streak_stop
+              cli_failed_ids+=("${pid_ids[$j]}")
+            else
+              if (( worker_rc != 0 )); then
+                parallel_rc=$worker_rc
+              fi
+              note_offer_outcome "${pid_ids[$j]}" false || true
             fi
             unset 'pids[j]'
             unset 'pid_ids[j]'
@@ -3151,6 +3149,17 @@ main() {
         # Compact arrays
         pids=(${pids[@]+"${pids[@]}"})
         pid_ids=(${pid_ids[@]+"${pid_ids[@]}"})
+        # Workers collected in one pass finished in an unknown order. The
+        # failures count after every other outcome, on the assumption that the
+        # CLI broke after the others finished. If it was the other way round,
+        # the stop comes early, or up to two failures late.
+        for failed_id in ${cli_failed_ids[@]+"${cli_failed_ids[@]}"}; do
+          if note_offer_outcome "$failed_id" true; then
+            failure_streak_stop=true
+            print_failure_streak_stop
+            break
+          fi
+        done
         if (( parallel_rc != 0 )) || [[ "$failure_streak_stop" == "true" ]]; then
           break
         fi

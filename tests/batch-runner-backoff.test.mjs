@@ -304,7 +304,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
         echo called >> calls.log
         act=$(sed -n "\${n}p" acts)
         # A parallel run starts its workers in no fixed order, so this one goes by offer.
-        [[ "$*" != *'Batch ID: 4'* ]] || act=\${OFFER_4_ACT:-$act}
+        [[ -z "\${DECLINED:-}" || "$*" != *"Batch ID: $DECLINED"* ]] || act=decline
         case "$act" in
           decline) printf '%s\\n' '\`\`\`json' '{"status":"failed","error":"could not read the posting"}' '\`\`\`'; return 0 ;;
           *) echo 'Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile'; return 1 ;;
@@ -347,12 +347,14 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   assert.match(drained.output, /=== Merging tracker additions ===[\s\S]*Batch Summary/);
   assert.doesNotMatch(drained.output, /=== Stopped:/);
 
-  // A success collected in the same pass as the third failure does not change
-  // the count the notice repeats after the summary. kill -0 reports every worker
-  // as running until a pass starts with all four finished, so that pass
-  // collects them all, in order.
-  const samePass = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 4', setup: `
-      OFFER_4_ACT=decline
+  // One pass can collect an offer that did not fail along with three failures.
+  // It counts first wherever it was launched, so it neither hides the third
+  // failure nor changes the count the notice repeats after the summary.
+  // kill -0 reports every worker as running until a pass starts with all four
+  // finished, so that pass collects them all.
+  for (const [declined, last] of [[2, 4], [4, 3]]) {
+    const samePass = run({ offers: 5, acts: Array(5).fill('outage'), args: '--parallel 4', setup: `
+      DECLINED=${declined}
       FOUR_FINISHED=
       kill() {
         local p
@@ -363,9 +365,10 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
         fi
         builtin kill "$@"
       }` });
-  assert.equal(samePass.calls, 4, samePass.output);
-  assert.deepEqual(samePass.output.match(/failed on \d+ offers in a row \(last #\d+/g),
-    Array(2).fill('failed on 3 offers in a row (last #3'), samePass.output);
+    assert.equal(samePass.calls, 4, samePass.output);
+    assert.deepEqual(samePass.output.match(/failed on \d+ offers in a row \(last #\d+/g),
+      Array(2).fill(`failed on 3 offers in a row (last #${last}`), samePass.output);
+  }
 }));
 
 test('a pause moves the attempt aside before the batch can merge it', () => fixture(ctx => {
