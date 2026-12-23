@@ -935,8 +935,12 @@ function isSkillsHeading(line, underSkillsSection = false) {
  */
 function startsOtherSection(line) {
   const heading = normalizePandocLine(line);
-  if (parseCompanyHeading(heading)) return true;
-  const title = toPlainText(heading.replace(/^#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, ''));
+  // parseCompanyHeading() reads level 3 only, and a job entry can sit deeper
+  // under the skills heading ("#### Acme -- Remote").
+  if (parseCompanyHeading(heading.replace(/^ {0,3}#+/, '###'))) return true;
+  // "### Projects:" and "### Projects ###" name the Projects section too.
+  const title = toPlainText(heading.replace(/^ {0,3}#+\s*/, '').replace(/\s*\{[^}]*\}\s*$/, '').replace(/\s+#+\s*$/, ''))
+    .replace(/\s*:\s*$/, '');
   return isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title));
 }
 

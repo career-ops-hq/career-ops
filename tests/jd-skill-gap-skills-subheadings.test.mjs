@@ -59,8 +59,18 @@ test('a job entry under a mixed heading stays resume prose', () => {
   assert.deepEqual(result.supportedByResume, ['Kubernetes', 'Kafka']);
 });
 
+test('a job entry below level 3 under a mixed heading stays resume prose', () => {
+  const cv = '## Skills and Experience\n\nPython\n\n#### Acme -- Remote\n\n- Ran Kubernetes\n';
+  const result = classifySkillGaps(['Python', 'Kubernetes'], cv);
+  assert.deepEqual(result.existing, ['Python']);
+  assert.deepEqual(result.supportedByResume, ['Kubernetes']);
+});
+
 test('a deeper heading that names another CV section ends the skills section', () => {
-  for (const heading of ['Experience', '**Experience**', 'Employment History', 'Projects', 'Berufserfahrung', 'Experiencia Laboral']) {
+  for (const heading of [
+    'Experience', '**Experience**', 'Employment History', 'Projects', 'Berufserfahrung', 'Experiencia Laboral',
+    'Projects:', '**Projects:**', 'Projects ###', 'Education:', 'Certifications:',
+  ]) {
     const cv = `# Jane Example\n\n## Skills\n\nPython\n\n### ${heading}\n\nRan Kubernetes\n\n### Notes\n\nRan Kafka\n`;
     const result = classifySkillGaps(['Python', 'Kubernetes', 'Kafka'], cv);
     assert.deepEqual(result.existing, ['Python'], heading);
