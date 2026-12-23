@@ -1,10 +1,11 @@
 // tests/hired-share-time-to-hire.test.mjs — time to hire ends on the day of the
-// hire, not the day the posting was evaluated.
+// offer, not the day the posting was evaluated.
 //
 // The tracker's Date column is the evaluation date. hired-share.mjs measured
 // from the first scan to that date, so a posting evaluated in week 1 and won in
-// week 13 was drafted for the Hired Wall as "1 weeks". status-log.tsv, which
-// outcome.mjs writes, has the day the row moved to Hired.
+// week 13 was drafted for the Hired Wall as "1 weeks". The Hired Wall form asks
+// for the "Time from first scan to offer", and status-log.tsv, which
+// set-status.mjs and outcome.mjs write, has the day the row moved to Offer.
 //
 // Run: node --test tests/hired-share-time-to-hire.test.mjs
 
@@ -15,7 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hiredDateFromStatusLog } from '../hired-share.mjs';
+import { offerDateFromStatusLog } from '../hired-share.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -51,9 +52,18 @@ const LOG = [
   ['4', '2026-08-20', 'Applied', 'Offer', 'set-status', ''],
   ['4', '2026-08-31', 'Offer', 'Hired', 'set-status', ''],
 ];
+const NO_OFFER = [
+  ['4', '2026-06-10', 'Evaluated', 'Applied', 'set-status', ''],
+  ['4', '2026-08-31', 'Applied', 'Hired', 'set-status', ''],
+];
+const text = (rows) => rows.map((r) => r.join('\t')).join('\n');
 
-test('the weeks run to the day the row became Hired', () => {
-  assert.equal(timeToHire({ log: LOG }), '13 weeks');
+test('the weeks run to the day the row moved to Offer', () => {
+  assert.equal(timeToHire({ log: LOG }), '11 weeks');
+});
+
+test('without an Offer move, the weeks run to the day the row became Hired', () => {
+  assert.equal(timeToHire({ log: NO_OFFER }), '13 weeks');
 });
 
 test('without a log, or with none for this row, the tracker date is used', () => {
@@ -70,11 +80,20 @@ test('--weeks still wins', () => {
 });
 
 test('a corrected date replaces the logged one, and a retracted hire has none', () => {
-  const text = (rows) => rows.map((r) => r.join('\t')).join('\n');
-  assert.equal(hiredDateFromStatusLog(text([...LOG, ['4', '2026-08-24', 'Offer', 'Hired', 'correction', '']]), 4), '2026-08-24');
-  assert.equal(hiredDateFromStatusLog(text([...LOG, ['4', '2026-09-01', 'Hired', '-', 'correction', '']]), 4), null);
+  assert.equal(offerDateFromStatusLog(text([...LOG, ['4', '2026-08-18', 'Applied', 'Offer', 'correction', '']]), 4), '2026-08-18');
+  assert.equal(offerDateFromStatusLog(text([...NO_OFFER, ['4', '2026-08-24', 'Applied', 'Hired', 'correction', '']]), 4), '2026-08-24');
+  assert.equal(offerDateFromStatusLog(text([...LOG, ['4', '2026-09-01', 'Hired', '-', 'correction', '']]), 4), null);
 });
 
 test('a reconstructed date is not trusted as the day of the hire', () => {
-  assert.equal(hiredDateFromStatusLog('4\t2026-08-31\t-\tHired\tbackfill\t', 4), null);
+  assert.equal(offerDateFromStatusLog('4\t2026-08-31\t-\tHired\tbackfill\t', 4), null);
+  assert.equal(offerDateFromStatusLog(text([LOG[1], ['4', '2026-08-31', 'Offer', 'Hired', 'backfill', '']]), 4), '2026-08-20');
+});
+
+test('a hire that was undone and set again by hand does not keep its first date', () => {
+  assert.equal(offerDateFromStatusLog(text([
+    ...NO_OFFER,
+    ['4', '2026-09-02', 'Hired', 'Interview', 'set-status', ''],
+    ['4', '2026-09-10', 'Interview', 'Hired', 'backfill', ''],
+  ]), 4), null);
 });

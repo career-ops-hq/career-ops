@@ -278,17 +278,23 @@ export function hiredRows(trackerText) {
 }
 
 /**
- * The day the row moved to Hired, from status-log.tsv. The tracker's own Date
- * is the evaluation date, often weeks before the hire. Null when the log has no
- * dated Hired entry for the row: it was set by hand, or the log is missing.
+ * Where "Time from first scan to offer" ends, from status-log.tsv: the day the
+ * row moved to Offer, or the day it moved to Hired when the log has no dated
+ * Offer move. The tracker's own Date is the evaluation date, often weeks
+ * earlier. Null when the log does not show the current hire: its latest entry
+ * for the row is not the move to Hired (or the log has none), or that move and
+ * every Offer move were set by hand or reconstructed (`backfill`).
  *
  * @param {string} statusLogText
  * @param {number} num - Tracker row number, not the report number.
  * @returns {string|null}
  */
-export function hiredDateFromStatusLog(statusLogText, num) {
+export function offerDateFromStatusLog(statusLogText, num) {
   const timeline = foldObservations(parseStatusLog(statusLogText, canonicalStates()).observations).get(Number(num)) ?? [];
-  return timeline.filter((o) => o.to === 'Hired' && o.dayMath).pop()?.date ?? null;
+  const hire = timeline.at(-1);
+  if (hire?.to !== 'Hired') return null;
+  const offer = timeline.findLast((o) => o.to === 'Offer' && o.dayMath);
+  return offer?.date ?? (hire.dayMath ? hire.date : null);
 }
 
 /**
@@ -454,8 +460,8 @@ async function main() {
   if (!weeks) {
     const shPath = join(root, 'data', 'scan-history.tsv');
     const logPath = join(dirname(trackerPath), 'status-log.tsv');
-    const hiredOn = existsSync(logPath) ? hiredDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num) : null;
-    weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', hiredOn ?? hire.date) ?? '';
+    const offeredOn = existsSync(logPath) ? offerDateFromStatusLog(readFileSync(logPath, 'utf8'), hire.num) : null;
+    weeks = weeksFromScanHistory(existsSync(shPath) ? readFileSync(shPath, 'utf8') : '', offeredOn ?? hire.date) ?? '';
   }
 
   const story = flagValue(args, '--story') || '';
