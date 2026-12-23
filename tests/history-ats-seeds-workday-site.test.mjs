@@ -33,9 +33,9 @@ test('a myworkdaysite link seeds its board, and the provider reads that seed as 
 
 test('a myworkdaysite link copied from the browser, with its locale, seeds the same board', () => {
   // The career site shows /en-US/ before /recruiting/, so a link the user
-  // pasted (a report's **URL:**, read through the tracker) carries it. The
-  // provider reads the board only without the locale, so the seed drops it,
-  // as it already does for a myworkdayjobs link.
+  // pasted (a report's **URL:**, read through the tracker) carries it. The seed
+  // drops the locale so the same board always seeds the same spelling, as it
+  // already does for a myworkdayjobs link.
   const plain = 'https://wd5.myworkdaysite.com/recruiting/acme/External/job/Austin-TX/Engineer_R1';
   const seed = 'https://wd5.myworkdaysite.com/recruiting/acme/External';
   assert.equal(atsBoardUrlOf(plain, 'workday'), seed);

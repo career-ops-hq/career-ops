@@ -51,13 +51,20 @@ var (
 	reCityState = regexp.MustCompile(`\b([A-Z][A-Za-z.'-]+(?: [A-Z][A-Za-z.'-]+){0,2}),? (A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b`)
 	// Explicit "Location: <value>" in notes; the value ends at ";" or a newline.
 	reLocationLabel = regexp.MustCompile(`(?i)\blocation:\s*([^;\n]+)`)
+	// The labels boards print for a remote job without the word "remote":
+	// Workday's "Work from Home, United States", "WFH", "Telecommute".
+	// Matched on the lowercased role, notes and location.
+	reRemoteSynonym = regexp.MustCompile(`\b(?:work[- ]from[- ]home|wfh|telecommut(?:e|ing))\b`)
 	// International cities, checked only when no US "City, ST" matches, so
 	// European/other non-US roles still surface a Location. Cities only (not bare
 	// country names) to avoid prose false-positives like "Portugal eligible" or
 	// "remote in Germany", which describe eligibility, not the job's location.
 	reCityIntl = regexp.MustCompile(`(?i)\b(Porto|Lisbon|London|Berlin|Munich|Hamburg|Frankfurt|Cologne|D(?:ü|u)sseldorf|Stuttgart|Z(?:ü|u)rich|Geneva|Lausanne|Basel|Dublin|Cork|Amsterdam|Rotterdam|Eindhoven|Utrecht|Paris|Lyon|Madrid|Barcelona|Valencia|Stockholm|Gothenburg|Malm(?:ö|o)|Copenhagen|Oslo|Helsinki|Milan|Rome|Turin|Vienna|Brussels|Ghent|Antwerp|Luxembourg|Warsaw|Krak(?:ó|o)w|Wroc(?:ł|l)aw|Tallinn|Riga|Vilnius|Prague|Brno|Budapest|Bucharest|Sofia|Athens|Bengaluru|Bangalore|Singapore|Sydney|Toronto|Vancouver|Tel Aviv|S(?:ã|a)o Paulo)\b`)
-	// Individual amounts inside an already-matched span: "140", "210K", "209,983"
-	reMoneyPart = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb]?)`)
+	// Individual amounts inside an already-matched span: "140", "210K", "209,983".
+	// A K, M or B is a multiplier only when no letter follows it, so the "B" of
+	// "180,000 BRL", the "M" of "MXN" and the "K" of "KRW" are not read as
+	// billions, millions or thousands.
+	reMoneyPart = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb]\b)?`)
 	// Estimate markers: "(est)", "(est;", "market est)" or "market" as its own
 	// word — but not "(EST/CST" timezones, "interest)" or "marketing".
 	reEstHint = regexp.MustCompile(`\(est[),;. ]|\best\)|\bmarket\b`)
@@ -278,7 +285,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 			strings.Contains(lower, "remote-first") ||
 			strings.Contains(lower, "remote first")):
 		app.WorkMode = "RemoteFlex"
-	case strings.Contains(lower, "remote"):
+	case strings.Contains(lower, "remote") || reRemoteSynonym.MatchString(lower):
 		app.WorkMode = "Remote"
 	case strings.Contains(lower, "onsite") || strings.Contains(lower, "on-site") || strings.Contains(lower, "in-office"):
 		app.WorkMode = "Full"

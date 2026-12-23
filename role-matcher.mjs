@@ -279,7 +279,9 @@ export function roleFuzzyMatch(a, b) {
   // an exact repost fails to dedupe.
   // Trim after the rewrite. cell() trims the stored slash, so a pipe at
   // either edge ("VP |", "| Engineering") has to land on the same text.
-  const storedTitle = (value) => String(value ?? '').toLowerCase().replace(/\s*\|\s*/g, ' / ').trim();
+  // Any run of whitespace is one space, as in dedup-tracker's normalizeRole:
+  // "Software  Engineer" or a non-breaking space must not make a second row.
+  const storedTitle = (value) => String(value ?? '').toLowerCase().replace(/\s*\|\s*/g, ' / ').replace(/\s+/g, ' ').trim();
   const textA = storedTitle(a);
   const textB = storedTitle(b);
   if (textA && textA === textB) return true;

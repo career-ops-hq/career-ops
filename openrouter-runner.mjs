@@ -42,7 +42,7 @@ import {
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { locateApplyReport } from './apply-scope.mjs';
@@ -895,20 +895,20 @@ export async function waitForJobText(page, { status = 0, url = '' } = {}) {
 export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) {
   await assertSafeRemoteUrl(url);
   const viaApi = await fetchApi(url, JD_TEXT_CAP);
+  // The ATS says the posting is closed (Workday canApply, SmartRecruiters
+  // active, ...): a browser read would only lose that. Left pending in
+  // pipeline.md like any unreadable page (#5814): cmdPipeline marks a row done
+  // only when cmdEvaluate returns a report.
+  if (viaApi?.closed) throw new Error(`No job description to evaluate at ${url} (posting closed: ${viaApi.evidence})`);
   if (viaApi?.text) {
     const { title, text } = viaApi;
     // The title leads the content, as fetch-jd.mjs prints it: the normalizers
     // keep it apart from the text and a description need not repeat it.
-    const unreadable = unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text });
-    if (!unreadable) return cutText(title ? `${title}\n\n${text}` : text, JD_TEXT_CAP);
-    // The ATS says the posting is closed (Workday canApply, SmartRecruiters
-    // active): a browser read would only lose that. Any other unreadable
-    // reason (too short ...) still falls through to the page.
-    if (classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText: text }).result === 'expired') {
-      // Left pending in pipeline.md like any unreadable page (#5814): cmdPipeline
-      // marks a row done only when cmdEvaluate returns a report.
-      throw new Error(`No job description to evaluate at ${url} (${unreadable})`);
-    }
+    // Closure, from an API flag or from the API's own text, already came back
+    // as viaApi.closed above. Unreadable (too short ...) falls through to the page.
+    if (!unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text })) return cutText(title ? `${title}
+
+${text}` : text, JD_TEXT_CAP);
   }
   let chromium;
   if (!process.env.CAREER_OPS_NO_PLAYWRIGHT) {
@@ -1016,8 +1016,9 @@ export function parsePortals(rawOverride) {
 // ---------------------------------------------------------------------------
 // pipeline.md management
 // ---------------------------------------------------------------------------
-function readPipeline() {
-  const content = readFile('data/pipeline.md') ?? '';
+function readPipeline(pipelinePath = resolvePipelinePath(DATA_ROOT)) {
+  let content = '';
+  try { content = fs.readFileSync(pipelinePath, 'utf-8'); } catch { content = ''; }
   const pending = [];
   for (const line of content.split('\n')) {
     const m = line.match(/^- \[ \] (.+)/);
@@ -1038,7 +1039,11 @@ function readPipeline() {
 // finishing jobs/1 ticked jobs/12. It also rewrote the file with an unlocked,
 // truncating writeFileSync, which erased any row a scanner appended through
 // appendToPipeline in between. The URL is read the way readPipeline reads it.
-export async function markPipelineDone(url, { pipelinePath = path.join(DATA_ROOT, 'data', 'pipeline.md') } = {}) {
+export async function markPipelineDone(url, { pipelinePath = resolvePipelinePath(DATA_ROOT) } = {}) {
+  // True only when this call actually ticked the row: cmdPipeline resolves the
+  // path once (#9202), and reporting a completion for a row that was not in the
+  // file it wrote would hide a listing that is still pending in the other file.
+  let done = false;
   await withPipelineLock(pipelinePath, async () => {
     if (!fs.existsSync(pipelinePath)) return;
     const lines = fs.readFileSync(pipelinePath, 'utf-8').split('\n');
@@ -1046,7 +1051,9 @@ export async function markPipelineDone(url, { pipelinePath = path.join(DATA_ROOT
     if (i === -1) return;
     lines[i] = lines[i].replace('- [ ]', '- [x]');
     atomicWriteFile(pipelinePath, lines.join('\n'));
+    done = true;
   });
+  return done;
 }
 
 // Both writes go through the shared writers in scan.mjs rather than this
@@ -1310,7 +1317,12 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
 
 // -- PIPELINE --
 async function cmdPipeline(ctx, options = {}) {
-  const pending = readPipeline();
+  // Resolved once, before the pending rows are read, and the same path is used
+  // for each completion: readPipeline() and markPipelineDone() each resolved it
+  // on their own, so a data/pipeline.md appearing mid-run could leave the row
+  // this run read pending while reporting it complete (#9202).
+  const pipelinePath = resolvePipelinePath(DATA_ROOT);
+  const pending = readPipeline(pipelinePath);
   if (pending.length === 0) {
     console.log('No pending listings in pipeline.md.');
     return;
@@ -1327,8 +1339,11 @@ async function cmdPipeline(ctx, options = {}) {
     try {
       const res = await cmdEvaluate(item.url, ctx);
       if (res && res.success === true) {
-        await markPipelineDone(item.url);
-        console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        if (await markPipelineDone(item.url, { pipelinePath })) {
+          console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+        } else {
+          console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+        }
       } else {
         console.warn(`  Evaluation incomplete or failed. Listing preserved as pending in pipeline.md for retry.`);
       }
@@ -1366,6 +1381,11 @@ async function cmdApply(ref, ctx) {
       list: (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []),
     });
     if (!located.ok) {
+      if (located.reason === 'ambiguous') {
+        console.error(`Report number ${ref} names ${located.candidates.length} files; pass the report path instead:`);
+        for (const name of located.candidates) console.error(`  reports/${name}`);
+        return false;
+      }
       console.error(`Report not found: ${ref}`);
       return false;
     }
