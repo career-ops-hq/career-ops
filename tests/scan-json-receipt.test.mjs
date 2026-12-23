@@ -21,9 +21,9 @@ function workspace(portals) {
   return root;
 }
 
-function runJson(root, preload) {
+function runJson(root, preload, flags = ['--dry-run', '--json']) {
   const args = preload ? ['--import', pathToFileURL(preload).href] : [];
-  return spawnSync(process.execPath, [...args, SCAN, '--dry-run', '--json'], {
+  return spawnSync(process.execPath, [...args, SCAN, ...flags], {
     cwd: root,
     env: {
       ...process.env,
@@ -189,6 +189,60 @@ test('--json returns exit 2 and structured errors for a partial failure', () => 
     }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const jobUrl = (id) => `https://job-boards.greenhouse.io/acme/jobs/${id}`;
+
+// One stubbed board with the given [title, url] jobs. `whileAnswering` is what
+// data/pipeline.md holds once the board has answered, which is after the scan
+// has read it: a row in there is one a second scan added in the meantime.
+function scanBoard(t, jobs, flags, whileAnswering = '') {
+  const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pipeline = join(root, 'data', 'pipeline.md');
+  const text = (rows) => `# Pipeline\n\n## Pending\n\n${rows}## Processed\n`;
+  writeFileSync(pipeline, text(''));
+  const preload = join(root, 'fetch.mjs');
+  const answer = jobs.map(([title, url], i) => ({ id: i + 1, title, absolute_url: url, location: { name: 'Remote' } }));
+  writeFileSync(preload, `import { writeFileSync } from 'node:fs';
+globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  writeFileSync(${JSON.stringify(pipeline)}, ${JSON.stringify(text(whileAnswering))});
+  return Response.json({ jobs: ${JSON.stringify(answer)}, meta: { total: ${jobs.length} } });
+};
+`);
+  const result = runJson(root, preload, flags);
+  assert.equal(result.status, 0, describeSpawn(result));
+  const total = result.stderr.match(/^ {2}Total +(.*)$/m)[1].trim().split(/ +/).map(Number);
+  const [fetched, ...columns] = total;
+  assert.equal(columns.reduce((a, b) => a + b), fetched, `the columns do not add up: ${total}`);
+  return {
+    receipt: JSON.parse(result.stdout), stderr: result.stderr, saved: readFileSync(pipeline, 'utf-8'),
+    column: { other: columns.at(-3), seen: columns.at(-2), new: columns.at(-1) }, why: describeSpawn(result),
+  };
+}
+
+test('a posting another scan added in the meantime is not reported as new', (t) => {
+  const jobs = [['Data Engineer', jobUrl(1)], ['Platform Engineer', jobUrl(2)]];
+  const { receipt, stderr, saved, column, why } = scanBoard(t, jobs, ['--json'], `- [ ] ${jobUrl(1)} | Acme | Data Engineer\n\n`);
+  assert.equal(saved.split(jobUrl(1)).length, 2, saved);
+  assert.equal(saved.split(jobUrl(2)).length, 2, saved);
+  assert.deepEqual([receipt.added, receipt.added_urls, receipt.duplicates], [1, [jobUrl(2)], 1], why);
+  assert.deepEqual(column, { other: 0, seen: 1, new: 1 }, why);
+  assert.match(stderr, /New offers added: +1$/m);
+  assert.match(stderr, /^ {2}\+ Acme \| Platform Engineer /m);
+  assert.doesNotMatch(stderr, /^ {2}\+ Acme \| Data Engineer /m);
+});
+
+test('an offer with no safe URL is named as dropped, not reported as new', (t) => {
+  const jobs = [['Data Engineer', jobUrl(1)], ['Platform Engineer', 'javascript:alert(1)']];
+  for (const flags of [['--json'], ['--dry-run', '--json']]) {
+    const { receipt, stderr, column, why } = scanBoard(t, jobs, flags);
+    assert.deepEqual([receipt.added, receipt.added_urls, receipt.duplicates], [1, [jobUrl(1)], 0], why);
+    assert.deepEqual(column, { other: 1, seen: 0, new: 1 }, why);
+    assert.match(stderr, /New offers added: +1 \(1 dropped: no safe http\(s\) URL\)\n {2}- Acme \| Platform Engineer$/m);
+    assert.doesNotMatch(stderr, /^ {2}\+ Acme \| Platform Engineer /m);
   }
 });
 
