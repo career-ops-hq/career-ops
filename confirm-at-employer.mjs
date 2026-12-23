@@ -14,9 +14,11 @@
  *      and that link is not an aggregator → `found` via the origin.
  *   3. No employer name → `unidentified` (AGENTS.md step 5: a Block G signal; never guess).
  *   4. Find the employer's board: `tracked_companies` in portals.yml, then ATS links
- *      of the same company already in data/scan-history.tsv, then slug probing over
- *      the discover-ats vendors (plus Personio). An empty SmartRecruiters probe is
- *      no board: that API answers an empty list for any slug (#4179). No board → `no_board`.
+ *      of the same company already in data/scan-history.tsv. With neither: the boards
+ *      the employer registry (employers/boards) lists under that whole name, together
+ *      with slug probing over the discover-ats vendors (plus Personio). An empty
+ *      SmartRecruiters answer is no board: that API answers an empty list for any
+ *      slug (#4179). No board → `no_board`.
  *   5. List every board found and match the title:
  *      - the same title (gender tags dropped, `Sr.` → `senior`), the only near
  *        title (token Dice ≥ 0.8) when both have three words or more, or the
@@ -26,7 +28,8 @@
  *      - otherwise → `board_without_role` with the three nearest titles, so the
  *        agent decides between "renamed" and "stale" (AGENTS.md step 3).
  *        `complete: false` when a board was read only in part or was found by
- *        slug probing alone: then the absence is not established.
+ *        registry name match or slug probing alone: then the absence is not
+ *        established.
  *
  * Read-only: it writes nothing. Untrusted strings (URL, company, title come
  * from the posting) never go through a shell: they are read from a JSON file.
@@ -336,7 +339,7 @@ const unknownEmployer = (c) => !c || c === '?' || /^(confidential|undisclosed|un
 
 /**
  * @param {{url: string, company?: string, title?: string, origin?: string}} posting
- * @param {{listBoard?: Function, checkLiveness?: Function, portalsText?: string, historyText?: string, historyPath?: string, candidates?: Function}} [deps]
+ * @param {{listBoard?: Function, checkLiveness?: Function, portalsText?: string, historyText?: string, historyPath?: string, candidates?: Function, registryBoards?: Function}} [deps]
  * @returns {Promise<{verdict: string, match: ''|'origin'|'exact'|'near'|'contained', employerUrl: string, board: string, live: 'open'|'closed'|'unknown', complete: boolean, near: Array<{title: string, url: string}>, evidence: string}>}
  */
 export async function confirmAtEmployer(posting, deps = {}) {
@@ -345,6 +348,8 @@ export async function confirmAtEmployer(posting, deps = {}) {
     checkLiveness = (u) => checkLivenessViaApi(u).catch(() => null),
     portalsText = '', historyText = '', historyPath = '',
     candidates = probeCandidates,
+    // Reads nothing unless the caller passes a lookup; the CLI passes registryBoards.
+    registryBoards: lookupRegistry = () => [],
   } = deps;
   const url = String(posting?.url || '').trim();
   const company = String(posting?.company || '').trim();
@@ -368,16 +373,19 @@ export async function confirmAtEmployer(posting, deps = {}) {
   // 3. No employer to look for.
   if (unknownEmployer(company)) return out({ verdict: 'unidentified', evidence: 'the posting does not name the employer' });
 
-  // 4. The employer's boards: known boards first; with none, every probe candidate that answers.
-  // A board known from the user's own data is the employer's; a slug match alone is not proof of that.
+  // 4. The employer's boards: known boards first; with none, every registry and probe candidate that
+  // answers. A board known from the user's own data is the employer's; a registry name match or a slug
+  // match alone is not proof of that.
   const lists = new Map();
   const boards = knownBoards(company, { portalsText, historyText, historyPath }).map((url) => ({ url, source: 'known' }));
   if (!boards.length) {
-    const probed = await Promise.all(candidates(company).map(async (c) => [c, await listBoard(c, company)]));
+    const listed = new Set(lookupRegistry(company));
+    const all = [...new Set([...listed, ...candidates(company)])];
+    const probed = await Promise.all(all.map(async (c) => [c, await listBoard(c, company)]));
     for (const [c, jobs] of probed) {
       // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
       if (!Array.isArray(jobs) || (!jobs.length && emptyProbeProvesNothing(c))) continue;
-      boards.push({ url: c, source: 'probe' }); lists.set(c, jobs);
+      boards.push({ url: c, source: listed.has(c) ? 'registry' : 'probe' }); lists.set(c, jobs);
     }
   }
   if (!boards.length) return out({ verdict: 'no_board', evidence: `no ATS board found for "${company}"` });
@@ -413,7 +421,7 @@ export async function confirmAtEmployer(posting, deps = {}) {
   }
   const nearest = [];
   for (const j of jobs) if (nearest.length < 3 && !nearest.some((n) => n.title === j.title)) nearest.push({ title: j.title, url: j.url });
-  const why = complete ? '' : '; the absence is not established (a board was read in part, did not answer, or was found by slug probing only)';
+  const why = complete ? '' : '; the absence is not established (a board was read in part, did not answer, or was found by registry name match or slug probing only)';
   return out({ verdict: 'board_without_role', board: read[0], near: nearest, complete,
     evidence: `${read.join(', ')} list${read.length > 1 ? '' : 's'} ${jobs.length} roles today, none with this title${why}` });
 }
@@ -439,7 +447,7 @@ async function main(argv) {
   const httpUrl = (u) => { try { return ['http:', 'https:'].includes(new URL(u).protocol); } catch { return false; } };
   if (!posting || typeof posting.url !== 'string' || !httpUrl(posting.url.trim())) { console.error('confirm-at-employer: "url" must be an http(s) URL'); return 2; }
   const { PORTALS_PATH, SCAN_HISTORY_PATH } = await import('./scan.mjs');
-  const r = await confirmAtEmployer(posting, { portalsText: readText(PORTALS_PATH), historyPath: SCAN_HISTORY_PATH });
+  const r = await confirmAtEmployer(posting, { portalsText: readText(PORTALS_PATH), historyPath: SCAN_HISTORY_PATH, registryBoards });
   if (hasFlag(argv, '--json')) { console.log(JSON.stringify(r, null, 2)); return 0; }
   console.log(`verdict:  ${r.verdict}`);
   if (r.employerUrl) console.log(`employer: ${r.employerUrl}`);

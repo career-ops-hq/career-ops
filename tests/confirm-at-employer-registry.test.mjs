@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { registryBoards } from '../confirm-at-employer.mjs';
+import { confirmAtEmployer, registryBoards } from '../confirm-at-employer.mjs';
 
 const boardsDir = mkdtempSync(join(tmpdir(), 'confirm-registry-'));
 process.on('exit', () => rmSync(boardsDir, { recursive: true, force: true }));
@@ -38,4 +38,61 @@ test('registry: a name that normalizes to nothing matches nothing', () => {
 
 test('registry: an unreadable registry gives no hint, not an error', () => {
   assert.deepEqual(registryBoards('Acme Labs', { boardsDir: join(boardsDir, 'absent') }), []);
+});
+
+const AGG = 'https://www.linkedin.com/jobs/view/4000000001/';
+const REG = 'https://acme-hq.breezy.hr';
+const GUESS = 'https://jobs.lever.co/acme';
+const posting = { url: AGG, company: 'Acme', title: 'Product Manager' };
+const pm = (board) => [{ title: 'Product Manager', url: `${board}/p/1` }];
+const other = (board) => [{ title: 'Data Engineer', url: `${board}/p/2` }];
+
+// Confirms `posting` against a fake ATS, recording every board read.
+async function confirm(boards, deps = {}) {
+  const calls = [];
+  const listBoard = async (url) => { calls.push(url); return boards[url] ?? null; };
+  const r = await confirmAtEmployer(posting, {
+    listBoard, registryBoards: () => [REG], candidates: () => [GUESS], ...deps,
+  });
+  return { r, calls };
+}
+
+test('confirm: a registry board holding the role is found', async () => {
+  const { r } = await confirm({ [REG]: pm(REG) });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.board, REG);
+});
+
+test('confirm: role absent reports the registry board, absence not established', async () => {
+  const { r } = await confirm({ [REG]: other(REG), [GUESS]: other(GUESS) });
+  assert.equal(r.verdict, 'board_without_role');
+  assert.equal(r.board, REG);
+  assert.equal(r.complete, false);
+});
+
+test('confirm: a silent registry board leaves the guessed boards read', async () => {
+  const { r } = await confirm({ [GUESS]: pm(GUESS) });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.board, GUESS);
+});
+
+test('confirm: no board answering is no_board', async () => {
+  const { r, calls } = await confirm({});
+  assert.equal(r.verdict, 'no_board');
+  assert.deepEqual(calls, [REG, GUESS]);
+});
+
+test('confirm: a board both listed and guessed is read once', async () => {
+  const { calls } = await confirm({ [REG]: other(REG) }, { candidates: () => [REG] });
+  assert.deepEqual(calls, [REG]);
+});
+
+test('confirm: a board known from portals.yml keeps the registry out', async () => {
+  const known = 'https://jobs.ashbyhq.com/acme';
+  const portalsText = `tracked_companies:\n  - name: Acme\n    careers_url: ${known}\n`;
+  const { r, calls } = await confirm({ [known]: pm(known) }, {
+    portalsText, registryBoards: () => assert.fail('registry read'),
+  });
+  assert.equal(r.board, known);
+  assert.deepEqual(calls, [known]);
 });
