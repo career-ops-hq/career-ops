@@ -541,6 +541,34 @@ test("finishing an interrupted save writes a report that has gone missing", asyn
   });
 });
 
+test("a report restored while a save is being finished is not replaced", async (t) => {
+  const kit = { id: "kit-restored", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, rows }) => {
+    const report = join(altRoot, "reports", "001-retry-co-2026-12-14.md");
+    await rm(report);
+    const write = fs.writeFileSync;
+    // Put back right before the save writes its own.
+    t.mock.method(fs, "writeFileSync", (file, ...rest) => {
+      if (String(file).includes("001-retry-co-2026-12-14.md")) write(report, "# The original\n");
+      return write(file, ...rest);
+    });
+    await syncKitToTracker({ ...kit });
+    assert.equal(await readFile(report, "utf8"), "# The original\n");
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("a missing report is written on a volume without hard links", async (t) => {
+  const kit = { id: "kit-no-links", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot }) => {
+    await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"));
+    t.mock.method(fs, "linkSync", () => { throw Object.assign(new Error("not supported"), { code: "ENOTSUP" }); });
+    await syncKitToTracker({ ...kit });
+    // No temporary file is left either.
+    assert.deepEqual(await readdir(join(altRoot, "reports")), ["001-retry-co-2026-12-14.md"]);
+  });
+});
+
 test("an addition waiting for another kit is not taken over", async () => {
   // kit-1 is a prefix of kit-10, and both are at one company.
   const kit = { id: "kit-10", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
@@ -740,6 +768,43 @@ test("two waiting additions of one kit are finished on a similar-title row", asy
     assert.match(row, /\| Applied \|/);
     assert.deepEqual(await waiting(), []);
     assert.equal((await reports()).length, 2);
+  });
+});
+
+// Such a tracker is supported: merge-tracker writes "Report: <link>." in the notes.
+const NO_REPORT_COLUMN = "| # | Date | Company | Role | Score | Status | PDF | Notes |\n|---|------|---------|------|-------|--------|-----|-------|\n";
+
+test("a tracker without a Report column keeps the report of a finished save", async () => {
+  const kit = { id: "kit-no-column", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ trackerPath, reports, rows }) => {
+    await writeFile(trackerPath, NO_REPORT_COLUMN);
+    const finished = { ...kit };
+    const { reportLink } = await syncKitToTracker(finished);
+    assert.equal(reportLink, "reports/001-retry-co-2026-12-14.md");
+    assert.equal(finished.reportLink, reportLink);
+    const again = await syncKitToTracker({ ...kit });
+    assert.ok(again.reportLink.includes(reportLink), again.reportLink);
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md"]);
+    assert.equal((await rows()).length, 1);
+  });
+});
+
+test("a kit can be saved to a similar-title row of a tracker without a Report column", async () => {
+  const kit = { id: "kit-no-column-similar", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ altRoot, additionsDir, trackerPath, reports, rows }) => {
+    await rm(additionsDir, { recursive: true });
+    await rm(join(altRoot, "reports"), { recursive: true });
+    await writeFile(trackerPath, `${NO_REPORT_COLUMN}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Evaluated | ❌ | Existing |\n`);
+    for (const attempt of ["first save", "saved again"]) {
+      const { rowNum, reportLink } = await syncKitToTracker({ ...kit });
+      const [report, ...extra] = await reports();
+      assert.equal(rowNum, 7, attempt);
+      assert.deepEqual(extra, [], attempt);
+      assert.ok(reportLink.includes(`reports/${report}`), attempt);
+    }
+    const [row, ...others] = await rows();
+    assert.equal(others.length, 0);
+    assert.match(row, /\| Applied \|/);
   });
 });
 

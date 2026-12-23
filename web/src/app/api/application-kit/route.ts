@@ -102,6 +102,34 @@ export function writeAtomicBatch(
   }
 }
 
+/**
+ * Write a file only if there is none. One that appears at the last moment is
+ * kept, and a write that is cut short leaves no half-written file.
+ */
+function writeIfMissing(filePath: string, content: string) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, "utf8");
+    try {
+      fs.linkSync(tmp, filePath);
+    } catch (err: any) {
+      if (!["EPERM", "ENOTSUP", "ENOSYS", "EXDEV"].includes(err?.code)) throw err;
+      // A volume without hard links.
+      fs.copyFileSync(tmp, filePath, fs.constants.COPYFILE_EXCL);
+    }
+  } catch (err: any) {
+    if (err?.code !== "EEXIST") throw err;
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // The report is what counts; .gitignore covers *.tmp.
+    }
+  }
+}
+
 function kitsDir() { return path.join(careerOpsRoot(), "data", "application-kits"); }
 
 export function readKits() {
@@ -135,8 +163,9 @@ export function kitMarker(id: string) {
 
 export function hasKitMarker(notes: string, id: string): boolean {
   const target = kitMarker(id);
-  // set-status joins notes with "; ", merge-tracker with ". ".
-  const segments = String(notes || "").split(/;|\.\s/).map((s) => s.trim());
+  // set-status joins notes with "; ", merge-tracker with ". ". In a tracker with
+  // no Report column merge-tracker also adds " Report: <link>." to them.
+  const segments = String(notes || "").split(/;|\.\s|\s(?=Report: \[)/).map((s) => s.trim());
   return segments.includes(target);
 }
 
@@ -148,6 +177,8 @@ type TrackerRow = {
   report: string;
   notes: string;
 };
+
+const loadTrackerParse = () => import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-parse")).href);
 
 function readTrackerRows(root: string): TrackerRow[] {
   const trackerPath = resolveTrackerPath(root);
@@ -172,7 +203,7 @@ const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", 
  * already past that stage or closed: saving a kit must not take it back.
  */
 async function markKitRow(row: TrackerRow, marker: string, today: string) {
-  const { stripStatusDecoration } = await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-parse")).href);
+  const { stripStatusDecoration } = await loadTrackerParse();
   const kept = KEPT_STATUSES.has(canonicalizeStatus(stripStatusDecoration(row.status)) ?? "");
   return runSetStatus([
     "--row",
@@ -336,10 +367,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // With several waiting, the row keeps the report of the last one merged, so
     // every missing report is put back. It stays when the merge refuses its
     // addition: the addition still links to it, and can be merged later.
-    const missing = waiting
-      .map(({ date, link }) => ({ path: path.join(root, link), content: reportFor(date) }))
-      .filter((report) => !fs.existsSync(report.path));
-    if (missing.length) writeAtomicBatch(missing);
+    for (const { date, link } of waiting) writeIfMissing(path.join(root, link), reportFor(date));
     await mergeAdditions();
     // As after a first save, the marker alone decides: the merge may have used a
     // row whose title is similar, not equal.
@@ -349,7 +377,9 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
   if (selected) {
     const rowNum = selected.number;
-    const { report } = selected;
+    // With no Report column the link is in the notes, the newest one last.
+    const { markedNotesReportLinks } = await loadTrackerParse();
+    const report: string = selected.report || markedNotesReportLinks(selected.notes).at(-1)?.link || "";
     const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
     const statusRes = await markKitRow(selected, marker, today);
