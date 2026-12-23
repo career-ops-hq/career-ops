@@ -334,3 +334,29 @@ test('text recovered by the ATS API is checked for staleness before the liveness
   const live = SRC.indexOf('liveness_gate_check "$url"');
   assert.ok(api > 0 && api < early && early < live, 'API fallback, then stale decision, then liveness');
 });
+
+test('a posting date in hidden HTML does not make a posting stale', () => {
+  const line = SRC.match(/^ *node "\$\{POSTING_GUARD_SCRIPT[^\n]*--html --in "\$jd_raw_file" --out "\$\{jd_file\}\.seen"[^\n]*$/m)?.[0];
+  assert.ok(line, 'the prefetch keeps a visible-text copy while the markup is still there');
+  const run = (html) => inTempDir((dir) => {
+    const jdFile = join(dir, 'jd.txt');
+    const raw = join(dir, 'jd.txt.raw');
+    writeFileSync(raw, html);
+    // What the tag strip leaves behind: the hidden text reads as visible.
+    writeFileSync(jdFile, html.replace(/<[^>]+>/g, ' '));
+    const script = [
+      'jd_file="$1"; jd_raw_file="$2"',
+      line,
+      runnerFunction('guard_jd_file'),
+      runnerFunction('stale_requisition_reason'),
+      runnerFunction('early_stale_check'),
+      'early_stale_check u "$jd_file" >/dev/null; early=$?',
+      'stale_requisition_reason u "$jd_file" >/dev/null; late=$?',
+      'echo "$early $late"',
+    ].join('\n');
+    const env = { ...process.env, PROJECT_DIR: ROOT, STALE_REQ_DAYS: '180', CAREER_OPS_TODAY: '2026-12-15' };
+    return spawnSync(getBash(), ['-c', script, 'bash', jdFile, raw], { encoding: 'utf8', env }).stdout.trim();
+  });
+  assert.equal(run('<main><div hidden>Posted: 2020-05-28</div><p>Research Technician</p></main>'), '0 0');
+  assert.equal(run('<main><div>Posted: 2020-05-28</div><p>Research Technician</p></main>'), '3 3');
+});

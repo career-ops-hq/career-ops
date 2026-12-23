@@ -976,6 +976,9 @@ stale_requisition_reason() {
   local jd_file="$2"
   (( STALE_REQ_DAYS > 0 )) || return 0
   [[ -s "$jd_file" && -f "$PROJECT_DIR/posting-age.mjs" ]] || return 0
+  # A prefetched page leaves its visible text beside the JD file: the date is
+  # read there, so one in hidden markup never counts.
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
   local age posted
   IFS=$'\t' read -r age posted < <(node "$PROJECT_DIR/posting-age.mjs" "$jd_file" ${CAREER_OPS_TODAY:+--today "$CAREER_OPS_TODAY"} 2>/dev/null)
   [[ "$age" =~ ^[0-9]+$ ]] || return 0
@@ -991,6 +994,7 @@ stale_requisition_reason() {
 early_stale_check() {
   local jd_file="$2" copy rc=0 out=""
   [[ -s "$jd_file" ]] || return 0
+  [[ -f "${jd_file}.seen" ]] && jd_file="${jd_file}.seen"
   copy="$(mktemp "${TMPDIR:-/tmp}/batch-jd-stale.XXXXXX")" || return 0
   if cp "$jd_file" "$copy" && guard_jd_file "$copy"; then
     out=$(stale_requisition_reason "$1" "$copy") || rc=$?
@@ -1743,7 +1747,7 @@ process_offer() {
     MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && jd_file="$(cygpath -m "$jd_file")" ;;
   esac
   # The worker guards a WebFetch fallback into the two files beside it (#46).
-  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+  track_offer_file "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt" "${jd_file}.seen"
 
   # Pre-populate $jd_file with a static curl fetch so the worker reads HTML
   # directly instead of always falling through to WebFetch (#2492). WebFetch is
@@ -1862,6 +1866,12 @@ process_offer() {
       # miscompare. Strip everything that is not a digit and default to 0.
       jd_prefetch_words="${jd_prefetch_words//[^0-9]/}"
       jd_prefetch_words="${jd_prefetch_words:-0}"
+      # The tag strip keeps hidden text, and only the markup says what was hidden,
+      # so the stale check reads this copy. A guard that cannot run leaves it
+      # empty: no date, no stale skip.
+      if [[ -s "$jd_raw_file" ]]; then
+        node "${POSTING_GUARD_SCRIPT:-$PROJECT_DIR/posting-guard.mjs}" --html --in "$jd_raw_file" --out "${jd_file}.seen" >/dev/null 2>&1 || : > "${jd_file}.seen"
+      fi
       # Zero-token JD rescue: read the JD out of the structured data the board
       # already shipped in the bytes above. It only replaces the text when the page
       # is thin or the rescued JD is longer, and it fails open (any failure leaves
@@ -1882,6 +1892,8 @@ process_offer() {
           IFS=$'\t' read -r _rs_words _rs_method <<< "$_rs_line"
           _rs_words="${_rs_words//[^0-9]/}"
           _rs_words="${_rs_words:-0}"
+          # Rescued text comes from structured data: the page copy is not its source.
+          rm -f "${jd_file}.seen"
           if [[ "$_rs_words" -ge "$prefetch_min_words" ]]; then
             echo "    ℹ️  JD rescue: recovered ${_rs_words} words via ${_rs_method} (visible text had ${jd_prefetch_words})"
             jd_prefetch_words="$_rs_words"
@@ -1891,6 +1903,7 @@ process_offer() {
       rm -f "$jd_raw_file"
       if [[ "$jd_prefetch_words" -lt "$prefetch_min_words" ]]; then
         : > "$jd_file"
+        rm -f "${jd_file}.seen"
         echo "    ℹ️  JD prefetch: thin content (${jd_prefetch_words} words) — worker will WebFetch"
       else
         echo "    ℹ️  JD prefetch: ${jd_prefetch_words} words written to JD file"
@@ -1945,7 +1958,7 @@ process_offer() {
       update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || true
       log_discard "$id" "$url" "$early_stale_out"
       release_report_num "$report_num"
-      rm -f "$jd_file"
+      rm -f "$jd_file" "${jd_file}.seen"
       echo "    ⏭️  $early_stale_out — no worker spawned"
       return 0
     fi
@@ -2061,7 +2074,7 @@ process_offer() {
     thin_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     update_state_retrying "$id" "$url" "$thin_state" "$started_at" "$thin_now" "-" "-" "$jd_thin_note" "$thin_retries" || true
     release_report_num "$report_num"
-    rm -f "$jd_file"
+    rm -f "$jd_file" "${jd_file}.seen"
     echo "    🚫 $jd_thin_note — no worker spawned"
     return 0
   fi
@@ -2078,7 +2091,7 @@ process_offer() {
       guard_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       update_state_retrying "$id" "$url" "failed" "$started_at" "$guard_now" "-" "-" "posting-guard.mjs could not run on the JD — retryable" "$guard_retries" || true
       release_report_num "$report_num"
-      rm -f "$jd_file"
+      rm -f "$jd_file" "${jd_file}.seen"
       echo "    🚫 posting-guard.mjs could not run on the JD — no worker spawned"
       return 0
     fi
@@ -2099,7 +2112,7 @@ process_offer() {
       update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || true
       log_discard "$id" "$url" "$stale_out"
       release_report_num "$report_num"
-      rm -f "$jd_file"
+      rm -f "$jd_file" "${jd_file}.seen"
       echo "    ⏭️  $stale_out — no worker spawned"
       return 0
     fi
@@ -2409,7 +2422,7 @@ process_offer() {
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
   if archive_guarded_jd "$report_num" "$jd_file"; then
-    rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
+    rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
     # The report may point at a capture that was never written: keep the text it evaluated.
     echo "    ⚠️  could not save the evaluated JD to jds/ for report #$report_num; kept it at ${jd_file}.clean.txt or $jd_file"
