@@ -54,12 +54,14 @@ export async function fillSession(id, answers, fields, cvPath, cvUploadName, rea
   globalThis.__applyFixture.readbackAnswers = readbackAnswers;
   return globalThis.__applyFixture.fillResult;
 }
+export async function heldFill() { return null; }
 export async function handoffSession(id) {
   globalThis.__applyFixture.handoffCalls.push(id);
   return globalThis.__applyFixture.handoffResult;
 }
 export async function finalizeDrivenSession() {
   const fixture = globalThis.__applyFixture;
+  if (fixture.frozen) return new Promise(() => {});
   fixture.finalizeCalls = (fixture.finalizeCalls || 0) + 1;
   if (fixture.finalizeResult === null) return null;
   if (fixture.finalFields) fixture.session.fields = fixture.finalFields;
@@ -81,10 +83,11 @@ export async function driveSession() { return globalThis.__applyFixture.driveRes
 `;
 const diagnoseStub = `
 export async function verifyFill(frame, fields, answers) {
+  if (globalThis.__applyFixture.frozen) return new Promise(() => {});
   globalThis.__applyFixture.verifyAnswers = answers;
   return globalThis.__applyFixture.verifyIssues;
 }
-export async function classifyEmpty() { return { message: "fixture" }; }
+export async function classifyEmpty() { if (globalThis.__applyFixture.frozen) return new Promise(() => {}); return { message: "fixture" }; }
 `;
 const cliStub = `
 export function resolveCliOrFallback() { return { spec: { id: "claude" } }; }
@@ -240,6 +243,28 @@ test("an AI drive that stopped on a page that cannot be blocked says so, on the 
   const reaching = (await postDrive({ goal: "reach" })).find((event) => event.t === "error");
   assert.equal(reaching.message, fillIssue("submit-unblockable").message);
   assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
+});
+
+test("an AI drive whose page is still blocked says so and does not wait for that page", async () => {
+  const answer = (body) => Promise.race([
+    postDrive(body),
+    new Promise((resolve, reject) => { setTimeout(reject, 3000, new Error("the route waits for a page that never answers")); }),
+  ]);
+  for (const reached of [true, false]) {
+    for (const cvPath of [null, "/fixture/cv.pdf"]) {
+      resetFixture({ frozen: true, cvPath, driveResult: { reached, turns: 1, reason: "agent-done", steps: [], held: true } });
+      const filled = (await answer({ answers: [] })).at(-1);
+      assert.equal(filled.t, "done");
+      assert.equal(filled.filled, false);
+      assert.deepEqual(filled.gaps.map((gap) => gap.code), ["submit-held"]);
+      assert.equal(globalThis.__applyFixture.fillCalls, 0);
+
+      const reaching = (await answer({ goal: "reach" })).at(-1);
+      assert.equal(reaching.t, "error");
+      assert.equal(reaching.message, fillIssue("submit-held").message);
+      assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
+    }
+  }
 });
 
 test("no message about a form that submits itself claims more than is known", () => {

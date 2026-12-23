@@ -1,4 +1,4 @@
-import { fillSession, handoffSession, getSession, refusedDestination } from "@/lib/apply/session";
+import { fillSession, handoffSession, heldFill, getSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
 import { fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
@@ -45,6 +45,8 @@ export async function POST(req: Request) {
       profile: readApplyProfile(careerOpsRoot()),
       edited,
     });
+    const held = await heldFill(sessionId);
+    if (held) return Response.json({ ...held, handedOff: false, cvAttached: !!cvPath });
     // A page that moved onto a refused host (Workday, iCIMS, UKG or
     // apply.handoff_hosts) since the session opened is not filled: its window is
     // closed and the answer is the same refusal the session open and the drive

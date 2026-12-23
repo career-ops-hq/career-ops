@@ -610,6 +610,26 @@ export async function endDrive(page, run) {
   return (await release(page, run)).late;
 }
 
+/** Whether an earlier fill or drive left its block on this page and the page does
+ *  not answer, so that a new one would wait for it for ever. Only asks: the block
+ *  has to stay on until the new one puts its own there, since a page that wakes up
+ *  may submit at once.
+ *
+ *  @param {import("playwright-core").Page} page
+ *  @returns {Promise<boolean>} */
+export async function stillHeld(page) {
+  const run = RUNS.get(page);
+  if (!run?.held) return false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const answered = await Promise.race([
+    Promise.all([...run.frames].map((frame) => (frame ?? page.mainFrame()).evaluate(() => true).catch(() => !!frame?.isDetached() || page.isClosed()))),
+    new Promise((resolve) => { timer = setTimeout(resolve, MAX_SETTLE_MS, [false]); }),
+  ]);
+  clearTimeout(timer);
+  return !answered.every(Boolean);
+}
+
 /** Hand the page to the human: end its drive, then `show` the window. No drive
  *  starts in between, nor while the window is being shown.
  *

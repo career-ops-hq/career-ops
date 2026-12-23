@@ -83,11 +83,13 @@ export async function POST(req: Request) {
             ...(result.unblockable ? [fillIssue("submit-unblockable")] : []),
             ...(result.held ? [fillIssue("submit-held")] : []),
           ];
-          // Open the window only when required screening answers have values and a claimed résumé file landed.
-          if (!result.reached) {
+          // A page that is still blocked may never answer, so it is not read again. It
+          // is not opened either.
+          if (!result.reached || result.held) {
             emit({ t: "done", filled: false, turns: result.turns, reason: result.reason, gaps: aboutPage });
             return;
           }
+          // Open the window only when required screening answers have values and a claimed résumé file landed.
           const company = typeof body.company === "string" ? body.company : undefined;
           const application = typeof body.application === "string" ? body.application : undefined;
           // A throw here used to skip the gate and return t:error. The résumé is
@@ -172,6 +174,11 @@ export async function POST(req: Request) {
           return;
         }
 
+        // Not read again either: a form that is blocked is no form to fill in.
+        if (result.held) {
+          emit({ t: "error", reason: result.reason, message: fillIssue("submit-held").message });
+          return;
+        }
         if (result.reached) {
           const fin = await finalizeDrivenSession(s.id, cliId);
           if (fin && "unsupported" in fin) {

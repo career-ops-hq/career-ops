@@ -4,7 +4,7 @@ import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
 import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
-import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
+import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, stillHeld, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
 import { listedDriveClick, listedDriveText } from "./blank-unknown.mjs";
 import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
@@ -177,15 +177,24 @@ function parseAction(out: string): Action | null {
  *  (full). `isFormReady` lets the caller stop the loop the moment a fillable form
  *  appears (hybrid hand-back). `emit` streams each step to the UI. */
 export async function driveSession(page: Page, ...rest: DriveArgs): Promise<DriveResult> {
+  if (await stillHeld(page)) return { reached: false, turns: 0, reason: "held", steps: [], held: true };
   const run = await takeDrive(page);
   let late = 0;
-  let result: DriveResult;
+  let result: DriveResult | undefined;
+  let failure: unknown;
   try {
     result = await driveLoop(run, page, ...rest);
+  } catch (error) {
+    failure = error;
   } finally {
     // The human submits from this page next, so the block outlives the drive only on
     // a page that is still trying to submit, which is not handed over.
     late = await endDrive(page, run);
+  }
+  if (!result) {
+    // That the page is still blocked matters more to the human than what failed.
+    if (!run.held) throw failure;
+    result = { reached: false, turns: 0, reason: "failed", steps: [] };
   }
   if (late) {
     const s = lateStop(result.turns);

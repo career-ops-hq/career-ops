@@ -7,7 +7,7 @@ import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, blockedAfterAction, waitForBlankPopup, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, LOGIN_WALL_MESSAGE, type ApplyIssue } from "./diagnose";
 import { interpretFormWithAgent, type AgentInterpretation } from "./agent-interpret";
-import { armSubmitBlock, endDrive, handOver, takeDrive } from "./drive-action.mjs";
+import { armSubmitBlock, endDrive, handOver, stillHeld, takeDrive } from "./drive-action.mjs";
 import { fillIssue } from "./handoff-gate.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
@@ -754,6 +754,16 @@ async function fillFields(
   return steps;
 }
 
+type FillResult = { steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[] };
+
+/** The answer to a fill of a page that an earlier one left blocked, and that does not
+ *  answer. Null when the page can be filled. */
+export async function heldFill(id: string): Promise<FillResult | null> {
+  const s = SESSIONS.get(id);
+  if (!s || !(await stillHeld(s.page))) return null;
+  return { steps: [], navigated: !!s.moved, movedNow: false, issues: [...(s.moved ? [fillIssue("page-moved")] : []), fillIssue("submit-held")] };
+}
+
 /** Fill the real form with verified answers, screenshotting after each field.
  *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
  *  submit/apply control — only fills/selects/checks/attaches. A form can submit
@@ -768,7 +778,7 @@ export async function fillSession(
   cvUploadName?: string,
   /** Answers to compare at read-back. Defaults to the map this call typed. */
   readbackAnswers?: Record<string, string>,
-): Promise<{ steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[] }> {
+): Promise<FillResult> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found (it may have expired)");
   const aboutMove = () => (s.moved ? [fillIssue("page-moved")] : []);
@@ -789,6 +799,10 @@ export async function fillSession(
       return s.frame.url();
     }
   };
+  // Playwright tells of a navigation without asking the page.
+  let wentAway = false;
+  const onNavigated = (frame: Frame) => { if (frame === s.frame) wentAway = true; };
+  s.page.on("framenavigated", onNavigated);
   const startPath = pathNow();
   const startDocument = await documentId();
   const replaced = async () => typeof startDocument === "number" && (await documentId()) !== startDocument;
@@ -818,15 +832,18 @@ export async function fillSession(
     // unless the page is still trying to submit.
     finished();
     late = await endDrive(s.page, run);
+    s.page.off("framenavigated", onNavigated);
   }
-  const newDocument = await replaced();
+  // A page that is still blocked may never answer, so from here on nothing reads it.
+  // It is not opened either, so there is nothing to read back for the human.
+  const newDocument = run.held ? wentAway : await replaced();
   const movedNow = newDocument || pathNow() !== startPath;
   const navigated = (s.moved ||= movedNow);
-  if (run.ended) return { steps, navigated, movedNow, issues: [...aboutMove(), fillIssue("fill-ended")] };
+  if (run.ended) return { steps, navigated, movedNow, issues: [...aboutMove(), fillIssue("fill-ended"), ...(run.held ? [fillIssue("submit-held")] : [])] };
   // Read the real form back: did every answer actually land? any validation
   // error? — so we warn the user about silent divergence before the handoff.
   // A new document has none of the fields to read back.
-  const issues: ApplyIssue[] = newDocument ? [] : await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
+  const issues: ApplyIssue[] = newDocument || run.held ? [] : await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
     { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
   ] as ApplyIssue[]);
   issues.push(...aboutMove());

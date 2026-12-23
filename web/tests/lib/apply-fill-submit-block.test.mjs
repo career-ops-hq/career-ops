@@ -302,6 +302,73 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
+  add("a fill of a page that then freezes for good still ends, and says that it is blocked", async () => {
+    const form = await open(NAME + CITY + NOTICE("setTimeout(() => { for (;;); }, 1500)"));
+    let timer;
+    const result = await Promise.race([form.post(), new Promise((resolve) => { timer = setTimeout(resolve, 40_000, "still waiting"); })]);
+    clearTimeout(timer);
+    assert.notEqual(result, "still waiting");
+    assert.equal(result.handedOff, false);
+    assert.deepEqual(codes(result), ["submit-held"]);
+
+    // The next fill, by the AI too, does not wait for it either.
+    const [again, drive] = await Promise.race([
+      Promise.all([form.post(), form.aiFills()]),
+      new Promise((resolve) => { timer = setTimeout(resolve, 40_000, ["still waiting"]); }),
+    ]);
+    clearTimeout(timer);
+    assert.notEqual(again, "still waiting");
+    assert.equal(again.handedOff, false);
+    assert.ok(codes(again).includes("submit-held"), JSON.stringify(codes(again)));
+    assert.equal(drive.done.filled, false);
+    assert.deepEqual(codes({ issues: drive.done.gaps ?? [] }), ["submit-held"]);
+    await form.close();
+  });
+
+  for (const how of ["post", "aiFills"]) {
+    if (how === "aiFills" && process.platform === "win32") continue;
+    add(`a page that wakes up during the next fill is not sent before that fill blocks it (${how})`, async () => {
+      const form = await open(NAME + CITY + NOTICE(`if (!window.froze) { window.froze = true; setTimeout(() => {
+        const until = Date.now() + 16000;
+        while (Date.now() < until);
+        for (const wait of [0, 5, 10, 20, 50, 100]) setTimeout(() => { document.title = 'tried'; document.forms[0].requestSubmit(); }, wait);
+      }, 1500); }`));
+      assert.deepEqual(codes(await form.post()), ["submit-held"]);
+      const again = await form[how]();
+      await form.page.waitForFunction(() => document.title === "tried");
+      assert.equal(form.seen.posts, 0);
+      if (how === "post") {
+        assert.deepEqual(codes(again), ["submit-stopped"]);
+        assert.equal(again.handedOff, true);
+        await form.humanSubmits();
+      }
+      await form.close();
+    });
+  }
+
+  add("a page that sent the application, came back and froze says that it may have been sent", async () => {
+    // Its own request, which the block does not cover. The page that comes back freezes.
+    const form = await open(`${NAME}${CITY}${NOTICE("setTimeout(() => fetch('/sent', { method: 'POST' }).then(() => { sessionStorage.sent = 1; location.reload(); }), 1500)")}<script>if (sessionStorage.sent) setTimeout(() => { for (;;); }, 0);</script>`);
+    let timer;
+    const result = await Promise.race([form.post(), new Promise((resolve) => { timer = setTimeout(resolve, 40_000, "still waiting"); })]);
+    clearTimeout(timer);
+    assert.notEqual(result, "still waiting");
+    assert.equal(form.seen.posts, 1);
+    assert.deepEqual(codes(result), ["page-moved", "submit-held"]);
+    assert.equal(result.handedOff, false);
+    await form.close();
+  });
+
+  add("a fill that ends because the form is being opened says when that form is still blocked", async () => {
+    const form = await open(`${NAME}${CITY}<script>setInterval(() => { if (document.forms[0].name.value) document.forms[0].submit(); }, 300);</script>`);
+    const filling = form.fill();
+    await form.started;
+    assert.equal(await handoffSession(form.id), false);
+    assert.deepEqual(codes(await filling), ["fill-ended", "submit-held"]);
+    assert.equal(form.seen.posts, 0);
+    await form.close();
+  });
+
   add("a write the browser ignores still leaves the form alone", async () => {
     // A script loaded from a file cannot replace a finished page with write().
     const form = await open(NAME + NOTICE("document.head.append(Object.assign(document.createElement('script'), { src: '/late.js' }))") + CITY);
@@ -357,8 +424,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.page.waitForTimeout(900);
     assert.equal(form.seen.posts, 0);
     assert.equal(result.handedOff, false);
-    assert.ok(codes(result).includes("submit-held"));
-    assert.ok(!codes(result).includes("submit-stopped"), "one message, not two");
+    assert.deepEqual(codes(result), ["submit-held"], "one message, and nothing about a page that moved");
     // Its window may be open since an earlier fill.
     assert.doesNotMatch(result.issues.find((issue) => issue.code === "submit-held").message, /did not open/);
 
@@ -421,6 +487,18 @@ test("a form that submits itself during a fill is not sent, and the human can st
       assert.equal(steps[0].refusal, "unblockable");
       assert.doesNotMatch(steps[0].note, /gone/);
       await form.humanSubmits();
+      await form.close();
+    });
+
+    add("an AI whose page crashes says that it may still be blocked", async () => {
+      const form = await open(NAME + CITY);
+      const filling = form.aiFills();
+      await form.started;
+      form.page.goto("chrome://crash").catch(() => {});
+      const { done } = await filling;
+      assert.equal(done.t, "done", JSON.stringify(done));
+      assert.equal(done.filled, false);
+      assert.deepEqual(codes({ issues: done.gaps ?? [] }), ["submit-held"]);
       await form.close();
     });
 
