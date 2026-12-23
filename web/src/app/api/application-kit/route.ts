@@ -184,15 +184,19 @@ const loadTrackerParse = () => import(/* webpackIgnore: true */ pathToFileURL(ro
 
 /** The rows as set-status reads them, so that it can tell whether one has changed since. */
 async function readTrackerRows(root: string): Promise<TrackerRow[]> {
-  const { resolveColumns, parseTrackerRow, trackerRowIdentity } = await loadTrackerParse();
+  const { resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowIdentity } = await loadTrackerParse();
   const trackerPath = resolveTrackerPath(root);
   const content = fs.existsSync(trackerPath) ? fs.readFileSync(trackerPath, "utf8") : "";
   const lines = content.split("\n");
   const options = { allowTabs: true, allowIndentation: true };
   const columns = resolveColumns(lines, options);
+  // The parser reads "12 (old)" or a date in another table as a number. No kit
+  // is saved to such a row, and it must not make the kit's own row ambiguous.
+  const numbered = (row: any) => splitTrackerCells(row.raw)
+    .some((cell: string) => /^\d+$/.test(cell.trim()) && Number(cell) === row.num);
   return lines
     .map((line) => parseTrackerRow(line, columns, options))
-    .filter(Boolean)
+    .filter((row) => row && numbered(row))
     .map((row: any) => ({
       number: row.num,
       company: row.company,
@@ -273,14 +277,15 @@ export function applicationDate(appliedAt: unknown) {
  * The tracker additions of this kit in a folder. One left waiting is from a save
  * that wrote its report and its addition, then stopped before the merge took them.
  * A folder that cannot be listed or a file that cannot be read throws: it may
- * be one of them. A file gone since the listing was taken by another merge.
+ * be one of them, unless the caller can do without. A file gone since the listing
+ * was taken by another merge.
  */
-function kitAdditions(additionsDir: string, id: string) {
+function kitAdditions(additionsDir: string, id: string, { skipUnreadable = false } = {}) {
   let files: string[] = [];
   try {
     files = fs.readdirSync(additionsDir).filter((file) => file.endsWith(".tsv"));
   } catch (err: any) {
-    if (err?.code !== "ENOENT") throw err;
+    if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
   }
   const additions: { date: string; link: string }[] = [];
   for (const file of files) {
@@ -288,7 +293,7 @@ function kitAdditions(additionsDir: string, id: string) {
     try {
       content = fs.readFileSync(path.join(additionsDir, file), "utf8");
     } catch (err: any) {
-      if (err?.code !== "ENOENT") throw err;
+      if (err?.code !== "ENOENT" && !skipUnreadable) throw err;
     }
     const row = content.split(/\r?\n/).filter((line) => line.trim())[1] ?? "";
     const [, date, , , , , , report = "", notes = ""] = row.split("\t");
@@ -398,16 +403,10 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   }
 
   if (!kit.appliedAt) {
-    let merged: ReturnType<typeof kitAdditions> = [];
-    if (selected && hasKitMarker(selected.notes, kit.id)) {
-      // The earlier save may have stopped after the merge took its addition.
-      try {
-        merged = kitAdditions(path.join(additionsDir, "merged"), String(kit.id));
-      } catch {
-        // Only the date is at stake: today's, as for a first save.
-      }
-    }
-    const first = firstSaveDay([...waiting, ...merged], day);
+    // Also the merged ones: the earlier save may have stopped after the merge.
+    // What cannot be read is skipped, since only the date is at stake.
+    const read = (dir: string) => kitAdditions(dir, String(kit.id), { skipUnreadable: true });
+    const first = firstSaveDay([...waiting, ...read(additionsDir), ...read(path.join(additionsDir, "merged"))], day);
     // Midday, so that the page shows the same day in this time zone.
     kit.appliedAt = first && first !== day ? new Date(`${first}T12:00:00`).toISOString() : now.toISOString();
     day = first ?? day;

@@ -1126,7 +1126,8 @@ test("a kit uses today when nothing tells the day of its first click", async () 
 test("a kit that is already saved keeps its own applied date", async () => {
   const kit = { ...initialKit, id: "kit-kept-date", company: "Retry Co", matchScore: 4 };
   await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot }) => {
-    const saved = await saveLate(altRoot, { ...kit, appliedAt: "2026-02-10T17:00:00.000Z" });
+    // Midday here, so that it is this day in every time zone.
+    const saved = await saveLate(altRoot, { ...kit, appliedAt: new Date("2026-02-10T12:00:00").toISOString() });
     assert.equal(saved.applied, "2026-02-10");
     assert.deepEqual(saved.ledger, ["2026-02-10"]);
   });
@@ -1145,6 +1146,86 @@ test("an empty Report cell is not stored as the kit's report", async () => {
         await writeFile(trackerPath, `${header}| 7 | 2026-12-14 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | ${cell} | ${notes} |\n`);
         assert.equal((await syncKitToTracker({ ...kit })).reportLink, link, `${cell || "empty"} / ${notes}`);
       }
+    }
+  });
+});
+
+test("a file that cannot be read does not hide the day of the first click", async (t) => {
+  const kit = { ...initialKit, id: "kit-unreadable-date", company: "Retry Co", matchScore: 4 };
+  for (const where of ["waiting", "merged"]) {
+    await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, trackerPath }) => {
+      const header = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, `${header}| 7 | 2026-01-05 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Mine |\n`);
+      const merged = join(additionsDir, "merged");
+      await mkdir(merged, { recursive: true });
+      if (where === "merged") fs.renameSync(join(additionsDir, "001-retry-co.tsv"), join(merged, "001-retry-co.tsv"));
+      // A folder with an addition's name cannot be read as a file, on any system.
+      await mkdir(join(where === "merged" ? merged : additionsDir, "000-other.tsv"));
+      const saved = await saveLate(altRoot, kit);
+      assert.equal(saved.status, 200, where);
+      assert.equal(saved.applied, "2026-02-03", where);
+    });
+  }
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, trackerPath }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, `${header}| 7 | 2026-01-05 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Mine |\n`);
+    const list = fs.readdirSync;
+    t.mock.method(fs, "readdirSync", (dir, ...options) => {
+      if (String(dir).endsWith("merged")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return list(dir, ...options);
+    });
+    const saved = await saveLate(altRoot, kit);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.applied, "2026-02-03");
+  });
+});
+
+test("a kit saved under a new number keeps the day of its first click", async () => {
+  const kit = { ...initialKit, id: "kit-late-new", company: "Retry Co", matchScore: 4 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, reports, rows }) => {
+    // The first addition was merged, and its row was deleted since.
+    await mkdir(join(additionsDir, "merged"), { recursive: true });
+    fs.renameSync(join(additionsDir, "001-retry-co.tsv"), join(additionsDir, "merged", "001-retry-co.tsv"));
+    const saved = await saveLate(altRoot, kit);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.applied, "2026-02-03");
+    assert.deepEqual(saved.ledger, ["2026-02-03"]);
+    assert.match((await rows())[0], /\| 2026-02-03 \|.*\| Applied \|/);
+    assert.ok((await reports()).every((name) => name.endsWith("-2026-02-03.md")));
+  });
+});
+
+test("a kit is saved to a row written with tabs or an indent", async () => {
+  const kit = { id: "kit-layout", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ additionsDir, trackerPath, reports }) => {
+    await rm(additionsDir, { recursive: true });
+    const before = await reports();
+    const header = await readFile(trackerPath, "utf8");
+    const cells = ["7", "2026-12-01", "Retry Co", "Engineer", "4/5", "Evaluated", "❌", "—", "Mine"];
+    for (const row of [`|${cells.join("\t")}`, `  | ${cells.join(" | ")} |`]) {
+      await writeFile(trackerPath, `${header}${row}\n`);
+      assert.equal((await syncKitToTracker({ ...kit })).rowNum, 7, row);
+      assert.match(await readFile(trackerPath, "utf8"), /Applied.*Mine; Application kit: kit-layout/, row);
+      assert.deepEqual(await reports(), before, row);
+    }
+  });
+});
+
+test("a row without a plain number does not make a kit's row ambiguous", async () => {
+  const kit = { id: "kit-numbers", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ additionsDir, trackerPath }) => {
+    await rm(additionsDir, { recursive: true });
+    const header = await readFile(trackerPath, "utf8");
+    const row = "| 7 | 2026-12-01 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Mine |";
+    for (const other of [
+      "| 12 (old) | 2026-11-01 | Retry Co | Engineer | 4/5 | Rejected | ❌ | — | Older |",
+      "\n## Interviews\n\n| Day | Time | Company | Role | Round | Who | How | Link | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 2026-12-05 | 10:00 | Retry Co | Engineer | 1 | Sam | video | — | prep |",
+    ]) {
+      await writeFile(trackerPath, `${header}${row}\n${other}\n`);
+      assert.equal((await syncKitToTracker({ ...kit })).rowNum, 7);
+      const after = await readFile(trackerPath, "utf8");
+      assert.match(after, /^\| 7 .*\| Applied \|/m);
+      assert.ok(after.includes(other));
     }
   });
 });
