@@ -628,6 +628,49 @@ test("a kit on a similar-title row can be saved again", async () => {
   });
 });
 
+test("saving a kit marks its row Applied only before that stage", async () => {
+  const applied = ["Evaluated", "Speculative", "Applied", "SKIP"];
+  const kept = ["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Discarded"];
+  const { states } = yaml.load(await readFile(join(repoRoot, "templates", "states.yml"), "utf8"));
+  assert.deepEqual([...applied, ...kept].sort(), states.map(({ label }) => label).sort(), "every state is listed here");
+  // Cells older trackers hold: no status, a date beside it, bold.
+  const cases = [
+    ...[...applied, "", "—"].map((status) => [status, "Applied"]),
+    ...[...kept, "Interview 2026-12-10", "**Offer**"].map((status) => [status, status]),
+  ];
+  const kit = { id: "kit-stage", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await rm(join(altRoot, "batch", "tracker-additions"), { recursive: true });
+    await writeFile(trackerPath, header + cases.map(([status], i) =>
+      `| ${i + 1} | 2026-12-01 | Company ${i + 1} | Engineer | 3/5 | ${status} | ❌ | — | Existing |\n`).join(""));
+    for (const i of cases.keys()) {
+      await syncKitToTracker({ ...kit, id: `kit-stage-${i + 1}`, company: `Company ${i + 1}` });
+    }
+    const cells = (await rows()).map((row) => row.split("|").map((cell) => cell.trim()));
+    assert.deepEqual(cells.map((row) => row[6]), cases.map(([, expected]) => expected));
+    assert.deepEqual(cells.map((row) => row[9]), cases.map((_, i) => `Existing; Application kit: kit-stage-${i + 1}`));
+    const log = await readFile(join(altRoot, "data", "status-log.tsv"), "utf8");
+    assert.doesNotMatch(log, /\t(Responded|Assessment|Interview|Offer|Hired|Rejected|Discarded)\t/);
+  });
+});
+
+test("a kit merged into a similar-title row leaves its later status alone", async () => {
+  const kit = { id: "kit-similar-stage", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await rm(join(altRoot, "batch", "tracker-additions"), { recursive: true });
+    await writeFile(trackerPath, `${header}| 7 | 2026-12-01 | Retry Co | Customer Success Manager (Remote) | 3/5 | Interview | ❌ | — | Existing |\n`);
+    for (const attempt of ["first save", "saved again"]) {
+      const { rowNum } = await syncKitToTracker({ ...kit });
+      assert.equal(rowNum, 7, attempt);
+      const [row, ...others] = await rows();
+      assert.equal(others.length, 0, attempt);
+      assert.match(row, /\| Interview \|.*Application kit: kit-similar-stage/, attempt);
+    }
+  });
+});
+
 test("a kit marker on another company's row still stops the save", async () => {
   const kit = { id: "kit-other-company", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
   await withInterruptedSave(kit, async ({ trackerPath }) => {

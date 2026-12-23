@@ -10,6 +10,7 @@ import { resolveCli } from "@/lib/clis";
 import { runCoreCli, runSetStatus } from "@/lib/core-cli";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
+import { canonicalizeStatus } from "@/lib/core/states";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
@@ -142,6 +143,7 @@ type TrackerRow = {
   number: number;
   company: string;
   role: string;
+  status: string;
   report: string;
   notes: string;
 };
@@ -154,10 +156,31 @@ function readTrackerRows(root: string): TrackerRow[] {
       number: Number.parseInt(row.n, 10),
       company: row.company || "",
       role: row.role || "",
+      status: row.status || "",
       report: row.report || "",
       notes: row.notes || "",
     }))
     .filter((row) => Number.isFinite(row.number));
+}
+
+// Stages past Applied, and closed ones.
+const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", "Hired", "Rejected", "Discarded"]);
+
+/**
+ * Add the kit's marker to its row, and mark the row Applied unless it is
+ * already past that stage or closed: saving a kit must not take it back.
+ */
+async function markKitRow(row: TrackerRow, marker: string, today: string) {
+  const { stripStatusDecoration } = await import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-parse")).href);
+  const kept = KEPT_STATUSES.has(canonicalizeStatus(stripStatusDecoration(row.status)) ?? "");
+  return runSetStatus([
+    "--row",
+    String(row.number),
+    ...(kept ? ["--keep-status"] : ["Applied", "--on", today, "--source", "web", "--detach-jd-archive"]),
+    "--note",
+    marker,
+    "--json",
+  ]);
 }
 
 export function loadProfileData() {
@@ -324,19 +347,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     const { report } = selected;
     const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
-    const statusRes = await runSetStatus([
-      "--row",
-      String(rowNum),
-      "Applied",
-      "--note",
-      marker,
-      "--on",
-      today,
-      "--source",
-      "web",
-      "--detach-jd-archive",
-      "--json",
-    ]);
+    const statusRes = await markKitRow(selected, marker, today);
     if (statusRes.code !== 0) {
       throw new Error(`Status update failed for row #${rowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
@@ -404,20 +415,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
 
     await releaseReservation();
 
-    // Transition status to Applied through canonical set-status
-    const statusRes = await runSetStatus([
-      "--row",
-      String(trackerRowNum),
-      "Applied",
-      "--note",
-      marker,
-      "--on",
-      today,
-      "--source",
-      "web",
-      "--detach-jd-archive",
-      "--json",
-    ]);
+    // Mark the row through canonical set-status
+    const statusRes = await markKitRow(mergedRows[0], marker, today);
     if (statusRes.code !== 0) {
       throw new Error(`set-status failed for row #${trackerRowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }
