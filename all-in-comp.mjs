@@ -97,7 +97,10 @@ function profileFigure(value, key) {
   let n = NaN;
   if (typeof value === 'number') n = value;
   else if (typeof value === 'string' && key === 'base') {
-    const amount = parseAmount(value);
+    // A plain number ("140000.000") keeps its JavaScript reading; only a
+    // formatted one goes to parseAmount, which would read ".000" as grouping.
+    n = Number(value);
+    const amount = Number.isFinite(n) ? null : parseAmount(value);
     if (amount && amount.min === amount.max) n = amount.mid;
   } else if (typeof value === 'string') {
     const text = value.trim();

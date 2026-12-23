@@ -174,6 +174,12 @@ test('profile figures written as money or a percent are read, not dropped', () =
   assert.equal(resolvePackageConstants({ current: { base: '', bonus_pct: '  ' } }).current.base, null);
 });
 
+test('a plain decimal base string reads as that number, not as period-grouped thousands', () => {
+  assert.equal(resolvePackageConstants({ current: { base: '140000.000' } }).current.base, 140000);
+  assert.equal(resolvePackageConstants({ current: { base: '140000.50' } }).current.base, 140000.5);
+  assert.equal(resolvePackageConstants({ current: { base: ' 140000 ' } }).current.base, 140000);
+});
+
 test('a profile figure that does not read as one number throws instead of reading as missing', () => {
   for (const current of [{ base: '$11,000/month' }, { base: '$140K-160K' }, { base: 'TBD' }, { base: 140000, bonus_pct: 'ten' }, { base: 140000, bonus_pct: '%' }]) {
     assert.throws(() => resolvePackageConstants({ current }), /compensation\.current\.(base|bonus_pct) value/, JSON.stringify(current));
