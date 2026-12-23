@@ -1907,30 +1907,6 @@ process_offer() {
   # the known ATS API hosts it resolves from the URL, so a private or unknown
   # host is a miss (exit 1), not a request.
   local jd_closed_note="$jd_rescue_closed_note"
-  local liveness_verdict_file=""
-  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
-    local early_stale_out early_stale_rc=0 early_stale_now
-    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
-    if (( early_stale_rc == 3 )); then
-      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      quarantine_attempt_artifacts stale-requisition
-      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || true
-      log_discard "$id" "$url" "$early_stale_out"
-      release_report_num "$report_num"
-      rm -f "$jd_file"
-      echo "    ⏭️  $early_stale_out — no worker spawned"
-      return 0
-    fi
-  fi
-  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
-    local _lv_reason _lv_rc=0
-    liveness_verdict_file="${jd_file}.liveness"
-    track_offer_file "$liveness_verdict_file"
-    _lv_reason=$(LIVENESS_VERDICT_FILE="$liveness_verdict_file" liveness_gate_check "$url") || _lv_rc=$?
-    if [[ "$_lv_rc" -eq 3 ]]; then
-      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
-    fi
-  fi
   local jd_api_words=0
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
@@ -1959,6 +1935,30 @@ process_offer() {
     rm -f "$jd_api_tmp"
   fi
 
+  local liveness_verdict_file=""
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" && -s "$jd_file" ]]; then
+    local early_stale_out early_stale_rc=0 early_stale_now
+    early_stale_out=$(early_stale_check "$url" "$jd_file") || early_stale_rc=$?
+    if (( early_stale_rc == 3 )); then
+      early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      quarantine_attempt_artifacts stale-requisition
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || true
+      log_discard "$id" "$url" "$early_stale_out"
+      release_report_num "$report_num"
+      rm -f "$jd_file"
+      echo "    ⏭️  $early_stale_out — no worker spawned"
+      return 0
+    fi
+  fi
+  if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
+    local _lv_reason _lv_rc=0
+    liveness_verdict_file="${jd_file}.liveness"
+    track_offer_file "$liveness_verdict_file"
+    _lv_reason=$(LIVENESS_VERDICT_FILE="$liveness_verdict_file" liveness_gate_check "$url") || _lv_rc=$?
+    if [[ "$_lv_rc" -eq 3 ]]; then
+      jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
+    fi
+  fi
   # Thin is judged on the guarded text: an invisible-only page counts as empty.
   if [[ -s "$jd_file" ]] && ! jd_has_visible_text "$jd_file"; then
     : > "$jd_file"
