@@ -56,28 +56,18 @@ for (const text of [
   'We have decided not to invite you to interview and the reason is budget.',
   // A refused scheduling refuses the rest of its clause, as "invite you" does.
   'We cannot schedule an interview with you at this time.',
-  'We cannot schedule an interview until you complete the assessment for the phone screen.',
   'We cannot set up a phone screen or schedule your interview.',
+  'We cannot set up a phone screen as we have selected another candidate.',
   "We're not able to set up a phone screen with you at this time.",
   'We will not be arranging a video interview with you.',
   'We cannot book you in for an interview with the team.',
   'We are not able to schedule a further phone screen with you.',
-  // A polite opening, or a date that is not a proposal, is no counter-offer.
-  'We would like to thank you for your time on Monday, but we cannot set up a phone screen with you.',
+  // Polite wording around it, and the usual reasons, change nothing.
+  "Hi Sam,\n\nThank you for your interest in the Product Designer role at Acme. Unfortunately, we cannot set up a phone screen with you as we have selected another candidate.\nWe wish you the best of luck in your search.\n\nKind regards,\nJordan Reyes\nTalent Team, Acme",
   'We would like to inform you that we cannot schedule an interview with you.',
   'We cannot schedule an interview with you as other candidates are still being considered.',
-  'We are still reviewing applications; regrettably we cannot set up a phone screen with you.',
-  'We cannot set up a phone screen because our interviewers aren\u2019t available.',
   'We cannot set up a phone screen as the position is no longer available.',
-  'We cannot set up a phone screen as our panel sat with other candidates.',
-  'We would like to have your feedback by 12 January, but cannot set up a phone screen with you.',
-  'We would like to hold your application until 12 January, but cannot set up a phone screen with you.',
   'We cannot schedule an interview with you but will keep your resume on file.',
-  'We cannot set up a phone screen because our interviewers are never available.',
-  'We cannot set up a phone screen as we do not have anyone available.',
-  // "still" belongs to another clause than the negation.
-  'We are still reviewing applications, but cannot set up a phone screen with you.',
-  'We are still reviewing applications and cannot set up a phone screen with you.',
 ]) expectClass(`negated invite is not an invite: ${text}`, text, 'unknown');
 
 // An invite deferred to a future role.
@@ -149,7 +139,37 @@ for (const [text, strength] of [
   ['We cannot set up a phone screen and can offer a video interview.', 'weak'],
   ['We cannot set up a phone screen, please join us for a video interview.', 'weak'],
   ['We cannot arrange a call unless you book a time in the portal.', 'weak'],
+  // Anything beside the refusal that is not known to be polite wording keeps the
+  // email's phrases, a live offer or not: the ways to word an offer have no end.
+  ['We cannot set up a phone screen. Please come to our office on Tuesday at 10:00.', 'weak'],
+  ['We are unable to set up a phone screen. Our hiring manager will ring you tomorrow.', 'weak'],
+  ['We cannot set up a phone screen with you, but we can host you in our office.', 'weak'],
+  ['We cannot set up a phone screen from this address; ring us or book an interview at reception.', 'weak'],
+  ['We cannot set up a phone screen unless you reply to this email.', 'weak'],
+  ['We cannot set up a phone screen for the Data Analyst role.', 'weak'],
+  ['I understand you cannot set up a phone screen this week. No problem, we are flexible.', 'weak'],
+  ['We cannot set up a phone screen soon enough!', 'weak'],
+  ['We cannot schedule an interview until you complete the assessment for the phone screen.', 'weak'],
+  ['We cannot set up your phone screen right now. Thank you for your patience.', 'weak'],
+  ['We cannot set up a phone screen with you.\n\nKind regards,\nJordan\nSchedule Your Next Interview', 'weak'],
+  ['We cannot set up a phone screen with you.\n\nKind regards,\nJordan\nReserve A Slot', 'weak'],
+  ['Hi Sam\nOnsite Interview Tomorrow!\nWe cannot set up a phone screen with you.', 'weak'],
+  ['Date: Tuesday at 10:00\nTo: Main Street Office\n\nWe cannot set up a phone screen with you.', 'weak'],
+  ['No problem, evenings are fine.\n\n> I am unable to set up a phone screen during work hours.', 'weak'],
+  ['We would like to thank you for your time on Monday, but we cannot set up a phone screen with you.', 'weak'],
+  ['We are still reviewing applications; regrettably we cannot set up a phone screen with you.', 'weak'],
+  ['We cannot set up a phone screen because our interviewers aren\u2019t available.', 'weak'],
+  ['We cannot set up a phone screen as our panel sat with other candidates.', 'weak'],
+  ['We would like to have your feedback by 12 January, but cannot set up a phone screen with you.', 'weak'],
+  ['We would like to hold your application until 12 January, but cannot set up a phone screen with you.', 'weak'],
+  ['We cannot set up a phone screen because our interviewers are never available.', 'weak'],
+  ['We cannot set up a phone screen as we do not have anyone available.', 'weak'],
+  ['We are still reviewing applications, but cannot set up a phone screen with you.', 'weak'],
+  ['We are still reviewing applications and cannot set up a phone screen with you.', 'weak'],
   ['We cannot set up a phone screen until you pick a slot.', 'weak'],
+  ['We cannot arrange a call except by having you book a time in the portal.', 'weak'],
+  ['We cannot arrange a call as you have to book a time in the portal.', 'weak'],
+  ['We cannot arrange a call other than a phone screen with our recruiter.', 'weak'],
   ['We cannot set up a phone screen but do not anticipate any problems being available for a video interview.', 'weak'],
   ['We cannot set up a phone screen but have no problem arranging a video interview if everyone is available.', 'weak'],
   ['We cannot set up a phone screen but have no conflicts and are available for a video interview.', 'weak'],
@@ -183,6 +203,24 @@ for (const [text, strength] of [
   const r = analyzeInvite(`Subject: Invitation to interview\n\nYour interview is on ${day} at 10:00. We cannot arrange a further call.`, [], { clarificationDraft: false });
   if (r.classification === 'invite' && r.phraseStrength === 'strong') pass('a refused call keeps a dated invitation strong');
   else fail(`a refused call keeps a dated invitation strong: got ${r.classification}/${r.phraseStrength}`);
+}
+// The subject counts too: a kept "Re:" one belongs to the email this one answers,
+// a fresh one may be the invitation itself.
+for (const [subject, expected] of [
+  ['Your application to Acme', 'unknown'],
+  ['Re: Invitation to interview', 'unknown'],
+  ['Re: Phone screen', 'unknown'],
+  ['Re: Your onsite interview', 'invite'],
+  ['Re: Schedule your interview with Acme', 'invite'],
+  ['Your application at Acme - Second Round', 'invite'],
+  ['Onsite interview Tuesday 10:00', 'invite'],
+  ['Invitation to interview for the Platform Engineer role', 'invite'],
+  ['Updated invitation: Interview @ Tue Jan 12, 2027 10am - 11am (CET)', 'invite'],
+  ['Would you come to our office next week?', 'invite'],
+]) {
+  const r = analyzeInvite(`From: Acme Talent <talent@acme.example>\nSubject: ${subject}\n\nHi Sam,\n\nWe cannot set up a phone screen with you.\n\nBest,\nJordan`, [], { clarificationDraft: false });
+  if (r.classification === expected) pass(`a refused call under "${subject}" is ${expected}`);
+  else fail(`a refused call under "${subject}": expected ${expected}, got ${r.classification}`);
 }
 // A refused call leaves the time to the reading it always had: a past interview
 // the body mentions does not replace the one the subject confirms.

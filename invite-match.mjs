@@ -1011,11 +1011,11 @@ function invitePhrasesIn(text) {
   const hits = invitePhraseHits(text);
   // A phrase inside a refusal's clause is refused with it: "not able to invite
   // you to a phone screen" also contains "phone screen".
-  // A refused call counts only in an email that gives no interview of its own.
+  const refused = refusedInviteSpans(text, hits);
   const subject = subjectSpan(text);
+  // An email that only refuses to set up a call holds no invite phrase.
   const subjectText = subject ? text.slice(subject.start, subject.end).replace(/^[^:]*:/, '').trim() : '';
-  const { refusedCall } = inviteEvidence({ subject: subjectText, text, refusalHits: hits });
-  const refused = refusedInviteSpans(text, hits, { scheduling: refusedCall });
+  if (hits.length && inviteEvidence({ subject: subjectText, text }).refusedCall) return new Set();
   const bodyRefuses = refused.some(r => !within(subject, r));
   return new Set(outsideSpans(hits, refused)
     .filter(h => !(bodyRefuses && within(subject, h)))
