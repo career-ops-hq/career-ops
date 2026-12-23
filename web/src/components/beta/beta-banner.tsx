@@ -85,7 +85,7 @@ export function BetaBanner() {
       // Fired without the user asking, so a failure here stays silent: an error
       // about a question nobody asked is noise. The explicit "check existing"
       // button below is where a failure has to be visible.
-      findSimilar(`in:body \"${fingerprint(d)}\"`).then((found) => {
+      findSimilar(`in:body "${fingerprint(d)}"`).then((found) => {
         if (found?.length) setSimilar(found);
       });
     } finally {
