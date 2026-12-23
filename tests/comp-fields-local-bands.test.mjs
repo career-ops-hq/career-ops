@@ -33,7 +33,7 @@ test('a monthly and a yearly band on separate lines are not one range', () => {
 });
 
 test('an annual word that is not the pay period of its band is no unit', () => {
-  for (const extra of ['with annual leave', 'plus annual bonus', 'annual reviews', '(annuale revisione)', '30 días de vacaciones al año']) {
+  for (const extra of ['with annual leave', 'plus annual bonus', 'annual reviews', '(annuale revisione)', '30 días de vacaciones al año', '(soit €54,000 par an)']) {
     assert.deepEqual(range(`€3.000 - €3.500 monthly\n€4.000 - €4.500, ${extra}`), [36000, 54000, 'EUR', 'year'], extra);
     assert.deepEqual(range(`€3.000 - €3.500 monthly\n€4.000 - €4.500 ${extra}`), [36000, 54000, 'EUR', 'year'], extra);
   }
@@ -67,6 +67,9 @@ test('a period after a plus belongs to the next item', () => {
   // Nor does a spaced one when nothing but the period follows it.
   assert.equal(parseCompText('€3.000 + al mes, paid weekly').min, 36000);
   assert.equal(parseCompText('€45.000 + al año, paid monthly').min, 45000);
+  assert.equal(parseCompText('€3.000 + pro Monat brutto').min, 36000);
+  // A review phrase in front leaves the next item where it is in the text.
+  assert.deepEqual(range('$45,000 révision annuelle + a la semana de formación'), [45000, 45000, 'USD', 'year']);
 });
 
 test('"pcm" follows a figure grouped with a space that has decimals, or with a thin space', () => {
@@ -88,5 +91,7 @@ test('a bonus figure grouped with a space is taken out like one with a comma', (
     assert.deepEqual(range(spaced), range(text), JSON.stringify(spaced));
   }
   assert.equal(parseCompText('$10\u2009000 signing bonus'), null);
+  assert.equal(parseCompText('$10\u2009000.50 signing bonus'), null);
+  assert.deepEqual(range('$60,000 base salary + $10\u2009000.50 signing bonus'), [60000, 60000, 'USD', 'year']);
   assert.deepEqual(range('$60,000 base salary + $10\u2009000 signing bonus'), [60000, 60000, 'USD', 'year']);
 });

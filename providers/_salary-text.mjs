@@ -329,10 +329,12 @@ const ANNUAL_THEN_REVIEW_RE = new RegExp(String.raw`\b${ANNUAL_WORD}\s+(?:salary
  * blanked out.
  *
  * @param {unknown} raw
+ * @param {(phrase: string) => string} [blank] - What stands in for a phrase. A caller that uses
+ *   positions in the text passes one that keeps the length.
  * @returns {string}
  */
-export function withoutReviewTiming(raw) {
-  return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, ' ').replace(ANNUAL_THEN_REVIEW_RE, ' ');
+export function withoutReviewTiming(raw, blank = () => ' ') {
+  return String(raw ?? '').replace(REVIEW_THEN_ANNUAL_RE, blank).replace(ANNUAL_THEN_REVIEW_RE, blank);
 }
 
 // "pcm" and "per calendar month" count only right after a money figure: one
