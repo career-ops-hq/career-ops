@@ -22,10 +22,14 @@ test('a monthly and a yearly band on separate lines are not one range', () => {
     '€3.000 - €3.500 al mes\n€40.000 - €45.000 al año',
     '€3.000 - €3.500 per month\n€40.000 - €45.000 brutto pro Jahr',
     '€40.000 - €45.000 jährlich\n€3.000 - €3.500 monatlich',
+    // The yearly band has no currency sign of its own.
+    '40.000 - 45.000 al año\n€3.000 - €3.500 al mes',
   ]) assert.equal(parseCompText(text), null, text);
   // The same unit in two languages, or on one line only, is still one range.
   assert.deepEqual(range('€40.000 - €45.000 al año\n€50.000 - €55.000 per year'), [40000, 55000, 'EUR', 'year']);
   assert.deepEqual(range('€40.000 - €45.000 al año\n€50.000 - €55.000'), [40000, 55000, 'EUR', 'year']);
+  // Days off are no band.
+  assert.deepEqual(range('Vacaciones: 25 - 30 al año\n€3.000 - €3.500 al mes'), [36000, 42000, 'EUR', 'year']);
 });
 
 test('an annual word that is not the pay period of its band is no unit', () => {
@@ -41,6 +45,9 @@ test('a cadence label names the period of its figure', () => {
   // A label that counts something else does not.
   assert.deepEqual(range('Bonus jährlich: €3.000 - €3.500 per month'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('30 días al año: €3.000 - €3.500 per month'), [36000, 42000, 'EUR', 'year']);
+  // Nor does one that says when something is paid out.
+  assert.deepEqual(range('Monatlich ausgezahlter Bonus: €3.000 - €3.500 per year'), [3000, 3500, 'EUR', 'year']);
+  assert.deepEqual(range('Monatlich ausgezahltes Gehalt: €40.000 - €45.000 per year'), [40000, 45000, 'EUR', 'year']);
 });
 
 test('a review phrase after the figure names no period', () => {
@@ -50,7 +57,7 @@ test('a review phrase after the figure names no period', () => {
 
 test('a period after a plus belongs to the next item', () => {
   // "a day" made it a day rate: 11,700,000 a year.
-  for (const text of ['$45,000 + a day in lieu', '$45,000 + a week of training']) {
+  for (const text of ['$45,000 + a day in lieu', '$45,000 + a week of training', '$45,000 + a la semana de formación', '$45,000 + dagelijks reiskosten']) {
     const pay = parseCompText(text);
     assert.deepEqual([pay.min, pay.period, pay.statedPeriod], [45000, 'year', null], text);
   }
@@ -69,4 +76,17 @@ test('"pcm" follows a figure grouped with a space that has decimals, or with a t
   }
   assert.deepEqual(range('£10\u2009000 pcm'), [120000, 120000, 'GBP', 'year']);
   assert.deepEqual(range('£10 000.50 pcm'), [120006, 120006, 'GBP', 'year']);
+});
+
+test('a bonus figure grouped with a space is taken out like one with a comma', () => {
+  for (const text of [
+    '$10,000 signing bonus', '$60,000 base salary + $10,000 signing bonus', '$25/hr + $1,500 sign-on bonus',
+    'Salary: $80,000 - $90,000 signing bonus available', '$5,000 - $10,000 signing bonus, $90,000 base',
+    'Treuebonus von 5,000 EUR, Gehalt 60,000 EUR',
+  ]) for (const space of [' ', '\u2009']) {
+    const spaced = text.replace(/(\d),(?=\d{3})/g, `$1${space}`);
+    assert.deepEqual(range(spaced), range(text), JSON.stringify(spaced));
+  }
+  assert.equal(parseCompText('$10\u2009000 signing bonus'), null);
+  assert.deepEqual(range('$60,000 base salary + $10\u2009000 signing bonus'), [60000, 60000, 'USD', 'year']);
 });
