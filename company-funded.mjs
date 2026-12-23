@@ -369,8 +369,10 @@ const CLAUSE_WORDS = 'after|although|amid|and|because|before|but|despite|followi
 const ABOUT_AMOUNT = String.raw`(?:(?:an?|about|additional|almost|another|approximately|around|estimated|extra|nearly|over|reported|roughly|some)\s+){0,3}`;
 const RAISE_WORDS = String.raw`(?:\s+(?!(?:${CLAUSE_WORDS}|to(?!\s+${ABOUT_AMOUNT}[$€£\d])|(?<!\b(?:much|high|many|little)\s)as(?!\s+(?:much|high|many|little)\b))(?![\w-]))[^\s$€£,;:]+){0,5}`;
 // A comma may part two modifiers ("new, non-dilutive funding"), but not a new verb ("prices, closes
-// $50M round") or a new clause ("wages, but funding remains tight").
-const FUNDING_OBJECT = String.raw`${RAISE_WORDS}(?:,\s+(?!(?:${CLAUSE_WORDS}|as|or|so|to|yet|[\w-]*s)(?![\w-]))[\w-]+)?\s+(?:[$€£]?\d[\d.,]*\s*(?:trillion|billion|million|bn|mn|[tbmk])\b|[$€£]\d{1,3}(?:,\d{3}){2,}|[$€£](?:\d{3},\d{3}|\d{6,})\b|(?:funding|funds?|round|series\s+[a-h]|seed|pre-seed|capital|money|cash|financing|investment|equity|debt|valuation)\b)`;
+// $50M round") or a new clause ("wages, but funding remains tight"). An amount under six digits
+// counts when the funding noun follows it ("$50,000 in pre-seed funding") or nothing does, but not
+// in "$15 minimum wage".
+const FUNDING_OBJECT = String.raw`${RAISE_WORDS}(?:,\s+(?!(?:${CLAUSE_WORDS}|as|or|so|to|yet|[\w-]*s)(?![\w-]))[\w-]+)?\s+(?:[$€£]?\d[\d.,]*\s*(?:trillion|billion|million|bn|mn|[tbmk])\b|[$€£]\d{1,3}(?:,\d{3}){2,}|[$€£](?:\d{3},\d{3}|\d{6,})\b|[$€£]\d[\d.,]*${RAISE_WORDS}\s+(?:funding|financing|round|series\s+[a-h]|seed|pre-seed|investment)\b|[$€£]\d{1,3},?\d{3}(?=\s*(?:$|[;:]|,\s))|(?:funding|funds?|round|series\s+[a-h]|seed|pre-seed|capital|money|cash|financing|investment|equity|debt|valuation)\b)`;
 const OTHER_RAISE_RE = new RegExp(String.raw`(?:\s+${LEAD_AUX})?(?:\s+${LEAD_ADVERB})?\s+(?:in\s+(?:[\w-]+\s+){0,2}talks\s+to|${RAISE_TALKS}|${RAISE_PLAN})\s+raise\b(?!${FUNDING_OBJECT}|\s+(?:from|again)\b|\s*(?:$|[^\s\w$€£]))${RAISE_WORDS}`, 'i');
 
 // What is left of the lead-in words. "Eat Just raised $200M", "Eat Just plans to raise $200M": a
