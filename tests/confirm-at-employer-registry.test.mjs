@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { confirmAtEmployer, registryBoards } from '../confirm-at-employer.mjs';
+import { confirmAtEmployer, makeBoardLister, registryBoards } from '../confirm-at-employer.mjs';
 
 const boardsDir = mkdtempSync(join(tmpdir(), 'confirm-registry-'));
 process.on('exit', () => rmSync(boardsDir, { recursive: true, force: true }));
@@ -22,10 +22,11 @@ shard('breezy', 'a', [
   row('breezy', '???', 'https://noname.breezy.hr'),
 ]);
 shard('rippling', 'a', [row('rippling', 'Acme Labs', 'https://ats.rippling.com/acme-labs')]);
+shard('phenom', 'b', [row('phenom', 'Branded Co', 'https://careers.branded.example')]);
 shard('greenhouse', 't', [row('greenhouse', 'themill', 'https://job-boards.greenhouse.io/themill')]);
 
 test('registry: whole-name match; retired, excluded and corrupt rows skipped', () => {
-  assert.deepEqual(registryBoards('Acme Labs', { boardsDir }), ['https://acme-hq.breezy.hr']);
+  assert.deepEqual(registryBoards('Acme Labs', { boardsDir }), [{ url: 'https://acme-hq.breezy.hr' }]);
 });
 
 test('registry: never a substring match', () => {
@@ -52,7 +53,7 @@ async function confirm(boards, deps = {}) {
   const calls = [];
   const listBoard = async (url) => { calls.push(url); return boards[url] ?? null; };
   const r = await confirmAtEmployer(posting, {
-    listBoard, registryBoards: () => [REG], candidates: () => [GUESS], ...deps,
+    listBoard, registryBoards: () => [{ url: REG }], candidates: () => [GUESS], ...deps,
   });
   return { r, calls };
 }
@@ -95,4 +96,30 @@ test('confirm: a board known from portals.yml keeps the registry out', async () 
   });
   assert.equal(r.board, known);
   assert.deepEqual(calls, [known]);
+});
+
+const BRANDED = 'https://careers.branded.example';
+
+test('registry: a board on a company domain carries its system as the provider', () => {
+  assert.deepEqual(registryBoards('Branded Co', { boardsDir }), [{ url: BRANDED, provider: 'phenom' }]);
+});
+
+test('confirm: the registry provider reaches the board lister, guesses get none', async () => {
+  const seen = [];
+  await confirmAtEmployer(posting, {
+    listBoard: async (url, company, provider) => { seen.push([url, provider]); return null; },
+    registryBoards: () => [{ url: BRANDED, provider: 'phenom' }], candidates: () => [GUESS],
+  });
+  assert.deepEqual(seen, [[BRANDED, 'phenom'], [GUESS, undefined]]);
+});
+
+test('lister: an explicit provider reads a board its URL does not identify', async () => {
+  const requested = [];
+  const request = async (url) => { requested.push(String(url)); throw new Error('offline'); };
+  const listBoard = makeBoardLister({ fetchJson: request, fetchText: request });
+  await listBoard(BRANDED, 'Branded Co');
+  assert.equal(requested.length, 0);
+  await listBoard(BRANDED, 'Branded Co', 'phenom');
+  assert.ok(requested.length > 0);
+  assert.ok(requested.every((u) => u.startsWith(BRANDED)));
 });

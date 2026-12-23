@@ -54,7 +54,7 @@ import { resolveTenant as resolveInrecruitingTenant } from './providers/inrecrui
 import { ripplingBoardSlug } from './providers/_rippling-board.mjs';
 import { buildCandidateUrls, deriveSlug, emptyProbeProvesNothing } from './discover-ats.mjs';
 import { EXCLUDED_ATS, loadRegistryRows } from './employers-pick.mjs';
-import { buildBoardUrl } from './lib/ats-board-url.mjs';
+import { buildBoardUrl, OWN_DOMAIN_ATS } from './lib/ats-board-url.mjs';
 import { forEachScanHistoryLine, forEachScanHistoryTextLine, scanHistoryCell } from './lib/scan-history-columns.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
@@ -224,6 +224,10 @@ const REGISTRY_DIR = fileURLToPath(new URL('./employers/boards', import.meta.url
  * match is a lead, not proof: two employers can share a name. Retired rows and
  * the systems employers-pick never picks are skipped. An unreadable registry
  * only means no hint from it.
+ *
+ * A board on a company's own domain (OWN_DOMAIN_ATS) carries `provider`: its URL
+ * alone does not say which system reads it, as in employers-pick.
+ * @returns {Array<{url: string, provider?: string}>}
  */
 export function registryBoards(company, { boardsDir = REGISTRY_DIR } = {}) {
   const key = companyKey(company);
@@ -232,7 +236,8 @@ export function registryBoards(company, { boardsDir = REGISTRY_DIR } = {}) {
   try { rows = loadRegistryRows(boardsDir); } catch { return []; }
   const hits = rows.filter((r) => r?.careers_url && r.retired !== true
     && !Object.hasOwn(EXCLUDED_ATS, r.ats) && companyKey(r.name) === key);
-  return [...new Set(hits.map((r) => r.careers_url))];
+  return [...new Map(hits.map((r) => [r.careers_url,
+    { url: r.careers_url, ...(OWN_DOMAIN_ATS.includes(r.ats) ? { provider: r.ats } : {}) }])).values()];
 }
 
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
@@ -275,9 +280,9 @@ function strictCtx(ctx) {
 export function makeBoardLister(httpCtx = makeHttpCtx()) {
   let providers = null;
   const ctx = strictCtx(httpCtx);
-  return async (careersUrl, company) => {
+  return async (careersUrl, company, provider) => {
     providers ||= await loadProviders(fileURLToPath(new URL('./providers', import.meta.url)));
-    const entry = { name: company, careers_url: careersUrl };
+    const entry = { name: company, careers_url: careersUrl, ...(provider ? { provider } : {}) };
     const resolved = resolveProvider(entry, providers, { skipIds: ['local-parser'] });
     if (!resolved?.provider) return null;
     try {
@@ -379,9 +384,9 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const lists = new Map();
   const boards = knownBoards(company, { portalsText, historyText, historyPath }).map((url) => ({ url, source: 'known' }));
   if (!boards.length) {
-    const listed = new Set(lookupRegistry(company));
-    const all = [...new Set([...listed, ...candidates(company)])];
-    const probed = await Promise.all(all.map(async (c) => [c, await listBoard(c, company)]));
+    const listed = new Map(lookupRegistry(company).map((b) => [b.url, b.provider]));
+    const all = [...new Set([...listed.keys(), ...candidates(company)])];
+    const probed = await Promise.all(all.map(async (c) => [c, await listBoard(c, company, listed.get(c))]));
     for (const [c, jobs] of probed) {
       // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
       if (!Array.isArray(jobs) || (!jobs.length && emptyProbeProvesNothing(c))) continue;
