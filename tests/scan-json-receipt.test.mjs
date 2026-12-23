@@ -28,6 +28,7 @@ function runJson(root, preload, flags = ['--dry-run', '--json']) {
     env: {
       ...process.env,
       CAREER_OPS_ROOT: root,
+      CAREER_OPS_TRACKER: '',
       CAREER_OPS_PORTALS: join(root, 'portals.yml'),
       CAREER_OPS_PROFILE: join(root, 'config', 'profile.yml'),
       CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md'),
