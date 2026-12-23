@@ -107,6 +107,7 @@ test('a phase number or a year is not an amount, and does not back one', () => {
     ['Phase 200 zł 900 000', 'pln900000'], ['Phase 2.1 zł 900 000', 'pln900000'], ['Project 7 zł 900 000', 'pln900000'],
     ['Phase 2 zł 3 mln', 'pln3m'], ['Phase 2 zł 40', 'pln40'], ['Phase 2 Kč 2024', 'czk2024'],
     ['Fáze 2 Kč 2024', 'czk2024'], ['Phase 2 Kč 1,234', 'czk1234'], ['w 2023 zł 900 000', 'pln900000'],
+    ['Phase 2 CZK 900000', 'czk900000'], ['In 2023 CZK 900 000', 'czk900000'],
     ['During 2023 zł 900000', 'pln900000'], ['during 2023 Kč 900 000', 'czk900000'], ['Během 2023 Kč 900 000', 'czk900000'],
   ]) {
     assert.deepEqual(claims(text), [key], text);
@@ -119,6 +120,7 @@ test('a phase number or a year is not an amount, and does not back one', () => {
   }
   assert.deepEqual(invented('Managed PLN 200', 'Phase 200 zł 900 000'), ['pln200']);
   assert.deepEqual(invented('Managed CZK 2', 'Phase 2 Kč 900 000'), ['czk2']);
+  assert.deepEqual(invented('Managed 2 Kč', 'Phase 2 CZK 900000'), ['czk2']);
   assert.deepEqual(invented('Phase 2 Kč 2024', 'Phase 2 cost 2 Kč.'), ['czk2024']);
 });
 
@@ -144,6 +146,19 @@ test('a unit after an amount closes it, and is not read again with the next figu
   assert.deepEqual(invented('Managed PLN 5000', 'COST PER STEP 2 ZŁ 5000'), ['pln5000']);
   assert.deepEqual(invented('Managed CZK 40', 'Phase 2 Kč 40 HAL'), ['czk40']);
   assert.deepEqual(invented('Managed PLN 4000', '30 zł 4000 CZK'), ['pln4000']);
+});
+
+test('a figure with its own currency leaves the unit to the next one', () => {
+  for (const [text, keys] of [
+    ['EUR 500 CZK 12 500', ['czk12500', '€500']], ['EUR 500 zł 900', ['pln900', '€500']], ['€500 Kč 900', ['czk900', '€500']],
+    ['EUR 12,500 zł 900', ['pln900', '€12500']], ['$5 mln Kč 120 mln', ['$5m', 'czk120m']], ['PLN 30 CZK 180', ['czk180', 'pln30']],
+    ['CZK 500 CZK 900', ['czk500', 'czk900']], ['30 zł CZK 4000', ['czk4000', 'pln30']], ['30 CZK 2023', ['czk30']],
+    ['500 EUR, 12 500 Kč', ['czk12500', '€500']],
+  ]) {
+    assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
+  }
+  assert.deepEqual(invented('Managed PLN 500', 'EUR 500 zł 900'), ['pln500']);
+  assert.deepEqual(invented('Managed PLN 900', 'EUR 500 zł 900'), []);
 });
 
 test('a unit is read only as a whole word, and only once', () => {

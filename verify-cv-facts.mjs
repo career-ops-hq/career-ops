@@ -491,25 +491,29 @@ const SYMBOL_MAGNITUDE_ALT = String.raw`(?:${MAGNITUDE_ALT}|(?:[kKmMbB]|Cr)|\s(?
 // crore" produced no claim, so a salary or budget in any other currency was
 // never checked (#9137). USD, EUR, GBP and INR fold onto their
 // symbol; the rest key on the lowercase code.
-const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'BRL', 'MXN', 'ZAR', 'AED'];
+const CURRENCY_CODES = ['USD', 'EUR', 'GBP', 'CHF', 'INR', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'BRL', 'MXN', 'ZAR', 'AED'];
 const CURRENCY_CODE_ALT = CURRENCY_CODES.join('|');
-// Local units, folded onto their code. Bare "kr" is left out on purpose: it is
-// SEK, NOK, DKK and ISK alike.
-const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]';
+// Local units, folded onto their code. CZK is read with them, so that it follows
+// the same rule as "Kč". Bare "kr" is left out on purpose: it is SEK, NOK, DKK
+// and ISK alike.
+const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]|CZK';
 // A unit between two figures belongs to one of them. It closes the first, as
 // Polish and Czech write it ("30 zł 5000 times"), unless that figure numbers a
 // phase or is a year ("Phase 2 zł 900 000", "In 2023 Kč 900 000"): read as
 // PLN 2, the phase number in a source would back an invented amount. "od" and
 // "from" are not listed for years, because "od 2000 zł" is a price. A second
 // figure with a currency or a subunit of its own does not need the unit
-// ("step 2 zł 40 gr"), and a unit that touches the first one closes it.
+// ("step 2 zł 40 gr"), and a unit that touches the first one closes it. A first
+// figure that already has a currency leaves the unit to the second ("EUR 500
+// CZK 12 500").
 const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
 const YEAR_ALT = anyCase('in|since|during|until|year|w|v|ve|během|rok|roku|roce');
 const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}\s)))[\d.]{1,6}`;
 const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
 const OWN_UNIT = String.raw`\s?-?\s?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')}|${LOCAL_CURRENCY_ALT}|${SUBUNIT_ALT})(?!\p{L}))`;
+const PRICED = String.raw`(?<=(?:\b(?:${CURRENCY_CODE_ALT})|[$€£₹¥])\s?[\d,.]{0,15})\d[\d,.]*${MAGNITUDE_ALT}?`;
 const LOCAL_AMOUNT_RE = new RegExp(
-  String.raw`\b(?!${NUMBERED}\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
+  String.raw`\b(?!${PRICED}\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d)(?!${NUMBERED}\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
   String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
@@ -544,7 +548,7 @@ const CURRENCY_SYMBOLS = new Map([
   ['£', '£'], ['gbp', '£'],
   ['₹', '₹'], ['inr', '₹'],
   ['¥', '¥'],
-  ['zł', 'pln'], ['kč', 'czk'],
+  ['zł', 'pln'], ['kč', 'czk'], ['czk', 'czk'],
 ]);
 const CURRENCY_KEY_ALT = escapeAlt([...CURRENCY_SYMBOLS.keys()].sort((a, b) => b.length - a.length)).join('|');
 
