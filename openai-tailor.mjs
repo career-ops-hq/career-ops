@@ -28,6 +28,7 @@ import { readLockedSections } from './theme-style.mjs';
 import { redactIfEnabled, restoreIfEnabled } from './utils/privacy-filter.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting } from './posting-guard.mjs';
+import { untrustedInput } from './lib/untrusted-input.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
@@ -373,7 +374,7 @@ try {
     model:    modelName,
     messages: [
       buildSystemMessage(systemPrompt, endpointHost),
-      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}\n\nJOB DESCRIPTION:\n\n${jdText}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
+      { role: 'user',   content: `EVALUATION REPORT:\n\n${safeReportText}${untrustedInput(jdText, 'JOB DESCRIPTION')}\n\nNow, generate and output the fully filled HTML CV matching the rules above. Output ONLY raw HTML.` },
     ],
     stream:      false,
     temperature: 0.2,

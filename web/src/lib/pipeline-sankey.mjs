@@ -87,25 +87,59 @@ export function statusToken(raw) {
 
 /**
  * Parse data/status-log.tsv. Skips a header row (non-numeric col 0).
+ *
+ * The ledger is folded per tracker row the way funnel-stages.mjs
+ * parseStatusLogStages() folds it for the headline tiles, so the Sankey and
+ * the tiles read the same history: a `to` of `-` (set-status --undo) drops
+ * the row's latest observation, the next line's restated `from` proves
+ * nothing, and a `correction` row replaces the latest observation of the
+ * same stage. Mirrored rather than imported because this module is pure
+ * browser-side code and funnel-stages.mjs lives in the CLI root; a parity
+ * test keeps the two folds identical.
  * @param {string} tsv
  * @returns {Array<{num: number, date: string, from: string, to: string, source: string, note: string}>}
  */
 export function parseStatusLog(tsv) {
-  const rows = [];
-  for (const line of String(tsv ?? "").split(/\r?\n/)) {
+  const byNum = new Map();
+  const retracted = new Map();
+  for (const line of String(tsv ?? "").replace(/\r/g, "").split("\n")) {
     if (!line.trim()) continue;
-    const cols = line.split("\t");
+    const cols = line.split("\t").map((c) => c.trim());
     if (!/^\d+$/.test(cols[0] ?? "")) continue;
-    rows.push({
+    const row = {
       num: Number(cols[0]),
       date: cols[1] ?? "",
       from: cols[2] ?? "",
       to: cols[3] ?? "",
       source: cols[4] ?? "",
       note: cols[5] ?? "",
-    });
+    };
+    if (!row.date || !row.from || !row.to) continue;
+    if (!byNum.has(row.num)) byNum.set(row.num, []);
+    const observations = byNum.get(row.num);
+    if (row.to === "-") {
+      const dropped = observations.pop();
+      // A same-stage rewrite proves the stage either way, so undoing it
+      // retracts nothing.
+      if (dropped && dropped.from.toUpperCase() !== dropped.to.toUpperCase()) {
+        if (!retracted.has(row.num)) retracted.set(row.num, new Set());
+        retracted.get(row.num).add(dropped.to.toUpperCase());
+      }
+      continue;
+    }
+    const stale = retracted.get(row.num);
+    retracted.delete(row.num);
+    if (stale?.has(row.from.toUpperCase())) row.from = "-";
+    const corrected = row.source === "correction" ? observations.map((o) => o.to).lastIndexOf(row.to) : -1;
+    if (corrected === -1) observations.push(row);
+    else {
+      // A correction restates the date, not the history: it carries `-` as
+      // its from, so keep the replaced observation's (as funnel-velocity does).
+      row.from = observations[corrected].from;
+      observations[corrected] = row;
+    }
   }
-  return rows;
+  return [...byNum.values()].flat();
 }
 
 /**
