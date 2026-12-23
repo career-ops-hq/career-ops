@@ -102,7 +102,11 @@ const CLOSURE_TAIL = String.raw`(?:(?:available|active|open)${CLOSURE_SCOPE_GUAR
 // buried a few words later (CodeRabbit on #9675).
 const FILLED_WORD = String.raw`(?!(?:for|of|to|in|on|with|at|from|by|who|which|that|about)\b)(?![^\s]*[.!?;:\u2026])\S+\s+`;
 const FILLED_WITH_GUARD = String.raw`(?!\s+with\b(?!\s+(?:(?:a|an|the|another|one|our|their|his|her|this)\s+)?(?:${FILLED_WORD}){0,4}(?:candidates?|applicants?|hires?)\b))`;
-const CLOSURE_PREDICATE = String.raw`(?:(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
+// "This position is filled by a passionate engineer who ..." describes who does
+// the job. "Was filled by" and "has been filled by" report a hire, and so does
+// "is filled by" when it names the person as an internal, external or other hire.
+const IS_FILLED_BY_GUARD = String.raw`(?!is\s+filled\s+by\b(?!\s+(?:(?:an?|the|our)\s+)?(?:internal|external|successful|another|other)\b))`;
+const CLOSURE_PREDICATE = String.raw`(?:${IS_FILLED_BY_GUARD}(?:is|was|has|have)(?:\s+been)?\s+(?:now\s+)?(?:(?:closed|filled${FILLED_WITH_GUARD}|removed|withdrawn)${CLOSURE_CHANNEL_GUARD}${CLOSURE_GROUP_GUARD}|expired(?!\s+(?:from|via|through)\b)|(?:unavailable|not\s+available(?:\s+any\s?more)?(?!\s+any\s?more))${CLOSURE_SCOPE_GUARD}${CLOSURE_GROUP_GUARD}|no longer\s+${CLOSURE_TAIL})|no longer\s+${CLOSURE_TAIL})`;
 // \b(?!-) keeps "closed-loop", "closed-form" and "closed-source" prose out.
 const CLOSURE_SENTENCE = new RegExp(`(?<!\\b(?:until|till|til|once|if|when|whenever|unless|before|after|whether)\\s+(?:\\w+\\s+){0,4})${CLOSURE_SUBJECT}\\s+${CLOSURE_PREDICATE}\\b(?!-)`, 'i');
 // The bare form reads the line-preserving text, so `^` is the start of a
