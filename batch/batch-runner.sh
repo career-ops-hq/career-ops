@@ -3669,10 +3669,14 @@ main() {
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
   fi
+  # A failed merge is a failed run: the rows are in batch-state.tsv as
+  # completed, so the next run will not redo them, and the tracker never got
+  # them. Exiting 0 there loses the work silently.
+  local merge_rc=0
   if [[ -n "$MERGE_HELD_BY" ]]; then
     print_merge_held "${pending_ids[@]:$done_jobs}"
   else
-    merge_tracker
+    merge_tracker || merge_rc=$?
   fi
 
   # Print summary
@@ -3695,6 +3699,10 @@ main() {
   # Only what this run attempted counts. A run that found nothing to do exits 0
   # whatever the state file already held, so a batch that has used its tries
   # does not fail every rerun.
+  if (( merge_rc != 0 )); then
+    echo "ERROR: the tracker merge failed (exit $merge_rc); this run's rows are in batch-state.tsv but not in the tracker. Fix the merge error above, then rerun." >&2
+    exit 1
+  fi
   if (( ${BATCH_SUMMARY_HARD_FAILED:-0} > 0 )); then
     echo "ERROR: ${BATCH_SUMMARY_HARD_FAILED} offer(s) failed hard; their rows stay in batch-state.tsv. Inspect the worker logs, then rerun to retry." >&2
     exit 1
