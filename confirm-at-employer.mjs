@@ -282,7 +282,7 @@ const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'n
 // the configured board hosts, not discovery provenance: a board result may
 // already link to an employer's ATS. An entry whose URL or provider is an
 // employer's own ATS (Ashby, Greenhouse, Teamtailor, ...) stays an employer board.
-function getroBoardHosts(portalsText) {
+function configuredBoardHosts(portalsText) {
   const hosts = new Set();
   try {
     const entries = loadYaml(portalsText)?.job_boards;
