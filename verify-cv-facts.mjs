@@ -4481,6 +4481,16 @@ export function auditClaims(targetText, sourceText, config = {}) {
 }
 
 /**
+ * Metrics the original bullet states that a one-bullet rewrite leaves out
+ * (#9917). A warning, not a refusal: shortening a bullet is a fair choice. This
+ * is auditClaims read the other way round, so the same value written another
+ * way (40% and 40 percent) is not counted as lost.
+ */
+export function droppedMetricClaims(rewriteText, originalText) {
+  return auditClaims(originalText, rewriteText).invented;
+}
+
+/**
  * Tools a one-bullet rewrite adds that cv.md names, but not under the entry the
  * bullet came from (#9916). verifyFacts reads cv.md as one source, so a tool
  * from a project passed when a rewrite moved it into a job's bullet. This is a
