@@ -160,6 +160,10 @@ Every community plugin in the registry is reviewed and pinned to an exact commit
 | [career-ops-plugin-serper](https://github.com/d-ulker/career-ops-plugin-serper) | Google Search provider via Serper.dev — drop-in replacement for the discontinued serpapi provider, with isFallback detect so free ATS providers are never shadowed. | provider | `SERPER_API_KEY` | @d-ulker |
 | [career-ops-plugin-commute](https://github.com/bullitt186/career-ops-plugin-commute) | Drive time from home to each posting's workplace for evaluation and triage; home stays coordinates, routing runs on your own OSRM/Valhalla | ingest, search | None | @bullitt186 |
 | [career-ops-plugin-workspace-mcp](https://github.com/theridgerugby/career-ops-plugin-workspace-mcp) | Read-only MCP access to application rows with scores and the absolute paths and byte sizes of reports, CVs and cover letters. | export | None | @theridgerugby |
+| [career-ops-plugin-keenable](https://github.com/keenableai/career-ops-plugin-keenable) | Find job postings on employers' own ATS pages (Greenhouse, Lever, Ashby and more) with Keenable web search; works with no API key. | search, provider | None | @keenableai |
+| [career-ops-plugin-exa](https://github.com/Codexnever/career-ops-plugin-exa) | Find job postings beyond your tracked portals with Exa's semantic web search, one query at a time; you review every lead. | search | `EXA_API_KEY` | @Codexnever |
+| [career-ops-plugin-gmail](https://github.com/luochen211/career-ops-plugin-gmail) | Read Gmail job leads and surface employer replies for human review. Maintained successor to the bundled `gmail` plugin. | ingest | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | @luochen211 |
+| [career-ops-plugin-recruiter-signal](https://github.com/cgenicq-spec/career-ops-plugin-recruiter-signal) | Recruiter signal: which search firms and agencies post roles in your niche, from your own scan history, with the mandates they told you about. Local, no LLM, no network. | export | None | @cgenicq-spec |
 
 To add your own plugin to the registry, follow the [Publishing + getting approved](#publishing--getting-approved) flow above.
 

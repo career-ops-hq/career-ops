@@ -50,3 +50,26 @@ test("a numbered cv for another report of the same company is not this report's"
   // Unnumbered legacy names are not tied to a report.
   assert.equal(tailoredCvOnDisk({ filenames: ["cv-sundial-pharmacy-2026-01-02.pdf"], company: "Sundial Pharmacy", reportNumber: 81 }), true);
 });
+
+test("a pre-fold slug is a fallback, and another company's key is not this company's file", () => {
+  // Ørsted's CV written before the fold: the readiness link must stay on.
+  assert.equal(tailoredCvOnDisk({ filenames: ["007-rsted-cv-jane-doe-2026-12-01.pdf"], company: "Ørsted" }), true);
+  // Both spellings on disk: the folded one is the CV this company has now.
+  assert.equal(
+    tailoredCvOnDisk({
+      filenames: ["007-rsted-cv-jane-doe-2026-12-01.pdf", "008-orsted-cv-jane-doe-2026-12-02.pdf"],
+      company: "Ørsted",
+    }),
+    true,
+  );
+  // "caf" is CAF's own key, so it is not Café's pre-fold file.
+  assert.equal(
+    tailoredCvOnDisk({ filenames: ["031-caf-cv-jane-doe-2026-11-09.pdf"], company: "Café", otherCompanies: ["Café", "CAF"] }),
+    false,
+  );
+  // CAF itself still finds that file.
+  assert.equal(
+    tailoredCvOnDisk({ filenames: ["031-caf-cv-jane-doe-2026-11-09.pdf"], company: "CAF", otherCompanies: ["Café", "CAF"] }),
+    true,
+  );
+});

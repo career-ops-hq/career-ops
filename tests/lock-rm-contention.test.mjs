@@ -134,6 +134,24 @@ const mkErr = (code) => Object.assign(new Error(code), { code });
   );
 }
 
+// ── 3a. No lock body in the Go dashboard either ──────────────────────
+// The dashboard writes statuses through set-status.mjs, so it takes Node's
+// lock and needs none of its own. It kept one anyway, a full mkdir + owner.json
+// + recover-guard copy that only its tests called, and that copy was still
+// being patched. The scan above reads .mjs only, so this one reads the Go.
+{
+  const goLockBody = (src) => /\bos\.Mkdir(?:All)?\(/.test(src) && src.includes('owner.json');
+  const shippedGo = trackedFiles(ROOT, (rel) => rel.endsWith('.go') && !rel.endsWith('_test.go'))
+    .map((abs) => abs.slice(ROOT.length + 1).replace(/\\/g, '/'));
+  ok(shippedGo.length > 10, `scanned ${shippedGo.length} shipped .go files (the guard can see the tree)`);
+  const goLocks = shippedGo.filter((rel) => goLockBody(withoutComments(readFileSync(join(ROOT, rel), 'utf-8'))));
+  ok(goLocks.length === 0, `no shipped Go file carries a lock body (found: ${goLocks.join(', ') || 'none'})`);
+  ok(
+    goLockBody('err := os.Mkdir(lockDir, 0o755)\nos.WriteFile(filepath.Join(lockDir, "owner.json"), content, 0o644)'),
+    'the Go rule recognizes the removed dashboard lock shape',
+  );
+}
+
 // ── 3b. "Could not look" is never "recoverable" ──────────────────────
 // The third face of #2777: the recovery judgment's stat catch answered `true`
 // (recoverable) to EVERY stat failure, so a Windows EPERM on a mid-flight
@@ -150,11 +168,11 @@ const mkErr = (code) => Object.assign(new Error(code), { code });
 {
   const src = readFileSync(join(ROOT, DEFINITION), 'utf-8');
   ok(
-    /return err\?\.code === 'ENOENT' \? RECOVER_VANISHED : RECOVER_LIVE;/.test(src),
+    /return errnoCode\(err\) === 'ENOENT' \? RECOVER_VANISHED : RECOVER_LIVE;/.test(src),
     `${DEFINITION}: the stat catch answers VANISHED only on ENOENT, never on "could not look"`,
   );
   ok(
-    !/return err\?\.code === 'ENOENT';/.test(src),
+    !/return errnoCode\(err\) === 'ENOENT';/.test(src),
     `${DEFINITION}: the judgment is a verdict, not a boolean that conflates vanished with stale`,
   );
   ok(

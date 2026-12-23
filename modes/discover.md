@@ -152,6 +152,24 @@ careers_url) and the unresolved list with reasons. Call out:
 
 After writing, tell the user to run `/career-ops scan` to pull matching roles from the newly tracked boards.
 
+## Share a company with the registry
+
+When the user wants other career-ops users to find a company too
+(`employers/README.md`, "Share a company you know"):
+
+1. Find the boards: `node employers-gap.mjs --out <file>` for the boards in
+   their own files that the registry lacks, or the job-page link they give you.
+2. Ask for their GitHub username, then write the lines:
+   `node seeds/employers-import.mjs <file> --login <username>` and
+   `node seeds/employers-validate.mjs`. Check the names it made from board ids.
+3. Before they share, tell them: it needs a GitHub account (no git); only the
+   board's address and the company's name are shared; the pull request is
+   public, so anyone can see their username next to the companies they added,
+   and the commit carries the name and email their account uses for web
+   commits; the data is licensed CC BY 4.0.
+4. Walk them through the browser steps in that README section. Never open the
+   pull request yourself unless they say so.
+
 ## Rules
 
 - **Zero-token:** all probing goes through the `providers/` HTTP/JSON layer.

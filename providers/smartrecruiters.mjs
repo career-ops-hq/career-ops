@@ -115,6 +115,9 @@ function assertSmartRecruitersUrl(url) {
     throw new Error(`smartrecruiters: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`smartrecruiters: URL must use HTTPS: ${url}`);
+  if (parsed.username || parsed.password || parsed.port) {
+    throw new Error(`smartrecruiters: URL must not specify credentials or a custom port: ${url}`);
+  }
   if (!ALLOWED_SMARTRECRUITERS_HOSTS.has(parsed.hostname)) {
     throw new Error(`smartrecruiters: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_SMARTRECRUITERS_HOSTS].join(', ')}`);
   }
@@ -126,15 +129,16 @@ function resolveSlug(entry) {
   // branded page (e.g. https://jobs.continental.com) can stay as careers_url
   // while the SmartRecruiters slug is pinned via
   // api: https://careers.smartrecruiters.com/<slug> in portals.yml.
-  for (const raw of [entry.api, entry.careers_url]) {
-    if (typeof raw !== 'string' || !raw) continue;
+  for (const raw of [entry?.api, entry?.careers_url]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
     let parsed;
     try {
-      parsed = new URL(raw);
+      parsed = new URL(raw.trim());
     } catch {
       continue;
     }
     if (parsed.protocol !== 'https:') continue;
+    if (parsed.username || parsed.password || parsed.port) continue;
     if (!SR_CAREERS_HOSTS.has(parsed.hostname)) continue;
     const slug = parsed.pathname.split('/').filter(Boolean)[0];
     if (slug) return slug;
@@ -147,7 +151,9 @@ function buildPostingsUrl(slug, offset = 0) {
 }
 
 function buildPostingDetailUrl(slug, id) {
-  return `https://api.smartrecruiters.com/v1/companies/${slug}/postings/${encodeURIComponent(id)}`;
+  const seg = safeEncodeURIComponent(id);
+  if (seg === null) return null;
+  return `https://api.smartrecruiters.com/v1/companies/${slug}/postings/${seg}`;
 }
 
 /**
@@ -183,7 +189,7 @@ export default {
 
   async fetch(entry, ctx) {
     const slug = resolveSlug(entry);
-    if (!slug) throw new Error(`smartrecruiters: cannot derive API URL for ${entry.name}`);
+    if (!slug) throw new Error(`smartrecruiters: cannot derive API URL for ${entry?.name}`);
 
     // Honor the ctx.maxPages pagination hint (the portal health probe passes 1)
     // as a ceiling, and don't call that deliberate stop a truncation.
@@ -232,6 +238,7 @@ export default {
         await Promise.all(batch.map(async (job) => {
           try {
             const detailUrl = buildPostingDetailUrl(slug, job.id);
+            if (!detailUrl) return;
             assertSmartRecruitersUrl(detailUrl);
             const detail = await ctx.fetchJson(detailUrl, { redirect: 'error' });
             const description = extractDescription(detail);
@@ -312,9 +319,10 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
     throw new Error(`smartrecruiters: unexpected response for ${companyName} — expected content[], got: [${got}]`);
   }
   return items.flatMap(j => {
+    if (!j || typeof j !== 'object') return [];
     const loc = j.location || {};
     const fullLocation = String(loc.fullLocation || '').split(',').map((part) => part.trim()).filter(Boolean).join(', ')
-      || [loc.city, loc.region, loc.country].filter(Boolean).join(', ');
+      || [loc.city, loc.region, loc.country].map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean).join(', ');
     // A hybrid posting has remote: false and hybrid: true, so reading `remote`
     // alone showed it as onsite, and workplace_filter saw no type at all.
     const workModel = loc.hybrid === true ? 'Hybrid' : loc.remote ? 'Remote' : '';
@@ -327,21 +335,25 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
       : loc.hybrid ? 'hybrid'
       : loc.remote ? 'remote'
       : 'onsite';
-    const slugified = (j.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const rawTitle = typeof j.name === 'string' ? j.name.trim() : '';
+    // A row without a usable title is malformed: skip it, keep its neighbors.
+    if (!rawTitle) return [];
+    const slugified = rawTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     let url = '';
     if (typeof j.ref === 'string') {
       let parsedRef;
       try { parsedRef = new URL(j.ref); } catch { parsedRef = null; }
       if (parsedRef
           && parsedRef.protocol === 'https:'
+          && !parsedRef.username
+          && !parsedRef.password
+          && !parsedRef.port
           && parsedRef.hostname === 'api.smartrecruiters.com'
           && parsedRef.pathname.startsWith('/v1/companies/')) {
         // /v1/companies/<slug>/postings/<id> → <slug>, <id>
-        const [refSlug, postings, refId] = parsedRef.pathname
-          .slice('/v1/companies/'.length)
-          .split('/')
-          .filter(Boolean);
-        if (refSlug && postings === 'postings' && refId) {
+        const parts = parsedRef.pathname.slice('/v1/companies/'.length).split('/').filter(Boolean);
+        const [refSlug, postings, refId] = parts;
+        if (parts.length === 3 && refSlug && postings === 'postings' && refId) {
           url = `https://jobs.smartrecruiters.com/${refSlug}/${refId}${slugified ? `-${slugified}` : ''}`;
         }
       }
@@ -354,13 +366,15 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug) {
         url = `https://jobs.smartrecruiters.com/${fallbackSlug}/${encodedId}${slugified ? `-${slugified}` : ''}`;
       }
     }
+    // A row with neither a usable ref nor a usable id has no URL to open.
+    if (!url) return [];
     const requisitionId = coerceId(j.refNumber);
     const language = coerceId(j.language?.code);
     // releasedDate is the posting's publish time. Without it every row was
     // undated, and the posting-age and --since filters pass an undated row.
     const postedAt = toEpochMs(j.releasedDate);
     return [{
-      title: j.name || '',
+      title: rawTitle,
       url,
       location,
       company: companyName,

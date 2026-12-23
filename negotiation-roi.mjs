@@ -68,7 +68,7 @@ import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { parseStories } from './lib/story-bank.mjs';
 import { parseStoryBlocks } from './story-provenance-check.mjs';
-import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
@@ -87,19 +87,35 @@ const CV_PATH = join(DATA_ROOT, 'cv.md');
 // would talk about a recurring work task, not calendar days).
 const FREQUENCY_MAP = {
   daily: 260, weekly: 52, biweekly: 26, 'bi-weekly': 26,
-  monthly: 12, quarterly: 4, annually: 1, yearly: 1,
+  semimonthly: 24, monthly: 12, quarterly: 4, semiannually: 2, annually: 1, yearly: 1,
 };
 
 // Ordered so the first match wins; longer/more-specific phrases first so
 // "every other week" isn't swallowed by a looser "week" pattern.
+// A cadence word with a count in front ("semi-monthly", "twice weekly",
+// "bi-monthly", "half-yearly") is not the bare cadence: read as one, it
+// annualizes at the wrong rate. The two unambiguous ones have their own rows.
+// The rest match nothing here ("bi-monthly" is every two months or twice a
+// month), so the frequency comes from --frequency/--occurrences or not at all.
+// The count check guards every row and every form of a cadence ("twice every
+// week", "three times every two weeks", "a couple of times daily"). It names the count words rather than any word before
+// "times", so "we review response times weekly" still reads weekly.
+const COUNT_PREFIX = String.raw`(?<!\b(?:semi|bi|half|twice|thrice|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|dozens?|couple|few|several|multiple|many|numerous)(?:\s+of)?\s+times)[\s-]*)`;
+const counted = (forms) => new RegExp(`${COUNT_PREFIX}(?:${forms.source})`, 'i');
 const FREQUENCY_TEXT_PATTERNS = [
-  { re: /\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/i, key: 'biweekly' },
-  { re: /\bdaily\b|\bevery\s+day\b|\beach\s+day\b/i, key: 'daily' },
-  { re: /\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/i, key: 'weekly' },
-  { re: /\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/i, key: 'monthly' },
-  { re: /\bquarterly\b|\bevery\s+quarter\b/i, key: 'quarterly' },
-  { re: /\bannually\b|\byearly\b|\bevery\s+year\b|\bonce\s+a\s+year\b/i, key: 'annually' },
+  { re: counted(/\bbi-?weekly\b|\bevery\s+(?:other|two)\s+weeks?\b/), key: 'biweekly' },
+  { re: counted(/\bsemi-?monthly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?month(?:ly)?\b/), key: 'semimonthly' },
+  { re: counted(/\bsemi-?annual(?:ly)?\b|\bbi-?annual(?:ly)?\b|\bhalf-?yearly\b|\btwice\s+(?:a\s+|per\s+|each\s+)?year(?:ly)?\b|\bevery\s+six\s+months\b/), key: 'semiannually' },
+  { re: counted(/\bdaily\b|\bevery\s+day\b|\beach\s+day\b/), key: 'daily' },
+  { re: counted(/\bweekly\b|\bevery\s+week\b|\beach\s+week\b|\bonce\s+a\s+week\b/), key: 'weekly' },
+  { re: counted(/\bmonthly\b|\bevery\s+month\b|\beach\s+month\b|\bonce\s+a\s+month\b/), key: 'monthly' },
+  { re: counted(/\bquarterly\b|\bevery\s+quarter\b/), key: 'quarterly' },
+  { re: counted(/\b(?:annually|yearly)\b|\bevery\s+year\b|\bonce\s+a\s+year\b/), key: 'annually' },
 ];
+
+// Hyphen look-alikes (U+2010-U+2015, minus sign, small/fullwidth hyphen-minus)
+// read as "-", so "semi\u2013monthly" with an en dash is semi-monthly.
+const DASH_LIKE_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 
 const WAGE_TEXT_RE = /\$\s?(\d+(?:\.\d+)?)\s*(?:\/|per\s+)\s*(?:hr|hour)\b/i;
 
@@ -238,8 +254,9 @@ export function verifyClaim(claim, cvText) {
  * @returns {{ occurrencesPerYear: number, source: string } | null}
  */
 export function resolveFrequency(storyText, opts) {
+  const text = storyText.replace(DASH_LIKE_RE, '-');
   for (const { re, key } of FREQUENCY_TEXT_PATTERNS) {
-    if (re.test(storyText)) {
+    if (re.test(text)) {
       return { occurrencesPerYear: FREQUENCY_MAP[key], source: `story text ("${key}")` };
     }
   }
@@ -285,7 +302,7 @@ export function computeCalculation(claim, storyText, opts) {
 
   const freqResolved = resolveFrequency(storyText, opts);
   if (!freqResolved) {
-    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|monthly|quarterly|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
+    return { calculation: null, reason: 'missing task frequency — supply --frequency <daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually> / --occurrences <N>, or state it in the story ("this happens weekly")' };
   }
 
   const annualValue = hoursSaved * wageResolved.hourlyWage * freqResolved.occurrencesPerYear;
@@ -748,23 +765,25 @@ function main() {
 
 // Derived from the flags this file actually accepts, so `--help` cannot
 // describe an option that does not exist.
+const KNOWN_FLAGS = ['--summary', '--wage', '--frequency', '--occurrences', '--self-test', '--help', '-h'];
+const VALUE_FLAGS = ['--wage', '--frequency', '--occurrences'];
+
 const USAGE = `Usage:
   node negotiation-roi.mjs [--summary] [--wage <n>] [--frequency <unit>] [--occurrences <n>] [--self-test]
 
   --summary             human-readable output instead of JSON
   --wage <n>            wage used for the annualized estimate
-  --frequency <unit>    daily|weekly|biweekly|monthly|quarterly|annually|yearly
+  --frequency <unit>    daily|weekly|biweekly|semimonthly|monthly|quarterly|semiannually|annually|yearly
   --occurrences <n>     occurrences per year, instead of --frequency
   --self-test           run the built-in checks
   --help, -h   print this and exit`;
 
 if (isMainModule(import.meta.url)) {
-  // BEFORE any work. Unhandled, `--help` fell through to the analysis: this
-  // script printed a full report for it, which is not what the flag asks for
-  // and hides that it was never recognised.
-  if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-    console.log(USAGE);
-    process.exit(0);
-  }
+  // BEFORE any work, and before --help: `--help --bogus` must still error
+  // rather than exit 0. validateFlags rejects unknown flags first and then
+  // handles --help itself.
+  // requireOperand stays off: main() keeps its own per-flag missing-value
+  // messages (#2950), recorded in OWN_GUARD in tests/validate-flags-value-operand.test.mjs.
+  validateFlags(process.argv.slice(2), KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS });
   main();
 }

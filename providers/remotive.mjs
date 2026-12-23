@@ -56,6 +56,10 @@ export default {
           url: j.url.trim(),
           company: typeof j.company_name === 'string' && j.company_name.trim() ? j.company_name.trim() : (entry.name || 'Remotive'),
           location: typeof j.candidate_required_location === 'string' ? j.candidate_required_location.trim() : '',
+          // Every posting on this board is remote, and its location field is an
+          // eligibility label ("Worldwide", "Europe", "USA") with no Remote word.
+          // Without isRemote, workplace_policy reads it as an office location.
+          isRemote: true,
         };
         const postedAt = toEpochMs(j.publication_date);
         if (postedAt !== undefined) job.postedAt = postedAt;

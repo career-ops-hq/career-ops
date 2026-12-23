@@ -16,11 +16,16 @@ import { createHash } from 'node:crypto';
 import { createGunzip } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { normalize, num, pickBestMatch, plausibleMatch } from './api.mjs';
+import { getCareerOpsRoot } from '../../../path-resolver.mjs';
 
-// Anchored to the repo root for the same reason lib/cache.mjs is: running the
-// CLI from another directory must find the one installed index rather than
-// report it missing. lib/ sits three levels below the root.
+// Under the data root, for the same reason lib/cache.mjs is: a split install
+// keeps the index with the user layer instead of in the code tree, which a
+// plugin update replaces. Never process.cwd() — running the CLI from another
+// directory must find the one installed index rather than report it missing.
+// lib/ sits three levels below the checkout root, which is the fallback when
+// the resolver cannot answer, and what a default layout resolves to.
 //
 // Its own directory, deliberately not the data/cache/h1b/ tree the lookup cache
 // lives in. That tree is documented as safe to delete at any time and it is:
@@ -29,7 +34,38 @@ import { normalize, num, pickBestMatch, plausibleMatch } from './api.mjs';
 // to install, over the network, in a command they had to run themselves, and
 // re-creating it means doing that again. Filing it under "cache" invites a
 // cleanup that silently disables the plugin.
-const DEFAULT_INDEX = fileURLToPath(new URL('../../../data/h1b/index.ndjson.gz', import.meta.url));
+const CHECKOUT_INDEX = fileURLToPath(new URL('../../../data/h1b/index.ndjson.gz', import.meta.url));
+
+export function defaultIndexPath() {
+  try {
+    return join(getCareerOpsRoot(), 'data', 'h1b', 'index.ndjson.gz');
+  } catch (err) {
+    // A refused override names a folder on purpose: the checkout fallback is
+    // exactly where the resolver said not to write. Only a root that could not
+    // be resolved at all falls back.
+    if (err?.code === 'CAREER_OPS_UNSAFE_DATA_ROOT') throw err;
+    return CHECKOUT_INDEX;
+  }
+}
+
+/**
+ * The data-root copy when it is there, the one installed inside the checkout
+ * otherwise.
+ *
+ * A split install that installed the index before the move to the data root has
+ * it under the plugin, and that copy is still good. Reporting it missing would
+ * tell the user to download an 8 MiB artifact they already have. The data-root
+ * copy wins as soon as it exists, because that is where install-h1b-index.mjs
+ * writes now.
+ *
+ * @param {string} dataRootCopy
+ * @param {string} checkoutCopy
+ * @returns {string}
+ */
+export function preferredIndexPath(dataRootCopy, checkoutCopy) {
+  if (existsSync(dataRootCopy) || !existsSync(checkoutCopy)) return dataRootCopy;
+  return checkoutCopy;
+}
 
 // The staffing-shop numbers in an index record are the secondary-worksite
 // counts the API reports under this basis. It is a constant here because the
@@ -130,7 +166,7 @@ function boundedTop(limit) {
  */
 export function indexPath() {
   const raw = process.env.H1B_INDEX_PATH;
-  if (raw === undefined) return DEFAULT_INDEX;
+  if (raw === undefined) return preferredIndexPath(defaultIndexPath(), CHECKOUT_INDEX);
   const trimmed = String(raw).trim();
   if (!trimmed) {
     throw new Error('H1B_INDEX_PATH is set but empty. Unset it to use the default index location.');

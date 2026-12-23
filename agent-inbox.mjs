@@ -42,7 +42,7 @@ import { fileURLToPath } from 'url';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { validateFlags } from './lib/cli-flags.mjs';
+import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
@@ -206,19 +206,24 @@ function optAll(name) {
 
 async function add() {
   // `--supersede <prefix>` is a flag of `add`, not part of the request, so it is
-  // taken out of the arguments before they are joined into the item text.
+  // taken out of the arguments before they are joined into the item text. Both
+  // spellings are read through lib/cli-flags.mjs. Found with indexOf() before,
+  // `--supersede=<prefix>` was joined into the request text instead, and the
+  // pending items it named stayed pending. Every occurrence is checked and taken
+  // out; the first one's prefix is used.
   const args = process.argv.slice(3);
   let supersede = null;
-  const flag = args.indexOf('--supersede');
-  if (flag >= 0) {
-    const value = args[flag + 1];
+  let at;
+  while ((at = args.findIndex((arg) => hasFlag([arg], '--supersede'))) !== -1) {
+    const spaced = args[at] === '--supersede';
+    const value = spaced ? args[at + 1] : flagValue([args[at]], '--supersede');
     if (value === undefined || value.startsWith('--') || !value.trim()) {
       fail('--supersede needs a prefix, e.g. add "follow-up alert: 5 overdue" --supersede "follow-up alert:"');
     }
     // Keep the prefix literal: trimming "digest: " to "digest:" would also match
     // and resolve a pending "digest:x".
-    supersede = value;
-    args.splice(flag, 2);
+    supersede ??= value;
+    args.splice(at, spaced ? 2 : 1);
   }
   const text = oneLine(args.join(' '));
   if (!text) fail('add needs a request, e.g. node agent-inbox.mjs add "evaluate https://..."');
@@ -274,8 +279,11 @@ async function add() {
   // run, which otherwise leaves one pending copy per run. Inside the same lock,
   // before the append, every PENDING item whose request starts with the prefix
   // is ticked with a result saying it was superseded. That is a rewrite, so it
-  // goes through the same atomic replace resolve() uses; when nothing matches
-  // the queue is not rewritten and the plain append below is all that runs.
+  // goes through the same atomic replace resolve() uses, and the new item is
+  // part of that one write. Ticked first and appended after, a failed append
+  // (a full disk, a kill) closed the old alert with no newer one queued. When
+  // nothing matches the queue is not rewritten and the plain append below is
+  // all that runs.
   // Resolved items are never touched, and the prefix is matched against the
   // request, not the stamp, so a mid-sentence mention does not match.
   const superseded = [];
@@ -283,6 +291,7 @@ async function add() {
     ensureFile();
     // A CRLF inbox gets CRLF lines, so an added item does not leave a bare LF among them.
     const eol = readFileSync(PATH, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+    const item = `- [ ] ${stamp()} — ${text}`;
     if (supersede !== null) {
       const matches = parseItems().filter((it) => !it.done && requestOf(it.text).startsWith(supersede));
       if (matches.length) {
@@ -295,11 +304,17 @@ async function add() {
           lines[it.line] = updated + cr;
           superseded.push(it);
         }
+        // The last element is what follows the final newline: '' when the file
+        // ends with one, else an unterminated last line that needs its own.
+        const tail = lines.pop();
+        if (tail) lines.push(eol === '\r\n' && !tail.endsWith('\r') ? `${tail}\r` : tail);
+        lines.push(item + eol);
         writeQueue(lines);
+        return;
       }
     }
     const separator = needsLeadingNewline(PATH) ? eol : '';
-    appendFileSync(PATH, `${separator}- [ ] ${stamp()} — ${text}${eol}`);
+    appendFileSync(PATH, `${separator}${item}${eol}`);
   }, { timeoutMs: 30_000 });
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);

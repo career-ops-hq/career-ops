@@ -168,7 +168,7 @@ export function InboxTriage({
         source: sourceFromUrl(job.url),
         seniority: seniorityFromTitle(job.role),
         age: daysSince(job.postedAt, now),
-        eligibility: eligibilityFromLocation(job.location, authorizedRegions),
+        eligibility: job.eligibility !== undefined ? job.eligibility : eligibilityFromLocation(job.location, authorizedRegions),
       });
     }
     return out;

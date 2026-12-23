@@ -45,7 +45,18 @@ function run(id, output, { force = false, race = false } = {}) {
   return new Promise(resolve => {
     execFile(process.execPath, ['--require', preload, cli, input, output, ...(force ? ['--force'] : [])], {
       encoding: 'utf8', timeout: 15_000,
-      env: { ...process.env, IMAGE_TEST_ROOT: root, IMAGE_TEST_ID: id, IMAGE_TEST_RACE: race ? '1' : '' },
+      env: {
+        ...process.env,
+        // The output guard derives the workspace from the data root, so point
+        // it at this test's scratch folder: its destinations are written there.
+        // CAREER_OPS_TRACKER would outrank the root and pull the workspace out
+        // again, so it is cleared (#3988).
+        CAREER_OPS_ROOT: root,
+        CAREER_OPS_TRACKER: '',
+        IMAGE_TEST_ROOT: root,
+        IMAGE_TEST_ID: id,
+        IMAGE_TEST_RACE: race ? '1' : '',
+      },
     }, (error, stdout, stderr) => resolve({ id, status: error ? error.code : 0, stdout, stderr }));
   });
 }

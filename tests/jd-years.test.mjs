@@ -52,6 +52,22 @@ const PARSE_CASES = [
   // A short line with a spelled-out count and no digit is a bar, not a heading
   ['Requires five years of experience', 'stated', 5, true, '5+'],
   ['Five years experience required', 'stated', 5, true, '5+'],
+  // Compound number words above twenty are read whole, never as their last
+  // word ("twenty-two" is not "two") or their first ("twenty-five" is not 20)
+  ['Minimum twenty-two years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum twenty five years of experience required', 'none', null, false, 'none stated'],
+  // Tens above fifty are read whole too ("sixty-five" is not 5)
+  ['Minimum sixty-five years of experience required', 'none', null, false, 'none stated'],
+  ['Minimum sixty years of experience required', 'none', null, false, 'none stated'],
+  // En dash compound
+  ['Minimum twenty\u2013five years of experience required', 'none', null, false, 'none stated'],
+  // A discarded compound must not leave its unit as a one-year bar
+  ['Minimum twenty-one year of experience required', 'none', null, false, 'none stated'],
+  // The compound's hyphen is not the range joiner: "and" still splits two bars
+  ['twenty-five and 3 years of experience required', 'stated', 3, true, '3+'],
+  // Control: a standalone one-year bar still counts
+  ['At least one year of experience required', 'stated', 1, true, '1+'],
+  ['Three years of experience required; thirty-five years preferred', 'stated', 3, true, '3+'],
   ['Five years of experience required, plus the following:', 'stated', 5, true, '5+'],
   ['5 years of experience required, plus the following:', 'stated', 5, true, '5+'],
   ['Qualifications\nTen years of relevant experience\nBS degree', 'stated', 10, true, '10+'],
@@ -83,6 +99,18 @@ const PARSE_CASES = [
   ['5 years preferred, 2 years of experience required', 'stated', 2, true, '2+'],
   ['Minimum 2 years of experience, 5 years preferred', 'stated', 2, true, '2+'],
   ['10+ years of experience (15+ preferred)', 'stated', 10, true, '10+'],
+  ['7+ years of experience (10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Preferred 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Required 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (With 10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (Ideally 10+)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (And 10+ preferred)', 'stated', 7, true, '7+'],
+  ['7+ years of experience (10+ preferred (remote))', 'stated', 7, true, '7+'],
+  ['Requirements:\n- 5+ years of experience in finance (8+ is a plus)', 'stated', 5, true, '5+'],
+  ['5 years of experience (preferred)', 'preferred-only', null, false, 'pref 5+'],
+  // A digit that is not a years figure ("Python 3") keeps the cue around it
+  ['5 years of experience (preferred for Python 3 roles)', 'preferred-only', null, false, 'pref 5+'],
+  ['5 years of experience (preferred for Python 3+ roles)', 'preferred-only', null, false, 'pref 5+'],
   ['5 years of experience, ideally 8', 'stated', 5, true, '5+'],
   ['5 years (8 preferred) of experience in sales', 'stated', 5, true, '5+'],
   ['Ideally 4+ years in a strategy role', 'preferred-only', null, false, 'pref 4+'],

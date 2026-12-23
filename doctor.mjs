@@ -13,7 +13,7 @@ import { fileURLToPath } from 'url';
 import { findTitleFilterConflicts } from './lib/title-filter-conflicts.mjs';
 import { sectionState, scanHeadings, SECTIONS } from './lib/personalization.mjs';
 import { discoverPlugins, pluginRoots, pluginStatus, resolveSuccessorIds } from './plugins/_engine.mjs';
-import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolveTrackerPath } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, hasProfileOverride, isPluginInstallCopy, resolvePipelinePath, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags, flagValue } from './lib/cli-flags.mjs';
 import { SKILL_ENTRYPOINTS } from './scaffolder/bin/skill-entrypoints.mjs';
@@ -1303,6 +1303,29 @@ function emptyYamlPrereqs(root) {
   });
 }
 
+const SAMPLE_IDENTITY_REASON = 'still carries the example\'s sample email (copied from config/profile.example.yml)';
+const SAMPLE_IDENTITY_IMPACT = 'CVs, cover letters and form answers would carry the example\'s name and email, not yours';
+
+// A config/profile.yml copied from the example and never edited has settings,
+// so the empty-file check passes it, but it is not this user's profile. The
+// example's own email decides it, read from the example rather than hardcoded:
+// it sits on a reserved domain, so no real user has it. The name alone decides
+// nothing: a real person can share the sample name, and a profile with a name
+// and no email yet is still the user's own.
+function sampleIdentityProfile(root) {
+  const prereq = USER_LAYER_PREREQS.find(({ path }) => path === 'config/profile.yml');
+  if (!prereqPresent(root, prereq) || !EXAMPLE_PATH || !existsSync(EXAMPLE_PATH)) return false;
+  try {
+    const sample = loadYaml(readFileSync(EXAMPLE_PATH, 'utf-8'))?.candidate || {};
+    const candidate = loadYaml(readFileSync(prereqFile(root, prereq), 'utf-8'))?.candidate;
+    if (!candidate || typeof candidate !== 'object') return false;
+    const text = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    return Boolean(text(sample.email)) && text(candidate.email) === text(sample.email);
+  } catch {
+    return false; // unreadable or invalid YAML is the other checks' job
+  }
+}
+
 // The root's .env names a profile. scan.mjs, the evaluators, openai-tailor.mjs and
 // openrouter-runner.mjs load a .env, and all four follow CAREER_OPS_PROFILE once
 // it is loaded (scan.mjs from the data root, the evaluators and openai-tailor.mjs
@@ -1356,6 +1379,13 @@ function checkPrereq(prereq) {
   if (invalid) return invalid;
   if (emptyYamlPrereqs(projectRoot).includes(prereq)) {
     return { warn: true, label: `${path} ${EMPTY_YAML_REASON}; ${prereq.emptyImpact}`, fix };
+  }
+  if (path === 'config/profile.yml' && sampleIdentityProfile(projectRoot)) {
+    return {
+      warn: true,
+      label: `${path} ${SAMPLE_IDENTITY_REASON}; ${SAMPLE_IDENTITY_IMPACT}`,
+      fix: ['Open your AI CLI here and say "set up my profile again", or put your own name and email under candidate:'],
+    };
   }
   if (prereqPresent(projectRoot, prereq)) {
     return { pass: true, label: `${path} found` };
@@ -1494,7 +1524,7 @@ Paste job URLs below as \`- [ ] {url}\` then run \`/career-ops pipeline\`.
 `;
 
 function checkPipelineFile() {
-  const filePath = process.env.CAREER_OPS_PIPELINE || join(projectRoot, 'data', 'pipeline.md');
+  const filePath = resolvePipelinePath(projectRoot);
   const shown = process.env.CAREER_OPS_PIPELINE ? filePath : 'data/pipeline.md';
   if (existsSync(filePath)) {
     return { pass: true, label: `${shown} ready` };
@@ -1730,6 +1760,7 @@ async function main() {
     // The prereq line above already reports the broken file, by position only.
     profileParses && checkProfileShape(projectRoot),
     checkTitleFilterConflicts(projectRoot),
+    await checkCareerOpsIndex(projectRoot),
     checkCvShape(projectRoot),
     checkUserTemplates(projectRoot),
     ...(userLayerWritable
@@ -1979,7 +2010,28 @@ function checkTitleFilterConflicts(root) {
   };
 }
 
-function onboardingState(root) {
+// The career-ops index: one line. Off (or not agreed to) is said and never
+// probed; on is a short GET of the server's status page, a warning when it
+// does not answer, since a scan then simply runs on the user's portals.
+async function checkCareerOpsIndex(root) {
+  const portalsPath = prereqFile(root, PORTALS_PREREQ);
+  let config = {};
+  if (existsSync(portalsPath)) {
+    try {
+      config = loadYaml(readFileSync(portalsPath, 'utf-8')) ?? {};
+    } catch {
+      // A portals.yml that does not parse is reported by its own check.
+      config = {};
+    }
+  }
+  const { resolveIndexSetting, readIndexState, checkIndexServer } = await import('./lib/career-ops-index.mjs');
+  const { setting } = resolveIndexSetting(config);
+  const stored = readIndexState(root).consent;
+  const { fetchJson } = await import('./providers/_http.mjs');
+  return checkIndexServer({ setting, stored, fetchJson });
+}
+
+async function onboardingState(root) {
   const autoCopied = [];
   // Same rule as main(): never seed User Layer files inside a plugin copy.
   const pluginInstall = checkPluginInstall(root);
@@ -2006,6 +2058,24 @@ function onboardingState(root) {
       }
     }
   }
+  // The tracker, so the dashboard and web have one before the first merge.
+  // --target names another checkout, so CAREER_OPS_TRACKER must not redirect it
+  // (the same rule checkDataRoot follows).
+  const trackerPath = explicitTarget ? defaultTrackerPath(root) : resolveTrackerPath(root);
+  if (INIT_TEMPLATES && userLayerWritable && !existsSync(trackerPath)) {
+    const writePath = explicitTarget ? join(root, 'data', 'applications.md') : resolveTrackerPathForWrite(root);
+    try {
+      // Loaded here, not at the top: tracker-parse.mjs reads tracker-aliases.json
+      // on import, and a plain doctor run must not depend on it.
+      const { NEW_TRACKER_CONTENT } = await import('./tracker-parse.mjs');
+      mkdirSync(dirname(writePath), { recursive: true });
+      writeFileSync(writePath, NEW_TRACKER_CONTENT, { flag: 'wx' });
+      const rel = relative(root, writePath);
+      autoCopied.push(rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel.split(sep).join('/') : writePath);
+    } catch {
+      // Same as the templates: a read-only root leaves the tracker for the first merge.
+    }
+  }
   const missing = USER_LAYER_PREREQS
     .filter((prereq) => !prereqPresent(root, prereq))
     .map(({ path }) => path);
@@ -2016,9 +2086,11 @@ function onboardingState(root) {
   // user-data layer and may point elsewhere under split-checkout installs.
   const mcpCheck = checkPlaywrightMcp(process.cwd(), activeCli);
   const emptyPrereqs = emptyYamlPrereqs(root);
+  const sampleProfile = sampleIdentityProfile(root);
   const unpersonalized = [
     ...unpersonalizedFiles(root),
     ...emptyPrereqs.map(({ path, emptyImpact }) => ({ path, reason: EMPTY_YAML_REASON, impact: emptyImpact })),
+    ...(sampleProfile ? [{ path: 'config/profile.yml', reason: SAMPLE_IDENTITY_REASON, impact: SAMPLE_IDENTITY_IMPACT }] : []),
   ];
   const titleFilterIssues = titleFilterConflicts(root);
   // Every other check in this function is data-layer and correctly uses this
@@ -2062,7 +2134,7 @@ function onboardingState(root) {
     });
   } catch { plugins = []; }
   return {
-    onboardingNeeded: missing.length > 0 || emptyPrereqs.length > 0,
+    onboardingNeeded: missing.length > 0 || emptyPrereqs.length > 0 || sampleProfile,
     data_root: root,
     project_root: codeRoot,
     missing,
@@ -2345,7 +2417,7 @@ if (CHECK_DATA) {
   // lets the process end after stdout drains.
   process.exitCode = result.ok ? 0 : 1;
 } else if (JSON_OUT) {
-  console.log(JSON.stringify(onboardingState(projectRoot)));
+  console.log(JSON.stringify(await onboardingState(projectRoot)));
   process.exit(0);
 } else {
   main().catch((err) => {

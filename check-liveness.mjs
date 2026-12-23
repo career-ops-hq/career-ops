@@ -4,6 +4,10 @@
  * check-liveness.mjs — Playwright job link liveness checker
  *
  * Tests whether job posting URLs are still active or have expired.
+ * A verdict says whether the posting is still listed, never whether an
+ * application to it is alive: an `active` posting can belong to a role that
+ * already rejected the candidate. The Results line is followed by a scope
+ * line that says so, and the run reads no candidacy evidence (#9028).
  * Uses the same detection logic as scan.md step 7.5.
  * Zero Claude API tokens. Two rungs: a free public-API check first
  * (liveness-api.mjs, no browser), then Playwright for everything else.
@@ -26,11 +30,12 @@ import {
   newLivenessPage,
   createHostSpacer,
   takeSuppressedBlockCount,
+  rejectPrivateOrInvalid,
   sleep,
 } from './liveness-browser.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { robotsAllows } from './robots-check.mjs';
-import { planExpiredHistoryRows, pendingPipelineUrls, planPendingExpiry, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls } from './liveness-core.mjs';
+import { planExpiredHistoryRows, pendingPipelineUrls, planPendingExpiry, trackerLivenessTargets, DEFAULT_TRACKER_STATUSES, planExpiredDiscards, postingClosedNote, DEFAULT_DISCARD_STATUSES, discardableExpiredUrls, trackerTargetLabel, livenessScopeLines } from './liveness-core.mjs';
 import { appendToScanHistory, seenJobKey, atomicWriteFile, DATA_ROOT, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { mergeLivenessLog, parseLivenessLog } from './lib/posting-facts.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
@@ -43,6 +48,7 @@ import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { loadCanonicalStates } from './tracker-utils.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
 
@@ -221,6 +227,9 @@ export function sweepThrottleBaseMs(args) {
 }
 
 const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
+// The canonical states, so a sweep can read a state a Status cell names behind
+// its date (`Evaluated 2026-12-01, Rejected`) instead of the one in front of it.
+const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 
 function runSetStatus(args, trackerPath) {
   try {
@@ -250,11 +259,11 @@ function runSetStatus(args, trackerPath) {
  * @param {{apply: boolean, note: string, trackerPath: string, reportsRoot: string}} options
  * @returns {{num: number, company: string, role: string, url: string, changed: boolean, dryRun: boolean, error?: string, skipped?: string}[]}
  */
-export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot }) {
+export function discardExpiredRows(rows, { apply, note, trackerPath, reportsRoot, states }) {
   return rows.map((row) => {
     const base = { num: row.num, company: row.company, role: row.role, url: row.url, changed: false, dryRun: !apply };
     const current = readFileSync(trackerPath, 'utf-8');
-    if (!planExpiredDiscards(current, [row.url], { reportsRoot }).some((r) => r.num === row.num)) {
+    if (!planExpiredDiscards(current, [row.url], { reportsRoot, states }).some((r) => r.num === row.num)) {
       return { ...base, skipped: 'no longer Evaluated with this posting' };
     }
     const args = ['--row', String(row.num), 'Discarded', '--note', note, '--json',
@@ -335,6 +344,7 @@ async function main() {
   const labels = new Map();
   let trackerPath = null;
   let trackerText = null;
+  let states = null;
   let reportsRoot = null;
   if (fromTracker) {
     const root = getCareerOpsRoot();
@@ -346,10 +356,14 @@ async function main() {
       return;
     }
     trackerText = readFileSync(trackerPath, 'utf-8');
+    states = loadCanonicalStates(STATES_FILE);
     const statuses = statusGiven ? statusValue.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRACKER_STATUSES;
-    const { targets, noUrl } = trackerLivenessTargets(trackerText, { statuses, reportsRoot });
+    const { targets, noUrl, superseded } = trackerLivenessTargets(trackerText, { statuses, reportsRoot, states });
     console.log(`Tracker rows with status ${statuses.join(' or ')}: ${targets.length} with a posting URL${noUrl.length ? `, ${noUrl.length} without (${noUrl.map((n) => `#${n}`).join(' ')})` : ''}`);
-    for (const t of targets) labels.set(t.url, `#${t.num} ${t.company} · ${t.role} (${t.status})`);
+    if (superseded.length) {
+      console.log(`Skipped ${superseded.length} row(s) whose Status names another state after its date (${superseded.map((n) => `#${n}`).join(' ')}).`);
+    }
+    for (const t of targets) labels.set(t.url, trackerTargetLabel(t));
     urls = targets.map((t) => t.url);
   }
   if (fromPipeline) {
@@ -410,9 +424,13 @@ async function main() {
 
     // Rung 1: zero-token ATS API check. A conclusive active/expired wins; otherwise fall through.
     const api = await checkLivenessViaApi(url, { boardCache });
+    const guard = api ? null : rejectPrivateOrInvalid(url);
     if (api) {
       ({ result, reason, code } = api);
       viaApi++;
+    } else if (guard) {
+      ({ reason, code } = guard);
+      result = 'uncertain';
     } else {
       // Rung 2: Playwright — handles non-ATS pages and inconclusive API results.
       // A browser that will not launch (missing binaries after a Playwright
@@ -453,6 +471,9 @@ async function main() {
   if (browser) await browser.close();
 
   console.log(`\nResults: ${active} active  ${expired} expired  ${uncertain} uncertain  (${viaApi} via API, no browser)`);
+  // After the Results line, never between a verdict and its reason:
+  // batch-runner.sh reads `^Results: ` and the line after `❌ expired`.
+  for (const line of livenessScopeLines({ fromTracker })) console.log(line);
   const quietBlocks = takeSuppressedBlockCount();
   if (quietBlocks) console.log(`(${quietBlocks} tracker/analytics requests skipped: their host had no usable address, e.g. a DNS ad-blocker; not counted against any posting)`);
 
@@ -485,21 +506,33 @@ async function main() {
       const pipelineMode = applyDiscards ? 'apply' : 'dry-run';
       const wasPending = new Set(pendingPipelineUrls(readFileSync(PIPELINE_PATH, 'utf-8')));
       const closing = expiredUrls.filter((u) => wasPending.has(u));
-      console.log(`\nClose expired pending (${pipelineMode}): ${closing.length} pipeline row(s)`);
-      for (const u of closing) console.log(`  ${applyDiscards ? '✅' : '·'} ${u}`);
       if (applyDiscards && closing.length > 0) {
         // Re-read under the lock: the sweep takes minutes and a scan may have appended since.
-        await withPipelineLock(PIPELINE_PATH, async () => {
+        const closed = await withPipelineLock(PIPELINE_PATH, async () => {
           const plan = planPendingExpiry(readFileSync(PIPELINE_PATH, 'utf-8'), closing, localToday());
           if (plan.closed.length > 0) atomicWriteFile(PIPELINE_PATH, plan.text);
+          return plan.closed;
         });
-      } else if (!applyDiscards && closing.length > 0) {
-        console.log('Re-run with --apply to write.');
+        // Report the rows the write closed, not the plan: a row skipped or
+        // moved during the sweep is left as it is, and is not listed.
+        const closedSet = new Set(closed);
+        console.log(`\nClose expired pending (${pipelineMode}): ${closed.length} pipeline row(s)`);
+        for (const u of closing) if (closedSet.has(u)) console.log(`  ✅ ${u}`);
+        const unchanged = closing.filter((u) => !closedSet.has(u));
+        if (unchanged.length) {
+          console.log(`  ${unchanged.length} no longer an open Pending row, left unchanged:`);
+          for (const u of unchanged) console.log(`  · ${u}`);
+        }
+      } else {
+        console.log(`\nClose expired pending (${pipelineMode}): ${closing.length} pipeline row(s)`);
+        for (const u of closing) console.log(`  · ${u}`);
+        if (closing.length > 0) console.log('Re-run with --apply to write.');
       }
     }
     const planned = fromTracker ? planExpiredDiscards(trackerText, expiredUrls, {
       statuses: DEFAULT_DISCARD_STATUSES,
       reportsRoot,
+      states,
     }) : [];
     if (!fromTracker) {
       // pipeline-only run: tracker rows are not in scope
@@ -508,7 +541,7 @@ async function main() {
     } else {
       const mode = applyDiscards ? 'apply' : 'dry-run';
       console.log(`\nDiscard expired (${mode}): ${planned.length} Evaluated row(s) → Discarded`);
-      const results = discardExpiredRows(planned, { apply: applyDiscards, note, trackerPath, reportsRoot });
+      const results = discardExpiredRows(planned, { apply: applyDiscards, note, trackerPath, reportsRoot, states });
       for (const r of results) {
         if (r.skipped) {
           console.log(`  · #${r.num} ${r.company} · ${r.role} — skipped, ${r.skipped}`);
