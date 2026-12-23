@@ -185,6 +185,12 @@ export PRIVACY_REDACT=1
 
 Instead of blocking, this replaces **configured text** values with placeholder
 tokens on the way out and rehydrates them in `text()` and `json()` responses.
+Only a successful response is rehydrated: in an error response (an HTTP status
+that is not `ok`) the wrapper leaves the placeholder tokens as the provider sent
+them, so it does not restore a protected value into an error message or log
+line, and a caller's retry or quota decision reads the provider's own words. A
+value the provider writes into its own error text is passed through unchanged. A successful response that
+reports an error in its JSON body is still rehydrated (see item 7 below).
 Configured numbers and enabled `auto_detect` patterns still block requests, as
 they cannot be safely tokenized or rehydrated. Streaming consumers (such as
 `openai-eval.mjs`) read directly from the response stream and receive tokens
@@ -260,8 +266,12 @@ Read these. The guard is useful precisely because its edges are stated.
 7. **Redact mode rehydrates only `text()` and `json()`.** In opt-in redact mode
    (`PRIVACY_REDACT=1`) the wrapper un-tokens the response by patching those two
    methods on the live response object. A caller that reads `response.body` as a
-   stream receives the placeholder tokens, not your real values. Blocking mode —
-   the default — has no equivalent gap.
+   stream receives the placeholder tokens, not your real values. An error
+   response (not `ok`) is left as sent, so its body also shows placeholder
+   tokens. A response with an `ok` status whose JSON carries an `error` member
+   (OpenRouter sometimes reports an error that way) is rehydrated like any other
+   successful response, so a protected value echoed in that error can reach the
+   error message and the runner's retry checks. Blocking mode — the default — has no equivalent gap.
 8. **`pii-workspace.mjs scrub` tokenizes configured text values only.** Configured
    numeric values (such as salaries and phone numbers) cannot be tokenized and
    remain readable on disk. It rewrites only the files listed above; reports,
