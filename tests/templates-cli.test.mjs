@@ -6,7 +6,7 @@ import { cpSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSyn
 import { tmpdir } from 'node:os';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join, dirname, relative, isAbsolute } from 'node:path';
+import { basename, join, dirname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -111,6 +111,15 @@ test('a registry kind of ["both"] is refused for a pack that ships only a cv tem
   const cvOnly = () => packDir(manifest({ templates: [{ ...manifest().templates[0], kind: 'cv', files: { cv: 'templates/cv-template.plain.html' } }] }));
   assert.throws(() => installPack(r, { entry: reg({ kind: ['both'] }), clone: cloner(cvOnly) }), /kind/);
   assert.equal(existsSync(join(r, 'templates', 'demo')), false);
+});
+
+test('a checkout reached by another letter case is the same one', (t) => {
+  const r = root();
+  const data = mk('tpl-data-');
+  const other = join(dirname(r), basename(r).toUpperCase());
+  if (!existsSync(other)) { t.skip('case-sensitive filesystem'); return; }
+  installPack(other, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+  assert.deepEqual(Object.keys(readLock(data, r).packs), ['demo']);
 });
 
 test('add creates a data root that does not exist yet before writing templates.lock', async () => {
@@ -578,8 +587,8 @@ test('install and remove refuse to run while another process holds the lock, and
     const other = () => packDir(manifest({ id: 'other', name: 'career-ops-template-other', templates: [{ ...manifest().templates[0], id: 'plain2', files: { cv: 'templates/cv-template.plain2.html', cover: 'templates/cover-letter-template.plain2.html' } }] }),
       { 'templates/cv-template.plain2.html': CV, 'templates/cover-letter-template.plain2.html': COVER });
     const otherEntry = reg({ id: 'other', name: 'career-ops-template-other', repo: 'https://github.com/someone/career-ops-template-other' });
-    assert.throws(() => installPack(r, { entry: otherEntry, clone: cloner(other) }), /another templates\.mjs process/);
-    assert.throws(() => removePack(r, 'demo'), /another templates\.mjs process/);
+    assert.throws(() => installPack(r, { entry: otherEntry, clone: cloner(other) }), /in use by another templates\.mjs command/);
+    assert.throws(() => removePack(r, 'demo'), /in use by another templates\.mjs command/);
     assert.equal(existsSync(join(r, 'templates', 'other')), false);
     assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true);
     assert.equal(lockText(r), before);
@@ -880,7 +889,7 @@ test('install refuses a Claude Code plugin copy, before cloning', () => {
   }
 });
 
-test('a command from another data root still waits for the one changing this checkout', () => {
+test('a command from another data root is refused while one is changing this checkout', () => {
   const r = root();
   const dataA = root(false);
   const dataB = root(false);
@@ -888,8 +897,8 @@ test('a command from another data root still waits for the one changing this che
   const held = tryAcquireDirLockSync(join(realpathSync(r), 'templates.lock.lock'), { staleMs: 60_000 });
   assert.ok(held, 'the test takes the checkout lock');
   try {
-    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), lockRoot: dataB }), /another templates\.mjs process/);
-    assert.throws(() => removePack(r, 'demo', { lockRoot: dataA }), /another templates\.mjs process/);
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), lockRoot: dataB }), /in use by another templates\.mjs command/);
+    assert.throws(() => removePack(r, 'demo', { lockRoot: dataA }), /in use by another templates\.mjs command/);
     assert.equal(existsSync(join(r, 'templates/demo/cv-template.plain.html')), true);
   } finally {
     held.release();
@@ -1000,7 +1009,7 @@ test('a backup does not run while an install holds templates.lock, and copies no
   assert.ok(held, 'the test took the install lock');
   let result;
   try { result = runBackup({ dataRoot: r, dest }); } finally { held.release(); }
-  assert.match(JSON.stringify(result.failed), /templates\.lock[\s\S]*being changed by another templates\.mjs process[\s\S]*nothing was copied/);
+  assert.match(JSON.stringify(result.failed), /templates\.lock[\s\S]*in use by another templates\.mjs command[\s\S]*nothing was copied/);
   assert.equal(result.copied, 0);
   assert.deepEqual(readdirSync(dest), [], 'no lock and no pack file reached the destination');
 });
@@ -1042,7 +1051,7 @@ test('a backup of a read-only data root with no templates.lock still copies', (t
   assert.equal(result.copied, 1);
 });
 
-test('a backup also waits for a command changing a checkout outside the data root', () => {
+test('a backup is also refused while a command is changing a checkout outside the data root', () => {
   const checkout = root();
   const data = root(false);
   installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
@@ -1051,7 +1060,7 @@ test('a backup also waits for a command changing a checkout outside the data roo
   assert.ok(held, 'the test took the checkout lock');
   let result;
   try { result = runBackup({ dataRoot: data, dest }); } finally { held.release(); }
-  assert.match(JSON.stringify(result.failed), /being changed by another templates\.mjs process/);
+  assert.match(JSON.stringify(result.failed), /in use by another templates\.mjs command, a backup or an update; try again in a moment/);
   assert.deepEqual(readdirSync(dest), []);
 });
 
@@ -1071,7 +1080,7 @@ test('a backup frees the install locks when it finishes, and when it is refused'
   again.release();
 });
 
-test('a dry run takes no install lock and does not wait for one', () => {
+test('a dry run takes no install lock and runs while one is held', () => {
   const r = root();
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
   const held = tryAcquireDirLockSync(join(realpathSync(r), 'templates.lock.lock'), { staleMs: 60_000 });
