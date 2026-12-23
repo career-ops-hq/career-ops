@@ -124,7 +124,7 @@ import { extractTrackerReportNumbers, parseMarkdownLinks, soleMarkdownLink, reso
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
-  resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, stateTextAfterDate, statusDateInCell,
+  resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState, stripStatusDecoration, statusTextAfterDate, statusDateInCell, laterStateInCell,
   prependNote, hasNoteEntry, normalizeCompany, cell, CLI_EXIT, makeCliFailWith, makeCliFailUsage, acquireTrackerLockForCli,
   appendLedgerRows, companiesMatchIgnoringCorporateForm,
 } from './tracker-utils.mjs';
@@ -730,7 +730,8 @@ const statusKey = value => resolveCanonicalState(stripStatusDecoration(value), s
 // --undo. dedup-tracker.mjs logs its promotions the same way. A second state
 // behind the date (`Evaluated 2026-12-01, Rejected`) is the one the row was in,
 // so that is what --undo must restore.
-const ledgerState = value => resolveCanonicalState(stateTextAfterDate(value), states)
+const laterState = value => laterStateInCell(value, text => resolveCanonicalState(text, states));
+const ledgerState = value => laterState(value)
   ?? resolveCanonicalState(stripStatusDecoration(value), states) ?? '-';
 
 // A hand edit can put a second state behind the date: `Evaluated 2026-12-01,
@@ -738,7 +739,15 @@ const ledgerState = value => resolveCanonicalState(stateTextAfterDate(value), st
 // So a cell's effective state is what follows its date, when that names a state.
 // Both sides of a comparison are read the same way, so the dashboard, which
 // sends the displayed cell, passes for an unchanged row.
-const effectiveState = value => resolveCanonicalState(stateTextAfterDate(value), states) ?? statusKey(value);
+const effectiveState = value => laterState(value) ?? statusKey(value);
+/** The date written right after the last mention of `label` in a cell, or ''. */
+const dateAfterState = (value, label) => {
+  const state = states.find(s => s.label === label);
+  const names = [state.id, state.label, ...state.aliases]
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const dated = new RegExp(`(?<![\\p{L}\\p{N}])(?:${names})[\\s(,:–—-]*(?:on\\s+)?(\\d{4}-\\d{2}-\\d{2})`, 'giu');
+  return [...String(value ?? '').replace(/\*\*/g, '').matchAll(dated)].at(-1)?.[1] ?? '';
+};
 
 // The status log records text this command moved into Notes. A later
 // --repair-followup reads it back and leaves that entry out of the pin date.
@@ -823,7 +832,8 @@ if (flags.undo) {
   // the change may be the other row's, and this one shows no sign of it.
   undoneAlready = statusKey(oldStatus) === undone.from && effectiveState(oldStatus) === undone.from
     && undone.from !== undone.to;
-  if (statusKey(oldStatus) !== undone.to && (!undoneAlready || numberShared)) {
+  const stillThere = statusKey(oldStatus) === undone.to && effectiveState(oldStatus) === undone.to;
+  if (!stillThere && (!undoneAlready || numberShared)) {
     failWith(EXIT_AMBIGUOUS, 'undo-stale',
       `#${target.num} is ${oldStatus}, but its last logged change was to ${undone.to}. Set the status you want instead.`,
       { currentStatus: oldStatus, lastLogged: undone.to });
@@ -858,18 +868,21 @@ if (flags.expectPostingUrl !== null
   failWith(EXIT_AMBIGUOUS, 'posting-changed',
     `Tracker #${target.num} no longer points at ${flags.expectPostingUrl}; review it again before retrying`);
 }
+// A cell is the reviewed one when both readings agree. The dashboards name a row
+// by number and send the cell they displayed, so matching the later state alone
+// would let a successor under that number through (`Rejected` over `Evaluated
+// 2026-12-01, Rejected`).
+const sameState = (a, b) => statusKey(a) === statusKey(b) && effectiveState(a) === effectiveState(b);
 // A retry is exempt only when it would change no state: the cell already leads
 // with the requested one and means it too. `Discarded 2026-12-01, Applied` is
 // Applied, so a stale discard must not land, and `Evaluated 2026-12-01,
-// Interview` would be rewritten and logged as a new move to Interview. A
-// repeated --undo writes although the status is already back, so there it is
-// checked too, and the status on screen may still be the one the first run
-// undid.
+// Interview` would be rewritten and logged as a new move to Interview.
 const alreadyThere = statusKey(oldStatus) === newStatus && effectiveState(oldStatus) === newStatus;
-const reviewedStates = [effectiveState(oldStatus), ...(undoneAlready ? [undone.to] : [])];
-if (flags.expectStatus !== null
-    && (flags.keepStatus || undone || !alreadyThere)
-    && !reviewedStates.includes(effectiveState(flags.expectStatus))) {
+// A repeated --undo writes although the status is already back, so there it is
+// checked too, and the status on screen may still be the one the first run undid.
+const reviewed = flags.expectStatus !== null && (sameState(flags.expectStatus, oldStatus)
+  || (undoneAlready && sameState(flags.expectStatus, undone.to)));
+if (flags.expectStatus !== null && (flags.keepStatus || undone || !alreadyThere) && !reviewed) {
   failWith(EXIT_AMBIGUOUS, 'status-changed',
     `Tracker #${target.num} is now ${oldStatus}, not ${flags.expectStatus}; review it again before retrying`,
     { currentStatus: oldStatus });
@@ -935,7 +948,12 @@ try {
   };
 
   // A cell already back at the prior status keeps what else it holds, like a date.
-  statusChanged = !flags.keepStatus && !undoneAlready && parts[colmap.status].trim() !== newStatus;
+  // A caller whose row reached the requested status by another writer's hand
+  // keeps a dated or bold cell (`Discarded 2026-12-01`): rewriting it would log
+  // the move twice and drop the date. An alias is still spelled out.
+  const retryOnly = flags.expectStatus !== null && alreadyThere && !reviewed
+    && stripStatusDecoration(oldStatus) !== oldStatus.trim();
+  statusChanged = !flags.keepStatus && !undoneAlready && !retryOnly && parts[colmap.status].trim() !== newStatus;
   if (statusChanged) replaceCellValue(colmap.status, newStatus);
 
   // Text after a date in the old cell is no part of any state, and replacing the
@@ -991,10 +1009,11 @@ try {
   // A date already on an Applied cell is the day it was sent.
   // --on stays the only explicit date.
   if (newStatus === 'Applied' && !flags.on) {
-    const alreadyApplied = resolveCanonicalState(stripStatusDecoration(oldStatus), states) === 'Applied';
-    if (alreadyApplied) {
+    if (effectiveState(oldStatus) === 'Applied') {
       const { isValidCalendarDate } = await import('./followup-seed.mjs');
-      const found = statusDateInCell(oldStatus);
+      // Behind another state, only a date written after Applied is its own: the
+      // leading one is the evaluation's.
+      const found = laterState(oldStatus) ? dateAfterState(oldStatus, 'Applied') : statusDateInCell(oldStatus);
       if (isValidCalendarDate(found)) cellAppliedDate = found;
     }
   }

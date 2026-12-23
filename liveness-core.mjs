@@ -1,4 +1,4 @@
-import { resolveColumns, parseTrackerRow, trackerRowPostingUrl, trackerRowIdentity, stripStatusDecoration, stateTextAfterDate } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, trackerRowPostingUrl, trackerRowIdentity, stripStatusDecoration, laterStateInCell } from './tracker-parse.mjs';
 import { parseScanHistoryLine, scanHistoryDataLines } from './lib/scan-history-columns.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { applyInboxSkip, postingUrl } from './lib/inbox-skip.mjs';
@@ -1296,14 +1296,12 @@ export const DEFAULT_TRACKER_STATUSES = ['evaluated', 'applied'];
  *
  * @param {string} cell - Raw Status cell from applications.md.
  * @param {{id: string, label: string, aliases?: string[]}[]} [states] - loadCanonicalStates() output.
- * @returns {boolean}
+ * @returns {string|null} The last state named behind the date, as its label.
  */
-function afterDateNamesState(cell, states) {
-  if (!Array.isArray(states) || states.length === 0) return false;
-  const text = stateTextAfterDate(cell).toLowerCase();
-  if (!text) return false;
-  return states.some((s) => [s.id, s.label, ...(s.aliases ?? [])]
-    .some((name) => String(name ?? '').trim().toLowerCase() === text));
+function stateAfterDate(cell, states) {
+  if (!Array.isArray(states) || states.length === 0) return null;
+  return laterStateInCell(cell, (text) => states.find((s) => [s.id, s.label, ...(s.aliases ?? [])]
+    .some((name) => String(name ?? '').trim().toLowerCase() === text.toLowerCase()))?.label);
 }
 
 const isWebUrl = (url) => /^https?:\/\//i.test(url);
@@ -1319,7 +1317,7 @@ const TRACKER_PARSE = { allowTabs: true, allowIndentation: true };
  * @param {string} trackerText applications.md contents
  * @param {{statuses?: string[], reportsRoot?: string, states?: {id: string, label: string, aliases?: string[]}[]}} options
  *   `states` (loadCanonicalStates() output) makes the sweep read a state a cell
- *   names behind its date, and skip such a row.
+ *   names behind its date, and select the row by it.
  * Each URL is checked once, through its first row. `rowsByUrl` keeps every
  * selected row per URL, so a caller can report a verdict on all of them: an
  * Evaluated row and an Applied row that share a posting both hear it closed.
@@ -1340,11 +1338,16 @@ export function trackerLivenessTargets(trackerText, { statuses = DEFAULT_TRACKER
     // Bold and a date (`**Evaluated** 2026-12-01`) are no part of the state:
     // closing-soon and close-stale strip them, and a sweep that compared the
     // raw cell silently skipped every row a user or an older writer decorated.
-    const status = stripStatusDecoration(row.status);
-    if (!wanted.has(status.trim().toLowerCase())) continue;
-    // A second state behind the date is the row's real state, and it is not the
-    // one this sweep checks for.
-    if (afterDateNamesState(row.status, states)) { superseded.push(row.num); continue; }
+    const leading = stripStatusDecoration(row.status);
+    // A second state behind the date is the row's real state, so selection goes
+    // by it: `Evaluated 2026-12-01, Applied` is checked as an Applied row. Such a
+    // row is report-only, planExpiredDiscards() never takes it.
+    const later = stateAfterDate(row.status, states);
+    const status = later ?? leading;
+    if (!wanted.has(status.trim().toLowerCase())) {
+      if (later && wanted.has(leading.trim().toLowerCase())) superseded.push(row.num);
+      continue;
+    }
     const url = trackerRowPostingUrl(row, reportsRoot);
     if (!url) { noUrl.push(row.num); continue; }
     const entry = { num: row.num, company: row.company, role: row.role, status };
@@ -1427,7 +1430,7 @@ export function planExpiredDiscards(trackerText, expiredUrls, { statuses = DEFAU
     if (!wanted.has(status.trim().toLowerCase())) continue;
     // `Evaluated 2026-12-01, Rejected` is a terminal row, not an Evaluated one
     // to discard.
-    if (afterDateNamesState(row.status, states)) continue;
+    if (stateAfterDate(row.status, states)) continue;
     const url = trackerRowPostingUrl(row, reportsRoot);
     if (!url || !expired.has(url)) continue;
     rows.push({ num: row.num, company: row.company, role: row.role, status, url, rowIdentity: trackerRowIdentity(row) });

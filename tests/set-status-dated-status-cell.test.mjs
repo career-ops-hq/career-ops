@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,11 +161,13 @@ test('--expect-status refuses a plain row when the expected cell named a later s
   assert.equal(statusCell(f), 'Evaluated');
 });
 
-test('--expect-status accepts the later state a cell names', t => {
+// A dashboard that displayed `Rejected` under this number was showing another row.
+test('--expect-status refuses the later state alone over a cell that leads with another', t => {
   const f = fixture(t, 'Evaluated 2026-12-01, Rejected');
   const r = setStatus(f, ['--row', '42', 'Interview', '--json', '--expect-status', 'Rejected']);
-  assert.equal(r.status, 0, describeSpawn(r));
-  assert.equal(statusCell(f), 'Interview');
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /status-changed/);
+  assert.equal(statusCell(f), 'Evaluated 2026-12-01, Rejected');
 });
 
 test('--expect-status refuses a stale retry that would rewrite "Evaluated <date>, Interview"', t => {
@@ -205,4 +207,48 @@ test('a repeated --undo does not treat "Evaluated <date>, Interview" as already 
   assert.ok(exitedNonZero(r), describeSpawn(r));
   assert.match(r.stdout, /undo-stale/);
   assert.equal(statusCell(f), 'Evaluated 2026-12-01, Interview');
+});
+
+test('--undo refuses a cell that names a later state than the one last logged', t => {
+  const f = fixture(t, 'Evaluated');
+  const first = setStatus(f, ['--row', '42', 'Interview', '--json']);
+  assert.equal(first.status, 0, describeSpawn(first));
+  writeFileSync(f.tracker, readFileSync(f.tracker, 'utf-8').replace('| Interview |', '| Interview 2026-12-01, Rejected |'));
+  const r = setStatus(f, ['--row', '42', '--undo', '--expect-status', 'Interview 2026-12-01, Rejected', '--json']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /undo-stale/);
+  assert.equal(statusCell(f), 'Interview 2026-12-01, Rejected');
+});
+
+test('the last of several dated states is the row\'s state', t => {
+  const cell = 'Evaluated 2026-12-01, Applied 2026-12-02, Rejected 2026-12-03';
+  const f = fixture(t, cell);
+  const r = setStatus(f, ['--row', '42', 'Discarded', '--json', '--expect-status', 'Evaluated']);
+  assert.ok(exitedNonZero(r), describeSpawn(r));
+  assert.match(r.stdout, /status-changed/);
+  assert.equal(statusCell(f), cell);
+  const move = setStatus(f, ['--row', '42', 'Interview', '--json']);
+  assert.equal(move.status, 0, describeSpawn(move));
+  const undo = setStatus(f, ['--row', '42', '--undo', '--json']);
+  assert.equal(undo.status, 0, describeSpawn(undo));
+  assert.equal(statusCell(f), 'Rejected');
+});
+
+for (const cell of ['Discarded 2026-12-01', '**Discarded**']) {
+  test(`a retry over a row already at ${cell} adds the note without rewriting the status`, t => {
+    const f = fixture(t, cell);
+    const r = setStatus(f, ['--row', '42', 'Discarded', '--note', 'posting closed', '--json', '--expect-status', 'Evaluated']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(statusCell(f), cell);
+    assert.match(readFileSync(f.tracker, 'utf-8'), /original; posting closed/);
+    assert.equal(existsSync(join(f.dir, 'data', 'status-log.tsv')), false, 'no second move is logged');
+  });
+}
+
+test('re-requesting Applied takes the date written after Applied, not the evaluation date', t => {
+  const f = fixture(t, 'Evaluated 2026-12-01, Applied 2026-12-05');
+  const r = setStatus(f, ['--row', '42', 'Applied', '--json']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const log = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8');
+  assert.match(log, /2026-12-05/);
 });

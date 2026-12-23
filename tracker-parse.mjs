@@ -1091,6 +1091,25 @@ export function stateTextAfterDate(input) {
     .trim();
 }
 
+/**
+ * The last state a Status cell names behind its date, however many dated states
+ * precede it: `Evaluated 2026-12-01, Applied 2026-12-02, Rejected` is Rejected.
+ * The caller holds the canonical states, so it says what counts as one.
+ *
+ * @param {*} input - Raw status cell from applications.md.
+ * @param {(text: string) => (string|null|undefined)} resolve - Text to a state, or nothing.
+ * @returns {string|null} The resolved state, or null when no later state is named.
+ */
+export function laterStateInCell(input, resolve) {
+  let found = null;
+  let previous = String(input ?? '');
+  for (let text = stateTextAfterDate(previous); text && text !== previous; text = stateTextAfterDate(text)) {
+    found = resolve(text) || resolve(stripStatusDecoration(text)) || found;
+    previous = text;
+  }
+  return found;
+}
+
 const LEADING_EXTRA_DATE_RE = /^\s*(?:[-–—,:/(]\s*)*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?/i;
 const TRAILING_STATE_DATE_RE = /\s*\(?\s*(?:on\s+)?\d{4}-\d{2}-\d{2}\s*\)?\s*$/i;
 
