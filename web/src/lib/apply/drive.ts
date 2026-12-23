@@ -175,13 +175,26 @@ function parseAction(out: string): Action | null {
  *  appears (hybrid hand-back). `emit` streams each step to the UI. */
 export async function driveSession(page: Page, ...rest: DriveArgs): Promise<DriveResult> {
   const run = await takeDrive(page);
+  let late = 0;
+  let result: DriveResult;
   try {
-    return await driveLoop(run, page, ...rest);
+    result = await driveLoop(run, page, ...rest);
   } finally {
     // The human submits from this page next, so the block never outlives the drive.
-    await endDrive(page, run);
+    late = await endDrive(page, run);
   }
+  if (late) {
+    const s = lateStop(result.turns);
+    result.steps.push(s);
+    rest[3](s);
+  }
+  // Checked once here, after every way out of the loop and after the cleanup: a
+  // drive that lost the page has no result to finalize, whatever it last saw.
+  return run.ended ? { ...result, reached: false, reason: "ended" } : result;
 }
+
+/** A submission stopped after the step behind it was reported: a step of its own. */
+const lateStop = (turn: number): DriveStep => ({ turn, action: "stopped", detail: "a late form submission", note: "stopped the page from submitting the form (the human submits)", refusal: "submit-control" });
 
 type DriveArgs = Parameters<typeof driveLoop> extends [DriveRun, Page, ...infer Rest] ? Rest : never;
 
@@ -221,8 +234,9 @@ async function driveLoop(
   // A handler can validate first and submit after its step was reported. The stop
   // is a step of its own then, and the planner hears of it on its next turn.
   const reportLateStops = async (turn: number) => {
-    if (!(await takeLateStops(page.mainFrame()))) return;
-    const s: DriveStep = { turn, action: "stopped", detail: "a late form submission", note: "stopped the page from submitting the form (the human submits)", refusal: "submit-control" };
+    // The page's count belongs to the drive that has the page.
+    if (run.ended || !(await takeLateStops(page.mainFrame()))) return;
+    const s = lateStop(turn);
     steps.push(s);
     emit(s);
   };
@@ -330,7 +344,6 @@ Reply ONE action JSON.`;
     steps.push(s);
     emit(s);
   }
-  await reportLateStops(budget);
   const refusedAtEnd = await stopIfRefused(budget);
   if (refusedAtEnd) return refusedAtEnd;
   return { reached: await isFormReady().catch(() => false), turns: budget, reason: "budget-exhausted", steps };

@@ -403,14 +403,15 @@ export const stoppedSubmits = async (el, ms) => {
  *  @param {import("playwright-core").Frame} frame
  *  @returns {Promise<number>} */
 export async function takeLateStops(frame) {
-  return await frame.evaluate(() => {
+  const count = await frame.evaluate(() => {
     const block = /** @type {any} */ (window).__coSubmitBlock;
     if (!block) return 0;
-    const count = block.late + block.stopped - block.read;
+    const unread = block.late + block.stopped - block.read;
     block.late = 0;
     block.read = block.stopped;
-    return count;
+    return unread;
   }).catch(() => 0);
+  return typeof count === "number" ? count : 0;
 }
 
 /** How long after the end of the last action the block stays on. A page that validates over
@@ -422,57 +423,65 @@ const SETTLE_MS = 3000;
  *
  *  @param {import("playwright-core").Frame} frame
  *  @param {number} [settleMs]
- *  @returns {Promise<void>} */
+ *  @returns {Promise<number>} the stops nobody has reported, those of the settling
+ *    time included: the count goes away with the block */
 export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
   const left = await frame.evaluate((ms) => {
     const block = /** @type {any} */ (window).__coSubmitBlock;
     return block ? block.actedAt + ms - Date.now() : 0;
   }, settleMs).catch(() => 0);
   if (left > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(left, settleMs)));
+  const late = await takeLateStops(frame);
   const lift = () => /** @type {any} */ (window).__coSubmitBlock?.release();
   // A navigation can interrupt the first try. The new page has no block, but the
   // navigation may also have been abandoned, so look once more.
   await frame.evaluate(lift).catch(() => frame.evaluate(lift).catch(() => {}));
+  return late;
 }
 
 /** The drive that owns each page. On globalThis for the reason session.ts keeps
  *  its sessions there: the drive and fill routes can load separate copies of this
  *  module.
  *
- *  @typedef {{ ended: boolean, acting: Promise<unknown>, released?: Promise<void> }} DriveRun
+ *  `ended` means someone else ended it: a newer drive, or the handoff.
+ *
+ *  @typedef {{ ended: boolean, acting: Promise<unknown>, released?: Promise<number> }} DriveRun
  *  @type {WeakMap<object, DriveRun>} */
 const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
 
 /** Make the caller the only drive on this page. A client that lost its stream can
  *  start a second one while the first still runs, and the first to finish would
  *  lift the block from under the other. The older one ends here: it does not act
- *  again, and its cleanup leaves the block to its successor.
+ *  again, and its cleanup is either over before this resolves or never starts.
  *
  *  @param {import("playwright-core").Page} page
  *  @returns {Promise<DriveRun>} */
 export async function takeDrive(page) {
   const previous = RUNS.get(page);
-  const run = { ended: false, acting: previous?.acting ?? Promise.resolve() };
+  const run = { ended: false, acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
   RUNS.set(page, run);
   if (previous) previous.ended = true;
   await run.acting;
   return run;
 }
 
-/** End the drive on this page and give the page to the human. With `run`, only if
- *  that drive still owns it. Resolves once the block is off, also when another
- *  caller is already taking it off.
+/** Take the block off the page for the human. With `run`, the drive's own cleanup:
+ *  only if it still owns the page. Without, the handoff: whichever drive has the
+ *  page is ended, and so is one that starts while the block comes off. Resolves
+ *  once the block is off, also when another caller is already taking it off.
  *
  *  @param {import("playwright-core").Page} page
  *  @param {DriveRun} [run]
- *  @returns {Promise<void>} */
+ *  @returns {Promise<number>} the stops nobody has reported */
 export async function endDrive(page, run) {
-  const owner = RUNS.get(page);
-  if (!owner || (run && owner !== run)) return;
-  owner.ended = true;
-  owner.released ??= owner.acting.then(() => releaseSubmitBlock(page.mainFrame()));
-  await owner.released;
-  if (RUNS.get(page) === owner) RUNS.delete(page);
+  let late = 0;
+  for (let owner = RUNS.get(page); owner && (!run || owner === run); owner = RUNS.get(page)) {
+    if (!run) owner.ended = true;
+    owner.released ??= owner.acting.then(() => releaseSubmitBlock(page.mainFrame()));
+    late += await owner.released;
+    if (RUNS.get(page) === owner) RUNS.delete(page);
+  }
+  return late;
 }
 
 /**

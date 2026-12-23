@@ -507,6 +507,59 @@ test("a second drive on the page ends the first, whose cleanup leaves the block 
   assert.equal(page.form.submits, 1);
 });
 
+test("a drive that takes over during the cleanup waits for it, so its own block stays on", async () => {
+  // Given a drive whose cleanup is waiting out the settling time
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  const first = await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+  page.window.__coSubmitBlock.actedAt = Date.now() - 2800;
+  const cleanup = endDrive(page, first);
+
+  // When a second one takes the page and acts
+  await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+  await cleanup;
+
+  // Then the first one's cleanup did not lift the second one's block, and the
+  // first knows it lost the page
+  page.form.submit();
+  assert.equal(page.form.submits, 0);
+  assert.equal(first.ended, true);
+});
+
+test("a drive that finishes on its own is not reported as ended by someone else", async () => {
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  const run = await takeDrive(page);
+  await endDrive(page, run);
+  assert.equal(run.ended, false);
+});
+
+test("the handoff also ends a drive that starts while the block comes off", async () => {
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+  page.window.__coSubmitBlock.actedAt = Date.now() - 2800;
+  const handoff = endDrive(page);
+  const late = await takeDrive(page);
+  await handoff;
+  assert.equal(late.ended, true);
+  assert.equal(page.window.__coSubmitBlock, undefined);
+});
+
+test("a submit stopped during the settling time is handed to the drive's cleanup", async () => {
+  const page = applicationForm();
+  page.mainFrame = () => frameOf(page);
+  const run = await takeDrive(page);
+  await act(page, { action: "click", ref: page.ref("next") });
+  page.window.__coSubmitBlock.actedAt = Date.now() - 2800;
+  setTimeout(() => page.form.requestSubmit(), 50);
+  assert.equal(await endDrive(page, run), 1);
+  assert.equal(page.form.submits, 0);
+});
+
 test("a drive that takes over waits for the action still in flight", async () => {
   const page = {};
   const first = await takeDrive(page);
@@ -1087,11 +1140,15 @@ test("driveSession hands every action to executeAction, with this turn's actiona
 
 test("driveSession lifts the submit block on every way out", () => {
   // Left on, the block would stop the human's own submit.
-  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);\s*try \{\s*return await driveLoop\(run, page, \.\.\.rest\);\s*\} finally \{\s*await endDrive\(page, run\);/);
+  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);[^{}]*try \{\s*result = await driveLoop\(run, page, \.\.\.rest\);\s*\} finally \{\s*late = await endDrive\(page, run\);/);
   assert.equal((DRIVE_CODE.match(/\bdriveLoop\(/g) ?? []).length, 2, "the loop is defined once and called once");
   assert.doesNotMatch(DRIVE_CODE, /export async function driveLoop/);
   // A planner that is not told would repeat the stopped click until the budget ends.
   assert.match(DRIVE_CODE, /await reportLateStops\(turn - 1\);\s*const stopped = steps\.slice\(told\)\.some\(\(s\) => s\.refusal === "submit-control"\);/);
+  // A drive that lost the page must not be finalized: its route would hand the
+  // page over and end the drive that has it now.
+  assert.match(DRIVE_CODE, /return run\.ended \? \{ \.\.\.result, reached: false, reason: "ended" \} : result;/);
+  assert.match(DRIVE_CODE, /if \(run\.ended \|\| !\(await takeLateStops\(/);
   // The planner takes seconds, and the page can change hands meanwhile.
   assert.match(DRIVE_CODE, /if \(run\.ended\) return ended\(turn - 1\);\s*const acting = executeAction\(/);
   const session = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/lib/apply/session.ts"), "utf8");
