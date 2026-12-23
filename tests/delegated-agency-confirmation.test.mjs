@@ -282,6 +282,8 @@ process_offer() {
   sleep 0.1
   echo "DRAINED:$1"
 }
+WORKER_CLI_FAILED=false
+WORKER_CLI_FAILED_RC=119
 note_offer_outcome() { return 1; }
 merge_tracker() { echo MERGED; }
 print_summary() { echo SUMMARY; }

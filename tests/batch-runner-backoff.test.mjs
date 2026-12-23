@@ -340,6 +340,13 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   assert.ok(parallel.calls >= 3 && parallel.calls <= 4, `${parallel.calls} workers started`);
   assert.ok(parallel.rows.length <= 4, 'the run stopped starting offers');
 
+  // A worker hands a CLI failure to the scheduler as its exit status, which is
+  // not a fatal one: two failures collected after the last launch still merge.
+  const drained = run({ offers: 2, acts: ['outage', 'outage'], args: '--parallel 3' });
+  assert.equal(drained.calls, 2, drained.output);
+  assert.match(drained.output, /=== Merging tracker additions ===[\s\S]*Batch Summary/);
+  assert.doesNotMatch(drained.output, /=== Stopped:/);
+
   // A success collected in the same pass as the third failure does not change
   // the count the notice repeats after the summary. kill -0 reports every worker
   // as running until a pass starts with all four finished, so that pass

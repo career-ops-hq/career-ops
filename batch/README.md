@@ -136,7 +136,7 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 ./batch/batch-runner.sh --resume-paused
 ```
 
-If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. Workers already running finish, and their results are merged. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before you run the same command again: a plain run takes the failed offers first, and a run during the outage can use up their retries.
+If the worker CLI fails on 3 offers in a row (an outage, an expired login, a broken install, a worker timeout), the runner stops starting offers and says why. Workers already running finish, and their results are merged. The failed offers used at least one retry each; the offers not started keep their status and retries. Fix the CLI before you run the same command again: a plain run goes in input order and takes the failed offers again, so a run during the outage can use up their retries.
 
 Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
 

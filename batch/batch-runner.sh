@@ -116,10 +116,6 @@ export CAREER_OPS_HEADLESS=1
 LOCK_FILE="$BATCH_DIR/batch-runner.pid"
 PAUSE_FILE="$BATCH_DIR/batch-runner.paused"
 THROTTLE_FILE="$BATCH_DIR/batch-runner.throttled"
-# One empty file per offer whose worker CLI failed this run (see
-# note_offer_outcome). Cleared when a run starts, so one left behind by a worker
-# that finished after the last offer had started is harmless.
-WORKER_FAILED_DIR="$BATCH_DIR/batch-runner.worker-failed"
 STATE_LOCK_DIR="$BATCH_DIR/.batch-state.lock"
 STATE_LOCK_PID_FILE="$STATE_LOCK_DIR/pid"
 STATE_LOCK_FLOCK_FILE="$BATCH_DIR/.batch-state.flock"
@@ -143,6 +139,11 @@ WORKER_FAILURE_STREAK=3
 WORKER_FAILURES_IN_A_ROW=0
 LAST_WORKER_FAILURE_ID=""
 FAILURE_STREAK_STOPPED=false
+# Set by process_offer when the worker CLI failed on its offer. A parallel
+# worker is a subshell, so it hands this to the scheduler as its exit status,
+# one that no command in process_offer uses.
+WORKER_CLI_FAILED=false
+WORKER_CLI_FAILED_RC=119
 MIN_SCORE=0
 SKIP_PDF=false
 MODE="full"
@@ -1586,6 +1587,7 @@ blacklist_hold_line() {
 # Process a single offer
 process_offer() {
   local id="$1" url="$2" source="$3" notes="$4"
+  WORKER_CLI_FAILED=false
 
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -2587,26 +2589,17 @@ process_offer() {
     update_state_retrying "$id" "$url" "failed" "$started_at" "$completed_at" "$report_num" "-" "$error_msg" "$retries" || true
     release_report_num "$report_num"
     # The worker CLI itself failed. The scheduler counts these in a row.
-    mkdir -p "$WORKER_FAILED_DIR" 2>/dev/null && : > "$(worker_failure_marker "$id")" 2>/dev/null || true
+    WORKER_CLI_FAILED=true
     echo "    ❌ Failed (attempt $retries, exit code $exit_code)"
   fi
 }
 
-# The marker file for an offer id (ids are numeric, checked when offers are
-# selected).
-worker_failure_marker() {
-  printf '%s/%s' "$WORKER_FAILED_DIR" "$1"
-}
-
 # Called by the scheduler for each finished offer it collects while it is still
-# starting offers. Only a worker CLI that failed with no usable result counts: a
-# closed posting, an offer the worker declined or any other outcome ends the run
-# of failures. Succeeds when the run should stop starting offers.
+# starting offers. $2 is true when the worker CLI failed with no usable result:
+# a closed posting, an offer the worker declined or any other outcome ends the
+# run of failures. Succeeds when the run should stop starting offers.
 note_offer_outcome() {
-  local marker
-  marker=$(worker_failure_marker "$1")
-  if [[ -f "$marker" ]]; then
-    rm -f "$marker"
+  if [[ "$2" == "true" ]]; then
     WORKER_FAILURES_IN_A_ROW=$((WORKER_FAILURES_IN_A_ROW + 1))
     LAST_WORKER_FAILURE_ID="$1"
   else
@@ -2932,7 +2925,6 @@ main() {
   if [[ "$DRY_RUN" == "false" ]]; then
     acquire_lock
     rm -f "$PAUSE_FILE" "$THROTTLE_FILE"
-    rm -rf "$WORKER_FAILED_DIR"
     select_state_lock
     # Not in a dry run: that one holds no lock, so it must not touch the file.
     init_state
@@ -3110,7 +3102,7 @@ main() {
         echo "=== Batch paused: session/rate limit reached. Resume later with --resume-paused. ==="
         break
       fi
-      if note_offer_outcome "${pending_ids[$i]}" && (( done_jobs < pending_count )); then
+      if note_offer_outcome "${pending_ids[$i]}" "$WORKER_CLI_FAILED" && (( done_jobs < pending_count )); then
         print_failure_streak_stop
         break
       fi
@@ -3118,7 +3110,7 @@ main() {
   else
     # Parallel processing with job control
     local running=0
-    local parallel_rc=0 worker_rc=0
+    local parallel_rc=0 worker_rc=0 cli_failed=false
     local failure_streak_stop=false
     local -a pids=()
     local -a pid_ids=()
@@ -3137,12 +3129,15 @@ main() {
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
+            cli_failed=false
+            if (( worker_rc == WORKER_CLI_FAILED_RC )); then
+              cli_failed=true
+            elif (( worker_rc != 0 )); then
               parallel_rc=$worker_rc
             fi
             # Counting ends with the stop, so a success collected after it does
             # not change the number the notice repeats.
-            if [[ "$failure_streak_stop" == "false" ]] && note_offer_outcome "${pid_ids[$j]}"; then
+            if [[ "$failure_streak_stop" == "false" ]] && note_offer_outcome "${pid_ids[$j]}" "$cli_failed"; then
               failure_streak_stop=true
               print_failure_streak_stop
             fi
@@ -3182,7 +3177,10 @@ main() {
 
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
-      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &
+      {
+        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
+        if [[ "$WORKER_CLI_FAILED" == "true" ]]; then exit "$WORKER_CLI_FAILED_RC"; fi
+      } &
       pids+=($!)
       pid_ids+=("${pending_ids[$i]}")
       running=$((running + 1))
@@ -3192,7 +3190,7 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc != 0 && worker_rc != WORKER_CLI_FAILED_RC )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
