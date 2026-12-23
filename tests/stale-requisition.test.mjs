@@ -329,7 +329,7 @@ test('the docs say the stale check reads only the JD text the runner holds befor
 });
 
 test('text recovered by the ATS API is checked for staleness before the liveness check', () => {
-  const api = SRC.indexOf('local jd_api_tmp');
+  const api = SRC.indexOf('cat "$jd_api_tmp" > "$jd_file"');
   const early = SRC.indexOf('early_stale_check "$url" "$jd_file"');
   const live = SRC.indexOf('liveness_gate_check "$url"');
   assert.ok(api > 0 && api < early && early < live, 'API fallback, then stale decision, then liveness');

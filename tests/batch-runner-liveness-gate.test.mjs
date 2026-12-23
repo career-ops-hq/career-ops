@@ -35,7 +35,7 @@ if (gateFn && /check-liveness\.mjs/.test(gateFn) && /--no-record/.test(gateFn)) 
 }
 
 const gateAt = SRC.indexOf('liveness_gate_check "$url"');
-const apiAt = SRC.indexOf('local jd_api_tmp');
+const apiAt = SRC.indexOf('cat "$jd_api_tmp" > "$jd_file"');
 const thinAt = SRC.indexOf('local jd_thin_skip=0');
 const promptAt = SRC.indexOf('Build the prompt with placeholders replaced');
 if (apiAt > 0 && apiAt < gateAt && gateAt < thinAt && thinAt < promptAt) {
