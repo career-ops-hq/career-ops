@@ -61,6 +61,8 @@ try {
     ['Acme in talks to raise wages after $50M round', ''],
     ['Acme in advanced talks to raise wages as funding dries up', ''],
     ['Acme plans to raise prices as it closes $50M round', 'Acme'],
+    ['Acme plans to raise prices to fund new round of hiring', ''],
+    ['Acme plans to raise prices, says funding is tight', ''],
     ['Acme plans to raise $15 minimum wage', ''],
     ['Acme plans to raise funding', 'Acme'],
     ['Acme plans to raise $25M Series A', 'Acme'],
@@ -68,6 +70,8 @@ try {
     ['Acme in talks to raise from Sequoia', 'Acme'],
     ['Acme hopes to raise $750,000', 'Acme'],
     ['Acme in talks to raise $750000', 'Acme'],
+    ['Acme in talks to raise new, non-dilutive funding', 'Acme'],
+    ['Acme in talks to raise up to about $50M', 'Acme'],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);
