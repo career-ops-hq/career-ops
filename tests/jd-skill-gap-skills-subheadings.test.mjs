@@ -119,10 +119,21 @@ test('a skill with "/" or "+" in its name stays whole', () => {
   }
 });
 
+test('a heading that is a skill with "/" or "+" in its name lists that skill', () => {
+  assert.deepEqual(classifySkillGaps(['C++', 'Kubernetes'], '## Skills\n\n### C++\n\nKubernetes\n').existing, ['C++', 'Kubernetes']);
+  assert.deepEqual(classifySkillGaps(['CI/CD', 'Kubernetes'], '## Skills\n\n### CI/CD\n\nKubernetes\n').existing, ['CI/CD', 'Kubernetes']);
+});
+
+test('a number that is not a list number is left on the heading', () => {
+  const result = classifySkillGaps(['Python', 'Kubernetes'], '## Skills\n\nPython\n\n### 10.5 Python\n\nKubernetes\n');
+  assert.deepEqual(result.existing, ['Python']);
+});
+
 test('a group may be qualified, numbered or marked', () => {
   for (const heading of [
     'CI/CD Tools', 'Cloud Platforms', 'Cloud Platforms (AWS, GCP)', 'Other Tools', 'Spoken Languages',
     'Python Libraries', 'Proficient', 'Familiar with', '1. Languages', '🛠️ Tools', 'Languages: Python, Go',
+    '1. 🛠️ Tools', '🛠️ 1. Tools', '💪🏽 Languages', '👩‍💻 Languages', '.NET',
   ]) {
     const result = classifySkillGaps(['Python', 'Kubernetes'], `## Skills\n\nPython\n\n### ${heading}\n\nKubernetes\n`);
     assert.deepEqual(result.existing, ['Python', 'Kubernetes'], heading);

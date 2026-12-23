@@ -1025,8 +1025,10 @@ function partNamesSkills(part) {
 function isSkillGroupHeading(line) {
   if (isJobEntry(line)) return false;
   const title = headingTitle(line)
-    .replace(/^(?:[\p{Extended_Pictographic}\u200d\ufe0f]+\s*)+/u, '') // "🛠️ Tools"
-    .replace(/^\d{1,2}[.)]\s+/, '') // "1. Languages"
+    // A list number or a marker before the name, in any order: "1. Languages",
+    // "🛠️ Tools", "1. 💪🏽 Tools". A marker is anything but a letter, a digit or
+    // the "." of ".NET", so every part of an emoji goes with it.
+    .replace(/^(?:[^\p{L}\p{N}.]+|\d{1,2}[.)]\s+)+/u, '')
     .replace(/\s*[(（][^)）]*[)）]$/, '')
     .trim();
   if (!title || isExperienceHeading(title) || ![null, 'skills', 'competencies'].includes(aliasSectionKey(title))) return false;
