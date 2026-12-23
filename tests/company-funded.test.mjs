@@ -85,6 +85,9 @@ try {
     ["Acme's ARR grows to $50M as it raises $20M Series A", '$20M'],
     ['Acme revenue has grown 3x to $50M, raises $20M Series A', '$20M'],
     ['Acme ARR passed $50M before $20M Series A', '$20M'],
+    ["Acme's ARR grows 20% year-over-year to $50M as it raises $20M Series A", '$20M'],
+    ["Acme's ARR nearly doubled to $50M as it raises Series A", ''],
+    ['Acme revenue doubles as it closes up to $20M', '$20M'],
     ['Acme doubles revenue to $50M, raises $20M', '$20M'],
     ['Acme triples revenue and raises up to $20M', '$20M'],
     // A period or comma after the figure ends its clause, and is not part of it.
