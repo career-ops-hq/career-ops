@@ -137,8 +137,9 @@ const TIME_REDUCTION_RE = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:
 // nothing: unitHints() only uses it to tell the user which cv.md line to edit.
 // It reads loosely on purpose, since "to 2 engineers" matches as well, and the
 // warning leaves the judgement to the user. A longer number ("2.5", "2,000",
-// "2:30", "20") is another number, not this one.
-const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/gi;
+// "2:30", "20") or a fraction after it ("2/3", "2½", "2 1/2", "2 and a half")
+// is another number, not this one.
+const CV_NO_SECOND_UNIT_RE = /(?<![\w.,])(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b[^.\n\d]{0,40}?(?:down to|to|→|->|➞)\s*(\d+(?:\.\d+)?)(?![.,:]?\d)(?!\s*[/⁄½¼¾⅓⅔⅛]|\s+\d+\s*[/⁄]\s*\d|[\s-]+and[\s-]+(?:\w+[\s-]+(?:half|halves|quarters?|thirds?)\b|\d|[½¼¾⅓⅔⅛]))(?!\s*(?:hours?|hrs?|h|minutes?|mins?)\b)/gi;
 
 const PERCENT_REDUCTION_RE = /(?:cut|reduced?|decreased?|dropped|shaved)[^.\n]{0,60}?by\s+(\d+(?:\.\d+)?)\s*%/gi;
 
@@ -449,8 +450,7 @@ export function analyze(storyBankText, cvText, opts = {}) {
     warnings.push(`${excludedUnverified} quantified claim${excludedUnverified === 1 ? '' : 's'} found in story-bank.md ${excludedUnverified === 1 ? 'was' : 'were'} excluded: no matching figure found verbatim in cv.md (v1 safety gate).`);
   }
   for (const [sentence, withUnit] of missingUnit) {
-    const quoted = sentence.length > 160 ? `${sentence.slice(0, 157)}...` : sentence;
-    warnings.push(`cv.md states the same two numbers with no unit on the second: "${quoted}" The gate needs a unit on both. If the second number is a duration too, write its unit in that line of cv.md (for example "${withUnit}") and run this again.`);
+    warnings.push(`cv.md states the same two numbers with no unit on the second: "${sentence}" The gate needs a unit on both. If the second number is a duration too, write its unit in that line of cv.md (for example "${withUnit}") and run this again.`);
   }
   if (excludedCannotConfirm > 0) {
     warnings.push(`${excludedCannotConfirm} quantified claim${excludedCannotConfirm === 1 ? '' : 's'} ${excludedCannotConfirm === 1 ? 'was' : 'were'} excluded: the story is marked **Provenance:** user-cannot-confirm, so its figures are never used as a talking point.`);

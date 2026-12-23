@@ -76,6 +76,11 @@ test('the hint needs the same two numbers, the second with no unit', () => {
     'Cut triage from 8 hours to 2:30.',
     'Cut triage from 8 hours to 20.',
     'Cut triage from 18 hours to 2.',
+    'Cut triage from 8 hours to 2/3 hours.',
+    'Cut triage from 8 hours to 2½ hours.',
+    'Cut triage from 8 hours to 2 1/2 hours.',
+    'Cut triage from 8 hours to 2 and a half hours.',
+    'Cut triage from 8 hours to 2 and 3/4.',
     'Cut triage from 8 hours to 2 minutes.',
     'Cut triage from 8 hours to 2 hours.',
     'Covered 8 hours of on-call. Promoted to 2.',
@@ -83,6 +88,13 @@ test('the hint needs the same two numbers, the second with no unit', () => {
   ]) {
     assert.deepEqual(unitHints(claim, cv(line)), [], line);
   }
+});
+
+test('a long cv.md sentence is quoted whole, so the phrase to edit is in it', () => {
+  const line = `Led the support platform migration across ${'several regional teams and '.repeat(8)}cut triage from 8 hours to 2 by scripting the intake.`;
+  const result = analyze(story('I cut triage from 8 hours to 2.'), cv(line), { wage: 50 });
+  assert.ok(line.length > 200);
+  assert.ok(hints(result)[0].includes(`"${line}"`));
 });
 
 test('the hint names minutes when the story says minutes', () => {
