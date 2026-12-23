@@ -30,6 +30,7 @@ import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
+import { parseScoreSummary } from './lib/tracker-addition.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = join(ROOT, 'evals', 'golden');
@@ -120,11 +121,30 @@ function fixtureModelId(m) {
 }
 
 // ---------------------------------------------------------------------------
-// Shared SCORE_SUMMARY parser — same contract every *-eval.mjs already emits.
+// Read the verdict the way the evaluators read it.
 // ---------------------------------------------------------------------------
 
 /**
- * Parse the machine-readable summary block produced by the eval scripts.
+ * Cut a reasoning model's thinking from a run's output.
+ *
+ * openai-eval prints it above the answer, in <think> tags. Reasoning often
+ * drafts a summary block, and graded on a draft a model could pass with a wrong
+ * answer or fail with a right one.
+ *
+ * @param {string} text - Output of openai-eval.mjs, or a recorded fixture.
+ * @returns {string} What follows the reasoning, or what precedes it when it never ends.
+ */
+function answerOf(text) {
+  const close = [...text.matchAll(/<\/think(?:ing)?>/gi)].at(-1);
+  const rest = close ? text.slice(close.index + close[0].length) : text;
+  return rest.replace(/^[ \t]*<think(?:ing)?>[\s\S]*/im, '');
+}
+
+/**
+ * Parse the machine-readable summary block of the model's answer.
+ *
+ * parseScoreSummary() is what the evaluators save a report with, so a block they
+ * accept (bold or bulleted keys, a trailing "/5") is not counted against the model.
  *
  * @param {string} text - Raw model output containing a SCORE_SUMMARY block.
  * @returns {{score: number, archetype: string, expectFailures: string}} Parsed
@@ -133,15 +153,13 @@ function fixtureModelId(m) {
  *   (evals/record-claude.mjs fixtures), empty when none or not recorded.
  */
 function parseSummary(text) {
-  const block = text.match(/---SCORE_SUMMARY---\s*([\s\S]*?)---END_SUMMARY---/);
-  const field = (key) => {
-    const m = block && block[1].match(new RegExp(`${key}:\\s*(.+)`));
-    return m ? m[1].trim() : '';
-  };
+  const answer = answerOf(text);
+  const summary = parseScoreSummary(answer);
+  const expect = /^EXPECT_FAILURES:[ \t]*(.+)$/m.exec(answer)?.[1].trim() ?? '';
   return {
-    score:     parseFloat(field('SCORE')),
-    archetype: (field('ARCHETYPE') || 'unknown').toLowerCase(),
-    expectFailures: field('EXPECT_FAILURES') === 'none' ? '' : field('EXPECT_FAILURES'),
+    score:     parseFloat(summary?.score),
+    archetype: (summary?.archetype || 'unknown').toLowerCase(),
+    expectFailures: expect === 'none' ? '' : expect,
   };
 }
 

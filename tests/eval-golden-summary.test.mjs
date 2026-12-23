@@ -1,0 +1,81 @@
+// eval-golden grades the verdict of the model's answer, read by the parser the evaluators use.
+//
+// It had a parser of its own that took the first SCORE_SUMMARY block of openai-eval's output.
+// A reasoning model's thinking is printed first and often drafts one, so a model with a wrong
+// answer passed on a right draft. Bold keys, which the evaluators accept, failed a right answer.
+// Run: node --test tests/eval-golden-summary.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { ROOT, NODE } from './helpers.mjs';
+
+const LABEL = { archetype: 'Agentic / Automation', score: 4.4 };
+const block = (score, archetype, line = (key, value) => `${key}: ${value}`) => ['---SCORE_SUMMARY---',
+  line('COMPANY', 'Acme'), line('ROLE', 'Engineer'), line('SCORE', score), line('ARCHETYPE', archetype),
+  line('LEGITIMACY', 'High Confidence'), '---END_SUMMARY---'].join('\n');
+const RIGHT = block('4.4', LABEL.archetype);
+const WRONG = block('2.1', 'AI Platform / LLMOps');
+
+/** Grade one case per reply, with openai-eval.mjs run for real against a stubbed endpoint. */
+function grade(replies) {
+  const dir = mkdtempSync(join(tmpdir(), 'co-golden-'));
+  try {
+    for (const sub of ['config', 'modes', 'golden']) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, 'cv.md'), '# Test Candidate\n\nBuilds agents.\n');
+    writeFileSync(join(dir, 'config', 'profile.yml'), 'candidate:\n  full_name: Test Candidate\n');
+    writeFileSync(join(dir, 'modes', '_profile.md'), 'Agent roles.\n');
+    const streams = replies.map(([, content, reasoning], i) => {
+      const jd = `Posting number ${i}. ${'Acme needs an engineer to build agents. '.repeat(4)}`;
+      writeFileSync(join(dir, 'golden', `case-${i}.json`), JSON.stringify({ id: `case-${i}`, jd, label: LABEL }));
+      const events = [{ delta: { content } }, { delta: {}, finish_reason: 'stop' }];
+      if (reasoning) events.unshift({ delta: { reasoning_content: reasoning } });
+      return `${events.map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`).join('')}data: [DONE]\n\n`;
+    });
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload, `const streams = ${JSON.stringify(streams)};
+      globalThis.fetch = async (_url, init) => new Response(streams[/Posting number (\\d+)/.exec(init.body)[1]]);\n`);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(CAREER_OPS_|OPENAI_|DOTENV_|NODE_OPTIONS$|NODE_PATH$|HTTPS?_PROXY$|ALL_PROXY$)/i.test(key)));
+    Object.assign(env, {
+      CAREER_OPS_ROOT: dir, OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: 'http://localhost:1234/v1',
+      DOTENV_CONFIG_QUIET: 'true', NODE_OPTIONS: `--import ${pathToFileURL(preload).href}`,
+    });
+    const run = spawnSync(NODE, [join(ROOT, 'eval-golden.mjs'), '--live', '--model', 'test-model', '--golden', join(dir, 'golden')],
+      { cwd: dir, encoding: 'utf8', timeout: 60000, env });
+    return { status: run.status, out: run.stdout + run.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+test('a right answer agrees with the label, however its block is marked up', () => {
+  const replies = [
+    ['plain', RIGHT],
+    ['bold keys', block('4.4/5', LABEL.archetype, (key, value) => `**${key}:** ${value}`)],
+    ['bulleted bold keys', block('4.4', LABEL.archetype, (key, value) => `- **${key}**: ${value}`)],
+    ['bold values', block('4.4', LABEL.archetype, (key, value) => `${key}: **${value}**`)],
+    ['a wrong draft in the reasoning field', RIGHT, `Draft:\n${WRONG}\nNo, it builds agents.`],
+    ['a wrong draft in <think> tags', `<think>\n${WRONG}\nNo.\n</think>\n\n${RIGHT}`],
+  ];
+  const { status, out } = grade(replies);
+  replies.forEach(([name], i) => assert.match(out, new RegExp(`✅ case-${i}: .*score 4\\.4 vs 4\\.4`), `${name}\n${out}`));
+  assert.equal(status, 0, out);
+});
+
+test('a draft in the reasoning is not the verdict', () => {
+  const { status, out } = grade([
+    ['the answer changed its mind', WRONG, `Draft:\n${RIGHT}\nNo, it is a platform role.`],
+    ['the same, in <think> tags', `<think>\n${RIGHT}\nNo.\n</think>\n\n${WRONG}`],
+    ['no block in the answer', 'The role is a good match.', `Draft:\n${RIGHT}`],
+    ['reasoning that never ends', `<think>\n${RIGHT}`],
+  ]);
+  assert.doesNotMatch(out, /✅ case-|\(match\)/, out);
+  assert.match(out, /archetype agreement : 0%/, out);
+  assert.equal(status, 1, out);
+});
