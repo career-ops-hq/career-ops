@@ -4,7 +4,7 @@ import path from "node:path";
 import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { writeTempPortals, cleanupTempPortals, readSavedBoards } from "./portals";
+import { writeTempPortals, cleanupTempPortals, readSavedBoardsSnapshot, type SavedBoardsSnapshot } from "./portals";
 import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
 import { getProfilePath, coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { titleFit } from "@/lib/title-fit.mjs";
@@ -455,17 +455,19 @@ type SavedBoardsRun = { offers: DiscoveredOffer[]; coverage: ReturnType<typeof s
  */
 async function runSavedBoards(
   filters: ExploreFilters,
-  boards: Record<string, unknown>[],
+  saved: SavedBoardsSnapshot,
   onEvent: (e: ScanEvent) => void,
   signal?: AbortSignal,
 ): Promise<SavedBoardsRun> {
+  const { boards } = saved;
   onEvent({ kind: "atsStart", ats: SAVED_BOARDS_SOURCE, companies: boards.length });
   // Fixed before the child starts, as scan-ats-full.mjs fixes its cutoff at
   // launch: a long scan must not move the window and drop postings near it.
   const cutoffMs = Date.now() - savedBoardsSinceDays(filters.sinceDays) * 86_400_000;
   let tempPortals = "";
   try {
-    tempPortals = writeTempPortals(filters, boards);
+    // The boards and the policy come from the same read of portals.yml.
+    tempPortals = writeTempPortals(filters, saved);
     const timeoutMs = readScanTimeoutMs();
     const run = await runSavedBoardsScan({
       script: rootScript("scan"),
@@ -516,9 +518,9 @@ async function runSavedBoards(
 export async function runExploreDiscovery(
   filters: ExploreFilters,
   onEvent: (e: ScanEvent) => void,
-  { signal, boards = filters.savedBoards === false || !scannerListsOffers() ? [] : readSavedBoards() }: { signal?: AbortSignal; boards?: Record<string, unknown>[] } = {},
+  { signal, saved = filters.savedBoards === false || !scannerListsOffers() ? null : readSavedBoardsSnapshot() }: { signal?: AbortSignal; saved?: SavedBoardsSnapshot | null } = {},
 ): Promise<DiscoveredOffer[]> {
-  if (!boards.length) return runDiscovery(filters, onEvent, signal);
+  if (!saved?.boards.length) return runDiscovery(filters, onEvent, signal);
 
   const seen = new Set<string>();
   const offers: DiscoveredOffer[] = [];
@@ -542,16 +544,16 @@ export async function runExploreDiscovery(
   });
   // Each source's offers go out as soon as it finishes, so a slow ATS child
   // never holds back the saved boards' results (or the other way round).
-  const savedRun = runSavedBoards(filters, boards, onEvent, signal).then((run) => {
+  const savedRun = runSavedBoards(filters, saved, onEvent, signal).then((run) => {
     for (const o of run.offers) emit(o);
     return run;
   });
-  const [atsOffers, saved] = await Promise.all([ats, savedRun]);
+  const [atsOffers, savedResult] = await Promise.all([ats, savedRun]);
   for (const o of atsOffers) emit(o);
 
   // No ATS summary means no ATS source finished: name them all as incomplete.
   const atsBase = atsSummary ?? { kind: "summary" as const, companiesScanned: 0, unreachable: 0, matches: 0, incomplete: [...filters.ats] };
-  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: saved.coverage, matches: offers.length, sourceId: SAVED_BOARDS_SOURCE, droppedNoDate: saved.droppedNoDate }) as ScanEvent);
+  onEvent(mergeSavedBoardsSummary(atsBase, { coverage: savedResult.coverage, matches: offers.length, sourceId: SAVED_BOARDS_SOURCE, droppedNoDate: savedResult.droppedNoDate }) as ScanEvent);
   // After the summary, as runDiscovery sends it: the client keeps any offers
   // and shows the ATS problem beside them.
   if (atsError) onEvent({ kind: "error", message: atsError });

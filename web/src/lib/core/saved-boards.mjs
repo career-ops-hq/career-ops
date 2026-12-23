@@ -114,7 +114,9 @@ export function scannerSourceListsOffers(src) {
 }
 
 /** Explore's ephemeral portals file: career-ops-explore-<pid>-<uuid>.yml. */
-const EXPLORE_TEMP = /^career-ops-explore-(\d+)-[0-9a-f-]+\.yml$/;
+// A complete UUID after the pid: a legacy career-ops-explore-<uuid>.yml whose
+// UUID starts with eight digits must never read as a pid.
+const EXPLORE_TEMP = /^career-ops-explore-(\d+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.yml$/i;
 
 /** The name writeTempPortals gives a file, owned by this process. */
 export function exploreTempName(uuid, pid = process.pid) {
@@ -162,8 +164,9 @@ function processIsAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM: the process exists but belongs to someone else.
-    return /** @type {any} */ (err)?.code === "EPERM";
+    // Only ESRCH proves the process is gone. Anything else (EPERM: it runs
+    // as someone else; an invalid pid) keeps the file: cleanup fails closed.
+    return /** @type {any} */ (err)?.code !== "ESRCH";
   }
 }
 

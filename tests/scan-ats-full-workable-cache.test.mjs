@@ -201,6 +201,11 @@ try {
     );
     reapAbandonedDownloads(join(dir, 'missing'), 'workable.xml.gz.tmp-');
     pass('a missing cache folder is not an error');
+    // The real liveness check fails closed: a pid process.kill cannot even take is kept.
+    const huge = 'workable.xml.gz.tmp-99999999999-a1b2c3';
+    writeFileSync(join(dir, huge), 'x');
+    reapAbandonedDownloads(dir, 'workable.xml.gz.tmp-');
+    check(readdirSync(dir).includes(huge), 'only ESRCH proves a process is gone: an unusable pid keeps its file');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

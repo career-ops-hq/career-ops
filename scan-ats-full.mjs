@@ -1113,8 +1113,9 @@ function processIsAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM: the process exists but belongs to someone else.
-    return err?.code === 'EPERM';
+    // Only ESRCH proves the process is gone. Anything else (EPERM: it runs
+    // as someone else; an invalid pid) keeps the file: cleanup fails closed.
+    return err?.code !== 'ESRCH';
   }
 }
 

@@ -37,9 +37,20 @@ function listFrom(v: unknown): string[] {
 export { serializePortals } from "./portals-serialize.mjs";
 import { serializePortals } from "./portals-serialize.mjs";
 
+/** The saved boards and the workplace policy of ONE read of portals.yml
+ *  (#9444): the saved-boards run must never pair a board list with a policy
+ *  from a later revision of the file. A policy that does not parse is kept as
+ *  its error, so the run fails as the ATS path does instead of going unguarded. */
+export type SavedBoardsSnapshot = {
+  boards: Record<string, unknown>[];
+  policy?: Record<string, unknown>;
+  policyError?: string;
+};
+
 /** Write the ephemeral filter file to a temp path; caller cleans it up. With
- *  savedBoards, the file also lists those tracked_companies for scan.mjs (#9444). */
-export function writeTempPortals(f: FilterLists, savedBoards?: Record<string, unknown>[]): string {
+ *  saved, the file also lists those tracked_companies for scan.mjs, with the
+ *  policy read in the same pass (#9444). */
+export function writeTempPortals(f: FilterLists, saved?: SavedBoardsSnapshot): string {
   // A copy a crashed or killed web process left behind is reclaimed first: with
   // saved boards it holds the user's portals.yml entries (#9444).
   reapAbandonedExploreFiles(os.tmpdir());
@@ -47,25 +58,43 @@ export function writeTempPortals(f: FilterLists, savedBoards?: Record<string, un
   // Conditional workplace policy is a profile constraint, not a search chip.
   // Keep it in ad-hoc scans too; malformed config must not disable the guard.
   let policy: Record<string, unknown> | undefined;
-  try {
-    const parsed = loadYaml(fs.readFileSync(portalsConfigPath(), "utf8"));
-    policy = workplacePolicyConfig(parsed);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  if (saved) {
+    if (saved.policyError) throw new Error(saved.policyError);
+    policy = saved.policy;
+  } else {
+    try {
+      const parsed = loadYaml(fs.readFileSync(portalsConfigPath(), "utf8"));
+      policy = workplacePolicyConfig(parsed);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
   const filters = serializePortals(f, policy);
   // Owner-only: with saved boards the copy holds the user's portals.yml entries,
   // and os.tmpdir() can be shared (#9444).
-  fs.writeFileSync(file, savedBoards ? savedBoardsPortalsYaml(filters, savedBoards) : filters, { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(file, saved ? savedBoardsPortalsYaml(filters, saved.boards) : filters, { encoding: "utf8", mode: 0o600 });
   return file;
 }
 
 /** The enabled tracked_companies of the real portals.yml, read-only. A missing
  *  or unreadable file has none: Explore then searches the ATS network alone. */
 export function readSavedBoards(): Record<string, unknown>[] {
-  return enabledSavedBoards(readYamlMapping(portalsConfigPath()), {
+  return readSavedBoardsSnapshot().boards;
+}
+
+/** The saved boards and their workplace policy from one parse of portals.yml. */
+export function readSavedBoardsSnapshot(): SavedBoardsSnapshot {
+  const doc = readYamlMapping(portalsConfigPath());
+  const boards = enabledSavedBoards(doc, {
     coreProviders: coreProviderIds(resolveCodeRoot(process.cwd(), process.env)),
   });
+  if (!doc) return { boards };
+  try {
+    const policy = workplacePolicyConfig(doc) as Record<string, unknown> | undefined;
+    return policy ? { boards, policy } : { boards };
+  } catch (error) {
+    return { boards, policyError: error instanceof Error ? error.message : "location_filter is not valid" };
+  }
 }
 
 export function cleanupTempPortals(file: string): void {

@@ -128,13 +128,20 @@ test("an Explore temp file a dead web process left is reclaimed, a live one's ne
     live: exploreTempName(uuid, live),
     own: exploreTempName(uuid),
     legacy: `career-ops-explore-${uuid}.yml`,
+    // A legacy name whose UUID starts with eight digits: not a pid.
+    legacyDigits: "career-ops-explore-12345678-9abc-4def-8123-456789abcdef.yml",
     other: "career-ops-explore-date-test-abc",
   };
   for (const name of Object.values(names)) writeFileSync(join(dir, name), "x");
   reapAbandonedExploreFiles(dir, (pid) => pid === live);
-  assert.deepEqual(readdirSync(dir).sort(), [names.legacy, names.live, names.other, names.own].sort());
+  assert.deepEqual(readdirSync(dir).sort(), [names.legacy, names.legacyDigits, names.live, names.other, names.own].sort());
   assert.equal(names.own, `career-ops-explore-${process.pid}-${uuid}.yml`);
   reapAbandonedExploreFiles(join(dir, "missing")); // not an error
+  // The real liveness check fails closed: a pid process.kill cannot even take is kept.
+  const huge = exploreTempName(uuid, 99999999999);
+  writeFileSync(join(dir, huge), "x");
+  reapAbandonedExploreFiles(dir);
+  assert.ok(readdirSync(dir).includes(huge), "only ESRCH proves a process is gone");
 });
 
 test("the scan.mjs flags always include --dry-run and --json", () => {
@@ -399,10 +406,10 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   const scan = readFileSync(join(SRC, "lib/core/scan.ts"), "utf8");
   assert.match(route, /runExploreDiscovery\(filters, .*\{ signal: abort\.signal \}\)/);
   assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays, cutoffMs\)/, "the saved-boards child takes its flags, and the exact cutoff, from savedBoardsArgs");
-  assert.match(scan, /const savedRun = runSavedBoards\(filters, boards, onEvent, signal\)\.then\(\(run\) => \{\n    for \(const o of run\.offers\) emit\(o\);/, "saved-board offers go out when their scan finishes");
+  assert.match(scan, /const savedRun = runSavedBoards\(filters, saved, onEvent, signal\)\.then\(\(run\) => \{\n    for \(const o of run\.offers\) emit\(o\);/, "saved-board offers go out when their scan finishes");
   assert.match(scan, /Promise\.all\(\[ats, savedRun\]\)/, "both sources run side by side");
   // A request the browser left stops the ATS children too, not only the saved-boards child.
-  assert.match(scan, /if \(!boards\.length\) return runDiscovery\(filters, onEvent, signal\);/);
+  assert.match(scan, /if \(!saved\?\.boards\.length\) return runDiscovery\(filters, onEvent, signal\);/);
   assert.match(scan, /\}, signal\)\.catch\(/, "the combined run hands its signal to the ATS run");
   assert.equal((scan.match(/roleTargets, signal\)/g) || []).length, 2, "every ATS child gets the signal");
   // stopChildOn's behaviour is tested in child-stop.test.mjs; each ATS child goes through it.
@@ -418,10 +425,13 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   // A board's own region or facet filter has no receipt marker: the result says it covers the boards as saved.
   const view = readFileSync(join(SRC, "components/explore/explorer-view.tsx"), "utf8");
   assert.match(view, /sources\[SAVED_BOARDS_SOURCE\] \? " " \+ t\("Your saved boards were read as saved in portals\.yml, including any region or filter kept on a board\."\)/);
-  assert.match(scan, /filters\.savedBoards === false \|\| !scannerListsOffers\(\) \? \[\] : readSavedBoards\(\)/);
+  assert.match(scan, /filters\.savedBoards === false \|\| !scannerListsOffers\(\) \? null : readSavedBoardsSnapshot\(\)/);
+  // One read of portals.yml gives the saved-board child both its boards and its policy.
+  assert.match(scan, /tempPortals = writeTempPortals\(filters, saved\);/);
   // The copy holds the user's portals.yml entries; os.tmpdir() can be shared.
   const portals = readFileSync(join(SRC, "lib/core/portals.ts"), "utf8");
-  assert.match(portals, /savedBoardsPortalsYaml\(filters, savedBoards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
+  assert.match(portals, /saved \? savedBoardsPortalsYaml\(filters, saved\.boards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
+  assert.match(portals, /if \(saved\) \{\n    if \(saved\.policyError\) throw new Error\(saved\.policyError\);\n    policy = saved\.policy;/, "with saved boards the policy is the snapshot's, never a second read");
   assert.match(portals, /reapAbandonedExploreFiles\(os\.tmpdir\(\)\);\n  const file = path\.join\(os\.tmpdir\(\), exploreTempName\(randomUUID\(\)\)\);/, "a crashed process's copy is reclaimed before each write");
   assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");
   assert.match(readFileSync(SCAN, "utf8"), /if \(!coreOnly\) await mergeProviderPlugins\(/, "--core-only loads no provider plugin");
