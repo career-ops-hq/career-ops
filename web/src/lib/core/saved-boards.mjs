@@ -137,6 +137,38 @@ export function offersFromReceipt(receipt) {
   return offers;
 }
 
+/** True for a non-empty string, a non-empty array, or any other set value. */
+const isSet = (v) => v != null && v !== "" && !(Array.isArray(v) && v.length === 0);
+
+/**
+ * The saved entries that read only a saved view of their board, one the
+ * receipt does not mark: scan.mjs reports a keyword scope (query_scoped) but
+ * not a location or facet scope, so the board finishes looking complete.
+ *   • amazon: every key of the `amazon:` block is a search parameter, and any
+ *     set one but base_query (reported) and sort narrows the global board;
+ *   • google: the `google:` block (it is how the provider is chosen) always
+ *     applies a location, United States when none is set;
+ *   • beesite: `searchCriteria` pins facets such as the country.
+ * Postings outside such a view never reach Explore's filters.
+ *
+ * @param {Record<string, unknown>[]} entries enabledSavedBoards output.
+ * @returns {string[]} The names of those entries.
+ */
+export function savedViewScopes(entries) {
+  const block = (entry, key) => {
+    const b = /** @type {any} */ (entry)[key];
+    return b && typeof b === "object" && !Array.isArray(b) ? b : null;
+  };
+  return entries
+    .filter((entry) => {
+      const amazon = block(entry, "amazon");
+      if (amazon && Object.entries(amazon).some(([k, v]) => k !== "base_query" && k !== "sort" && isSet(v))) return true;
+      if (block(entry, "google") || entry.provider === "google") return true;
+      return isSet(block(entry, "beesite")?.searchCriteria);
+    })
+    .map((entry) => String(entry.name));
+}
+
 /** The receipt error scan.mjs adds when a local parser failed and the API
  *  fallback then read the board: that board was read. */
 const RECOVERED_BY_FALLBACK = /^local parser failed, used API fallback/;
@@ -158,13 +190,16 @@ const UNRESOLVED = /^unknown provider:/;
  *     (`unverified_zero`). A board that answered with no postings is `empty`;
  *   • a board read only through its own saved keyword queries
  *     (`query_scoped`, e.g. Amazon's base_query): postings outside that slice
- *     never reached Explore's filters. It was read, so it is not unreachable.
+ *     never reached Explore's filters. It was read, so it is not unreachable;
+ *   • a board read only through a saved location or facet view (scopedViews,
+ *     from savedViewScopes), which the receipt does not mark.
  * `unreachable` counts every board that was not read.
  *
  * @param {unknown} receipt
+ * @param {{ scopedViews?: string[] }} [opts]
  * @returns {{ companiesScanned: number, unreachable: number, incomplete: boolean }}
  */
-export function savedBoardsCoverage(receipt) {
+export function savedBoardsCoverage(receipt, { scopedViews = [] } = {}) {
   const r = /** @type {any} */ (receipt && typeof receipt === "object" ? receipt : {});
   const count = (key) => (Array.isArray(r[key]) ? r[key].length : 0);
   const scanned = typeof r.scanned === "number" && r.scanned > 0 ? r.scanned : 0;
@@ -182,7 +217,7 @@ export function savedBoardsCoverage(receipt) {
   return {
     companiesScanned: scanned,
     unreachable,
-    incomplete: unreachable > 0 || partlyRead > 0 || count("query_scoped") > 0,
+    incomplete: unreachable > 0 || partlyRead > 0 || count("query_scoped") > 0 || scopedViews.length > 0,
   };
 }
 
