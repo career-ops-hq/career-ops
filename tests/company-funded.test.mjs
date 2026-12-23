@@ -92,6 +92,8 @@ try {
     ['Acme triples revenue and raises up to $20M', '$20M'],
     ['Acme raises Series A as revenue grows thanks to $20M investment', '$20M'],
     ['Acme raises Series A as revenue grows then announces funding of up to $20M', '$20M'],
+    ['Acme raises Series A as revenue then grows to $50M', ''],
+    ['Acme closes Series A as its ARR has then jumped past $50M', ''],
     // A period or comma after the figure ends its clause, and is not part of it.
     ['Acme raises $10,000,000. Valuation hits $100M', '$10,000,000'],
     ['Acme raises $10,000,000, valuation hits $100M', '$10,000,000'],
