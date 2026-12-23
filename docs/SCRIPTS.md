@@ -617,7 +617,7 @@ Log line format (TSV, one per line, `#`-prefixed lines are comments; for `report
 
 ## company-history
 
-Read-only per-company evidence-card aggregator. Joins `data/applications.md` (tracker), `data/follow-ups.md`, and `data/scan-history.tsv` per company (and a `funnel-velocity.mjs` status-log source, loaded defensively via dynamic `import()` — probed for optional applied-date/median helpers and degrading to `false` when they are absent). Companies are joined on a normalized key (`normalizeCompany`); rows whose company normalizes to an empty key (e.g. non-Latin names that strip to nothing) are never merged into another company's card — they are excluded and counted in `dataQuality.unjoinable` instead.
+Read-only per-company evidence-card aggregator. Joins `data/applications.md` (tracker), `data/follow-ups.md`, `data/scan-history.tsv` and `status-log.tsv` per company. The days since an application count from the applied date in the row's notes, else the one in `status-log.tsv`, else the row's evaluation date; `dateBasis` on each fact says which. Companies are joined on a normalized key (`normalizeCompany`); rows whose company normalizes to an empty key (e.g. non-Latin names that strip to nothing) are never merged into another company's card — they are excluded and counted in `dataQuality.unjoinable` instead.
 
 Each card covers two independent fact axes, never combined into a single verdict:
 
@@ -638,7 +638,7 @@ node company-history.mjs --self-test
 
 Default silence window: `templates/benchmarks.yml` `days_first_response.range_days[1] * 2` when that file exists, else `28` days.
 
-**Exit codes:** `0` success, including empty/no-data runs (a missing tracker, follow-ups, or scan-history source degrades gracefully rather than failing), `1` unrecognized CLI flag or an unexpected runtime error.
+**Exit codes:** `0` success, including empty/no-data runs (a missing tracker, follow-ups, scan-history, or status-log source degrades gracefully rather than failing), `1` unrecognized CLI flag or an unexpected runtime error.
 
 ---
 
@@ -2100,6 +2100,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node agent-inbox.mjs resolve <n> [--expect "..."] [--result "..."]` | Tick item `n` and stamp a one-line result; `--expect` aborts unless the item contains that substring |
 | `node generate-latex.mjs <input.tex> [output.pdf] [--compile-only] [--source <path>] [--skip-fact-check] [--help]` | Fact-check, validate and compile a generated `.tex` CV via tectonic or pdflatex. The CV fact gate runs first whenever the data root has a `cv.md`, and a blocked document is not compiled; `--source` adds an evidence file (repeatable; `latex-tex` passes the user's own `.tex`). `--compile-only` skips career-ops template validation so a user-owned `.tex` compiles as-is (`latex-tex` mode) |
 | `node install-latex-engine.mjs [--check] [--force] [--json] [--help]` | Opt-in local LaTeX engine: downloads a pinned tectonic release for this platform, verifies its SHA-256 before extracting, and places it in the repo root (gitignored) where `generate-latex.mjs` looks first. Downloads are bounded by a timeout and a size cap. No-op when tectonic is already available (a pdflatex-only host still gets tectonic, which the CJK template needs); `--check` never downloads |
+| `node warm-latex-cache.mjs [--check] [--json] [--help]` | Prepares the LaTeX engine before the template checks: builds a probe CV from `lib/latex-bundle.mjs` for each template the engine can render (standard, plus CJK for tectonic), compiles it through `generate-latex.mjs` with the setup budget (`LATEX_SETUP_TIMEOUT_MS`, 10 minutes), and leaves the engine's TeX bundle cache filled. A failure is reported as the template, the network, a timeout, or neither, so a stalled bundle download is not read as a broken template. `--check` reports the plan and compiles nothing. CI runs it in the `Browser and LaTeX suites` job before `test-all.mjs --needs browser,latex` (#8904) |
 | `node classify-tier.mjs` | Classify a job title into intern / entry / mid / senior |
 | `node validate-template-pack.mjs <pack-dir>` | Structural gate for a template pack: `pack.json` shape, declared files and previews inside the pack, placeholders, `renderLint` (any finding fails) and `atsLint` for a template that claims `ats: true` |
 | `node ats-payload.mjs <payload.json> [--summary]` | ATS payload transform: folds `competencies[]` into `skills[]` (one safe, idempotent transform) and reports three judgement calls it deliberately does not apply. Payload on stdout, findings on stderr |
