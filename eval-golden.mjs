@@ -124,20 +124,40 @@ function fixtureModelId(m) {
 // Read the verdict the way the evaluators read it.
 // ---------------------------------------------------------------------------
 
+const SUMMARY_BLOCK_RE = /---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/;
+const THINK_CLOSE_RE = /<\/think(?:ing)?>/gi;
+const THINK_OPEN_RE = /^[ \t]*<think(?:ing)?>/im;
+// Reasoning that is closed again, or runs to the end.
+const THINK_RE = /^[ \t]*<think(?:ing)?>[\s\S]*?(?:<\/think(?:ing)?>|$(?![\s\S]))/gim;
+// A tag the text only shows: "I end with `</think>`".
+const QUOTED_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`/gi;
+
 /**
- * Cut a reasoning model's thinking from a run's output.
+ * Find the summary block of the model's answer in a run's output.
  *
- * openai-eval prints it above the answer, in <think> tags. Reasoning often
- * drafts a summary block, and graded on a draft a model could pass with a wrong
- * answer or fail with a right one.
+ * openai-eval prints a reasoning model's thinking above the answer, in <think>
+ * tags. Reasoning often drafts a block, and graded on a draft a model could
+ * pass with a wrong answer or fail with a right one.
+ *
+ * The answer follows the last closing tag that still has a block behind it, so
+ * a tag the answer mentions after its block hides nothing. Without one, the
+ * answer can stand in front of the reasoning: a stream may end with more of it.
  *
  * @param {string} text - Output of openai-eval.mjs, or a recorded fixture.
- * @returns {string} What follows the reasoning, or what precedes it when it never ends.
+ * @returns {string} The block with its markers, or '' when the answer has none.
  */
-function answerOf(text) {
-  const close = [...text.matchAll(/<\/think(?:ing)?>/gi)].at(-1);
-  const rest = close ? text.slice(close.index + close[0].length) : text;
-  return rest.replace(/^[ \t]*<think(?:ing)?>[\s\S]*/im, '');
+function answerBlock(text) {
+  const shown = text.replace(QUOTED_TAG_RE, '');
+  const parts = [...shown.matchAll(THINK_CLOSE_RE)].reverse().map((m) => shown.slice(m.index + m[0].length));
+  const open = shown.search(THINK_OPEN_RE);
+  // With a closing tag and no opening one, what comes first is the reasoning.
+  if (open >= 0) parts.push(shown.slice(0, open));
+  else if (parts.length === 0) parts.push(shown);
+  for (const part of parts) {
+    const block = SUMMARY_BLOCK_RE.exec(part.replace(THINK_RE, ''));
+    if (block) return block[0];
+  }
+  return '';
 }
 
 /**
@@ -150,12 +170,13 @@ function answerOf(text) {
  * @returns {{score: number, archetype: string, expectFailures: string}} Parsed
  *   score/archetype; score is NaN and archetype is "unknown" when the block is
  *   missing or malformed. expectFailures is the case's failed objective checks
- *   (evals/record-claude.mjs fixtures), empty when none or not recorded.
+ *   (evals/record-claude.mjs fixtures), empty when none or not recorded. It is
+ *   read from the same block: the text around it is not part of the fixture.
  */
 function parseSummary(text) {
-  const answer = answerOf(text);
-  const summary = parseScoreSummary(answer);
-  const expect = /^EXPECT_FAILURES:[ \t]*(.+)$/m.exec(answer)?.[1].trim() ?? '';
+  const block = answerBlock(text);
+  const summary = parseScoreSummary(block);
+  const expect = /^EXPECT_FAILURES:[ \t]*(.+)$/m.exec(block)?.[1].trim() ?? '';
   return {
     score:     parseFloat(summary?.score),
     archetype: (summary?.archetype || 'unknown').toLowerCase(),

@@ -62,6 +62,8 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['bold values', block('4.4', LABEL.archetype, (key, value) => `${key}: **${value}**`)],
     ['a wrong draft in the reasoning field', RIGHT, `Draft:\n${WRONG}\nNo, it builds agents.`],
     ['a wrong draft in <think> tags', `<think>\n${WRONG}\nNo.\n</think>\n\n${RIGHT}`],
+    ['a closing tag the answer mentions', `${RIGHT}\n\nSome models end with </think> here.`, `Draft:\n${WRONG}`],
+    ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
   const { status, out } = grade(replies);
   replies.forEach(([name], i) => assert.match(out, new RegExp(`✅ case-${i}: .*score 4\\.4 vs 4\\.4`), `${name}\n${out}`));
@@ -74,8 +76,32 @@ test('a draft in the reasoning is not the verdict', () => {
     ['the same, in <think> tags', `<think>\n${RIGHT}\nNo.\n</think>\n\n${WRONG}`],
     ['no block in the answer', 'The role is a good match.', `Draft:\n${RIGHT}`],
     ['reasoning that never ends', `<think>\n${RIGHT}`],
+    ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
+    ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
   ]);
   assert.doesNotMatch(out, /✅ case-|\(match\)/, out);
   assert.match(out, /archetype agreement : 0%/, out);
   assert.equal(status, 1, out);
+});
+
+test('the failed checks of a recorded case are read from its block', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-golden-'));
+  try {
+    for (const sub of ['golden', 'fixtures']) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, 'golden', 'case-0.json'), JSON.stringify({ id: 'case-0', jd: 'Acme needs an engineer.', label: LABEL }));
+    const replay = (fixture) => {
+      writeFileSync(join(dir, 'fixtures', 'case-0__test-model.txt'), fixture);
+      const run = spawnSync(NODE, [join(ROOT, 'eval-golden.mjs'), '--replay', '--model', 'test-model', '--golden', join(dir, 'golden')],
+        { cwd: dir, encoding: 'utf8', timeout: 60000 });
+      return { status: run.status, out: run.stdout + run.stderr };
+    };
+    const recorded = (value) => RIGHT.replace('---END_SUMMARY---', `EXPECT_FAILURES: ${value}\n---END_SUMMARY---`);
+    const failed = replay(`EXPECT_FAILURES: none\n\n${recorded('no archived posting')}`);
+    assert.equal(failed.status, 1, failed.out);
+    assert.match(failed.out, /1 case\(s\) failed/);
+    const passed = replay(`EXPECT_FAILURES: no archived posting\n\n${recorded('none')}`);
+    assert.equal(passed.status, 0, passed.out);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
