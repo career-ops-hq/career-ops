@@ -58,8 +58,8 @@ function foldForMatch(text) {
   let index = 0;
   for (const char of text) {
     const plain = char.normalize('NFD')
+      .replace(/\p{DI}/gu, HIDDEN) // first: U+034F is in the range of the accents too
       .replace(/[\u0300-\u036f]/g, '')
-      .replace(/\p{DI}/gu, HIDDEN)
       .replace(/[\u0141\u0142]/g, 'l') // "ł" has no decomposed form
       .replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'")
       .replace(/[\u2010-\u2015\u2212]/g, '-');
@@ -210,10 +210,13 @@ function buildRules(profileYmlText) {
   }
 
   // A hidden character may stand inside a word of the name, or between two words in place of the
-  // space. A name of nothing else has no words, and an empty pattern would match everywhere.
-  const words = (name ?? '').split(/\s+/).map((word) => foldForMatch(word).text.replaceAll(HIDDEN, '')).filter(Boolean);
+  // space. Where the profile's own name has one ("Jane\ufeffDoe", "Ja\ufeffne"), it can be either.
+  // A name of nothing else has no words, and an empty pattern would match everywhere.
+  const words = foldForMatch(name ?? '').text.split(/\s+/)
+    .map((word) => word.split(HIDDEN).filter(Boolean)).filter((pieces) => pieces.length);
   if (words.length) {
-    const parts = words.map((word) => [...word].map(escapeRegex).join(`${HIDDEN}*`)).join(`[\\s${HIDDEN}]+`);
+    const letters = (piece) => [...piece].map(escapeRegex).join(`${HIDDEN}*`);
+    const parts = words.map((pieces) => pieces.map(letters).join(`[\\s${HIDDEN}]*`)).join(`[\\s${HIDDEN}]+`);
     rules.push({
       kind: 'name',
       placeholder: PLACEHOLDERS.name,
