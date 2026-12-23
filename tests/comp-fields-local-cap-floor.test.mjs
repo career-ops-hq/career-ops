@@ -112,3 +112,18 @@ test('a removed schedule does not hide the figure from the pay period', () => {
   const p = parseCompText('$1,000 40 hours per week a week');
   assert.deepEqual([p.min, p.max, p.period], [52000, 52000, 'year']);
 });
+
+test('a removed schedule does not hide "pcm" from the period', () => {
+  // "£2,500 40 hours per week pcm": the schedule's sentinel must not stop the
+  // trailing "pcm" from naming monthly pay, so the figure is 2,500 x 12 = 30,000.
+  const p = parseCompText('£2,500 40 hours per week pcm');
+  assert.deepEqual([p.min, p.max, p.currency, p.statedPeriod], [30000, 30000, 'GBP', 'month']);
+});
+
+test('a period word between the cue and the figure breaks the cue', () => {
+  // "ab monthly 5.000 €": "monthly" stands between "ab" and the figure, so
+  // "ab" is not a floor cue here; the same word still names the period.
+  assert.deepEqual(flat('ab monthly 5.000 €'), [60000, 60000, 'EUR', false, false]);
+  // Without a word in between the cue still reads.
+  assert.deepEqual(flat('ab 5.000 € monatlich'), [60000, null, 'EUR', false, true]);
+});
