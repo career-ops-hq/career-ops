@@ -35,12 +35,12 @@ test('English keeps its rate, punctuation and symbols included', () => {
   assert.equal(estimateTokens('Caf\u00e9'), 2);
 });
 
-test('a character outside the basic plane counts once', () => {
-  // U+20000 is a Han character and U+10400 a letter; each is two UTF-16 units.
-  assert.equal(estimateTokens('\u{20000}'.repeat(100)), 100);
-  assert.equal(estimateTokens('\u{10400}'.repeat(100)), 50);
-  // A musical symbol, neither a letter nor an emoji.
-  assert.equal(estimateTokens('\u{1d11e}'.repeat(100)), 25);
+test('a character outside the basic plane is one token, not two UTF-16 units', () => {
+  // A Han character, a Deseret letter, a musical symbol, and a letter from the bold alphabet
+  // that some postings use for headings. Qwen2.5 needs a token or more for each.
+  for (const char of ['\u{20000}', '\u{10400}', '\u{1d11e}', '\u{1d5d4}']) {
+    assert.equal(estimateTokens(char.repeat(100)), 100, char);
+  }
 });
 
 test('an emoji and the Japanese length mark are a token each', () => {
