@@ -229,6 +229,19 @@ test("the AI drive passes on what attaching the CV did to the page", async () =>
   }
 });
 
+test("an AI drive that stopped on a page that cannot be blocked says so, on the way to a form too", async () => {
+  const driveResult = { reached: false, turns: 1, reason: "unblockable", steps: [], unblockable: true };
+  resetFixture({ driveResult });
+  const filled = (await postDrive({ answers: [] })).find((event) => event.t === "done");
+  assert.equal(filled.filled, false);
+  assert.deepEqual(filled.gaps.map((gap) => gap.code), ["submit-unblockable"]);
+
+  resetFixture({ driveResult });
+  const reaching = (await postDrive({ goal: "reach" })).find((event) => event.t === "error");
+  assert.equal(reaching.message, fillIssue("submit-unblockable").message);
+  assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
+});
+
 test("no message about a form that submits itself claims more than is known", () => {
   assert.match(fillIssue("page-moved").message, /may already have been sent/);
   for (const code of ["submit-stopped", "submit-held", "submit-unblockable", "page-moved", "fill-ended"]) {

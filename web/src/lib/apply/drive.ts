@@ -34,8 +34,9 @@ export type { DriveStep };
 
 // unsupported: the page moved onto a refused host (Workday, iCIMS, UKG or
 // apply.handoff_hosts); the drive stopped there and its window is closed.
-// held: the page was still trying to submit when the drive ended, so it is blocked.
-export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string }; held?: boolean };
+// held: the page was still trying to submit when the drive ended, or could not be
+// read, so it is blocked. unblockable: it could not be blocked, so the drive stopped.
+export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string }; held?: boolean; unblockable?: boolean };
 
 /** Controls tagged per turn. The planner reads every one of them. */
 const MAX_REFS = 70;
@@ -347,6 +348,8 @@ Reply ONE action JSON.`;
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };
     steps.push(s);
     emit(s);
+    // Every later action would be refused for the same reason.
+    if (refusal === "unblockable") return { reached: false, turns: turn, reason: "unblockable", steps, unblockable: true };
   }
   const refusedAtEnd = await stopIfRefused(budget);
   if (refusedAtEnd) return refusedAtEnd;

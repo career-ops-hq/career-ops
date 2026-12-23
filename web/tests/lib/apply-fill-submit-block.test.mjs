@@ -60,12 +60,20 @@ const WHEN_COMPLETE = (once) => `<script>let sent = false; setInterval(() => {
 
 /** Replaces the page with a new form and presses its button, all in one handler. The
  *  rewrite drops every listener on the window. */
-const REWRITE = (method = "post", within = false) => {
+const REWRITE = ({ attributes = `method="post"`, within = false, by = "open and write" } = {}) => {
   const press = "document.getElementById('send').click()";
-  const fresh = `<form method="${method}" action="/sent"><input name="name" aria-label="Full name"><button id="send">Send</button></form>`;
+  const fresh = `<form ${attributes} action="/sent"><input name="name" aria-label="Full name"><button id="send">Send</button></form>`;
+  const page = `${JSON.stringify(fresh)}${within ? ` + "<script>${press}<" + "/script>"` : ""}`;
+  // A write to a finished page opens it by itself.
+  const rewrites = {
+    "open and write": `document.open(); document.write(${page});`,
+    write: `document.write(${page});`,
+    writeln: `document.writeln(${page});`,
+    "the prototype's write": `Document.prototype.write.call(document, ${page});`,
+    "open and the DOM": `document.open(); document.append(document.createElement("html")); document.documentElement.innerHTML = ${page};`,
+  };
   return `<script>function rewrite() {
-    document.open();
-    document.write(${JSON.stringify(fresh)}${within ? ` + "<script>${press}<" + "/script>"` : ""});
+    ${rewrites[by]}
     document.close();
     ${within ? "" : press}
   }</script>`;
@@ -93,7 +101,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
   const pdf = join(root, "cv-fixture.pdf");
   writeFileSync(pdf, "%PDF-1.4\nfictional fixture\n");
 
-  async function open(body, { action = "/sent", framed = false } = {}) {
+  async function open(body, { action = "/sent", framed = false, headers = {} } = {}) {
     const context = await browser.newContext();
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -103,11 +111,12 @@ test("a form that submits itself during a fill is not sent, and the human can st
     const started = new Promise((resolve) => { typed = resolve; });
     await page.exposeFunction("firstAnswer", () => typed());
     const form = `<!doctype html><title>Fictional application</title><form method="post" action="${action}">${body}<button id="send">Send</button></form>`;
-    await page.route("**/*", (route) => {
+    await context.route("**/*", (route) => {
+      if (route.request().url().endsWith(".js")) return route.fulfill({ contentType: "text/javascript", body: `document.write("gone")` });
       const post = route.request().method() === "POST";
       if (post) seen.posts++;
       const outer = framed && !route.request().url().endsWith("/inner");
-      return route.fulfill({ contentType: "text/html", body: post ? "received" : outer ? `<iframe src="/inner" width="700" height="500"></iframe>` : form });
+      return route.fulfill({ contentType: "text/html", headers, body: post ? "received" : outer ? `<iframe src="/inner" width="700" height="500"></iframe>` : form });
     });
     await page.goto("https://jobs.example.test/form", { waitUntil: "networkidle" });
     const frame = framed ? page.frames().find((f) => f.url().endsWith("/inner")) : page.mainFrame();
@@ -202,27 +211,107 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
-  for (const [how, within] of [["presses the new button", false], ["whose own script presses the new button", true]]) {
+  const ownRequest = `onsubmit="event.preventDefault(); fetch('/sent', { method: 'POST' })"`;
+  for (const [how, options] of [
+    ["presses the new button", {}],
+    ["presses it from the new page's own script", { within: true }],
+    ["sends it with its own request", { attributes: ownRequest }],
+    ["sends it with its own request from the new page's own script", { attributes: ownRequest, within: true }],
+    ["sends it to a new window", { attributes: `method="post" target="_blank"` }],
+    ["was only written, then sends it with its own request", { by: "write", attributes: ownRequest }],
+    ["was only written, and presses it from the new page's own script", { by: "write", within: true }],
+    ["was written with writeln, then sends it with its own request", { by: "writeln", attributes: ownRequest }],
+    ["was written through the prototype, then sends it with its own request", { by: "the prototype's write", attributes: ownRequest }],
+    ["was opened and built by hand, then sends it with its own request", { by: "open and the DOM", attributes: ownRequest }],
+  ]) {
     add(`a form that rewrites itself during a fill and ${how} is not sent`, async () => {
-      const form = await open(NAME + NOTICE("rewrite()") + REWRITE("post", within));
+      const form = await open(NAME + NOTICE("rewrite()") + REWRITE(options));
       const result = await form.post();
       await form.page.waitForTimeout(700);
       assert.equal(form.seen.posts, 0);
       assert.equal(await form.frame.locator("[name=notice]").count(), 0, "it did rewrite itself");
       assert.ok(codes(result).includes("submit-stopped"), JSON.stringify(codes(result)));
       assert.equal(result.handedOff, true);
-      await form.humanSubmits(form.pressesSend);
+      // Only the navigation listener sees the last one, and Playwright's own click then waits.
+      if (!options.attributes?.includes("_blank")) await form.humanSubmits(form.pressesSend);
       await form.close();
     });
   }
 
+  add("a page that sends itself with a submit() it saved earlier is stopped", async () => {
+    const form = await open(`${NAME + NOTICE("saved.call(this.form)")}<script>const saved = HTMLFormElement.prototype.submit</script>`);
+    const result = await form.post();
+    await form.page.waitForTimeout(700);
+    assert.equal(form.seen.posts, 0);
+    assert.ok(codes(result).includes("submit-stopped"), JSON.stringify(codes(result)));
+    await form.humanSubmits(form.pressesSend);
+    await form.close();
+  });
+
+  for (const [when, body] of [
+    ["from the start", `${NAME + NOTICE() + CITY}<script>var navigation = { open: true }</script>`],
+    ["during the fill", NAME + NOTICE("window.navigation = { open: true }") + CITY],
+  ]) {
+    add(`a page with its own "navigation" ${when} is filled, and the human can send it`, async () => {
+      const form = await open(body);
+      const result = await form.post();
+      assert.deepEqual(result.issues, []);
+      assert.ok(result.steps.every((step) => step.ok));
+      assert.equal(result.handedOff, true);
+      await form.humanSubmits();
+      await form.close();
+    });
+  }
+
+  // What a page did natively with these it still does while it is filled.
+  const wrote = (more) => `<p id="log"></p>${NAME + NOTICE("wrote()") + CITY}<script>function wrote() { ${more} }</script>`;
+  for (const [name, body, logged, headers] of [
+    ["a write that the page's own policy refuses", wrote("try { document.write('<img>'); } catch (error) { log.textContent = error.name; }"), "TypeError", { "Content-Security-Policy": "require-trusted-types-for 'script'" }],
+    ["a write that throws", wrote("try { document.write(Symbol()); } catch (error) { log.textContent = error.name; }"), "TypeError"],
+    ["a write of the page's own", `${wrote("document.write('one')")}<script>document.write = (text) => { log.textContent += text; };</script>`, "one"],
+    ["a write of the page's own that it locked", `${wrote("document.write('one')")}<script>Object.defineProperty(document, "write", { value: (text) => { log.textContent += text; } });</script>`, "one"],
+    ["an element that hides document.open", `<img name="open">${wrote("log.textContent = typeof document.open")}`, "object"],
+  ]) {
+    add(`${name} works as it does without the block`, async () => {
+      const form = await open(body, { headers });
+      const result = await form.post();
+      assert.deepEqual(result.issues, []);
+      assert.equal(await form.frame.evaluate(() => document.getElementById("log").textContent), logged);
+      assert.equal(result.handedOff, true);
+      await form.humanSubmits();
+      await form.close();
+    });
+  }
+
+  add("a write the browser ignores still leaves the form alone", async () => {
+    // A script loaded from a file cannot replace a finished page with write().
+    const form = await open(NAME + NOTICE("document.head.append(Object.assign(document.createElement('script'), { src: '/late.js' }))") + CITY);
+    const loaded = form.page.waitForResponse("**/late.js", SLOW);
+    const result = await form.post();
+    await loaded;
+    assert.deepEqual(result.issues, []);
+    assert.equal(await form.frame.inputValue("[name=city]"), "Springfield");
+    await form.close();
+  });
+
+  add("the page gets its own functions back", async () => {
+    const form = await open(NAME);
+    const own = () => form.page.evaluate(() => [Document.prototype.open, document.write, document.writeln, HTMLFormElement.prototype.submit, HTMLFormElement.prototype.requestSubmit].map((fn) => /native code/.test(fn)));
+    await form.page.evaluate(armSubmitBlock, null);
+    assert.deepEqual(await own(), [false, false, false, false, false]);
+    await form.page.evaluate(() => window.__coSubmitBlock.release());
+    assert.deepEqual(await own(), [true, true, true, true, true]);
+    assert.equal(await form.page.evaluate(() => "__coSubmitBlock" in window || Object.hasOwn(document, "write")), false);
+    await form.close();
+  });
+
   add("a rewritten form that sends its answers in the address is not sent either", async () => {
-    const form = await open(NAME + NOTICE("rewrite()") + REWRITE("get"));
+    const form = await open(NAME + NOTICE("rewrite()") + REWRITE({ attributes: `method="get"` }));
     const result = await form.fill();
     await form.page.waitForTimeout(700);
     assert.equal(new URL(form.page.url()).pathname, "/form");
     assert.ok(codes(result).includes("submit-stopped"), JSON.stringify(codes(result)));
-    await Promise.all([form.page.waitForRequest("**/sent*", SLOW), form.pressesSend()]);
+    await Promise.all([form.page.waitForRequest("**/sent*", SLOW), form.frame.click("#send", SLOW)]);
     await form.close();
   });
 
@@ -299,6 +388,20 @@ test("a form that submits itself during a fill is not sent, and the human can st
       assert.equal(await form.frame.inputValue("[name=city]"), "Springfield");
       assert.ok(codes({ issues: done.gaps ?? [] }).includes("page-moved"), JSON.stringify(done));
       assert.equal(done.filled, false, "the human is not told to submit it");
+      await form.close();
+    });
+
+    add("the AI does not go on with a page that cannot be blocked, and says why", async () => {
+      const form = await open(NAME + CITY);
+      await form.page.evaluate(() => Object.freeze(HTMLFormElement.prototype));
+      const { steps, done } = await form.aiFills();
+      assert.equal(await form.frame.inputValue("[name=name]"), "");
+      assert.equal(done.filled, false, JSON.stringify(done));
+      assert.deepEqual(codes({ issues: done.gaps ?? [] }), ["submit-unblockable"]);
+      assert.equal(steps.length, 1, "it stops at the first");
+      assert.equal(steps[0].refusal, "unblockable");
+      assert.doesNotMatch(steps[0].note, /gone/);
+      await form.humanSubmits();
       await form.close();
     });
 
@@ -406,6 +509,16 @@ test("a form that submits itself during a fill is not sent, and the human can st
     const walled = await form.fill();
     assert.deepEqual(codes(walled).sort(), ["login-wall", "page-moved"]);
     assert.equal(walled.navigated, true);
+    await form.close();
+  });
+
+  add("a later fill on a page that moved still says when it stopped a submission", async () => {
+    const form = await open(NAME + NOTICE("location.reload()"));
+    assert.ok(codes(await form.fill()).includes("page-moved"));
+    await form.page.evaluate(() => { document.forms[0].notice.onchange = () => document.forms[0].submit(); });
+    const again = await form.post();
+    assert.equal(form.seen.posts, 0);
+    assert.deepEqual(codes(again).sort(), ["page-moved", "submit-stopped"]);
     await form.close();
   });
 

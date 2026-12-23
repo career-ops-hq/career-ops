@@ -282,10 +282,10 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  during the click, whose default action then submits the form (one button
  *  whose type follows the step, a common React shape). So the page itself refuses:
  *  - a gesture on the watched control once it has become a submit control, and a
- *    click on any form's own submit button, before the page's handlers see it;
+ *    click on any form's own submit button, before the form's handlers see it;
  *  - every submit event, `form.submit()` and `form.requestSubmit()`;
- *  - every navigation a form starts. A page that rewrites itself with
- *    document.open() loses the listeners on its window, but not this one.
+ *  - a navigation of this window that a form started, for a `submit` that the page
+ *    saved before the first action.
  *
  *  The block outlives the action, because a handler can validate first and submit
  *  a moment later. releaseSubmitBlock() lifts it before the human takes over. A
@@ -296,9 +296,15 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  and those can be buttons without a type, which submit unless the page stops them.
  *  Only their click goes through, and the submit event is what refuses.
  *
+ *  A page that rewrites itself loses every listener on its window, so the methods
+ *  that do it, document.open(), write() and writeln(), put these back.
+ *
  *  Not covered, because no form submission passes through here: a handler that
  *  sends the application with its own request from a control that never read as a
- *  submit control.
+ *  submit control, or from a listener it put on the window before the first action;
+ *  a form in another frame or window, and a saved `submit` on a form that targets
+ *  one; and a form that sends itself with its own request or to another window from
+ *  a script inside a write(), or after a rewrite through a method the page saved.
  *
  *  @param {Element | null} el
  *  @param {{ always: RegExp[], inForm: RegExp[] }} [wording] needed with `el` */
@@ -332,8 +338,6 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
     const terms = field.form || el.closest("form") ? [...wording.always, ...wording.inForm] : wording.always;
     return label.split("\n").some((name) => terms.some((rx) => rx.test(name)));
   };
-  const proto = win.HTMLFormElement.prototype;
-  const { submit, requestSubmit } = proto;
   // A stop starts the settling time again: a page that is still trying would
   // submit as soon as the block is off.
   const count = (/** @type {any} */ on) => {
@@ -361,14 +365,36 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
     if (!current) return original.apply(this, args);
     count(current);
   };
-  const heldSubmit = guarded(submit);
-  const heldRequest = guarded(requestSubmit);
+  // A page may have a global of its own called `navigation`.
+  const navigation = win.Navigation && win.navigation instanceof win.Navigation ? win.navigation : null;
   // The last look, for a submission that got past the rest. A link is not one.
   const onNavigate = (/** @type {any} */ event) => {
     const source = event.sourceElement;
     if (event.formData || source instanceof win.HTMLFormElement || (source && submitsForm(source))) stop(event);
   };
   const gesture = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+  // Adding a listener that is still there does nothing.
+  const listen = () => {
+    for (const type of gesture) win.addEventListener(type, onGesture, true);
+    win.addEventListener("submit", stop, true);
+  };
+  // The page's own call runs first and as it is: what it refuses, ignores or throws
+  // stays the browser's business. A new page's scripts run inside it, so until it
+  // returns only the navigation listener is there.
+  const relisting = (/** @type {Function} */ original) => /** @this {unknown} */ function (/** @type {unknown[]} */ ...args) {
+    try {
+      return original.apply(this, args);
+    } finally {
+      win.__coSubmitBlock?.listen();
+    }
+  };
+  const form = win.HTMLFormElement.prototype;
+  // Not the document's own properties: those are the page's, and a form or an
+  // image named "open" hides that method there.
+  const page = win.Document.prototype;
+  /** @type {[any, string, (original: Function) => Function][]} */
+  const wraps = [[form, "submit", guarded], [form, "requestSubmit", guarded], [page, "open", relisting], [page, "write", relisting], [page, "writeln", relisting]];
+  const swaps = wraps.map(([on, name, wrap]) => ({ on, name, original: on[name], held: wrap(on[name]) }));
   const block = {
     stopped: 0,
     // How many of `stopped` an outcome has already reported, and the unreported
@@ -376,27 +402,27 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
     read: 0,
     late,
     actedAt: Date.now(),
+    listen,
     release: () => {
+      // First, since the wrapped methods pass everything on once it is gone.
+      delete win.__coSubmitBlock;
       for (const type of gesture) win.removeEventListener(type, onGesture, true);
       win.removeEventListener("submit", stop, true);
-      win.navigation?.removeEventListener("navigate", onNavigate);
-      if (proto.submit === heldSubmit) proto.submit = submit;
-      if (proto.requestSubmit === heldRequest) proto.requestSubmit = requestSubmit;
-      delete win.__coSubmitBlock;
+      navigation?.removeEventListener("navigate", onNavigate);
+      for (const { on, name, original, held } of swaps) if (on[name] === held) on[name] = original;
     },
   };
   // All of it or none: half a block would not protect the human's application,
   // and one that nobody can find to release would stop the human's own submit.
   win.__coSubmitBlock = block;
   try {
-    for (const type of gesture) win.addEventListener(type, onGesture, true);
-    win.addEventListener("submit", stop, true);
-    win.navigation?.addEventListener("navigate", onNavigate);
+    listen();
+    navigation?.addEventListener("navigate", onNavigate);
     // submit() fires no event at all, so the method itself has to refuse.
-    proto.submit = heldSubmit;
-    proto.requestSubmit = heldRequest;
-    // A frozen prototype ignores the assignment instead of throwing.
-    if (proto.submit !== heldSubmit || proto.requestSubmit !== heldRequest) throw new Error("form submission cannot be blocked on this page");
+    for (const { on, name, held } of swaps) on[name] = held;
+    // A frozen prototype ignores the assignment instead of throwing. A page can be
+    // blocked without the other methods, which only matter if it rewrites itself.
+    if (swaps.some(({ on, name, held }) => on === form && on[name] !== held)) throw new Error("form submission cannot be blocked on this page");
   } catch (error) {
     block.release();
     throw error;
@@ -480,7 +506,14 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
     // A navigation can interrupt a look. The new page has no block, but the
     // navigation may also have been abandoned, so look again. A frame or page that
     // is gone took its block along.
-    const seen = await look().catch(() => (frame.isDetached() || frame.page().isClosed() ? null : undefined));
+    // A page that is busy for good never answers.
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const seen = await Promise.race([
+      look().catch(() => (frame.isDetached() || frame.page().isClosed() ? null : undefined)),
+      new Promise((resolve) => { timer = setTimeout(resolve, giveUp - Date.now(), undefined); }),
+    ]);
+    clearTimeout(timer);
     if (typeof seen?.late === "number") late += seen.late;
     if (seen === null || (seen && !(seen.left > 0))) return { late, held: false };
     const now = Date.now();
@@ -574,8 +607,8 @@ export async function endDrive(page, run) {
  *
  *  @param {import("playwright-core").Page} page
  *  @param {() => Promise<void>} show
- *  @returns {Promise<boolean>} false when the page keeps trying to submit: its block
- *    stays on, and the window is not shown */
+ *  @returns {Promise<boolean>} false when the page keeps trying to submit, or cannot
+ *    be read: its block stays on, and the window is not shown */
 export async function handOver(page, show) {
   HANDOFFS.set(page, (HANDOFFS.get(page) ?? 0) + 1);
   try {
@@ -625,12 +658,12 @@ export async function executeAction(page, frame, act, actionable) {
     // page that cannot be blocked is not acted on, the same as one that cannot be
     // read.
     const armed = handle ? await handle.evaluate(armSubmitBlock, SUBMIT_WORDING).then(() => true, () => false) : false;
-    const now = handle && armed ? await handle.evaluate(factsOf, ref).catch(() => null) : null;
+    const now = handle ? await handle.evaluate(factsOf, ref).catch(() => null) : null;
     const label = now ? snapshotLabel(now) : "";
     // The snapshot stores listedFieldLabel, which can fall through to the
     // placeholder when the raw identity is empty. Compare that same value.
     const identity = now ? listedFieldLabel(now) : "";
-    const target = now && !isSubmitControl(now) ? handle : null;
+    const target = now && armed && !isSubmitControl(now) ? handle : null;
     const expected = act.expected;
     const drifted = !!(expected && now && (
       label !== (expected.label || "")
@@ -640,7 +673,7 @@ export async function executeAction(page, frame, act, actionable) {
       || (expected.identity !== undefined && identity !== expected.identity)
     ));
     if (act.ref !== undefined && !target) {
-      // Three different refusals, told apart: only one of them is the guard
+      // Four different refusals, told apart: only one of them is the guard
       // doing its job, and a UI that calls a vanished element a submit button
       // teaches the user to distrust the message that matters.
       const named = String(act.ref).slice(0, 24);
@@ -652,6 +685,10 @@ export async function executeAction(page, frame, act, actionable) {
         refusal = "gone";
         note = "element gone";
         detail = `blocked ref ${named} (gone)`;
+      } else if (!armed) {
+        refusal = "unblockable";
+        note = "left alone, because this page can't be blocked from submitting itself";
+        detail = `blocked ref ${named} (page not blockable)`;
       } else {
         refusal = "submit-control";
         note = "refused to click a submit control (the human submits)";

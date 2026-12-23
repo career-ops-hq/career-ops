@@ -665,7 +665,7 @@ describe("the streamed drive refuses a listed host", { concurrency: 1 }, () => {
     const hit = { vendor: "handoff", label: "gupy.io", postingUrl: LISTED };
     let checks = 0;
     const refused = async () => (++checks > 1 ? hit : null);
-    const frame = { url: () => "https://careers.acme.test/jobs/1", evaluate: async () => { throw new Error("document is not defined"); } };
+    const frame = { url: () => "https://careers.acme.test/jobs/1", evaluate: async () => { throw new Error("document is not defined"); }, isDetached: () => true };
     const page = {
       url: () => "https://careers.acme.test/jobs/1",
       title: async () => "Acme role",

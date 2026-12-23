@@ -39,6 +39,7 @@ const FILLABLE = new Set(["", "text", "email", "tel", "url", "search", "number",
 class FakeWindow {
   constructor() {
     this.listeners = [];
+    this.Document = class { open() {} write() {} writeln() {} };
     this.HTMLFormElement = class {
       submit() { this.submits++; }
       requestSubmit() { this.submits++; }
@@ -390,7 +391,7 @@ test("a page that cannot be blocked is not acted on", async () => {
   const outcome = await act(page, { action: "click", ref: page.ref("next") });
 
   // Then nothing is clicked unprotected
-  assert.equal(outcome.refusal, "gone");
+  assert.equal(outcome.refusal, "unblockable");
   assertUntouched(page);
 });
 
@@ -404,7 +405,7 @@ test("a block that only half fits is taken off again, so the human can submit", 
   const outcome = await act(page, { action: "click", ref: page.ref("next") });
 
   // Then nothing is clicked, and no listener is left to swallow a submit
-  assert.equal(outcome.refusal, "gone");
+  assert.equal(outcome.refusal, "unblockable");
   assertUntouched(page);
   assert.deepEqual(page.window.listeners, []);
   assert.equal(page.window.__coSubmitBlock, undefined);
@@ -478,6 +479,18 @@ test("a page that cannot be looked at is not counted as unblocked", async (t) =>
   // A frame that is gone took its block along
   assert.equal((await releaseSubmitBlock({ ...frame, isDetached: () => true }, 0)).held, false);
   assert.equal((await releaseSubmitBlock({ ...frame, page: () => ({ isClosed: () => true }) }, 0)).held, false);
+});
+
+test("a page that never answers does not keep the cleanup waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const releasing = releaseSubmitBlock({ evaluate: () => new Promise(() => {}), isDetached: () => false, page: () => ({ isClosed: () => false }) });
+  let outcome;
+  releasing.then((result) => { outcome = result; });
+  for (let second = 0; second < 12 && !outcome; second++) {
+    t.mock.timers.tick(1000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(outcome, { late: 0, held: true });
 });
 
 test("a submit kept from an earlier action is stopped during a later one, and works after the release", async () => {

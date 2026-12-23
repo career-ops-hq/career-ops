@@ -80,6 +80,7 @@ export async function POST(req: Request) {
           // What the person has to know about the page, however the drive ended.
           const aboutPage: ApplyIssue[] = [
             ...(s.moved ? [fillIssue("page-moved")] : []),
+            ...(result.unblockable ? [fillIssue("submit-unblockable")] : []),
             ...(result.held ? [fillIssue("submit-held")] : []),
           ];
           // Open the window only when required screening answers have values and a claimed résumé file landed.
@@ -181,6 +182,10 @@ export async function POST(req: Request) {
             emit({ t: "done", reached: true, turns: result.turns, title: fin.title, fields: fin.fields, issues: fin.issues });
             return;
           }
+        }
+        if (result.unblockable) {
+          emit({ t: "error", reason: result.reason, message: fillIssue("submit-unblockable").message });
+          return;
         }
         // Didn't reach a real form → classify why for a clear message.
         const why = await classifyEmpty(page, s.url).catch(() => ({ message: "Couldn't reach a fillable form on this page." }));
