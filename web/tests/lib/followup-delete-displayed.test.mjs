@@ -55,6 +55,17 @@ test("the same application's new entry is not the old one either", async () => {
   assert.equal((await removeFrom(stale)).status, 409);
 });
 
+test("a new entry that differs only in company or role is not the old one", async () => {
+  for (const other of [{ company: "Harbor Works" }, { role: "Senior Analyst" }]) {
+    writeFileSync(log, HEAD + FIRST + LAST);
+    const stale = shown(2);
+    await removeFrom(stale);
+    await send(POST, { ...stale, ...other });
+    assert.equal((await removeFrom(stale)).status, 409);
+    assert.equal((await removeFrom(shown(2))).status, 200);
+  }
+});
+
 test("every row the page can show can be removed from it", async () => {
   const rows = [
     "| 3 | 7 | 2026-11-09 | Harbor Labs | Analyst | Email | sam@example.com | a / b |",
@@ -63,9 +74,10 @@ test("every row the page can show can be removed from it", async () => {
     "| 6 | 7 | 2026-11-12 | Harbor Labs | Analyst | Email | no notes cell |",
     "| 07 | 7 | 2026-11-13 | Harbor Labs | Analyst | Email |  | padded number |",
     "| 8 | 7 | 2026-11-14 | Harbor Labs | Analyst | Email |  | windows line |\r",
+    "| 9 | 0x7 | 2026-11-15 | Harbor Labs | Analyst | Email |  | hex number |",
   ];
   writeFileSync(log, HEAD + rows.join("\n") + "\n");
-  for (const num of [3, 4, 5, 6, 7, 8]) assert.equal((await removeFrom(shown(num))).status, 200, `row ${num}`);
+  for (const num of [3, 4, 5, 6, 7, 8, 9]) assert.equal((await removeFrom(shown(num))).status, 200, `row ${num}`);
   assert.equal(readFileSync(log, "utf8"), HEAD);
 });
 
@@ -84,7 +96,7 @@ test("an entry that is gone is a 404, and a caller without the guard still works
 });
 
 test("an unusable guard is refused, not dropped", async () => {
-  for (const expectFollowup of [null, 2, "x", {}, { appNum: "7", date: "", channel: "", contact: "", notes: "" }]) {
+  for (const expectFollowup of [null, 2, "x", {}, { appNum: "7", date: "", company: "", role: "", channel: "", contact: "", notes: "" }]) {
     assert.equal((await send(DELETE, { num: 2, expectFollowup })).status, 400);
   }
   assert.equal(readFileSync(log, "utf8"), HEAD + FIRST + LAST);

@@ -2,7 +2,7 @@
 // has moved on. A new entry gets the highest number + 1, so removing the last
 // entry frees its number for the next one while an older page is still open.
 
-const TEXT = ["date", "channel", "contact", "notes"];
+const TEXT = ["date", "company", "role", "channel", "contact", "notes"];
 
 /** The part of a logged follow-up a page sends back as the one it displays. */
 export function displayedFollowup(entry) {
@@ -29,9 +29,10 @@ export function findFollowupLine(lines, num, shown) {
     const cells = line.split("|").map((cell) => cell.trim());
     if (!/^\d+$/.test(cells[1] ?? "") || Number.parseInt(cells[1], 10) !== num) continue;
     if (!shown) return i;
-    const [, , appNum, date, , , channel, contact, notes] = cells;
-    const row = { date, channel, contact, notes };
-    if (Number.parseInt(appNum, 10) === shown.appNum && TEXT.every((cell) => (row[cell] ?? "") === shown[cell])) return i;
+    const [, , appNum, date, company, role, channel, contact, notes] = cells;
+    const row = { date, company, role, channel, contact, notes };
+    // No radix, like parseFollowups: the page got this number from it.
+    if (Number.parseInt(appNum) === shown.appNum && TEXT.every((cell) => (row[cell] ?? "") === shown[cell])) return i;
     taken = true;
   }
   return taken ? "moved" : "gone";
