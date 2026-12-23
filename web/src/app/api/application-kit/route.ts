@@ -177,6 +177,8 @@ async function markKitRow(row: TrackerRow, marker: string, today: string) {
     "--row",
     String(row.number),
     ...(kept ? ["--keep-status"] : ["Applied", "--on", today, "--source", "web", "--detach-jd-archive"]),
+    // The row was read without the tracker lock: refuse if its status has moved.
+    ...(row.status.trim() ? ["--expect-status", row.status] : []),
     "--note",
     marker,
     "--json",
@@ -328,7 +330,8 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // merge as a re-evaluation of the first. An addition the merge refuses
     // leaves no row, and the kit is then saved as new below.
     // With several waiting, the row keeps the report of the last one merged, so
-    // every missing report is put back.
+    // every missing report is put back. It stays when the merge refuses its
+    // addition: the addition still links to it, and can be merged later.
     const missing = waiting
       .map(({ date, link }) => ({ path: path.join(root, link), content: reportFor(date) }))
       .filter((report) => !fs.existsSync(report.path));
@@ -338,8 +341,6 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
     // row whose title is similar, not equal.
     const marked = readTrackerRows(root).filter(({ notes }) => hasKitMarker(notes, kit.id));
     selected = marked.length === 1 ? marked[0] : findRow();
-    // No row took the addition, so nothing links to the reports put back for it.
-    if (!selected) for (const report of missing) fs.rmSync(report.path, { force: true });
   }
 
   if (selected) {

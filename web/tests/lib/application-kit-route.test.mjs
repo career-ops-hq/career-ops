@@ -655,6 +655,33 @@ test("saving a kit marks its row Applied only before that stage", async () => {
   });
 });
 
+test("a status that moves on while a save waits for the tracker is not taken back", async () => {
+  const { acquireTrackerLock, canonicalizeTrackerPath, trackerLockDirFor } = await import(pathToFileURL(join(repoRoot, "tracker-utils.mjs")).href);
+  const kit = { id: "kit-stage-race", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
+  await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
+    const header = await readFile(trackerPath, "utf8");
+    await rm(join(altRoot, "batch", "tracker-additions"), { recursive: true });
+    const tracker = (status) => `${header}| 1 | 2026-12-01 | Retry Co | Engineer | 3/5 | ${status} | ❌ | — | Existing |\n`;
+    await writeFile(trackerPath, tracker("Evaluated"));
+    const lock = await acquireTrackerLock(trackerLockDirFor(canonicalizeTrackerPath(trackerPath)), { timeoutMs: 5000, retryMs: 50, staleMs: 600000, tracker: trackerPath });
+    let saving;
+    try {
+      saving = syncKitToTracker({ ...kit }).then(() => null, (error) => error);
+      // Long enough for the save to have read the row and be waiting.
+      await new Promise((done) => setTimeout(done, 1500));
+      await writeFile(trackerPath, tracker("Interview"));
+    } finally {
+      lock.release();
+    }
+    const error = await saving;
+    if (error) assert.match(error.message, /is now Interview, not Evaluated/);
+    assert.match((await rows())[0], /\| Interview \|/);
+    // Saving again adds the marker and leaves the new status.
+    await syncKitToTracker({ ...kit });
+    assert.match((await rows())[0], /\| Interview \|.*Application kit: kit-stage-race/);
+  });
+});
+
 test("a kit merged into a similar-title row leaves its later status alone", async () => {
   const kit = { id: "kit-similar-stage", company: "Retry Co", role: "Customer Success Manager", appliedAt: "2026-12-14", matchScore: 4 };
   await withInterruptedSave(kit, async ({ altRoot, trackerPath, rows }) => {
@@ -682,15 +709,17 @@ test("a kit marker on another company's row still stops the save", async () => {
   });
 });
 
-test("a report put back for an addition the merge refuses is removed again", async () => {
+test("a report put back for an addition the merge refuses stays for a later merge", async () => {
   const kit = { id: "kit-refused-report", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14" };
-  await withInterruptedSave(kit, async ({ altRoot, reports, rows }) => {
+  await withInterruptedSave(kit, async ({ altRoot, reports, rows, waiting }) => {
     await rm(join(altRoot, "reports", "001-retry-co-2026-12-14.md"));
-    await writeFile(join(altRoot, "batch", "batch-state.tsv"), "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n1\thttps://example.com/1\tfailed\t-\t-\t001\t-\tfailed\t0\n");
+    await writeFile(process.env.CAREER_OPS_BATCH_STATE, "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\n1\t-\tfailed\t-\t-\t001\n");
     const { reportLink } = await syncKitToTracker({ ...kit });
     assert.equal(reportLink, "reports/002-retry-co-2026-12-14.md");
-    assert.deepEqual(await reports(), ["002-retry-co-2026-12-14.md"]);
     assert.equal((await rows()).length, 1);
+    // The refused addition still waits, and links to report 001.
+    assert.deepEqual(await waiting(), ["001-retry-co.tsv"]);
+    assert.deepEqual(await reports(), ["001-retry-co-2026-12-14.md", "002-retry-co-2026-12-14.md"]);
   });
 });
 
