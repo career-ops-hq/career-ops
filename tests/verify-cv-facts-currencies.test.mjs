@@ -107,6 +107,7 @@ test('a phase number or a year is not an amount, and does not back one', () => {
     ['Phase 200 zł 900 000', 'pln900000'], ['Phase 2.1 zł 900 000', 'pln900000'], ['Project 7 zł 900 000', 'pln900000'],
     ['Phase 2 zł 3 mln', 'pln3m'], ['Phase 2 zł 40', 'pln40'], ['Phase 2 Kč 2024', 'czk2024'],
     ['Fáze 2 Kč 2024', 'czk2024'], ['Phase 2 Kč 1,234', 'czk1234'], ['w 2023 zł 900 000', 'pln900000'],
+    ['Phase 2 - zł 900', 'pln900'], ['In 2023 - Kč 900 000', 'czk900000'], ['In 2023-Kč 900 000', 'czk900000'],
     ['Phase 2 CZK 900000', 'czk900000'], ['In 2023 CZK 900 000', 'czk900000'],
     ['During 2023 zł 900000', 'pln900000'], ['during 2023 Kč 900 000', 'czk900000'], ['Během 2023 Kč 900 000', 'czk900000'],
   ]) {
@@ -155,18 +156,23 @@ test('a figure with its own currency leaves the unit to the next one', () => {
     ['CZK 500 CZK 900', ['czk500', 'czk900']], ['30 zł CZK 4000', ['czk4000', 'pln30']], ['30 CZK 2023', ['czk30']],
     ['500 EUR, 12 500 Kč', ['czk12500', '€500']],
     // The code before the figure closes an earlier one, so the unit closes this one.
-    ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500', '€900']], ['3 mln PLN 500 zł 900 Kč', ['czk900', 'pln3m', 'pln500']],
+    ['500 EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500', '€900']], ['500-EUR 900 Kč 40 zł', ['czk900', 'pln40', '€500', '€900']],
+    ['In 2023 EUR 500 zł 900', ['pln900', '€2023', '€500']], ['Phase 2 EUR 500 zł 900', ['pln900', '€2', '€500']], ['Phase 2 - EUR 500 zł 900', ['pln900', '€2', '€500']],
+    ['EUR 500 - zł 900', ['pln900', '€500']], ['EUR 500-zł 900', ['pln900', '€500']], ['500 EUR - 900 Kč - 40 zł', ['czk900', 'pln40', '€500']], ['3 mln PLN 500 zł 900 Kč', ['czk900', 'pln3m', 'pln500']],
   ]) {
     assert.deepEqual([...claims(text)].sort(), [...keys].sort(), text);
   }
-  assert.deepEqual(invented('Managed PLN 500', 'EUR 500 zł 900'), ['pln500']);
-  assert.deepEqual(invented('Managed PLN 900', 'EUR 500 zł 900'), []);
+  for (const source of ['EUR 500 zł 900', 'In 2023 EUR 500 zł 900', 'EUR 500 - zł 900']) {
+    assert.deepEqual(invented('Managed PLN 900', source), [], source);
+    assert.deepEqual(invented('Managed PLN 500', source), ['pln500'], source);
+  }
 });
 
 test('mln and Mio after one currency are not read again with the next', () => {
   for (const [text, keys] of [
     ['Raised EUR 2 Mio. CHF 3', ['chf3', '€2m']], ['€2 Mio. CHF 3', ['chf3', '€2m']], ['EUR 1,5 mln PLN 8 mln', ['pln8m', '€1.5m']],
-    ['Raised 2 Mio. CHF', ['chf2m']], ['Raised 2 Mio. CHF 3 times', ['chf2m', 'chf3']],
+    ['Raised EUR 2 Mio. - CHF 3', ['chf3', '€2m']], ['Raised EUR 2 Mio.-CHF 3', ['chf3', '€2m']], ['In 2023 EUR 2 Mio. CHF 3', ['chf3', '€2023', '€2m']],
+    ['Raised 2 Mio. CHF', ['chf2m']], ['Raised 2 Mio. - CHF', ['chf2m']], ['Raised 2 Mio. CHF 3 times', ['chf2m', 'chf3']],
     // With no figure after it, the second currency may be the right one: both are checked.
     ['Converted from EUR 2 Mio. CHF', ['chf2m', '€2m']],
   ]) {
@@ -174,6 +180,7 @@ test('mln and Mio after one currency are not read again with the next', () => {
   }
   assert.ok(claims('30 PLN 2 mln EUR 5 mln CHF').includes('€2m'));
   assert.deepEqual(invented('Managed CHF 2m', 'Raised EUR 2 Mio. CHF 3'), ['chf2m']);
+  assert.deepEqual(invented('Managed CHF 2m', 'Raised EUR 2 Mio. - CHF 3'), ['chf2m']);
 });
 
 test('a unit is read only as a whole word, and only once', () => {

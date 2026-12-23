@@ -508,14 +508,18 @@ const LOCAL_CURRENCY_ALT = '[Zz][Łł]|[Kk][Čč]|CZK';
 // CZK 12 500").
 const PHASE_ALT = anyCase('phase|stage|step|part|round|tier|level|milestone|quarter|project|etap|etapa|etapie|etapě|faza|fazie|fáze|fázi|krok|część|část|projekt');
 const YEAR_ALT = anyCase('in|since|during|until|year|w|v|ve|během|rok|roku|roce');
-const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}\s)))[\d.]{1,6}`;
+const NUMBERED = String.raw`(?<=(?<!\p{L}|\b${anyCase('per')}\s)(?:(?:${PHASE_ALT})\s?[\d.]{0,5}|(?:${YEAR_ALT})\s(?=(?:19|20)\d{2}[\s-])))[\d.]{1,6}`;
 const SUBUNIT_ALT = anyCase('gr|grosz|grosze|groszy|hal|haléř|haléře|haléřů');
 const OWN_UNIT = String.raw`\s?-?\s?(?:[$€£₹¥]|(?:${CURRENCY_CODE_ALT}|${anyCase('dollars?|euros?')}|${LOCAL_CURRENCY_ALT}|${SUBUNIT_ALT})(?!\p{L}))`;
+// What the patterns below allow between a figure and the unit that closes it,
+// except nothing at all: "500 zł", "500 - zł".
+const UNIT_GAP = String.raw`(?:\s?-\s?|\s)`;
 // The code in front owns the figure only when it does not close an earlier one,
-// as in a row of trailing currencies: "500 EUR 900 Kč 40 zł".
-const PRICED = String.raw`(?<=(?<!\d${MAGNITUDE_ALT}?\s?)(?:\b(?:${CURRENCY_CODE_ALT})|[$€£₹¥])\s?[\d,.]{0,15})\d[\d,.]*`;
+// as in a row of trailing currencies: "500 EUR 900 Kč 40 zł". A phase number or
+// a year is not an earlier amount: "In 2023 EUR 500 zł 900".
+const PRICED = String.raw`(?<=(?:(?<!\d${MAGNITUDE_ALT}?${UNIT_GAP}?)|(?<=${NUMBERED}${UNIT_GAP}))(?:\b(?:${CURRENCY_CODE_ALT})|[$€£₹¥])\s?[\d,.]{0,15})\d[\d,.]*`;
 const LOCAL_AMOUNT_RE = new RegExp(
-  String.raw`\b(?!${PRICED}${MAGNITUDE_ALT}?\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d)(?!${NUMBERED}\s(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
+  String.raw`\b(?!${PRICED}${MAGNITUDE_ALT}?${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d)(?!${NUMBERED}${UNIT_GAP}(?:${LOCAL_CURRENCY_ALT})[^\S\n]?\d(?![\d,.]*${MAGNITUDE_ALT}?${OWN_UNIT}))\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:${LOCAL_CURRENCY_ALT})(?!\p{L})` +
   String.raw`|(?<![\p{L}\p{N}])(?:${LOCAL_CURRENCY_ALT})\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu');
 // Units a performance or infrastructure claim is stated in: latency, storage
 // and throughput. "p99 latency 80 ms" and "a 2 PB lake" produced no claim.
@@ -532,7 +536,7 @@ const SIMPLE_CLAIM_PATTERNS = [
   new RegExp(String.raw`(?<![\w$€£₹¥])[$€£₹¥]\s?\d[\d,.]*${SYMBOL_MAGNITUDE_ALT}?`, 'gu'),
   new RegExp(String.raw`(?:\b(?:${CURRENCY_CODE_ALT})|\bUS\$)\s?\d[\d,.]*${MAGNITUDE_ALT}?`, 'gu'),
   // "EUR 2 Mio. CHF 3" is not CHF 2m. Only "mln" and "Mio" are guarded here.
-  new RegExp(String.raw`\b(?!${PRICED}\s?${LOCAL_MAGNITUDE_ALT}\s?(?:${CURRENCY_CODE_ALT})\s?\d)\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
+  new RegExp(String.raw`\b(?!${PRICED}\s?${LOCAL_MAGNITUDE_ALT}${UNIT_GAP}?(?:${CURRENCY_CODE_ALT})\s?\d)\d[\d,.]*${MAGNITUDE_ALT}?\s?-?\s?(?:(?:${CURRENCY_CODE_ALT})\b|(?:[Dd]ollars?|[Ee]uros?)\b)`, 'gu'),
   LOCAL_AMOUNT_RE,
   new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d[\d,.]*(?:\s?[kKmMbB])?\s?(?:${UNIT_ALT})(?![\p{L}\p{N}])`, 'gu'),
   // "3×" is the same multiplier as "3x". The sign is not a word character,
