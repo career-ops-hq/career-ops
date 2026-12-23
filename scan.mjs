@@ -5883,9 +5883,10 @@ async function main() {
   // Map offers --verify set aside (no Apply control): offered again with this
   // scan's Map read; null when the Map was not read, so the list stays as is.
   let indexRecheck = null;
-  // A recheck list that could not be read or saved: the Map searches keep
-  // their place, so this scan's undecided offers come again next scan.
-  let indexRecheckFailed = false;
+  // The file that failed when the recheck list could not be read or saved, or
+  // the held list could not be read for it: the Map searches keep their place,
+  // so this scan's undecided offers come again next scan.
+  let indexRecheckFailed = '';
 
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
@@ -6629,8 +6630,14 @@ async function main() {
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
         indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        let reading = INDEX_HELD_FILE;
         try {
-          indexRecheck = loadIndexRecheck(DATA_ROOT);
+          // One an earlier scan held back stays on this list until here: when
+          // the held list has it, it waits there and is not offered again.
+          // When the held list cannot be read, this list is left as it is.
+          const heldUrls = new Set(loadIndexHeld(DATA_ROOT).map((row) => row.url));
+          reading = INDEX_RECHECK_FILE;
+          indexRecheck = loadIndexRecheck(DATA_ROOT).filter((row) => !heldUrls.has(offerPostingUrl(row) || row.url));
           const again = indexRecheckJobs(indexRecheck, jobs);
           jobs.push(...again);
           // Counted like the read's own offers, so the source row adds up.
@@ -6638,8 +6645,8 @@ async function main() {
           st.fetched += again.length;
         } catch (err) {
           indexRecheck = null;
-          indexRecheckFailed = true;
-          console.warn(`⚠️  could not read ${INDEX_RECHECK_FILE}: ${err.message}`);
+          indexRecheckFailed = reading;
+          console.warn(`⚠️  could not read ${reading}: ${err.message}`);
         }
         // Last of all, so every portal of the user (companies and boards) has
         // already claimed its postings and the index copies count as seen.
@@ -6907,13 +6914,17 @@ async function main() {
   // Map offers --verify could not decide: checked again on the next scans
   // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
   // Before the wait for the held list's lock: a scan stopped there has saved
-  // them, and what another scan saves in that time is not replaced.
+  // them, and what another scan saves in that time is not replaced. One from
+  // this list that the per-company limit held back is not on the held list yet,
+  // and may not get there: it stays here, and the next scan takes it off.
+  const indexHeldJobs = indexCap.heldJobs();
   if (!dryRun && indexRecheck) {
     try {
       const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
-      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
+      const heldBack = new Set(indexHeldJobs.map((job) => job.url));
+      saveIndexRecheck(DATA_ROOT, [...indexRecheck.filter((row) => heldBack.has(row.url)), ...nextIndexRecheck(indexRecheck, undecided, date)]);
     } catch (err) {
-      indexRecheckFailed = true;
+      indexRecheckFailed = INDEX_RECHECK_FILE;
       console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
     }
   }
@@ -6924,7 +6935,6 @@ async function main() {
   // the pipeline: it then leaves the held file, so it is not listed twice.
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
-  const indexHeldJobs = indexCap.heldJobs();
   // The postings are saved by now. A side file that cannot be written must not
   // turn the scan into a failed one with no receipt. False when it failed.
   const saveOrWarn = async (file, save) => {
@@ -6950,20 +6960,6 @@ async function main() {
   }));
   // Only a list with offers this scan held back has to be read again.
   const indexHeldLost = !indexHeldSaved && indexHeldJobs.length > 0;
-  // One of the offers this scan took off the recheck list may be one it held
-  // back. With the held list not saved, they go back on, and this read is asked
-  // for again. Onto the file as it is now: another scan may have added its own.
-  if (indexHeldLost && indexRecheck) {
-    try {
-      const current = loadIndexRecheck(DATA_ROOT);
-      const listed = new Set(current.map((row) => row.url));
-      const back = indexRecheck.filter((row) => !listed.has(row.url));
-      if (back.length > 0) saveIndexRecheck(DATA_ROOT, [...back, ...current]);
-    } catch (err) {
-      indexRecheckFailed = true;
-      console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
-    }
-  }
   // Where each Map search stands, once its offers are saved: a search read
   // to its end moves to the catalog's time; one cut short keeps its bound
   // and the cursor to go on from, so nothing it did not read is skipped.
@@ -6971,7 +6967,7 @@ async function main() {
   // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
   let indexContinues = false;
   if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
-    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed ? INDEX_RECHECK_FILE : INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
     try {
       // A first read starts a week back from now. Keep that day, or a later
       // retry would start later and miss the oldest offers. Only searches with

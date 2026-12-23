@@ -160,11 +160,12 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const result = spawn(args);
   // The held file as the scan left it, before any follow-up run moves it.
   const heldPath = join(dir, 'data', 'career-ops-map-held.jsonl');
-  const held = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  const readHeld = () => { try { return readFileSync(heldPath, 'utf-8'); } catch { return null; /* absent (or not a file) */ } };
+  const held = readHeld();
   // Dates in requests have one-second steps; a test that compares them waits past one.
   if (pause) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   const later = then.map((argv) => spawn(argv));
-  const heldAfter = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  const heldAfter = readHeld();
   const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
   const requests = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n').filter(Boolean) : [];
   const statePath = join(dir, 'data', '.career-ops-index.json');
@@ -659,7 +660,7 @@ test('index_per_company: held offers that could not be saved are not called save
   assert.equal(pipeline.split(NEW_URL).length, 2);
 });
 
-test('index_per_company: a rechecked offer held back stays on the recheck list when the held list cannot be saved', () => {
+test('index_per_company: a rechecked offer held back stays on the recheck list until the held list has it', () => {
   const row = JSON.stringify({ company: 'BigCo', title: 'ML Engineer', url: 'https://jobs.example.com/bigco/old', location: 'Remote', held_on: '2026-12-01' });
   const scan = { index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], files: { 'data/.career-ops-map-recheck.jsonl': `${row}\n` } };
   const lost = runScan({ ...scan, extraEnv: { FAKE_HELD_FULL_ONCE: '1' } });
@@ -667,13 +668,56 @@ test('index_per_company: a rechecked offer held back stays on the recheck list w
   assert.equal(lost.recheck, `${row}\n`);
   const saved = runScan(scan);
   assert.match(saved.held ?? '', /bigco\/old/, describeSpawn(saved.result));
-  assert.equal(saved.recheck, null, 'the held list has it now');
+  assert.equal(saved.recheck, `${row}\n`, 'the next scan takes it off');
+});
+
+test('index_per_company: the next scan takes an offer the held list has off the recheck list, and leaves it held', () => {
+  // Stored in both lists; the held list writes a URL only up to a space.
+  const row = (url) => JSON.stringify({ company: 'BigCo', title: 'ML Engineer', url, location: 'Remote', held_on: '2026-12-01' });
+  const { result, held, recheck, pipeline } = runScan({
+    index: 'on',
+    args: ['--json'],
+    files: {
+      'data/.career-ops-map-recheck.jsonl': `${row('https://jobs.example.com/bigco/old')}\n${row('https://jobs.example.com/bigco/other 2')}\n`,
+      'data/career-ops-map-held.jsonl': `${row('https://jobs.example.com/bigco/old')}\n${row('https://jobs.example.com/bigco/other')}\n`,
+    },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(recheck, null);
+  assert.equal(held.trim().split('\n').length, 2, held);
+  // There is room under the limit, and it still waits for --index-held-add.
+  assert.doesNotMatch(pipeline, /bigco\/(old|other)/);
+});
+
+test('index_per_company: with a held list that cannot be read, the recheck list is left as it is', () => {
+  // The offer may be on the held list: it must not reach the pipeline by itself.
+  const scan = { index: 'on', dirs: ['data/career-ops-map-held.jsonl'], files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED) } };
+  for (const args of [['--json'], ['--dry-run', '--json']]) {
+    const { result, receipt, recheck, pipeline } = runScan({ ...scan, args });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.match(result.stderr, /could not read data\/career-ops-map-held\.jsonl/);
+    assert.equal(recheck, jsonl(STORED));
+    assert.ok(!pipeline.includes(STORED.url) && !receipt.added_urls.includes(STORED.url), pipeline);
+    if (args.length === 1) assert.match(result.stderr, /searches keep their place: data\/career-ops-map-held\.jsonl failed/);
+  }
+});
+
+test('index_per_company: a held list that cannot be saved brings no filtered row back', () => {
+  const gone = { company: 'GoneCo', title: 'Chef', url: 'https://jobs.example.com/goneco/1', location: 'Remote', held_on: '2026-11-01' };
+  const { result, recheck } = runScan({
+    index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], extraEnv: { FAKE_HELD_FULL_ONCE: '1' },
+    files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED, gone) },
+  });
+  assert.match(result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/, describeSpawn(result));
+  assert.deepEqual(recheckUrls(recheck), [STORED.url]);
 });
 
 // Every offer here has a job board API to ask, so --verify opens no browser. None
 // can be found either: a scan that wanted one would fail.
 const UNDECIDED_URL = 'https://otherco.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Data-Engineer_R-1001';
 const STORED = { company: 'BigCo', title: 'ML Engineer', url: 'https://boards.greenhouse.io/bigco/jobs/201', location: 'Remote', held_on: '2026-12-01' };
+// Not decided either, and set aside too long ago to ask about again.
+const EXPIRED = { company: 'GoneCo', title: 'Data Engineer', url: 'https://goneco.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Data-Engineer_R-9', location: 'Remote', held_on: '2020-01-01' };
 const jsonl = (...rows) => rows.map((row) => `${JSON.stringify(row)}\n`).join('');
 const recheckUrls = (text) => (text ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line).url);
 function runVerify(extraEnv) {
@@ -686,7 +730,7 @@ function runVerify(extraEnv) {
   const run = runScan({
     index: 'on',
     portalsExtra: ['index_per_company: 1'],
-    files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED) },
+    files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED, EXPIRED) },
     live: [1, 201, 202].map((id) => `https://boards-api.greenhouse.io/v1/boards/${id === 1 ? 'acme' : 'bigco'}/jobs/${id}`),
     args: ['--json', '--verify'],
     extraEnv: {
@@ -708,21 +752,23 @@ test('--verify: an undecided offer goes on the recheck list even when the held l
   assert.deepEqual(JSON.parse(recheck.split('\n')[0]), STORED);
 });
 
-test('--verify: a scan stopped while it waits for the held list has saved its undecided offers', () => {
+test('--verify: a scan stopped while it waits for the held list loses no undecided or held offer', () => {
   const { result, recheck } = runVerify({ FAKE_AT_HELD_LOCK: 'stop' });
   assert.equal(result.status, 130, describeSpawn(result));
-  assert.deepEqual(recheckUrls(recheck), [UNDECIDED_URL], describeSpawn(result));
+  assert.deepEqual(recheckUrls(recheck), [STORED.url, UNDECIDED_URL], describeSpawn(result));
 });
 
 test('index_per_company: what another scan puts on the recheck list during the wait for the held list stays', () => {
   const peer = { company: 'PeerCo', title: 'Data Engineer', url: 'https://jobs.example.com/peerco/1', location: 'Remote', held_on: '2026-12-02' };
   const scan = { index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED) } };
-  const saved = runScan({ ...scan, extraEnv: { FAKE_AT_HELD_LOCK: jsonl(peer) } });
+  // The other scan read the stored offer too, so its list has it as well.
+  const theirs = jsonl(STORED, peer);
+  const saved = runScan({ ...scan, extraEnv: { FAKE_AT_HELD_LOCK: theirs } });
   assert.equal(saved.result.status, 0, describeSpawn(saved.result));
-  assert.deepEqual(recheckUrls(saved.recheck), [peer.url]);
-  const lost = runScan({ ...scan, extraEnv: { FAKE_AT_HELD_LOCK: jsonl(peer), FAKE_HELD_FULL_ONCE: '1' } });
+  assert.equal(saved.recheck, theirs);
+  const lost = runScan({ ...scan, extraEnv: { FAKE_AT_HELD_LOCK: theirs, FAKE_HELD_FULL_ONCE: '1' } });
   assert.match(lost.result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/, describeSpawn(lost.result));
-  assert.deepEqual(recheckUrls(lost.recheck), [STORED.url, peer.url]);
+  assert.equal(lost.recheck, theirs);
 });
 
 test('remote without a country is marked when the user names a place', () => {
