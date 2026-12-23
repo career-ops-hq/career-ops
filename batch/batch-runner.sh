@@ -1377,6 +1377,60 @@ has_report_file() {
   return 1
 }
 
+# Why this offer's tracker addition will not reach the tracker, or nothing when
+# it has the shape batch-prompt.md Step 5 asks for: a header row that names
+# every required column once, and one data row with those cells filled. The
+# addition is {id}.tsv (the full prompt) or {report_num}-*.tsv (the match
+# prompt). The report-number name is read first: a failed attempt keeps its
+# {id}.tsv, and report numbers are never reused, so only {report_num}-*.tsv is
+# certain to be this attempt's. An {id}.tsv that links another report is an
+# earlier attempt's, so it gives this report no row.
+# merge-tracker.mjs stays the judge of the values; this only catches a file
+# that is missing or that the merge would refuse on its shape, so the offer is
+# not reported as a clean completion while its report never gets a row. The
+# header rules come from tracker-parse.mjs, the module the merge reads them
+# from. Prints nothing when node cannot run the check.
+tracker_addition_problem() {
+  local id="$1" report_num="$2" addition="" f
+  for f in "$TRACKER_DIR/$report_num-"*.tsv; do
+    [[ -f "$f" ]] && { addition="$f"; break; }
+  done
+  if [[ -z "$addition" && -f "$TRACKER_DIR/$id.tsv" ]]; then
+    addition="$TRACKER_DIR/$id.tsv"
+  fi
+  if [[ -z "$addition" ]]; then
+    echo "no tracker addition file ($id.tsv or $report_num-*.tsv)"
+    return 0
+  fi
+  node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { basename } from "node:path";
+  import { pathToFileURL } from "node:url";
+  const [file, parser, reportNum] = process.argv.slice(1);
+  const { extractTrackerReportLinks, looksLikeTsvHeaderRow, resolveTsvColumns, TSV_REQUIRED_FIELDS } = await import(pathToFileURL(parser).href);
+  // Splits a row as merge-tracker.mjs splitAdditionCells does.
+  const cells = (line) => line.startsWith("|")
+    ? line.split("|").map((s) => s.trim()).slice(1, line.trimEnd().endsWith("|") ? -1 : undefined)
+    : line.split("\t").map((s) => s.trim());
+  const lines = readFileSync(file, "utf8").split(/\r?\n/).filter((l) => l.trim() !== "");
+  const problem = (() => {
+    if (!lines.length) return "empty tracker addition";
+    if (!looksLikeTsvHeaderRow(cells(lines[0]))) return "tracker addition has no header row";
+    const { map, missing, duplicates } = resolveTsvColumns(cells(lines[0]));
+    if (duplicates.length) return `tracker addition header repeats ${[...new Set(duplicates)].join(", ")}`;
+    if (missing.length) return `tracker addition header lacks ${missing.join(", ")}`;
+    if (lines.length !== 2) return `tracker addition has ${lines.length - 1} data rows, not 1`;
+    const row = cells(lines[1]);
+    const empty = TSV_REQUIRED_FIELDS.filter((k) => !String(row[map[k]] ?? "").trim());
+    if (empty.length) return `tracker addition leaves ${empty.join(", ")} empty`;
+    // The link destination decides, not its label.
+    const linked = extractTrackerReportLinks(row[map.report])[0]?.target;
+    return linked && linked !== Number(reportNum) ? `tracker addition links report ${String(linked).padStart(3, "0")}, not ${reportNum}` : "";
+  })();
+  if (problem) console.log(`${problem} (${basename(file)})`);
+' "$addition" "$PROJECT_DIR/tracker-parse.mjs" "$report_num" 2>/dev/null || true
+}
+
 # Fill a report's comp_* fields from the scanner's ATS salary, which
 # sync-batch-input.mjs carries in the notes as `ats_comp=<cell>` (#3391), when
 # the report's own text states no pay (applyAtsComp in lib/comp-fields.mjs).
@@ -2499,9 +2553,20 @@ process_offer() {
       return 0
     fi
 
-    update_state_retrying "$id" "$url" "completed" "$started_at" "$completed_at" "$report_num" "$score" "-" "$retries" || true
+    # The report is real, so the offer is done and is not run again. When its
+    # tracker addition is missing or misshapen, say so here and in the state
+    # row, which print_summary lists: otherwise the only sign is a later
+    # "Orphan report" warning that does not name the offer.
+    local addition_problem completed_error="-"
+    addition_problem=$(tracker_addition_problem "$id" "$report_num")
+    [[ -n "$addition_problem" ]] && completed_error="no valid tracker addition: $addition_problem"
+    update_state_retrying "$id" "$url" "completed" "$started_at" "$completed_at" "$report_num" "$score" "$completed_error" "$retries" || true
     release_report_num "$report_num"
-    echo "    ✅ Completed (score: $score, report: $report_num)"
+    if [[ -n "$addition_problem" ]]; then
+      echo "    ⚠️  Completed (score: $score, report: $report_num), but $addition_problem: the tracker gets no row for it"
+    else
+      echo "    ✅ Completed (score: $score, report: $report_num)"
+    fi
   elif [[ "$terminal_failure_recorded" == "false" ]]; then
     if (( retries < MAX_RETRIES )); then
       retries=$((retries + 1))
@@ -2619,12 +2684,18 @@ print_summary() {
   local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
   local -a dead_lines=()
+  local -a rowless_lines=()
 
-  while IFS=$'\t' read -r sid surl sstatus _ _ _ sscore serror _; do
+  while IFS=$'\t' read -r sid surl sstatus _ scompleted sreport sscore serror _; do
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
       completed) completed=$((completed + 1))
+        # This run's offers only: the cell keeps its reason after the user fixes
+        # the addition, and a run with nothing pending lists none.
+        if [[ "$serror" == "no valid tracker addition: "* && -n "${BATCH_STARTED_AT:-}" && ! "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+          rowless_lines+=("#$sid $surl — report $sreport: ${serror#no valid tracker addition: }")
+        fi
         if is_decimal_number "$sscore"; then
           score_sum=$(LC_ALL=C awk -v sum="$score_sum" -v score="$sscore" 'BEGIN{print sum + score}' 2>/dev/null || echo "$score_sum")
           score_count=$((score_count + 1))
@@ -2647,6 +2718,14 @@ print_summary() {
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
+    done
+  fi
+
+  if (( ${#rowless_lines[@]} > 0 )); then
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    local rowless_line
+    for rowless_line in "${rowless_lines[@]}"; do
+      echo "  $rowless_line"
     done
   fi
 
@@ -2975,6 +3054,8 @@ main() {
 
   # Process offers
   BATCH_START=$SECONDS
+  # print_summary lists only this run's offers that completed without a tracker row.
+  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
