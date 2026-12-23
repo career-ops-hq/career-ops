@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
+import { buildWorkplacePolicy, captureWorkplaceEvidence, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -7480,6 +7480,10 @@ async function main() {
         location: offer.location || '',
         posted_at: postedAtIsoDate(offer.postedAt),
         source: offer.source,
+        // What a workplace policy read to keep the offer (eligibleCountries,
+        // description...), so a reader that re-checks the policy before saving
+        // it sees the same evidence. Only with a policy, as scan-ats-full.mjs.
+        ...(config.location_filter?.workplace_policy ? { geography_evidence: captureWorkplaceEvidence(offer) } : {}),
       })),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.

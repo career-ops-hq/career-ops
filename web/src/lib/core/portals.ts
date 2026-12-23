@@ -50,7 +50,9 @@ export function writeTempPortals(f: FilterLists, savedBoards?: Record<string, un
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const filters = serializePortals(f, policy);
-  fs.writeFileSync(file, savedBoards ? savedBoardsPortalsYaml(filters, savedBoards) : filters, "utf8");
+  // Owner-only: with saved boards the copy holds the user's portals.yml entries,
+  // and os.tmpdir() can be shared (#9444).
+  fs.writeFileSync(file, savedBoards ? savedBoardsPortalsYaml(filters, savedBoards) : filters, { encoding: "utf8", mode: 0o600 });
   return file;
 }
 

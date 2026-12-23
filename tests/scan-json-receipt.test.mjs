@@ -275,6 +275,46 @@ test('the receipt lists each added offer with what a reader needs to show it (#9
   assert.equal(readdirSync(join(root, 'data')).length, 0, 'a dry run writes nothing');
 });
 
+test('with a workplace policy, a listed offer keeps the evidence the policy read', async (t) => {
+  const policy = { onsite_locations: ['Barcelona'], remote_countries: ['Spain'], remote_regions: ['Europe'] };
+  const portals = (withPolicy) => [
+    'location_filter:',
+    '  allow: ["Barcelona", "Remote", "Spain"]',
+    ...(withPolicy ? [`  workplace_policy: ${JSON.stringify(policy)}`] : []),
+    'tracked_companies:',
+    '  - name: Acme',
+    '    careers_url: https://job-boards.greenhouse.io/acme',
+    'job_boards: []',
+    '',
+  ].join('\n');
+  const jobs = [{ id: 1, title: 'Data Engineer', absolute_url: jobUrl(1), location: { name: 'Remote' }, content: '<p>You can work remotely from Spain.</p>' }];
+  const run = (withPolicy) => {
+    const root = workspace(portals(withPolicy));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const preload = join(root, 'fetch.mjs');
+    writeFileSync(preload, `globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 1 } });
+};
+`);
+    const result = runJson(root, preload);
+    assert.equal(result.status, 0, describeSpawn(result));
+    return JSON.parse(result.stdout).added_offers;
+  };
+
+  const [kept] = run(true);
+  assert.equal(kept?.url, jobUrl(1), 'the policy keeps a remote role whose description names Spain');
+  assert.match(kept.geography_evidence?.description ?? '', /remotely from Spain/);
+  // The check a later save repeats: it passes only with the evidence.
+  const { buildWorkplacePolicy } = await import('../providers/_country.mjs');
+  const check = buildWorkplacePolicy(policy);
+  const offer = { url: kept.url, title: kept.title, location: kept.location };
+  assert.equal(check(offer.location, offer.title, { ...offer, geographyEvidence: kept.geography_evidence }).eligible, true);
+  assert.equal(check(offer.location, offer.title, offer).eligible, false);
+
+  assert.equal('geography_evidence' in run(false)[0], false, 'no policy, no evidence in the receipt');
+});
+
 test('a receipt larger than the pipe buffer drains completely', () => {
   const script = [
     `import { emitJsonReceipt } from ${JSON.stringify(new URL('../scan.mjs', import.meta.url).href)};`,

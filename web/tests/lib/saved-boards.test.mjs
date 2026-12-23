@@ -46,6 +46,28 @@ test("only named entries that are not turned off are saved boards, without their
   ]);
 });
 
+test("a saved board is copied without its own title gate or local parser", () => {
+  const [copy, parserOnly, otherProvider] = enabledSavedBoards({
+    tracked_companies: [
+      {
+        name: "Acme",
+        careers_url: "https://job-boards.greenhouse.io/acme",
+        filter_on: ["title", "department"],
+        parser: { command: "node", script: "parsers/acme.mjs" },
+        provider: "local-parser",
+        workplace: "remote",
+      },
+      { name: "Parser only", parser: { command: "python", script: "parsers/p.py" } },
+      { name: "Lever co", careers_url: "https://jobs.lever.co/co", provider: "lever" },
+    ],
+  });
+  // filter_on: [department] needs a field_filters block the ephemeral file
+  // does not have; scan.mjs would refuse to start. parser would run a command.
+  assert.deepEqual(copy, { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme", workplace: "remote" });
+  assert.deepEqual(parserOnly, { name: "Parser only" }, "left to the network providers, which claim nothing here");
+  assert.equal(otherProvider.provider, "lever", "a network provider stays");
+});
+
 test("a portals.yml without usable tracked_companies has no saved boards", () => {
   for (const doc of [null, undefined, "text", [], {}, { tracked_companies: "x" }, { tracked_companies: null }]) {
     assert.deepEqual(enabledSavedBoards(doc), [], JSON.stringify(doc));
@@ -81,7 +103,8 @@ test("receipt offers become Explore offers, and a row missing a field is left ou
       { url: "javascript:alert(1)", company: "Bad", title: "Bad" },
       { url: "https://jobs.example.com/3", company: "", title: "No company" },
       { url: "https://jobs.example.com/4", company: "No title", title: " " },
-      { url: "https://jobs.example.com/5", company: "Odd date", title: "Role", posted_at: "yesterday" },
+      { url: "https://jobs.example.com/5", company: "Odd date", title: "Role", posted_at: "yesterday", geography_evidence: ["not", "a", "mapping"] },
+      { url: "https://jobs.example.com/6", company: "Evidence", title: "Role", geography_evidence: { description: "You can work remotely from Spain." } },
       null,
     ],
   });
@@ -89,6 +112,8 @@ test("receipt offers become Explore offers, and a row missing a field is left ou
     { company: "Acme", title: "Data Engineer", location: "Berlin", postedAt: "2026-12-20", ats: "greenhouse", source: "greenhouse-api", url: "https://job-boards.greenhouse.io/acme/jobs/1" },
     { company: "Beta", title: "PM", location: "", postedAt: "", ats: "portals", source: "portals", url: "https://jobs.example.com/2" },
     { company: "Odd date", title: "Role", location: "", postedAt: "", ats: "portals", source: "portals", url: "https://jobs.example.com/5" },
+    // Kept for the workplace-policy check that "Add to pipeline" repeats.
+    { company: "Evidence", title: "Role", location: "", postedAt: "", geographyEvidence: { description: "You can work remotely from Spain." }, ats: "portals", source: "portals", url: "https://jobs.example.com/6" },
   ]);
   assert.deepEqual(offersFromReceipt(null), []);
   assert.deepEqual(offersFromReceipt({ added_urls: ["https://x.example/1"] }), [], "an older scan.mjs without added_offers");
@@ -104,6 +129,22 @@ test("a failed or partly read board makes the saved boards incomplete", () => {
     { companiesScanned: 1, unreachable: 0, incomplete: false },
   );
   assert.equal(savedBoardsCoverage({ scanned: 2, partial: [{ reason: "descriptions-omitted" }, { reason: "cap-or-fetch-error" }] }).incomplete, true);
+  // An entry that never became a scan target was not searched either.
+  assert.deepEqual(
+    savedBoardsCoverage({ scanned: 1, skipped: 0, failed_boards: [], partial: [], errors: [{ company: "Typo", error: "unknown provider: greenhose" }] }),
+    { companiesScanned: 1, unreachable: 1, incomplete: true },
+  );
+  assert.deepEqual(savedBoardsCoverage({ scanned: 1, skipped: 2, failed_boards: [], partial: [], errors: [] }), { companiesScanned: 1, unreachable: 2, incomplete: true });
+  // A fetch failure is counted once, through failed_boards.
+  assert.deepEqual(
+    savedBoardsCoverage({ scanned: 1, failed_boards: [{ company: "Down" }], errors: [{ company: "Down", error: "HTTP 503" }] }),
+    { companiesScanned: 1, unreachable: 1, incomplete: true },
+  );
+  // The API fallback read the board: nothing is missing.
+  assert.deepEqual(
+    savedBoardsCoverage({ scanned: 1, failed_boards: [], partial: [], errors: [{ company: "Acme", error: "local parser failed, used API fallback: exit 1" }] }),
+    { companiesScanned: 1, unreachable: 0, incomplete: false },
+  );
   assert.deepEqual(savedBoardsCoverage(null), { companiesScanned: 0, unreachable: 0, incomplete: false });
 });
 
@@ -179,7 +220,8 @@ globalThis.fetch = async (input) => {
   // The saved entry's own title_filter would keep only designers; Explore's chips win.
   const boards = enabledSavedBoards({
     tracked_companies: [
-      { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme", title_filter: { positive: ["Designer"] } },
+      // filter_on naming a field made scan.mjs exit before any request.
+      { name: "Acme", careers_url: "https://job-boards.greenhouse.io/acme", title_filter: { positive: ["Designer"] }, filter_on: ["department"] },
       { name: "Paused", careers_url: "https://job-boards.greenhouse.io/paused", enabled: false },
     ],
   });
@@ -242,5 +284,8 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /args: savedBoardsArgs\(filters\.sinceDays\)/, "the saved-boards child takes its flags from savedBoardsArgs");
   assert.match(scan, /Promise\.all\(\[ats, runSavedBoards\(/, "both sources run side by side");
   assert.match(scan, /filters\.savedBoards === false \|\| !scannerListsOffers\(\) \? \[\] : readSavedBoards\(\)/);
+  // The copy holds the user's portals.yml entries; os.tmpdir() can be shared.
+  const portals = readFileSync(join(SRC, "lib/core/portals.ts"), "utf8");
+  assert.match(portals, /savedBoardsPortalsYaml\(filters, savedBoards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
   assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");
 });

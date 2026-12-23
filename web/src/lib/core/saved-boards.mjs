@@ -8,7 +8,14 @@
 //     provider-id caches untouched, and the user's portals.yml is only read;
 //   • the Explore filters apply: the ephemeral portals file carries Explore's
 //     title and location chips, and the copied entries drop their own
-//     title_filter, which would otherwise replace those chips for that entry.
+//     title_filter and filter_on, which would otherwise replace those chips
+//     (a filter_on naming a field also needs a field_filters block the
+//     ephemeral file does not have, and scan.mjs refuses to start without it);
+//   • network only: a copied entry drops its local parser (`parser`, and
+//     `provider: local-parser`), so a search never runs a configured local
+//     command. The entry falls back to the provider its careers_url detects,
+//     the rule audit-portals.mjs and confirm-at-employer.mjs follow with
+//     skipIds: ['local-parser'].
 //
 // Plain .mjs so tests/lib/saved-boards.test.mjs can import it without a TS runner.
 
@@ -18,6 +25,7 @@ import { parseScanJsonStdout } from "./scan-json.mjs";
 /**
  * The tracked_companies entries scan.mjs would read: a named mapping that is
  * not turned off. Only a real `false` turns an entry off, as in scan.mjs.
+ * Each copy leaves out its own title gate and its local parser (see above).
  *
  * @param {unknown} portals Parsed portals.yml.
  * @returns {Record<string, unknown>[]}
@@ -37,7 +45,10 @@ export function enabledSavedBoards(portals) {
         entry.name.trim() &&
         entry.enabled !== false,
     )
-    .map(({ title_filter: _ownFilter, ...entry }) => entry);
+    .map(({ title_filter: _ownFilter, filter_on: _ownFields, parser: _localParser, ...entry }) => {
+      if (entry.provider === "local-parser") delete entry.provider;
+      return entry;
+    });
 }
 
 /**
@@ -80,11 +91,14 @@ export function offersFromReceipt(receipt) {
     const title = typeof row.title === "string" ? row.title.trim() : "";
     if (!/^https?:\/\//i.test(url) || !company || !title) continue;
     const source = typeof row.source === "string" && row.source ? row.source : "portals";
+    const evidence = row.geography_evidence;
     offers.push({
       company,
       title,
       location: typeof row.location === "string" ? row.location : "",
       postedAt: typeof row.posted_at === "string" && ISO_DAY.test(row.posted_at) ? row.posted_at : "",
+      // Kept for the workplace-policy check the "Add to pipeline" write repeats.
+      ...(evidence && typeof evidence === "object" && !Array.isArray(evidence) ? { geographyEvidence: evidence } : {}),
       ats: source.replace(/-api$/, ""),
       source,
       url,
@@ -93,12 +107,21 @@ export function offersFromReceipt(receipt) {
   return offers;
 }
 
+/** The receipt error scan.mjs adds when a local parser failed and the API
+ *  fallback then read the board: that board was read. */
+const RECOVERED_BY_FALLBACK = /^local parser failed, used API fallback/;
+
 /**
- * What the receipt says about coverage. A board that failed, or that a page cap
- * or fetch error left partly read, makes the source incomplete, never "all
- * caught up". A board that returned every posting without its description
- * (`descriptions-omitted`, lib/board-truncation.mjs) is complete: Explore
- * lists postings, not descriptions.
+ * What the receipt says about coverage. These make the source incomplete,
+ * never "all caught up":
+ *   • a board that failed (failed_boards);
+ *   • a board a page cap or fetch error left partly read. A board that
+ *     returned every posting without its description (`descriptions-omitted`,
+ *     lib/board-truncation.mjs) is complete: Explore lists postings;
+ *   • an entry that never became a scan target: a resolver error such as an
+ *     unknown provider (in `errors`, not in failed_boards), or an entry no
+ *     provider claims (`skipped`).
+ * `unreachable` counts every board that was not read.
  *
  * @param {unknown} receipt
  * @returns {{ companiesScanned: number, unreachable: number, incomplete: boolean }}
@@ -107,8 +130,14 @@ export function savedBoardsCoverage(receipt) {
   const r = /** @type {any} */ (receipt && typeof receipt === "object" ? receipt : {});
   const count = (key) => (Array.isArray(r[key]) ? r[key].length : 0);
   const scanned = typeof r.scanned === "number" && r.scanned > 0 ? r.scanned : 0;
-  const unreachable = count("failed_boards");
+  const failed = Array.isArray(r.failed_boards) ? r.failed_boards : [];
+  const failedNames = new Set(failed.map((b) => b?.company));
+  const unresolved = (Array.isArray(r.errors) ? r.errors : []).filter(
+    (e) => !failedNames.has(e?.company) && !RECOVERED_BY_FALLBACK.test(String(e?.error ?? "")),
+  ).length;
+  const skipped = typeof r.skipped === "number" && r.skipped > 0 ? r.skipped : 0;
   const partlyRead = Array.isArray(r.partial) ? r.partial.filter((p) => p?.reason !== "descriptions-omitted").length : 0;
+  const unreachable = count("failed_boards") + unresolved + skipped;
   return {
     companiesScanned: scanned,
     unreachable,
