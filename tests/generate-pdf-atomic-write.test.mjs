@@ -34,7 +34,9 @@ const launchBrowser = async () => ({
   async close() {},
 });
 
-test('re-rendering replaces the previous PDF instead of rewriting it in place', async () => {
+test('re-rendering replaces the previous PDF instead of rewriting it in place', async (t) => {
+  // The renderer's emoji lines can crash the Node 22 test runner (nodejs/node#65934).
+  t.mock.method(console, 'log', () => {});
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-pdf-atomic-')));
   try {
     const outDir = join(workspace, 'output');

@@ -76,7 +76,10 @@ function canonicalStatus(raw) {
  */
 export function computeTrackerStats(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines);
+  // set-status.mjs and dedup-tracker.mjs accept an indented or tab-separated
+  // header above ordinary pipe rows; without it the legacy fixed layout reads
+  // a reordered Status/Score pair from the wrong cells.
+  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
   const byStatus = Object.fromEntries(CANONICAL_STATUSES.map((s) => [s, 0]));
   let total = 0, scoreSum = 0, scoreCount = 0, topScore = 0, withPdf = 0, withReport = 0, activeApps = 0;
   let pursuedSum = 0, pursuedCount = 0;
@@ -114,7 +117,7 @@ export function computeTrackerStats(content) {
 /** Map of tracker number → canonical status (for follow-up compliance). */
 export function trackerStatusByNum(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, { allowLegacyHeader: true });
   const byNum = new Map();
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
@@ -715,7 +718,28 @@ export function computeAllStats({
 }
 
 /** Human-readable table. pdfPct/reportPct are JSON-only by design — no job-search decision follows from them. */
-function printSummary(stats, { followupsEnabled = true } = {}) {
+const MIGRATE_SCAN_RUNS = join(ROOT, 'migrate-scan-runs.mjs');
+
+/**
+ * What to tell a user whose scan-runs.tsv has excluded rows. migrate-scan-runs.mjs remaps a row only
+ * when its width matches a header some release wrote; any other row it passes through untouched, and
+ * applying it would then rewrite the header over that row. So recommend --apply only when the dry run
+ * places every row, and otherwise say the rows stay excluded and name the fallback.
+ * @param {{passedThrough: number, refused: string|null} | null} migration - migrateScanRuns() on the file, or null when not run
+ * @returns {string}
+ */
+export function runsRecovery(migration) {
+  const aside = 'move scan-runs.tsv aside to start a fresh file';
+  if (migration?.refused) {
+    return `migrate-scan-runs.mjs cannot migrate this file (${migration.refused}), so these rows stay excluded; ${aside}.`;
+  }
+  if (migration?.passedThrough > 0) {
+    return `${migration.passedThrough} row(s) have a width no release of the scan wrote, so migrate-scan-runs.mjs cannot place them and they stay excluded; ${aside}.`;
+  }
+  return `Recover them with \`node "${MIGRATE_SCAN_RUNS}"\` (a dry run) and then \`--apply\`; if rows are still excluded after that, ${aside}.`;
+}
+
+function printSummary(stats, { followupsEnabled = true, migration = null } = {}) {
   const line = '━'.repeat(45);
   console.log(`\n${line}`);
   console.log(`Pipeline Stats — ${stats.metadata.generatedAt}`);
@@ -772,14 +796,14 @@ function printSummary(stats, { followupsEnabled = true } = {}) {
     // Rendering the normal line here would read `0 recorded (last null) | avg 0 found`, which
     // looks like an empty file rather than an unreadable one.
     console.log(`Runs:       none readable — all ${r.driftedRows} row(s) in scan-runs.tsv are wider than its header, so their columns cannot be read by name.`);
-    console.log('            Recover by moving scan-runs.tsv aside; the next scan writes a fresh file with a current header.');
+    console.log(`            ${runsRecovery(migration)}`);
   } else if (r) {
     const failed = r.failedRuns > 0 ? ` | ${r.failedRuns} failed` : '';
     console.log(`Runs:       ${r.totalRuns} recorded (last ${r.lastRunDate})${failed} | avg ${r.avgFoundPerRun} found / ${r.avgNewPerRun} new per run | filters remove ${r.filterRemovalPct}%`);
     if (r.driftedRows > 0) {
       // Say it rather than quietly averaging whichever rows still line up: those may be a small
       // and unrepresentative tail of the file.
-      console.log(`            ${r.driftedRows} row(s) excluded — wider than scan-runs.tsv's header, so their columns cannot be read by name. Move the file aside to start a fresh one.`);
+      console.log(`            ${r.driftedRows} row(s) excluded — wider than scan-runs.tsv's header, so their columns cannot be read by name. ${runsRecovery(migration)}`);
     }
   } else {
     console.log('Runs:       — no data (data/scan-runs.tsv missing; created by the next scan)');
@@ -812,6 +836,12 @@ if (isMainModule(import.meta.url)) {
   validateFlags(args, KNOWN_FLAGS, USAGE);
 
   const stats = computeAllStats({ prune: args.includes('--prune') });
-  if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled() });
+  let migration = null;
+  if (args.includes('--summary') && stats.runs?.driftedRows > 0 && existsSync(SCAN_RUNS_FILE)) {
+    // Loaded only here: the migrator imports scan.mjs, which the plain stats run does not need.
+    const { migrateScanRuns } = await import('./migrate-scan-runs.mjs');
+    migration = migrateScanRuns(readFileSync(SCAN_RUNS_FILE, 'utf-8'));
+  }
+  if (args.includes('--summary')) printSummary(stats, { followupsEnabled: loadFollowupsEnabled(), migration });
   else console.log(JSON.stringify(stats, null, 2));
 }

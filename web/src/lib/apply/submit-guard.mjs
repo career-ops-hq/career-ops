@@ -16,13 +16,12 @@
  * Spanish words, which does not contain "Absenden" or "Отправить". Both call
  * sites now read the same element facts and call the same predicate.
  *
- * What this does NOT construct away: an allowed control's own JS handler can
- * still call `form.submit()`/`requestSubmit()` on a click this guard has no
- * wording or shape to object to (a `<button type="button">Continue</button>`
- * that quietly files the form). No DOM heuristic closes that; only an
- * independent interlock on the `submit`/`requestSubmit` event itself would,
- * and that is the documented next step (PR body, "Out of scope"), not this
- * guard's job.
+ * What this guard cannot see: an allowed control's own JS handler can call
+ * `form.submit()`/`requestSubmit()`, or become the submit button after it was
+ * read, on a click this guard has no wording or shape to object to (a
+ * `<button type="button">Continue</button>` that quietly files the form). No DOM
+ * heuristic closes that. The drive loop blocks the page's own form submission
+ * for it (`armSubmitBlock` in `drive-action.mjs`, which lists what is left).
  *
  * Plain .mjs (same pattern as exit.mjs / cv-match.mjs) so `node --test` imports
  * it with no build step and every branch can be pinned in a test.

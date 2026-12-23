@@ -99,3 +99,26 @@ test('a Workday URL hint naming a foreign place rejects a bare Remote', () => {
   assert.equal(accepts('Remote', '', 'Analyst'), true);
   assert.equal(accepts('Remote, United States', url('Hong-Kong'), 'Analyst'), true);
 });
+
+test('a lone country code next to Remote names that country', () => {
+  const us = buildLocationFilter({ allow: ['Remote', 'United States'] });
+  assert.equal(us('Remote (FR)', '', 'Analyst'), false);
+  assert.equal(us('Remote - BR', '', 'Analyst'), false);
+  // CA, DE and IN are US state codes too: ambiguous, so a US list keeps them.
+  assert.equal(us('Remote (CA)', '', 'Analyst'), true);
+  assert.equal(us('Remote (US)', '', 'Analyst'), true);
+  const accepts = buildLocationFilter(remoteGermany);
+  assert.equal(accepts('Remote (DE)', '', 'Analyst'), true);
+  assert.equal(accepts('Remote (FR)', '', 'Analyst'), false);
+});
+
+test('a state code in a Workday URL hint is a US place', () => {
+  const accepts = buildLocationFilter(remoteGermany);
+  const url = (place) => `https://acme.wd1.myworkdayjobs.com/en-US/careers/job/${place}/Analyst_R-1`;
+  assert.equal(accepts('Remote', url('Austin-TX'), 'Analyst'), false);
+  assert.equal(accepts('Remote', url('USA---New-York-NY'), 'Analyst'), false);
+  assert.equal(accepts('Remote', url('Berlin'), 'Analyst'), true);
+  // IN is India as well as Indiana: the hint is not rewritten.
+  const india = buildLocationFilter({ allow: ['Remote', 'India'] });
+  assert.equal(india('Remote', url('Bangalore-IN'), 'Analyst'), true);
+});
