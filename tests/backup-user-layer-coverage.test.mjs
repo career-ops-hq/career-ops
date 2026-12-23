@@ -1,11 +1,11 @@
-// tests/backup-user-layer-coverage.test.mjs — a backup holds every User Layer
-// file DATA_CONTRACT.md lists.
+// tests/backup-user-layer-coverage.test.mjs — a backup holds the User Layer
+// files DATA_CONTRACT.md lists.
 //
 // backup.mjs took its file list from USER_PATHS alone. That list leaves out
-// config/cv-facts.json and config/benchmarks.yml, so the run printed "Copied"
-// and exited 0 without them. Both are gitignored: the backup is their only
-// other copy. The other User Layer paths it leaves out stay out on purpose
-// (see MORE_USER_FILES in backup.mjs), and the table test below names them.
+// config/benchmarks.yml, so the run printed "Copied" and exited 0 without it.
+// The file is gitignored: the backup is its only other copy. The other User
+// Layer paths USER_PATHS leaves out stay out on purpose (see MORE_USER_FILES in
+// backup.mjs), and the table test below names them.
 //
 // Run: node --test tests/backup-user-layer-coverage.test.mjs
 
@@ -30,11 +30,6 @@ function backup(name, files) {
     writeFileSync(join(root, rel), content);
   }
   const dest = join(tmp, `${name}-backup`);
-  runBackup(root, dest);
-  return dest;
-}
-
-function runBackup(root, dest) {
   const result = spawnSync(process.execPath, [join(ROOT, 'backup.mjs'), '--dest', dest], {
     cwd: ROOT,
     encoding: 'utf-8',
@@ -46,13 +41,12 @@ function runBackup(root, dest) {
     },
   });
   assert.equal(result.status, 0, describeSpawn(result));
-  return result;
+  return dest;
 }
 
-test('files outside USER_PATHS that the data contract calls yours are copied', () => {
+test('the benchmark overrides, which USER_PATHS leaves out, are copied', () => {
   const files = {
     'cv.md': '# CV\n',
-    'config/cv-facts.json': '{"allow":[]}\n',
     'config/benchmarks.yml': 'response_rate: 1\n',
   };
   const dest = backup('contract', files);
@@ -62,18 +56,13 @@ test('files outside USER_PATHS that the data contract calls yours are copied', (
   }
 });
 
-test('a fact-check or benchmark file removed since an earlier backup is reported, not deleted', () => {
-  const dest = backup('removed', {
+test('the fact-check file is not copied, so a restore cannot bring back an allowance', () => {
+  const dest = backup('facts', {
     'cv.md': '# CV\n',
     'config/cv-facts.json': '{"allow":[]}\n',
-    'config/benchmarks.yml': 'response_rate: 1\n',
   });
-  const root = join(tmp, 'removed');
-  rmSync(join(root, 'config/cv-facts.json'));
-  const result = runBackup(root, dest);
-  assert.match(result.stderr, /config\/cv-facts\.json is in the backup from an earlier run but not in the data root/);
-  assert.doesNotMatch(result.stderr, /benchmarks\.yml/);
-  assert.ok(existsSync(join(dest, 'config/cv-facts.json')), 'the backup keeps its copy');
+  assert.ok(existsSync(join(dest, 'cv.md')));
+  assert.ok(!existsSync(join(dest, 'config/cv-facts.json')));
 });
 
 test('pending tracker rows are not copied, so a restore cannot merge them again', () => {
@@ -119,6 +108,7 @@ test('every path in the User Layer table is covered', () => {
     // data (MORE_USER_FILES in backup.mjs). data/status-log.tsv, the default
     // layout's, is under data/ in USER_PATHS.
     .filter((row) => !row.startsWith('batch/tracker-additions/'))
+    .filter((row) => row !== 'config/cv-facts.json')
     .filter((row) => row !== 'config/system-overlay.txt')
     .filter((row) => !row.startsWith('status-log.tsv'))
     .filter((row) => {

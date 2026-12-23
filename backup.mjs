@@ -4,11 +4,9 @@
  *
  * Copies the User Layer (the paths in USER_PATHS, update-system.mjs: CV,
  * profile, portals, tracker and everything under data/, reports/, output/,
- * jds/ ..., plus config/cv-facts.json and config/benchmarks.yml) from the
- * data root to a destination folder. Nothing is ever deleted at the
- * destination, so a file you removed locally stays in the backup.
- * data/Connections.csv, data/contacts.tsv, data/reply-candidates.json,
- * data/references.md and
+ * jds/ ..., plus config/benchmarks.yml) from the data root to a destination
+ * folder. Nothing is ever deleted at the destination, so a file you removed
+ * locally stays in the backup. data/Connections.csv, data/contacts.tsv, data/reply-candidates.json, data/references.md and
  * output/contacts.vcf (the default vCard export)
  * hold other people's contact details and are left out unless you pass
  * --include-contacts.
@@ -127,26 +125,28 @@ export const CLAUDE_MEMORY_FOLDER = 'claude-memory';
 // caller opts in with --include-contacts.
 const CONTACT_FILES = ['data/Connections.csv', 'data/contacts.tsv', 'data/reply-candidates.json', 'data/references.md', 'output/contacts.vcf'];
 
-// User Layer files that DATA_CONTRACT.md lists and USER_PATHS does not, which a
-// restore puts back with no other effect. The others it lists stay as they are,
-// because a copy of them restored later can act on newer data:
-// - batch/tracker-additions/: the destination never deletes, so a restore can
-//   put rows merged long ago back in the queue for merge-tracker.mjs.
-// - config/system-overlay.txt: it steers update-system.mjs, and a copy restored
-//   onto another checkout, or kept after the file is deleted, changes what an
-//   update merges.
+// A User Layer file that DATA_CONTRACT.md lists and USER_PATHS does not: your
+// benchmark overrides, the reference ranges funnel-velocity.mjs reports your
+// funnel against. The other paths that list leaves out stay out, because a copy
+// restored later can act on newer data or bring back a rule you removed (the
+// destination never deletes):
+// - config/cv-facts.json: the CV fact checks apply whatever it allows, so an
+//   old copy would bring back an allowance you took away.
+// - batch/tracker-additions/: a restore can put rows merged long ago back in
+//   the queue for merge-tracker.mjs.
+// - config/system-overlay.txt: it steers what update-system.mjs merges.
 // - the tracker and status log in the original root layout: two files written
 //   apart, so a copy can hold one without the other's latest change.
-const MORE_USER_FILES = ['config/cv-facts.json', 'config/benchmarks.yml'];
+const MORE_USER_FILES = ['config/benchmarks.yml'];
 
 /**
  * User Layer paths (relative to the data root, no trailing slash) a backup
  * covers. USER_PATHS is the updater's own list of what is yours, exported so
  * tools derive the same boundary; a fork's `config/local-paths.txt`
- * declarations come with it. MORE_USER_FILES adds two files that list leaves
- * out, and the declaration file itself is added so a restore brings the declarations
- * back. A declaration file that cannot be parsed falls back to the built-in list
- * and is reported in `failed`, so the run exits non-zero.
+ * declarations come with it. MORE_USER_FILES adds a file that list leaves out,
+ * and the declaration file itself is added so a restore brings the declarations
+ * back. A declaration file that cannot be parsed falls
+ * back to the built-in list and is reported in `failed`, so the run exits non-zero.
  */
 export function backupPaths(dataRoot, warnings = [], failed = []) {
   let paths = [...USER_PATHS];
@@ -659,18 +659,6 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
       continue;
     }
     for (const file of files) copyFile(dataRoot, file, file.rel);
-  }
-  // The destination never deletes, so a copy of these from an earlier run stays
-  // after the file is removed, and a restore would bring it back. Each changes
-  // what other scripts check just by being there (the CV fact checks, the
-  // benchmark ranges), so the run says so instead of leaving it to be found.
-  for (const rel of MORE_USER_FILES) {
-    if (existsSync(join(dataRoot, rel))) continue;
-    let inBackup = false;
-    try { inBackup = lstatSync(join(dest, rel)).isFile(); } catch { /* not in the backup either */ }
-    if (inBackup) {
-      result.warnings.push(`${rel} is in the backup from an earlier run but not in the data root, and a restore would bring it back. If you removed it on purpose, delete ${join(dest, rel)}.`);
-    }
   }
   if (includeClaudeMemory) {
     result.claudeMemory = 0;
