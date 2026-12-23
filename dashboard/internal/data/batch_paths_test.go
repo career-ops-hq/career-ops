@@ -180,23 +180,37 @@ func TestParseApplicationsFallsBackToDataRootBatchFilesWithoutACheckout(t *testi
 func TestParseApplicationsIgnoresCrossRootBatchIDMismatch(t *testing.T) {
 	// If data-root batch-input.tsv defines id 8 -> Y while checkout retains
 	// id 8 -> X completed as report 002 in batch-state.tsv, report 002 must not
-	// be assigned Y's URL.
+	// be assigned Y's URL. A matching URL on another ID (id 9 -> report 003)
+	// still resolves.
 	t.Setenv("CAREER_OPS_TRACKER", "")
 
 	checkout := t.TempDir()
 	writeStaleBatchCheckout(t, checkout)
+	writeTestFile(t, filepath.Join(checkout, "batch", "batch-state.tsv"),
+		"id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"+
+			"8\thttps://stale.example.com/listing/8\tcompleted\t2026-08-01T00:00:00Z\t2026-08-01T00:10:00Z\t002\t4.1\t-\t0\n"+
+			"9\thttps://jobs.example.com/listing/9\tcompleted\t2026-08-01T00:00:00Z\t2026-08-01T00:10:00Z\t003\t4.2\t-\t0\n")
 	dataRoot := t.TempDir()
-	writeBatchDataRoot(t, dataRoot)
+	writeTestFile(t, filepath.Join(dataRoot, "data", "applications.md"),
+		batchTrackerFixture+"| 4 | 2026-08-01 | Umbrella Corp | Staff Engineer | 4.2/5 | Evaluated | — | [003](../reports/003-umbrella.md) | matching cross-root report |\n")
+	writeTestFile(t, filepath.Join(dataRoot, "reports", "001-acme.md"), "# Evaluation: Acme — Platform Engineer\n\n**Batch ID:** 7\n")
+	writeTestFile(t, filepath.Join(dataRoot, "reports", "002-globex.md"), "# Evaluation: Globex — Data Engineer\n\n**Date:** 2026-08-01\n")
+	writeTestFile(t, filepath.Join(dataRoot, "reports", "003-umbrella.md"), "# Evaluation: Umbrella — Staff Engineer\n\n**Date:** 2026-08-01\n")
 	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"),
-		"id\turl\tsource\tnotes\n8\thttps://jobs.example.com/different/8\tmanual\tDifferent @ Other | 90% | https://jobs.example.com/different-role\n")
+		"id\turl\tsource\tnotes\n"+
+			"8\thttps://jobs.example.com/different/8\tmanual\tDifferent @ Other | 90% | https://jobs.example.com/different-role\n"+
+			"9\thttps://jobs.example.com/listing/9\tmanual\tStaff Engineer @ Matching | 90% | https://jobs.example.com/matching-role\n")
 	chdirForTest(t, checkout)
 
 	apps := mustParseApplications(t, dataRoot)
-	if len(apps) != 3 {
-		t.Fatalf("expected 3 applications, got %d", len(apps))
+	if len(apps) != 4 {
+		t.Fatalf("expected 4 applications, got %d", len(apps))
 	}
 	if got := apps[1].JobURL; got != "" {
 		t.Errorf("row 2 (report 002 with mismatched cross-root ID 8): JobURL = %q, want empty", got)
+	}
+	if got := apps[3].JobURL; got != "https://jobs.example.com/matching-role" {
+		t.Errorf("row 4 (report 003 with matching cross-root ID 9): JobURL = %q, want %q", got, "https://jobs.example.com/matching-role")
 	}
 }
 

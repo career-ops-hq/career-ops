@@ -533,14 +533,14 @@ init_state() {
         STATE_FILE="$SCRIPT_DIR/batch-state.tsv"
       else
         mkdir -p "$(dirname "$STATE_FILE")"
-        if [[ -f "$INPUT_FILE" ]]; then
+        if [[ -s "$INPUT_FILE" ]]; then
           awk -F'\t' '
-            NR == FNR {
+            FILENAME == ARGV[1] {
               if ($0 ~ /^[[:space:]]*#/ || $1 == "id" || $1 == "" || $2 == "") next
               input_url[$1] = $2
               next
             }
-            FNR == 1 { print; next }
+            FNR == 1 && $1 == "id" { print; next }
             ($1 in input_url) && $2 != "" && input_url[$1] != $2 { next }
             { print }
           ' "$INPUT_FILE" "$SCRIPT_DIR/batch-state.tsv" > "$STATE_FILE"
@@ -809,13 +809,13 @@ get_retries() {
 # Look up the URL bound to an offer ID in $INPUT_FILE or $STATE_FILE.
 get_input_url() {
   local id="$1"
-  [[ -f "$INPUT_FILE" ]] || return 0
+  [[ -n "${INPUT_FILE:-}" && -f "$INPUT_FILE" ]] || return 0
   awk -F'\t' -v id="$id" '$0 !~ /^[[:space:]]*#/ && $1 != "id" && $1 == id { print $2; exit }' "$INPUT_FILE"
 }
 
 get_state_url() {
   local id="$1"
-  [[ -f "$STATE_FILE" ]] || return 0
+  [[ -n "${STATE_FILE:-}" && -f "$STATE_FILE" ]] || return 0
   awk -F'\t' -v id="$id" 'NR > 1 && $1 == id { print $2; exit }' "$STATE_FILE"
 }
 
@@ -1184,14 +1184,15 @@ recovery_record_is_superseded() {
 reconcile_one_unlocked() {
   local id="$1"
   local url="${2:-}"
-  local current_url
+  local current_url input_url
   current_url=$(get_state_url "$id")
-  if [[ -n "$url" && -n "$current_url" && "$current_url" != "$url" ]]; then
-    echo "    Conflict: offer id=$id belongs to '$current_url' in state — keeping recovery record for '$url' separate."
+  input_url=$(get_input_url "$id")
+  if [[ -n "$url" ]] && { { [[ -n "$current_url" && "$current_url" != "$url" ]]; } || { [[ -n "$input_url" && "$input_url" != "$url" ]]; }; }; then
+    echo "    Conflict: offer id=$id belongs to '${current_url:-$input_url}' — keeping recovery record for '$url' separate."
     return 4
   fi
   local current
-  current=$(get_status "$id")
+  current=$(get_status "$id" "$url")
   if recovery_record_is_superseded "$current"; then
     echo "    Superseded: offer id=$id already '$current' in state — discarding stale recovery record (would have rolled it back to '$3')."
     return 3
@@ -1658,7 +1659,7 @@ process_offer() {
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local retries
-  retries=$(get_retries "$id")
+  retries=$(get_retries "$id" "$url")
 
   # Blacklist gate (#8735, the batch side of #1742). A posting on the
   # candidate's data/blacklist.md is held before a report number, a worker or

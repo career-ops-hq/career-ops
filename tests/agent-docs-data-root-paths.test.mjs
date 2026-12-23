@@ -79,7 +79,12 @@ test('AGENTS.md and modes/_shared.md write tracker TSVs under {DATA_ROOT}', () =
   assert.deepEqual(bareTsvPaths(shared, ['All User Layer files']), []);
   assert.ok(agents.includes('`{DATA_ROOT}/batch/tracker-additions/{num}-{company-slug}.tsv`'));
   assert.ok(shared.includes('`{DATA_ROOT}/batch/tracker-additions/`'));
-  assert.match(agents, /`batch\/\*` \(except `batch\/tracker-additions\/`\)/,
+  const userLayer = agents.split(/\r?\n/).find(line => line.startsWith('- **User Layer'));
+  assert.ok(userLayer, 'AGENTS.md has no User Layer line');
+  for (const p of ['`batch/batch-input.tsv`', '`batch/batch-state.tsv`', '`batch/logs/*`', '`batch/tracker-additions/*`']) {
+    assert.ok(userLayer.includes(p), `AGENTS.md User Layer does not list ${p}`);
+  }
+  assert.match(agents, /`batch\/\*` except the four user paths above/,
     'AGENTS.md lists all of batch/* as System Layer, which points agents at the checkout');
 });
 

@@ -565,3 +565,112 @@ test('batch-runner.sh skips identity-conflicting legacy recovery records while k
   assert.ok(!existsSync(join(data, 'batch', 'logs', '001-2.log')), 'matching recovered job must not be re-evaluated');
   assert.ok(existsSync(join(legacyRecDir, 'rec-conflict')), 'conflicting legacy file stays separate in checkout');
 });
+
+test('batch-runner.sh preserves legacy checkout state and header when data-root batch-input.tsv is empty', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  // 0-byte active queue under data root + populated legacy checkout state.
+  write(join(data, 'batch', 'batch-input.tsv'), '');
+  const legacyState = [
+    STATE_HEADER.trimEnd(),
+    '1\thttps://example.com/legacy-a\tcompleted\t-\t-\t001\t4.5\t-\t0',
+    '2\thttps://example.com/legacy-b\tskipped\t-\t-\t-\t-\tclosed\t0',
+  ].join('\n') + '\n';
+  write(join(f.code, 'batch', 'batch-state.tsv'), legacyState);
+  if (CAN_CHMOD) {
+    chmodSync(join(f.code, 'batch', 'batch-state.tsv'), 0o444);
+  }
+  f.lockReadonly();
+
+  try {
+    const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
+    assert.equal(r.status, 0, describeSpawn(r, 'runner failed on empty data-root queue:\n'));
+    const seededState = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+    assert.ok(seededState.startsWith(STATE_HEADER), `seeded state lost its header:\n${seededState}`);
+    assert.match(seededState, /^1\thttps:\/\/example\.com\/legacy-a\tcompleted\t/m);
+    assert.match(seededState, /^2\thttps:\/\/example\.com\/legacy-b\tskipped\t/m);
+  } finally {
+    f.unlock();
+    if (CAN_CHMOD) {
+      try { chmodSync(join(f.code, 'batch', 'batch-state.tsv'), 0o644); } catch { /* ignore */ }
+    }
+  }
+});
+
+test('batch-runner.sh preserves legacy checkout state and header when data-root batch-input.tsv has only a header', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  write(join(data, 'batch', 'batch-input.tsv'), 'id\turl\tsource\tnotes\n');
+  write(join(f.code, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/legacy-a\tcompleted\t-\t-\t001\t4.5\t-\t0\n');
+
+  const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data });
+  assert.equal(r.status, 0, describeSpawn(r, 'runner failed on header-only data-root queue:\n'));
+  const seededState = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+  assert.ok(seededState.startsWith(STATE_HEADER), `seeded state lost its header:\n${seededState}`);
+  assert.match(seededState, /^1\thttps:\/\/example\.com\/legacy-a\tcompleted\t/m);
+});
+
+test('batch-runner.sh process_offer does not inherit retry count from a state row with a different URL', (t) => {
+  const f = makeRunnerCheckout(t);
+  const data = join(f.base, 'user-data');
+  // Overwrite worker stub so it fails cleanly without writing a report; the
+  // recorded retry count in batch-state.tsv should increment from 0 -> 1, not
+  // inherit the old URL's exhausted retry count of 2.
+  write(join(f.binDir, 'claude'), '#!/usr/bin/env bash\nprintf \'{"status":"failed","error":"transient"}\\n\'\n');
+  chmodSync(join(f.binDir, 'claude'), 0o755);
+  write(join(data, 'batch', 'batch-input.tsv'),
+    'id\turl\tsource\tnotes\n1\thttps://example.com/new-url\tpipeline\t-\n');
+  write(join(data, 'batch', 'batch-state.tsv'),
+    STATE_HEADER + '1\thttps://example.com/old-url\tfailed\t-\t-\t-\t-\texhausted\t2\n');
+
+  const r = runRunner(f, data, { CAREER_OPS_DATA_DIR: data }, ['--max-retries', '2']);
+  assert.equal(r.status, 0, describeSpawn(r, 'runner failed:\n'));
+  const state = readFileSync(join(data, 'batch', 'batch-state.tsv'), 'utf8');
+  const row = state.trim().split('\n').find((line) => line.startsWith('1\t'));
+  assert.ok(row, `missing row 1 in state:\n${state}`);
+  const cols = row.split('\t');
+  assert.equal(cols[1], 'https://example.com/new-url');
+  assert.equal(cols[2], 'failed');
+  assert.equal(cols[8], '1', `expected retries=1 (0 + 1) instead of inheriting old URL's retries=2: ${row}`);
+});
+
+test('reconcile_one_unlocked rejects queue-URL conflicts even before state has a row and keeps URL-less legacy records recoverable', (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'batch-reconcile-unit-')));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const fnCode = (name) => {
+    const m = RUNNER_SRC.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'));
+    assert.ok(m, `missing function ${name} in batch-runner.sh`);
+    return m[0];
+  };
+  const inputFile = join(base, 'batch-input.tsv');
+  const stateFile = join(base, 'batch-state.tsv');
+  write(inputFile, 'id\turl\tsource\tnotes\n1\thttps://example.com/active\tpipeline\t-\n');
+  write(stateFile, STATE_HEADER);
+
+  const script = join(base, 'check.sh');
+  write(script, `set -euo pipefail
+INPUT_FILE=${JSON.stringify(toBashPath(inputFile))}
+STATE_FILE=${JSON.stringify(toBashPath(stateFile))}
+${fnCode('get_status')}
+${fnCode('get_input_url')}
+${fnCode('get_state_url')}
+${fnCode('recovery_record_is_superseded')}
+${fnCode('reconcile_one_unlocked')}
+update_state_unlocked() { printf 'MERGED:%s:%s\\n' "$1" "$2"; }
+
+rc=0
+reconcile_one_unlocked 1 https://example.com/stale completed - - 001 4.0 - 0 || rc=$?
+printf 'conflict_rc=%s\\n' "$rc"
+
+rc=0
+reconcile_one_unlocked 1 '' completed - - 002 4.1 - 0 || rc=$?
+printf 'legacy_empty_url_rc=%s\\n' "$rc"
+`);
+  const r = spawnSync(getBash(), [toBashPath(script)], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.match(r.stdout, /conflict_rc=4/);
+  assert.doesNotMatch(r.stdout, /MERGED:1:https:\/\/example\.com\/stale/);
+  assert.match(r.stdout, /legacy_empty_url_rc=0/);
+  assert.match(r.stdout, /MERGED:1:/);
+});
