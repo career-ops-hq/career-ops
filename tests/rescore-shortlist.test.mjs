@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -357,5 +357,19 @@ test('build-features keeps the previous features.json when the new write fails',
     assert.ok(exitedNonZero(r), describeSpawn(r, 'the write under the size limit fails'));
     assert.match(r.stderr, /\bEFBIG\b/, describeSpawn(r, 'the failure is the size limit, not an earlier error'));
     assert.equal(readFileSync(out, 'utf-8'), '[]\n', 'the previous cache is left whole');
+  });
+});
+
+test('build-features writes features.json owner-only, since it copies report details', { skip: process.platform === 'win32' && 'POSIX file modes' }, () => {
+  withDataRoot((dataRoot) => {
+    const out = join(dataRoot, 'data', 'features.json');
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, '[]\n', { mode: 0o644 });
+    const r = spawnSync(process.execPath, [join(ROOT, 'build-features.mjs')], {
+      cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+    });
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(statSync(out).mode & 0o777, 0o600);
   });
 });

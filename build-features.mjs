@@ -218,7 +218,8 @@ function main() {
 
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
   // Atomic: a failed write keeps the previous cache that rescore and shortlist read.
-  writeFileAtomic(OUT_PATH, JSON.stringify(rows, null, 2) + '\n');
+  // Owner-only: the rows copy details out of the user's reports.
+  writeFileAtomic(OUT_PATH, JSON.stringify(rows, null, 2) + '\n', { mode: 0o600 });
   console.log(`Wrote ${rows.length} feature rows to ${OUT_PATH} (${skipped.length} skipped).`);
 }
 
