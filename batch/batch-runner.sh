@@ -2698,7 +2698,7 @@ unstarted_offer_holding_merge() {
 }
 
 print_merge_held() {
-  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. The next run that gets to offer #$MERGE_HELD_BY can merge them. Do not run merge-tracker.mjs before that: it can take the row of that attempt too. ==="
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. The next run that gets to offer #$MERGE_HELD_BY can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs: it can take the row of that attempt too. ==="
 }
 
 # Merge tracker additions into applications.md

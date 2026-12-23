@@ -421,7 +421,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     const label = `${status} with ${files.join() || 'no row'} at --parallel ${parallel}`;
     const held = run({ ids: parallel > 1 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 5, 6], acts: Array(4).fill('outage'), args: `--parallel ${parallel}`, state: earlier(status, files) });
     assert.doesNotMatch(held.output, /merge sees/, `${label}\n${held.output}`);
-    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed/g)?.length, 2, `${label}\n${held.output}`);
+    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed.* keep .*batch-state\.tsv /g)?.length, 2, `${label}\n${held.output}`);
     assert.deepEqual(readdirSync(additions).sort(), [...files, '6.tsv'].sort(), label);
     assert.ok(existsSync(report) && !existsSync(quarantine), `${label}: nothing is moved`);
     assert.equal(held.rows.find(r => r[0] === '5')[2], status, label);
