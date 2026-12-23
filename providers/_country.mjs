@@ -543,13 +543,73 @@ const SLOT_REGIONS = new Map(Object.entries({
 // A part that is only a postcode: digits ("600001", "560 001"), or the Canadian
 // ("M5V 2T6") or British ("SW1A 1AA") shape.
 const POSTCODE_PART = /^\s*(?:\d[\d -]{2,9}|[a-z]\d[a-z] ?\d[a-z]\d|[a-z]{1,2}\d[a-z\d]? ?\d[a-z]{2})\s*$/i;
+// The parts of the text before a code that name a place. Work-mode words come off
+// each part before the postcode test, so "600001 (Hybrid)" is a postcode too; the
+// parts themselves stay as written.
+const placeParts = (head) => head.split(',').filter((part) => {
+  const bare = withoutWorkModeWords(part);
+  return bare && !POSTCODE_PART.test(bare);
+});
+// Italian provinces, Swiss cantons and Brazilian states whose code is also another
+// country's, each with the city it is written after: "Firenze, FI" is no Finland,
+// "Bern, BE" no Belgium and "Salvador, BA" no Bosnia. Only that city's own code is
+// its region, so "Ghent, BE" is still Belgium. Codes that are also US states are left
+// out (foreignSlotEvidence reads those), and so is Vitória, ES: Vitoria is in Spain too.
+const REGION_SEATS = [
+  { // Italy
+    AG: 'agrigento', AO: 'aosta', AQ: "l'aquila|aquila", AT: 'asti', BA: 'bari', BG: 'bergamo', BI: 'biella',
+    BL: 'belluno', BN: 'benevento', BO: 'bologna', BR: 'brindisi', BS: 'brescia', BT: 'barletta|andria|trani',
+    BZ: 'bolzano|bozen', CH: 'chieti', CL: 'caltanissetta', CN: 'cuneo', CR: 'cremona', CZ: 'catanzaro',
+    FI: 'firenze', FM: 'fermo', FR: 'frosinone', GE: 'genova|genoa|genua', GR: 'grosseto', IM: 'imperia',
+    IS: 'isernia', KR: 'crotone', LC: 'lecco', LI: 'livorno', LT: 'latina', LU: 'lucca', MC: 'macerata',
+    NA: 'napoli|naples|neapel', NO: 'novara', NU: 'nuoro', PE: 'pescara', PG: 'perugia', PN: 'pordenone',
+    PR: 'parma', PT: 'pistoia', RE: "reggio emilia|reggio nell'emilia", RO: 'rovigo', SA: 'salerno', SI: 'siena',
+    SO: 'sondrio', SR: 'siracusa|syracuse', SS: 'sassari', SV: 'savona', TO: 'torino', TR: 'terni',
+    TV: 'treviso', VC: 'vercelli', VE: 'venezia|venice|venedig', VI: 'vicenza',
+  },
+  { // Switzerland
+    AG: 'aarau', AI: 'appenzell', BE: 'bern|berne|berna', BL: 'liestal', BS: 'basel|basle|bale|basilea',
+    FR: 'fribourg|freiburg', GE: 'geneve', GL: 'glarus', GR: 'chur', LU: 'luzern|lucerne|lucerna',
+    SG: 'st gallen|sankt gallen|saint gallen', SH: 'schaffhausen', SO: 'solothurn|soleure',
+    SZ: 'schwyz', TG: 'frauenfeld',
+  },
+  { // Brazil
+    AM: 'manaus', BA: 'salvador', MG: 'belo horizonte', PE: 'recife', PR: 'curitiba', RO: 'porto velho',
+    RS: 'porto alegre', SE: 'aracaju', TO: 'palmas',
+  },
+];
+// The names of those countries' regions, as a board prints them between the city and
+// the code: "Firenze, Toscana, FI", "Aarau, Kanton Aargau, AG". A canton with its
+// city's own name needs no entry.
+const SEAT_REGION_NAMES = ('abruzzo|basilicata|calabria|campania|emilia romagna|friuli venezia giulia|lazio|latium'
+  + '|liguria|lombardia|lombardy|marche|molise|piemonte|piedmont|puglia|apulia|sardegna|sardinia|sicilia|sicily|toscana'
+  + '|tuscany|trentino|alto adige|south tyrol|sudtirol|suedtirol|umbria|valle d aosta|aosta valley|veneto'
+  + '|aargau|basel landschaft|baselland|graubunden|graubuenden|grisons|thurgau'
+  + '|amazonas|bahia|minas gerais|parana|pernambuco|rio grande do sul|rondonia|sergipe|tocantins').split('|');
+// "St.Gallen", "Saint-Gallen" and "L’Aquila" without their punctuation.
+const plainName = (text) => fold(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// The same for a part of an address, without its work mode and postcode: "50123
+// Firenze (Hybrid)", "CH-3011 Bern", "40010-000 Salvador".
+const plainPlace = (part) => plainName(withoutWorkModeWords(part)).replace(/^(?:[a-z]{1,2} )?\d{4,5}(?: \d{3})? | \d{4,5}(?: \d{3})?$/g, '');
+const SEATS_BY_CODE = new Map();
+for (const [code, names] of REGION_SEATS.flatMap(Object.entries)) {
+  const seats = SEATS_BY_CODE.get(code) ?? new Set();
+  for (const name of names.split('|').flatMap(locationNameVariants)) seats.add(plainName(name));
+  SEATS_BY_CODE.set(code, seats);
+}
+// Whether the code after this text is the region of the city it names: "Firenze, FI",
+// "Firenze, Toscana, FI", "Genève, Canton of Geneva, GE". The city has to be the whole
+// address. With another place beside it ("Helsinki, FI, Firenze, FI", "Bern, Ghent, BE")
+// the code can be the country, and it stays one.
+function isOwnRegionCode(head, code) {
+  const seats = SEATS_BY_CODE.get(code);
+  if (!seats) return false;
+  const [city, region = '', ...more] = placeParts(head).map(plainPlace);
+  if (more.length || !seats.has(city)) return false;
+  return !region || [...seats, ...SEAT_REGION_NAMES].some(name => ` ${region} `.includes(` ${name} `));
+}
 function foreignSlotEvidence(slot, code) {
-  // Work-mode words come off each part before the postcode test, so "600001
-  // (Hybrid)" is a postcode too; the city test reads the part as written.
-  const head = slot.head.split(',').filter((part) => {
-    const bare = withoutWorkModeWords(part);
-    return bare && !POSTCODE_PART.test(bare);
-  });
+  const head = placeParts(slot.head);
   const region = withoutWorkModeWords(head.at(-1) ?? '');
   if (SLOT_REGIONS.get(code)?.has(region)) return true;
   // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA" or "Vancouver, Washington, CA",
@@ -565,7 +625,8 @@ function foreignSlotEvidence(slot, code) {
 // "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
 // that is also a region is read only when it is clearly the country. "St. John's, NL"
 // and "Adelaide, SA" are how Canadian and Australian places are written, so NL, PE,
-// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium. A
+// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium, and
+// "Firenze, FI" the city's own province, not Finland (REGION_SEATS). A
 // known city's own code ("Amsterdam, NL") is read by CITY_BEFORE_OWN_CODE.
 // A work mode can stand for the city ("Remote, FR"), except after a dash, where the
 // code belongs to the country before it: "Australia - Remote, VC" is Victoria.
@@ -580,6 +641,7 @@ function cityCountryCode(segment, afterDash) {
   const code = token === 'uk' ? 'GB' : token.toUpperCase();
   if (!isAssignedCountryCode(code) || SLOT_REGIONS.get('CA').has(token) || token === 'sa') return '';
   if (workModeOnly) return code === 'US' ? '' : code;
+  if (isOwnRegionCode(parts[0], code)) return '';
   const city = fold(parts[0]);
   for (const [country, regions] of SLOT_REGIONS) {
     if (regions.has(token) && (CITIES_OF_COUNTRY.get(country).test(city)
@@ -605,6 +667,7 @@ export function placeCountryCodes(location) {
     const code = slot.code === 'uk' ? 'GB' : slot.code.toUpperCase();
     if (!isAssignedCountryCode(code)) continue;
     if (USPS_STATE_CODES.has(slot.code) && !foreignSlotEvidence(slot, code)) continue;
+    if (isOwnRegionCode(slot.head, code)) continue;
     codes.add(code);
   }
   const text = fold(location);

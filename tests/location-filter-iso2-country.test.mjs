@@ -49,6 +49,24 @@ const PLACES = [
   ['Dallas, US', 'United States'],
   ['Vancouver, US', 'United States'],
   ['Amsterdam, NL', 'Netherlands'],
+  // The countries that share a code with an Italian, Swiss or Brazilian region.
+  ['Helsinki, FI', 'Finland'],
+  ['Espoo, Uusimaa, FI', 'Finland'],
+  ['Tbilisi, GE', 'Georgia'],
+  ['Sofia, BG', 'Bulgaria'],
+  ['Belgrade, RS', 'Serbia'],
+  ['Vitoria, ES', 'Spain'],
+  ['Bern, BE, CH', 'Switzerland'],
+  ['Firenze, FI, IT', 'Italy'],
+  ['Firenze, FI; Helsinki, FI', 'Finland'],
+  // Another place beside the city: the code can be the country, so it stays one.
+  ['Helsinki, FI, Firenze, FI', 'Finland'],
+  ['Firenze, FI, Helsinki, FI', 'Finland'],
+  ['Helsinki, Firenze, FI', 'Finland'],
+  ['Bern, Ghent, BE', 'Belgium'],
+  ['Fribourg, Lyon, FR', 'France'],
+  ['Rue de Fribourg, FR', 'France'],
+  ['Rue de Fribourg, Colmar, FR', 'France'],
   ['Remote, FR', 'France'],
   ['Hybrid, UK', 'United Kingdom'],
   ['Austin, TX; Remote, FR', 'France'],
@@ -68,6 +86,57 @@ const REGION_PLACES = [
   ['Remote, TN', 'Tunisia'],
   ['Australia - Remote, VC', 'St. Vincent & Grenadines'],
   ['Toronto, ON', 'Canada'],
+  // An Italian province, a Swiss canton or a Brazilian state after its own city.
+  ['Firenze, FI', 'Finland'],
+  ['Florence, FI', 'Finland'],
+  ['Firenze (Hybrid), FI', 'Finland'],
+  ['Firenze, FI, Remote', 'Finland'],
+  ['Remote - Firenze, FI', 'Finland'],
+  ['50123 Firenze, FI', 'Finland'],
+  ['Firenze, Toscana, FI', 'Finland'],
+  ['Firenze, Toscana, 50123, FI', 'Finland'],
+  ['Genova, GE', 'Georgia'],
+  ['Torino, TO', 'Tonga'],
+  ['Bologna, BO', 'Bolivia'],
+  ['Bergamo, BG', 'Bulgaria'],
+  ["L'Aquila, AQ", 'Antarctica'],
+  ['L\u2019Aquila, AQ', 'Antarctica'],
+  ['Reggio nell\u2019Emilia, RE', 'R\u00e9union'],
+  ['Parma, Emilia-Romagna, PR', 'Puerto Rico'],
+  ['Pescara, Abruzzo, PE', 'Peru'],
+  ['Salerno, Campania, SA', 'Saudi Arabia'],
+  ['Salerno, 84121, SA', 'Saudi Arabia'],
+  ['Nuoro, Sardegna, NU', 'Niue'],
+  ['Recife, Pernambuco, PE', 'Peru'],
+  ['Curitiba, Paran\u00e1, PR', 'Puerto Rico'],
+  ['Gen\u00e8ve, Canton of Geneva, GE', 'Georgia'],
+  ['Chur, Graub\u00fcnden, GR', 'Greece'],
+  ['Bern, BE', 'Belgium'],
+  ['Berne, BE', 'Belgium'],
+  ['Genève, GE', 'Georgia'],
+  ['Genève, Genève, GE', 'Georgia'],
+  ['Geneva, GE', 'Georgia'],
+  ['St. Gallen, SG', 'Singapore'],
+  ['Sankt Gallen, SG', 'Singapore'],
+  ['St.Gallen, SG', 'Singapore'],
+  ['Saint-Gallen, SG', 'Singapore'],
+  ['Fribourg, FR', 'France'],
+  ['Luzern, LU', 'Luxembourg'],
+  ['Liestal, Basel-Landschaft, BL', 'St. Barth\u00e9lemy'],
+  ['Liestal, Baselland, BL', 'St. Barth\u00e9lemy'],
+  ['Aarau, Kanton Aargau, AG', 'Antigua & Barbuda'],
+  ['Frauenfeld, Canton of Thurgau, TG', 'Togo'],
+  ['Bozen, S\u00fcdtirol, BZ', 'Belize'],
+  ['Bozen, Suedtirol, BZ', 'Belize'],
+  ['Chur, Graubuenden, GR', 'Greece'],
+  ['Bolzano, Trentino-Alto Adige, BZ', 'Belize'],
+  ['CH-3011 Bern, BE', 'Belgium'],
+  ['40010-000 Salvador, BA', 'Bosnia & Herzegovina'],
+  ['Salvador, State of Bahia, BA', 'Bosnia & Herzegovina'],
+  ['Salvador, BA', 'Bosnia & Herzegovina'],
+  ['Salvador, Bahia, BA', 'Bosnia & Herzegovina'],
+  ['Porto Alegre, RS', 'Serbia'],
+  ['Belo Horizonte, MG', 'Madagascar'],
 ];
 
 // Each of these names a US place, so a foreign country's entry leaves it alone.
@@ -124,6 +193,26 @@ test('a region code of one country is not the country that shares it', () => {
   for (const [place, country] of REGION_PLACES) {
     assert.deepEqual(placeCountryCodes(place), [], place);
     assert.equal(buildLocationFilter({ block: [country] })(place, undefined, 'Engineer'), true, `block ${country}: ${place}`);
+  }
+});
+
+// Every code of REGION_SEATS, with its city.
+test('every Italian, Swiss and Brazilian region code after its own city names no country', () => {
+  const seats = `Agrigento AG|Aosta AO|L'Aquila AQ|Asti AT|Bari BA|Bergamo BG|Biella BI|Belluno BL|Benevento BN|Bologna BO
+|Brindisi BR|Brescia BS|Barletta BT|Bolzano BZ|Chieti CH|Caltanissetta CL|Cuneo CN|Cremona CR|Catanzaro CZ|Firenze FI|Fermo FM
+|Frosinone FR|Genova GE|Grosseto GR|Imperia IM|Isernia IS|Crotone KR|Lecco LC|Livorno LI|Latina LT|Lucca LU|Macerata MC
+|Napoli NA|Novara NO|Nuoro NU|Pescara PE|Perugia PG|Pordenone PN|Parma PR|Pistoia PT|Reggio Emilia RE|Rovigo RO|Salerno SA
+|Siena SI|Sondrio SO|Siracusa SR|Sassari SS|Savona SV|Torino TO|Terni TR|Treviso TV|Vercelli VC|Venezia VE|Vicenza VI
+|Aarau AG|Appenzell AI|Bern BE|Liestal BL|Basel BS|Fribourg FR|Gen\u00e8ve GE|Glarus GL|Chur GR|Luzern LU|St. Gallen SG
+|Schaffhausen SH|Solothurn SO|Schwyz SZ|Frauenfeld TG
+|Manaus AM|Salvador BA|Belo Horizonte MG|Recife PE|Curitiba PR|Porto Velho RO|Porto Alegre RS|Aracaju SE|Palmas TO`;
+  for (const seat of seats.split('|')) {
+    const [, city, code] = /^(.+) ([A-Z]{2})$/.exec(seat.trim());
+    for (const place of [`${city}, ${code}`, `${city}, ${city}, ${code}`, `${city}, ${code} (Hybrid)`]) {
+      assert.deepEqual(placeCountryCodes(place), [], place);
+    }
+    // The same code after a city of no region here is still the country, where one is read at all.
+    assert.deepEqual(placeCountryCodes(`Elsewhere, Region, ${code}`), [code], code);
   }
 });
 
