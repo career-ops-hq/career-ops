@@ -411,7 +411,10 @@ test("persistEvaluation: with the real merge-tracker, a refused addition leaves 
   const pipeline = "## Pending\n- [ ] https://acme.com/jobs/7 | Acme | Engineer\n";
   writeFileSync(join(root, "data", "pipeline.md"), pipeline);
   // batch-state.tsv records report 035 as failed, so merge-tracker.mjs refuses
-  // the addition that carries it, keeps the file, and exits 0.
+  // the addition that carries it, keeps the file, and exits 0. The real
+  // allocator never hands out such a number; the fake one below does, because
+  // this is the one refusal that a well-formed web addition can reach. It
+  // stands in for any addition merge-tracker keeps.
   const batchState = join(root, "batch", "batch-state.tsv");
   writeFileSync(batchState, "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"
     + "1\thttps://acme.com/jobs/7\tfailed\t2026-08-04T00:00:00Z\t2026-08-04T00:01:00Z\t035\t-\tno JD\t0\n");
