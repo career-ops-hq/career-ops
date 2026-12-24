@@ -20,7 +20,7 @@ import {
   openTrackerTransaction, rebuildRow,
   loadCanonicalStates, resolveCanonicalState, resolveCanonicalStateId, statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE, trackerRowSeparator } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { parseAppliedDate } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -202,7 +202,6 @@ for (let i = 0; i < lines.length; i++) {
   if (!row) continue; // header, separator, non-row, or a row missing cells
 
   const separator = trackerRowSeparator(line);
-  const parts = splitTrackerCells(line).map(s => s.trim());
   const num = row.num;
   const rawStatus = row.status;
   const result = normalizeStatus(rawStatus);
@@ -219,6 +218,13 @@ for (let i = 0; i < lines.length; i++) {
   // state would drop the date, so the row stays as it is.
   if (COLS.notes == null && statusDateInCell(rawStatus)) {
     noNotes.push({ num, rawStatus, line: i + 1 });
+    continue;
+  }
+
+  const parts = splitTrackerRow(line, COLS,
+    ['status', ...(row.score.includes('**') ? ['score'] : []), ...(result.moveToNotes ? ['notes'] : [])], PARSE_OPTS)?.map(s => s.trim());
+  if (!parts) {
+    console.warn(`⚠️  #${num} (line ${i + 1}) ${EXTRA_CELL_NOTICE}`);
     continue;
   }
 

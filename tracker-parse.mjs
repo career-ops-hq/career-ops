@@ -353,6 +353,150 @@ export function resolveColumns(lines, options) {
   return LEGACY_COLMAP;
 }
 
+// The physical width of the header a column map came from. A row is too wide
+// only against the file's own columns: a layout whose last column is one no
+// field claims (a user's own `| Contact |`) leaves that column out of the map,
+// so the map's highest index is one short of the file's real width, and joining
+// on it would swallow the user's column into Notes. A WeakMap keeps the map's
+// own shape unchanged - every caller does `Math.max(...Object.values(colmap))`
+// on it.
+const COLMAP_WIDTH = new WeakMap();
+
+// What a filled cell of each column looks like. Via, Location, Follow-up,
+// Apply Link and columns no field claims are not here: they may hold anything, or
+// nothing, and dedup-tracker does not carry them over.
+const isTick = (v) => v === '✅' || v === '❌';
+const isLink = (v) => /^https?:\/\/[^\s/?#]/i.test(extractCellUrl(v));
+const CELL_SUITS = {
+  num: (v) => /^\d+$/.test(v),
+  date: (v) => /^\d{4}-\d{2}-\d{2}/.test(v),
+  company: (v) => !isUnsetUrlCell(v) && !isLink(v),
+  role: (v) => !isUnsetUrlCell(v) && !isLink(v),
+  // Also the spellings parseScore reads: `4.2`, `4,2/5`.
+  score: (v) => looksLikeScoreCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v),
+  status: (v) => /\p{L}/u.test(v) && !isLink(v),
+  pdf: isTick,
+  report: (v) => parseMarkdownLinks(v).length > 0 || reportNumberFromTarget(v) != null,
+  url: isLink,
+};
+const ALWAYS_FILLED = new Set(['num', 'company', 'role']);
+// A cell with something in it that would be missed.
+const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
+
+/**
+ * Work out where the extra cells of a row wider than its table belong.
+ *
+ * A pipe typed into Notes splits it and moves every column to its right one
+ * place: `asked about C|C++` left the URL cell holding `C++`. Those pieces belong
+ * to Notes (#9718). But a cell typed after the last column makes the row just as
+ * wide, and there joining would push the posting URL into Notes. So each way to
+ * read the row is scored by how well its cells suit the columns right of Notes
+ * (2 a proper value, 1 blank, 0 neither) and the best one wins. On a draw the
+ * piece is joined, unless that joins and gains no text.
+ *
+ * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
+ * @param {string} line - The row they came from.
+ * @param {Object<string,number>} colmap - From resolveColumns().
+ * @returns {{joined: number, extra: number, last: number, others: number[]}} How many
+ *   of the `extra` cells are pieces of Notes, the index of the table's last column,
+ *   and every other count that may be the right one. A cell that doesn't suit its
+ *   column rules a count out only when `joined` has a proper value there, not a blank,
+ *   and nothing is ruled out when `joined` has such a cell itself.
+ */
+function readExtraCells(parts, line, colmap) {
+  const notesAt = colmap.notes;
+  // The file's own column count when the map came from a header; the map's
+  // highest index only when it did not (the legacy layout, a bare colmap).
+  const last = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
+  const extra = Math.max(0, parts.length - (last + (line.trimEnd().endsWith('|') ? 2 : 1)));
+  if (notesAt == null || extra === 0) return { joined: 0, extra, last, others: [] };
+
+  const columns = Object.keys(CELL_SUITS).filter((k) => colmap[k] > notesAt);
+  const scores = [];
+  let joined = 0;
+  for (let n = 0; n <= extra; n++) {
+    const cells = columns.map((k) => {
+      const v = String(parts[colmap[k] + n] ?? '').trim();
+      if (CELL_SUITS[k](v)) return 2;
+      if (ALWAYS_FILLED.has(k) || !isUnsetUrlCell(v)) return 0;
+      return v === '' ? 1 : 2;
+    });
+    scores.push({ fit: cells.reduce((a, b) => a + b, 0), cells });
+    if (n === 0) continue;
+    const moved = hasText(parts[notesAt + n]) || !isUnsetUrlCell(parts[last + n]);
+    if (scores[n].fit > scores[joined].fit || (scores[n].fit === scores[joined].fit && moved)) joined = n;
+  }
+  const best = scores[joined].cells;
+  const others = scores.map((_, n) => n)
+    .filter((n) => n !== joined && (best.includes(0) || scores[n].cells.every((c, i) => c > 0 || best[i] === 1)));
+  return { joined, extra, last, others };
+}
+
+function joinNotes(parts, notesAt, joined, joiner) {
+  if (joined === 0) return parts;
+  const end = notesAt + joined + 1;
+  return [...parts.slice(0, notesAt), parts.slice(notesAt, end).join(joiner), ...parts.slice(end)];
+}
+
+/**
+ * Raw cells of a row by column, for a script that writes `columns` of them.
+ *
+ * The same cells parseTrackerRow reads, so a value goes back where it was read
+ * from. Splitting the line again puts it in the wrong column when a pipe in
+ * Notes has moved the cells to its right. Untrimmed, and a joined note keeps the
+ * separator that was typed: joined by the row's separator, the cells are the line.
+ *
+ * Null when the row has a cell too many and one of `columns` may be another
+ * cell than the one parseTrackerRow reads. Writing it could replace or split
+ * something the user typed, so the caller leaves the row as it is and says so
+ * (EXTRA_CELL_NOTICE). A caller that removes the row passes no `columns`: then
+ * every cell has to be clear, and right of Notes only a column whose cells can be
+ * told from other text may hold any.
+ *
+ * With no known header the width is a guess, and the cells right of Notes may be
+ * columns of their own. A script that writes one cell gets the row unjoined.
+ *
+ * @param {string} line - One line from applications.md.
+ * @param {Object<string,number>} colmap - The map the row was parsed with.
+ * @param {string[]|null} columns - Fields the caller writes; null for the whole row.
+ * @param {{allowTabs?: boolean, isStatus?: (cell: string) => boolean}} [options] -
+ *   `allowTabs` as passed to parseTrackerRow. `isStatus` tells a known status from
+ *   other text, for a script that replaces one: a row with a cell too many whose
+ *   Status is something else may have been read wrong.
+ * @returns {string[]|null}
+ */
+export function splitTrackerRow(line, colmap, columns, { allowTabs = false, isStatus } = {}) {
+  const parts = allowTabs ? splitTrackerCells(line) : line.split('|');
+  const { joined, extra, last, others: possible } = readExtraCells(parts, line, colmap);
+  const status = String(parts[colmap.status + joined] ?? '').trim();
+  const others = extra > 0 && colmap.status > colmap.notes && isStatus && hasText(status) && !isStatus(status)
+    ? Array.from({ length: extra + 1 }, (_, n) => n).filter((n) => n !== joined)
+    : possible;
+  // Whether another possible row has this column in another cell, with text in either.
+  const moves = (at, n) => hasText(parts[at + joined]) || hasText(parts[at + n]);
+  const anyMoves = (n) => {
+    for (let at = colmap.notes + 1; at <= last; at++) if (moves(at, n)) return true;
+    return false;
+  };
+  if (columns === null) {
+    const known = new Set(Object.keys(CELL_SUITS).map((k) => colmap[k] + joined));
+    const loose = (v, at) => at > (colmap.notes ?? last) + joined && !known.has(at) && hasText(v);
+    if (extra > 0 && (others.some(anyMoves) || parts.some(loose))) return null;
+  } else if (!COLMAP_WIDTH.has(colmap)) {
+    return parts;
+  } else if (columns.some((k) => (k === 'notes'
+    // An entry is added at the end of Notes, so only a row where Notes ends
+    // sooner would have it in another cell.
+    ? others.some((n) => n < joined && anyMoves(n))
+    : colmap[k] > colmap.notes && others.some((n) => moves(colmap[k], n))))) {
+    return null;
+  }
+  return joinNotes(parts, colmap.notes, joined, allowTabs ? trackerRowSeparator(line) : '|');
+}
+
+/** What a script says about a row splitTrackerRow() returned null for. */
+export const EXTRA_CELL_NOTICE = 'has a cell too many, and it is not clear which one. Remove the extra "|" from that row and run this again';
+
 /**
  * Parse one markdown table row into a tracker object using a column map.
  *
@@ -364,15 +508,6 @@ export function resolveColumns(lines, options) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Opt in only when writes preserve this layout.
  * @returns {object|null} `{num,date,company,role,score,status,pdf,report,notes,url,location?,via?,raw}`.
  */
-// The physical width of the header a column map came from. `parseTrackerRow`
-// needs it to tell a row with a stray pipe from a row that is simply wider than
-// the map: a layout whose last column is one no field claims (a user's own
-// `| Contact |`) leaves that column out of the map, so the map's highest index
-// is one short of the file's real width, and folding on it would swallow the
-// user's column into Notes. A WeakMap keeps the map's own shape unchanged -
-// every caller does `Math.max(...Object.values(colmap))` on it.
-const COLMAP_WIDTH = new WeakMap();
-
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
   const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
@@ -385,30 +520,7 @@ export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = fals
   // still complete (tracker-utils rebuildRow supports them).
   const width = Math.max(...Object.values(colmap)) + (line.trimEnd().endsWith('|') ? 2 : 1);
   if (parts.length < width) return null;
-  // A pipe typed into a free-text cell splits it into extra cells, and every
-  // column to its right moves one place: `asked about C|C++` in Notes left the
-  // URL cell holding `C++`, which `extractCellUrl` then reads as no URL at all.
-  // Notes is the column users type prose into, so the extra cells fold back
-  // there and the columns the layout declares to its right keep their own
-  // values. Same repair tracker.mjs's own parser makes (#9704); this is the
-  // shared reader, so every script that goes through it sees the same row.
-  let cells = parts;
-  const notesAt = colmap.notes;
-  // The file's own column count when the map came from a header; the map's
-  // highest index only when it did not (the legacy layout, a bare colmap).
-  const physical = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
-  const expected = physical + (line.trimEnd().endsWith('|') ? 2 : 1);
-  if (notesAt != null && parts.length > expected) {
-    const trailing = physical - notesAt;
-    const tailStart = parts.length - (line.trimEnd().endsWith('|') ? 1 : 0) - trailing;
-    if (trailing >= 0 && tailStart > notesAt) {
-      cells = [
-        ...parts.slice(0, notesAt),
-        parts.slice(notesAt, tailStart).join(' | '),
-        ...parts.slice(tailStart),
-      ];
-    }
-  }
+  const cells = joinNotes(parts, colmap.notes, readExtraCells(parts, line, colmap).joined, ' | ');
   // Read the number from the folded cells: a layout that puts Notes left of
   // the number is legal, and there the fold rewrites the cells the number
   // sits in - a number read from the pre-fold split is the note's tail

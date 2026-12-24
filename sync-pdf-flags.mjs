@@ -25,7 +25,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve, dirname } from 'path';
-import { extractTrackerReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { extractTrackerReportLinks, resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE } from './tracker-parse.mjs';
 import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, resolveWorkspaceRootFor, openTrackerTransaction, writeFileAtomic, backupFileAtomically, pathIsInsideCanonical } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -313,7 +313,11 @@ export async function syncTrackerPdfFlags(options = {}) {
 
       if (hasPdf) {
         if (row.pdf !== '✅') {
-          const parts = lines[i].split('|').map(s => s.trim());
+          const parts = splitTrackerRow(lines[i], colmap, ['pdf'])?.map(s => s.trim());
+          if (!parts) {
+            console.warn(`⚠️  #${row.num} ${row.company} — ${row.role} ${EXTRA_CELL_NOTICE}`);
+            continue;
+          }
           // parts includes leading empty string, so its length is at least colmap max + 1
           while (parts.length <= colmap.pdf) parts.push('');
           parts[colmap.pdf] = '✅';

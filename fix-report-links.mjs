@@ -23,7 +23,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, splitTrackerRow, EXTRA_CELL_NOTICE, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -81,7 +81,11 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
 
     // Replace just this cell in the raw (untrimmed) split, keeping its padding,
     // so no other byte of the line moves. parseTrackerRow trims the same split.
-    const parts = lines[i].split('|');
+    const parts = splitTrackerRow(lines[i], COLS, ['report']);
+    if (!parts) {
+      skipped.push({ ...info, reason: EXTRA_CELL_NOTICE });
+      continue;
+    }
     const raw = parts[COLS.report];
     const lead = raw.match(/^\s*/)[0];
     const trail = raw.match(/\s*$/)[0];
@@ -150,9 +154,9 @@ for (const c of result.changed) {
 }
 
 if (result.skipped.length > 0) {
-  console.log(`\n⚠️  ${result.skipped.length} row(s) skipped, please check by hand (Report cell is not a single link):`);
+  console.log(`\n⚠️  ${result.skipped.length} row(s) skipped, please check by hand:`);
   for (const s of result.skipped) {
-    console.log(`  #${s.num} (line ${s.line}) ${s.company} — ${s.role}: "${s.cell}"`);
+    console.log(`  #${s.num} (line ${s.line}) ${s.company} — ${s.role}: "${s.cell}" (${s.reason ?? 'Report cell is not a single link'})`);
   }
 }
 

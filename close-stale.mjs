@@ -35,7 +35,9 @@
  *                          reopened since (the note tag or a `close-stale`
  *                          ledger line is present): the user's reopen wins;
  *   - `duplicate-num`      two rows share the tracker # (#1704), so the ledger
- *                          cannot say which one a transition belongs to.
+ *                          cannot say which one a transition belongs to;
+ *   - `extra-cell`         the row has a cell too many and the Status or Notes
+ *                          cell may be another one: remove the extra "|".
  *
  * Rows in any other state (Evaluated, Responded, Assessment, Interview, Offer,
  * Hired, Rejected, Discarded, SKIP) are never touched.
@@ -69,7 +71,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 import {
-  resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowSeparator, normalizeTextKey,
+  resolveColumns, parseTrackerRow, splitTrackerRow, trackerRowSeparator, normalizeTextKey,
 } from './tracker-parse.mjs';
 import {
   loadCanonicalStates, resolveCanonicalState, openTrackerTransaction, appendLedgerRows, cell,
@@ -98,6 +100,7 @@ export const DEFAULT_TARGET_STATUS = 'Discarded';
 export const LEDGER_SOURCE = 'close-stale';
 /** Every tag this script writes starts with this, which is how a reopened row is recognised. */
 export const NOTE_TAG_PREFIX = 'no response (auto-closed';
+const WRITTEN_COLUMNS = ['status', 'notes'];
 const SAMPLE_SIZE = 10;
 
 const KNOWN_FLAGS = ['--days', '--status', '--today', '--confirm', '--json', '--summary', '--help', '-h'];
@@ -262,6 +265,7 @@ export function classifyRows(trackerMd, ctx) {
       : timeline.slice(lastAppliedIdx + 1).filter((o) => o.to !== 'Applied');
     if (later.length > 0) { skip('status-log'); continue; }
     if (hasOpenFollowup(row.num, followups, { today, cutoff })) { skip('open-follow-up'); continue; }
+    if (!splitTrackerRow(row.raw, colmap, WRITTEN_COLUMNS, options)) { skip('extra-cell'); continue; }
 
     out.candidates.push(info);
   }
@@ -294,7 +298,7 @@ export function applyClosures(lines, colmap, candidates, { targetStatus, tag }) 
   for (const c of candidates) {
     const rawLine = lines[c.lineIdx];
     const separator = trackerRowSeparator(rawLine);
-    const parts = splitTrackerCells(rawLine);
+    const parts = splitTrackerRow(rawLine, colmap, WRITTEN_COLUMNS, { allowTabs: true });
     while (parts.length <= Math.max(colmap.status, colmap.notes)) parts.push('');
     // Text after a dated status (`Applied 2026-08-03 via referral`) is no part
     // of the state: move it to Notes, as set-status.mjs does, before the cell
