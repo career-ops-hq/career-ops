@@ -37,20 +37,24 @@ check(directive.includes('Write all human-facing output in fr'), 'directive name
 check(directive.includes('regardless of the language of these instructions or the job description'), 'directive overrides instruction and JD language');
 check(directive.includes('explain them in fr when needed'), 'directive preserves and explains market terms');
 
+// lib/eval-context.mjs resolves the instruction once for every engine;
+// tests/eval-context.test.mjs checks that each engine's prompt carries it.
+check(
+  readFileSync(join(ROOT, 'lib', 'eval-context.mjs'), 'utf-8').includes('outputLanguageInstruction(parseOutputLanguage(profileYml))'),
+  'lib/eval-context.mjs resolves the shared output-language instruction',
+);
 const engines = [
+  'batch-evaluate-gemini.mjs',
+  'gemini-eval.mjs',
   'ollama-eval.mjs',
   'openai-eval.mjs',
-  'gemini-eval.mjs',
   'openrouter-runner.mjs',
 ];
 for (const engine of engines) {
   const source = readFileSync(join(ROOT, engine), 'utf-8');
   check(
-    source.includes('parseOutputLanguage')
-      && source.includes('outputLanguageInstruction')
-      && source.includes('outputLanguageInstruction(parseOutputLanguage(')
-      && source.includes('languageInstruction'),
-    `${engine} injects the shared output-language instruction`,
+    source.includes('loadEvalContext({') && !source.includes('outputLanguageInstruction('),
+    `${engine} takes the output-language instruction from lib/eval-context.mjs`,
   );
 }
 
@@ -60,6 +64,8 @@ const openrouterPrompt = buildSystemPrompt('MODE', {
   profileMode: 'PROFILE MODE',
   profile: 'language:\n  output: ja\n',
   cv: 'CV',
+  custom: '',
+  languageInstruction: outputLanguageInstruction('ja'),
 });
 check(openrouterPrompt.includes(outputLanguageInstruction('ja')), 'OpenRouter system prompt contains the resolved language instruction');
 
