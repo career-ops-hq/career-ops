@@ -1138,10 +1138,13 @@ async function cmdScan() {
     process.stdout.write(`  ${c.name.padEnd(25)} → `);
     try {
       await assertSafeRemoteUrl(c.api);
+      // Through the shared transport, as scan.mjs reads boards: the
+      // CAREER_OPS_HTTP_TIMEOUT_MS timeout (10 s by default), the career-ops
+      // User-Agent and the body cap. A bare fetch() waited up to undici's 300 s
+      // on a board that stalled, and the boards are read one after another.
       // redirect: 'error', as for every provider call: a board API has no reason
       // to redirect, and a followed 3xx is a hop nothing checked.
-      const r = await fetch(c.api, { redirect: 'error' });
-      if (!r.ok) { console.log(`HTTP ${r.status}`); continue; }
+      const r = await fetchResponse(c.api, { redirect: 'error' });
       const data = await r.json();
       const jobs = data.jobs ?? [];
       const matched = jobs.filter(j => titleMatches(j.title));
@@ -1153,7 +1156,9 @@ async function cmdScan() {
         found.push({ url: j.absolute_url, company: c.name, role: j.title, location: j.location?.name ?? '' });
       }
     } catch (e) {
-      console.log(`ERROR: ${e.message}`);
+      // fetchResponse throws on a non-2xx answer; report it as before.
+      if (e?.status) console.log(`HTTP ${e.status}`);
+      else console.log(`ERROR: ${e?.timedOut ? 'timed out' : e.message}`);
     }
   }
 
