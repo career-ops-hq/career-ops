@@ -48,7 +48,7 @@ test('"pd" is a day rate and "ph" an hourly rate', () => {
 });
 
 test('"pm" is monthly pay and "pw" weekly pay', () => {
-  for (const text of ['£3,500pm', '£3,500 pm', '£3,500 p/m', '£3,500 p.m.', 'GBP 3,500pm', '3,500 GBP p.m.', '£3,500 p.m., paid weekly']) {
+  for (const text of ['£3,500pm', '£3,500 pm', '£3,500 p/m', '£3,500 p.m.', 'GBP 3,500pm', '3,500 GBP p.m.', '£3,500 p.m., paid weekly', '£3,500 pm shift allowance included', '£3,500 pm SHIFT ALLOWANCE INCLUDED']) {
     assert.deepEqual(read(text), [42000, 42000, 'GBP', 'year', false], text);
   }
   for (const text of ['£3,500 - £4,200 pm', '£3,500pm - £4,200pm', 'GBP 3,500 - 4,200pm']) {
