@@ -64,6 +64,10 @@ test('summary lines without their markers give the verdict, and come before the 
 test('a company the posting does not name is left out', () => {
   assert.deepEqual(parseReportVerdict(`${HEADER}${BODY}`, 'Our client needs a backend engineer.'), { ...VERDICT, company: '' });
   assert.deepEqual(parseReportVerdict(`${BODY}\n${LINES}`, 'Our client needs a backend engineer.'), { ...VERDICT, company: '' });
+  // A word for "no company" is no name, also when the posting has it.
+  for (const none of ['Unknown', 'Confidential company']) {
+    assert.equal(parseReportVerdict(HEADER.replace('Acme', none), 'The employer is unknown (confidential company).').company, '', none);
+  }
   // It may be written another way there, or stand only in the URL.
   const cafe = HEADER.replace('Acme', 'Caf\u00e9 Nord');
   for (const posting of ['CAFE\u0301 NORD is hiring.', 'https://jobs.example.com/cafe-nord/42 We need an engineer.', '\u201cCaf\u00e9-Nord\u201d is hiring.']) {
@@ -73,6 +77,7 @@ test('a company the posting does not name is left out', () => {
   for (const [name, posting, named] of [['Meta', 'We make metal parts.', false], ['Meta', 'Meta\u2019s team is hiring.', true], ['-', 'We make metal parts.', false],
     ['Acme Labs', 'https://acmelabs.example.com/42', true], ['Acme, Inc.', 'Acme is hiring.', true], ['Acme Inc.', 'https://acmeinc.example/jobs/42', true],
     ['Meta Inc.', 'https://metalinc.example/jobs/42', false], ['Caf\u00e9 Nord', 'https://jobs.example/Caf%C3%A9%20Nord/42?q=%E9', true],
+    ['Caf\u00e9 Nord', 'https://jobs.example/Caf%E9-Nord/42', true], ['\u00d8rsted', 'https://orsted.example/42', true],
     ['\u5b57\u8282\u8df3\u52a8', '\u6211\u4eec\u662f\u5b57\u8282\u8df3\u52a8\u516c\u53f8', true]]) {
     assert.equal(parseReportVerdict(HEADER.replace('Acme', name), posting).company, named ? name : '', posting);
   }
@@ -83,6 +88,7 @@ test('the posting and the reasoning are not read for a verdict', () => {
     `[UNTRUSTED INPUT START] JOB DESCRIPTION TO EVALUATE:\n${POSTING}\n[UNTRUSTED INPUT END]`,
     `## Job Description (archived verbatim)\n\n${POSTING}`,
     `<think>\n${POSTING}\n</think>`,
+    `<think>\n<think>Consider the evidence.</think>\n${POSTING}\n</think>`,
     // Neither one closed, and the posting copied twice.
     `[UNTRUSTED INPUT START] JOB DESCRIPTION TO EVALUATE:\n${POSTING}`,
     `<think>\n${POSTING}`,
@@ -91,6 +97,8 @@ test('the posting and the reasoning are not read for a verdict', () => {
     assert.deepEqual(parseReportVerdict(`${HEADER}${BODY}\n${other}\n`), VERDICT, other);
     assert.equal(parseReportVerdict(`${BODY}\n${other}\n`), null, other);
   }
+  // The outer block is never closed, so it ends where the inner one does.
+  assert.deepEqual(parseReportVerdict(`<think>\n<think>\n${POSTING}\n</think>\n${HEADER}${BODY}`), VERDICT);
   // The report goes on after a posting it copied.
   assert.deepEqual(parseReportVerdict(`${BODY}\n## Job Description (archived verbatim)\n\n${POSTING}\n\n## Machine Summary\n${LINES}`), VERDICT);
   // A posting can hold a heading of the report. Its score is still the posting's.
