@@ -160,7 +160,7 @@ test("a negated remote in the notes is not charted as Remote", () => {
 });
 
 test("an estimate in its own clause does not exclude the posted range beside it", () => {
-  const enriched = enrichAnalyticsApplication(application("Salary $140-180K (POSTED); est. $100K"), null);
+  const enriched = enrichAnalyticsApplication(application("Salary $140-180K (POSTED); est. $100K"));
   assert.equal(enriched.payMax, 180_000);
   assert.equal(enriched.paySource, "POSTED");
 });
