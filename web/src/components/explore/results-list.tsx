@@ -97,7 +97,7 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
   const addable = view.filter((o) => !o.inPipeline && !o.evaluatedN && !added.has(o.url));
   // Only for the roles in this result set: above a new search's results, "Try
   // again" would read as running that search again.
-  const unrecorded = historyMissing.filter((m) => offers.some((o) => o.url === m.url));
+  const unrecorded = offers.filter((o) => historyMissing.has(o.url));
 
   useEffect(() => {
     if (!sortOpen) return;
@@ -141,7 +141,7 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
               <button
                 type="button"
                 disabled={unrecorded.some((o) => adding.has(o.url))}
-                onClick={() => addToPipeline(unrecorded)}
+                onClick={() => addToPipeline(unrecorded, { historyOnly: true })}
                 className="underline disabled:opacity-60 max-sm:min-h-[44px]"
               >
                 {t("Try again")}

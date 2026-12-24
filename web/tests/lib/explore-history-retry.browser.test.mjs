@@ -25,8 +25,9 @@ test("a missed scan-history record can be tried again, also after an AI search",
   const sent = [];
   await page.route("**/api/logo?**", (route) => route.abort());
   await page.route("**/api/explore/add", (route) => {
-    const ids = route.request().postDataJSON().offers.map((o) => o.url.split("/").pop());
-    return new Promise((done) => sent.push({ ids, answer: (json) => done(route.fulfill({ json })) }));
+    const { offers, historyOnly } = route.request().postDataJSON();
+    const ids = offers.map((o) => o.url.split("/").pop());
+    return new Promise((done) => sent.push({ ids, historyOnly, answer: (json) => done(route.fulfill({ json })) }));
   });
   const nextAdd = async (n) => {
     for (let i = 0; i < 100 && sent.length < n; i++) await page.waitForTimeout(50);
@@ -59,13 +60,14 @@ test("a missed scan-history record can be tried again, also after an AI search",
   await retry.click();
   const again = await nextAdd(3);
   assert.deepEqual([...again.ids].sort(), [...first.ids, ...second.ids].sort());
+  assert.deepEqual([first.historyOnly, second.historyOnly, again.historyOnly], [false, false, true], "without adding to the Inbox");
   assert.equal(await retry.isDisabled(), true, "not twice at once");
   again.answer({ added: 0 });
   await note.waitFor({ state: "detached" });
   assert.equal(await marked.count(), 2);
 
   // Not shown above results that don't hold the role.
-  await open({ ...snapshot([offer("d")]), added: [offer("a").url], historyMissing: [offer("a")] });
+  await open({ ...snapshot([offer("d")]), added: [offer("a").url], historyMissing: [offer("a").url] });
   await addButtons.first().waitFor();
   assert.equal(await note.count(), 0);
 });

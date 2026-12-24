@@ -10,7 +10,7 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -76,12 +76,37 @@ test("a role that was saved counts as added when only the scan history fails", a
   assert.ok(historyError, "but the history failure is reported");
   assert.match(readFileSync(join(root, "data", "pipeline.md"), "utf8"), /^- \[ \] .*\/acme\/5555/m);
 
-  // Sent again once the history can be written: no second row, and the history
-  // line that was missing.
-  rmSync(join(root, "data", "scan-history.tsv"), { recursive: true });
-  assert.deepEqual(await addOffersToPipeline([offer("5555")]), { added: 0 });
-  const lines = (file) => readFileSync(join(root, "data", file), "utf8").split("\n").filter((line) => line.includes("/acme/5555")).length;
-  assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 1]);
+  // Trying again while it still can't be written says so.
+  const again = await addOffersToPipeline([offer("5555")], true);
+  assert.equal(again.added, 0);
+  assert.ok(again.historyError);
+});
+
+test("trying the scan history again never adds an Inbox row, also for a role finished since", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "co-explore-add-finished-"));
+  process.env.CAREER_OPS_ROOT = root;
+  t.after(() => {
+    process.env.CAREER_OPS_ROOT = dataRoot;
+    rmSync(root, { recursive: true, force: true });
+  });
+  // The role was seen before the recheck window and is finished, so a plain add
+  // would queue it again. The workplace policy was narrowed since, too.
+  const role = { ...offer("7777"), location: "Remote Australia" };
+  const file = (name) => join(root, "data", name);
+  const lines = (name) => readFileSync(file(name), "utf8").split("\n").filter((line) => line.includes("/acme/7777")).length;
+  assert.deepEqual(await addOffersToPipeline([role]), { added: 1 });
+  writeFileSync(file("pipeline.md"), readFileSync(file("pipeline.md"), "utf8").replace(/- \[ \] (?=.*\/7777)/, "- [x] "));
+  writeFileSync(file("scan-history.tsv"), readFileSync(file("scan-history.tsv"), "utf8").replace(/\d{4}-\d{2}-\d{2}/, "2020-01-01"));
+  writeFileSync(join(root, "portals.yml"), [
+    "scan_history:", "  recheck_after_days: 30",
+    "location_filter:", "  workplace_policy:", "    onsite_locations: [Barcelona]", "    remote_countries: [Spain]", "",
+  ].join("\n"));
+
+  assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
+  assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
+  // Pressed twice, it is still recorded once.
+  assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
+  assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
 });
 
 test("an add whose pipeline write fails is still an error", async (t) => {
@@ -95,15 +120,14 @@ test("an add whose pipeline write fails is still an error", async (t) => {
 // stand-ins for React's state, so the test sees what a user would.
 function explore() {
   const provider = readFileSync(join(WEB, "src", "components", "explore", "explore-provider.tsx"), "utf8");
-  const source = /const addToPipeline = useCallback\((async [\s\S]*?\n  \}), \[added, historyMissing, router\]\);/.exec(provider)?.[1];
+  const source = /const addToPipeline = useCallback\((async [\s\S]*?\n  \}), \[added, router\]\);/.exec(provider)?.[1];
   assert.ok(source, "addToPipeline changed shape; update this test");
   const code = stripTypeScriptTypes(`const add = ${source};`);
-  const state = { added: new Set(), historyMissing: [], error: null, refreshed: 0, sent: [] };
+  const state = { added: new Set(), historyMissing: new Set(), error: null, refreshed: 0, sent: [] };
   const ids = (offers) => offers.map((o) => o.url.split("/").pop());
-  const add = async (offers, answer) => {
+  const add = async (offers, answer, opts) => {
     const stubs = {
       added: state.added,
-      historyMissing: state.historyMissing,
       setAdding: () => {},
       setAdded: (next) => { state.added = next(state.added); },
       setHistoryMissing: (next) => { state.historyMissing = next(state.historyMissing); },
@@ -112,15 +136,16 @@ function explore() {
       rawMsg: (text) => text,
       router: { refresh: () => { state.refreshed += 1; } },
       window: undefined,
-      fetch: async (_url, { body }) => { state.sent.push(ids(JSON.parse(body).offers)); return Response.json(answer); },
+      fetch: async (_url, { body }) => { const { offers: sent, historyOnly } = JSON.parse(body); state.sent.push([...ids(sent), historyOnly]); return Response.json(answer); },
     };
-    return new Function(...Object.keys(stubs), `${code}\nreturn add;`)(...Object.values(stubs))(offers);
+    return new Function(...Object.keys(stubs), `${code}\nreturn add;`)(...Object.values(stubs))(offers, opts);
   };
-  return { state, add, missing: () => ids(state.historyMissing), marked: (o) => state.added.has(o.url) };
+  return { state, add, retry: (answer) => add([...state.historyMissing].map((url) => offer(url.split("/").pop())), answer, { historyOnly: true }),
+    missing: () => [...state.historyMissing].map((url) => url.split("/").pop()), marked: (o) => state.added.has(o.url) };
 }
 
 test("Explore marks a saved role as added, and keeps it for another try at the history", async () => {
-  const { state, add, missing, marked } = explore();
+  const { state, add, retry, missing, marked } = explore();
   assert.equal(await add([offer("a")], { added: 1, historyError: "disk full" }), 1);
   assert.deepEqual([marked(offer("a")), missing(), state.error, state.refreshed], [true, ["a"], null, 1]);
 
@@ -129,15 +154,15 @@ test("Explore marks a saved role as added, and keeps it for another try at the h
   assert.deepEqual([marked(offer("b")), missing()], [true, ["a"]]);
 
   // Try again: still failing keeps it once, working clears it.
-  await add(state.historyMissing, { added: 0, historyError: "disk full" });
+  await retry({ added: 0, historyError: "disk full" });
   assert.deepEqual(missing(), ["a"]);
-  await add(state.historyMissing, { added: 0, error: "locked" });
+  await retry({ added: 0, error: "locked" });
   assert.deepEqual([missing(), state.error], [["a"], "locked"]);
-  await add(state.historyMissing, { added: 0 });
+  await retry({ added: 0 });
   assert.deepEqual([missing(), state.error], [[], null]);
-  assert.deepEqual(state.sent, [["a"], ["b"], ["a"], ["a"], ["a"]]);
+  assert.deepEqual(state.sent, [["a", false], ["b", false], ["a", true], ["a", true], ["a", true]]);
 
-  // With nothing missing, an added role is not sent again.
+  // A plain add never sends an added role again.
   await add([offer("a")], { added: 0 });
   assert.equal(state.sent.length, 5);
 });

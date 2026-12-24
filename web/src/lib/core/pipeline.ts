@@ -39,7 +39,9 @@ function toCorePostedAt(value: unknown): number | undefined {
 /** `historyError`: the pipeline write went through, the scan-history one did not. */
 export type AddResult = { added: number; error?: string; historyError?: string };
 
-export function addOffersToPipeline(offers: DiscoveredOffer[]): Promise<AddResult> {
+/** `historyOnly` is for offers whose pipeline row was written before: it adds the
+ *  scan-history line and never a row, even when the user has finished the role since. */
+export function addOffersToPipeline(offers: DiscoveredOffer[], historyOnly = false): Promise<AddResult> {
   const clean = offers
     .filter((o) => o && typeof o.url === "string" && /^https?:\/\//i.test(o.url))
     .map((o) => ({
@@ -76,11 +78,12 @@ process.stdin.on("data", (d) => { input += d; });
 process.stdin.on("end", async () => {
   try {
     const requested = JSON.parse(input);
+    const historyOnly = ${historyOnly === true};
     let config = {};
     try { config = loadYaml(readFileSync(${JSON.stringify(portalsConfigPath(careerOpsRoot()))}, "utf8")); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
     const policy = buildWorkplacePolicy(workplacePolicyFromConfig(config));
-    const offers = requested.filter(o => policy(o.location, o.title, o).eligible);
+    const offers = historyOnly ? requested : requested.filter(o => policy(o.location, o.title, o).eligible);
     if (offers.length !== requested.length) {
       process.stdout.write(JSON.stringify({ added: 0, error: "Nothing was added: some selected roles do not meet your workplace geography policy. Add a role with an allowed location separately, after checking its hiring eligibility." }));
       return;
@@ -90,7 +93,7 @@ process.stdin.on("end", async () => {
     // opening scan.mjs's recheck/cooldown gate a day late for this row (#3070).
     const date = localToday();
     // The rows that landed (#7740): the core's dedup may write fewer than sent.
-    const added = await appendToPipeline(offers);
+    const added = historyOnly ? 0 : await appendToPipeline(offers);
     // Those rows are saved now. A history write that fails is reported beside
     // the count, as linkedin-import.mjs does, not as an add that failed.
     let historyError;
