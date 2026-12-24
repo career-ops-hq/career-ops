@@ -9,11 +9,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { StringDecoder } from "node:string_decoder";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { UNREADABLE_KIT_CV, candidateSlugFromProfile, kitCvPdfPaths, renderKitCvPdf } from "../../src/lib/kit-cv-pdf.mjs";
+import { KIT_PDF_REL_RE, UNREADABLE_KIT_CV, candidateSlugFromProfile, kitCvPdfPaths, renderKitCvPdf, stashKitPdf } from "../../src/lib/kit-cv-pdf.mjs";
 
 const CORE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -55,19 +55,24 @@ function fakeStream() {
 // exits with `exitCode`. Records every argv it was given.
 function fakeSpawn({ stderr = "", exitCode = 0, writes = [] } = {}) {
   const calls = [];
-  const spawnFn = (execPath, args) => {
+  const envs = [];
+  const spawnFn = (execPath, args, opts) => {
     calls.push(args);
+    envs.push(opts?.env);
     const child = new EventEmitter();
     child.stdout = fakeStream();
     child.stderr = fakeStream();
     queueMicrotask(() => {
       if (stderr) child.stderr.push(Buffer.from(stderr));
-      for (const file of writes) writeFileSync(file, "%PDF-fake");
+      for (const file of writes) {
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, "%PDF-fake");
+      }
       child.emit("close", exitCode);
     });
     return child;
   };
-  return { spawnFn, calls };
+  return { spawnFn, calls, envs };
 }
 
 function workspace() {
@@ -113,7 +118,7 @@ test("an over-budget kit CV is refused with the generator's own error, and outpu
     assert.doesNotMatch(result.error, /advisory/);
     assert.doesNotMatch(result.error, /Rejected draft|overflow\.pdf/, "the error names no file that was removed");
     assert.match(result.error, /No PDF was written\.$/);
-    assert.deepEqual(readdirSync(path.join(dir, "output")), [], "no PDF and no overflow draft is left behind");
+    assert.deepEqual(readdirSync(path.dirname(paths.finalPdf)), [], "no PDF and no overflow draft is left behind");
     assert.equal(existsSync(paths.html), false, "the scratch HTML is removed");
 
     // The page budget is strict, and no report is named or inferred: a kit has
@@ -162,10 +167,83 @@ test("a kit CV the parser cannot read is refused before anything is rendered", a
   }
 });
 
-test("kitCvPdfPaths keeps one PDF per kit and refuses an id that could leave output/", () => {
-  const paths = kitCvPdfPaths({ dataRoot: "/data", kitId: "2026-12-11t20-00-00-000z-globex", candidateSlug: "jane-doe" });
-  assert.equal(paths.finalPdf, path.join("/data", "output", "cv-jane-doe-kit-2026-12-11t20-00-00-000z-globex.pdf"));
+const KIT = "2026-12-11t20-00-00-000z-globex";
+
+test("kitCvPdfPaths keeps one PDF per kit, in output/kits/, and refuses an id that could leave output/", () => {
+  const paths = kitCvPdfPaths({ dataRoot: "/data", kitId: KIT, candidateSlug: "jane-doe" });
+  assert.equal(paths.finalPdf, path.join("/data", "output", "kits", `cv-jane-doe-kit-${KIT}.pdf`));
+  assert.ok(KIT_PDF_REL_RE.test(`output/kits/cv-jane-doe-kit-${KIT}.pdf`));
   assert.throws(() => kitCvPdfPaths({ dataRoot: "/data", kitId: "../../etc", candidateSlug: "x" }), /Invalid application kit id/);
+});
+
+test("kitCvPdfPaths reuses the kit's recorded PDF, so a new profile name does not leave a second file", () => {
+  const recorded = `output/kits/cv-jane-doe-kit-${KIT}.pdf`;
+  const paths = kitCvPdfPaths({ dataRoot: "/data", kitId: KIT, candidateSlug: "jane-smith", recorded });
+  assert.equal(paths.finalPdf, path.join("/data", "output", "kits", `cv-jane-doe-kit-${KIT}.pdf`));
+  // A record that is not this kit's PDF is not trusted as a path.
+  for (const other of [
+    "output/kits/cv-jane-doe-kit-2026-01-01t00-00-00-000z-initech.pdf",
+    `output/cv-jane-doe-kit-${KIT}.pdf`,
+    `output/kits/../cv-jane-doe-kit-${KIT}.pdf`,
+    42,
+  ]) {
+    const p = kitCvPdfPaths({ dataRoot: "/data", kitId: KIT, candidateSlug: "jane-smith", recorded: other });
+    assert.equal(p.finalPdf, path.join("/data", "output", "kits", `cv-jane-smith-kit-${KIT}.pdf`), String(other));
+  }
+});
+
+test("stashKitPdf restores the previous PDF when the new one cannot be published", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "kit-stash-"));
+  try {
+    const { finalPdf, backup } = kitCvPdfPaths({ dataRoot: dir, kitId: KIT, candidateSlug: "jane-doe" });
+    mkdirSync(path.dirname(finalPdf), { recursive: true });
+    writeFileSync(finalPdf, "old");
+
+    const stash = stashKitPdf(finalPdf, backup);
+    writeFileSync(finalPdf, "new");
+    stash.restore();
+    assert.equal(readFileSync(finalPdf, "utf8"), "old");
+    assert.equal(existsSync(backup), false);
+
+    const kept = stashKitPdf(finalPdf, backup);
+    writeFileSync(finalPdf, "newer");
+    kept.discard();
+    assert.equal(readFileSync(finalPdf, "utf8"), "newer");
+    assert.equal(existsSync(backup), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("stashKitPdf removes a first render that cannot be published", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "kit-stash-"));
+  try {
+    const { finalPdf, backup } = kitCvPdfPaths({ dataRoot: dir, kitId: KIT, candidateSlug: "jane-doe" });
+    const stash = stashKitPdf(finalPdf, backup);
+    mkdirSync(path.dirname(finalPdf), { recursive: true });
+    writeFileSync(finalPdf, "new");
+    stash.restore();
+    assert.equal(existsSync(finalPdf), false, "no file is left that Open PDF cannot reach");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the renderer gets the profile resolved against the data root, not the checkout", async () => {
+  const { dir, paths } = workspace();
+  const prior = process.env.CAREER_OPS_PROFILE;
+  process.env.CAREER_OPS_PROFILE = "config/profile.yml";
+  try {
+    const { spawnFn, envs } = fakeSpawn({ writes: [paths.finalPdf] });
+    const result = await render(dir, paths, spawnFn);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(envs[0].CAREER_OPS_PROFILE, path.join(dir, "config", "profile.yml"));
+    assert.equal(envs[0].CAREER_OPS_ROOT, dir);
+  } finally {
+    if (prior === undefined) delete process.env.CAREER_OPS_PROFILE;
+    else process.env.CAREER_OPS_PROFILE = prior;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("candidateSlugFromProfile reads a BOM-prefixed profile", () => {

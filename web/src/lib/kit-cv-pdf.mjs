@@ -20,6 +20,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { kitMarkdownToPayload } from "./kit-cv-payload.mjs";
 import { loadYaml } from "./core/yaml-document.mjs";
+import { coreProfileEnv } from "./core/profile-path.mjs";
 import { slugify } from "./pdf-paths.mjs";
 import { materializeTailoredCv } from "./cv-from-json.mjs";
 import { failureReason, spawnGeneratePdf, undeliveredRenderError } from "./pdf-render.mjs";
@@ -47,16 +48,64 @@ export function candidateSlugFromProfile(text) {
 }
 
 /**
- * Where a kit's PDF and its scratch HTML go. One PDF per kit, so Regenerate
- * replaces it and two kits for the same company never share a file.
- * @param {{dataRoot: string, kitId: string, candidateSlug: string}} args
- * @returns {{html: string, finalPdf: string}}
+ * Kit PDFs live in their own folder under output/. Every lookup that finds "the
+ * CV" for an application by file name (the dashboard's output/cv-*.pdf glob, the
+ * web's Apply and View CV resolvers) reads output/ itself and not its
+ * subfolders, so a kit's draft is never handed to another application.
  */
-export function kitCvPdfPaths({ dataRoot, kitId, candidateSlug }) {
+export const KIT_PDF_DIR = "output/kits";
+
+/** A kit PDF path as the kit records it: data-root-relative, forward slashes. */
+export const KIT_PDF_REL_RE = /^output\/kits\/cv-[a-z0-9-]+-kit-[a-z0-9-]+\.pdf$/;
+
+/**
+ * Where a kit's PDF, its scratch HTML and the backup of its previous PDF go.
+ * One PDF per kit, so Regenerate replaces it and two kits for the same company
+ * never share a file. `recorded` is the path the kit already records: when it
+ * is this kit's PDF it is reused, so a change to the profile's name does not
+ * leave the old file behind under a second name.
+ * @param {{dataRoot: string, kitId: string, candidateSlug: string, recorded?: unknown}} args
+ * @returns {{html: string, finalPdf: string, backup: string}}
+ */
+export function kitCvPdfPaths({ dataRoot, kitId, candidateSlug, recorded }) {
   if (!KIT_ID_RE.test(kitId)) throw new Error(`Invalid application kit id: ${kitId}`);
+  const own = typeof recorded === "string" && KIT_PDF_REL_RE.test(recorded) && recorded.endsWith(`-kit-${kitId}.pdf`);
+  const rel = own ? recorded : `${KIT_PDF_DIR}/cv-${candidateSlug || "candidate"}-kit-${kitId}.pdf`;
+  const scratch = path.join(dataRoot, ".career-ops-web", "pdf-tmp");
   return {
-    html: path.join(dataRoot, ".career-ops-web", "pdf-tmp", `cv-kit-${kitId}.html`),
-    finalPdf: path.join(dataRoot, "output", `cv-${candidateSlug || "candidate"}-kit-${kitId}.pdf`),
+    html: path.join(scratch, `cv-kit-${kitId}.html`),
+    finalPdf: path.join(dataRoot, ...rel.split("/")),
+    backup: path.join(scratch, `cv-kit-${kitId}.previous.pdf`),
+  };
+}
+
+/**
+ * Keep a copy of the kit's current PDF while a new one is rendered over it.
+ * The kit's record is what Open PDF serves, so a render the kit then fails to
+ * record is rolled back: restore() puts the previous PDF back, or removes the
+ * new file when there was none. discard() drops the copy once the record holds.
+ * @param {string} finalPdf
+ * @param {string} backup
+ * @returns {{restore: () => void, discard: () => void}}
+ */
+export function stashKitPdf(finalPdf, backup) {
+  fs.rmSync(backup, { force: true });
+  let had = false;
+  try {
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.copyFileSync(finalPdf, backup);
+    had = true;
+  } catch (err) {
+    if (/** @type {any} */ (err)?.code !== "ENOENT") throw err;
+  }
+  return {
+    restore() {
+      if (had) fs.renameSync(backup, finalPdf);
+      else fs.rmSync(finalPdf, { force: true });
+    },
+    discard() {
+      fs.rmSync(backup, { force: true });
+    },
   };
 }
 
@@ -131,6 +180,10 @@ export async function renderKitCvPdf({ markdown, coreRoot, dataRoot, cvTemplate,
       strictPages: true,
       noReport: true,
       dataRoot,
+      // A relative CAREER_OPS_PROFILE is anchored to the data root here; the
+      // child runs from the checkout, so it gets the resolved path, and with it
+      // the profile's page budget.
+      env: coreProfileEnv(dataRoot),
     });
     if (!render.delivered) {
       if (removeOverflowDraft(render.stderr, paths.finalPdf)) {
