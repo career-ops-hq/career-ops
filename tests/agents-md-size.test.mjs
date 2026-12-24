@@ -12,9 +12,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { SYSTEM_PATHS } from '../lib/update-manifest.mjs';
+import { trackedFiles } from '../lib/mjs-files.mjs';
 import { listTree } from '../lib/walk-tree.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -29,6 +30,9 @@ const MOVED = [
   ['### First Run — Onboarding', 'modes/_onboarding.md'],
   ['### TSV Format for Tracker Additions', 'modes/_tracker-tsv.md'],
   ['### Output Language vs Market Modes', 'modes/_markets.md'],
+  ['## Offer Verification -- MANDATORY', 'modes/_offer-verification.md'],
+  ['### LinkedIn JD loading guard (#4121)', 'modes/_offer-verification.md'],
+  ['### Aggregator Listings -- Confirm at the Employer', 'modes/_offer-verification.md'],
   ['## Community asks', 'modes/_community-asks.md'],
   ['### Celebrating a hire (the Hired Wall)', 'modes/_community-asks.md'],
   ['## Headless / Batch Mode', 'modes/_headless.md'],
@@ -48,6 +52,20 @@ test(`AGENTS.md is at most ${LIMIT.toLocaleString('en-US')} characters`, () => {
     + 'Move reference that only one workflow needs into a modes/_*.md file and leave a one-line pointer (see "Where rules live").');
 });
 
+test('every shipped AGENTS.md chain fits the default Codex budget (#8482)', () => {
+  const budget = 32 * 1024;
+  const files = trackedFiles(ROOT, (file) => basename(file) === 'AGENTS.md');
+  assert.ok(files.includes(join(ROOT, 'AGENTS.md')));
+  for (const file of files) {
+    const directory = dirname(file);
+    const chain = files.filter((candidate) => directory === dirname(candidate)
+      || directory.startsWith(dirname(candidate) + sep));
+    const bytes = chain.reduce((sum, path) => sum + statSync(path).size, 0);
+    assert.ok(bytes <= budget,
+      `${relative(ROOT, file)} loads ${bytes} bytes across ${chain.map(p => relative(ROOT, p)).join(' + ')}; limit ${budget}`);
+  }
+});
+
 test('each moved section keeps its heading and points at the file that holds it', () => {
   for (const [heading, file] of MOVED) {
     assert.ok(section(heading).includes(`\`${file}\``), `AGENTS.md "${heading}" does not point at ${file}`);
@@ -63,6 +81,12 @@ test('every modes/_*.md file AGENTS.md points to exists and ships with updates',
     assert.ok(existsSync(join(ROOT, file)), `AGENTS.md points at ${file}, which does not exist`);
     assert.ok(SYSTEM_PATHS.includes(file), `${file} is missing from SYSTEM_PATHS in lib/update-manifest.mjs, so updates would not ship it`);
   }
+});
+
+// A headless Pi worker given a plain prompt may never open modes/_headless.md,
+// so this ban has to stay in the file every session loads.
+test('AGENTS.md itself bans evaluations and other restricted workers headless under Pi', () => {
+  assert.match(section('## Headless / Batch Mode'), /never run evaluations, research, cover letters or CV PDFs headless under Pi\b/);
 });
 
 test('the router sends a first run to the onboarding steps', () => {

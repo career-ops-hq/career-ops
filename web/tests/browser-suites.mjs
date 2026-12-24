@@ -47,6 +47,7 @@ const SUITES = {
   "role-change-radar": { url: "RADAR_TEST_URL", fixture: "pipeline-status" },
   "accessible-names": { url: "ACCESSIBLE_NAMES_TEST_URL", fixture: "pipeline-status" },
   "analytics-views": { url: "ANALYTICS_TEST_URL", root: "ANALYTICS_TEST_ROOT", fixture: "pipeline-status" },
+  "apply-drive-submit-block": { url: "APPLY_DRIVE_BLOCK_TEST_URL", fixture: "blank" },
   "apply-field-accessibility": { url: "APPLY_FIELDS_TEST_URL", fixture: "blank" },
   "assistant-confirmation-accessibility": { url: "ASSISTANT_CONFIRM_TEST_URL", fixture: "blank" },
   "assistant-focus": { url: "ASSISTANT_FOCUS_TEST_URL", fixture: "blank" },
@@ -57,11 +58,14 @@ const SUITES = {
   "back-link-scroll": { url: "BACK_SCROLL_TEST_URL", root: "BACK_SCROLL_TEST_ROOT", fixture: "pipeline-long" },
   "chrome-overlap": { url: "CHROME_OVERLAP_TEST_URL", fixture: "pipeline-status" },
   "command-palette": { url: "COMMAND_PALETTE_TEST_URL", root: "COMMAND_PALETTE_TEST_ROOT", fixture: "pipeline-status" },
+  "config-cli": { url: "CONFIG_CLI_TEST_URL", fixture: "blank" },
   "cv-editor-keep": { url: "CV_EDITOR_KEEP_TEST_URL", root: "CV_EDITOR_KEEP_TEST_ROOT", fixture: "blank" },
   "cv-preview-lines": { url: "CV_PREVIEW_LINES_TEST_URL", fixture: "blank" },
   "cv-studio-keep": { url: "CV_STUDIO_KEEP_TEST_URL", root: "CV_STUDIO_KEEP_TEST_ROOT", fixture: "cv-studio" },
   "cv-studio-preview": { url: "CV_STUDIO_PREVIEW_TEST_URL", fixture: "cv-studio-preview" },
+  "cv-studio-reference": { url: "CV_STUDIO_REFERENCE_TEST_URL", root: "CV_STUDIO_REFERENCE_TEST_ROOT", fixture: "cv-studio-reference" },
   "cv-studio-restore-move": { url: "CV_STUDIO_RESTORE_TEST_URL", root: "CV_STUDIO_RESTORE_TEST_ROOT", fixture: "cv-studio-restore" },
+  "cv-studio-two-tabs": { url: "CV_STUDIO_TABS_TEST_URL", root: "CV_STUDIO_TABS_TEST_ROOT", fixture: "cv-studio" },
   "cv-studio-undo": { url: "CV_STUDIO_UNDO_TEST_URL", root: "CV_STUDIO_UNDO_TEST_ROOT", fixture: "cv-studio" },
   "cv-upload": { url: "CV_UPLOAD_TEST_URL", root: "CV_UPLOAD_TEST_ROOT", fixture: "cv-upload" },
   "dialog-focus": { url: "DIALOG_FOCUS_TEST_URL", fixture: "pipeline-status" },
@@ -74,13 +78,16 @@ const SUITES = {
   "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status" },
   "mobile-nav-drawer": { url: "MOBILE_NAV_TEST_URL", fixture: "blank" },
   "paste-job": { url: "PASTE_JOB_TEST_URL", root: "PASTE_JOB_TEST_ROOT", fixture: "inbox-undo" },
+  "pipeline-commute": { url: "PIPELINE_COMMUTE_TEST_URL", root: "PIPELINE_COMMUTE_TEST_ROOT", fixture: "pipeline-commute" },
   "pipeline-inline-status": { url: "PIPELINE_STATUS_TEST_URL", root: "PIPELINE_STATUS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-report-states": { url: "PIPELINE_REPORT_STATES_TEST_URL", root: "PIPELINE_REPORT_STATES_TEST_ROOT", fixture: "pipeline-report-states" },
   "pipeline-return": { url: "PIPELINE_RETURN_TEST_URL", root: "PIPELINE_RETURN_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-row-rerender": { url: "PIPELINE_ROW_RERENDER_TEST_URL", root: "PIPELINE_ROW_RERENDER_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-views": { url: "PIPELINE_VIEWS_TEST_URL", root: "PIPELINE_VIEWS_TEST_ROOT", fixture: "pipeline-status" },
   "pipeline-window": { url: "PIPELINE_WINDOW_TEST_URL", root: "PIPELINE_WINDOW_TEST_ROOT", fixture: "tracker-window" },
+  "proxy-gate": { url: "PROXY_GATE_TEST_URL", fixture: "blank" },
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
+  "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
@@ -118,7 +125,11 @@ const WINDOWS = process.platform === "win32";
 // there is no process group to signal; stop() kills the tree instead.
 function startServer(root, port, log) {
   const env = { ...process.env, CAREER_OPS_ROOT: root, NEXT_TELEMETRY_DISABLED: "1" };
-  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", "CAREER_OPS_WEB_ALLOWED_HOSTS", ...SUITE_VARS]) delete env[name];
+  for (const name of ["CAREER_OPS_DATA_DIR", "CAREER_OPS_TRACKER", ...SUITE_VARS]) delete env[name];
+  // Empty, not deleted: Next fills a missing key from web/.env.local, and an
+  // allowlist there would let proxy-gate's foreign requests through.
+  env.CAREER_OPS_ALLOWED_ORIGINS = "";
+  env.CAREER_OPS_WEB_ALLOWED_HOSTS = "";
   const child = spawn(process.execPath, ["server.mjs", "start", "-p", String(port)], {
     cwd: WEB, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log, log],
   });

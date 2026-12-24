@@ -56,6 +56,7 @@ const DEFAULT_ATS_ALLOWLIST = [
   'recruitmentplatform.com',
   'taleez.com',
   'kula.ai',
+  'careers-page.com',
   'wellfound.com',
 ];
 
@@ -79,16 +80,26 @@ export function classifyTrustLevel(score) {
   return 'low';
 }
 
+const normalizeHostname = (raw) => (typeof raw === 'string' ? raw.trim().toLowerCase().replace(/\.+$/, '') : '');
+
 /**
- * Check whether a URL string is well-formed and uses http(s).
+ * Check whether a URL string is well-formed, uses http(s), and carries no embedded credentials.
  *
  * @param {string} url
  * @returns {{ valid: boolean, flag?: string }}
  */
 export function validateUrl(url) {
+  if (typeof url !== 'string') {
+    return { valid: false, flag: 'invalid_url' };
+  }
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      || !parsed.hostname
+      || parsed.username
+      || parsed.password
+    ) {
       return { valid: false, flag: 'invalid_url' };
     }
     return { valid: true };
@@ -101,13 +112,16 @@ export function validateUrl(url) {
  * Check whether a hostname matches or is a subdomain of any entry in a
  * domain list.  E.g. hostname "abc.bit.ly" matches blocklist entry "bit.ly".
  *
- * @param {string} hostname — lowercased hostname from URL
+ * @param {string} hostname — hostname from URL
  * @param {string[]} domainList
  * @returns {boolean}
  */
 export function matchesDomainList(hostname, domainList) {
-  for (const domain of domainList) {
-    if (hostname === domain || hostname.endsWith('.' + domain)) {
+  const host = normalizeHostname(hostname);
+  if (!host || !Array.isArray(domainList)) return false;
+  for (const entry of domainList) {
+    const domain = normalizeHostname(entry);
+    if (domain && (host === domain || host.endsWith('.' + domain))) {
       return true;
     }
   }
@@ -191,28 +205,25 @@ export function companyMatchesHostname(company, hostname) {
  */
 export function buildTrustValidator(config) {
   // Disabled or absent config → return a no-op that gives every job 100/high
-  if (!config || config.enabled === false) {
+  if (!config || typeof config !== 'object' || config.enabled === false) {
     return () => ({ score: 100, flags: [], level: /** @type {const} */ ('high') });
   }
 
-  const suspiciousDomains = (Array.isArray(config.suspicious_domains)
-    ? config.suspicious_domains
-    : DEFAULT_SUSPICIOUS_DOMAINS)
-    .map(d => String(d).toLowerCase().trim())
+  const normalizeDomainList = (list, fallback) => (Array.isArray(list) ? list : fallback)
+    .filter((d) => typeof d === 'string')
+    .map((d) => normalizeHostname(d))
     .filter(Boolean);
 
-  const atsAllowlist = (Array.isArray(config.ats_allowlist)
-    ? config.ats_allowlist
-    : DEFAULT_ATS_ALLOWLIST)
-    .map(d => String(d).toLowerCase().trim())
-    .filter(Boolean);
+  const suspiciousDomains = normalizeDomainList(config.suspicious_domains, DEFAULT_SUSPICIOUS_DOMAINS);
+  const atsAllowlist = normalizeDomainList(config.ats_allowlist, DEFAULT_ATS_ALLOWLIST);
 
   return (job) => {
     /** @type {string[]} */
     const flags = [];
     let score = 100;
 
-    const url = typeof job.url === 'string' ? job.url.trim() : '';
+    const entry = job && typeof job === 'object' ? job : {};
+    const url = typeof entry.url === 'string' ? entry.url.trim() : '';
 
     // Rule 1 — Missing URL
     if (!url) {
@@ -233,10 +244,10 @@ export function buildTrustValidator(config) {
       return { score: clamped, flags, level: classifyTrustLevel(clamped) };
     }
 
-    // Parse hostname for domain checks
+    // Parse normalized hostname for domain checks
     let hostname = '';
     try {
-      hostname = new URL(url).hostname.toLowerCase();
+      hostname = normalizeHostname(new URL(url).hostname);
     } catch {
       // Already validated above, but guard defensively
       const clamped = Math.max(0, score);
@@ -250,7 +261,7 @@ export function buildTrustValidator(config) {
     }
 
     // Rule 4 — Company ↔ domain mismatch (skip for ATS-hosted URLs)
-    const company = typeof job.company === 'string' ? job.company.trim() : '';
+    const company = typeof entry.company === 'string' ? entry.company.trim() : '';
     if (company && !matchesDomainList(hostname, atsAllowlist)) {
       if (!companyMatchesHostname(company, hostname)) {
         flags.push('company_domain_mismatch');

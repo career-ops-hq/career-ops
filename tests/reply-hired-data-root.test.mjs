@@ -95,10 +95,9 @@ function fixture(t) {
   return f;
 }
 
-function run(f, script, args, env = {}, input = '') {
+function run(f, script, args, env = {}) {
   const r = spawnSync(process.execPath, [join(f.code, script), ...args], {
     cwd: f.cwd,
-    input,
     encoding: 'utf-8',
     timeout: 30_000,
     // Every override blank unless the case sets it. CAREER_OPS_TRACKER outranks
@@ -162,9 +161,11 @@ for (const config of CONFIGS) {
     assert.ok(existsSync(candidatesPath), 'paste-reply must write under the data root');
     assert.equal(JSON.parse(readFileSync(candidatesPath, 'utf-8')).length, 1);
 
-    // reply-watch reads the same file. Answer "no" to any update prompt so the
-    // run never writes the tracker.
-    const watch = run(f, 'reply-watch.mjs', [], env, 'n\n');
+    // reply-watch reads the same file. It gets no input: this reply suggests no
+    // status update, so it never prompts, and input it never reads can fail the
+    // spawn with EPIPE once it has exited. A prompt would read end of input,
+    // which answers "no", so the run still never writes the tracker.
+    const watch = run(f, 'reply-watch.mjs', [], env);
     assert.match(watch.stdout, /Today: 1 application updates need review/);
 
     for (const other of [f.code, f.cwd, f.other]) {
@@ -179,7 +180,7 @@ test('with nothing configured, the code root is the default — not the cwd', (t
   const status = JSON.parse(run(f, 'hired-share.mjs', ['--status']).stdout);
   assert.deepEqual(status.hires.map((h) => h.role), ['code role']);
 
-  run(f, 'reply-watch.mjs', [], {}, 'n\n');
+  run(f, 'reply-watch.mjs', [], {});
   assert.ok(existsSync(join(f.code, 'data', 'reply-candidates.json')));
   assert.ok(!existsSync(join(f.cwd, 'data', 'reply-candidates.json')));
 });

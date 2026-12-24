@@ -45,8 +45,8 @@ import { fileURLToPath } from 'node:url';
 import {
   ADP_MYJOBS_RESERVED,
   BOARD_ATS,
-  CLEARCOMPANY_SITE_RE,
   DNS_LABEL_ATS,
+  LOWERCASE_GUID_RE,
   OPTIONAL_REGION_BOARD_URL_BUILDERS,
   REGIONAL_BOARD_URL_BUILDERS,
   ORACLECLOUD_HOST_RE,
@@ -61,6 +61,8 @@ import {
   CSOD_SITE_RE,
   CSOD_TENANT_RE,
   CSOD_TENANT_TEST_RE,
+  PAGEUP_BOARD_RE,
+  isPageupTestSite,
   SF_CLASSIC_DOMAINS,
   SF_CLASSIC_LABEL_RE,
   SLUG_RE,
@@ -150,6 +152,8 @@ export const SOURCE_PATTERNS = Object.freeze({
   'web-index': /^web-index:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?@\d{4}-\d{2}-\d{2}$/,
   // Boards that users of the project sent in, on the day they were taken.
   'user-submissions': /^user-submissions@\d{4}-\d{2}-\d{2}$/,
+  // Boards received through the project's public inbox (web form or CLI), on the day they were taken.
+  'public-inbox': /^public-inbox@\d{4}-\d{2}-\d{2}$/,
 });
 
 export const LICENSE_ID = 'CC-BY-4.0';
@@ -234,6 +238,12 @@ export function boardProblem(ats, board) {
   if (ats === 'workday') return workdayBoardProblem(board);
   if (ats === 'successfactors-classic') return sfClassicBoardProblem(board);
   if (ats === 'csod') return csodBoardProblem(board);
+  if (ats === 'paylocity') return LOWERCASE_GUID_RE.test(board) ? null : "paylocity boards are the tenant's id, a lowercase GUID";
+  if (ats === 'pageup') {
+    if (!PAGEUP_BOARD_RE.test(board)) return 'pageup board must be tenant/site/lang with a 1- to 5-digit tenant without leading zeros, a lowercase alphanumeric site of up to 20 characters, and a lowercase language code';
+    const site = board.split('/')[1];
+    return isPageupTestSite(site) ? `pageup site ${show(site)} is a test site` : null;
+  }
   if (ats === 'oraclecloud') return oraclecloudBoardProblem(board);
   if (OWN_DOMAIN_ATS.includes(ats)) {
     if (ownDomainBoardUrl(ats, board) === null) {
@@ -283,7 +293,7 @@ function slugProblem(ats, slug, label) {
   }
   if (ats === 'rippling' && !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(slug)) return `rippling ${label}s are letters, digits and hyphens`;
   if (ats === 'workable' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(slug)) return `workable ${label}s are letters, digits, "_" and "-"`;
-  if (ats === 'clearcompany' && !CLEARCOMPANY_SITE_RE.test(slug)) return `clearcompany ${label}s are the career site's id, a lowercase GUID`;
+  if (ats === 'clearcompany' && !LOWERCASE_GUID_RE.test(slug)) return `clearcompany ${label}s are the career site's id, a lowercase GUID`;
   if (ats === 'adp-myjobs' && ADP_MYJOBS_RESERVED.includes(slug.toLowerCase())) return `${label} ${show(slug)} is one of myjobs.adp.com's own routes, not a career site`;
   if (ats === 'adp-myjobs' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(slug)) return `adp-myjobs ${label}s are letters, digits, "_" and "-"`;
   return null;
@@ -379,11 +389,11 @@ export function websiteProblem(website) {
 export function sourceProblem(source) {
   if (typeof source !== 'string') return 'source must be a string';
   if (FIXED_SOURCES.includes(source)) return null;
-  if (SOURCE_PATTERNS['web-index'].test(source) || SOURCE_PATTERNS['user-submissions'].test(source)) {
+  if (SOURCE_PATTERNS['web-index'].test(source) || SOURCE_PATTERNS['user-submissions'].test(source) || SOURCE_PATTERNS['public-inbox'].test(source)) {
     return isIsoDate(source.slice(source.lastIndexOf('@') + 1)) ? null : `source ${show(source)} does not end in a real calendar date (YYYY-MM-DD)`;
   }
   if (Object.values(SOURCE_PATTERNS).some((re) => re.test(source))) return null;
-  return `source ${show(source)} is not one of: ${FIXED_SOURCES.join(', ')}, employer-list:<org>, prior-mit:<owner>/<repo>@<commit>, web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>`;
+  return `source ${show(source)} is not one of: ${FIXED_SOURCES.join(', ')}, employer-list:<org>, prior-mit:<owner>/<repo>@<commit>, web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>, public-inbox@<YYYY-MM-DD>`;
 }
 
 /** @param {unknown} value */
@@ -1091,6 +1101,63 @@ export function validateRegistry({
         ? `careers_url differs only in letter case from ${keeper.file}:${keeper.line}${kept}; that is the same board`
         : `the same Workday board as ${keeper.file}:${keeper.line}${kept}, under the other host form; list a board once`);
     }
+  }
+
+  // Cross-ATS slug collisions with DIFFERING employer names: the same bare
+  // board slug on more than one ATS, where the rows do not read as the same
+  // company. A migrated company (same name, new ATS, old row retired) is
+  // legitimate and stays silent; two unrelated companies sharing a generic
+  // slug ("capital", "atlas", "kernel") is the signal worth a maintainer's
+  // eye. Emitted as ONE aggregate warning: per-slug warnings would flood
+  // the summary (hundreds on the committed registry) and bury every other
+  // finding. Name sameness is a deliberately small local fold (lowercase,
+  // punctuation dropped, legal suffixes dropped) — this validator carries
+  // no cross-module matcher by design, and a warning may be coarse where
+  // an error may not. Retired rows count: a retired row on the old ATS
+  // under a DIFFERENT name is still two employers on one slug.
+  /** @type {Map<string, RowRecord[]>} */
+  const bySlug = new Map();
+  for (const rec of head.rows) {
+    if (typeof rec.row.board !== 'string' || !rec.row.board) continue;
+    // A row with a non-string name or ats already carries its own error
+    // (nameProblem, the ats check) and must not reach this grouping: the
+    // collision key would stringify an object (`{"toString":null}` throws),
+    // and the example text below interpolates the ats value. Skipping it here
+    // cannot hide anything — its error was recorded in the main loop.
+    if (typeof rec.row.name !== 'string' || typeof rec.row.ats !== 'string') continue;
+    const slug = rec.row.board.toLowerCase();
+    const group = bySlug.get(slug);
+    if (group) group.push(rec);
+    else bySlug.set(slug, [rec]);
+  }
+  const slugCollisionKey = (/** @type {unknown} */ name) => {
+    const legal = new Set(['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh', 'ag', 'kg', 'sa', 'bv', 'nv', 'ab', 'oy', 'pty', 'sdn', 'bhd']);
+    return String(name ?? '')
+      .normalize('NFKD')
+      .replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .split(/\s+/)
+      .filter((t) => t && !legal.has(t))
+      .join(' ');
+  };
+  const differingSlugCollisions = [];
+  for (const [slug, group] of bySlug) {
+    const atsList = [...new Set(group.map((r) => r.row.ats).filter((a) => typeof a === 'string'))];
+    if (atsList.length < 2) continue;
+    const keys = new Set(group.map((r) => slugCollisionKey(r.row.name)).filter(Boolean));
+    if (keys.size < 2) continue;
+    differingSlugCollisions.push({ slug, group, atsList });
+  }
+  if (differingSlugCollisions.length) {
+    differingSlugCollisions.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    const examples = differingSlugCollisions
+      .slice(0, 5)
+      .map(({ slug, group }) => `${slug} (${[...new Set(group.map((r) => `${r.row.ats}: ${r.row.name}`))].join(' vs ')})`)
+      .join('; ');
+    const more = differingSlugCollisions.length > 5 ? `; and ${differingSlugCollisions.length - 5} more` : '';
+    const first = differingSlugCollisions[0].group[0];
+    warn(first.file, first.line, `${differingSlugCollisions.length} board slug(s) appear on more than one ATS under different employer names — likely unrelated companies sharing a slug, not migrations: ${examples}${more}`);
   }
 
   for (const [id, m] of head.manifests) {

@@ -140,7 +140,7 @@ Signalen (details in `modes/oferta.md` -> Block G):
 - **Signaaltabel:** elk signaal met bevinding en gewicht (Positive / Neutral / Concerning)
 - **Context:** voorbehouden (nichefunctie, overheidsfunctie, doorlopende werving enz.)
 
-**Prior-contact FYI (telt niet mee in de score):** voer `node company-history.mjs --company "<bedrijf>"` uit en volg `responsiveness.label` zoals beschreven in `modes/oferta.md`. Verandert noch score noch Assessment.
+**Prior-contact FYI (telt niet mee in de score):** typ de bedrijfsnaam nooit in een opdrachtregel, ook niet tussen aanhalingstekens (hij kan `$`, backticks, aanhalingstekens of `;` bevatten): schrijf `{"company": "…"}` met je bestandstool naar een JSON-bestand, voer `node company-history.mjs --input {json-file}` uit en volg `responsiveness.label` zoals beschreven in `modes/oferta.md`. Verandert noch score noch Assessment.
 
 **Bijzondere gevallen:** overheid en universiteiten (60-90 dagen is normaal), doorlopende werving, niche- en leidinggevende functies, startups met een vage scope. Zonder datum en zonder andere waarschuwingssignalen: `Proceed with Caution` met een opmerking over beperkte gegevens -- nooit `Suspicious` zonder bewijs.
 

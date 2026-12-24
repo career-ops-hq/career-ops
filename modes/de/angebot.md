@@ -139,7 +139,7 @@ Signale (Details in `modes/oferta.md` → Block G):
 - **Signaltabelle:** jedes Signal mit Befund und Gewicht (Positive / Neutral / Concerning)
 - **Kontext:** Vorbehalte (Nischenrolle, öffentlicher Dienst, Evergreen-Stelle usw.)
 
-**Prior-contact FYI (ohne Einfluss auf den Score):** `node company-history.mjs --company "<Firma>"` ausführen und nach `responsiveness.label` verfahren, wie in `modes/oferta.md` beschrieben. Ändert weder Score noch Assessment.
+**Prior-contact FYI (ohne Einfluss auf den Score):** den Firmennamen nie in eine Kommandozeile schreiben, auch nicht in Anführungszeichen (er kann `$`, Backticks, Anführungszeichen oder `;` enthalten): `{"company": "…"}` mit dem Datei-Tool in eine JSON-Datei schreiben, `node company-history.mjs --input {json-file}` ausführen und nach `responsiveness.label` verfahren, wie in `modes/oferta.md` beschrieben. Ändert weder Score noch Assessment.
 
 **Sonderfälle:** öffentlicher Dienst und Hochschulen (60-90 Tage sind normal), Evergreen-Stellen ("laufend", "Initiativ"), Nischen- und Führungsrollen, Startups mit vagem Scope. Ohne Datum und ohne andere Warnsignale: `Proceed with Caution` mit Hinweis auf wenige Daten — nie `Suspicious` ohne Evidenz.
 

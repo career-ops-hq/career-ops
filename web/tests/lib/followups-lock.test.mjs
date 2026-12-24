@@ -112,3 +112,56 @@ test("the lock is released on a throwing path, not just the happy one", { skip: 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// The web adapter (src/lib/core/followups-lock.ts) loads the seeder from the
+// code root. A checkout without it must fail the write, never run it unlocked:
+// set-status.mjs still writes follow-ups.md through the seeder, so an unlocked
+// web write races it (fork #10, box 3).
+const { withFollowupsLock: webWithFollowupsLock, FollowupsSeederMissingError } =
+  await import("../../src/lib/core/followups-lock.ts");
+
+async function withCodeRoot(codeRoot, fn) {
+  const saved = process.env.CAREER_OPS_CODE_ROOT;
+  process.env.CAREER_OPS_CODE_ROOT = codeRoot;
+  try {
+    return await fn();
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_CODE_ROOT;
+    else process.env.CAREER_OPS_CODE_ROOT = saved;
+  }
+}
+
+test("web lock throws, and never runs the write, when the code root has no seeder", async () => {
+  const { root, file } = makeFollowups();
+  const emptyCodeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flwlock-code-"));
+  let ran = false;
+  try {
+    await withCodeRoot(emptyCodeRoot, () =>
+      assert.rejects(
+        webWithFollowupsLock(file, () => { ran = true; }),
+        (err) => err instanceof FollowupsSeederMissingError && err.message.includes(path.join(emptyCodeRoot, "followup-seed.mjs")),
+      ),
+    );
+    assert.equal(ran, false, "the write ran without the cross-process lock");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(emptyCodeRoot, { recursive: true, force: true });
+  }
+});
+
+test("web lock takes the seeder from the code root, not the data root", { skip: skipCore }, async () => {
+  // The follow-ups file sits in a data root with no scripts at all; the lock
+  // still engages because the seeder is found in the checkout.
+  const { root, file } = makeFollowups();
+  try {
+    await withCodeRoot(CORE, () =>
+      Promise.all([
+        webWithFollowupsLock(file, () => addPin(file, 1, "2026-07-10", 60)),
+        webWithFollowupsLock(file, () => addPin(file, 2, "2026-07-11", 10)),
+      ]),
+    );
+    assert.equal(pinCount(file), 2, "a pin was lost under the web lock");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

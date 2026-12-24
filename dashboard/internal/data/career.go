@@ -9,13 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/santifer/career-ops/dashboard/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -34,8 +34,19 @@ var (
 	// unescape in tracker-parse.mjs markdownLinkDestination().
 	reMarkdownDestEscape = regexp.MustCompile(`\\([\\()<> ])`)
 	reBatchID            = regexp.MustCompile(`(?m)^\*\*Batch ID:\*\*\s*(\d+)`)
-	reDiscardReasons     = regexp.MustCompile(`(?s)discard_reasons:\s*\n((?:\s*-\s*.+?\n)+)`)
-	reDiscardItem        = regexp.MustCompile(`\s*-\s*([^\n]+)`)
+	reDiscardKey         = regexp.MustCompile(`^discard_reasons:\s*$`)
+	reDiscardItem        = regexp.MustCompile(`^\s*-\s+(\S.*)$`)
+	reRemoteColon        = regexp.MustCompile(`(?i)\*\*Remote:\*\*[ \t]*([^\n]+)`)
+	reCompColon          = regexp.MustCompile(`(?i)\*\*Comp:\*\*[ \t]*([^\n]+)`)
+	// A status cell whose date is joined by a hyphen, `Contestada-2026-01-02`.
+	reJoinedStatusDate = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}$`)
+	// The date decoration stripStatusDecoration() in tracker-utils.mjs removes:
+	// one written ahead of the state (`2026-01-02 Applied`) and one after it,
+	// with or without a separator (`Offer (2026-01-02)`, `Hired, 2026-01-02`,
+	// `Offer on 2026-01-02`). Keep both in step with STATUS_DATE_RE and
+	// LEADING_STATUS_DATE_RE there.
+	reLeadingStatusDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\b[\s,:–—-]*`)
+	reTrailingStatusDate = regexp.MustCompile(`(?i)\s*(?:[-–—,:/(]\s*)?(?:\bon\s+)?\d{4}-\d{2}-\d{2}\)?.*$`)
 )
 
 // resolveReportPath converts a report link from the tracker into a path
@@ -55,7 +66,7 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 	if err != nil {
 		// Cross-volume (Windows) has no relative form. Keep the legacy raw
 		// link only when it is itself a contained relative path.
-		if isSafeRepoRelativePath(link) {
+		if IsSafeRepoRelativePath(link) {
 			return link
 		}
 		return ""
@@ -64,7 +75,7 @@ func resolveReportPath(careerOpsPath, trackerPath, link string) string {
 	// joins the result against careerOpsPath and reads it, so a link that
 	// walks out of the data root must not resolve — the same rule the PDF
 	// path already applies to crafted tracker rows.
-	if !isSafeRepoRelativePath(rel) {
+	if !IsSafeRepoRelativePath(rel) {
 		return ""
 	}
 	return rel
@@ -228,8 +239,8 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 	cols := resolveTrackerColumns(lines)
 	width := trackerRowWidth(cols)
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "# ") || reSeparatorRow.MatchString(line) || strings.HasPrefix(line, "| #") {
 			continue
 		}
@@ -242,7 +253,9 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			continue
 		}
 
-		fields := splitTrackerRow(line)
+		// The untrimmed line: in a tab-delimited row a tab at the end opens an
+		// empty last cell, and trimming it would leave the row one cell short.
+		fields := splitTrackerRow(rawLine)
 		// A complete row has a cell for every column the header maps, as
 		// parseTrackerRow in tracker-parse.mjs requires. The guard was a fixed 8,
 		// which got both directions wrong: a tracker narrower than that (a
@@ -251,6 +264,13 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 		// missing an interior cell under a wider header was read with every
 		// later column shifted one to the left.
 		if len(fields) < width {
+			continue
+		}
+		// Complete only with its empty last cells, and holding a cell too many: a
+		// stray tab in Notes moved every later column. parseTrackerRow folds that
+		// cell back into Notes and set-status.mjs writes at the folded place, so
+		// the row is not guessed at here. With Notes last nothing has moved.
+		if notesAt, ok := cols["notes"]; ok && notesAt < width-1 && len(fields) > width && len(splitTrackerRow(line)) < width {
 			continue
 		}
 		// Read the # cell before sanitizing. SanitizeTerminalText deletes control
@@ -418,7 +438,7 @@ func loadBatchInputURLs(inputPath string) map[string]string {
 	}
 	result := make(map[string]string)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -461,7 +481,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Parse batch-input: extract job URL, company, and role from notes
 	entries := make(map[string]batchEntry) // keyed by id
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -504,7 +524,7 @@ func loadJobURLs(inputPath, statePath string) map[string]string {
 	// Strategy 1: map report_num -> URL only for COMPLETED jobs
 	reportToURL := make(map[string]string)
 	for _, line := range strings.Split(string(stateData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 6 || fields[0] == "id" {
 			continue
 		}
@@ -541,7 +561,7 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 	}
 	byCompany := make(map[string][]scanEntry)
 	for _, line := range strings.Split(string(scanData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 5 || fields[0] == "url" {
 			continue
 		}
@@ -588,11 +608,24 @@ func enrichFromScanHistory(careerOpsPath string, apps []model.CareerApplication)
 
 // normalizeCompany strips common suffixes and lowercases a company name.
 func normalizeCompany(name string) string {
-	s := strings.ToLower(strings.TrimSpace(name))
-	for _, suffix := range []string{" inc.", " inc", " llc", " ltd", " corp", " corporation", " technologies", " technology", " group", " co."} {
-		s = strings.TrimSuffix(s, suffix)
+	// Commas and trailing dots are punctuation around the legal suffix, so
+	// "Acme, Inc." and "Acme Inc" name the same company.
+	words := strings.Fields(strings.ToLower(strings.ReplaceAll(name, ",", " ")))
+	for len(words) > 1 {
+		last := strings.TrimRight(words[len(words)-1], ".")
+		if !companySuffixes[last] {
+			break
+		}
+		words = words[:len(words)-1]
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimRight(strings.Join(words, " "), ".")
+}
+
+// companySuffixes are legal-form and generic trailing words that differ
+// between a tracker row and a batch or scan entry for the same company.
+var companySuffixes = map[string]bool{
+	"inc": true, "llc": true, "ltd": true, "corp": true, "corporation": true,
+	"technologies": true, "technology": true, "group": true, "co": true,
 }
 
 // enrichAppURLsByCompany fills in JobURL for apps that didn't get one via report_num mapping.
@@ -610,7 +643,7 @@ func enrichAppURLsByCompany(inputPath string, apps []model.CareerApplication) {
 	}
 	byCompany := make(map[string][]entry)
 	for _, line := range strings.Split(string(inputData), "\n") {
-		fields := strings.Split(line, "\t")
+		fields := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
 		if len(fields) < 4 || fields[0] == "id" {
 			continue
 		}
@@ -716,36 +749,55 @@ func ComputeMetrics(apps []model.CareerApplication) model.PipelineMetrics {
 func NormalizeStatus(raw string) string {
 	// Strip markdown bold and trailing dates
 	s := strings.ReplaceAll(raw, "**", "")
-	s = strings.TrimSpace(strings.ToLower(s))
+	// A date before or after the state, as stripStatusDecoration() in
+	// tracker-utils.mjs removes it. Only a bare ` 2026-…` was cut before, so
+	// `Offer (2026-09-03)` or `Hired, 2026-09-03` reached the exact-match
+	// aliases below with the date still on and came back unknown, where every
+	// Node reader saw Offer or Hired.
+	s = reLeadingStatusDate.ReplaceAllString(strings.TrimSpace(s), "")
+	s = reTrailingStatusDate.ReplaceAllString(s, "")
+	// Compose before matching so a decomposed accent (NFD, what macOS writes)
+	// lands on the same literal as the composed one states.yml spells, the way
+	// foldStatusInput() and the web reader NFKC the same cell.
+	s = strings.TrimSpace(strings.ToLower(norm.NFKC.String(s)))
 	// Strip trailing date (e.g., "aplicado 2026-03-12")
 	if idx := strings.Index(s, " 202"); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
+	// `Contestada-2026-01-02` joins the date with a hyphen, where the cut above
+	// finds no space, so the whole cell reached the alias match and came back
+	// unknown: the dashboard then dropped it from the responded and active
+	// counts (#8820).
+	if loc := reJoinedStatusDate.FindStringIndex(s); loc != nil && loc[0] > 0 {
+		s = strings.TrimSpace(s[:loc[0]])
+	}
 
+	// `Contestada - 2026-05-01` leaves a dangling dash once the date is cut.
+	dashedBase := strings.TrimSpace(strings.TrimSuffix(s, "-"))
 	switch {
-	// Most restrictive first — accepts English, Spanish, Turkish, and Chinese
-	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職":
+	// Most restrictive first — accepts English, Spanish, Turkish, Chinese and French
+	case s == "hired" || s == "contratado" || s == "contratada" || s == "accepted" || s == "accept" || s == "kabul edildi" || s == "kabul_edildi" || s == "işe alındı" || s == "ise alindi" || s == "işe alindi" || s == "已入职" || s == "已入職" || s == "embauché" || s == "embauchée" || s == "embauche" || s == "embauchee":
 		return "hired"
-	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過":
+	case strings.Contains(s, "no aplicar") || strings.Contains(s, "no_aplicar") || s == "skip" || s == "monitor" || strings.Contains(s, "geo blocker") || strings.Contains(s, "geo_blocker") || strings.Contains(s, "uygun değil") || strings.Contains(s, "uygun_değil") || strings.Contains(s, "uygun degil") || strings.Contains(s, "uygun_degil") || s == "不投" || s == "跳过" || s == "跳過" || s == "ne pas postuler":
 		return "skip"
-	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試":
+	case strings.Contains(s, "interview") || strings.Contains(s, "entrevista") || strings.Contains(s, "mülakat") || strings.Contains(s, "mulakat") || s == "面试" || s == "面試" || s == "entretien":
 		return "interview"
-	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評":
+	case s == "assessment" || s == "screening" || s == "online assessment" || s == "online_assessment" || s == "online screening" || s == "笔试" || s == "测评" || s == "筆試" || s == "測評" || s == "test technique":
 		return "assessment"
-	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用":
+	case s == "offer" || strings.Contains(s, "oferta") || strings.Contains(s, "teklif") || s == "录用" || s == "錄用" || s == "offre":
 		return "offer"
-	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆":
+	case strings.Contains(s, "responded") || strings.Contains(s, "respondido") || dashedBase == "respondida" || dashedBase == "contestada" || strings.Contains(s, "yanıt verildi") || strings.Contains(s, "yanıt_verildi") || strings.Contains(s, "yanit verildi") || strings.Contains(s, "yanit_verildi") || s == "已回复" || s == "已回覆" || s == "répondu" || s == "repondu":
 		return "responded"
-	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請":
+	case strings.Contains(s, "applied") || strings.Contains(s, "aplicado") || s == "enviada" || s == "aplicada" || s == "sent" || strings.Contains(s, "başvuruldu") || strings.Contains(s, "basvuruldu") || s == "已投递" || s == "已申请" || s == "已投遞" || s == "已申請" || s == "postulé" || s == "postulée" || s == "postule" || s == "postulee" || s == "candidature envoyée" || s == "candidature envoyee":
 		return "applied"
-	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕":
+	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
 	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
-		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉":
+		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":
 		return "discarded"
 	case strings.Contains(s, "speculative") || s == "spec" || s == "gambit":
 		return "speculative"
-	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估":
+	case strings.Contains(s, "evaluated") || strings.Contains(s, "evaluada") || dashedBase == "evaluado" || s == "condicional" || s == "hold" || s == "evaluar" || s == "verificar" || strings.Contains(s, "değerlendirildi") || strings.Contains(s, "degerlendirildi") || s == "已评估" || s == "已評估" || s == "évalué" || s == "évaluée" || s == "evalue" || s == "evaluee":
 		return "evaluated"
 	default:
 		return s
@@ -778,9 +830,13 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 
 	if m := reRemote.FindStringSubmatch(text); m != nil {
 		remote = cleanTableCell(m[1])
+	} else if m := reRemoteColon.FindStringSubmatch(text); m != nil {
+		remote = cleanTableCell(m[1])
 	}
 
 	if m := reComp.FindStringSubmatch(text); m != nil {
+		comp = cleanTableCell(m[1])
+	} else if m := reCompColon.FindStringSubmatch(text); m != nil {
 		comp = cleanTableCell(m[1])
 	}
 
@@ -807,13 +863,23 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 // tracker-parse.mjs trackerRowSeparator. In a pipe table a tab is note text that
 // set-status.mjs --note keeps verbatim, not a column delimiter.
 // test-fixtures/tracker-row-split-parity.json pins both readers to one table.
+//
+// Pass the line as read from the file: in a tab-delimited row a tab at the end
+// opens an empty last cell. Two shapes are trimmed at both ends, so the tab there
+// opens no cell: a tab right after the opening pipe, and a row with a second pipe.
+// tracker-parse.mjs reads no cell behind a closing pipe and keeps a stray one in
+// its cell, so set-status.mjs could not address a row complete only with that tab.
 func splitTrackerRow(line string) []string {
-	line = strings.TrimSpace(line)
+	spaceNotTab := func(r rune) bool { return r != '\t' && unicode.IsSpace(r) }
+	line = strings.TrimRightFunc(strings.TrimLeftFunc(line, unicode.IsSpace), spaceNotTab)
 	var fields []string
 	if strings.Contains(line, "\t") && strings.Count(line, "|") <= 2 {
 		// Mixed format: starts with "| " then tab-separated.
 		line = strings.TrimPrefix(line, "|")
-		line = strings.TrimSpace(line)
+		if strings.HasPrefix(strings.TrimLeftFunc(line, spaceNotTab), "\t") ||
+			strings.Contains(line, "|") {
+			line = strings.TrimSpace(line)
+		}
 		for _, p := range strings.Split(line, "\t") {
 			fields = append(fields, strings.TrimSpace(strings.Trim(p, "|")))
 		}
@@ -821,6 +887,7 @@ func splitTrackerRow(line string) []string {
 		// Pure pipe format. Only the two outer pipes come off: in a row ending in
 		// `||` the first of them closes an empty last cell, which parseTrackerRow
 		// keeps and the width guard counts.
+		line = strings.TrimSpace(line)
 		line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 		for _, p := range strings.Split(line, "|") {
 			fields = append(fields, strings.TrimSpace(p))
@@ -1370,8 +1437,12 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 		{Label: "  <3.0", Count: buckets[4]},
 	}
 
-	// Weekly activity: group by ISO week from Date field, show last 8 weeks.
+	// Weekly activity: group by ISO week from the Date field and show the eight
+	// calendar weeks that end with the latest dated week. A week with no
+	// applications stays in the list with a zero count, so a quiet week reads as
+	// a gap instead of vanishing and joining its neighbours.
 	weekCounts := make(map[string]int)
+	var latest time.Time
 	for _, app := range apps {
 		if app.Date == "" {
 			continue
@@ -1381,25 +1452,20 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 			continue
 		}
 		year, week := t.ISOWeek()
-		key := fmt.Sprintf("%d-W%02d", year, week)
-		weekCounts[key]++
+		weekCounts[fmt.Sprintf("%d-W%02d", year, week)]++
+		if t.After(latest) {
+			latest = t
+		}
 	}
-
-	// Sort weeks and take last 8
-	var weeks []string
-	for w := range weekCounts {
-		weeks = append(weeks, w)
-	}
-	sort.Strings(weeks)
-	if len(weeks) > 8 {
-		weeks = weeks[len(weeks)-8:]
-	}
-
-	for _, w := range weeks {
-		pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
-			Week:  w,
-			Count: weekCounts[w],
-		})
+	if !latest.IsZero() {
+		for i := 7; i >= 0; i-- {
+			year, week := latest.AddDate(0, 0, -7*i).ISOWeek()
+			key := fmt.Sprintf("%d-W%02d", year, week)
+			pm.WeeklyActivity = append(pm.WeeklyActivity, model.WeekActivity{
+				Week:  key,
+				Count: weekCounts[key],
+			})
+		}
 	}
 
 	return pm
@@ -1431,17 +1497,74 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 	}
 	text := string(content)
 
-	match := reDiscardReasons.FindStringSubmatch(text)
-	if len(match) < 2 {
-		return nil
-	}
-
-	itemsMatch := reDiscardItem.FindAllStringSubmatch(match[1], -1)
+	// Read the YAML list line by line: it ends at the first line that is not
+	// an item, so the closing "---" of the front matter is never a reason.
 	var reasons []string
-	for _, item := range itemsMatch {
-		reasons = append(reasons, strings.TrimSpace(item[1]))
+	inList := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !inList {
+			inList = reDiscardKey.MatchString(line)
+			continue
+		}
+		m := reDiscardItem.FindStringSubmatch(line)
+		if m == nil {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			break
+		}
+		if reason := SanitizeTerminalText(yamlScalar(m[1])); reason != "" {
+			reasons = append(reasons, reason)
+		}
 	}
 	return reasons
+}
+
+// yamlScalar returns a one-line YAML scalar without its surrounding quotes.
+// yamlSlashEscapes rewrites YAML escape pairs for strconv, left to right, so a
+// doubled backslash stays doubled and only an unescaped backslash-slash becomes a
+// slash (strconv does not know that YAML-only escape).
+func yamlSlashEscapes(v string) string {
+	if !strings.Contains(v, `\/`) {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v))
+	for i := 0; i < len(v); {
+		if v[i] == '\\' && i+1 < len(v) {
+			if v[i+1] == '/' {
+				b.WriteByte('/')
+				i += 2
+				continue
+			}
+			if v[i+1] == '\\' {
+				b.WriteByte('\\')
+				b.WriteByte('\\')
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(v[i])
+		i++
+	}
+	return b.String()
+}
+
+func yamlScalar(raw string) string {
+	v := strings.TrimSpace(raw)
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		// YAML double quotes take escapes strconv does not (a backslash-slash for a
+		// slash), so decode those first, keeping an escaped backslash intact.
+		if u, err := strconv.Unquote(yamlSlashEscapes(v)); err == nil {
+			return strings.TrimSpace(u)
+		}
+		return strings.TrimSpace(v[1 : len(v)-1])
+	}
+	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
+		return strings.TrimSpace(strings.ReplaceAll(v[1:len(v)-1], "''", "'"))
+	}
+	return v
 }
 
 // SaveAnonymousStat records an anonymized win stat to data/reported-hires.tsv.

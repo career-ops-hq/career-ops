@@ -77,8 +77,13 @@ export function buildSearchUrl(keyword, page, location) {
 export function extractResults(html) {
   let text = '';
   for (const m of html.matchAll(/self\.__next_f\.push\((\[[\s\S]*?\])\)<\/script>/g)) {
-    const chunk = JSON.parse(m[1]);
-    if (typeof chunk[1] === 'string') text += chunk[1];
+    let chunk;
+    try {
+      chunk = JSON.parse(m[1]);
+    } catch {
+      continue;
+    }
+    if (Array.isArray(chunk) && typeof chunk[1] === 'string') text += chunk[1];
   }
 
   const total = /"totalItems":(\d+)/.exec(text);
@@ -96,7 +101,14 @@ export function extractResults(html) {
     } else if (c === '"') inString = true;
     else if (c === '[') depth++;
     else if (c === ']' && --depth === 0) {
-      return { totalItems: Number(total[1]), items: JSON.parse(text.slice(start, i + 1)) };
+      let items;
+      try {
+        items = JSON.parse(text.slice(start, i + 1));
+      } catch {
+        throw new Error(NOT_FOUND);
+      }
+      if (!Array.isArray(items)) throw new Error(NOT_FOUND);
+      return { totalItems: Number(total[1]), items };
     }
   }
   throw new Error(NOT_FOUND);
@@ -104,9 +116,12 @@ export function extractResults(html) {
 
 /** @param {any} raw */
 function careerPageUrl(raw) {
+  if (typeof raw !== 'string') return null;
   try {
     const url = new URL(raw);
-    return url.protocol === 'https:' && url.hostname.endsWith('.jobs.cz') ? url.origin + url.pathname : null;
+    const host = url.hostname.replace(/\.+$/, '').toLowerCase();
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    return host.endsWith('.jobs.cz') && host.length > '.jobs.cz'.length ? `${url.protocol}//${host}${url.pathname}` : null;
   } catch {
     return null;
   }

@@ -46,6 +46,7 @@
 // failed keyword request.
 
 import { fetchTextWithRetry, BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { attrsOf } from './_html-attrs.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
@@ -117,25 +118,6 @@ function tagText(block, tag) {
 // the human-facing posting page is specifically the "alternate" one, so it is
 // preferred over whichever <link> happens to come first.
 //
-// Attributes are tokenized sequentially with a global regex (`attrsOf`)
-// rather than searched for with a standalone `rel=`/`href=` pattern. A
-// standalone pattern scans the ENTIRE tag text, including the inside of
-// other attributes' quoted values — so a same-host attack tag like
-// `<link data=" rel='alternate' href='.../WRONG'" rel="self" href="REAL"/>`
-// has a `rel='alternate' href='...'` substring inside `data="..."` that is
-// preceded by whitespace exactly like a real attribute, defeating even a
-// precisely word-boundary-anchored pattern (confirmed by execution: it
-// returned WRONG). Sequential tokenization can't make this mistake because
-// each match consumes a full `name="value"` pair before the next match
-// starts, so a quoted value's contents are never re-scanned as siblings.
-function attrsOf(tag) {
-  const attrs = {};
-  const re = /([a-zA-Z_:][-\w:.]*)\s*=\s*(["'])((?:(?!\2)[\s\S])*)\2/g;
-  let m;
-  while ((m = re.exec(tag))) attrs[m[1].toLowerCase()] = m[3];
-  return attrs;
-}
-
 function linkHref(block) {
   const links = (block.match(/<link(?=[\s/>])[^>]*>/gi) || []).map(attrsOf);
   const alternate = links.find((a) => (a.rel || '').toLowerCase() === 'alternate') || links[0];

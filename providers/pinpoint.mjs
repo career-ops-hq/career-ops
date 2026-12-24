@@ -30,13 +30,17 @@ function assertPinpointUrl(url) {
     throw new Error(`pinpoint: invalid URL: ${url}`);
   }
   if (parsed.protocol !== 'https:') throw new Error(`pinpoint: URL must use HTTPS: ${url}`);
-  if (!PINPOINT_HOST_RE.test(parsed.hostname)) {
+  if (parsed.username || parsed.password) throw new Error(`pinpoint: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== '443') throw new Error(`pinpoint: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!PINPOINT_HOST_RE.test(hostname)) {
     throw new Error(`pinpoint: untrusted hostname "${parsed.hostname}" — must match <slug>.pinpointhq.com`);
   }
   return url;
 }
 
 function resolveApiUrl(entry) {
+  if (!entry || typeof entry !== 'object') return null;
   const raw = typeof entry.careers_url === 'string' ? entry.careers_url : '';
   if (!raw) return null;
   let parsed;
@@ -45,9 +49,10 @@ function resolveApiUrl(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
-  if (!PINPOINT_HOST_RE.test(parsed.hostname)) return null;
-  return `https://${parsed.hostname}/postings.json`;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const hostname = parsed.hostname.replace(/\.$/, '').toLowerCase();
+  if (!PINPOINT_HOST_RE.test(hostname)) return null;
+  return `https://${hostname}/postings.json`;
 }
 
 /**
@@ -152,18 +157,19 @@ export function parsePinpointResponse(json, companyName, boardSlug = null) {
   }
   return postings
     .map(j => {
+      if (!j || typeof j !== 'object') return null;
       if (isPinpointDemoPosting(j)) return null;
 
-      const title = typeof j?.title === 'string' ? j.title.trim() : '';
+      const title = typeof j.title === 'string' ? j.title.trim() : '';
       if (!title) return null;
 
       // url: require a well-formed https: URL (display-only; see doc above).
       let url = '';
-      const rawUrl = typeof j?.url === 'string' ? j.url.trim() : '';
+      const rawUrl = typeof j.url === 'string' ? j.url.trim() : '';
       if (rawUrl) {
         try {
           const parsed = new URL(rawUrl);
-          if (parsed.protocol === 'https:') url = parsed.href;
+          if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) url = parsed.href;
         } catch {
           // malformed URL → leave url = '' → dropped below
         }

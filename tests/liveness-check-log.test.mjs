@@ -52,9 +52,10 @@ test('each verdict carries its local observation time, so a late commit cannot r
   assert.match(body, /verdicts\.push\(\{ url, result, code, checkedAt: localStamp\(\) \}\)/);
 });
 
-test('a tracker sweep paces browser visits by default; --file and a spot check keep the old default', () => {
+test('a tracker or pipeline sweep paces browser visits by default; --file and a spot check keep the old default', () => {
   assert.equal(sweepThrottleBaseMs(['--tracker', '--discard-expired', '--apply']), 5000);
-  assert.equal(sweepThrottleBaseMs(['--pipeline']), 0, '--pipeline is not a check-liveness flag');
+  assert.equal(sweepThrottleBaseMs(['--pipeline', '--discard-expired', '--apply']), 5000);
+  assert.equal(sweepThrottleBaseMs(['--pipeline', '--throttle=1000']), 1000);
   assert.equal(sweepThrottleBaseMs(['--file', 'urls.txt']), 0);
   assert.equal(sweepThrottleBaseMs(['--file', 'urls.txt', '--throttle']), 5000);
   assert.equal(sweepThrottleBaseMs(['--tracker', '--throttle=1000']), 1000);

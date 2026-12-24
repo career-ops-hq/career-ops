@@ -26,6 +26,10 @@
  * swept exactly as before. Not applied to --seeds: a VC portfolio is already a
  * curated corpus, so gating it would be redundant.
  *
+ * Optional `employment_type_filter` in portals.yml is read the way scan.mjs reads
+ * it (#7746) and applies to the directory sweep and to --seeds. A posting that
+ * states no employment type passes unless `include_unknown: false`.
+ *
  * Company directories come from the public job-board-aggregator dataset
  * (github.com/Feashliaa/job-board-aggregator), except join.com's, which is
  * read from join.com's own company sitemap. Each is cached in data/cache/ for
@@ -56,22 +60,24 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
+import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
-import { withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
+import { createPaceMeter, paceMeterWaitedMs, withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
 import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
+import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import greenhouse from './providers/greenhouse.mjs';
 import lever from './providers/lever.mjs';
 import ashby from './providers/ashby.mjs';
-import workday, { WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
+import workday, { WORKDAY_CONCURRENCY, WORKDAY_TRUNCATED_REASON } from './providers/workday.mjs';
 import icims from './providers/icims.mjs';
 import bamboohr from './providers/bamboohr.mjs';
 import paylocity, { boardUrl as paylocityBoardUrl } from './providers/paylocity.mjs';
@@ -79,14 +85,15 @@ import join, { parseCompanySitemap } from './providers/join.mjs';
 import { loadWorkableFeed, WORKABLE_FEED_URL } from './providers/workable.mjs';
 import { openProviderIdCache, PROVIDER_ID_CACHE_DIR } from './provider-id-cache.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
-import { buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { buildEmploymentTypeFilter, buildTitleFilter, buildTitleFilterOverrides, buildTitleFilterWithOverrides, buildLocationFilter, buildContentFilterOrExit, matchedTitleKeywords, loadSeenUrls, scanHistoryPolicy, seenJobKey, appendToPipeline, appendToScanHistory, refreshListingKey, isOfferSeen, markOfferSeen, retainVerifiedListingIdentities, findBlacklistEntry, loadBlacklist, parseSinceDays, BROWSER_PROCESS_ENV, DATA_ROOT as SCAN_DATA_ROOT, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { normalizeEmploymentType } from './providers/_employment-type.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { SEED_SOURCES, toPortalEntries } from './seeds/vc-portfolios.mjs';
 import { validateFlags, flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { EMPTY_BOARD_RECHECK_DAYS, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
-import { boardKey, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
+import { EMPTY_BOARD_RECHECK_DAYS, emptyBoardRestorer, loadEmptyBoards, recordEmptyBoard, saveEmptyBoards, shouldSkipEmptyBoard } from './empty-boards.mjs';
+import { boardKey, boardRestorer, loadDeadBoards, recordBoardFailure, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { barePrefixDomainKeywords, buildDomainFilter } from './title-keywords.mjs';
 import { KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
@@ -144,6 +151,15 @@ const PAYLOCITY_CONCURRENCY = 2;
 // than two workers was no faster and, from four, lost boards whose retries ran
 // out.
 const JOIN_CONCURRENCY = 2;
+// boards-api.greenhouse.io limits each client by request rate, not by
+// concurrency. The host pacing of the `greenhouse` family sets the rate
+// (providers/_host-pacing.mjs, 360 requests/min unless portals.yml
+// `host_pacing` sets another) and holds every worker after a 429 or a
+// rate-limit 403 until the limit has ended. Workers only hide a slow board's
+// latency: with four, the sweep holds the paced rate while one board downloads
+// a large body. With pacing turned off (CAREER_OPS_HOST_PACING=0) nothing caps
+// the rate, so the sweep keeps two workers.
+const GREENHOUSE_CONCURRENCY = process.env.CAREER_OPS_HOST_PACING === '0' ? 2 : 4;
 // A refusing resolver fails every lookup in milliseconds, so a sweep that
 // keeps going just feeds it (#2229). Stop after this many consecutive
 // resolver-level failures — high enough that a handful of unlucky boards
@@ -161,7 +177,10 @@ const CHECKPOINT_EVERY = 500;
 const DEAD_BOARDS_PATH = path.join(DATA_ROOT, 'data/dead-boards.tsv');
 const EMPTY_BOARDS_PATH = path.join(DATA_ROOT, 'data/empty-boards.tsv');
 // A source that is still throttling after this many boards in a row (each one
-// already retried with the vendor's Retry-After) is stopped and checkpointed.
+// already retried with the vendor's Retry-After) is parked: its resume point
+// goes into the checkpoint's `parked` map and the sweep moves on to the next
+// source, because the throttle belongs to that vendor's host, not to this
+// machine. --resume continues a parked source from where it stopped.
 const SUSTAINED_429_LIMIT = 8;
 
 export function loadCheckpoint(file = CHECKPOINT_PATH) {
@@ -175,6 +194,7 @@ export function loadCheckpoint(file = CHECKPOINT_PATH) {
     // persist `startAt + resumeAt === NaN` into every later checkpoint — a state
     // no subsequent resume can recover from. Reject the malformed record instead.
     if (cp.current !== null && cp.current !== undefined && !validCheckpointCurrent(cp.current)) return null;
+    if (cp.parked !== undefined && !validParkedSources(cp.parked)) return null;
     return cp;
   } catch {
     return null;
@@ -194,13 +214,36 @@ function validCheckpointCurrent(cur) {
     && (cur.retries === undefined || validIndexList(cur.retries));
 }
 
+// `parked` maps a source name to the same record `current` holds, for each
+// source the sweep left behind on a sustained throttle.
+function validParkedSources(parked) {
+  return parked !== null && typeof parked === 'object' && !Array.isArray(parked)
+    && Object.entries(parked).every(([name, cur]) => validCheckpointCurrent(cur) && cur.name === name);
+}
+
+/**
+ * The record a source resumes from: the checkpoint's `current` when the
+ * interrupted run was inside that source, otherwise its entry in `parked`.
+ * @param {{ current?: { name?: string } | null, parked?: Record<string, object> } | null | undefined} checkpoint
+ * @param {string} name
+ */
+export function checkpointResumeRecord(checkpoint, name) {
+  if (checkpoint?.current?.name === name) return checkpoint.current;
+  const parked = checkpoint?.parked;
+  return parked && Object.hasOwn(parked, name) ? parked[name] : null;
+}
+
 // Explains specifically what settings differed between an existing checkpoint and
 // the current run options. Returns null when the settings are compatible.
 export function checkpointMismatch(cp, opts) {
   if (!cp) return 'missing checkpoint';
   const reasons = [];
 
-  if (opts?.shuffle) {
+  // The interrupted run's shuffle counts as much as this run's: a sweep that
+  // sampled a shuffled list cannot be continued in any order (#8723).
+  if (cp.shuffle) {
+    reasons.push('the checkpoint was written by a --shuffle sweep, which cannot be resumed (order is not reproducible)');
+  } else if (opts?.shuffle) {
     reasons.push('--shuffle is set (order is not reproducible)');
   }
 
@@ -257,6 +300,7 @@ export function filterFingerprints(config) {
     location_filter: fp(config?.location_filter),
     content_filter: fp(config?.content_filter),
     domain_filter: fp(config?.domain_filter),
+    employment_type_filter: fp(config?.employment_type_filter),
   };
 }
 
@@ -270,9 +314,17 @@ function sortKeys(v) {
 
 // A checkpoint written before filters were recorded carries no fingerprints, so
 // there is nothing to compare and it resumes as it did before.
+//
+// employment_type_filter joined the fingerprints after checkpoints already
+// existed. A checkpoint that lacks the key was written with no such filter, so
+// it matches a portals.yml that still has none and differs from one that added it.
 export function changedFilterKeys(cp, fingerprints) {
   if (!cp?.filters) return [];
-  return Object.keys(fingerprints).filter((k) => cp.filters[k] !== fingerprints[k]);
+  const none = datasetFingerprint(null);
+  return Object.keys(fingerprints).filter((k) => {
+    const saved = k === 'employment_type_filter' ? (cp.filters[k] ?? none) : cp.filters[k];
+    return saved !== fingerprints[k];
+  });
 }
 
 // The scheduled runner sets this. A timeout drops the handler's stdout, and
@@ -284,16 +336,24 @@ function currentScanRunId() {
   return raw;
 }
 
+function assertNotSymlink(targetPath) {
+  const st = lstatSync(targetPath, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) {
+    throw new Error(`refusing to write through symbolic link: ${targetPath}`);
+  }
+}
+
 // Never throws: this runs from parallelEach's `finally`, so an escaping error
 // (ENOSPC, EACCES, read-only volume) would reject the whole sweep and discard
 // every in-memory match from a multi-hour run — the checkpoint killing the work
 // it exists to protect. A failed write costs resumability, not the results.
 function writeCheckpoint(cp) {
   try {
-    mkdirSync(CACHE_DIR, { recursive: true });
-    const tmp = `${CHECKPOINT_PATH}.tmp`;
-    writeFileSync(tmp, JSON.stringify(cp), 'utf-8');
-    renameSyncWithRetry(tmp, CHECKPOINT_PATH); // atomic: a crash mid-write can't corrupt the checkpoint; retries Windows contention
+    const checkpointDir = path.dirname(CHECKPOINT_PATH);
+    mkdirSync(checkpointDir, { recursive: true });
+    assertNotSymlink(checkpointDir);
+    assertNotSymlink(CHECKPOINT_PATH);
+    writeFileAtomic(CHECKPOINT_PATH, JSON.stringify(cp)); // PID+UUID temp file + flush + retry rename
     return true;
   } catch (err) {
     console.error(`\n⚠ checkpoint write failed (${err.message}) — sweep continues, --resume unavailable`);
@@ -443,6 +503,11 @@ export function stoppedScanCounts({
   };
 }
 
+/** A requests-per-minute rate for the summary: whole above 10, two significant digits below. */
+export function formatRate(perMinute) {
+  return perMinute >= 10 ? String(Math.round(perMinute)) : String(Number(perMinute.toPrecision(2)));
+}
+
 function isRateLimitedBoardError(err) {
   return err?.status === 429 || err?.rateLimited === true;
 }
@@ -466,6 +531,39 @@ export function foldSourceScan({
     totalCompaniesScanned: Math.max(0, totalCompaniesScanned - unfinished),
     phase: 'folded',
   };
+}
+
+/**
+ * Where a source parked for a sustained throttle resumes, and what its counts
+ * give back. The breaker trips on the SUSTAINED_429_LIMIT-th board in a row
+ * that still answered 429 after its retries, and the resume point used to be
+ * the lowest unfinished index at that moment, which lies past every board of
+ * the streak. Those boards were counted unreachable and never fetched again
+ * in that sweep: about 130 Greenhouse boards a sweep, the single largest
+ * group of rate-limited boards. Resuming from the first board of the streak
+ * fetches them again once the host has cooled down.
+ *
+ * Everything from that index on is fetched again, whatever it did this pass,
+ * so all it added comes off this pass's counts. That includes boards outside
+ * the streak: ones still in flight when the breaker tripped, ones skipped or
+ * answered before the first 429 of the streak came back.
+ *
+ * @param {{ streak: Iterable<number>, tallies?: Map<number, Record<string, number>>, resumeAt: number }} state
+ *   Local indices of the boards in the current 429 streak, what each board
+ *   added to the counts keyed by its index, and parallelEach's resumeAt.
+ * @returns {{ resumeAt: number, replayed: Record<string, number> }}
+ *   The rewound resume index and how much to take off each count.
+ */
+export function rateLimitRewind({ streak, tallies = new Map(), resumeAt }) {
+  const indices = [...streak];
+  const replayed = {};
+  if (indices.length === 0) return { resumeAt, replayed };
+  const from = Math.min(resumeAt, ...indices);
+  for (const [index, tally] of tallies) {
+    if (index < from) continue;
+    for (const [key, n] of Object.entries(tally)) replayed[key] = (replayed[key] || 0) + n;
+  }
+  return { resumeAt: from, replayed };
 }
 
 // Dataset entries are external input destined for URL interpolation — reject
@@ -538,8 +636,9 @@ const WORKABLE_FEED_PROVIDER = Object.freeze({
 export const SOURCES = {
   greenhouse: {
     provider: greenhouse,
-    // Whole directory behind one host — see SINGLE_HOST_CONCURRENCY.
-    concurrency: SINGLE_HOST_CONCURRENCY,
+    // Whole directory behind one host that throttles a long sweep — see
+    // GREENHOUSE_CONCURRENCY.
+    concurrency: GREENHOUSE_CONCURRENCY,
     // One host means one keep-alive pool, so per-board connection scopes would
     // only add a TLS handshake per board (see boardScope below).
     singleHost: true,
@@ -575,6 +674,11 @@ export const SOURCES = {
   },
   workday: {
     provider: workday,
+    // The provider lets WORKDAY_CONCURRENCY requests out at a time. One board
+    // more than that fills the slot a board leaves idle between its pages;
+    // more boards only queue for a request slot, and the queue time counts
+    // against each board's COMPANY_TIMEOUT_MS.
+    concurrency: WORKDAY_CONCURRENCY + 1,
     dataset: `${DATASET_BASE}/workday_companies.json`,
     // Dataset entries are "tenant|instance|site" triples.
     toEntry: (line) => {
@@ -635,6 +739,11 @@ export const SOURCES = {
     // job-board-aggregator has no join file; join.com publishes its own
     // company directory, listed under `Sitemap:` in its robots.txt.
     dataset: 'https://join.com/companies/sitemap.xml',
+    // The CDN in front of join.com serves this sitemap from its cache for
+    // days, so companies that opened jobs since then are missing. The `page`
+    // parameter is part of the cache key, and the sitemap ignores its value,
+    // so a number not requested before always gets the current sitemap.
+    requestUrl: (url) => `${url}?page=${Date.now()}`,
     parseDataset: parseCompanySitemap,
     toEntry: (slug) => SLUG_RE.test(String(slug))
       ? entryOnHost(String(slug), `https://join.com/companies/${slug}`, h => h === 'join.com')
@@ -876,7 +985,14 @@ export function parseArgs(argv) {
 // A source with `parseDataset(text) → array` publishes its directory in some
 // other format (join: a sitemap). The text is parsed before it is cached, so
 // the cache file always holds the array, like every other source's.
-export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACHE_DIR, fetchJsonFn = fetchJson, fetchTextFn = fetchText } = {}) {
+//
+// A source with `requestUrl(url) → url` changes the address of the download
+// only (join: a parameter that gets past the CDN cache). The cache file name
+// and the messages use `name` and `url` as given.
+export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACHE_DIR, fetchJsonFn = fetchJson, fetchTextFn = fetchText, requestUrl = (u) => u } = {}) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\/\\]/.test(name)) {
+    throw new Error(`invalid company cache source name: ${JSON.stringify(name)}`);
+  }
   mkdirSync(cacheDir, { recursive: true });
   const cacheFile = path.join(cacheDir, `${name}.json`);
   if (existsSync(cacheFile)) {
@@ -886,11 +1002,18 @@ export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACH
     }
   }
   try {
+    const fetchUrl = requestUrl(url);
     const data = typeof parseDataset === 'function'
-      ? parseDataset(await fetchTextFn(url, { timeoutMs: 30_000 }))
-      : await fetchJsonFn(url, { timeoutMs: 30_000 });
+      ? parseDataset(await fetchTextFn(fetchUrl, { timeoutMs: 30_000 }))
+      : await fetchJsonFn(fetchUrl, { timeoutMs: 30_000 });
     if (Array.isArray(data)) {
-      writeFileSync(cacheFile, JSON.stringify(data), 'utf-8');
+      try {
+        assertNotSymlink(cacheDir);
+        assertNotSymlink(cacheFile);
+        writeFileAtomic(cacheFile, JSON.stringify(data));
+      } catch {
+        // Cache persistence is best-effort; keep the fresh fetched list.
+      }
       return { list: data, status: 'ok' };
     }
   } catch (err) {
@@ -909,7 +1032,7 @@ export async function loadCompanyList(name, url, parseDataset, { cacheDir = CACH
 // loadDataset reads as 'empty', reported once, like a directory that could not
 // be downloaded and has no cache.
 export async function loadSourceList(name, source, datasetOpts, { loadCompanyListFn = loadCompanyList } = {}) {
-  if (typeof source?.loadDataset !== 'function') return loadCompanyListFn(name, source.dataset, source.parseDataset);
+  if (typeof source?.loadDataset !== 'function') return loadCompanyListFn(name, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
   try {
     const loaded = await source.loadDataset(datasetOpts);
     // A loader answers its list, or { list, status } when it can say more
@@ -1005,10 +1128,14 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
     let out = null;
     let writeFailed = false;
     const sink = () => {
-      if (!gzip) {
+      if (!gzip && !writeFailed) {
         mkdirSync(cacheDir, { recursive: true });
+        if (lstatSync(cacheDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          writeFailed = true;
+          return null;
+        }
         gzip = createGzip({ level: 1 });
-        out = createWriteStream(tmp);
+        out = createWriteStream(tmp, { flags: 'wx' });
         gzip.on('error', () => { writeFailed = true; });
         out.on('error', () => { writeFailed = true; });
         gzip.pipe(out);
@@ -1033,7 +1160,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
         delivered = true;
         if (!writeFailed) {
           const g = sink();
-          if (!g.write(text) && !writeFailed) await drainOrFailure(g, out);
+          if (g && !g.write(text) && !writeFailed) await drainOrFailure(g, out);
         }
         return onText(text);
       });
@@ -1075,8 +1202,11 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
     commit() {
       if (from !== 'network' || !existsSync(tmp)) return;
       try {
+        assertNotSymlink(cacheDir);
+        assertNotSymlink(file);
+        assertNotSymlink(metaFile);
         renameSyncWithRetry(tmp, file);
-        if (downloadedLastModified) writeFileSync(metaFile, JSON.stringify({ lastModified: downloadedLastModified }), 'utf-8');
+        if (downloadedLastModified) writeFileAtomic(metaFile, JSON.stringify({ lastModified: downloadedLastModified }));
         else removeQuietly(metaFile);
       } catch (err) {
         console.error(`⚠️  workable: could not keep the feed copy (${err.message}); the next run downloads the feed again`);
@@ -1120,6 +1250,13 @@ export function listingMayMatch(listing, { cutoff, titleFilter, companySlug }) {
   return listing.some(job => job.url && job.title
     && classifyPostingDate(job, cutoff) !== 'stale'
     && titleFilter(job.title, companySlug));
+}
+
+// The fetch context for one board: the sweep's own title decision, for a
+// provider that pays extra per posting (Workday's detail GETs) and can skip a
+// title processJobs() drops anyway.
+export function entryFetchCtx(sourceCtx, entry, titleFilter) {
+  return { ...sourceCtx, titleWanted: (title) => titleFilter(title, entry.name) };
 }
 
 // Undated postings on a board the listing ruled out. processJobs() counts
@@ -1307,13 +1444,50 @@ export function retryGateDecision(jobs, domainFilter, wasDeferred) {
 // pure, exported helper keeps the content_filter.by_title_keyword wiring
 // (#1846) unit-testable without mocking providers or duplicating the rule
 // order in two places for the caller that doesn't need per-stage counts.
-export function passesFilters(job, { titleFilter, locationFilter, contentFilter, titleFilterConfig, companySlug }) {
+// employment_type_filter for scan:full, built from the same predicate scan.mjs
+// uses so both scanners read the type one way. `dropped` counts every posting
+// the filter removed; `droppedUnknown` is the part of it whose type was missing,
+// unrecognized or unreadable by career-ops (only possible with include_unknown: false). A malformed
+// block throws, as buildEmploymentTypeFilter does.
+export function buildEmploymentTypeGate(block, saved = {}) {
+  const predicate = buildEmploymentTypeFilter(block);
+  const gate = {
+    active: block !== undefined && block !== null,
+    includeUnknown: block?.include_unknown !== false,
+    dropped: Number.isInteger(saved.dropped) ? saved.dropped : 0,
+    droppedUnknown: Number.isInteger(saved.droppedUnknown) ? saved.droppedUnknown : 0,
+    keeps(job) {
+      if (predicate(job.employmentType)) return true;
+      gate.dropped++;
+      if (!normalizeEmploymentType(job.employmentType)) gate.droppedUnknown++;
+      return false;
+    },
+  };
+  return gate;
+}
+
+// Sources whose provider reads an employment type from the board. Every other
+// provider leaves it unstated, so include_unknown: false drops everything such
+// a source returns. A --seeds sweep probes Greenhouse, Lever and Ashby boards
+// and only the last two state a type, so its Greenhouse boards are named too.
+const EMPLOYMENT_TYPE_SOURCES = new Set(['ashby', 'lever', 'personio', 'recruitee', 'smartrecruiters', 'workable']);
+
+// What in this run would lose every posting to include_unknown: false.
+export function sourcesWithoutEmploymentType(gate, sources, seedIds = []) {
+  if (!gate?.active || gate.includeUnknown) return [];
+  const blind = sources.filter((n) => !EMPLOYMENT_TYPE_SOURCES.has(n));
+  if (seedIds.length > 0 && !blind.includes('greenhouse')) blind.push('the Greenhouse boards in --seeds');
+  return blind;
+}
+
+export function passesFilters(job, { titleFilter, locationFilter, contentFilter, titleFilterConfig, companySlug, employmentTypeGate }) {
   if (!titleFilter(job.title, companySlug)) return false;
   // job.url is passed so the location filter can fall back to the URL's own
   // location segment when the provider reports a rolled-up "N Locations" string;
   // job.title so a title-stated remote role survives a city-only location.
   if (!locationFilter(job.location, job.url, job.title, job)) return false;
   if (contentFilter && !contentFilter(job.description, matchedTitleKeywords(job.title, titleFilterConfig))) return false;
+  if (employmentTypeGate && !employmentTypeGate.keeps(job)) return false;
   return true;
 }
 
@@ -1329,24 +1503,66 @@ export function dedupTokenFor(job, provider) {
 }
 
 /**
+ * Whether a match may claim its listing identity now. Not under --liveness
+ * (claimed after verification), and not when the blacklist drops it at the end
+ * of the run: scan.mjs rejects such a posting before its dedup check, so it
+ * never claims the identity and an allowed URL of the same posting is saved.
+ */
+export function identityClaimable(offer, opts) {
+  if (opts.liveness) return false;
+  return Boolean(opts.includeBlacklisted) || !findBlacklistEntry(opts.blacklist, offer.company || '', offer.url);
+}
+
+/**
+ * The sweep's dedup check for one match, under the rule scan.mjs applies
+ * (isOfferSeen / markOfferSeen). A seen URL, provider key or listing identity
+ * is a duplicate; a seen URL whose history row may hold this listing (no
+ * listing_key, or the same one; never a skipped_expired row) also claims the
+ * listing identity, so a later alias stays a duplicate. With `claimIdentity`
+ * false (--liveness) a new match claims its identity only after verification,
+ * through retainVerifiedListingIdentities, so a dead alias cannot reserve it.
+ *
+ * @returns {boolean} true when the match is new and was marked seen
+ */
+export function claimSweepOffer(job, provider, seenUrls, { identityPromotableUrls = null, claimIdentity = true } = {}) {
+  const dedupToken = dedupTokenFor(job, provider);
+  refreshListingKey(job);
+  // isOfferSeen first: it promotes the identity even when the provider key
+  // would also have matched.
+  if (isOfferSeen(job, seenUrls, identityPromotableUrls) || seenUrls.has(dedupToken)) return false;
+  seenUrls.add(dedupToken);
+  markOfferSeen(job, seenUrls, { includeIdentity: claimIdentity });
+  return true;
+}
+
+/**
  * Checkpoint offers the pipeline does not already hold. A Workday requisition
  * key misses a URL that scan-history never recorded, so the URL key counts
  * too. That requisition key is kept, or the other site of the same posting
- * comes back as new.
+ * comes back as new. The provider's listing identity counts as well, so a
+ * posting already saved under another URL is not saved again, and a seen URL
+ * promotes that identity as claimSweepOffer does. Each kept offer is marked
+ * before the next is checked, so two checkpoint offers for one posting under
+ * different URLs resume once; under --liveness (`claimIdentity` false) the
+ * identity waits for retainVerifiedListingIdentities instead.
  *
  * @param {object[] | null | undefined} offers
  * @param {Set<string>} seenUrls
+ * @param {Map<string, Set<string|null>> | null} [identityPromotableUrls]
+ * @param {{ claimIdentity?: boolean | ((offer: object) => boolean) }} [options]
  */
-export function unseenCheckpointOffers(offers, seenUrls) {
+export function unseenCheckpointOffers(offers, seenUrls, identityPromotableUrls = null, { claimIdentity = true } = {}) {
   const fresh = [];
   for (const offer of offers || []) {
     const token = dedupTokenFor(offer, providerForSource(offer.source));
-    if (seenUrls.has(token)) continue;
-    const urlKey = seenJobKey(offer.url);
-    if (urlKey && seenUrls.has(urlKey)) {
+    refreshListingKey(offer);
+    if (isOfferSeen(offer, seenUrls, identityPromotableUrls)) {
       seenUrls.add(token);
       continue;
     }
+    if (seenUrls.has(token)) continue;
+    const claim = typeof claimIdentity === 'function' ? claimIdentity(offer) : claimIdentity;
+    markOfferSeen(offer, seenUrls, { includeIdentity: claim });
     fresh.push(offer);
   }
   return fresh;
@@ -1556,14 +1772,15 @@ export async function runSeedScan(seedId, opts, ctx, seenUrls, label, idCaches, 
         contentFilter: opts.contentFilter,
         companySlug: entry.name,
         titleFilterConfig: opts.titleFilterConfig,
+        employmentTypeGate: opts.employmentTypeGate,
       })) continue;
       // provider is always one of SEED_PROVIDERS (greenhouse/lever/ashby) here —
       // none currently define dedupKey, so this is the same seenJobKey
       // behavior as before; kept via the shared helper so the two dedup sites
       // in this file can't quietly drift apart (#3439).
-      const dedupToken = dedupTokenFor(job, provider);
-      if (seenUrls.has(dedupToken)) continue;
-      seenUrls.add(dedupToken);
+      if (!claimSweepOffer(job, provider, seenUrls, {
+        identityPromotableUrls: opts.identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
+      })) continue;
       keepAndMaybeEmit(job, sourceName, offers, opts.blacklist, opts);
     }
   }, () => { if (progress) progress.companiesScanned++; });
@@ -1621,6 +1838,10 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       // in-flight requests stop (#5570). The operation.active flag below only
       // gates work BETWEEN fetches; it can't stop the fetch already in flight.
       const controller = new AbortController();
+      // As in boardScope: a host-pacing wait moves the watchdog's deadline out,
+      // so a seed queued behind a Greenhouse hold is not taken for a stuck
+      // host and quarantined.
+      const paceMeter = createPaceMeter();
       return withConnectionScope(async () => {
       if (quarantinedHosts.has(hostKey)) {
         errors++;
@@ -1640,7 +1861,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
           timedOut = true;
           operation.active = false;
           controller.abort();
-        });
+        }, () => paceMeterWaitedMs(paceMeter));
       } catch (err) {
         operation.active = false;
         if (timedOut) quarantinedHosts.add(hostKey);
@@ -1657,7 +1878,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         // quarantining prevents queued work from replacing it.
         operationPromise.catch(() => {});
       }
-      }, { signal: controller.signal });
+      }, { signal: controller.signal, paceMeter });
     });
   }, () => { if (progress) progress.companiesScanned++; });
 
@@ -1690,16 +1911,25 @@ const COMPANY_TIMEOUT_MS = 5 * 60_000;
 // of paginating on in the background until it finishes on its own — which kept
 // the process alive minutes past its own summary and burned a 4-attempt retry
 // on every abandoned request.
+// Time the board spends waiting for a host-pacing slot does not count against
+// timeoutMs: the scope carries a pace meter, and the watchdog moves its
+// deadline by what the meter holds. Under a sustained throttle a queued board
+// therefore still sends its requests, gets its own 429 and extends the streak
+// that parks the source, instead of timing out first as an ordinary failure.
+// The deadline stays finite: every hold ends and lets at least one queued
+// request through (providers/_host-pacing.mjs), and a board makes a bounded
+// number of attempts.
 export function boardScope(source, label, timeoutMs, fn) {
   const controller = new AbortController();
+  const paceMeter = createPaceMeter();
   // The signal is handed to `fn` as well as carried in the scope, so a caller
   // can tell a timed-out board from a failed one and skip any post-timeout
   // fallback work (e.g. processing a deferred board's partial page outside the
   // scope, where it would run uncancelled, #5570).
-  const run = () => withTimeout(fn(controller.signal), timeoutMs, label, () => controller.abort());
+  const run = () => withTimeout(fn(controller.signal), timeoutMs, label, () => controller.abort(), () => paceMeterWaitedMs(paceMeter));
   return source.singleHost
-    ? withAbortScope(controller.signal, run)
-    : withConnectionScope(run, { signal: controller.signal });
+    ? withAbortScope(controller.signal, run, paceMeter)
+    : withConnectionScope(run, { signal: controller.signal, paceMeter });
 }
 
 export function createKeyedLimiter(limit) {
@@ -1728,13 +1958,31 @@ export function createKeyedLimiter(limit) {
   };
 }
 
-export function withTimeout(promise, ms, label, onTimeout = null) {
+/**
+ * Race `promise` against `ms`. `extraMs`, if given, is read each time the timer
+ * fires: while it has grown, the deadline moves out by it and the timer waits
+ * again (boardScope passes the board's host-pacing wait this way).
+ *
+ * @param {Promise<any>} promise
+ * @param {number} ms
+ * @param {string} label
+ * @param {(() => void)|null} [onTimeout]
+ * @param {(() => number)|null} [extraMs]
+ */
+export function withTimeout(promise, ms, label, onTimeout = null, extraMs = null) {
   let timer;
+  const startedAt = Date.now();
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
+    const check = () => {
+      const remaining = startedAt + ms + (extraMs?.() ?? 0) - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(check, remaining);
+        return;
+      }
       onTimeout?.();
       reject(new Error(`${label}: timed out after ${Math.round(ms / 1000)}s`));
-    }, ms);
+    };
+    timer = setTimeout(check, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -1767,7 +2015,7 @@ export async function parallelEach(items, limit, fn, onItemDone = null, shouldSt
 
 // ── Liveness verification (reuses liveness-browser.mjs) ────────────
 
-async function filterLive(offers) {
+async function filterLive(offers, statusByOffer = new Map()) {
   let chromium, checkUrlLiveness, newLivenessPage;
   try {
     ({ chromium } = await import('./lib/hardened-chromium.mjs'));
@@ -1789,6 +2037,7 @@ async function filterLive(offers) {
     // Sequential — project rule: never Playwright in parallel
     for (const offer of offers) {
       const { result, reason } = await checkUrlLiveness(page, offer.url);
+      statusByOffer.set(offer, result);
       const icon = result === 'active' ? '✅' : result === 'expired' ? '❌' : '⚠️';
       console.error(`  ${icon} ${result.padEnd(9)} ${offer.company} | ${offer.title}${result === 'expired' ? ` (${reason})` : ''}`);
       if (result !== 'expired') live.push(offer); // keep 'uncertain' — transient errors retry next scan
@@ -1823,7 +2072,10 @@ export function resumeRejected(cp, opts, filters, { freshOnMismatch = false } = 
     console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${why}). Starting a fresh sweep. The checkpoint will be overwritten.`);
     return true;
   }
-  if (mismatch && changed.length > 0) {
+  if (cp?.shuffle) {
+    // No flags make this checkpoint resumable, so do not suggest rerunning with the original ones.
+    console.error(`Error: checkpoint cannot be resumed (${why}) — pass --resume-if-compatible to start fresh, or delete ${CHECKPOINT_PATH} to start fresh.`);
+  } else if (mismatch && changed.length > 0) {
     console.error(`Error: checkpoint was written with different settings (${mismatch}; portals.yml ${changed.join(', ')} changed) — rerun with matching flags and filters, pass --resume-if-compatible to start fresh on mismatch, or delete ${CHECKPOINT_PATH} to start fresh.`);
   } else if (mismatch) {
     console.error(`Error: checkpoint was written with different settings (${mismatch}) — rerun with the original flags, pass --resume-if-compatible to start fresh on mismatch, or delete ${CHECKPOINT_PATH} to start fresh.`);
@@ -1845,6 +2097,11 @@ async function main() {
   }
   const config = loadYaml(readFileSync(PORTALS_PATH, 'utf-8'));
   const filters = filterFingerprints(config);
+  // A portals.yml key this sweep does not read would otherwise vanish without a
+  // word (#8786): the user set a filter and the run behaves as if it were not
+  // there. filterFingerprints() above is what this path actually applies.
+  const ignoredScanSettings = ignoredSettings(config, 'scan-ats-full.mjs');
+  warnIgnoredSettings(ignoredScanSettings, 'scan-ats-full.mjs');
   let checkpoint = null;
   if (opts.resume || opts.resumeIfCompatible) {
     const cp = loadCheckpoint();
@@ -1881,6 +2138,16 @@ async function main() {
     else process.stdout.write(s);
   };
 
+  // One request budget for every Greenhouse board, which are all read from one
+  // API host (see GREENHOUSE_CONCURRENCY); portals.yml `host_pacing.greenhouse`
+  // can change its rate, as in scan.mjs. Only the greenhouse family is paced
+  // here: Workday boards in this sweep already go through the Workday
+  // provider's own concurrency limit and time budget, which do not count a
+  // pacing wait. CAREER_OPS_HOST_PACING=0 turns pacing off.
+  if (process.env.CAREER_OPS_HOST_PACING !== '0') {
+    configureHostPacing(config?.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`), only: ['greenhouse'] });
+  }
+
   const fullTitleFilterConfig = resolveTitleFilterConfig(config);
   // title_filter_overrides is independent of title_filter_full: it broadens
   // the net for specific companies on top of whichever title filter config
@@ -1915,6 +2182,26 @@ async function main() {
   opts.titleFilter = titleFilter;
   opts.locationFilter = locationFilter;
   opts.contentFilter = contentFilter;
+  // Same block scan.mjs reads. A malformed one stops the sweep before any
+  // request: a typo in `allow` would otherwise drop every posting of the
+  // type it meant to keep.
+  let employmentTypeGate;
+  try {
+    employmentTypeGate = buildEmploymentTypeGate(config?.employment_type_filter, {
+      dropped: checkpoint?.counters?.droppedEmploymentType,
+      droppedUnknown: checkpoint?.counters?.droppedEmploymentTypeUnknown,
+    });
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
+  opts.employmentTypeGate = employmentTypeGate;
+  {
+    const blind = sourcesWithoutEmploymentType(employmentTypeGate, opts.ats, opts.seeds);
+    if (blind.length > 0) {
+      console.error(`⚠️  employment_type_filter.include_unknown is false, and ${blind.join(', ')} state${blind.length === 1 ? 's' : ''} no employment type: every posting from ${blind.length === 1 ? 'that source' : 'those sources'} will be dropped.`);
+    }
+  }
   // Raw title_filter config, needed by matchedTitleKeywords() to scope
   // content_filter.by_title_keyword the same way scan.mjs does.
   opts.titleFilterConfig = fullTitleFilterConfig;
@@ -1946,11 +2233,14 @@ async function main() {
   // sites, and only fresh-run offers were reseeded with the provider key
   // (#3439). `portal` here is scan-history.tsv's recorded `offer.source`, so
   // providerForSource resolves it the same way the checkpoint reseed above
-  // does.
+  // does. `listingKey` is the row's provider listing identity, the token
+  // scan.mjs matches a posting on when its URL changed; scan.mjs and this
+  // sweep share the history, so each needs the other's identities.
   // scanHistoryPolicy: the recheck window scan.mjs applies to the same history.
-  const { seen: seenUrls } = loadSeenUrls(scanHistoryPolicy(config), {
-    extraTokensFor: (url, portal) => providerForSource(portal)?.dedupKey?.({ url }),
+  const { seen: seenUrls, identityPromotableUrls } = loadSeenUrls(scanHistoryPolicy(config), {
+    extraTokensFor: (url, portal, listingKey) => [providerForSource(portal)?.dedupKey?.({ url }), listingKey ? `listing:${listingKey}` : null],
   });
+  opts.identityPromotableUrls = identityPromotableUrls;
   const blacklist = loadBlacklist();
   opts.blacklist = blacklist;
   // sinceMs and includeUndated let providers (currently only workday.mjs)
@@ -1971,6 +2261,10 @@ async function main() {
     includeUndated: opts.includeUndated,
     syntheticEntries: true,
     locationHints: config?.location_filter,
+    // A provider's per-board notes (providerInfo) print only under --verbose:
+    // a full sweep produced thousands of them, burying the lines that need a
+    // look. Warnings are not routed here and always print.
+    info: opts.verbose ? (message) => console.error(message) : () => {},
   };
   // Each directory source hands its provider a slice of this store as ctx.idCache.
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));
@@ -1995,10 +2289,16 @@ async function main() {
   // scheduled resume has to drop the checkpoint before its offers and counters
   // are copied, or a changed list exits 1 on every later run. --resume stays
   // strict.
+  // The list compared here is the list the sweep uses for that source. A
+  // second download could differ: when the first one could not be written to
+  // the cache, the join sitemap is asked for again with a new page number.
+  /** @type {{ name: string, loaded: { list: any[], status: string } } | null} */
+  let comparedList = null;
   if (checkpointComparesCompanyList(checkpoint, SOURCES)) {
     const sourceName = checkpoint.current.name;
     const source = SOURCES[sourceName];
-    const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset);
+    const loaded = await loadCompanyList(sourceName, source.dataset, source.parseDataset, { requestUrl: source.requestUrl });
+    comparedList = { name: sourceName, loaded };
     // A failed download with no cache is an empty list. That is not a new
     // dataset. Comparing it discards the checkpoint, and the empty sweep
     // then deletes the file and its unsaved offers.
@@ -2016,13 +2316,16 @@ async function main() {
       }
       console.error(`⚠️  Checkpoint at ${CHECKPOINT_PATH} does not match this run (${sourceName} company list). Starting a fresh sweep. The checkpoint will be overwritten.`);
       checkpoint = null;
+      // Nor are its employment-type drop counts: they belong to a sweep that is gone.
+      employmentTypeGate.dropped = 0;
+      employmentTypeGate.droppedUnknown = 0;
       // The discarded sweep's cutoff is not this run's --since window.
       cutoff = Date.now() - opts.sinceDays * 86_400_000;
       ctx.sinceMs = cutoff;
     }
   }
 
-  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls);
+  const newOffers = unseenCheckpointOffers(checkpoint?.offers, seenUrls, identityPromotableUrls, { claimIdentity: (o) => identityClaimable(o, opts) });
   // Checkpointed matches were already deduped once — without re-seeding, a
   // resumed run re-scanning the in-flight overlap would duplicate them.
   // Reseed with the SAME token a fresh dedup check would produce (provider
@@ -2033,9 +2336,12 @@ async function main() {
   // collapsed them (#3439). o.source is "{sourcesKey}-full" for the main
   // sweep and "{seedId}-seed" for seed offers; SOURCES has no seed entries,
   // so a seed offer's lookup misses and falls back to URL — its unchanged,
-  // pre-#3439 behavior.
+  // pre-#3439 behavior. The listing identity is reseeded too, as the sweep's
+  // own dedup check adds it; under --liveness these matches are still
+  // unverified, so their identity waits for retainVerifiedListingIdentities.
   for (const o of newOffers) {
     seenUrls.add(dedupTokenFor(o, providerForSource(o.source)));
+    markOfferSeen(o, seenUrls, { includeIdentity: identityClaimable(o, opts) });
   }
   const completedSources = new Set(checkpoint?.completedSources || []);
   const cc = checkpoint?.counters || {};
@@ -2136,10 +2442,11 @@ async function main() {
           // the report must not promise a resume.
           let checkpointAvailable = false;
           if (!opts.dryRun) {
+            flushBoardStores();
             checkpointAvailable = writeStopCheckpoint(partialSave) === true;
             if (!checkpointAvailable) {
               const existing = loadCheckpoint();
-              if (existing?.current) {
+              if (existing?.current || existing?.parked) {
                 writeCheckpoint({ ...existing, partialSave });
                 checkpointAvailable = true;
               }
@@ -2156,6 +2463,8 @@ async function main() {
             source: o.source,
           }));
           const live = liveCounters();
+          // What a pending rewind will fetch again is not part of this result.
+          const back = (key) => live.replayed?.[key] || 0;
           process.stdout.write(JSON.stringify({
             date,
             sources: opts.ats,
@@ -2166,12 +2475,15 @@ async function main() {
             capHit,
             datasetStatus,
             postingsKept: partial.length,
-            postingsDroppedNoDate: droppedNoDate,
+            postingsDroppedNoDate: droppedNoDate - back('droppedNoDate'),
+            postingsDroppedEmploymentType: employmentTypeGate.dropped - back('droppedEmploymentType'),
+            postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown - back('droppedEmploymentTypeUnknown'),
             unreachableBoards: live.totalErrors,
             rateLimitedBoards: live.totalRateLimitedBoards || 0,
             domainFilterActive: Boolean(domainFilter),
-            domainGatedBoards,
-            domainGatedPostings,
+            domainGatedBoards: domainGatedBoards - back('domainGatedBoards'),
+            domainGatedPostings: domainGatedPostings - back('domainGatedPostings'),
+            ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
             saved,
             offers: partial,
           }) + '\n', () => process.exit(0));
@@ -2224,17 +2536,33 @@ async function main() {
   const snapshotCounters = () => ({
     totalCompaniesScanned, totalErrors, totalRateLimitedBoards, totalRetiredBoardsSkipped,
     droppedNoDate, droppedContent,
+    droppedEmploymentType: employmentTypeGate.dropped,
+    droppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
     domainGatedBoards, domainGatedPostings,
   });
+  // Sources stopped by a sustained throttle, each with its resume record (see
+  // SUSTAINED_429_LIMIT). A resumed checkpoint's entries stay here until their
+  // source runs again, so a stop in an earlier source does not lose them.
+  const parkedSources = new Map(Object.entries(checkpoint?.parked || {}));
+  // The resumed checkpoint's `current` belongs to a source that has not run
+  // again yet. A parked source earlier in the order runs first and writes its
+  // own `current`, so the record is carried in `parked` until its source runs;
+  // an interrupted run then still resumes that source from its offset.
+  const carriedCurrent = new Map(checkpoint?.current?.name ? [[checkpoint.current.name, checkpoint.current]] : []);
   const checkpointBase = () => ({
     version: 1,
     cutoffMs: cutoff,
     ats: opts.ats,
     limit: opts.limit === Infinity ? null : opts.limit,
     includeUndated: opts.includeUndated,
+    // Recorded only when set, so an unshuffled sweep's checkpoint keeps its shape.
+    ...(opts.shuffle ? { shuffle: true } : {}),
     filters,
     completedSources: [...completedSources],
+    ...(parkedSources.size || carriedCurrent.size
+      ? { parked: Object.fromEntries([...carriedCurrent, ...parkedSources]) }
+      : {}),
     datasets: Object.fromEntries(Object.keys(datasetStatus).map((n) => [n, { status: datasetStatus[n], available: datasetSizes[n] ?? 0 }])),
     offers: newOffers,
     savedAt: new Date().toISOString(),
@@ -2243,7 +2571,7 @@ async function main() {
   // Per-job filter chain, shared by the parallel sweep, the truncation retry
   // pass (workday), and date enrichment (icims). Closure over the filters and
   // counters so both passes update the same run totals.
-  const processJobs = async (jobs, sourceName, provider, companySlug, shouldContinue = () => true) => {
+  const processJobs = async (jobs, sourceName, provider, companySlug, shouldContinue = () => true, count = () => {}) => {
     for (const job of jobs) {
       if (!shouldContinue()) return;
       if (!job.url || !job.title) continue;
@@ -2271,16 +2599,21 @@ async function main() {
         dateClass = classifyPostingDate(job, cutoff);
       }
       if (dateClass === 'stale') continue;
-      if (dateClass === 'undated' && !opts.includeUndated) { droppedNoDate++; continue; }
+      if (dateClass === 'undated' && !opts.includeUndated) { droppedNoDate++; count('droppedNoDate'); continue; }
       if (!titleFilter(job.title, companySlug)) continue;
       // job.url is passed so the location filter can fall back to the URL's own
       // location segment when the provider reports a rolled-up "N Locations" string;
       // job.title so a title-stated remote role survives a city-only location.
       if (!locationFilter(job.location, job.url, job.title, job)) continue;
-      if (!contentFilter(job.description, matchedTitleKeywords(job.title, fullTitleFilterConfig))) { droppedContent++; continue; }
-      const dedupToken = dedupTokenFor(job, provider);
-      if (seenUrls.has(dedupToken)) continue;
-      seenUrls.add(dedupToken); // intra-scan dedup
+      if (!contentFilter(job.description, matchedTitleKeywords(job.title, fullTitleFilterConfig))) { droppedContent++; count('droppedContent'); continue; }
+      if (!employmentTypeGate.keeps(job)) {
+        count('droppedEmploymentType');
+        if (!normalizeEmploymentType(job.employmentType)) count('droppedEmploymentTypeUnknown');
+        continue;
+      }
+      if (!claimSweepOffer(job, provider, seenUrls, { // intra-scan dedup too
+        identityPromotableUrls, claimIdentity: identityClaimable(job, opts),
+      })) continue;
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
   };
@@ -2314,7 +2647,9 @@ async function main() {
     // toward the availability / cap figures the final report and --json output
     // show. Reading its list again is cheap, since the list comes from the 24h
     // directory cache.
-    const { list, status } = await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
+    const { list, status } = comparedList?.name === name
+      ? comparedList.loaded
+      : await loadSourceList(name, source, { cutoff, includeUndated: opts.includeUndated, titleFilter });
     datasetStatus[name] = status;
     datasetSizes[name] = list.length;
     totalCompaniesAvailable += list.length;
@@ -2329,18 +2664,40 @@ async function main() {
     const entriesAll = sampleCompanies(list, opts.limit, opts.shuffle).map(source.toEntry).filter(Boolean);
 
     let startAt = 0;
-    if (checkpoint && checkpoint.current?.name === name && source.restartOnResume) {
+    let resumeRecord = checkpointResumeRecord(checkpoint, name);
+    const wasParked = resumeRecord !== null && resumeRecord !== checkpoint?.current;
+    // This source runs now; whatever it leaves behind is written afresh below.
+    parkedSources.delete(name);
+    carriedCurrent.delete(name);
+    if (resumeRecord && source.restartOnResume) {
       log(`  ${name} — interrupted in the checkpoint; its list is rebuilt, so the pass starts again`);
-    } else if (checkpoint && checkpoint.current?.name === name) {
+      resumeRecord = null;
+    } else if (resumeRecord) {
       // datasetHash is absent in checkpoints written before this guard existed;
       // fall back to the length-only check for those rather than hard-failing.
-      const hashMismatch = checkpoint.current.datasetHash != null
-        && checkpoint.current.datasetHash !== datasetHash;
-      if (checkpoint.current.datasetLen !== list.length || hashMismatch) {
-        console.error(`Error: ${name} company dataset changed since the checkpoint — resume order is no longer valid. Delete ${CHECKPOINT_PATH} and rerun.`);
-        process.exit(1);
+      const hashMismatch = resumeRecord.datasetHash != null
+        && resumeRecord.datasetHash !== datasetHash;
+      if (resumeRecord.datasetLen !== list.length || hashMismatch) {
+        // `current` was already compared before the sweep: --resume exits
+        // there, and a scheduled run drops the stale checkpoint.
+        if (!wasParked) {
+          console.error(`Error: ${name} company dataset changed since the checkpoint — resume order is no longer valid. Delete ${CHECKPOINT_PATH} and rerun.`);
+          process.exit(1);
+        }
+        // A parked source is compared only here, after earlier sources have
+        // run, so a mismatch never exits. A failed download with no cache is
+        // an empty list, not a new dataset: the source stays parked for a
+        // later run instead of finishing on nothing.
+        if (status === 'empty' && resumeRecord.datasetLen > 0) {
+          log(`\n  ⏸ ${name} — company list unavailable, so it stays parked`);
+          parkedSources.set(name, resumeRecord);
+          continue;
+        }
+        log(`  ${name} — company list changed since it was parked, so the pass starts again`);
+        resumeRecord = null;
+      } else {
+        startAt = resumeRecord.resumeAt;
       }
-      startAt = checkpoint.current.resumeAt;
     }
     const entries = entriesAll.slice(startAt);
     totalCompaniesScanned += entries.length;
@@ -2355,10 +2712,39 @@ async function main() {
     const emptyBoards = source.skipEmptyBoards ? loadEmptyBoards(EMPTY_BOARDS_PATH) : null;
     let emptyBoardsSkipped = 0;
     let consecutive429 = 0;
+    // Local indices of the boards in the current run of 429s, and what each
+    // board added to the counts; see rateLimitRewind().
+    const rateLimitStreak = new Set();
+    const boardTallies = new Map();
+    // Undo for every board-store write of this pass, oldest first: the board's
+    // local index, the restorer, and the store it writes.
+    const boardUndos = [];
+    let rewound = false;
+    const endRateLimitStreak = () => {
+      consecutive429 = 0;
+      // Once the breaker has tripped, the streak is what the rewind needs: a
+      // board still in flight that succeeds must not erase it.
+      if (!resolverOutage) rateLimitStreak.clear();
+    };
     let stopReason = 'dns';
+    // The rewind a tripped breaker still owes. It is applied once the boards in
+    // flight return, so a stop or a periodic write before then works it out
+    // here and writes the rewound state without touching the live one.
+    const pendingRewind = () => (!rewound && resolverOutage && stopReason === 'rate-limit'
+      ? rateLimitRewind({ streak: rateLimitStreak, tallies: boardTallies, resumeAt: lastResumeAt })
+      : null);
+    const asParked = (rows) => {
+      const rewind = pendingRewind();
+      if (!rewind) return rows;
+      const copy = new Map(rows);
+      for (const [index, restore, store] of [...boardUndos].reverse()) {
+        if (index >= rewind.resumeAt && store === rows) restore(copy);
+      }
+      return copy;
+    };
     flushBoardStores = () => {
-      saveDeadBoardsBestEffort(deadBoards);
-      if (emptyBoards) saveEmptyBoardsBestEffort(emptyBoards);
+      saveDeadBoardsBestEffort(asParked(deadBoards));
+      if (emptyBoards) saveEmptyBoardsBestEffort(asParked(emptyBoards));
     };
     let consecutiveResolverFailures = 0;
     let resolverOutage = false;
@@ -2379,29 +2765,31 @@ async function main() {
     // so the sweep never revisits it. Gate-deferred boards are only part of
     // that set: an admitted partial response is queued too, or the rest of
     // the board is lost. Its partial page died with that run.
-    const restored = restorePendingRetries(
-      entriesAll,
-      startAt,
-      checkpoint?.current?.name === name ? checkpoint.current : null,
-    );
+    const restored = restorePendingRetries(entriesAll, startAt, resumeRecord);
     const truncated = restored.truncated;
     const deferred = restored.deferred;
     const pendingRetries = restored.pendingRetries;
     let checkpointPhase = 'sweep';
-    liveCounters = () => stoppedScanCounts({
-      phase: checkpointPhase,
-      totalCompaniesScanned,
-      totalErrors,
-      totalRateLimitedBoards,
-      entries: entries.length,
-      lastDone,
-      deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped,
-      errors,
-      rateLimitedBoards,
-    });
+    liveCounters = () => {
+      const rewind = pendingRewind();
+      const back = (key) => rewind?.replayed[key] || 0;
+      const counts = stoppedScanCounts({
+        phase: checkpointPhase,
+        totalCompaniesScanned,
+        totalErrors,
+        totalRateLimitedBoards,
+        entries: entries.length,
+        lastDone: rewind ? Math.min(lastDone, rewind.resumeAt) : lastDone,
+        deadBoardsSkipped: deadBoardsSkipped + emptyBoardsSkipped - back('deadSkipped') - back('emptySkipped'),
+        errors: errors - back('errors'),
+        rateLimitedBoards: rateLimitedBoards - back('rateLimited'),
+      });
+      return { ...counts, replayed: rewind?.replayed || {} };
+    };
     writeStopCheckpoint = (partialSave) => {
       if (opts.dryRun) return false;
       const live = liveCounters();
+      const rewind = pendingRewind();
       const counters = checkpointPhase === 'folded'
         ? snapshotCounters()
         : {
@@ -2411,23 +2799,40 @@ async function main() {
             totalErrors: live.totalErrors,
             totalRateLimitedBoards: live.totalRateLimitedBoards || 0,
           };
+      // The other counts are named as their tallies are.
+      for (const [key, n] of Object.entries(rewind?.replayed || {})) {
+        if (key in counters) counters[key] -= n;
+      }
+      if (rewind) counters.totalRetiredBoardsSkipped -= rewind.replayed.deadSkipped || 0;
+      const offset = rewind ? rewind.resumeAt : lastResumeAt;
       return writeCheckpoint({
         ...checkpointBase(),
         ...(partialSave ? { partialSave } : {}),
-        current: { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
+        current: { name, resumeAt: startAt + offset, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
         counters,
       });
     };
     await parallelEach(entries, source.concurrency ?? CONCURRENCY, async (entry, idx) => {
       const deadBoard = boardKey(entry);
+      // Only a source that can park is ever rewound, so only it keeps tallies.
+      const tally = {};
+      if (source.stopOn429) boardTallies.set(idx, tally);
+      const count = (key, n = 1) => { tally[key] = (tally[key] || 0) + n; };
       if (shouldSkipDeadBoard(deadBoards, name, deadBoard)) {
         deadBoardsSkipped++;
+        count('deadSkipped');
         return;
       }
       if (emptyBoards && shouldSkipEmptyBoard(emptyBoards, name, deadBoard)) {
         emptyBoardsSkipped++;
+        count('emptySkipped');
         return;
       }
+      // Taken right before each write, not before the fetch: a board listed
+      // twice may be recorded by the other copy while this one is in flight.
+      const undoDeadBoard = () => {
+        if (source.stopOn429) boardUndos.push([idx, boardRestorer(deadBoards, name, deadBoard), deadBoards]);
+      };
       try {
         // The whole per-company unit — fetch AND processJobs (which may issue
         // per-job detail-page requests via provider.enrichDate) — runs inside
@@ -2439,17 +2844,26 @@ async function main() {
           if (typeof source.provider.fetchListing === 'function') {
             const listing = await source.provider.fetchListing(entry, sourceCtx);
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
-              if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
+              if (!opts.includeUndated) {
+                const undated = undatedInListing(listing, cutoff);
+                droppedNoDate += undated;
+                count('droppedNoDate', undated);
+              }
+              undoDeadBoard();
               recordBoardResult(deadBoards, name, deadBoard, 200);
-              consecutive429 = 0;
+              endRateLimitStreak();
               consecutiveResolverFailures = 0;
               return;
             }
           }
-          const jobs = await source.provider.fetch(entry, sourceCtx);
+          const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
+          undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
-          if (emptyBoards) recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
-          consecutive429 = 0;
+          if (emptyBoards) {
+            if (source.stopOn429) boardUndos.push([idx, emptyBoardRestorer(emptyBoards, name, deadBoard), emptyBoards]);
+            recordEmptyBoard(emptyBoards, name, deadBoard, jobs.length);
+          }
+          endRateLimitStreak();
           consecutiveResolverFailures = 0;
           // Queued BEFORE the gate, deliberately: a board the gate cannot yet
           // judge has to stay in the retry list, and the gate below is what
@@ -2470,6 +2884,8 @@ async function main() {
           if (decision === 'gate') {
             domainGatedBoards++;
             domainGatedPostings += jobs.length;
+            count('domainGatedBoards');
+            count('domainGatedPostings', jobs.length);
             if (opts.verbose) console.error(`  ⊘ ${name}/${entry.name}: no domain-bearing posting — board skipped`);
             return;
           }
@@ -2484,26 +2900,38 @@ async function main() {
           }
           if (jobs.icimsTruncated) {
             cappedBoards++;
+            count('cappedBoards');
             if (opts.verbose) console.error(`  ⚠ ${name}/${entry.name}: hit the page cap — later postings not scanned`);
           }
-          if (jobs.workdayNoDateSkip) { noDateSkipCompanies++; noDateSkipJobs += jobs.length; }
-          await processJobs(jobs, name, source.provider, entry.name);
+          if (jobs.workdayNoDateSkip) {
+            noDateSkipCompanies++;
+            noDateSkipJobs += jobs.length;
+            count('noDateSkipCompanies');
+            count('noDateSkipJobs', jobs.length);
+          }
+          await processJobs(jobs, name, source.provider, entry.name, undefined, count);
         });
       } catch (err) {
         // Mostly defunct boards in the public dataset — expected noise, so the
         // default stays quiet; --verbose surfaces per-board failures.
         errors++;
-        if (isRateLimitedBoardError(err)) rateLimitedBoards++;
+        count('errors');
+        if (isRateLimitedBoardError(err)) {
+          rateLimitedBoards++;
+          count('rateLimited');
+        }
+        undoDeadBoard();
         recordBoardFailure(deadBoards, name, deadBoard, err);
         if (source.stopOn429) {
           if (isRateLimitedBoardError(err)) {
+            rateLimitStreak.add(idx);
             if (++consecutive429 >= SUSTAINED_429_LIMIT && !resolverOutage) {
               resolverOutage = true;
               stopReason = 'rate-limit';
               resolverOutageCompany = entry.name;
             }
           } else {
-            consecutive429 = 0;
+            endRateLimitStreak();
           }
         }
         // A dead board and a dead resolver look identical one at a time; only
@@ -2535,6 +2963,35 @@ async function main() {
         writeStopCheckpoint();
       }
     }, () => resolverOutage);
+    // A source parked for a throttle resumes from the first board of the 429
+    // streak, not past it; see rateLimitRewind().
+    if (resolverOutage && stopReason === 'rate-limit') {
+      const { resumeAt, replayed } = rateLimitRewind({
+        streak: rateLimitStreak,
+        tallies: boardTallies,
+        resumeAt: lastResumeAt,
+      });
+      const back = (key) => replayed[key] || 0;
+      errors -= back('errors');
+      rateLimitedBoards -= back('rateLimited');
+      deadBoardsSkipped -= back('deadSkipped');
+      emptyBoardsSkipped -= back('emptySkipped');
+      droppedNoDate -= back('droppedNoDate');
+      droppedContent -= back('droppedContent');
+      employmentTypeGate.dropped -= back('droppedEmploymentType');
+      employmentTypeGate.droppedUnknown -= back('droppedEmploymentTypeUnknown');
+      domainGatedBoards -= back('domainGatedBoards');
+      domainGatedPostings -= back('domainGatedPostings');
+      cappedBoards -= back('cappedBoards');
+      noDateSkipCompanies -= back('noDateSkipCompanies');
+      noDateSkipJobs -= back('noDateSkipJobs');
+      // Newest first: a board listed twice has two records, and the older one
+      // holds the row from before this pass, so it has to run last.
+      for (const [index, restore] of boardUndos.reverse()) if (index >= resumeAt) restore();
+      rewound = true;
+      lastResumeAt = resumeAt;
+      lastDone = Math.min(lastDone, resumeAt);
+    }
     // parallelEach reports a completed callback even when a retired board was
     // skipped, so remove those entries from the live scan total after the
     // source pass. The retired count remains visible separately.
@@ -2554,7 +3011,7 @@ async function main() {
         try {
           await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
             retrySignal = signal;
-            const jobs = await source.provider.fetch(entry, sourceCtx);
+            const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one
@@ -2618,36 +3075,43 @@ async function main() {
     if (resolverOutage) {
       // Deliberately before completedSources/checkpoint: this source did NOT
       // finish, and marking it done would make --resume skip the rest of it.
-      stoppedByOutage = true;
       // Pin the resume point here rather than leaving the last periodic write
       // to stand for it. That one fires every CHECKPOINT_EVERY companies, so
       // it can be up to 500 boards behind where the breaker actually stopped —
-      // and --resume would replay all of them against the resolver that just
+      // and --resume would replay all of them against the host that just
       // refused.
+      const resumePoint = { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) };
+      const parking = stopReason === 'rate-limit';
+      // A throttle belongs to this source's host, so the sweep parks the
+      // source and goes on with the next one. A refusing resolver fails every
+      // host alike, so it still stops the run.
+      if (parking) parkedSources.set(name, resumePoint);
+      else stoppedByOutage = true;
       let checkpointWritten = false;
       if (!opts.dryRun) {
         checkpointWritten = writeCheckpoint({
           ...checkpointBase(),
-          current: { name, resumeAt: startAt + lastResumeAt, datasetLen: list.length, datasetHash, ...retryCheckpointFields(pendingRetries, deferred) },
+          current: parking ? null : resumePoint,
           counters: snapshotCounters(),
         });
-        outageCheckpointWritten = checkpointWritten;
+        if (checkpointWritten) outageCheckpointWritten = true;
       }
       writeStopCheckpoint = () => false;
       liveCounters = restingCounters;
-      if (stopReason === 'rate-limit') {
-        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 or a rate-limit 403 after their retries.`);
-        log(`     The host is throttling this client. Rerun later; do not raise concurrency.`);
-      } else {
-        log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${RESOLVER_FAILURE_LIMIT} consecutive DNS failures.`);
-        log(`     Your resolver is refusing queries — it may be rate-limiting this host.`);
-        log(`     Lower CONCURRENCY, raise the resolver's per-client limit, or set`);
-        log(`     CAREER_OPS_NO_DNS_CACHE=1 only if you know the cache is at fault.`);
+      if (parking) {
+        log(`\n  ⏸ parked ${name}/${resolverOutageCompany}: ${SUSTAINED_429_LIMIT} boards in a row still answered HTTP 429 or a rate-limit 403 after their retries.`);
+        log(`     The host is throttling this client, so the sweep moves on to the next source.`);
+        // Only claim resumability when a checkpoint actually exists: --dry-run
+        // writes none, and a failed write (ENOSPC, read-only volume) leaves at
+        // best the last periodic checkpoint — nothing at the offset named here.
+        if (checkpointWritten) log(`     Rerun with --resume later to continue ${name} from company ${resumePoint.resumeAt}.`);
+        continue;
       }
-      // Only claim resumability when a checkpoint actually exists: --dry-run
-      // writes none, and a failed write (ENOSPC, read-only volume) leaves at
-      // best the last periodic checkpoint — nothing at the offset named here.
-      if (checkpointWritten) log(`     Rerun with --resume once the resolver recovers — checkpointed at company ${startAt + lastResumeAt} of ${name}.`);
+      log(`\n  ⛔ stopped ${name}/${resolverOutageCompany}: ${RESOLVER_FAILURE_LIMIT} consecutive DNS failures.`);
+      log(`     Your resolver is refusing queries — it may be rate-limiting this host.`);
+      log(`     Lower CONCURRENCY, raise the resolver's per-client limit, or set`);
+      log(`     CAREER_OPS_NO_DNS_CACHE=1 only if you know the cache is at fault.`);
+      if (checkpointWritten) log(`     Rerun with --resume once the resolver recovers — checkpointed at company ${resumePoint.resumeAt} of ${name}.`);
       break;
     }
     completedSources.add(name);
@@ -2660,6 +3124,10 @@ async function main() {
     liveCounters = restingCounters;
     log(`\n  done (${errors} unreachable boards, ${deadBoardsSkipped} retired boards skipped${emptyBoardsSkipped ? `, ${emptyBoardsSkipped} empty boards skipped (recheck ~${EMPTY_BOARD_RECHECK_DAYS}d)` : ''})`);
   }
+  // A parked source leaves the sweep unfinished just as an outage does: the
+  // seed passes wait for the run that completes it, and the checkpoint stays.
+  const parkedNames = [...parkedSources.keys()];
+  if (parkedNames.length) stoppedByOutage = true;
 
   // ── User tracker + scan-history ATS seeds (#3697) ───────────────
   if (historySeeds.length && !stoppedByOutage) {
@@ -2700,12 +3168,18 @@ async function main() {
 
   const blacklistResult = filterBlacklistedOffers(newOffers, blacklist, { includeBlacklisted: opts.includeBlacklisted });
   let offers = blacklistResult.offers;
-  if (offers.length && opts.liveness) offers = await filterLive(offers);
+  if (offers.length && opts.liveness) {
+    // Only verified matches claim a listing identity, and one per identity is
+    // kept (an active one over an uncertain alias), as scan.mjs does.
+    const statusByOffer = new Map();
+    offers = retainVerifiedListingIdentities(await filterLive(offers, statusByOffer), seenUrls, statusByOffer);
+  }
   offers.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
 
   printScanSummaryHeader('Reverse ATS Scan', date, log);
   log(`Companies scanned:  ${totalCompaniesScanned}${capHit ? ` of ${totalCompaniesAvailable} (capped)` : ''}`);
   log(`Unreachable boards: ${totalErrors}${totalRateLimitedBoards ? ` (${totalRateLimitedBoards} rate-limited)` : ''}`);
+  if (parkedNames.length) log(`Parked (throttled): ${parkedNames.join(', ')} — continue with --resume`);
   if (cappedBoards) log(`Page-capped boards: ${cappedBoards} (partial coverage — later postings not scanned)`);
   // Reported whenever the gate RAN, including when it skipped nothing: a zero
   // there is the useful reading that the domain list admitted every board, and
@@ -2718,6 +3192,10 @@ async function main() {
   const pacing = dnsPacingStats();
   if (pacing.delayed > 0) {
     log(`DNS pacing:         ${pacing.delayed} lookup${pacing.delayed === 1 ? '' : 's'} delayed, ${Math.round(pacing.waitedMs / 1000)}s total wait (CAREER_OPS_DNS_LOOKUPS_PER_MIN to tune, 0 disables)`);
+  }
+  for (const [family, st] of Object.entries(hostPacingStats())) {
+    if (st.requests === 0) continue;
+    log(`Host pacing:        ${family}: ${st.requests} request(s) at ${formatRate(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${formatRate(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total (portals.yml host_pacing to tune, CAREER_OPS_HOST_PACING=0 disables)`);
   }
   // noDateSkipJobs is a subset of droppedNoDate, not a separate pool: every
   // no-postedOn workday posting counted here also hits the per-job undated
@@ -2737,6 +3215,9 @@ async function main() {
     }
   }
   if (droppedContent) log(`Content-filtered:   ${droppedContent}`);
+  if (employmentTypeGate.dropped) {
+    log(`Employment-type filtered: ${employmentTypeGate.dropped}${employmentTypeGate.droppedUnknown ? ` (${employmentTypeGate.droppedUnknown} with an unrecognized or unreadable employment type)` : ''}`);
+  }
   log(`New matches:        ${offers.length}`);
 
   if (offers.length) {
@@ -2759,6 +3240,9 @@ async function main() {
     if (opts.mdOut) {
       try {
         mkdirSync(opts.mdOut, { recursive: true });
+        assertNotSymlink(opts.mdOut);
+        const mdFile = path.join(opts.mdOut, `${date}.md`);
+        assertNotSymlink(mdFile);
         const digest = [
           `# Reverse ATS Scan — ${date}`,
           `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
@@ -2769,8 +3253,8 @@ async function main() {
           }),
           '',
         ].join('\n');
-        writeFileSync(path.join(opts.mdOut, `${date}.md`), digest, 'utf-8');
-        log(`Markdown digest saved to ${path.join(opts.mdOut, `${date}.md`)}`);
+        writeFileAtomic(mdFile, digest);
+        log(`Markdown digest saved to ${mdFile}`);
       } catch (err) {
         console.error(`⚠️  Could not write markdown digest: ${err.message}`);
       }
@@ -2780,7 +3264,10 @@ async function main() {
   // Sweep completed — the checkpoint's job is done. A run the breaker stopped
   // did NOT complete: deleting here would destroy the resume point the outage
   // branch just wrote, which is the one case --resume exists for (#2283).
-  if (!opts.dryRun && !stoppedByOutage && existsSync(CHECKPOINT_PATH)) unlinkSync(CHECKPOINT_PATH);
+  if (!opts.dryRun && !stoppedByOutage) {
+    const cpStat = lstatSync(CHECKPOINT_PATH, { throwIfNoEntry: false });
+    if (cpStat && !cpStat.isSymbolicLink()) unlinkSync(CHECKPOINT_PATH);
+  }
 
   // The authoritative machine-readable result: lets a caller (e.g. the web)
   // tell a *degraded* scan (capped / stale dataset / undated dropped) apart
@@ -2800,12 +3287,17 @@ async function main() {
       // stat'ing the checkpoint file itself.
       stoppedByOutage,
       outageCheckpointWritten,
+      // Sources a sustained throttle parked; the sweep went on with the rest.
+      // Non-empty also sets stoppedByOutage, since the run is not complete.
+      parkedSources: parkedNames,
       datasetStatus,
       postingsKept: offers.length,
       postingsDroppedNoDate: droppedNoDate,
       postingsFilteredBlacklist: blacklistResult.filteredBlacklist,
       postingsAnnotatedBlacklisted: blacklistResult.annotatedBlacklisted,
       postingsDroppedContent: droppedContent,
+      postingsDroppedEmploymentType: employmentTypeGate.dropped,
+      postingsDroppedEmploymentTypeUnknown: employmentTypeGate.droppedUnknown,
       unreachableBoards: totalErrors,
       rateLimitedBoards: totalRateLimitedBoards,
       retiredBoardsSkipped: totalRetiredBoardsSkipped,
@@ -2817,6 +3309,10 @@ async function main() {
       domainGatedBoards,
       domainGatedPostings,
       dnsPacing: { delayed: pacing.delayed, waitedMs: Math.round(pacing.waitedMs) },
+      // portals.yml settings this sweep ignored because it does not read them
+      // while another scan path does (#8786). Absent when nothing is ignored,
+      // so a payload for a plain portals.yml stays what it was.
+      ...(ignoredScanSettings.length ? { ignoredSettings: ignoredScanSettings } : {}),
       saved,
       offers: offers.map(o => ({
         company: o.company,

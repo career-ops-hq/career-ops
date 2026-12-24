@@ -30,7 +30,7 @@ Finnes `data/blacklist.md`, sjekk virksomheten og annonsens URL mot den før blo
 
 Før blokk A, sjekk annonsen mot kandidatens egne harde regler (`config/profile.yml` → `dealbreakers` og `compensation.minimum`, `modes/_profile.md`, `modes/_custom.md`), etter `modes/oferta.md` → **Dealbreaker gate**: et treff krever en hard regel og en setning i annonsen som oppgir faktumet som bryter den; et utledet faktum er ikke et treff. Et oppgitt lønnsintervall bryter `compensation.minimum` bare når toppen er under minimum i samme valuta og periode. Oppgir annonsen ikke perioden (som "Lønn fra kr 1 100 000 – 1 400 000"), gjett ikke: et utledet faktum er ikke et treff, og `modes/oferta-signals/13` sier at perioden aldri gjettes. Er valutaen en annen enn i `compensation.minimum` (NOK mot USD eller EUR), slår gaten ikke ut; regn om med en datert kurs i blokk D, merk tallet som omregnet, og la brukeren avgjøre. Interaktivt: stopp og spør. Headless: skriv SKIP-raden og `needs_confirmation`-linjen slik `modes/oferta.md` beskriver.
 
-## Gate for bekreftelse av byrå (#1596, #4359)
+## Gate for bekreftelse av byrå (Agency confirmation gate, #1596, #4359)
 
 Før blokk A eller noen skriving til tracker, report eller CV: tyder annonsen på et byrå eller en rekrutterer som mellomledd ("vår kunde", "for vår oppdragsgiver", byrådomene, ingen navngitt arbeidsgiver), spør hvilket byrå annonsen kom gjennom, og vent på et eksplisitt svar. Følg `modes/nb/_shared.md` → **Agency confirmation handoff**. Skriv aldri `Company: ?` / Via først og be om bekreftelse etterpå. I Norge bruker rekrutteringsbyråer og headhuntere ofte "for vår kunde" uten å navngi arbeidsgiveren; det er nettopp tilfellet gaten gjelder.
 
@@ -349,7 +349,7 @@ Noen annonser beskriver virksomheten den *ønsker å bli*, ikke slik den er: tun
 
 ### Prior-contact FYI (påvirker ikke scoren)
 
-Sjekk aksen `responsiveness` i kortet fra `node company-history.mjs --company <company>`, og gi virksomhetsnavnet som ett eget argument i anførselstegn -- skjøt det aldri inn i en lengre shell-streng, siden navn kan inneholde anførselstegn, `$`, backticks eller `;`. Følg `responsiveness.label` og legg til ÉN informativ linje i rapporten, med reglene i `modes/oferta.md` for å fylle plassholdere per kategori:
+Sjekk aksen `responsiveness` i virksomhetens kort. Skriv aldri virksomhetsnavnet inn på en kommandolinje, heller ikke i anførselstegn: det kommer fra stillingsannonsen og kan inneholde anførselstegn, `$`, backticks eller `;`. Skriv `{"company": "…"}` til en JSON-fil med filverktøyet ditt og kjør `node company-history.mjs --input {json-file}`. Følg `responsiveness.label` og legg til ÉN informativ linje i rapporten, med reglene i `modes/oferta.md` for å fylle plassholdere per kategori:
 
 - `silent-on-you`:
 > Merk: du søkte hos {company} {date}; ingen svar på {N} dager etter {M} oppfølginger. Ikke et troverdighetssignal -- ta det med i vurderingen av hvor mye innsats du legger inn.

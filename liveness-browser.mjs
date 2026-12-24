@@ -5,10 +5,11 @@
  * Returns the same shape as classifyLiveness: { result, reason }.
  */
 
-import { classifyLiveness, jobIdToken, JOB_ID_PATTERN } from './liveness-core.mjs';
+import { classifyLiveness, jobIdToken, JOB_ID_PATTERN, reissuedPostingId } from './liveness-core.mjs';
 import { BROWSER_LIKE_USER_AGENT } from './user-agent.mjs';
+import { atsVendorOf } from './ats-vendor.mjs';
 import { isIP } from 'node:net';
-import { SINKHOLE_ADDRESSES, isBlockedAddress } from './providers/_ip-guard.mjs';
+import { isSinkholeAddress, isBlockedAddress } from './providers/_ip-guard.mjs';
 import { isPrivateUseName } from './lib/egress-proxy.mjs';
 import { browserLaunchOptions, withWindowPosition } from './lib/browser-launch.mjs';
 
@@ -47,9 +48,10 @@ const FAILED_NAVIGATION_COMMIT_MS = 2_000;
 // The query parameters that carry a posting's own id, from the providers that
 // put it there: UltiPro's opportunityId, SchoolSpring's and Deutsche Bahn's
 // jobId, Tencent's postId, AppliTrack's AppliTrackJobId, Meituan's jobUnionId,
-// and gh_jid on a careers page that embeds Greenhouse. Any other query value,
-// such as a campaign or tracking number, is not the posting's id.
-const POSTING_ID_PARAMS = new Set(['opportunityid', 'jobid', 'postid', 'applitrackjobid', 'jobunionid', 'gh_jid']);
+// and gh_jid and ashby_jid on a careers page that embeds Greenhouse or Ashby.
+// Any other query value, such as a campaign or tracking number, is not the
+// posting's id.
+const POSTING_ID_PARAMS = new Set(['opportunityid', 'jobid', 'postid', 'applitrackjobid', 'jobunionid', 'gh_jid', 'ashby_jid']);
 
 // BambooHR's client bundle can throw during first paint — a failed
 // /globals/locale request followed by an uncaught TypeError reading
@@ -84,6 +86,31 @@ export function sameOrigin(frameUrl, pageUrl) {
     const b = new URL(pageUrl);
     if (a.protocol !== 'http:' && a.protocol !== 'https:') return false;
     return a.origin === b.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does this frame's own address name the posting? A careers page that embeds
+ * its ATS puts the posting in a frame on the ATS's origin, and the frame's
+ * address carries the posting's id: Ashby's
+ * jobs.ashbyhq.com/{org}/{id}/application on a page reached by ?ashby_jid={id},
+ * Greenhouse's job-boards.greenhouse.io/embed/job_app?token={id} on a
+ * company's own /job-detail/{id}/. The Apply control is inside that frame, so
+ * a page read without it found none and called a live posting uncertain (two
+ * live postings of each shape, 2026-12-04). The id has to be a whole path segment or a whole query
+ * value, so a tracker frame that carries the page's address percent-encoded
+ * in one parameter (?url=https%3A%2F%2F...%2F6275633004) is still somebody
+ * else's widget, and so is any frame that does not name the posting at all.
+ */
+export function framesPosting(frameUrl, postingId) {
+  if (!postingId) return false;
+  try {
+    const u = new URL(frameUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const parts = u.pathname.split('/').concat([...u.searchParams.values()]);
+    return parts.some((part) => part.toLowerCase() === postingId);
   } catch {
     return false;
   }
@@ -307,7 +334,7 @@ export async function validateUrlSecurity(urlString) {
   }
   if (blocked.length > 0) {
     const denied = new Error(`Access denied: Egress guard blocked private target IP ${blocked[0].ip}`);
-    if (blocked.every(({ hit }) => SINKHOLE_ADDRESSES.has(hit))) denied.livenessCode = 'dns_sinkhole';
+    if (blocked.every(({ hit }) => isSinkholeAddress(hit))) denied.livenessCode = 'dns_sinkhole';
     throw denied;
   }
 }
@@ -506,16 +533,40 @@ export const extractApplyControls = ({ postingId, postingSegment, pageUrl, idPat
   // native <button> inside its shadow root has no text of its own (the
   // label is slotted in), so the element itself is the control to read.
   // No selector matches a tag-name suffix, hence the filter.
-  const customButtons = Array.from(document.querySelectorAll('*'))
-    .filter((element) => element.localName.endsWith('-button'));
-  const candidates = Array.from(
-    document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
-  ).concat(customButtons);
+  //
+  // Controls inside open shadow roots count too. Salesforce Experience Cloud
+  // renders a posting's "Apply for this Position" as a <button> eight shadow
+  // roots deep (lightning-button inside a flow screen), which
+  // document.querySelectorAll never reaches: a live posting on a Salesforce
+  // careers site read no_apply_control (2026-12-04). closest() stops at a shadow root, so the
+  // chrome and aria-hidden tests climb through each slot and host to the document.
+  const roots = [document];
+  for (let i = 0; i < roots.length; i += 1) {
+    for (const element of roots[i].querySelectorAll('*')) {
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+    }
+  }
+  // The ancestor chain as the page renders it: a slotted element sits under
+  // its slot, and a shadow root under its host.
+  const closestComposed = (element, selector) => {
+    for (let node = element; node;) {
+      if (node.nodeType === Node.ELEMENT_NODE && node.matches(selector)) return node;
+      if (node.assignedSlot) node = node.assignedSlot;
+      else if (node.parentNode instanceof ShadowRoot) node = node.parentNode.host;
+      else node = node.parentNode;
+    }
+    return null;
+  };
+  const customButtons = roots.flatMap((root) => Array.from(root.querySelectorAll('*'))
+    .filter((element) => element.localName.endsWith('-button')));
+  const candidates = roots.flatMap((root) => Array.from(
+    root.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
+  )).concat(customButtons);
 
   return candidates
     .filter((element) => {
-      if (element.closest('nav, header, footer') && !linksToPosting(element) && !isOwnApplyAnchor(element)) return false;
-      if (element.closest('[aria-hidden="true"]')) return false;
+      if (closestComposed(element, 'nav, header, footer') && !linksToPosting(element) && !isOwnApplyAnchor(element)) return false;
+      if (closestComposed(element, '[aria-hidden="true"]')) return false;
 
       const style = window.getComputedStyle(element);
       if (style.display === 'none' || style.visibility === 'hidden') return false;
@@ -538,6 +589,92 @@ export const extractApplyControls = ({ postingId, postingSegment, pageUrl, idPat
       return label;
     })
     .filter(Boolean);
+};
+
+// The page's visible text, including the text inside open shadow roots, which
+// document.body.innerText leaves out. The Apply walk above reads controls in
+// shadow roots, so a closure notice rendered there ("This job has expired")
+// has to be read too, or a closed posting whose banner and button both sit in
+// a component would read active. Text a component also projects through a
+// slot is read twice, which no pattern or length check minds.
+export const readVisibleText = () => {
+  // innerText, which the top level uses, leaves out what is not rendered; an
+  // element's own innerText does not when the element itself is hidden, so
+  // each shadow root's host and direct children are checked here. A hidden
+  // "This job has expired" template must not close a live posting.
+  // A display: contents host has no boxes of its own, so its composed
+  // ancestors (through slots and enclosing shadow hosts) decide: under a
+  // display: none one the whole subtree is hidden, contents or not, and so it
+  // is under a content-visibility: hidden one, which skips rendering its
+  // contents. A closed <details> hides everything but its <summary> through
+  // a pseudo-element whose style no ancestor shows, so it counts the same way
+  // for what is not in its summary; boxes inside it still report client
+  // rects, so the climb has to catch it.
+  const skipsContents = (style) => style.display === 'none' || style.contentVisibility === 'hidden';
+  const closedAround = (up, below) => up.localName === 'details' && !up.open
+    && !(below.localName === 'summary' && below.parentElement === up);
+  const laidOut = (element) => {
+    const style = window.getComputedStyle(element);
+    if (style.display === 'none') return false;
+    const above = (node) => node.assignedSlot ?? node.parentElement ?? node.getRootNode()?.host;
+    for (let below = element, up = above(element); up; below = up, up = above(up)) {
+      if (skipsContents(window.getComputedStyle(up)) || closedAround(up, below)) return false;
+    }
+    return style.display === 'contents' || element.getClientRects().length > 0;
+  };
+  // visibility, unlike the above, can be turned back on by a descendant, so a
+  // hidden host or wrapper does not rule out what is inside it.
+  const invisible = (element) => window.getComputedStyle(element).visibility === 'hidden';
+  const parts = [document.body?.innerText ?? ''];
+  // Direct children, text nodes included: a root can hold the notice as bare
+  // text ("This job has expired<button>Apply</button>"). innerText leaves out
+  // invisible text and keeps visible descendants, but only for an element
+  // with a box; a display: contents one has none, so its children are read
+  // the same way in its place, and a descendant that turns visibility back on
+  // under a hidden wrapper is still read. A slot with nodes assigned shows
+  // them, not its fallback, and they are read where they live. Bare text in
+  // a closed <details> is hidden like its elements. The pieces are joined as
+  // the page lays them out: an inline element continues the sentence, so
+  // "accepted until <span>the position</span> has been filled" stays one
+  // conditional sentence, while a block or <br> starts a new line.
+  const closedDetails = (node) => node.localName === 'details' && !node.open;
+  const readChildren = (parent, styled) => {
+    let text = '';
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (!invisible(styled) && !closedDetails(parent)) text += child.textContent;
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (/^(?:style|script|template|link)$/i.test(child.localName) || !laidOut(child)) continue;
+      const display = window.getComputedStyle(child).display;
+      if (display === 'contents') {
+        if (!(child.localName === 'slot' && child.assignedNodes().length)) text += readChildren(child, child);
+        continue;
+      }
+      if (child.localName === 'br') {
+        if (!invisible(child)) text += '\n';
+        continue;
+      }
+      const inner = child.innerText;
+      if (inner && inner.trim()) text += display.startsWith('inline') ? inner : `\n${inner}\n`;
+    }
+    return text;
+  };
+  const roots = [document];
+  for (let i = 0; i < roots.length; i += 1) {
+    const walker = document.createTreeWalker(roots[i], NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.shadowRoot) roots.push(node.shadowRoot);
+    }
+    // A host with content-visibility: hidden keeps its own box but skips
+    // rendering its contents, its shadow root included.
+    const host = roots[i].host;
+    if (i === 0 || !laidOut(host) || window.getComputedStyle(host).contentVisibility === 'hidden') continue;
+    const text = readChildren(roots[i], host);
+    if (text.trim()) parts.push(text);
+  }
+  return parts.join('\n');
 };
 
 // The posting's id, from the address of the page being read, so a posting
@@ -568,7 +705,7 @@ export const postingIdentity = (address) => {
   };
 };
 
-export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRetry = true } = {}) {
+export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRetry = true, expectedTitle = '' } = {}) {
   const guardError = rejectPrivateOrInvalid(url);
   if (guardError) {
     return { result: 'uncertain', code: guardError.code, reason: guardError.reason };
@@ -591,19 +728,27 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // top-level verdict rather than a navigation_error.
     const supportsFrames = typeof page?.frames === 'function' && typeof page?.mainFrame === 'function';
 
-    const childFrames = (topUrl) =>
-      !supportsFrames
-        ? []
-        : page.frames().filter((frame) => {
-            if (frame === page.mainFrame()) return false;
-            try {
-              return sameOrigin(frame.url() || '', topUrl); // excludes about:blank, ads, tag managers
-            } catch {
-              return false;
-            }
-          });
-
     const requested = postingIdentity(url);
+
+    // Same-origin frames, plus a frame on another origin whose own address
+    // names the posting (an embedded ATS; see framesPosting above). The
+    // posting's id is the requested URL's, or the landed URL's after a redirect.
+    const childFrames = (topUrl) => {
+      if (!supportsFrames) return [];
+      let landedId = null;
+      try { landedId = postingIdentity(topUrl).postingId; } catch { /* no id */ }
+      return page.frames().filter((frame) => {
+        if (frame === page.mainFrame()) return false;
+        try {
+          const frameUrl = frame.url() || '';
+          return sameOrigin(frameUrl, topUrl) // excludes about:blank, ads, tag managers
+            || framesPosting(frameUrl, requested.postingId)
+            || framesPosting(frameUrl, landedId);
+        } catch {
+          return false;
+        }
+      });
+    };
 
     // One reading of the page: the top-level document plus every same-origin
     // child frame, so a posting rendered inside a frame and one rendered inline
@@ -612,19 +757,55 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     const readPage = async () => {
       const finalUrl = page.url();
       const landed = postingIdentity(finalUrl);
-      const anotherPosting = requested.postingId && landed.postingId !== requested.postingId;
+      // A redirect that only reissued the posting's id (see reissuedPostingId)
+      // lands on the same posting, so its own links keep counting.
+      const anotherPosting = requested.postingId && landed.postingId !== requested.postingId
+        && !reissuedPostingId(url, finalUrl);
       const walkArgs = {
         ...(anotherPosting ? { postingId: null, postingSegment: null } : landed),
         pageUrl: finalUrl,
         idPattern: JOB_ID_PATTERN,
       };
-      let bodyText = await page.evaluate(() => document.body?.innerText ?? '');
+      let bodyText = await page.evaluate(readVisibleText);
       let applyControls = await page.evaluate(extractApplyControls, walkArgs);
       for (const frame of childFrames(finalUrl)) {
         try {
-          const text = await frame.evaluate(() => document.body?.innerText ?? '');
+          const text = await frame.evaluate(readVisibleText);
           if (text && text.trim()) bodyText += '\n' + text;
-          applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, walkArgs));
+          // A frame admitted from another origin (an embedded ATS) links to
+          // the posting on its own origin, so its own address is the page its
+          // links are judged against. A same-origin frame keeps the top
+          // page's address, which a sandboxed frame cannot read itself.
+          // Its links are matched against the id that admitted it: the
+          // requested id, or the landed one, which differ after a redirect
+          // that reissued the posting's id.
+          let frameArgs = walkArgs;
+          if (!sameOrigin(frame.url() || '', finalUrl)) {
+            // The admitting identity's full segment comes along with its id,
+            // so a frame admitted by ?token=6275633004 under /jobs/job-6275633004
+            // still owns its /jobs/job-6275633004/application link. An id
+            // that came without a segment of its own (a redirect that
+            // reissued it into /careers/10070/engineer) keeps the ATS's
+            // job- spelling, so /acme/job-10070/application still counts.
+            const admitting = [requested, anotherPosting ? null : landed]
+              .find((identity) => identity && framesPosting(frame.url(), identity.postingId));
+            const admittingId = admitting?.postingId ?? null;
+            // The frame's own segment for that id comes first: a frame at
+            // /org/job-6275633004?token=6275633004 under /job-detail/6275633004
+            // owns /org/job-6275633004/application, whatever the page's spelling.
+            // A bare id segment adds nothing: the id itself already matches it.
+            const frameSegment = admittingId
+              ? new URL(frame.url()).pathname.toLowerCase().split('/')
+                .filter((segment) => segment !== admittingId && jobIdToken(segment) === admittingId).pop()
+              : undefined;
+            frameArgs = {
+              ...walkArgs,
+              postingId: admittingId,
+              postingSegment: frameSegment ?? admitting?.postingSegment ?? (admittingId ? `job-${admittingId}` : null),
+              pageUrl: frame.url(),
+            };
+          }
+          applyControls = applyControls.concat(await frame.evaluate(extractApplyControls, frameArgs));
         } catch {
           // detached or cross-origin mid-read; the rest of the reading still stands
         }
@@ -649,7 +830,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
         try {
           reading = await readPage();
           lastError = null;
-          const { code } = classifyLiveness({ status: pageStatus, requestedUrl: url, ...reading });
+          const { code } = classifyLiveness({ status: pageStatus, requestedUrl: url, expectedTitle, ...reading });
           hydrating = HYDRATING_CODES.has(code);
           if (!hydrating) break;
         } catch (err) {
@@ -713,7 +894,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
 
     const reading = await pollPage(status);
     const { finalUrl } = reading;
-    let verdict = classifyLiveness({ status, requestedUrl: url, ...reading });
+    let verdict = classifyLiveness({ status, requestedUrl: url, expectedTitle, ...reading });
 
     // See BAMBOOHR_HOSTS above. Only fires on the specific verdict this
     // render race produces (a short/empty body, not an explicit closure
@@ -727,7 +908,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
             page.reload({ waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS }));
           const reloadStatus = reloadResponse?.status() ?? status;
           const reloaded = await pollPage(reloadStatus);
-          const reloadVerdict = classifyLiveness({ status: reloadStatus, requestedUrl: url, ...reloaded });
+          const reloadVerdict = classifyLiveness({ status: reloadStatus, requestedUrl: url, expectedTitle, ...reloaded });
           const stillNotFound = reloadVerdict.code === 'insufficient_content' || reloadVerdict.code === 'listing_page';
           verdict = !stillNotFound
             ? { ...reloadVerdict, reason: `${reloadVerdict.reason} (after BambooHR reload retry)` }
@@ -757,11 +938,34 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0, timeoutRe
     // insufficient_content, also `uncertain` but with a code that says the page
     // did render something.
     if (verdict.code === 'insufficient_content' && !reading.bodyText.trim()) {
-      verdict = {
-        result: 'uncertain',
-        code: 'empty_page',
-        reason: 'page still empty when the poll ended — not trusted as evidence of removal',
-      };
+      const documentText = await response?.text?.().catch(() => null);
+      verdict = status >= 200 && status < 300 && documentText?.trim() === ''
+        ? {
+            result: 'uncertain',
+            code: 'empty_document',
+            reason: `HTTP ${status} with an empty document — nothing to read or render`,
+          }
+        : {
+            result: 'uncertain',
+            code: 'empty_page',
+            reason: 'page still empty when the poll ended — not trusted as evidence of removal',
+          };
+    }
+
+    // Workday renders its posting client-side and has an authoritative per-job
+    // API (404 = removed, 403 S22 = withdrawn) that rung 1 reads first. The
+    // browser only runs when that API call was inconclusive (egress proxy
+    // error, 429, timeout), and there a thin shell is a render failure, not a
+    // closure: live postings were written as skipped_expired this way on the
+    // day they were first seen.
+    if (verdict.code === 'insufficient_content') {
+      if (atsVendorOf(url) === 'workday') {
+        verdict = {
+          result: 'uncertain',
+          code: 'workday_render_unconfirmed',
+          reason: 'Workday page did not render the posting and its API was inconclusive — not trusted as evidence of removal',
+        };
+      }
     }
 
     if (page && page._blockedByGuard) {
@@ -872,8 +1076,8 @@ export function createHeadedPageProvider(chromium, browserContext = {}) {
 // code unchanged, with the reason extended: it can drop an escalation, never a
 // posting, because `uncertain` is never recorded as expired. A gate that throws
 // counts as a skip. With no gate passed, the retry runs as it always did.
-export async function checkUrlLivenessWithFallback(page, url, { getHeadedPage, robotsGate } = {}) {
-  const first = await checkUrlLiveness(page, url);
+export async function checkUrlLivenessWithFallback(page, url, { getHeadedPage, robotsGate, expectedTitle = '' } = {}) {
+  const first = await checkUrlLiveness(page, url, { expectedTitle });
   if (!getHeadedPage || !isChallengeResult(first)) {
     return first;
   }
@@ -894,7 +1098,7 @@ export async function checkUrlLivenessWithFallback(page, url, { getHeadedPage, r
   }
   // The headed retry is for an anti-bot wall, which loaded; it does not also
   // earn the slow-page retry, which would push one URL past a minute.
-  const second = await checkUrlLiveness(headedPage, url, { extraSettleMs: 3_000, timeoutRetry: false });
+  const second = await checkUrlLiveness(headedPage, url, { extraSettleMs: 3_000, timeoutRetry: false, expectedTitle });
   if (isChallengeResult(second)) {
     return { ...second, reason: `${second.reason} (headed retry also blocked)` };
   }
