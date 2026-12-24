@@ -313,6 +313,9 @@ export function splitTrackerCells(line) {
  * @param {{allowTabs?: boolean, allowIndentation?: boolean}} [options] - Explicit legacy-layout support.
  * @returns {Object<string,number>|null}
  */
+// How many columns the fixed layout names, padding cells excluded.
+const LEGACY_WIDTH = Math.max(...Object.values(LEGACY_COLMAP));
+
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
@@ -350,6 +353,12 @@ function unreadableHeaderLabels(lines, { allowTabs = false, allowIndentation = f
   const cells = (allowTabs ? splitTrackerCells(first) : first.split('|'))
     .map(s => s.replace(/\*\*/g, '').trim().toLowerCase())
     .filter(Boolean);
+  // A header exactly as wide as the fixed layout keeps the positional reading
+  // every caller has always used, even when one label is one the alias table
+  // does not know (a translated "Score"): the other eight still sit in their
+  // own places, so the guess is right. Refusing it would stop a tracker that
+  // reads correctly today, and reading it is what main does.
+  if (cells.length === LEGACY_WIDTH) return null;
   const unknown = cells.filter(c => HEADER_ALIASES[c] == null);
   // Only labels we cannot read at all are refused. A header that names fewer
   // fields than the tracker needs (a subset header such as `| # | Date |

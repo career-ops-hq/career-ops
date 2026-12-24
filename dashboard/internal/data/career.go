@@ -1095,7 +1095,10 @@ func detectTrackerColumns(lines []string) map[string]int {
 		cells := splitTrackerRow(line)
 		m := make(map[string]int)
 		for i, c := range cells {
-			if name, ok := trackerHeaderAliases[strings.ToLower(c)]; ok {
+			// Bold markup is presentation: `**Score**` is the Score column, as
+			// the JS side reads it (unreadableHeaderLabels strips it there).
+			label := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(c), "**", ""))
+			if name, ok := trackerHeaderAliases[label]; ok {
 				// Unconditional assign: with a duplicated header name the LAST
 				// occurrence wins, matching detectColumns in tracker-parse.mjs
 				// (which this function mirrors) — first-wins here made the two

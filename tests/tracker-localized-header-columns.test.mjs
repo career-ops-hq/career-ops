@@ -112,8 +112,25 @@ test('a summary table under a headerless tracker is not read as the tracker head
   assert.deepEqual(resolveColumns(lines), LEGACY_COLMAP);
 });
 
+test('a nine-column header with one translated label keeps the default reading', () => {
+  // `Ocena` is Score in Polish and is not in the alias table. The header still
+  // has the nine columns the fixed layout names, so the other eight sit in
+  // their own places and the positional reading is right - it reads exactly
+  // what main reads. Only a header of another width is refused by name.
+  const lines = [
+    '| # | Date | Company | Role | Ocena | Status | PDF | Report | Notes |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-12-01 | Acme | Eng | 4.2/5 | Applied | yes | r | note |',
+  ];
+  assert.deepEqual(resolveColumns(lines), LEGACY_COLMAP);
+  const row = parseTrackerRow(lines[2], resolveColumns(lines));
+  assert.equal(row.company, 'Acme');
+  assert.equal(row.score, '4.2/5');
+  assert.equal(row.status, 'Applied');
+});
+
 test('a marked header that names only some fields still falls back to the legacy order', () => {
-  // A subset header (here: no Score, no Status) has a positional reading that
+  // A subset header (here: no Score) has a positional reading that
   // readers have always used, and pipelines and trackers depend on it. Refusing
   // it would break them; only a label the alias table cannot read at all is
   // refused, because that has no positional reading to fall back on.
