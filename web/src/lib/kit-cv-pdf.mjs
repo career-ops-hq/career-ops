@@ -59,7 +59,8 @@ export const KIT_PDF_DIR = "output/kits";
 export const KIT_PDF_REL_RE = /^output\/kits\/cv-[a-z0-9-]+-kit-[a-z0-9-]+\.pdf$/;
 
 /**
- * Where a kit's PDF, its scratch HTML and the backup of its previous PDF go.
+ * Where a kit's PDF, its scratch HTML and the backup of its previous PDF go
+ * (beside the PDF, under a name Open PDF refuses).
  * One PDF per kit, so Regenerate replaces it and two kits for the same company
  * never share a file. `recorded` is the path the kit already records: when it
  * is this kit's PDF it is reused, so a change to the profile's name does not
@@ -71,11 +72,14 @@ export function kitCvPdfPaths({ dataRoot, kitId, candidateSlug, recorded }) {
   if (!KIT_ID_RE.test(kitId)) throw new Error(`Invalid application kit id: ${kitId}`);
   const own = typeof recorded === "string" && KIT_PDF_REL_RE.test(recorded) && recorded.endsWith(`-kit-${kitId}.pdf`);
   const rel = own ? recorded : `${KIT_PDF_DIR}/cv-${candidateSlug || "candidate"}-kit-${kitId}.pdf`;
-  const scratch = path.join(dataRoot, ".career-ops-web", "pdf-tmp");
+  const finalPdf = path.join(dataRoot, ...rel.split("/"));
   return {
-    html: path.join(scratch, `cv-kit-${kitId}.html`),
-    finalPdf: path.join(dataRoot, ...rel.split("/")),
-    backup: path.join(scratch, `cv-kit-${kitId}.previous.pdf`),
+    html: path.join(dataRoot, ".career-ops-web", "pdf-tmp", `cv-kit-${kitId}.html`),
+    finalPdf,
+    // Beside the PDF, so restore() is a rename on one filesystem even when
+    // output/ is a separate mount. A dotted name without a .pdf extension:
+    // KIT_PDF_REL_RE refuses it, so Open PDF never serves the backup.
+    backup: path.join(path.dirname(finalPdf), `.${path.basename(finalPdf)}.previous`),
   };
 }
 

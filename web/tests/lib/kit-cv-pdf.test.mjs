@@ -173,6 +173,10 @@ test("kitCvPdfPaths keeps one PDF per kit, in output/kits/, and refuses an id th
   const paths = kitCvPdfPaths({ dataRoot: "/data", kitId: KIT, candidateSlug: "jane-doe" });
   assert.equal(paths.finalPdf, path.join("/data", "output", "kits", `cv-jane-doe-kit-${KIT}.pdf`));
   assert.ok(KIT_PDF_REL_RE.test(`output/kits/cv-jane-doe-kit-${KIT}.pdf`));
+  // The backup sits beside the PDF (one filesystem, so restore is a rename)
+  // under a name the Open PDF path check refuses.
+  assert.equal(path.dirname(paths.backup), path.dirname(paths.finalPdf));
+  assert.ok(!KIT_PDF_REL_RE.test(`output/kits/${path.basename(paths.backup)}`));
   assert.throws(() => kitCvPdfPaths({ dataRoot: "/data", kitId: "../../etc", candidateSlug: "x" }), /Invalid application kit id/);
 });
 
