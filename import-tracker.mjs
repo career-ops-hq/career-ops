@@ -28,7 +28,7 @@ import { spawnSync } from 'child_process';
 import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
 import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
@@ -226,16 +226,25 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
   const readDayFirst = dayFirst ?? inferDayFirst(dates);
 
   // One posting is one key: the URL when both sides have one, otherwise the
-  // company and role. Two different URLs under one title are two postings.
+  // company and role. Two different URLs under one title are two postings,
+  // unless postingUrlRelation() reads them as two spellings of one posting, as
+  // merge-tracker does: a Lever link with `?source=LinkedIn` is the tracked
+  // posting without it. A careers site of its own keeps its query.
   const index = () => ({ byUrl: new Map(), byRole: new Map() });
-  const remember = (idx, urlKey, rk, value) => {
+  const remember = (idx, url, urlKey, rk, value) => {
     if (urlKey) idx.byUrl.set(urlKey, value);
-    idx.byRole.set(rk, [...(idx.byRole.get(rk) ?? []), { urlKey, value }]);
+    idx.byRole.set(rk, [...(idx.byRole.get(rk) ?? []), { url, urlKey, value }]);
   };
-  const lookup = (idx, urlKey, rk) => (urlKey ? idx.byUrl.get(urlKey) : undefined)
-    ?? (idx.byRole.get(rk) ?? []).find((c) => !(c.urlKey && urlKey && c.urlKey !== urlKey))?.value;
+  const differentPosting = (c, url, urlKey) => Boolean(c.urlKey && urlKey && c.urlKey !== urlKey)
+    && postingUrlRelation(c.url, url) !== 'same';
+  // A row whose link is this posting comes before a row with no link.
+  const lookup = (idx, url, urlKey, rk) => {
+    if (urlKey && idx.byUrl.has(urlKey)) return idx.byUrl.get(urlKey);
+    const matches = (idx.byRole.get(rk) ?? []).filter((c) => !differentPosting(c, url, urlKey));
+    return (matches.find((c) => c.urlKey && urlKey) ?? matches[0])?.value;
+  };
   const tracked = index();
-  for (const t of trackerRows) remember(tracked, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
+  for (const t of trackerRows) remember(tracked, t.url, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
   const seen = index();
 
   const entries = body.map((r) => {
@@ -251,11 +260,11 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
     if (!status) return { ...base, outcome: 'unknown-status' };
     const urlKey = normalizeUrl(url);
     const rk = roleKey(company, role);
-    const trackedNum = lookup(tracked, urlKey, rk);
+    const trackedNum = lookup(tracked, url, urlKey, rk);
     if (trackedNum != null) return { ...base, status, outcome: 'tracked', trackedNum };
-    const firstRow = lookup(seen, urlKey, rk);
+    const firstRow = lookup(seen, url, urlKey, rk);
     if (firstRow != null) return { ...base, status, outcome: 'repeat', firstRow };
-    remember(seen, urlKey, rk, r.row);
+    remember(seen, url, urlKey, rk, r.row);
     const date = readSourceDate(at(r, 'date'), readDayFirst);
     return { ...base, status, date: date ?? today, undated: !date, outcome: 'import' };
   });
