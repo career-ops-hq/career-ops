@@ -77,6 +77,7 @@ const SUITES = {
   "inbox-undo": { url: "INBOX_UNDO_TEST_URL", root: "INBOX_UNDO_TEST_ROOT", fixture: "inbox-undo" },
   "loading-transition": { url: "LOADING_TRANSITION_TEST_URL", root: "LOADING_TRANSITION_TEST_ROOT", fixture: "pipeline-status" },
   "mobile-nav-drawer": { url: "MOBILE_NAV_TEST_URL", fixture: "blank" },
+  "page-swap": { url: "PAGE_SWAP_TEST_URL", fixture: "pipeline-status" },
   "paste-job": { url: "PASTE_JOB_TEST_URL", root: "PASTE_JOB_TEST_ROOT", fixture: "inbox-undo" },
   "pipeline-commute": { url: "PIPELINE_COMMUTE_TEST_URL", root: "PIPELINE_COMMUTE_TEST_ROOT", fixture: "pipeline-commute" },
   "pipeline-inline-status": { url: "PIPELINE_STATUS_TEST_URL", root: "PIPELINE_STATUS_TEST_ROOT", fixture: "pipeline-status" },
@@ -259,11 +260,10 @@ async function attempt(name) {
   return problem;
 }
 
-// A failing suite gets one more run, on a new root and server, because some
-// pages intermittently render a second copy of their content (#5764), which
-// trips Playwright's strict mode in a suite that is otherwise green. A suite
-// that fails twice fails the run, and one that passes only on the second try
-// is named in the summary and, on GitHub Actions, as a warning annotation.
+// A failing suite gets one more run, on a new root and server, because a slow
+// runner can still trip a suite that is otherwise green. A suite that fails
+// twice fails the run, and one that passes only on the second try is named in
+// the summary and, on GitHub Actions, as a warning annotation.
 const failures = [];
 const flaky = [];
 for (const name of selected) {
