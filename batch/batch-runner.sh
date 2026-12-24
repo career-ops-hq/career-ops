@@ -128,6 +128,7 @@ PARALLEL=""
 DEFAULT_CLAUDE_PARALLEL=3
 DRY_RUN=false
 RETRY_FAILED=false
+FAIL_ON_ERROR=false
 RESUME_PAUSED=false
 START_FROM=0
 SCOPE_COMPANY=""
@@ -176,6 +177,8 @@ Options:
   --dry-run            Show what would be processed, don't execute
   --retry-failed       Only retry offers marked as "failed" in state,
                        up to --max-retries
+  --fail-on-error      Exit 1 when an offer this run processed ends "failed"
+                       (the default exit code does not report failed offers)
   --resume-paused      Resume offers paused by a session or rate limit
   --start-from N       Start from offer ID N (skip earlier IDs)
   --company A,B        Only process offers whose company matches (case- and
@@ -248,6 +251,7 @@ while [[ $# -gt 0 ]]; do
     --parallel) PARALLEL="$2"; shift 2 ;;
     --dry-run) DRY_RUN=true; shift ;;
     --retry-failed) RETRY_FAILED=true; shift ;;
+    --fail-on-error) FAIL_ON_ERROR=true; shift ;;
     --resume-paused) RESUME_PAUSED=true; shift ;;
     --start-from) START_FROM="$2"; shift 2 ;;
     --company)
@@ -3305,6 +3309,22 @@ main() {
 
   # Print summary
   print_summary
+
+  if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+    # completed_at keeps out a failure an earlier run left on a row this run
+    # never reached.
+    local run_id failed_now=0
+    for run_id in "${pending_ids[@]}"; do
+      if awk -F'\t' -v id="$run_id" -v since="$BATCH_STARTED_AT" \
+        '$1 == id && $3 == "failed" && $5 >= since { found = 1 } END { exit !found }' "$STATE_FILE"; then
+        failed_now=$((failed_now + 1))
+      fi
+    done
+    if (( failed_now > 0 )); then
+      echo "ERROR: $failed_now offer(s) failed in this run." >&2
+      exit 1
+    fi
+  fi
 
   exit 0
 }

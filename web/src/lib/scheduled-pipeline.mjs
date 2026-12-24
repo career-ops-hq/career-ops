@@ -83,6 +83,8 @@ export function postScanSteps(job, codeRoot) {
       "--limit", String(limit),
       ...(livenessGate ? ["--liveness-gate"] : []),
     ];
+      // The runner otherwise exits 0 with failed offers, and the run would count as scored.
+      "--fail-on-error",
     steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false });
     // A default run skips rows paused by a spend or session limit.
     if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: true, scanLock: false });
