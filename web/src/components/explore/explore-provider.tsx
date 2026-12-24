@@ -106,14 +106,11 @@ type ExploreCtx = {
   scannerMissing: boolean;
   added: Set<string>;
   adding: Set<string>;
-  /** URLs saved to the Inbox whose scan-history write failed. */
-  historyMissing: Set<string>;
   discover: () => Promise<void>;
   /** Load the SUPPLY-loop offers Today's "Fresh matches this week" already
    *  fetched from /api/whats-new, straight into the results phase — no scan. */
   loadFresh: () => Promise<void>;
-  /** `historyOnly` writes the scan history of roles that are already saved, never the Inbox. */
-  addToPipeline: (offers: DiscoveredOffer[], opts?: { historyOnly?: boolean }) => Promise<number>;
+  addToPipeline: (offers: DiscoveredOffer[]) => Promise<number>;
   applyPatch: (raw: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => void;
   reset: () => void;
   // ── AI search (modes/discover.md) ──
@@ -153,7 +150,6 @@ type ResultSnapshot = {
   error: ExploreMsg | string | null;
   scannerMissing: boolean;
   added: string[];
-  historyMissing?: string[];
   aiTrace: AiTraceChunk[];
   aiCost: AiCost;
   aiIntent: string;
@@ -189,7 +185,6 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
   const [scannerMissing, setScannerMissing] = useState(false);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState<Set<string>>(new Set());
-  const [historyMissing, setHistoryMissing] = useState<Set<string>>(new Set());
   const [mode, setModeState] = useState<ExploreMode>("scan");
   const [aiIntent, setAiIntent] = useState("");
   const [aiTrace, setAiTrace] = useState<AiTraceChunk[]>([]);
@@ -446,32 +441,22 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const addToPipeline = useCallback(async (list: DiscoveredOffer[], { historyOnly = false }: { historyOnly?: boolean } = {}) => {
-    const fresh = historyOnly ? list : list.filter((o) => !added.has(o.url));
+  const addToPipeline = useCallback(async (list: DiscoveredOffer[]) => {
+    const fresh = list.filter((o) => !added.has(o.url));
     if (fresh.length === 0) return 0;
     setAdding((s) => new Set([...s, ...fresh.map((o) => o.url)]));
     try {
       const r = await fetch("/api/explore/add", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ offers: fresh, historyOnly }),
+        body: JSON.stringify({ offers: fresh }),
       });
       const d = (await r.json()) as { added?: number; error?: string; historyError?: string };
       if (d.error || !r.ok) {
         setError(d.error ? rawMsg(d.error) : msg("Couldn't add roles to Inbox ({status}).", { status: r.status }));
         return 0;
       }
-      setError(null);
-      // The rows are saved either way. Remember the ones whose scan-history
-      // write failed, so "Try again" can write it.
-      setHistoryMissing((s) => {
-        const next = new Set(s);
-        for (const o of fresh) {
-          if (d.historyError) next.add(o.url);
-          else next.delete(o.url);
-        }
-        return next;
-      });
+      setError(d.historyError ? msg("The scan history could not be updated.") : null);
       // A posting the core's dedup skipped is already in the pipeline, so the
       // card is marked either way; only a real write needs a refresh.
       setAdded((s) => new Set([...s, ...fresh.map((o) => o.url)]));
@@ -695,7 +680,6 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setError(isExploreMsg(snap.error) ? snap.error : typeof snap.error === "string" ? rawMsg(snap.error) : null);
     setScannerMissing(!!snap.scannerMissing);
     setAdded(new Set(Array.isArray(snap.added) ? snap.added : []));
-    setHistoryMissing(new Set(Array.isArray(snap.historyMissing) ? snap.historyMissing : []));
     setAiTrace(Array.isArray(snap.aiTrace) ? snap.aiTrace : []);
     setAiCost(snap.aiCost ?? { searches: 0, candidates: 0, fetches: 0 });
     if (typeof snap.aiIntent === "string") setAiIntent(snap.aiIntent);
@@ -717,23 +701,23 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     try {
       const snap: ResultSnapshot = {
         v: 1, mode, phase, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources,
-        partial, status, error, scannerMissing, added: [...added], historyMissing: [...historyMissing], aiTrace, aiCost, aiIntent,
+        partial, status, error, scannerMissing, added: [...added], aiTrace, aiCost, aiIntent,
       };
       sessionStorage.setItem(RESULTS_KEY, JSON.stringify(snap));
     } catch {
       /* sessionStorage full/unavailable — non-fatal */
     }
-  }, [phase, mode, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources, partial, status, employerOutcome, error, scannerMissing, added, historyMissing, aiTrace, aiCost, aiIntent]);
+  }, [phase, mode, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources, partial, status, employerOutcome, error, scannerMissing, added, aiTrace, aiCost, aiIntent]);
 
   const value = useMemo(
     () => ({
       filters, setFilters, initFilters, phase,
       running: phase === "casting" || phase === "scanning" || phase === "revealing" || phase === "hunting",
-      offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding, historyMissing,
+      offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding,
       discover, loadFresh, addToPipeline, applyPatch, reset,
       mode, setMode, aiIntent, setAiIntent, discoverAI, aiTrace, aiCost,
     }),
-    [filters, setFilters, initFilters, phase, offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding, historyMissing, discover, loadFresh, addToPipeline, applyPatch, reset, mode, setMode, aiIntent, discoverAI, aiTrace, aiCost],
+    [filters, setFilters, initFilters, phase, offers, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, employerOutcome, partial, error, scannerMissing, added, adding, discover, loadFresh, addToPipeline, applyPatch, reset, mode, setMode, aiIntent, discoverAI, aiTrace, aiCost],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

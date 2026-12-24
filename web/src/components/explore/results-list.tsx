@@ -71,7 +71,7 @@ const segmentOn = "bg-brand-soft text-brand-text";
 const segmentOff = "text-muted hover:text-foreground";
 
 export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
-  const { companiesScanned, partial, error, addToPipeline, added, adding, historyMissing, mode, running } = useExplore();
+  const { companiesScanned, partial, error, addToPipeline, added, mode, running } = useExplore();
   const t = useT();
   const isAi = mode === "ai";
   const employer = offers.some(o => CHINA_SOURCES.includes(o.source));
@@ -95,9 +95,6 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
 
   // "Add all" acts on what is on screen, so a filter can't bulk-add rows the user can't see.
   const addable = view.filter((o) => !o.inPipeline && !o.evaluatedN && !added.has(o.url));
-  // Only for the roles in this result set: above a new search's results, "Try
-  // again" would read as running that search again.
-  const unrecorded = offers.filter((o) => historyMissing.has(o.url));
 
   useEffect(() => {
     if (!sortOpen) return;
@@ -135,19 +132,6 @@ export function ResultsList({ offers }: { offers: EnrichedOffer[] }) {
                 : `${companiesScanned > 0 ? t("{n} companies scanned", { n: companiesScanned.toLocaleString(intlLocale(t.locale)) }) + " · " : ""}${t("0 tokens spent")}${partial ? " · " + t("some boards were unreachable (normal for public directories)") : ""}`}
           </p>
           {!isAi && error && <p className="text-[12px] text-amber-800 dark:text-amber-300">{renderExploreMsg(t, error)}</p>}
-          {unrecorded.length > 0 && (
-            <p className="text-[12px] text-amber-800 dark:text-amber-300">
-              {t("The scan history could not be updated.")}{" "}
-              <button
-                type="button"
-                disabled={unrecorded.some((o) => adding.has(o.url))}
-                onClick={() => addToPipeline(unrecorded, { historyOnly: true })}
-                className="underline disabled:opacity-60 max-sm:min-h-[44px]"
-              >
-                {t("Try again")}
-              </button>
-            </p>
-          )}
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">

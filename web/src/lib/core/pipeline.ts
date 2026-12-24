@@ -39,10 +39,7 @@ function toCorePostedAt(value: unknown): number | undefined {
 /** `historyError`: the pipeline write went through, the scan-history one did not. */
 export type AddResult = { added: number; error?: string; historyError?: string };
 
-/** `historyOnly` is for offers whose pipeline row was written before: it adds the
- *  scan-history line and never a row, even when the user has finished the role since.
- *  A role with no row is not recorded: later scans would hide it unsaved. */
-export function addOffersToPipeline(offers: DiscoveredOffer[], historyOnly = false): Promise<AddResult> {
+export function addOffersToPipeline(offers: DiscoveredOffer[]): Promise<AddResult> {
   const clean = offers
     .filter((o) => o && typeof o.url === "string" && /^https?:\/\//i.test(o.url))
     .map((o) => ({
@@ -79,33 +76,24 @@ process.stdin.on("data", (d) => { input += d; });
 process.stdin.on("end", async () => {
   try {
     const requested = JSON.parse(input);
-    const historyOnly = ${historyOnly === true};
-    let offers, historyError;
-    if (historyOnly) {
-      // Loaded here, so an older core without these exports can still do a plain add.
-      const { collectSeenUrls, localJdPostingUrl, PIPELINE_PATH, seenJobKey } = await import(${JSON.stringify(scanUrl)});
-      const { seen } = collectSeenUrls({ pipelineText: readFileSync(PIPELINE_PATH, "utf8") }, {}, { resolveLocalRef: localJdPostingUrl });
-      offers = requested.filter(o => seen.has(seenJobKey(o.url)));
-      if (offers.length !== requested.length) historyError = "Some roles are not in the Inbox.";
-    } else {
-      let config = {};
-      try { config = loadYaml(readFileSync(${JSON.stringify(portalsConfigPath(careerOpsRoot()))}, "utf8")); }
-      catch (e) { if (e.code !== "ENOENT") throw e; }
-      const policy = buildWorkplacePolicy(workplacePolicyFromConfig(config));
-      offers = requested.filter(o => policy(o.location, o.title, o).eligible);
-      if (offers.length !== requested.length) {
-        process.stdout.write(JSON.stringify({ added: 0, error: "Nothing was added: some selected roles do not meet your workplace geography policy. Add a role with an allowed location separately, after checking its hiring eligibility." }));
-        return;
-      }
+    let config = {};
+    try { config = loadYaml(readFileSync(${JSON.stringify(portalsConfigPath(careerOpsRoot()))}, "utf8")); }
+    catch (e) { if (e.code !== "ENOENT") throw e; }
+    const policy = buildWorkplacePolicy(workplacePolicyFromConfig(config));
+    const offers = requested.filter(o => policy(o.location, o.title, o).eligible);
+    if (offers.length !== requested.length) {
+      process.stdout.write(JSON.stringify({ added: 0, error: "Nothing was added: some selected roles do not meet your workplace geography policy. Add a role with an allowed location separately, after checking its hiring eligibility." }));
+      return;
     }
     // LOCAL calendar day, not the UTC one — west of Greenwich, an evening
     // add would otherwise stamp scan-history.tsv's first_seen a day ahead,
     // opening scan.mjs's recheck/cooldown gate a day late for this row (#3070).
     const date = localToday();
     // The rows that landed (#7740): the core's dedup may write fewer than sent.
-    const added = historyOnly ? 0 : await appendToPipeline(offers);
+    const added = await appendToPipeline(offers);
     // Those rows are saved now. A history write that fails is reported beside
     // the count, as linkedin-import.mjs does, not as an add that failed.
+    let historyError;
     try { await appendToScanHistory(offers, date, "added"); }
     catch (e) { historyError = String((e && e.message) || e); }
     process.stdout.write(JSON.stringify({ added, historyError }));
