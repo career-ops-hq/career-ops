@@ -88,6 +88,7 @@ import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
+import { finishedGeminiText, geminiOutputCap } from './lib/llm-failure.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 
@@ -146,6 +147,8 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     1. Get a free API key at https://aistudio.google.com/apikey
     2. Add GEMINI_API_KEY=<your-key> to .env
     3. Run: npm install   (installs @google/generative-ai + dotenv)
+    Optional: CAREER_OPS_MAX_TOKENS, the output cap per evaluation, thinking
+    included (default 32768)
 
   EXAMPLES
     node gemini-eval.mjs "We are looking for a Senior AI Engineer..."
@@ -416,7 +419,7 @@ const model = genAI.getGenerativeModel({
   systemInstruction: systemPrompt,
   generationConfig: {
     temperature: 0.4,      // deterministic enough for structured evaluation
-    maxOutputTokens: 8192, // full 7-block evaluation
+    maxOutputTokens: geminiOutputCap(), // full 7-block evaluation, thinking included
   },
 });
 
@@ -433,7 +436,7 @@ try {
     turns: [userTurn],
   });
   const result = await model.generateContent(userTurn);
-  evaluationText = result.response.text();
+  evaluationText = finishedGeminiText(result.response);
   tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
 } catch (err) {
   const sanitizedMsg = (err.message || '').split(apiKey).join('[REDACTED]');
