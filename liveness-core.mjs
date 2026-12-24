@@ -706,11 +706,11 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
 
 // A job board's own apply link (/jobs/{slug}/apply) exists to send the reader
 // to the employer's page for the job on another site. That page's address
-// never carried the board's id, so the id's absence there is not a redirect
-// off the posting: the page is read as the posting, like the landing page of
-// a link that carries no id at all (LaraJobs, #8320). A closed ad's link that
-// 404s, or lands back on the board (its www host or another of its subdomains
-// included), is not a handoff.
+// never carried the board's id and need not repeat the board's wording of the
+// title, so neither absence says the posting closed (LaraJobs, #8320). Nor
+// does the page vouch for the posting: it stays unconfirmed. A closed ad's
+// link that 404s, or lands back on the board (its www host or another of its
+// subdomains included), is not a handoff.
 export function applicationHandoff(requestedUrl, finalUrl) {
   try {
     const from = new URL(requestedUrl);
@@ -1017,9 +1017,8 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // (#9186) reads a reissued id for sign-in text but not for a sign-in URL
   // (#8427).
   const jobId = jobIdToken(requestedUrl);
-  // An application handoff never had the id to lose: see applicationHandoff.
+  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
   const handoff = applicationHandoff(requestedUrl, finalUrl);
-  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) && !handoff;
   const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
   // A redirect that left the posting for a sign-in wall lost the id to
   // authentication, not to a closure, so the copy on that page is not this
@@ -1035,11 +1034,12 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // break ("Job" / blank line / "not found.") missed, so the page read as a
   // sign-in wall instead of a closed posting (CodeRabbit on #9675).
   const structuralText = cutAtRelatedRail(bodyLines);
-  // A handoff that lands on a sign-in path hit authentication too, whatever
-  // id its link carried, so that page is never read as the posting. Only the
-  // path names it: an employer's page with a return address in its query
-  // (?next=/login) is still that page. Sign-in copy is not read here, since
-  // an open posting can carry it.
+  // A handoff that lands on a sign-in path hit authentication too, and its
+  // link need not carry an id the guard below can miss, so that page is never
+  // read as the posting. Only the path names it: an employer's page with a
+  // return address in its query (?next=/login) is still that page. Sign-in
+  // copy alone is not read for a link with no id, since an open posting can
+  // carry it.
   const handoffSignIn = handoff && firstMatch(SIGN_IN_URL_PATTERNS, new URL(finalUrl).pathname);
   if (handoffSignIn || (lostJobId && !reissued && (signInUrl
     || (signInCopy
@@ -1079,7 +1079,11 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
     // posting keeps its title, so a page that shows the title stays uncertain.
-    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+    // An application handoff is the exception: the employer's page is where
+    // the link was meant to go, so it stays uncertain, never expired and never
+    // active. A closure stated on that page was already read above.
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)
+      && !handoff) {
       return {
         result: 'expired',
         code: 'redirected_to_landing',

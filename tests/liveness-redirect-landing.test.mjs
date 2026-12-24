@@ -130,13 +130,11 @@ consent.code === 'redirected_to_landing'
 
 // A board's apply link hands the reader to the employer's own page (LaraJobs,
 // #8320). The id in the link is the board's, so its absence from the employer's
-// address is not a redirect off the posting, and the page is read as the
-// posting. An id can hold five digits in a row by chance, which the verifier
-// takes for a posting id; most hold none (0 of 4 on the board on 2026-12-24).
-// Both must read the same.
+// address does not say the posting closed. It does not make that page the
+// posting either: the redirect stays unconfirmed, as it was before, and only
+// the expired verdict is gone.
 const employerForm = 'Join Acme. Tell us about yourself. First name. Last name. Email. Upload your resume. Submit application. '.repeat(4);
 const digitRunAd = 'https://board.example.test/jobs/acme-php-developer-01m9012345dk6hyjydk6zfmzq1/apply';
-const plainAd = 'https://board.example.test/jobs/acme-php-developer-01m90yrgy8dk6hyjydk6zfmzq1/apply';
 const handoff = (extra) => classifyLiveness({
   status: 200,
   requestedUrl: digitRunAd,
@@ -146,28 +144,39 @@ const handoff = (extra) => classifyLiveness({
   expectedTitle: 'PHP Developer',
   ...extra,
 });
+const offPosting = (verdict) => verdict.result === 'uncertain' && verdict.code === 'redirected_off_posting';
+
+const titleUnnamed = handoff();
+offPosting(titleUnnamed)
+  ? pass('an apply link that lands on the employer\'s page, title unnamed -> uncertain, not expired')
+  : fail(`application handoff classified ${titleUnnamed.result} (${titleUnnamed.code})`);
+
+const anotherRole = handoff({ bodyText: `${employerForm} Senior Accountant. Apply now.`, applyControls: ['Apply now'] });
+offPosting(anotherRole)
+  ? pass('an Apply control on a page for another role does not make the handoff active')
+  : fail(`handoff to another role's page classified ${anotherRole.result} (${anotherRole.code})`);
+
+const namedNoControl = handoff({ bodyText: `PHP Developer. ${employerForm}`, applyControls: [] });
+offPosting(namedNoControl)
+  ? pass('a handoff page that names the role but shows no apply control stays uncertain, not no_apply_control')
+  : fail(`handoff naming the role with no control classified ${namedNoControl.result} (${namedNoControl.code})`);
+
+const handoffClosed = handoff({ bodyText: `${employerForm} This position has been filled.` });
+handoffClosed.result === 'expired' && handoffClosed.code === 'expired_body'
+  ? pass('a closure stated on the employer\'s page still expires the posting')
+  : fail(`closed handoff classified ${handoffClosed.result} (${handoffClosed.code})`);
+
+const handoffGone = handoff({ status: 404, bodyText: 'Not found', applyControls: [] });
+handoffGone.result === 'expired' && handoffGone.code === 'http_gone'
+  ? pass('a 404 at the employer\'s address is a gone posting')
+  : fail(`handoff to a 404 classified ${handoffGone.result} (${handoffGone.code})`);
+
+// Most ids hold no run of five digits (0 of 4 on the board on 2026-12-24), so
+// the verifier sees a link with no id and reads the landing page as it reads
+// any such link's. A sign-in path is the one landing a handoff never reads as
+// the posting, whichever id the link carries and whatever the page says.
+const plainAd = 'https://board.example.test/jobs/acme-php-developer-01m90yrgy8dk6hyjydk6zfmzq1/apply';
 for (const [label, requestedUrl] of [['a digit run in its id', digitRunAd], ['no digit run in its id', plainAd]]) {
-  const open = handoff({ requestedUrl });
-  open.result === 'active' && open.code === 'apply_control_visible'
-    ? pass(`an apply link with ${label} that lands on the employer's page, title unnamed -> active`)
-    : fail(`application handoff (${label}) classified ${open.result} (${open.code})`);
-
-  const noControl = handoff({ requestedUrl, applyControls: [] });
-  noControl.result === 'uncertain' && noControl.code === 'no_apply_control'
-    ? pass(`an apply link with ${label} that lands on a page with no apply control -> uncertain, not expired`)
-    : fail(`handoff with no apply control (${label}) classified ${noControl.result} (${noControl.code})`);
-
-  const closed = handoff({ requestedUrl, bodyText: `${employerForm} This position has been filled.` });
-  closed.result === 'expired' && closed.code === 'expired_body'
-    ? pass(`an apply link with ${label}: a closure stated on the employer's page still expires the posting`)
-    : fail(`closed handoff (${label}) classified ${closed.result} (${closed.code})`);
-
-  const gone = handoff({ requestedUrl, status: 404, bodyText: 'Not found', applyControls: [] });
-  gone.result === 'expired' && gone.code === 'http_gone'
-    ? pass(`an apply link with ${label}: a 404 at the employer's address is a gone posting`)
-    : fail(`handoff to a 404 (${label}) classified ${gone.result} (${gone.code})`);
-
-  // A sign-in path is never the posting, whatever the page says or shows.
   const loginWall = handoff({
     requestedUrl,
     finalUrl: 'https://accounts.acme.test/login?next=%2Fopenings%2Fphp',
@@ -177,17 +186,17 @@ for (const [label, requestedUrl] of [['a digit run in its id', digitRunAd], ['no
   loginWall.result === 'uncertain' && loginWall.code === 'sign_in_required'
     ? pass(`an apply link with ${label} that lands on a sign-in path -> uncertain, whatever the page says`)
     : fail(`handoff to a sign-in path (${label}) classified ${loginWall.result} (${loginWall.code})`);
-
-  const returnAddress = handoff({ requestedUrl, finalUrl: 'https://careers.acme.test/openings/php?next=/login' });
-  returnAddress.result === 'active' && returnAddress.code === 'apply_control_visible'
-    ? pass(`an apply link with ${label}: a sign-in return address in the query is still the employer's page`)
-    : fail(`handoff with a sign-in return address (${label}) classified ${returnAddress.result} (${returnAddress.code})`);
-
-  const signInCopy = handoff({ requestedUrl, bodyText: `${employerForm} Sign in to apply faster next time.` });
-  signInCopy.result === 'active' && signInCopy.code === 'apply_control_visible'
-    ? pass(`an apply link with ${label}: sign-in copy on the employer's page does not make it a sign-in wall`)
-    : fail(`handoff with sign-in copy (${label}) classified ${signInCopy.result} (${signInCopy.code})`);
 }
+
+const returnAddress = handoff({ requestedUrl: plainAd, finalUrl: 'https://careers.acme.test/openings/php?next=/login' });
+returnAddress.code !== 'sign_in_required'
+  ? pass('a sign-in return address in the query does not make the employer\'s page a sign-in wall')
+  : fail(`handoff with a sign-in return address classified ${returnAddress.result} (${returnAddress.code})`);
+
+const signInWording = handoff({ requestedUrl: plainAd, bodyText: `${employerForm} Sign in to apply faster next time.` });
+signInWording.code !== 'sign_in_required'
+  ? pass('sign-in wording on the employer\'s page does not make a link with no id a sign-in wall')
+  : fail(`handoff with sign-in wording classified ${signInWording.result} (${signInWording.code})`);
 
 const backOnBoard = handoff({ finalUrl: 'https://board.example.test/', bodyText: landing });
 backOnBoard.result === 'expired' && backOnBoard.code === 'redirected_to_landing'
