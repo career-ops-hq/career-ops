@@ -31,6 +31,9 @@ test('a monthly and a yearly band on separate lines are not one range', () => {
   // Days off are no band.
   assert.deepEqual(range('Vacaciones: 25 - 30 al año\n€3.000 - €3.500 al mes'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('€3,000 - €3,500 monthly\nAcciones: 4000 - 5000 al año'), [36000, 42000, 'EUR', 'year']);
+  // A label that is only a period is the pay's, so the two bands do not agree.
+  assert.equal(range('EUR 3000 - 3500 al mes\nAnual: 40000 - 45000'), null);
+  assert.deepEqual(range('EUR 3000 - 3500 al mes\nMensual: 3200 - 3700'), [36000, 44400, 'EUR', 'year']);
   assert.equal(parseCompText('€3,000 - €3,500 monthly\nSalario: 40000 - 45000 al año'), null);
 });
 
