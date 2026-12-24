@@ -227,22 +227,57 @@ func TestViewerLinksCoverLetterAndMarkdownPDFPaths(t *testing.T) {
 	}
 	rendered := m.renderAll()
 	joined := strings.Join(rendered, "\n")
-	for _, want := range []string{
-		"\x1b]8;;" + fileURLFor(t, root, "output/cover.pdf") + "\x07",
-		"\x1b]8;;" + fileURLFor(t, root, "output/cv-example.pdf") + "\x07",
-		"\x1b]8;;" + fileURLFor(t, root, "output/acme-staff-cover.pdf") + "\x07",
+	allowed := make(map[string]bool, 3)
+	for _, rel := range []string{
+		"output/cover.pdf",
+		"output/cv-example.pdf",
+		"output/acme-staff-cover.pdf",
 	} {
-		if !strings.Contains(joined, want) {
+		want := fileURLFor(t, root, rel)
+		allowed[want] = true
+		if !strings.Contains(joined, "\x1b]8;;"+want+"\x07") {
 			t.Errorf("expected local PDF link %q in %q", want, joined)
 		}
 	}
-	for _, notWant := range []string{"output/notes.pdf", "output/cv-../"} {
-		if strings.Contains(joined, "\x1b]8;;"+fileURLFor(t, root, notWant)) {
-			t.Errorf("unexpected link ending %q: an unrelated or unsafe PDF must stay plain text", notWant)
+	// Compare each emitted link's whole target against the three allowed ones.
+	// A fragment is not enough: Windows drops the trailing dots of a folder
+	// name, so "output/cv-../" there is "output/cv-", which is also how the
+	// good link "output/cv-example.pdf" starts.
+	for _, target := range osc8Targets(joined) {
+		if !allowed[target] {
+			t.Errorf("unexpected link %q: an unrelated or unsafe PDF must stay plain text", target)
 		}
 	}
-	if strings.Contains(ansi.Strip(joined), "](") {
-		t.Errorf("markdown PDF link syntax should be hidden, got %q", ansi.Strip(joined))
+	plain := ansi.Strip(joined)
+	for _, staysText := range []string{"output/notes.pdf", "output/cv-../../x.pdf"} {
+		if !strings.Contains(plain, staysText) {
+			t.Errorf("expected %q to stay in the text unlinked, got %q", staysText, plain)
+		}
+	}
+	if strings.Contains(plain, "](") {
+		t.Errorf("markdown PDF link syntax should be hidden, got %q", plain)
+	}
+}
+
+// osc8Targets returns the URI of every OSC 8 link in s, in order. The closing
+// sequence carries no URI, so empty targets are left out.
+func osc8Targets(s string) []string {
+	const open = "\x1b]8;;"
+	var targets []string
+	for {
+		i := strings.Index(s, open)
+		if i < 0 {
+			return targets
+		}
+		s = s[i+len(open):]
+		end := strings.IndexByte(s, '\x07')
+		if end < 0 {
+			return targets
+		}
+		if target := s[:end]; target != "" {
+			targets = append(targets, target)
+		}
+		s = s[end+1:]
 	}
 }
 
