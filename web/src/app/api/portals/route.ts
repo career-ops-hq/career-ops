@@ -27,7 +27,6 @@ export async function POST(req: Request) {
   if (roles.length === 0) return Response.json({ error: "no roles" }, { status: 400 });
 
   const root = careerOpsRoot();
-  const file = portalsConfigPath(root);
   const codeRoot = resolveCodeRoot(process.cwd(), process.env);
   const lockModule = path.join(codeRoot, "pipeline-lock.mjs");
   const locations = Array.isArray(body.location)
@@ -36,8 +35,11 @@ export async function POST(req: Request) {
 
   let result;
   try {
+    // A linked portals.yml is followed once, so the lock, the read and the write
+    // are all for the same file, also when the link changes meanwhile.
+    const file = resolveUserFileWriteTarget(portalsConfigPath(root));
     result = await savePortalFilters(file, path.join(codeRoot, "templates", "portals.example.yml"), roles, locations, {
-      write: (target, text) => atomicWriteWithBackup(resolveUserFileWriteTarget(target), text),
+      write: atomicWriteWithBackup,
       lockModule: fs.existsSync(lockModule) ? lockModule : undefined,
     });
   } catch (error) {

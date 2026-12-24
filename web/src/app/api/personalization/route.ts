@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { careerOpsRoot, profilePath, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
@@ -57,8 +57,8 @@ export async function POST(req: Request) {
   // file is seeded from the template; an existing one is merged, never replaced.
   try {
     const core = await corePersonalization();
-    const write = (file: string, content: string) => atomicWriteWithBackup(resolveUserFileWriteTarget(file), content);
-    const { ids, merged } = savePersonalization({ dataRoot: careerOpsRoot(), codeRoot: codeRoot(), patch, dryRun, write, core });
+    const file = resolveUserFileWriteTarget(profilePath());
+    const { ids, merged } = savePersonalization({ dataRoot: careerOpsRoot(), codeRoot: codeRoot(), file, patch, dryRun, write: atomicWriteWithBackup, core });
     if (dryRun) return Response.json({ ok: true, dryRun: true, sections: ids, preview: merged });
     const labels = SECTIONS.filter((s) => ids.includes(s.id)).map((s) => s.heading.replace(/^## Your /, ""));
     return Response.json({ ok: true, sections: ids, labels });

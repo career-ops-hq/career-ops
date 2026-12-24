@@ -57,7 +57,14 @@ export async function POST(req: Request) {
   }
 
   const root = careerOpsRoot();
-  const file = getProfilePath(root);
+  let file: string;
+  try {
+    // Before the read, so a link that changes during the save cannot send this
+    // profile's text to another file.
+    file = resolveUserFileWriteTarget(getProfilePath(root));
+  } catch (e) {
+    return Response.json({ error: e instanceof Error ? e.message : "write failed" }, { status: 500 });
+  }
   let base: Record<string, unknown> = {};
   let source = "";
   // No preference and no profile: nothing to remove, so no template is needed.
@@ -104,7 +111,7 @@ export async function POST(req: Request) {
     // A shape the line edit cannot place falls back to yaml.dump; the backup
     // holds the prior bytes either way.
     const text = patchTopLevelKey(source, KEY, chosen ?? undefined, merged) ?? yaml.dump(merged, { lineWidth: 100, noRefs: true });
-    atomicWriteWithBackup(resolveUserFileWriteTarget(file), text);
+    atomicWriteWithBackup(file, text);
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : "write failed" }, { status: 500 });
   }

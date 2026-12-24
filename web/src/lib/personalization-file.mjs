@@ -146,13 +146,13 @@ export function readPersonalizationState(dataRoot, codeRoot, core) {
  * is merged, never replaced. Throws before writing on anything it cannot read
  * or is not sure how to splice.
  *
- * @param {{ dataRoot: string, codeRoot: string, patch: Record<string, unknown>, dryRun?: boolean, write: (file: string, content: string) => unknown, core: { scanHeadings: Function, SECTIONS: Array<{ id: string, heading: string }> } }} opts
- *   `patch` is already coerced (coercePersonalization); `write` follows a linked file, then is atomicWriteWithBackup.
+ * @param {{ dataRoot: string, codeRoot: string, file?: string, patch: Record<string, unknown>, dryRun?: boolean, write: (file: string, content: string) => unknown, core: { scanHeadings: Function, SECTIONS: Array<{ id: string, heading: string }> } }} opts
+ *   `patch` is already coerced (coercePersonalization); `write` is atomicWriteWithBackup;
+ *   `file` is the file modes/_profile.md leads to, when that is a link.
  * @returns {{ ids: string[], merged: string }}
  */
-export function savePersonalization({ dataRoot, codeRoot, patch, dryRun = false, write, core }) {
+export function savePersonalization({ dataRoot, codeRoot, file = profilePath(dataRoot), patch, dryRun = false, write, core }) {
   const ids = Object.keys(patch);
-  const file = profilePath(dataRoot);
   const base = readExact(file) ?? readTemplate(codeRoot);
   const rendered = {};
   for (const id of ids) rendered[id] = renderSection(id, patch[id]);
