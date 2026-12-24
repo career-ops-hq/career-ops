@@ -27,7 +27,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { pass, fail, sealProcessGitEnv } from './helpers.mjs';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 
@@ -126,6 +126,8 @@ try {
   //                         `git checkout <sha> -- ...` whose pathspecs cover it.
   //   CO_TEST_PACK_LOCK     if set, whether this path exists is logged when a
   //                         checkout that names a file under templates/ runs.
+  //   CO_TEST_REMOVE_PACK   if set, a script that removes a pack, run in
+  //                         another process, while dependencies install.
   const mockLog = join(base, 'mock-calls.log');
   const refShaFile = join(base, 'ref-sha');
   const preload = join(base, 'mock-child-process.cjs');
@@ -162,7 +164,14 @@ cp.execFileSync = function (file, args) {
   return out;
 };
 cp.execSync = function (command) {
-  if (/^(npm install|npx playwright install)\\b/.test(String(command))) { log('exec ' + command); return Buffer.alloc(0); }
+  if (/^(npm install|npx playwright install)\\b/.test(String(command))) {
+    log('exec ' + command);
+    if (process.env.CO_TEST_REMOVE_PACK && /^npm install/.test(String(command))) {
+      const r = cp.spawnSync(process.execPath, ['--input-type=module', '-e', process.env.CO_TEST_REMOVE_PACK], { encoding: 'utf-8', env: { ...process.env, NODE_OPTIONS: '' } });
+      log('remove during install: ' + (r.stdout + r.stderr).trim());
+    }
+    return Buffer.alloc(0);
+  }
   return realExecSync.apply(this, arguments);
 };
 `);
@@ -343,6 +352,24 @@ cp.execSync = function (command) {
         rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
         reset(inst);
       }
+    }
+
+    // A recorded pack file that is gone from disk is checked out like any other.
+    // Removing the pack before the update has committed it would take it away again.
+    {
+      writeFileSync(join(inst, 'templates.lock'), lock('.'));
+      const removeScript = `const { removePack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
+        try { removePack(${JSON.stringify(inst)}, 'e2e-pack', { force: true }); console.log('removed'); } catch (err) { console.log('refused: ' + err.message); }`;
+      const r = run(inst, ['apply', '--force', '--confirm', '--channel', 'main'], { CAREER_OPS_ROOT: inst, CAREER_OPS_DATA_DIR: '', CO_TEST_REMOVE_PACK: removeScript });
+      const removal = readFileSync(mockLog, 'utf-8').match(/remove during install: .*/)?.[0] || '';
+      if (/^remove during install: refused: .*in use by another/.test(removal) && r.status === 0 && (r.stdout + r.stderr).includes('Update complete') && existsSync(join(inst, PACK_FILE))) {
+        pass('a pack cannot be removed until the update has checked what it installed (#5951)');
+      } else {
+        fail(`a pack was removed under a running update (${JSON.stringify(removal)}, status ${r.status}) ${tail(r)}`);
+      }
+      rmSync(join(inst, 'templates.lock'), { force: true });
+      rmSync(join(inst, PACK_DIR), { recursive: true, force: true });
+      reset(inst);
     }
 
     const held = readFileSync(mockLog, 'utf-8').match(/pack lock held: \w+/g) || [];
