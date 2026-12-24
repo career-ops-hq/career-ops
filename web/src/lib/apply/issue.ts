@@ -7,7 +7,8 @@ export type ApplyIssue = { level: "block" | "warn" | "info"; code: string; messa
 
 // One step of the agentic drive loop (the AI reaching/filling the form live).
 // `refusal` is set only when the step was refused, and says which of the three
-// reasons it was: the guard recognised a submit control, the ref was not one of
+// reasons it was: the guard recognised a submit control (or the page tried to
+// submit because of the action, and that was stopped), the ref was not one of
 // the refs offered this turn, or the element was gone by the time we acted. The
 // note stays the human sentence; this is the machine-readable half, so a caller
 // never has to parse prose to tell "we protected you" from "the page moved".
