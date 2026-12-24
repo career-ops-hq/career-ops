@@ -16,11 +16,11 @@
  * EXCLUDED_ATS. The writing reuses
  * discover-ats.mjs: the same entry renderer, the same dedupe against portals.yml,
  * the same splice that keeps every comment of the file, the same check of the
- * spliced YAML, and the same temp file + rename under the portals lock. Before
- * replacing portals.yml it leaves a copy next to it (portals.yml.bak-<time>).
+ * spliced YAML, and the same portals lock. A linked portals.yml is written
+ * through: the link stays. Before replacing the file it leaves a copy next to
+ * it (portals.yml.bak-<time>, or the linked file's own name).
  */
-import { constants as fsConstants, copyFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { constants as fsConstants, copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -29,7 +29,7 @@ import { asciiFold } from './lib/ascii-fold.mjs';
 import { buildBoardUrl, OWN_DOMAIN_ATS } from './lib/ats-board-url.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { userFileWriteTarget, writeFileAtomic } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { normalizeWebsite } from './seeds/employers-import.mjs';
 import { readBoard } from './employers-gap.mjs';
@@ -323,7 +323,10 @@ export async function run(args, deps = {}) {
 
   /** @returns {{result?: ReturnType<typeof plan>, error?: string, written: boolean, refused: boolean, backup: string|null, pending: string}} */
   const step = () => {
-    const text = readFileSync(portalsPath, 'utf8');
+    // Resolved once, under the lock: the read, the copy and the write are all
+    // for the file a linked portals.yml leads to, and the link is never replaced.
+    const target = userFileWriteTarget(portalsPath);
+    const text = readFileSync(target, 'utf8');
     let doc;
     try { doc = text.trim() ? loadYaml(text) : {}; } catch (e) {
       return { error: `portals.yml at ${portalsPath} is not valid YAML (${String(/** @type {any} */ (e)?.message ?? e).split('\n')[0]}). Fix it, then run again.`, written: false, refused: false, backup: null, pending: '' };
@@ -337,16 +340,10 @@ export async function run(args, deps = {}) {
     if (!splicedCorrectly(next, before + result.fresh.length)) return { result, written: false, refused: false, backup: null, pending: snippets.join('') };
     let backup = null;
     if (text.length) {
-      backup = `${portalsPath}.bak-${backupStamp(now())}`;
-      copyFileSync(portalsPath, backup, fsConstants.COPYFILE_EXCL);
+      backup = `${target}.bak-${backupStamp(now())}`;
+      copyFileSync(target, backup, fsConstants.COPYFILE_EXCL);
     }
-    const tmpPath = `${portalsPath}.tmp-${process.pid}-${randomUUID()}`;
-    try {
-      writeFileSync(tmpPath, next, { encoding: 'utf8', flag: 'wx' });
-      renameSyncWithRetry(tmpPath, portalsPath);
-    } finally {
-      rmSync(tmpPath, { force: true });
-    }
+    writeFileAtomic(target, next);
     return { result, written: true, refused: false, backup, pending: '' };
   };
   const res = write ? await withPipelineLock(portalsPath, step) : step();

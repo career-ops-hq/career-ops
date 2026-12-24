@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,7 +195,7 @@ test('--write adds the entries, keeps every comment, leaves a backup, and a seco
     const bak = join(fx.dir, `portals.yml.bak-${backupStamp(new Date('2026-12-11T10:20:30.456Z'))}`);
     assert.equal(backupStamp(new Date('2026-12-11T10:20:30.456Z')), '2026-12-11T102030456Z');
     assert.equal(readFileSync(bak, 'utf8'), PORTALS);
-    assert.ok(!readdirSync(fx.dir).some((f) => f.includes('.tmp-')), 'no temp file left behind');
+    assert.ok(!readdirSync(fx.dir).some((f) => f.includes('.tmp')), 'no temp file left behind');
 
     const again = await fx.go('acme', 'telefonica', 'big corp', '--write', '--json');
     assert.equal(again.code, 0, again.stderr);
@@ -203,6 +203,54 @@ test('--write adds the entries, keeps every comment, leaves a backup, and a seco
     assert.equal(j.new.length, 0);
     assert.equal(j.written, false);
     assert.equal(readFileSync(fx.portalsPath, 'utf8'), text);
+  } finally { fx.done(); }
+});
+
+/** Make portals.yml a link, or skip where this account cannot create one (Windows, EPERM). */
+function linkPortals(t, target, link) {
+  try { symlinkSync(target, link, 'file'); return true; } catch (e) {
+    if (/** @type {any} */ (e)?.code !== 'EPERM') throw e;
+    t.skip('needs a file symlink, which this account cannot create (EPERM)');
+    return false;
+  }
+}
+
+test('--write through a linked portals.yml changes the file it leads to and keeps the link', async (t) => {
+  const fx = fixture({ portals: null });
+  // Outside the workspace, reached by a relative link to a second link.
+  const shared = mkdtempSync(join(tmpdir(), 'employers-pick-shared-'));
+  try {
+    const target = join(shared, 'my-portals.yml');
+    writeFileSync(target, PORTALS);
+    if (process.platform !== 'win32') chmodSync(target, 0o600);
+    if (!linkPortals(t, target, join(fx.dir, 'second-link.yml'))) return;
+    if (!linkPortals(t, 'second-link.yml', fx.portalsPath)) return;
+
+    const r = await fx.go('acme', '--write');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /1 added to portals\.yml\./);
+    assert.ok(lstatSync(fx.portalsPath).isSymbolicLink(), 'portals.yml is still a link');
+    assert.ok(lstatSync(join(fx.dir, 'second-link.yml')).isSymbolicLink(), 'so is the link it leads to');
+    assert.deepEqual(loadYaml(readFileSync(target, 'utf8')).tracked_companies.map((e) => e.name), ['Vercel Inc', 'Acme Labs', 'Acme Robotics']);
+    if (process.platform !== 'win32') assert.equal(statSync(target).mode & 0o777, 0o600, 'the file keeps its permissions');
+
+    // The copy is beside the real file, and the output names it there.
+    const bak = `my-portals.yml.bak-${backupStamp(new Date('2026-12-11T10:20:30.456Z'))}`;
+    assert.deepEqual(readdirSync(shared).sort(), ['my-portals.yml', bak]);
+    assert.equal(readFileSync(join(shared, bak), 'utf8'), PORTALS);
+    assert.ok(r.stdout.includes(bak), r.stdout);
+    assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml', 'second-link.yml'], 'nothing new beside the link');
+  } finally { fx.done(); rmSync(shared, { recursive: true, force: true }); }
+});
+
+test('a portals.yml that links to a missing file is an error, and nothing is created', async (t) => {
+  const fx = fixture({ portals: null });
+  try {
+    if (!linkPortals(t, 'not-there.yml', fx.portalsPath)) return;
+    const r = await fx.go('acme', '--write');
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /portals\.yml not found at /);
+    assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml']);
   } finally { fx.done(); }
 });
 
