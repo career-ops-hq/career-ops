@@ -72,7 +72,8 @@ test('the figure is compared by value, not by spelling', () => {
     ['Full time\n45k\nChesterfield', '£45,000'],
     ['£25k basic salary (40k OTE)', '£40,000 OTE'],
     ['Sales Executive, 45k+', '£45,000'],
-    ...['45k + bonus', '45k+ bonus', '45k+bonus', '45k + annual bonus', '45k+ 10% bonus', '45k + company car', '45k+ benefits']
+    ...['45k + bonus', '45k+ bonus', '45k+bonus', '45k + annual bonus', '45k+ 10% bonus', '45k + company car', '45k+ benefits',
+      '45k + 5k bonus', '45k + £5,000 bonus', '45k + up to 5k annual bonus', '45k + 25 days holiday', '45k+ stock', '45k+ stock options', '45k + car allowance', '45k + bonus Hybrid London']
       .map((pay) => [`Sales Executive, ${pay}`, '£45,000']),
     ['Salary range: 401000-450000', 'INR 401,000 - INR 450,000'],
     ['£31,000 - £41,000 per annum, paid monthly', '£31,000/yr - £41,000/yr'],
@@ -107,7 +108,7 @@ test('a number of a thousand or more without a currency is pay only behind a pay
   assertUnknown('Leipzig office, 04552 Borna', bullet('€4,552'));
   // A "k" on its own can count anything as well.
   assertUnknown('We support 120k users.', bullet('$120k'));
-  for (const users of ['120k+ users', '120k + users', '120k+users']) assertUnknown(`We support ${users}.`, bullet('$120k'));
+  for (const users of ['120k+ users', '120k + users', '120k+users', '120k+ stock items', '120k + car owners', '120k + 5k users']) assertUnknown(`We support ${users}.`, bullet('$120k'));
   assertUnknown('From 100k to 120k lines of code.', bullet('$100k'));
   assertUnknown('Benefits: 401k, dental.', bullet('$401k'));
   assertKept('Salaris tussen 2500-2900 bruto per maand', bullet('€2,500 - €2,900 per month'));
