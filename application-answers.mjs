@@ -17,22 +17,31 @@ const VALID_STATES = new Set(['filled', 'submitted']);
 // three leading spaces, and empty headings. Level-3 groups stay inside it.
 const ANSWERS_SECTION_END_RE = /^ {0,3}#{1,2}(?:[ \t]+|$)/;
 
+/** The marker of the code block that is open after `line`, or null outside one. */
+function fenceAfter(line, fence) {
+  if (fence) {
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+    return close && close[1][0] === fence[0] && close[1].length >= fence.length ? null : fence;
+  }
+  const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  return open && !(open[1][0] === '`' && open[2].includes('`')) ? open[1] : null;
+}
+
 function findUnfencedHeading(text, pattern) {
   let fence = null;
   for (const line of text.matchAll(/^.*$/gm)) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line[0]);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line[0]);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = open[1];
-      continue;
-    }
-    if (pattern.test(line[0])) return line;
+    const before = fence;
+    fence = fenceAfter(line[0], before);
+    if (!before && !fence && pattern.test(line[0])) return line;
   }
   return null;
+}
+
+/** The marker of a code block that `text` opens and never closes, or null. */
+function unclosedFence(text) {
+  let fence = null;
+  for (const [line] of text.matchAll(/^.*$/gm)) fence = fenceAfter(line, fence);
+  return fence;
 }
 
 function inline(value) {
@@ -731,7 +740,11 @@ function upsertAsLf(reportText, snapshot) {
       supersedes: null,
       historyBlocks: [],
     });
-    return `${report.trimEnd()}\n\n${section}\n`;
+    // A code block left open runs to the end of the file. Close it first, or the
+    // section would be part of it and no reader would find the saved answers.
+    const body = report.trimEnd();
+    const fence = unclosedFence(body);
+    return `${body}\n${fence ? `${fence}\n` : ''}\n${section}\n`;
   }
 
   const before = report.slice(0, span.start).trimEnd();
