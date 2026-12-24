@@ -94,7 +94,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run build:dashboard` | `build-dashboard.mjs` | Build the Go TUI dashboard binary cross-platform |
 | `npm run manifesto` | `manifesto.mjs` | Print the manifesto couplet and open the signing page in a browser |
 | `node community-asks.mjs next` | `community-asks.mjs` | The one-time community asks (star, then manifesto): prints at most one line, never in CI or headless runs; `off` turns them off |
-| `node upgrade-tests.mjs --pr-gate` | `upgrade-tests.mjs` | Upgrade an install seeded from the newest old release to this commit and prove user data survived (CI gate; `--canary` proves the gate can fail) |
+| `node upgrade-tests.mjs --pr-gate` | `upgrade-tests.mjs` | Upgrade an install seeded from the pinned baseline release to this commit and prove user data survived (CI gate; `--canary` proves the gate can fail) |
 | `node linkedin-join.mjs` | `linkedin-join.mjs` | Warm-intro finder — join a LinkedIn `Connections.csv` export against tracker + `portals.yml` companies to answer "do I know anyone here?" (offline, zero-token, read-only; see [LINKEDIN_JOIN.md](LINKEDIN_JOIN.md)) |
 
 ---
@@ -244,12 +244,13 @@ one the PR ships, not the one already installed.
 Two modes:
 
 ```bash
-node upgrade-tests.mjs --pr-gate    # newest release tag that is an ancestor of HEAD -> this commit
+node upgrade-tests.mjs --pr-gate    # BASELINE_TAG -> this commit
 node upgrade-tests.mjs --canary     # plant a user-file clobber; the harness MUST report it
 ```
 
-`--pr-gate` picks the newest release tag that is an ancestor of `HEAD`, seeds an
-install from that era's fixture state, and upgrades it to the commit under
+`--pr-gate` starts from `BASELINE_TAG` in `upgrade-tests.mjs`, a pinned release
+tag, so cutting a release does not change what an open PR tests. It seeds an
+install from that era's fixture state and upgrades it to the commit under
 review. The leg is red unless all of it holds: `apply` exits 0; a system file
 that genuinely changed between the two revisions now carries the target's blob
 (the non-vacuity oracle — VERSION is never used, since `apply` has no version
@@ -266,8 +267,9 @@ report that clobber. A canary that comes back green means the harness detected
 the planted damage; a red canary means the gate is incapable of failing and its
 green runs are worthless.
 
-Both modes run on every PR that changes more than docs, as the `upgrade-gate`
-job in `.github/workflows/test.yml`.
+Both modes run on every PR that changes more than docs and in the merge queue,
+as the `upgrade-gate` job in `.github/workflows/test.yml`. Move `BASELINE_TAG`
+forward in a PR of its own.
 
 ---
 
@@ -2307,11 +2309,11 @@ A bare number or company name is convenient, but becomes ambiguous when multiple
 - `--role <role>`: Narrowing selector that refines a company, report, row, or bare-number match when multiple tracker rows exist for a single target.
 - `--on <date>`: Specifies an explicit transition date (YYYY-MM-DD) for status logs and notes.
 - `--json`: Formats command output as structured JSON.
-- `--expect-row <hash>` / `--expect-status <state>`: For a caller that showed the row to a person before writing (`reply-watch.mjs`). Under the lock, refuse the write if any cell but Status differs from the reviewed row (`trackerRowIdentity` in `tracker-parse.mjs`), or if the status is no longer the reviewed one and not already `<state>`. Unlike `--expect-tracker`, a write to another row does not trip them.
+- `--expect-row <hash>` / `--expect-status <state>`: For a caller that showed the row to a person before writing (`reply-watch.mjs`). Under the lock, refuse the write if any cell but Status differs from the reviewed row (`trackerRowIdentity` in `tracker-parse.mjs`), or if the status is no longer the reviewed one and not already `<state>`. With `--undo`, a row already back at the prior status also passes when the reviewed status is the one being undone. Unlike `--expect-tracker`, a write to another row does not trip them.
 
 ### Undo a status change
 
-`--undo` takes the place of `<state>`. It reads the row's last surviving change from `status-log.tsv`, writes that change's prior status back to the tracker, and appends a retraction line (`to` = `-`). Every ledger reader then drops the change, so a mis-clicked Applied leaves no trace in the funnel, and none in `tracker.mjs history` once its next sync rebuilds history from the ledger. Run it again to step back one more change. It refuses, and writes nothing, when the row has no logged change (`nothing-to-undo`, exit 2), when the tracker no longer shows the status of that change because someone edited it since (`undo-stale`, exit 3), or when the change has no known prior status (`undo-unknown-prior`, exit 1). If the retraction line cannot be written, it puts the old status back and fails (`undo-not-logged`, exit 1). It does not seed a follow-up or start a JD archive. Undoing a move into Applied removes the follow-up pin that move seeded (`followupRetracted` in `--json`), so applying again later seeds a fresh one. It removes only a pin the seeder wrote for that move: no note, set on or after the day of the move, and due on the cadence default from it. Logged follow-ups, pins with a note, dates you chose, and a pin a concurrent move back into Applied relies on all stay. A failed removal is a warning and the undo still succeeds.
+`--undo` takes the place of `<state>`. It reads the row's last surviving change from `status-log.tsv`, writes that change's prior status back to the tracker, and appends a retraction line (`to` = `-`). Every ledger reader then drops the change, so a mis-clicked Applied leaves no trace in the funnel, and none in `tracker.mjs history` once its next sync rebuilds history from the ledger. Run it again to step back one more change. It refuses, and writes nothing, when the row has no logged change (`nothing-to-undo`, exit 2), when the tracker shows neither the status of that change nor the one before it because someone edited it since, or only the one before it while another row has the same number (`undo-stale`, exit 3), or when the change has no known prior status (`undo-unknown-prior`, exit 1). If the retraction line cannot be written, it puts the old status back and fails (`undo-not-logged`, exit 1). It does not seed a follow-up or start a JD archive. Undoing a move into Applied removes the follow-up pin that move seeded (`followupRetracted` in `--json`), so applying again later seeds a fresh one. It removes only a pin the seeder wrote for that move: no note, set on or after the day of the move, and due on the cadence default from it. Logged follow-ups, pins with a note, dates you chose, and a pin a concurrent move back into Applied relies on all stay. A failed removal is a warning and the undo still succeeds. An undo that was stopped part-way is finished by running it again. When the row is already back at the prior status, it logs the retraction; the ledger cannot tell a stopped undo from a row you set back by hand, so that counts too. Such a repeat leaves the follow-up pins alone. The pin is removed before the row is written, and put back if the undo then fails and the row stays Applied, unless the row has a newer one by then. When the first run moved text from the Status cell to Notes, a repeat with its old `--expect-row` hash is refused (`row-changed`): read the row again.
 
 `--row` and `--report` are mutually exclusive. Because an explicit selector answers the report-mismatch guard rather than overriding it, `--row` bypasses that guard without needing `--force` (which silences the check while the ambiguity is still real).
 
