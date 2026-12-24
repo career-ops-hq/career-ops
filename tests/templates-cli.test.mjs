@@ -557,9 +557,13 @@ test('a file that turned up at a pack file name after a killed install is set as
     assert.equal(await runCommand(e.r, command, ['demo', '--force'], { clone: e.clone, log: e.log }), 0, e.out.join('\n'));
     assert.equal(readFileSync(join(e.r, `${rel}.bak`), 'utf-8'), 'an older backup');
     assert.equal(readFileSync(join(e.r, `${rel}.bak.1`), 'utf-8'), 'mine');
-    assert.match(e.out.join('\n'), command === 'add' ? /plain\.html\.bak\.1$/ : /plain\.html\.bak\.1; move it out of templates\/demo\/ before you add the pack again$/);
+    assert.match(e.out.join('\n'), command === 'add' ? /plain\.html\.bak\.1$/ : /plain\.html\.bak\.1; move templates\/demo\/ aside before you add the pack again$/);
     if (command === 'add') assert.deepEqual(installedPacks(e.r)[0].modified, []);
-    else assert.deepEqual(installedPacks(e.r), []);
+    else {
+      assert.deepEqual(installedPacks(e.r), []);
+      renameSync(join(e.r, 'templates/demo'), join(e.r, 'templates/demo-aside'));
+      assert.equal(await runCommand(e.r, 'add', ['demo'], { clone: e.clone, log: e.log }), 0, 'the hint works');
+    }
   }
 });
 

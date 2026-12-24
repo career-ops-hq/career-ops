@@ -111,7 +111,7 @@ function cmdRemove(root, args, { log, lockRoot }) {
   if (!id || parsed.positional.length > 1) { log.error(USAGE); return 2; }
   const res = removePack(root, id, { force: parsed.flags.has('--force'), lockRoot });
   log.log(`✓ removed ${res.id}: ${res.removed.length - res.kept.length} file(s)`);
-  reportKept(res.kept, log, `; move it out of templates/${res.id}/ before you add the pack again`);
+  reportKept(res.kept, log, `; move templates/${res.id}/ aside before you add the pack again`);
   return 0;
 }
 
