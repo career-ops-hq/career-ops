@@ -126,6 +126,7 @@ test("an over-budget kit CV is refused with the generator's own error, and outpu
     assert.equal(calls.length, 1);
     assert.ok(calls[0].includes("--strict-pages"));
     assert.ok(calls[0].includes("--no-report"), "no report number is taken from the file name");
+    assert.ok(calls[0].includes("--no-upload-copy"), "cv.upload_copy writes no copy the rollback would miss");
     assert.ok(!calls[0].some((a) => a.startsWith("--report")));
     assert.ok(calls[0].includes(paths.finalPdf));
   } finally {

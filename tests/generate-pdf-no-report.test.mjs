@@ -47,3 +47,11 @@ test('--no-report with --report is refused before any work', () => {
   assert.equal(r.code, 1);
   assert.match(r.out, /--no-report and --report contradict each other/);
 });
+
+test('--no-upload-copy with --upload-copy or --upload-role is refused before any work', () => {
+  for (const flag of ['--upload-copy', '--upload-role=Analyst']) {
+    const r = run(['--no-report', '--no-upload-copy', flag]);
+    assert.equal(r.code, 1, flag);
+    assert.match(r.out, /--no-upload-copy contradicts --upload-copy and --upload-role/, flag);
+  }
+});

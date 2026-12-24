@@ -183,6 +183,9 @@ export async function renderKitCvPdf({ markdown, coreRoot, dataRoot, cvTemplate,
       format,
       strictPages: true,
       noReport: true,
+      // The kit record publishes this PDF and a failed record rolls it back;
+      // an upload copy from cv.upload_copy would survive that rollback.
+      noUploadCopy: true,
       dataRoot,
       // A relative CAREER_OPS_PROFILE is anchored to the data root here; the
       // child runs from the checkout, so it gets the resolved path, and with it

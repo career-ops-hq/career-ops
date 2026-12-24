@@ -132,13 +132,15 @@ export function pdfFingerprint(file) {
  * CV): it passes `--no-report` in place of `--report`, so generate-pdf.mjs
  * neither takes a report number from the file name nor replaces a report's
  * row in data/pdf-index.tsv. `strictPages` passes `--strict-pages`, making a
- * page-budget overflow a failed exit rather than a warning. `env` replaces
+ * page-budget overflow a failed exit rather than a warning. `noUploadCopy`
+ * passes `--no-upload-copy`, so `cv.upload_copy` in the profile writes no
+ * second copy of a draft the caller may still roll back. `env` replaces
  * process.env as the child's base environment, for a caller that has to hand
  * the child a resolved CAREER_OPS_PROFILE (coreProfileEnv()).
- * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, noReport?: boolean, strictPages?: boolean, dataRoot?: string, env?: NodeJS.ProcessEnv}} args
+ * @param {{spawnFn: Function, execPath: string, coreRoot: string, html: string, finalPdf: string, format: "letter"|"a4", reportNum?: string, noReport?: boolean, strictPages?: boolean, noUploadCopy?: boolean, dataRoot?: string, env?: NodeJS.ProcessEnv}} args
  * @returns {Promise<{ok: boolean, delivered: boolean, stderr: string}>}
  */
-export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, noReport = false, strictPages = false, dataRoot, env: baseEnv = process.env }) {
+export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, format, reportNum, noReport = false, strictPages = false, noUploadCopy = false, dataRoot, env: baseEnv = process.env }) {
   if (dataRoot && !fs.existsSync(dataRoot)) {
     return Promise.resolve({ ok: false, delivered: false, stderr: dataFolderMissingMessage(dataRoot) });
   }
@@ -157,6 +159,7 @@ export function spawnGeneratePdf({ spawnFn, execPath, coreRoot, html, finalPdf, 
         ...(noReport ? ["--no-report"] : [`--report=${reportNum}`]),
         "--allow-reorder",
         ...(strictPages ? ["--strict-pages"] : []),
+        ...(noUploadCopy ? ["--no-upload-copy"] : []),
       ],
       // windowsHide: see api/doctor/route.ts — a stale inherited console
       // kills every child with 0xC0000142 on Windows; never inherit one.

@@ -4,7 +4,7 @@
  * generate-pdf.mjs — HTML → PDF via Playwright
  *
  * Usage:
- *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN | --no-report] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]
+ *   node career-ops/generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN | --no-report] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy | --no-upload-copy] [--upload-role="Role"]
  *   node career-ops/generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]
  *
  * --batch renders every document in a JSON manifest (an array of
@@ -80,6 +80,10 @@
  * folder per output file means two applications for the same role never
  * collide, and a re-render refreshes its own copy. `cv.upload_copy: true` in
  * config/profile.yml turns it on for every single-file CV render.
+ * --no-upload-copy turns it off for this render whatever the profile says,
+ * for a render whose output is a draft another system publishes (the web's
+ * application-kit CV, #8918): a copy written beside it would outlive a
+ * rollback of that draft. It contradicts --upload-copy and --upload-role.
  *
  * Requires: @playwright/test (or playwright) installed.
  * Uses Chromium headless to render the HTML and produce a clean, ATS-parseable PDF.
@@ -1957,7 +1961,7 @@ async function generatePDF() {
   let skipFactCheck = false;
   let strictFactCheck = false;
   const allowAsk = [];
-  let uploadCopyFlag = false, uploadRole = '';
+  let uploadCopyFlag = false, uploadRole = '', noUploadCopy = false;
 
   // Parse arguments
   // Empty, not 'cv': an omitted --kind must fall through to inference from the
@@ -2055,6 +2059,8 @@ async function generatePDF() {
       skipFactCheck = true;
     } else if (arg === '--upload-copy') {
       uploadCopyFlag = true;
+    } else if (arg === '--no-upload-copy') {
+      noUploadCopy = true;
     } else if (arg.startsWith('--upload-role=')) {
       uploadCopyFlag = true;
       uploadRole = arg.slice('--upload-role='.length).trim();
@@ -2075,6 +2081,11 @@ async function generatePDF() {
   // substitution the flag exists to prevent.
   if (noReport && reportSupplied) {
     console.error('--no-report and --report contradict each other. Pass one of them.');
+    process.exit(1);
+  }
+
+  if (noUploadCopy && uploadCopyFlag) {
+    console.error('--no-upload-copy contradicts --upload-copy and --upload-role. Pass one of them.');
     process.exit(1);
   }
 
@@ -2174,7 +2185,7 @@ async function generatePDF() {
   }
 
   if (!inputPath || !outputPath) {
-    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN | --no-report] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy] [--upload-role="Role"]');
+    console.error('Usage: node generate-pdf.mjs <input.html> <output.pdf> [--format=letter|a4] [--country=XX] [--report=NNN | --no-report] [--kind=cv|cover] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>] [--upload-copy | --no-upload-copy] [--upload-role="Role"]');
     console.error('   or: node generate-pdf.mjs --batch=<manifest.json> [--format=letter|a4] [--country=XX] [--allow-reorder] [--allow-nonchronological] [--max-pages=N] [--strict-pages] [--strict-fact-check] [--skip-fact-check] [--allow-ask=<id>]');
     console.error('');
     console.error('Batch mode renders every document in the JSON manifest (an array of');
@@ -2296,7 +2307,7 @@ async function generatePDF() {
 
   // The manual-upload copy: a CV only, and only once the output path holds
   // the render (an overflow draft is not the CV anyone should send).
-  const upload = readUploadCopySettings(workspaceProfilePath());
+  const upload = noUploadCopy ? { fullName: '', uploadCopy: false } : readUploadCopySettings(workspaceProfilePath());
   if (upload.invalid) console.warn(`⚠️  ${upload.invalid}; no upload copy from config/profile.yml. Pass --upload-copy for this render.`);
   if ((uploadCopyFlag || upload.uploadCopy) && !result.draftPath) {
     if (resolveArtifactKind(kindFlag, outputPath).kind === 'cv') {
