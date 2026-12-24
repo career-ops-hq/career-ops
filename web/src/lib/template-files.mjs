@@ -1,7 +1,7 @@
-import { lstatSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { constants, copyFileSync, linkSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { atomicWrite } from "./core/safe-write.ts";
 import { loadResolver } from "./template-resolver.mjs";
 import { TemplateRefusal, refusalFrom } from "./template-refusal.mjs";
 import { assertInsideUserDir } from "./template-ownership.mjs";
@@ -59,20 +59,37 @@ function assertNameFree(resolver, kind, userDir, name) {
 }
 
 /**
- * Write a template file under a name nothing uses. The name is checked on disk as
- * well as in the listing: the resolver lists only lowercase names, so on a
- * case-insensitive disk an unlisted "cv-template.Mine.html" is the same file as
- * "cv-template.mine.html", and atomicWrite would replace it. Synchronous, so no
- * other request can take the name between the check and the write.
+ * Write a template file under a name nothing uses. The complete text is linked to
+ * its final name, which fails if any file is there: one another program has just
+ * made, or, on a case-insensitive disk, a "cv-template.Mine.html" the resolver
+ * does not list. atomicWrite would replace it. Synchronous, so no other request
+ * can take the name between the listing check and the write.
  * @param {any} resolver @param {string} kind @param {string} userDir @param {string} name
  * @param {string} file @param {string} text
  */
 function createTemplateFile(resolver, kind, userDir, name, file, text) {
   assertNameFree(resolver, kind, userDir, name);
-  if (lstatSync(file, { throwIfNoEntry: false })) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, text);
+    try {
+      linkSync(tmp, file);
+    } catch (e) {
+      if (e.code === "EEXIST") throw e;
+      // No hard links here (exFAT, some network drives). This never replaces a
+      // file either, but a server killed during it can leave a partial one.
+      copyFileSync(tmp, file, constants.COPYFILE_EXCL);
+    }
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
     throw new TemplateRefusal(`A file for a template named "${name}" already exists in your templates.`);
+  } finally {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // Hidden and never listed, so it must not hide the outcome of the write.
+    }
   }
-  atomicWrite(file, text);
 }
 
 /**
@@ -132,10 +149,16 @@ export async function duplicateTemplate(codeRoot, { kind, from, name, userDir })
     // listed, and is never merged into or replaced.
     assertNameFree(resolver, kind, userDir, name);
     const dest = path.join(userDir, name);
-    if (lstatSync(dest, { throwIfNoEntry: false })) {
-      throw new TemplateRefusal(`A folder named "${name}" already exists in your templates.`);
+    const assertNoFolder = () => {
+      if (lstatSync(dest, { throwIfNoEntry: false })) throw new TemplateRefusal(`A folder named "${name}" already exists in your templates.`);
+    };
+    assertNoFolder();
+    try {
+      renameSync(staged, dest);
+    } catch (e) {
+      assertNoFolder(); // another program made it just now
+      throw e;
     }
-    renameSync(staged, dest);
   } finally {
     // A leftover here is hidden and never listed, so failing to remove it must
     // not hide the outcome of the copy.
@@ -223,7 +246,12 @@ export async function renameTemplateAndFollow(codeRoot, { kind, name, to, userDi
       throw new TemplateRefusal("Nothing was renamed: the profile could not be updated.", 409, { cause });
     }
   }
-  rmSync(entry.path, { force: true });
+  try {
+    rmSync(entry.path, { force: true });
+  } catch (cause) {
+    const done = wasDefault ? `"${to}" is now your default template` : `"${to}" was created`;
+    throw new TemplateRefusal(`${done}, but "${name}" could not be removed. Delete "${name}" to finish.`, 409, { cause });
+  }
   return { wasDefault };
 }
 
@@ -241,7 +269,9 @@ export async function deleteTemplate(codeRoot, { kind, name, userDir, profilePat
   if (defaultName(resolver, kind, profilePath) === name) {
     throw new TemplateRefusal("This is your default template. Make another one the default first.");
   }
-  await fs.rm(entry.path);
+  // No await between the default check and this, so a rename that finishes onto
+  // this template cannot remove the other copy in between.
+  rmSync(entry.path);
   const dir = path.dirname(entry.path);
   if (entry.pack && path.resolve(dir) !== path.resolve(userDir)) {
     const left = (await fs.readdir(dir)).some((f) => /^(cv-template|cover-letter-template)(\.|$)/.test(f));

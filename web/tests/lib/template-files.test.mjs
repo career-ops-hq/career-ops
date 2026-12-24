@@ -452,13 +452,13 @@ test("duplicating a template from a symlinked pack folder still works and writes
 
 // A copy or rename can stop anywhere: the server is killed, or the disk fills.
 // Rather than pick a moment, stop at every file operation in turn, half-writing
-// the file when it is a write. "killed" lets nothing run afterwards, not even the
+// the file when it is a write and copying one file when it is a folder copy. "killed" lets nothing run afterwards, not even the
 // cleanup; "failed" throws once and lets the code clean up.
 const FILE_OPS = ["writeFile", "rename", "rm", "unlink", "rmdir", "mkdir", "mkdtemp", "cp", "copyFile", "link"];
 
 async function stopAt(at, mode, run) {
   const real = FILE_OPS.map((op) => [op, fs[`${op}Sync`], fsp[op]]);
-  const writeHalf = fs.writeFileSync;
+  const { writeFileSync: writeHalf, cpSync: copyPart } = fs;
   let count = 0;
   let stopped = null;
   const gate = (op, args) => {
@@ -466,6 +466,10 @@ async function stopAt(at, mode, run) {
     if (stopped || count++ !== at) return;
     stopped = op;
     if (op === "writeFile") writeHalf(args[0], String(args[1]).slice(0, String(args[1]).length / 2));
+    if (op === "cp") {
+      const one = fs.readdirSync(args[0])[0];
+      copyPart(path.join(args[0], one), path.join(args[1], one));
+    }
     throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC", syscall: "write" });
   };
   for (const [op, sync, promised] of real) {
@@ -547,7 +551,7 @@ for (const { what, from, rename, isDefault, act } of INTERRUPTED) {
         }
       }
       // The sweep means nothing if it never reached the steps that matter.
-      for (const op of ["writeFile", "rename", ...(rename ? ["rm"] : [])]) assert.ok(seen.includes(op), `a stop at ${op} was tried`);
+      for (const op of ["writeFile", ...(from === "ats" && !rename ? ["cp", "rename"] : ["link", "rm"])]) assert.ok(seen.includes(op), `a stop at ${op} was tried`);
     });
   }
 }
@@ -663,4 +667,101 @@ test("a refused copy onto a used name creates nothing", async () => {
   await assert.rejects(duplicateTemplate(CORE, { kind: "cv", from: "modern", name: "compact", userDir: s.userDir }), /already/i);
 
   assert.ok(!fs.existsSync(s.userDir));
+});
+
+// Another program (an editor, a sync client) can take the name after it was
+// checked. `op` is the call that publishes the copy; `before` runs just ahead of it.
+async function justBefore(op, before, run) {
+  const real = fs[op];
+  fs[op] = (...args) => { before(...args); return real(...args); };
+  syncBuiltinESMExports();
+  try {
+    return await run();
+  } finally {
+    fs[op] = real;
+    syncBuiltinESMExports();
+  }
+}
+const noHardLinks = () => { throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM", syscall: "link" }); };
+
+for (const links of [true, false]) {
+  const disk = links ? "" : ", on a disk without hard links";
+  test(`a file that appears while a template is written is kept, and the copy or rename is refused${disk}`, async () => {
+    const s = scratch();
+    await duplicateTemplate(CORE, { kind: "cv", from: "modern", name: "one", userDir: s.userDir });
+    const file = path.join(s.userDir, "cv-template.two.html");
+    const write = fs.writeFileSync;
+    const appears = () => { if (!fs.existsSync(file)) write(file, "someone else's work"); };
+    const during = (run) => justBefore("writeFileSync", appears, () => (links ? run() : justBefore("linkSync", noHardLinks, run)));
+
+    for (const act of [INTERRUPTED[0].act, renameOneToTwo]) {
+      await assert.rejects(during(() => act(s)), (e) => e instanceof TemplateRefusal && /already exists/.test(e.message));
+      assert.equal(fs.readFileSync(file, "utf8"), "someone else's work");
+      assert.ok(fs.existsSync(path.join(s.userDir, "cv-template.one.html")), "the template being renamed stays");
+      assert.deepEqual(leftovers(s), []);
+      fs.rmSync(file);
+    }
+  });
+}
+
+test("a copy and a rename work on a disk without hard links", async () => {
+  const s = scratch();
+  await justBefore("linkSync", noHardLinks, async () => {
+    await duplicateTemplate(CORE, { kind: "cv", from: "modern", name: "one", userDir: s.userDir });
+    await renameOneToTwo(s);
+  });
+
+  assert.deepEqual(await mineIn(s), ["two"]);
+  assert.match(fs.readFileSync(path.join(s.userDir, "cv-template.two.html"), "utf8"), /<\/html>\s*$/);
+  assert.deepEqual(leftovers(s), []);
+});
+
+test("a folder that appears while a pack is copied is kept, and the copy is refused", async () => {
+  const s = scratch();
+  const note = path.join(s.userDir, "two", "note.txt");
+
+  await assert.rejects(
+    justBefore("renameSync", () => { fs.mkdirSync(path.dirname(note)); fs.writeFileSync(note, "mine"); }, () => INTERRUPTED[1].act(s)),
+    (e) => e instanceof TemplateRefusal && /already exists/.test(e.message),
+  );
+
+  assert.equal(fs.readFileSync(note, "utf8"), "mine");
+  assert.deepEqual(leftovers(s), []);
+});
+
+test("deleting a copy while a rename finishes onto it never leaves neither", async () => {
+  const s = scratch();
+  await duplicateTemplate(CORE, { kind: "cv", from: "modern", name: "one", userDir: s.userDir });
+  await duplicateTemplate(CORE, { kind: "cv", from: "one", name: "two", userDir: s.userDir });
+  profileNames(s, "one");
+  // Hold back any removal that does not happen in the same step as its check.
+  const real = fsp.rm;
+  let renamed;
+  fsp.rm = async (...args) => { await renamed; return real(...args); };
+  try {
+    const deleted = deleteTemplate(CORE, { kind: "cv", name: "two", userDir: s.userDir, profilePath: s.profilePath });
+    renamed = renameOneToTwo(s).catch(() => {});
+    await Promise.allSettled([deleted, renamed]);
+  } finally {
+    fsp.rm = real;
+  }
+
+  const wanted = /template: (\S+)/.exec(fs.readFileSync(s.profilePath, "utf8"))[1];
+  assert.ok((await mineIn(s)).includes(wanted), `the profile names ${wanted}, which exists`);
+});
+
+test("when the old file cannot be removed, the refusal says what changed and deleting it finishes the job", async () => {
+  const s = scratch();
+  await duplicateTemplate(CORE, { kind: "cv", from: "modern", name: "one", userDir: s.userDir });
+  profileNames(s, "one");
+  const locked = (file) => { if (/one\.html$/.test(file)) throw Object.assign(new Error(`EBUSY: resource busy, unlink '${file}'`), { code: "EBUSY", syscall: "unlink" }); };
+
+  const err = await justBefore("rmSync", locked, () => renameOneToTwo(s)).then(() => null, (e) => e);
+
+  assert.ok(err instanceof TemplateRefusal, String(err));
+  assert.equal(err.status, 409, "the page reloads its list on a 409");
+  assert.match(err.message, /"two" is now your default template, but "one" could not be removed/);
+  assert.ok(!err.message.includes(s.userDir), "the message names no path");
+  await deleteTemplate(CORE, { kind: "cv", name: "one", userDir: s.userDir, profilePath: s.profilePath });
+  assert.deepEqual(await mineIn(s), ["two"]);
 });
