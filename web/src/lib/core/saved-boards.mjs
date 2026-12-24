@@ -25,7 +25,9 @@
 // Plain .mjs so tests/lib/saved-boards.test.mjs can import it without a TS runner.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { parseScanJsonStdout } from "./scan-json.mjs";
 import { stopChildOn } from "./child-stop.mjs";
@@ -92,28 +94,48 @@ export function scannerSourceListsOffers(src) {
   return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp") && src.includes("'--dated-only'") && src.includes("'--list-offers'");
 }
 
-/** Explore's ephemeral portals file: career-ops-explore-<pid>-<uuid>.yml. */
-// A complete UUID after the pid: a legacy career-ops-explore-<uuid>.yml whose
-// UUID starts with eight digits must never read as a pid.
-const EXPLORE_TEMP = /^career-ops-explore-(\d+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.yml$/i;
+/** Explore's ephemeral portals file: career-ops-explore-<owner>-<pid>-<uuid>.yml. */
+// A complete UUID after the pid: a legacy career-ops-explore-<uuid>.yml can
+// never read as an owner and a pid.
+const EXPLORE_TEMP = /^career-ops-explore-([0-9a-f]{8})-(\d+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.yml$/i;
+
+/**
+ * The pid namespace this process's pids are numbered in, as 8 hex characters:
+ * the host name plus, on Linux, the pid namespace's inode. Web processes in
+ * different containers that share a temp folder get different markers, so
+ * neither judges the other's pids, which mean nothing across that boundary.
+ * The same marker scan-ats-full.mjs puts on its Workable staging files.
+ */
+export function processOwner() {
+  let ns = "";
+  try {
+    ns = fs.readlinkSync("/proc/self/ns/pid");
+  } catch {
+    /* not Linux */
+  }
+  return createHash("sha256").update(`${os.hostname()}\0${ns}`).digest("hex").slice(0, 8);
+}
 
 /** The name writeTempPortals gives a file, owned by this process. */
-export function exploreTempName(uuid, pid = process.pid) {
-  return `career-ops-explore-${pid}-${uuid}.yml`;
+export function exploreTempName(uuid, pid = process.pid, owner = processOwner()) {
+  return `career-ops-explore-${owner}-${pid}-${uuid}.yml`;
 }
 
 /**
  * Remove the Explore temp files of web processes that are gone. A crash or a
  * kill between writeTempPortals and its cleanup leaves the file, which with
  * saved boards holds the user's portals.yml entries, and the next search
- * writes under a new name. A file whose process still runs is that search's
- * live copy and is left alone; so is a name without a pid, whose owner cannot
- * be told. A symlinked folder is never cleaned through.
+ * writes under a new name. Only a file whose owner marker is this process's
+ * pid namespace (processOwner()) and whose pid is gone is removed: a file
+ * whose process still runs is that search's live copy, and a file from
+ * another namespace, or a name without an owner, cannot be judged here and is
+ * left alone. A symlinked folder is never cleaned through.
  *
  * @param {string} dir os.tmpdir()
  * @param {(pid: number) => boolean} [isAlive]
+ * @param {string} [owner]
  */
-export function reapAbandonedExploreFiles(dir, isAlive = processIsAlive) {
+export function reapAbandonedExploreFiles(dir, isAlive = processIsAlive, owner = processOwner()) {
   try {
     if (fs.lstatSync(dir).isSymbolicLink()) return;
   } catch {
@@ -127,9 +149,9 @@ export function reapAbandonedExploreFiles(dir, isAlive = processIsAlive) {
   }
   for (const name of names) {
     const m = EXPLORE_TEMP.exec(name);
-    if (!m) continue;
-    const pid = Number(m[1]);
-    if (pid === process.pid || isAlive(pid)) continue;
+    if (!m || m[1].toLowerCase() !== owner) continue;
+    const pid = Number(m[2]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue;
     try {
       fs.unlinkSync(path.join(/* turbopackIgnore: true */ dir, name));
     } catch {

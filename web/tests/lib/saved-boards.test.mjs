@@ -16,6 +16,7 @@ import {
   receiptUndatedCount,
   enabledSavedBoards,
   exploreTempName,
+  processOwner,
   reapAbandonedExploreFiles,
   mergeSavedBoardsSummary,
   offersFromReceipt,
@@ -117,15 +118,22 @@ test("an Explore temp file a dead web process left is reclaimed, a live one's ne
     dead: exploreTempName(uuid, dead),
     live: exploreTempName(uuid, live),
     own: exploreTempName(uuid),
+    // Another pid namespace (a container sharing the temp folder): its pid means nothing here.
+    foreign: exploreTempName(uuid, dead, "0f0f0f0f"),
+    // A name from before the owner marker.
+    unmarked: `career-ops-explore-${dead}-${uuid}.yml`,
     legacy: `career-ops-explore-${uuid}.yml`,
     // A legacy name whose UUID starts with eight digits: not a pid.
     legacyDigits: "career-ops-explore-12345678-9abc-4def-8123-456789abcdef.yml",
     other: "career-ops-explore-date-test-abc",
   };
   for (const name of Object.values(names)) writeFileSync(join(dir, name), "x");
-  reapAbandonedExploreFiles(dir, (pid) => pid === live);
-  assert.deepEqual(readdirSync(dir).sort(), [names.legacy, names.legacyDigits, names.live, names.other, names.own].sort());
-  assert.equal(names.own, `career-ops-explore-${process.pid}-${uuid}.yml`);
+  const checked = [];
+  reapAbandonedExploreFiles(dir, (pid) => { checked.push(pid); return pid === live; });
+  assert.deepEqual(readdirSync(dir).sort(), [names.foreign, names.unmarked, names.legacy, names.legacyDigits, names.live, names.other, names.own].sort());
+  assert.deepEqual(checked.sort(), [dead, live].sort(), "only this namespace's pids are checked");
+  assert.match(processOwner(), /^[0-9a-f]{8}$/);
+  assert.equal(names.own, `career-ops-explore-${processOwner()}-${process.pid}-${uuid}.yml`);
   reapAbandonedExploreFiles(join(dir, "missing")); // not an error
   // The real liveness check fails closed: a pid process.kill cannot even take is kept.
   const huge = exploreTempName(uuid, 99999999999);
