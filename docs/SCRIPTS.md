@@ -1334,8 +1334,8 @@ node scan.mjs --first-glance     # chain it after a scan (for scheduled runs)
 ```
 
 **Exit codes:** `0` shortlist written (or no pipeline yet), `1` the profile is
-missing, invalid or names no `target_roles`, or the shortlist could not be written
-or would overwrite a file that is not a shortlist.
+missing, invalid or names no `target_roles`, or the shortlist could not be written,
+is in use by another run, or would overwrite a file that is not a shortlist.
 
 ---
 

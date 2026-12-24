@@ -42,7 +42,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { BASELINE_TOKENS } from './role-matcher.mjs';
 import { GENERIC_TITLE_NOUNS, normalizeRoleTitle } from './prescore.mjs';
 import { canonicalizeTrackerPath, getCareerOpsRoot, getProfilePath, resolvePipelinePath } from './path-resolver.mjs';
+import { lockDirFor } from './pipeline-lock.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
+import { releaseOrWarn, tryAcquireDirLockSync } from './lib/dir-lock.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
@@ -397,20 +399,30 @@ export function runFirstGlance({
     buckets[bucket].push({ row, index, reason: reasonFor(row, titleMatch, loc) });
   });
 
-  // Another lane's inbox, a tracker or an alias the path check cannot see may sit
-  // here. Checked last, so a file that appears during the run is seen too.
-  const replacing = existsSync(outPath);
-  if (replacing && !isShortlist(readFileSync(outPath, 'utf-8'))) {
-    complain(`Error: ${outPath} does not start like a shortlist, or it has an inbox section such as "## Pending", so it was left unchanged. Move it, then run this again.`);
-    return { ok: false, reason: 'not-a-shortlist' };
-  }
-
   const counts = { worth: buckets.worth.length, maybe: buckets.maybe.length, skip: buckets.skip.length };
   const generatedAt = new Date().toISOString().slice(0, 10);
-  mkdirSync(dirname(outPath), { recursive: true });
   const source = { pipeline: displayPath(pipelinePath, root), profile: displayPath(profilePath, root) };
-  // A new file is private, like the inbox scan.mjs creates; an existing one keeps its mode.
-  writeFileAtomic(outPath, formatShortlist(buckets, generatedAt, rows.length, source), replacing ? {} : { mode: 0o600 });
+
+  // Another lane's inbox may be this file. Its scan appends under this same lock,
+  // so rows it saves cannot land between the check and the replacement.
+  mkdirSync(dirname(outPath), { recursive: true });
+  const lock = tryAcquireDirLockSync(lockDirFor(outPath), { staleMs: 30_000, createParent: true });
+  if (!lock) {
+    complain(`Error: ${outPath} is in use by another run, so it was left unchanged. Run this again.`);
+    return { ok: false, reason: 'shortlist-busy' };
+  }
+  try {
+    // Catches another lane's inbox, a tracker or an alias the path check cannot see.
+    const replacing = existsSync(outPath);
+    if (replacing && !isShortlist(readFileSync(outPath, 'utf-8'))) {
+      complain(`Error: ${outPath} does not start like a shortlist, or it has an inbox section such as "## Pending", so it was left unchanged. Move it, then run this again.`);
+      return { ok: false, reason: 'not-a-shortlist' };
+    }
+    // A new file is private, like the inbox scan.mjs creates; an existing one keeps its mode.
+    writeFileAtomic(outPath, formatShortlist(buckets, generatedAt, rows.length, source), replacing ? {} : { mode: 0o600 });
+  } finally {
+    releaseOrWarn(lock);
+  }
 
   if (json) {
     // JSON goes to stdout unconditionally — it IS the output when requested.
@@ -430,8 +442,8 @@ if (isMainModule(import.meta.url)) {
   location, against config/profile.yml. No network, no tokens.
   --json  also print the buckets as JSON on stdout
   Exit status: 0 shortlist written (or no pipeline yet), 1 the profile is missing,
-  invalid or names no target roles, or the shortlist could not be written or
-  would overwrite a file that is not a shortlist.`;
+  invalid or names no target roles, or the shortlist could not be written, is in
+  use by another run, or would overwrite a file that is not a shortlist.`;
   validateFlags(args, ['--json', '--help', '-h'], USAGE, { rejectPositionals: true });
   try {
     if (!runFirstGlance({ json: hasFlag(args, '--json') }).ok) process.exitCode = 1;

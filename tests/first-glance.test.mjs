@@ -28,6 +28,8 @@ import {
   bucketFor,
   runFirstGlance,
 } from '../first-glance.mjs';
+import { lockDirFor } from '../pipeline-lock.mjs';
+import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
 
 console.log('\nfirst-glance: zero-token sort of the pending queue (#1729)');
 
@@ -357,6 +359,18 @@ const promptShortlist = join(tmp, 'prompt.md');
 writeFileSync(promptShortlist, '## Worth a look   (title clearly matches)\n\n- Acme — AI Engineer — fits  https://x.com/j/1\n', 'utf-8');
 eq('a shortlist written by the prompt is replaced',
   runFirstGlance({ pipelinePath, profilePath, outPath: promptShortlist, quiet: true }).ok, true);
+
+// A scan appending to a lane whose inbox is this file holds the same lock.
+const beforeBusy = readFileSync(promptShortlist, 'utf-8');
+const scanLock = tryAcquireDirLockSync(lockDirFor(promptShortlist), { staleMs: 30_000 });
+const busy = runFirstGlance({ pipelinePath, profilePath, outPath: promptShortlist, quiet: true });
+eq('a shortlist another run has locked is left unchanged',
+  [busy.ok, busy.reason, readFileSync(promptShortlist, 'utf-8') === beforeBusy], [false, 'shortlist-busy', true]);
+scanLock.release();
+eq('the shortlist is written once the lock is free',
+  runFirstGlance({ pipelinePath, profilePath, outPath: promptShortlist, quiet: true }).ok, true);
+eq('the lock is released after a write and after a refusal',
+  [promptShortlist, foreign].map(path => existsSync(lockDirFor(path))), [false, false]);
 
 // Re-run with an emptied queue overwrites the stale shortlist.
 writeFileSync(pipelinePath, '## Pending\n\n## Processed\n', 'utf-8');
