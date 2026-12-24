@@ -218,8 +218,10 @@ const NOT_REMOTE_RE = /\b(?:non|not|no)[\s-]+remote\b/gi;
 export function assessLocation(location, needles) {
   const label = String(location ?? '').trim();
   if (!label) return { status: 'unknown', label };
-  if (REMOTE_RE.test(label.replace(NOT_REMOTE_RE, ''))) return { status: 'fit', label };
-  if (needles.some(re => re.test(label))) return { status: 'fit', label };
+  // Both tests: a profile location of "Remote" is a needle too.
+  const place = label.replace(NOT_REMOTE_RE, ' ');
+  if (REMOTE_RE.test(place)) return { status: 'fit', label };
+  if (needles.some(re => re.test(place))) return { status: 'fit', label };
   return { status: 'mismatch', label };
 }
 
@@ -313,8 +315,8 @@ function formatShortlist(buckets, generatedAt, total, source) {
     `Inbox: \`${source.pipeline}\``,
     `Profile: \`${source.profile}\``,
     '',
-    'Next: give `/career-ops` the URL of each "Worth a look" row you like.',
-    'For a `local:` row, paste its inbox row and the text of the file it names.',
+    'Next: paste the inbox row of each "Worth a look" posting you like into',
+    '`/career-ops`. For a `local:` row, add the text of the file it names.',
     'Then mark the row `- [x]` in the inbox, or it stays pending.',
     '`/career-ops pipeline` evaluates every pending row, not only those.',
   ];
@@ -432,7 +434,7 @@ export function runFirstGlance({
   } else {
     say(`First glance at ${rows.length} pending row(s): ${counts.worth} worth a look, ${counts.maybe} maybe, ${counts.skip} skip.`);
     say(`→ Shortlist written to ${outPath} (inbox: ${source.pipeline}, profile: ${source.profile})`);
-    if (counts.worth > 0) say('→ Give /career-ops the URL of each "Worth a look" row you like (/career-ops pipeline evaluates every pending row).');
+    if (counts.worth > 0) say('→ Paste the inbox row of each "Worth a look" posting you like into /career-ops (/career-ops pipeline evaluates every pending row).');
   }
   return { ok: true, counts, outPath };
 }

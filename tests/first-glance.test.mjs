@@ -242,6 +242,9 @@ eq('the city beside a state code still fits', assessLocation('Indianapolis, IN',
 eq('a two-letter location.country still fits', assessLocation('Austin, US', loadLocationNeedles({ location: { country: 'US' } })).status, 'fit');
 eq('a two-character city that is not a code still fits', assessLocation('東京', placeNeedles('東京, 日本')).status, 'fit');
 
+eq('a non-remote posting does not fit a profile that says Remote',
+  assessLocation('Non-remote (Austin)', placeNeedles('Remote, Portugal')).status, 'mismatch');
+
 eq('a place that starts with a non-ASCII letter still matches',
   assessLocation('Łódź, Poland', loadLocationNeedles({ location: { city: 'Łódź' } })).status, 'fit');
 
