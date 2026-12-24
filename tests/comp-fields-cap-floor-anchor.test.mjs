@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCompText } from '../lib/comp-fields.mjs';
+import { compFromReport, parseCompText } from '../lib/comp-fields.mjs';
 import { clearsFloor, payRecord } from '../lib/pay-record.mjs';
 
 const read = (text) => {
@@ -39,6 +39,8 @@ test('a floor word about something else leaves the pay exact', () => {
   assert.deepEqual(read('£45,000, minimum 2 years experience'), exact(45000));
   assert.deepEqual(read('£45,000, at least five years of experience'), exact(45000));
   assert.deepEqual(read('£45,000 a year\nAt least a degree'), exact(45000));
+  assert.deepEqual(read('£45,000 at least a year of experience'), exact(45000));
+  assert.deepEqual(read('$60/hour, at least a year'), exact(60));
   assert.deepEqual(read('£45,000 minimum term 12 months'), exact(45000));
   assert.deepEqual(read('$55/hr minimum 6 months'), exact(55));
   assert.deepEqual(read('£45,000 min. 2 years experience'), exact(45000));
@@ -86,7 +88,7 @@ test('a floor said of the pay is still a floor', () => {
     'from $120,000', 'Starting salary from $120,000', 'starting at a base salary of $120,000',
     'at least $120,000', 'a minimum of $120,000', 'min. $120,000', 'from only $120,000',
     'from a yearly base of $120,000', '120,000 euros minimum', '120,000 euros (min)', '$120,000 minimum. 10% bonus',
-    '$120,000 a year minimum', '$120,000 yearly minimum', '$120,000 a fiscal year minimum', '$120,000 at least', '$120,000 a year at least, plus bonus', '$120,000 at least plus bonus', 'Starting at a guaranteed base salary of $120,000',
+    '$120,000 a year minimum', '$120,000 yearly minimum', '$120,000 a fiscal year minimum', '$120,000 at least', '$120,000 at least a year', '$120,000 at least a year, plus bonus', '$10,000 at least a month', '$120,000 at least p.a.', '$120,000 a year at least, plus bonus', '$120,000 at least plus bonus', 'Starting at a guaranteed base salary of $120,000',
     '$120,000 minimum', '$120,000 minimum before bonus', '$120,000 per year (min)', '$120,000+', '$120,000+ per year', '$120k +',
     'from US $120,000', 'at least AU $120,000', '$120,000 + p.a.', '$120,000 + p.a. plus equity',
     '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', '$120,000+DOE', '$120k + doe', '$120k + A YEAR',
@@ -136,6 +138,10 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
   const hourly = parseCompText('$20/hr up to 40 hours');
   assert.deepEqual([hourly.min, hourly.max, hourly.period], [20, 20, 'hour']);
   assert.deepEqual(read('$250K and up to $401k match'), exact(250000));
+  // Block D of a report is read range by range, and the plan's words can hold a digit.
+  const blockD = (pay) => compFromReport(`## D) Comp\n\n- **Posted pay:** ${pay}\n`).fields;
+  assert.equal(blockD('$250K up to $300K').comp_max, 300000);
+  for (const join of ['up to', '-']) assert.equal(blockD(`$250K ${join} $401k with 5% employer match`).comp_max ?? null, null, join);
 });
 
 test('the pay record keeps both sides, so a floor above the pay is a clear no', () => {
