@@ -11,7 +11,8 @@
  *
  * The repair is the one tracker.mjs already makes for its own parser (#9704):
  * the extra cells fold back into Notes, and the columns the layout declares to
- * its right keep their own values.
+ * its right keep their own values. One cell stays out of Notes: one that was
+ * certainly typed after the last column, like words behind the job link.
  */
 
 import { describe, test } from 'node:test';
@@ -65,21 +66,21 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     assert.equal(r.notes, 'Recruiter promised an interview', 'Notes keeps its own value');
   });
 
-  // What stands right of Notes decides whether the extra cell is a piece of the
-  // note or was typed after the last column.
+  // The extra cell is a piece of the note, unless it is certain that it was typed
+  // after the last column.
   const START = '| 1 | 2026-12-01 | Acme | Backend Engineer | 4.2/5 | Applied | ✅ | [1](reports/1-acme.md) |';
   const JOB = 'https://acme.test/jobs/1';
   const FAQ = 'https://acme.test/faq';
   for (const [name, end, notes, url] of [
-    ['an empty cell after the job link', ` called | ${JOB} | |`, 'called', JOB],
     ['text after the job link', ` called | ${JOB} | ask Sam |`, 'called', JOB],
-    ['text after an empty job link', ' called |  | ask Sam |', 'called', ''],
-    ['text after a dash for the job link', ' called | — | ask Sam |', 'called', '—'],
-    ['an empty cell after a dash', ' called | — | |', 'called', '—'],
+    ['a link in the note and no job link', ` see|${FAQ} | |`, `see | ${FAQ}`, ''],
+    ['a link and a date in the note and no job link', ` see|${FAQ} Applied 2026-12-20 | |`, `see | ${FAQ} Applied 2026-12-20`, ''],
+    ['a link in the note and a job link without https', ` see|${FAQ} | acme.test/jobs/1 |`, `see | ${FAQ}`, 'acme.test/jobs/1'],
     ['a link in the note', ` see|${FAQ} | ${JOB} |`, `see | ${FAQ}`, JOB],
     ['a link in the note and a dash for the job link', ` see|${FAQ} | — |`, `see | ${FAQ}`, '—'],
     ['a split note and no job link', ' C|C++ | |', 'C | C++', ''],
-    ['a split note and a cell after the job link', ` C|C++ | ${JOB} | ask Sam |`, 'C | C++', JOB],
+    ...['TBD', '❌', `<${JOB}>`, `Greenhouse: ${JOB}`, '[careers](acme.test/jobs/1)', 'acme.test/jobs/1 (closed)', 'local:jds/acme.md']
+      .map((odd) => [`a link in the note and ${odd} for the job link`, ` see|${FAQ} | ${odd} |`, `see | ${FAQ}`, odd]),
   ]) {
     test(`${name} is read where it belongs`, () => {
       const row = START + end;
@@ -93,15 +94,18 @@ describe('a stray pipe in a Notes cell, read through parseTrackerRow', () => {
     const cells = (end, columns, header = HEADER) => splitTrackerRow(START + end, resolveColumns([header]), columns);
     // A second link: a piece of the note, or typed after the job link.
     const twoLinks = ` see|${FAQ} | ${JOB} |`;
-    assert.equal(cells(twoLinks, ['notes']), null);
     assert.equal(cells(twoLinks, ['url']), null);
+    assert.equal(cells(twoLinks, ['notes'])[9], ' see', 'an entry goes where every reading has the note');
     assert.ok(cells(twoLinks, ['status']), 'Status is left of Notes, so it is where it was');
     // A link in the note with no job link reads like a job link with a cell after it.
     const oneLink = ` see|${FAQ} | |`;
     assert.equal(cells(oneLink, ['url']), null);
-    assert.ok(cells(oneLink, ['notes']), 'an entry goes right behind the first piece either way');
-    // For a script that removes the row, everything has to be clear.
+    assert.equal(cells(oneLink, ['notes'])[9], ' see');
+    // C++ may also be what the user typed in place of a job link.
+    assert.equal(cells(` C|C++ | ${JOB} |`, ['notes'])[9], ' C');
+    // A script that removes the row must not drop text, or miss its job link.
     assert.equal(cells(oneLink, null), null);
+    assert.equal(cells(' called |  | ask Sam |', null), null);
     assert.equal(cells(` called | ${JOB} | ask Sam |`, null), null);
     assert.ok(cells(` C|C++ | ${JOB} |`, null));
     assert.ok(cells(` called | ${JOB} |`, null));

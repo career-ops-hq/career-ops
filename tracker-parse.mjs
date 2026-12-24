@@ -362,24 +362,23 @@ export function resolveColumns(lines, options) {
 // on it.
 const COLMAP_WIDTH = new WeakMap();
 
-// What a filled cell of each column looks like. Via, Location, Follow-up,
-// Apply Link and columns no field claims are not here: they may hold anything, or
-// nothing, and dedup-tracker does not carry them over.
 const isTick = (v) => v === '✅' || v === '❌';
-const isLink = (v) => /^https?:\/\/[^\s/?#]/i.test(extractCellUrl(v));
-const CELL_SUITS = {
+const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
+// Two words or more, with nothing in them that looks like an address or a link.
+const isProse = (v) => /\p{L}\S*\s+\S/u.test(v) && !/[/<>[\]]|:\S|\w\.\w/.test(v);
+// A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
+const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
+// Whether a filled cell looks like a value of its column. A company or a role can
+// be any text, so those say nothing.
+const FITS = {
   num: (v) => /^\d+$/.test(v),
   date: (v) => /^\d{4}-\d{2}-\d{2}/.test(v),
-  company: (v) => !isUnsetUrlCell(v) && !isLink(v),
-  role: (v) => !isUnsetUrlCell(v) && !isLink(v),
-  // Also the spellings parseScore reads: `4.2`, `4,2/5`.
-  score: (v) => looksLikeScoreCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v),
-  status: (v) => /\p{L}/u.test(v) && !isLink(v),
+  score: isScore,
+  status: (v) => !isTick(v) && !isScore(v) && !isLink(v),
   pdf: isTick,
   report: (v) => parseMarkdownLinks(v).length > 0 || reportNumberFromTarget(v) != null,
   url: isLink,
 };
-const ALWAYS_FILLED = new Set(['num', 'company', 'role']);
 // A cell with something in it that would be missed.
 const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
 
@@ -388,20 +387,26 @@ const hasText = (v) => !isUnsetUrlCell(v) && !isTick(String(v).trim());
  *
  * A pipe typed into Notes splits it and moves every column to its right one
  * place: `asked about C|C++` left the URL cell holding `C++`. Those pieces belong
- * to Notes (#9718). But a cell typed after the last column makes the row just as
- * wide, and there joining would push the posting URL into Notes. So each way to
- * read the row is scored by how well its cells suit the columns right of Notes
- * (2 a proper value, 1 blank, 0 neither) and the best one wins. On a draw the
- * piece is joined, unless that joins and gains no text.
+ * to Notes (#9718), so all of them are joined. But a cell typed after the last
+ * column makes the row just as wide, and there joining would push the posting URL
+ * into Notes. That one stays out only when it is certain.
+ *
+ * A reading is ruled out when two or more of its cells don't fit their columns
+ * and another reading has none that don't. One is not enough: people type `TBD`
+ * for a score or `7.` for a number, and then the right reading has one too. The
+ * exception is words behind the job link in the row's last cell, as in
+ * `early | https://acme.test/1 | ask Sam`: those were typed after it.
+ *
+ * `see | https://acme.test/1 |  |` is not certain: a link in a split note, or the
+ * job link with an empty cell typed after it. It is read as a split note.
  *
  * @param {string[]} parts - The row's cells, indexed like `line.split('|')`.
  * @param {string} line - The row they came from.
  * @param {Object<string,number>} colmap - From resolveColumns().
- * @returns {{joined: number, extra: number, last: number, others: number[]}} How many
- *   of the `extra` cells are pieces of Notes, the index of the table's last column,
- *   and every other count that may be the right one. A cell that doesn't suit its
- *   column rules a count out only when `joined` has a proper value there, not a blank,
- *   and nothing is ruled out when `joined` has such a cell itself.
+ * @returns {{joined: number, extra: number, last: number, others: number[], odd: number}}
+ *   How many of the `extra` cells are read as pieces of Notes, the index of the table's
+ *   last column, every other count that may be the right one, and how many cells don't
+ *   fit their column.
  */
 function readExtraCells(parts, line, colmap) {
   const notesAt = colmap.notes;
@@ -409,27 +414,21 @@ function readExtraCells(parts, line, colmap) {
   // highest index only when it did not (the legacy layout, a bare colmap).
   const last = COLMAP_WIDTH.get(colmap) ?? Math.max(...Object.values(colmap));
   const extra = Math.max(0, parts.length - (last + (line.trimEnd().endsWith('|') ? 2 : 1)));
-  if (notesAt == null || extra === 0) return { joined: 0, extra, last, others: [] };
+  if (notesAt == null || extra === 0) return { joined: 0, extra, last, others: [], odd: 0 };
 
-  const columns = Object.keys(CELL_SUITS).filter((k) => colmap[k] > notesAt);
-  const scores = [];
-  let joined = 0;
-  for (let n = 0; n <= extra; n++) {
-    const cells = columns.map((k) => {
+  const counts = Array.from({ length: extra + 1 }, (_, n) => n);
+  const odd = counts.map((n) => {
+    const wrong = Object.keys(FITS).filter((k) => {
       const v = String(parts[colmap[k] + n] ?? '').trim();
-      if (CELL_SUITS[k](v)) return 2;
-      if (ALWAYS_FILLED.has(k) || !isUnsetUrlCell(v)) return 0;
-      return v === '' ? 1 : 2;
+      return colmap[k] > notesAt && !isUnsetUrlCell(v) && !FITS[k](v);
     });
-    scores.push({ fit: cells.reduce((a, b) => a + b, 0), cells });
-    if (n === 0) continue;
-    const moved = hasText(parts[notesAt + n]) || !isUnsetUrlCell(parts[last + n]);
-    if (scores[n].fit > scores[joined].fit || (scores[n].fit === scores[joined].fit && moved)) joined = n;
-  }
-  const best = scores[joined].cells;
-  const others = scores.map((_, n) => n)
-    .filter((n) => n !== joined && (best.includes(0) || scores[n].cells.every((c, i) => c > 0 || best[i] === 1)));
-  return { joined, extra, last, others };
+    const words = n === extra && colmap.url === last && isProse(String(parts[last + n]).trim())
+      && isLink(String(parts[last + n - 1]).trim());
+    return wrong.length + (words ? 1 : 0);
+  });
+  const possible = counts.filter((n) => odd[n] < 2 || !odd.includes(0));
+  const joined = possible.length === 1 && possible[0] === extra - 1 ? extra - 1 : extra;
+  return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: odd[joined] };
 }
 
 function joinNotes(parts, notesAt, joined, joiner) {
@@ -447,51 +446,43 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * separator that was typed: joined by the row's separator, the cells are the line.
  *
  * Null when the row has a cell too many and one of `columns` may be another
- * cell than the one parseTrackerRow reads. Writing it could replace or split
- * something the user typed, so the caller leaves the row as it is and says so
- * (EXTRA_CELL_NOTICE). A caller that removes the row passes no `columns`: then
- * every cell has to be clear, and right of Notes only a column whose cells can be
- * told from other text may hold any.
+ * cell than the one parseTrackerRow reads. Writing it could replace something the
+ * user typed, so the caller leaves the row as it is and says so
+ * (EXTRA_CELL_NOTICE). Notes are only added to, so they never stop a write: when
+ * their end is not certain, they end where every way to read the row has them,
+ * and a new entry can't land in another cell.
  *
- * With no known header the width is a guess, and the cells right of Notes may be
- * columns of their own. A script that writes one cell gets the row unjoined.
+ * dedup-tracker, which removes rows, passes no `columns`. Then it is null when text
+ * right of Notes would be dropped, because it doesn't fit its column or no field
+ * reads it, and when the Status or the job link may be another cell.
  *
  * @param {string} line - One line from applications.md.
  * @param {Object<string,number>} colmap - The map the row was parsed with.
  * @param {string[]|null} columns - Fields the caller writes; null for the whole row.
- * @param {{allowTabs?: boolean, isStatus?: (cell: string) => boolean}} [options] -
- *   `allowTabs` as passed to parseTrackerRow. `isStatus` tells a known status from
- *   other text, for a script that replaces one: a row with a cell too many whose
- *   Status is something else may have been read wrong.
+ * @param {{allowTabs?: boolean}} [options] - As passed to parseTrackerRow.
  * @returns {string[]|null}
  */
-export function splitTrackerRow(line, colmap, columns, { allowTabs = false, isStatus } = {}) {
+export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {}) {
   const parts = allowTabs ? splitTrackerCells(line) : line.split('|');
-  const { joined, extra, last, others: possible } = readExtraCells(parts, line, colmap);
-  const status = String(parts[colmap.status + joined] ?? '').trim();
-  const others = extra > 0 && colmap.status > colmap.notes && isStatus && hasText(status) && !isStatus(status)
-    ? Array.from({ length: extra + 1 }, (_, n) => n).filter((n) => n !== joined)
-    : possible;
-  // Whether another possible row has this column in another cell, with text in either.
-  const moves = (at, n) => hasText(parts[at + joined]) || hasText(parts[at + n]);
-  const anyMoves = (n) => {
-    for (let at = colmap.notes + 1; at <= last; at++) if (moves(at, n)) return true;
-    return false;
-  };
-  if (columns === null) {
-    const known = new Set(Object.keys(CELL_SUITS).map((k) => colmap[k] + joined));
-    const loose = (v, at) => at > (colmap.notes ?? last) + joined && !known.has(at) && hasText(v);
-    if (extra > 0 && (others.some(anyMoves) || parts.some(loose))) return null;
-  } else if (!COLMAP_WIDTH.has(colmap)) {
-    return parts;
-  } else if (columns.some((k) => (k === 'notes'
-    // An entry is added at the end of Notes, so only a row where Notes ends
-    // sooner would have it in another cell.
-    ? others.some((n) => n < joined && anyMoves(n))
-    : colmap[k] > colmap.notes && others.some((n) => moves(colmap[k], n))))) {
-    return null;
+  const { joined, extra, last, others, odd } = readExtraCells(parts, line, colmap);
+  const joinedBy = (n) => joinNotes(parts, colmap.notes, n, allowTabs ? trackerRowSeparator(line) : '|');
+  if (extra === 0) return joinedBy(0);
+
+  // Whether another possible row has this column in another cell, with text in
+  // either, or a PDF flag in both.
+  const flag = (at) => isTick(String(parts[at] ?? '').trim());
+  const moves = (at) => others.some((n) => hasText(parts[at + joined]) || hasText(parts[at + n])
+    || (flag(at + joined) && flag(at + n)));
+  if (columns !== null) {
+    return columns.some((k) => colmap[k] > colmap.notes && moves(colmap[k])) ? null : joinedBy(Math.min(joined, ...others));
   }
-  return joinNotes(parts, colmap.notes, joined, allowTabs ? trackerRowSeparator(line) : '|');
+
+  const carried = new Set([...Object.keys(FITS), 'company', 'role'].map((k) => colmap[k]));
+  const dropped = parts.some((v, at) => at > (colmap.notes ?? last) + joined && !carried.has(at - joined) && hasText(v));
+  // A job link that may have gone into Notes tells this posting from another one.
+  const link = (n) => colmap.url > colmap.notes && isLink(String(parts[colmap.url + n] ?? '').trim());
+  const unsure = (colmap.status > colmap.notes && moves(colmap.status)) || (!link(joined) && others.some(link));
+  return odd > 0 || dropped || unsure ? null : joinedBy(joined);
 }
 
 /** What a script says about a row splitTrackerRow() returned null for. */

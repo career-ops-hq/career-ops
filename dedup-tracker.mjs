@@ -211,11 +211,9 @@ function statusRank(status) {
   return id !== null && Object.hasOwn(STATUS_RANK, id) ? STATUS_RANK[id] : 0;
 }
 
-/** A row's cells by column, or null when it has a cell too many that may hold text. */
+/** A row's cells by column, or null when it has a cell too many and can't be merged safely. */
 function rowCells(row) {
-  return splitTrackerRow(row.raw, COLMAP, null, {
-    isStatus: value => resolveCanonicalStateId(value, CANONICAL_STATES) !== null,
-  });
+  return splitTrackerRow(row.raw, COLMAP, null);
 }
 
 /**
@@ -735,7 +733,8 @@ for (const [company, companyEntries] of groups) {
     }
 
     // Merging rewrites the kept row and deletes the others. A row with a cell too
-    // many stays out of it when that could drop text: no column would carry it over.
+    // many stays out of it when that could drop text, which no column would carry
+    // over, or when its Status or job link may be another cell.
     if (cluster.length > 1) {
       for (const row of cluster.filter(r => !rowCells(r))) {
         console.warn(`⚠️  Not merging #${row.num}: it ${EXTRA_CELL_NOTICE}`);

@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { planExpiredDiscards, trackerLivenessTargets } from '../liveness-core.mjs';
 
 const CODE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // Notes left of the cells the scripts write.
@@ -44,6 +45,7 @@ function run(script, args, header, rows, { files = {}, status = 0 } = {}) {
       rows: readFileSync(tracker, 'utf-8').split('\n').filter((line) => /^\|\s*\d/.test(line)),
       log: existsSync(log) ? readFileSync(log, 'utf-8') : '',
       out: `${r.stdout}${r.stderr}`,
+      left: Object.keys(files).filter((file) => existsSync(join(root, file))),
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -84,9 +86,9 @@ describe('set-status on a row whose note holds a pipe', () => {
   });
 
   test('adds a note at the end of the whole note', () => {
-    const { rows } = run('set-status.mjs', ['--row', '7', 'Evaluated', '--note', 'called Ana'], SHIPPED,
-      [`| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | C|C++ | ${JOB} |`]);
-    assert.deepEqual(rows, [`| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | C|C++; called Ana | ${JOB} |`]);
+    const { rows } = run('set-status.mjs', ['--row', '7', 'Evaluated', '--note', 'called Ana'], LEFT,
+      ['| 7 | 2026-12-01 | Acme | Engineer | C|C++ | 4/5 | Evaluated | ❌ | — |']);
+    assert.deepEqual(rows, ['| 7 | 2026-12-01 | Acme | Engineer | C|C++; called Ana | 4/5 | Evaluated | ❌ | — |']);
   });
 
   test('keeps a note out of the job link when it does not know the header', () => {
@@ -112,16 +114,14 @@ describe('set-status on a row whose note holds a pipe', () => {
     }
   });
 
-  test('refuses a cell that may be another one, and writes nothing', () => {
-    // Notes and a link more than the table has: a piece of the note, or a cell
-    // after the job link. The status is left of both, so it can still be set.
-    const row = `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | see|https://acme.test/faq | ${JOB} |`;
-    const refused = run('set-status.mjs', ['--row', '7', 'Applied', '--note', 'called Ana'], SHIPPED, [row], { status: 3 });
-    assert.deepEqual(refused.rows, [row]);
-    assert.equal(refused.log, '');
-    assert.match(refused.out, /#7 has a cell too many, and it is not clear which one/);
-    const { rows } = run('set-status.mjs', ['--row', '7', 'Applied'], SHIPPED, [row]);
-    assert.deepEqual(rows, [row.replace('Evaluated', 'Applied')]);
+  test('adds a note behind the part that is certainly the note', () => {
+    // The extra cell is a piece of the note, or was typed after the job link.
+    for (const end of [`see|https://acme.test/faq | ${JOB}`, 'see|https://acme.test/faq | ', 'see | acme.test/jobs/1 | ask Sam',
+      `see | <${JOB}> | https://acme.test/careers`, 'see | Greenhouse | https://acme.test/careers']) {
+      const { rows } = run('set-status.mjs', ['--row', '7', 'Applied', '--note', 'called Ana'], SHIPPED,
+        [`| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | ${end} |`]);
+      assert.deepEqual(rows, [`| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Applied | ❌ | — | ${end.replace('see', 'see; called Ana')} |`]);
+    }
   });
 });
 
@@ -186,6 +186,22 @@ describe('the other tracker writers on a row whose note holds a pipe', () => {
     }
   });
 
+  test('dedup-tracker keeps another opening whose job link may be in the note', () => {
+    const lines = [
+      `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | early | ${JOB} |  |`,
+      '| 8 | 2026-12-02 | Acme | Engineer | 4.4/5 | Evaluated | ❌ | — | later | https://acme.test/jobs/2 |',
+    ];
+    assert.deepEqual(run('dedup-tracker.mjs', [], SHIPPED, lines).rows, lines);
+  });
+
+  test('dedup-tracker merges a row whose split note loses nothing', () => {
+    const { rows } = run('dedup-tracker.mjs', [], SHIPPED, [
+      `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | early | ${JOB} |`,
+      `| 8 | 2026-12-02 | Acme | Engineer | 4.4/5 | Evaluated | ❌ | — | C|C++ | ${JOB} |`,
+    ]);
+    assert.deepEqual(rows, [`| 8 | 2026-12-02 | Acme | Engineer | 4.4/5 | Evaluated | ❌ | — | C | C++; early | ${JOB} |`]);
+  });
+
   test('dedup-tracker still merges the other rows of a group', () => {
     const wide = '| 3 | 2026-10-02 | Acme | Platform Engineer | 4.1/5 | Evaluated | ❌ | [40](reports/040-acme.md) | third | — | ask Sam |';
     const { rows } = run('dedup-tracker.mjs', [], SHIPPED, [
@@ -199,7 +215,7 @@ describe('the other tracker writers on a row whose note holds a pipe', () => {
 
   test('dedup-tracker keeps both rows when one has a cell too many with text in it', () => {
     const kept = '| 2 | 2026-10-02 | Acme | Platform Engineer | 4.4/5 | Evaluated | ❌ | [40](reports/040-acme.md) | early | — |';
-    for (const end of [`called | ${JOB} | ask Sam`, 'called |  | ask Sam', 'called | acme.test/jobs/1 | ask Sam', 'see|https://acme.test/faq | ']) {
+    for (const end of [`called | ${JOB} | ask Sam`, 'called |  | ask Sam', 'called | acme.test/jobs/1 | ask Sam']) {
       const all = [`| 1 | 2026-10-01 | Acme | Platform Engineer | 3.9/5 | Applied | ❌ | [40](reports/040-acme.md) | ${end} |`, kept];
       const { rows, out } = run('dedup-tracker.mjs', [], SHIPPED, all);
       assert.deepEqual(rows, all);
@@ -222,8 +238,8 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
   });
 
   test('close-stale reports the row as skipped', () => {
-    const row = `| 7 | 2026-01-01 | Acme | Engineer | 4/5 | Applied | ❌ | — | see|https://acme.test/faq | ${JOB} |`;
-    const { rows, log, out } = run('close-stale.mjs', ['--today', '2026-12-20', '--confirm'], SHIPPED, [row]);
+    const row = '| 7 | 2026-01-01 | Acme | Engineer | 4/5 | ❌ | — | was|Applied | Applied |';
+    const { rows, log, out } = run('close-stale.mjs', ['--today', '2026-12-20', '--confirm'], STATUS_LAST, [row]);
     assert.deepEqual(rows, [row]);
     assert.equal(log, '');
     assert.equal(JSON.parse(out).skipped[0].reason, 'extra-cell');
@@ -252,9 +268,6 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
       [scoreRight, '| 7 | 2026-12-01 | Acme | Engineer | ❌ | — | early | 4 of 5 | Applied | Interview Tue with Bo |', ['Rejected']],
       // No status before `pending`, which belongs to the PDF column.
       [LEFT, '| 7 | 2026-12-01 | Acme | Engineer | early | 4/5 |  | pending Bo | — |  |', ['Rejected']],
-      // A job link without https://, also with only a blank cell after it.
-      [SHIPPED, '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | early | acme.test/jobs/1 |  |', ['Evaluated', '--note', 'called Ana']],
-      [SHIPPED, '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | early | acme.test/jobs/1 | ask Sam |', ['Evaluated', '--note', 'called Ana']],
     ];
     for (const [header, row, args] of typed) {
       const { rows, log, out } = run('set-status.mjs', ['--row', '7', ...args], header, [row], { status: 3 });
@@ -262,6 +275,22 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
       assert.equal(log, '');
       assert.match(out, NOTICE);
     }
+  });
+
+  test('when one odd value makes the wrong reading look right', () => {
+    const start = '| 7 | 2026-01-01 | Acme | Engineer | 4/5 | ❌ | — |';
+    for (const odd of ['❌', '4/5']) {
+      const typed = `${start} hi | ${odd} | ask Sam |`;
+      assert.deepEqual(run('set-status.mjs', ['--row', '7', 'Rejected'], STATUS_LAST, [typed], { status: 3 }).rows, [typed]);
+      const split = `${start} was|Applied | ${odd} |`;
+      assert.deepEqual(run('close-stale.mjs', ['--today', '2026-12-24', '--confirm'], STATUS_LAST, [split]).rows, [split]);
+      const bold = `${start} was|**Applied** | ${odd} |`;
+      assert.deepEqual(run('normalize-statuses.mjs', [], STATUS_LAST, [bold]).rows, [bold]);
+    }
+    // The 12 is a piece of the note, and the number was typed as `7.`.
+    const { out } = run('set-status.mjs', ['--row', '12', 'Rejected'], '| Notes | # | Date | Company | Role | Score | Status | PDF | Report | URL |',
+      [`| room|12 | 7. | 2026-09-01 | Acme | Engineer | — | Applied | ❌ | — | ${JOB} |`], { status: 2 });
+    assert.match(out, /12/);
   });
 
   test('but still writes a score spelled another way', () => {
@@ -276,5 +305,78 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
     const { rows, out } = run('fix-report-links.mjs', [], REPORT_LAST, [row]);
     assert.deepEqual(rows, [row]);
     assert.match(out, NOTICE);
+  });
+});
+
+// A link inside a split note with the last cell left blank looks like a link in
+// its own cell with a blank typed after it. Taking it for the row's own link acted
+// on another application, so the row is read as a split note.
+describe('a link that may be a piece of the note is not the link of the row', () => {
+  const REPORT_LAST = '| # | Date | Company | Role | Score | Status | PDF | Notes | Report |';
+  const UNCLEAR = '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | like | [9](../reports/009-bolt.md) |  |';
+  const OWNER = '| 9 | 2026-12-01 | Bolt | Engineer | 4/5 | Evaluated | ❌ | x | [9](../reports/009-bolt.md) |';
+  const files = {
+    'reports/009-bolt.md': '# Bolt\n',
+    'output/9-bolt-cv.pdf': '%PDF-1.4\n',
+    'output/9-bolt.html': '<p>Bolt',
+    'data/pdf-index.tsv': '# report\tpdf\thtml\tformat\tdate\n9\toutput/9-bolt-cv.pdf\toutput/9-bolt.html\ta4\t2026-12-01\n',
+  };
+  const DATED = '| 7 | 2026-09-01 | Acme | Engineer | 4/5 | Applied | ❌ | — | see | https://acme.test/faq | Applied 2026-12-20 |  |';
+
+  test('close-stale keeps an application with a recent date in its note', () => {
+    const rows = [DATED,
+      '| 8 | 2026-09-01 | Bolt | Engineer | 4/5 | Applied | ❌ | — | see | https://acme.test/faq Applied 2026-12-20 |  |',
+      `| 9 | 2026-09-01 | Cog | Engineer | 4/5 | Applied | ❌ | — | early | ${JOB} |  |`];
+    const r = run('close-stale.mjs', ['--confirm', '--today', '2026-12-24'], SHIPPED, rows);
+    assert.deepEqual(r.rows.slice(0, 2), rows.slice(0, 2));
+    assert.match(r.rows[2], /\| Discarded \| ❌ \| — \| early; no response [^|]+ \| https:/, 'a stale one is still closed');
+  });
+
+  test('followup-seed counts from the date in the note', () => {
+    const { out } = run('followup-seed.mjs', ['7'], SHIPPED, [DATED]);
+    assert.match(out, /applied 2026-12-20/);
+  });
+
+  test('sync-pdf-flags and mark-pdf-ready tick only the row the report belongs to', () => {
+    for (const [script, args] of [['sync-pdf-flags.mjs', []], ['mark-pdf-ready.mjs', ['9']]]) {
+      const { rows } = run(script, args, REPORT_LAST, [UNCLEAR, OWNER], { files });
+      assert.deepEqual(rows, [UNCLEAR, OWNER.replace('❌', '✅')], script);
+    }
+  });
+
+  test('outcome records the result and keeps the CV of the other application', () => {
+    const { rows, left } = run('outcome.mjs', ['7', 'rejected', '--clean-output'], REPORT_LAST, [UNCLEAR, OWNER], { files });
+    assert.match(rows[0], /\| Rejected \| ❌ \| like; [^|]+ \| \[9\]/);
+    assert.equal(rows[1], OWNER);
+    assert.deepEqual(left, Object.keys(files));
+  });
+
+  test('a liveness sweep does not discard the row for a dead link in its note', () => {
+    const tracker = [SHIPPED, SHIPPED.replace(/[^|]+/g, '---'),
+      '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | same team as | https://globex.test/jobs/1 |  |'].join('\n');
+    assert.deepEqual(trackerLivenessTargets(tracker).targets, []);
+    assert.deepEqual(planExpiredDiscards(tracker, new Set(['https://globex.test/jobs/1']), {}), []);
+  });
+
+  test('nor when the cell of the link holds something else', () => {
+    // The report of #9 is linked in the note of #7, whose own Report cell is no link.
+    for (const odd of ['❌', 'TBD', 'reports/acme.md']) {
+      const row = `| 7 | 2026-12-01 | Acme | Data Engineer | 4/5 | Applied | ❌ | like|[9](../reports/009-bolt.md) | ${odd} |`;
+      const other = '| 9 | 2026-12-01 | Acme | Platform Engineer | 4.5/5 | Evaluated | ✅ | x | [9](../reports/009-bolt.md) |';
+      for (const [script, args] of [['dedup-tracker.mjs', []], ['sync-pdf-flags.mjs', []], ['fix-report-links.mjs', []]]) {
+        // Without its report file the link is dead, which is what fix-report-links looks for.
+        const { rows } = run(script, args, REPORT_LAST, [row, other], { files: script === 'fix-report-links.mjs' ? {} : files });
+        assert.equal(rows[0], row, `${script}: ${odd}`);
+      }
+      const { left } = run('outcome.mjs', ['7', 'rejected', '--clean-output'], REPORT_LAST, [row, other], { files });
+      assert.deepEqual(left, Object.keys(files), odd);
+    }
+  });
+
+  test('two PDF flags in a row: neither is replaced', () => {
+    const header = '| # | Date | Company | Role | Score | Status | Report | Notes | PDF |';
+    const row = '| 9 | 2026-12-01 | Bolt | Engineer | 4/5 | Evaluated | [9](../reports/009-bolt.md) | hi | ✅ | ❌ |';
+    assert.deepEqual(run('mark-pdf-ready.mjs', ['9'], header, [row], { files, status: 3 }).rows, [row]);
+    assert.deepEqual(run('sync-pdf-flags.mjs', [], header, [row], { files }).rows, [row]);
   });
 });

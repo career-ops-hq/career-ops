@@ -56,7 +56,7 @@
  * Exit codes: 0 success (including no-op re-runs) · 1 usage error,
  * non-canonical state, unreadable states.yml, or non-retryable lock/write failure ·
  * 2 row not found or unreadable tracker · 3 ambiguous company match, or a row
- * whose cells cannot be told apart ·
+ * whose Status cell cannot be told apart ·
  * 4 tracker lock timeout (busy — retry later).
  *
  * --undo takes back the row's last logged status change: it restores the
@@ -891,7 +891,9 @@ const replacedNote = flags.replaceNote !== null ? cell(flags.replaceNote) : null
 try {
   // Rebuild only the matched line: change the Status cell, append the note, keep
   // every other cell exactly as parsed.
-  const parts = splitTrackerRow(rawLine, colmap, [], parseOptions);
+  const setsStatus = !flags.keepStatus && !undoneAlready;
+  const parts = splitTrackerRow(rawLine, colmap, setsStatus ? ['status'] : [], parseOptions);
+  if (!parts) failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${EXTRA_CELL_NOTICE}`);
   while (parts.length <= Math.max(colmap.status, colmap.notes ?? 0)) parts.push('');
 
   const replaceCellValue = (index, value) => {
@@ -909,7 +911,7 @@ try {
   };
 
   // A cell already back at the prior status keeps what else it holds, like a date.
-  statusChanged = !flags.keepStatus && !undoneAlready && parts[colmap.status].trim() !== newStatus;
+  statusChanged = setsStatus && parts[colmap.status].trim() !== newStatus;
   if (statusChanged) replaceCellValue(colmap.status, newStatus);
 
   // Text after a date in the old cell is no part of any state, and replacing the
@@ -958,12 +960,6 @@ try {
         noteChanged = true;
       }
     }
-  }
-
-  const written = [...(statusChanged ? ['status'] : []), ...(noteChanged || movedStatus ? ['notes'] : [])];
-  const isStatus = value => resolveCanonicalState(stripStatusDecoration(value), states) !== null;
-  if (!splitTrackerRow(rawLine, colmap, written, { ...parseOptions, isStatus })) {
-    failWith(EXIT_AMBIGUOUS, 'malformed-row', `Tracker #${target.num} ${EXTRA_CELL_NOTICE}`);
   }
 
   authoredNotes = dropLeadingNote(colmap.notes == null ? '' : parts[colmap.notes], movedStatus);

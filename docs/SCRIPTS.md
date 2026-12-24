@@ -167,6 +167,8 @@ npm run dedup             # apply changes
 npm run dedup -- --dry-run  # preview without writing
 ```
 
+A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, or when its Status or job link may be another cell. The run names it: remove the extra `|` and run it again.
+
 Creates a `.bak` backup before writing.
 
 **Exit codes:** `0` always.
@@ -980,7 +982,7 @@ A row is a candidate when its status resolves to `Applied` (aliases such as `Sen
 | `open-follow-up` | `data/follow-ups.md` has a follow-up logged for this row within the last `--days` days, or an uncleared `next #N` pin dated today or later (the pin `followup-seed.mjs` writes at apply time is long past on a stale row and does not count) |
 | `previously-auto-closed` | the note tag or a `close-stale` ledger line is already present: a row you reopened stays open |
 | `duplicate-num` | two rows share the tracker # (#1704), so the ledger cannot say which one a transition belongs to |
-| `extra-cell` | the row has a cell too many, and its Status or Notes cell may be another one: remove the extra `\|` from the row |
+| `extra-cell` | the row has a cell too many, and its Status cell may be another one: remove the extra `\|` from the row |
 
 Every other state (Evaluated, Responded, Assessment, Interview, Offer, Hired, Rejected, Discarded, SKIP) is never touched.
 
@@ -2330,7 +2332,7 @@ Exit codes (the shared `CLI_EXIT` contract in `tracker-utils.mjs`, so these valu
 - `0` success, including an idempotent no-op re-run that changed nothing.
 - `1` for an invalid or conflicting selector, or a non-canonical state.
 - `2` when the selector matches no tracker row.
-- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
+- `3` when a bare numeric selector triggers the report-number mismatch guard (`report-number-mismatch`), a company matches several rows, a row has a cell too many and its Status cell may be another one (`malformed-row`), or a review guard refuses (`tracker-changed`, `row-changed`, `status-changed`).
 - `4` when the shared tracker lock is busy — retryable, unlike the others.
 
 Nothing is written on any non-zero exit.
@@ -2355,8 +2357,8 @@ leaves an already-ready row unchanged. Writes use the same shared tracker lock
 and atomic replacement as `set-status.mjs`, so concurrent tracker updates do
 not overwrite one another. Exit status `0` covers a successful mark and an
 idempotent no-op; `1` is a usage, column, or write error; `2` means the tracker
-or report row was not found; `3` means the report matched more than one row;
-and `4` means the tracker lock timed out and the operation should be retried.
+or report row was not found; `3` means the report matched more than one row,
+or the row has a cell too many and its PDF cell may be another one; and `4` means the tracker lock timed out and the operation should be retried.
 
 ---
 

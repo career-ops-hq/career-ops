@@ -221,8 +221,8 @@ for (let i = 0; i < lines.length; i++) {
     continue;
   }
 
-  const parts = splitTrackerRow(line, COLS,
-    ['status', ...(row.score.includes('**') ? ['score'] : []), ...(result.moveToNotes ? ['notes'] : [])], PARSE_OPTS)?.map(s => s.trim());
+  const written = row.score.includes('**') ? ['status', 'score'] : ['status'];
+  const parts = splitTrackerRow(line, COLS, written, PARSE_OPTS)?.map(s => s.trim());
   if (!parts) {
     console.warn(`⚠️  #${num} (line ${i + 1}) ${EXTRA_CELL_NOTICE}`);
     continue;
