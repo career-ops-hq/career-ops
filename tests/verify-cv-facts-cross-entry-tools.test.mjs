@@ -68,3 +68,7 @@ test('a tool in a Chinese sentence is read against the entries too, spaced or no
     assert.deepEqual(crossEntryToolClaims('使用Python将部署时间缩短40%。', original, cv), []);
   }
 });
+
+test('a tool name past the lookup limit is not found, and does not throw', () => {
+  assert.deepEqual(crossEntryToolClaims(`Built it using ${'A'.repeat(100000)}.`, ORIGINAL, CV), []);
+});

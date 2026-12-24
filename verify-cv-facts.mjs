@@ -1191,6 +1191,8 @@ const ZH_TOOL_ITEM_RE = new RegExp(String.raw`^\s*(${ZH_TOOL_NAME})\s*(?:等)?\s
 // Chinese list, a Han character beside it is a boundary too.
 function sourceNamesZhTool(sourceNormalized, name) {
   if (sourceContainsFact(sourceNormalized, name)) return true;
+  // The lookup's own limit: past it the pattern can be too large to compile.
+  if (name.length > MAX_SOURCE_LOOKUP_LENGTH) return false;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   return new RegExp(`(?:^|[^\\p{L}\\p{N}+#/-]|(?<=\\p{Script=Han}))${escaped}(?=$|[^\\p{L}\\p{N}+#/-]|\\p{Script=Han})`, 'iu').test(sourceNormalized);
 }
