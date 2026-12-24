@@ -112,6 +112,8 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
     'I end with `</think>`.\nUse ` here.', 'Use ` here.\nI end with `</think>`.', 'It is `Tag: </think> Example`.\nUse ` here.',
     // Nor does it undo a span that wraps, on either side of it.
     'It is `a\nliteral </think> Example`.\nUse ` here.', 'Use ` here.\nIt is `a\nliteral </think> Example`.', 'It is `x` and `a\nliteral </think> Example`.\nUse ` here.',
+    // With a line between its ends that has no backtick.
+    'It is `a\nliteral </think> Example\nmore`.\nUse ` here.', 'Use ` here.\nIt is `a\nliteral </think> Example\nmore`.', 'Use ` here.\nIt is `a\nliteral </think> Example\nmore`.\nIt`s fine.',
     'Example: ````Tag: </think> Example````.', 'Example: `````Tag: </think> Example`````.\nUse ` here.',
     // A sentence that mentions the tag, with and without quotes.
     'I must emit </think> before the answer.', 'I must emit "</think>" before the answer.', 'I must emit \u201c</think>\u201d first.',
@@ -126,6 +128,18 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
     for (const reasoning of ['```\ndraft', 'Use ` here.']) {
       const answer = '```html\n<p>`a`</p>\n```';
       assert.deepEqual(splitReasoning(`${open}${reasoning}${gap}${answer}`), { reasoning, answer });
+    }
+  }
+  // Backticks left open on both sides do not hide a tag that stands between two sentences, nor do they
+  // reach past a code block. A line of blanks ends a paragraph, whether the tag was opened or not.
+  for (const start of ['Use ` here.\nDone.', 'Use ` here.\n```\nx\n```\nThat is it']) {
+    const rest = 'Final answer.\nAnd ` there.\nOr ` here.';
+    assert.deepEqual(splitReasoning(`<think>${start} </think> ${rest}`), { reasoning: start, answer: rest });
+  }
+  for (const blank of ['\n\n', '\n \n', '\n\t\n', '\r\n\r\n']) {
+    for (const open of ['<think>', '']) {
+      const reply = `${open}Unclosed \` here.${blank}${DRAFT} </think>Example: \`\`literal \` marker\`\`.\n\n${ANSWER}`;
+      assert.equal(splitReasoning(reply).answer, `Example: \`\`literal \` marker\`\`.\n\n${ANSWER}`, JSON.stringify([open, blank]));
     }
   }
   // The answer's fence may have no language either, and the template may have opened the tag as well.
