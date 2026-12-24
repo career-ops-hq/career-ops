@@ -43,6 +43,7 @@
  *   1 usage or validation error (incl. impossible --date, non-Applied row
  *     without --force, unknown flag)
  *   2 row not found (or tracker missing)
+ *   3 the number went to another job while waiting for the lock
  *   4 lock timeout
  *
  * Env overrides (mirroring merge-tracker.mjs / followup-cadence.mjs):
@@ -749,7 +750,7 @@ export async function seedBackfill(options = {}) {
   const trackerPath = resolveTrackerPath(options.trackerPath);
   const followupsPath = resolveFollowupsPath(options.followupsPath);
 
-  // Read under the follow-ups lock on a real run, for the reason in seedFollowup.
+  // A real run reads again under the follow-ups lock, for the reason in seedFollowup.
   const readRows = () => {
     if (!existsSync(trackerPath)) {
       throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
@@ -757,6 +758,7 @@ export async function seedBackfill(options = {}) {
     const rows = readTrackerRows(trackerPath);
     return { rows, appliedRows: rows.filter(r => normalizeStatus(r.status) === 'applied') };
   };
+  const before = readRows();
   const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
   const setDate = todayStr();
 
@@ -767,7 +769,7 @@ export async function seedBackfill(options = {}) {
   }
 
   if (options.dryRun) {
-    const { rows, appliedRows } = readRows();
+    const { rows, appliedRows } = before;
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : '';
     const seeded = [];
     const skipped = [];
@@ -902,6 +904,7 @@ const EXIT_CODES = {
   INVALID_DATE: 1,
   NOT_APPLIED: 1,
   ROW_NOT_FOUND: 2,
+  ROW_CHANGED: 3,
   LOCK_TIMEOUT: 4,
 };
 

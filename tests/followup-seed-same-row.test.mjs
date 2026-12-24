@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedFollowup, seedBackfill, withFollowupsLock } from '../followup-seed.mjs';
+import { writeFileAtomic } from '../tracker-utils.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const FIRST = { company: 'First Co', role: 'Analyst' };
@@ -32,8 +33,9 @@ function sandbox() {
   };
 }
 
+// Atomic: a child process may be reading the tracker at the same moment.
 function writeRow(box, { company, role }, status, { date = '2026-11-02', score = '4.4/5', notes = 'notes' } = {}) {
-  writeFileSync(box.trackerPath, [
+  writeFileAtomic(box.trackerPath, [
     '# Applications Tracker',
     '',
     '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
@@ -131,9 +133,15 @@ test('backfill schedules from the rows as they are after the wait', () => inSand
   assert.deepEqual(pins(box), []);
 }));
 
-/** Run `set-status --row 7 Applied`, giving #7 to another job while it waits for the follow-ups lock. */
-async function setStatusWhileReplaced(box, ...args) {
-  writeRow(box, FIRST, 'Evaluated');
+test('backfill without a tracker fails before the wait', () => inSandbox(async (box) => {
+  rmSync(box.trackerPath);
+  const { error } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, SECOND, 'Applied'));
+  assert.equal(error?.code, 'ROW_NOT_FOUND');
+  assert.deepEqual(pins(box), []);
+}));
+
+/** Run a script and, once `ready` says so, give #7 to another job while the script waits for the follow-ups lock. */
+async function runWhileReplaced(box, args, ready) {
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith('CAREER_OPS_')) env[name] = '';
   Object.assign(env, {
@@ -145,7 +153,7 @@ async function setStatusWhileReplaced(box, ...args) {
   });
   let run;
   await withFollowupsLock(box.followupsPath, async () => {
-    const child = spawn(process.execPath, [join(ROOT, 'set-status.mjs'), '--row', '7', 'Applied', '--on', '2026-12-10', ...args], { cwd: ROOT, env });
+    const child = spawn(process.execPath, [join(ROOT, args[0]), ...args.slice(1)], { cwd: ROOT, env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -154,14 +162,20 @@ async function setStatusWhileReplaced(box, ...args) {
       child.on('error', reject);
       child.on('close', (code) => resolve({ code, stdout, stderr }));
     });
-    // The status log is the last thing set-status writes under the tracker lock.
     const deadline = Date.now() + 30_000;
-    const log = join(box.dir, 'data', 'status-log.tsv');
-    while (!existsSync(log) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
-    assert.ok(existsSync(log), `set-status never saved the status: ${stderr}`);
+    while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(ready(), `${args[0]} never saved the status: ${stderr}`);
     writeRow(box, SECOND, 'Applied');
   }, { lockDir: box.lockDir });
   return run;
+}
+
+/** The status log is the last thing written under the tracker lock. */
+const statusLogged = (box) => () => existsSync(join(box.dir, 'data', 'status-log.tsv'));
+
+function setStatusWhileReplaced(box, ...args) {
+  writeRow(box, FIRST, 'Evaluated');
+  return runWhileReplaced(box, ['set-status.mjs', '--row', '7', 'Applied', '--on', '2026-12-10', ...args], statusLogged(box));
 }
 
 test('set-status keeps the saved status and says why nothing was scheduled', () => inSandbox(async (box) => {
@@ -180,5 +194,18 @@ test('set-status does not suggest scheduling one for the other job', () => inSan
   assert.equal(code, 0, stderr);
   assert.match(stderr, /#7 is now Second Co/);
   assert.doesNotMatch(stderr, /consider seeding follow-ups/);
+  assert.deepEqual(pins(box), []);
+}));
+
+test('dedup-tracker does not schedule one for the job that takes over the kept number', () => inSandbox(async (box) => {
+  const report = '[12](../reports/012-first-co-2026-11-02.md)';
+  writeRow(box, FIRST, 'Evaluated', { score: '4.6/5' });
+  const [row] = readFileSync(box.trackerPath, 'utf-8').split('\n').filter((line) => line.startsWith('| 7 '));
+  const kept = row.replace('— | notes', `${report} | notes`);
+  const duplicate = kept.replace('| 7 ', '| 9 ').replace('Evaluated', 'Applied').replace('4.6/5', '4.0/5');
+  writeFileSync(box.trackerPath, readFileSync(box.trackerPath, 'utf-8').replace(row, `${kept}\n${duplicate}`));
+  const { code, stderr } = await runWhileReplaced(box, ['dedup-tracker.mjs'], statusLogged(box));
+  assert.equal(code, 0, stderr);
+  assert.match(stderr, /#7 is now Second Co — Engineer, not First Co — Analyst/);
   assert.deepEqual(pins(box), []);
 }));
