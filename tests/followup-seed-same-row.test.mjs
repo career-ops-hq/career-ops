@@ -132,12 +132,12 @@ const linkedBy = {
     writeFileSync(join(box.dir, 'reports', `${num}-job.md`), `# Eval\n\n**URL:** ${url}\n`);
     return { report: `[${num}](../reports/${num}-job.md)` };
   },
+  'report in Notes': (box, url, num) => ({ report: '', notes: `notes. Report: ${linkedBy.report(box, url, num).report}.` }),
 };
 for (const [where, link] of Object.entries(linkedBy)) {
   for (const [what, seed, next] of [
     ['a given date', (box) => seedFollowup(7, { ...box, date: '2026-12-10' }), '2026-12-17'],
     ['only a number', (box) => seedFollowup(7, box), '2026-11-09'],
-    ['backfill', (box) => seedBackfill(box), '2026-11-09'],
   ]) {
     test(`the same posting under a new title keeps its follow-up: ${where}, ${what}`, () => inSandbox(async (box) => {
       writeRow(box, FIRST, 'Applied', link(box, POSTING, '012'));
@@ -153,11 +153,10 @@ for (const [where, link] of Object.entries(linkedBy)) {
     ['no posting', 'N/A', 'N/A'],
   ]) {
     test(`a number taken over by another job gets no follow-up: ${where}, ${what}`, () => inSandbox(async (box) => {
-      for (const seed of [seedNumber(box), () => seedBackfill(box)]) {
-        writeRow(box, FIRST, 'Applied', link(box, was, '012'));
-        await changedWhileWaiting(box, seed, () => writeRow(box, SECOND, 'Applied', link(box, is, '013')));
-        assert.deepEqual(pins(box), []);
-      }
+      writeRow(box, FIRST, 'Applied', link(box, was, '012'));
+      const { error } = await changedWhileWaiting(box, seedNumber(box), () => writeRow(box, SECOND, 'Applied', link(box, is, '013')));
+      assert.equal(error?.code, 'ROW_CHANGED');
+      assert.deepEqual(pins(box), []);
     }));
   }
 }
@@ -168,22 +167,26 @@ test('a shared number is still seeded for the row that was expected', () => inSa
   assert.equal(result.seeded, true);
 }));
 
-for (const status of ['Applied', 'Evaluated']) {
-  test(`backfill schedules none when the number goes to another ${status} job`, () => inSandbox(async (box) => {
-    const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, SECOND, status));
-    assert.deepEqual(value?.seeded, []);
-    assert.deepEqual(pins(box), []);
+// Backfill has no one job in mind: it dates each Applied row from that row, as it
+// is once the lock is held, and reads no reports.
+for (const [status, next] of [['Applied', ['2026-11-27']], ['Evaluated', []]]) {
+  test(`backfill never gives a job's date to the ${status} job that takes its number`, () => inSandbox(async (box) => {
+    const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, SECOND, status, { date: '2026-11-20' }));
+    assert.deepEqual(value?.seeded.map((row) => row.nextDate), next);
+    assert.equal(pins(box).length, next.length);
   }));
 }
 
 test('backfill dates each row that shares a number from its own evaluation', () => inSandbox(async (box) => {
-  const url = POSTING;
-  writeRow(box, FIRST, 'Applied', { url });
-  const first = readFileSync(box.trackerPath, 'utf-8').trimEnd();
-  writeRow(box, RETITLED, 'Applied', { url, date: '2026-11-20' });
-  writeFileSync(box.trackerPath, `${first}\n${readFileSync(box.trackerPath, 'utf-8').trimEnd().split('\n').at(-1)}\n`);
-  const { seeded } = await seedBackfill(box);
-  assert.deepEqual(seeded.map((row) => row.nextDate), ['2026-11-09', '2026-11-27']);
+  const writeBoth = (notes) => {
+    writeRow(box, FIRST, 'Applied', { url: POSTING });
+    const first = readFileSync(box.trackerPath, 'utf-8').trimEnd();
+    writeRow(box, RETITLED, 'Applied', { url: POSTING, date: '2026-11-20', notes });
+    writeFileAtomic(box.trackerPath, `${first}\n${readFileSync(box.trackerPath, 'utf-8').trimEnd().split('\n').at(-1)}\n`);
+  };
+  writeBoth('notes');
+  const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeBoth('recruiter called'));
+  assert.deepEqual(value?.seeded.map((row) => row.nextDate), ['2026-11-09', '2026-11-27']);
 }));
 
 test('backfill leaves a row marked Applied during the wait to the run that marked it', () => inSandbox(async (box) => {
@@ -195,7 +198,7 @@ test('backfill leaves a row marked Applied during the wait to the run that marke
 }));
 
 test('backfill still schedules a row that stayed Applied', () => inSandbox(async (box) => {
-  const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, FIRST, 'Applied', { score: '3.9/5' }));
+  const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, RETITLED, 'Applied', { score: '3.9/5' }));
   assert.equal(value?.seeded.length, 1);
   assert.equal(pins(box).length, 1);
 }));

@@ -71,7 +71,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, userFileWriteTarget } from './tracker-utils.mjs';
 import { isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
 import { tmpdir } from 'os';
-import { isUnsetUrlCell, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { isUnsetUrlCell, markedNotesReportLinks, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
   resolveCadenceConfig,
@@ -261,8 +261,8 @@ function isSameJob(a, b, trackerPath) {
   if (a.company === b.company && a.role === b.role) return true;
   // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A URL
   // that may stand for several openings, such as a list of them, proves nothing.
-  const [urlA, urlB] = [a, b].map(({ url, report }) => (isUnsetUrlCell(url)
-    ? reportUrlToken(containedReportFile(report, resolveWorkspaceRoot(trackerPath)))
+  const [urlA, urlB] = [a, b].map(({ url, report, notes = '' }) => (isUnsetUrlCell(url)
+    ? reportUrlToken(containedReportFile(report || markedNotesReportLinks(notes).at(-1)?.link, resolveWorkspaceRoot(trackerPath)))
     : url));
   return !isLossyPostingKey(urlA) && !isLossyPostingKey(urlB) && postingUrlRelation(urlA, urlB) === 'same';
 }
@@ -758,8 +758,8 @@ export async function seedFollowup(appNum, options = {}) {
 /**
  * Seed every tracker row whose status normalizes to `applied` that doesn't
  * already have a pin or follow-up table row. Non-Applied rows are skipped
- * silently, and so are rows that were not the same Applied job before the wait
- * for the follow-ups lock. Idempotent — re-running seeds no row twice.
+ * silently, and so are numbers that were not Applied yet before the wait for
+ * the follow-ups lock. Idempotent — re-running seeds no row twice.
  *
  * @param {object} [options] - Same shape as seedFollowup's options (minus `date`/appNum).
  * @returns {Promise<{seeded: object[], skipped: object[]}>}
@@ -819,15 +819,9 @@ export async function seedBackfill(options = {}) {
 
   try {
     const { rows, appliedRows: appliedNow } = readRows();
-    // Only the jobs that were Applied before the wait. One marked Applied since
-    // is left to the run that marked it, which knows the apply date the user gave.
-    // Each keeps the evaluation date it had, for the reason in seedFollowup.
-    const appliedRows = appliedNow.flatMap(row => {
-      // The untouched row first: two rows can share a number.
-      const was = before.appliedRows.find(b => b.raw === row.raw)
-        ?? before.appliedRows.find(b => b.num === row.num && isSameJob(b, row, trackerPath));
-      return was ? [{ ...row, date: was.date }] : [];
-    });
+    // A number that was not Applied before the wait is left to the run that marked
+    // it Applied, which knows the apply date the user gave.
+    const appliedRows = appliedNow.filter(row => before.appliedRows.some(b => b.num === row.num));
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
     const checkContent = existingContent ?? '';
     const seeded = [];
