@@ -243,18 +243,22 @@ export function registryBoards(company, { boardsDir = REGISTRY_DIR } = {}) {
 }
 
 /**
- * careers_url → the company's portals.yml entry for that board, so the board is read as the
- * scanner reads it. `settings` says the entry holds more than a name, a URL and a provider:
- * such a read may be narrowed, so it does not establish that a role is absent.
+ * careers_url → the company's portals.yml entries for that board, so it is read as the scanner
+ * reads it, once per entry. `settings` says an entry holds more than a name, a URL and a
+ * provider: such a read may be narrowed, so it does not establish that a role is absent.
  */
 function knownEntries(company, portalsText) {
   const key = companyKey(company);
+  const out = new Map();
   try {
-    return new Map((loadYaml(portalsText)?.tracked_companies || [])
-      .filter((e) => e?.careers_url && e.enabled !== false && companyKey(e.name) === key)
-      .map(({ name, careers_url, provider, enabled, ...rest }) =>
-        [careers_url, { provider, config: rest, settings: Object.keys(rest).length > 0 }]));
-  } catch { return new Map(); }
+    for (const e of loadYaml(portalsText)?.tracked_companies || []) {
+      if (!e?.careers_url || e.enabled === false || companyKey(e.name) !== key) continue;
+      const { name, careers_url, provider, enabled, ...config } = e;
+      const entry = { provider, config, settings: Object.keys(config).length > 0 };
+      out.set(careers_url, [...(out.get(careers_url) || []), entry]);
+    }
+  } catch { /* an unreadable portals.yml only means no hint from it */ }
+  return out;
 }
 
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
@@ -408,7 +412,7 @@ export async function confirmAtEmployer(posting, deps = {}) {
     // A guess that only respells a registry board (letter case, Personio's two domains) and answers
     // the same postings is that board. Both are read: some vendors tell spellings apart.
     const respelled = (u) => u.toLowerCase().replace(/\.jobs\.personio\.com(?=\/|$)/, '.jobs.personio.de');
-    const answer = (c, jobs) => JSON.stringify([respelled(c), jobs.map((j) => respelled(j.url)).sort()]);
+    const answer = (c, jobs) => JSON.stringify([respelled(c), jobs.map((j) => JSON.stringify([respelled(j.url), j.title])).sort()]);
     const fromRegistry = new Set(probed.filter(([c, jobs]) => listed.has(c) && Array.isArray(jobs)).map(([c, jobs]) => answer(c, jobs)));
     for (const [c, jobs] of probed) {
       // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
@@ -428,11 +432,23 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const read = [];
   let complete = boards.every((b) => b.source === 'known');
   for (const b of boards) {
-    const list = lists.has(b.url) ? lists.get(b.url) : await listBoard(b.url, company, entries.get(b.url)?.provider, entries.get(b.url)?.config);
-    if (!Array.isArray(list)) { complete = false; continue; }
+    const configs = entries.get(b.url) || [{}];
+    const results = [];
+    if (lists.has(b.url)) results.push(lists.get(b.url));
+    else for (const e of configs) results.push(await listBoard(b.url, company, e.provider, e.config));
+    const answered = results.filter(Array.isArray);
+    if (answered.length < results.length) complete = false;
+    if (!answered.length) continue;
     read.push(b.url);
-    if (boardTruncation(list) || entries.get(b.url)?.settings) complete = false;
-    for (const j of list) jobs.push({ ...j, board: b.url, s: titleSimilarity(title, j.title), c: titleContains(title, j.title) });
+    if (answered.some((list) => boardTruncation(list)) || configs.some((e) => e.settings)) complete = false;
+    // Two entries for one board list mostly the same postings: each counts once.
+    const seen = new Set();
+    for (const j of answered.flat()) {
+      const id = JSON.stringify([j.url, j.title]);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      jobs.push({ ...j, board: b.url, s: titleSimilarity(title, j.title), c: titleContains(title, j.title) });
+    }
   }
   if (!read.length) return out({ verdict: 'no_board', evidence: `the board did not answer: ${boards[0].url}` });
   jobs.sort((a, b) => b.s - a.s);

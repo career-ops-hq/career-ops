@@ -233,3 +233,26 @@ test('confirm: close titles on a board with no single pick are kept in near', as
   assert.equal(r.board, GUESS);
   assert.deepEqual(r.near.map((n) => n.url), [`${REG}/p/1`, `${REG}/p/2`]);
 });
+
+test('confirm: every portals.yml entry for a shared URL is read, and settings in any leave absence open', async () => {
+  const entry = (extra) => `  - name: Acme\n    provider: phenom\n    careers_url: ${BRANDED}\n${extra}`;
+  const portalsText = `tracked_companies:\n${entry('    keywords: [sales]\n')}${entry('')}`;
+  const seen = [];
+  const listBoard = async (url, company, provider, config) => {
+    seen.push(config);
+    return config.keywords ? pm(BRANDED) : other(BRANDED);
+  };
+  const found = await confirmAtEmployer(posting, { portalsText, listBoard });
+  assert.deepEqual(seen, [{ keywords: ['sales'] }, {}]);
+  assert.equal(found.verdict, 'found');
+  const absent = await confirmAtEmployer({ ...posting, title: 'Staff Welder' }, { portalsText, listBoard });
+  assert.equal(absent.complete, false);
+  assert.match(absent.evidence, /2 roles/);
+});
+
+test('confirm: a respelled guess with another title under the same link is kept', async () => {
+  const at = (title) => [{ title, url: `${UPPER}/p/1` }];
+  const { r } = await confirm({ [UPPER]: at('Data Engineer'), [LOWER]: at('Product Manager') }, { registryBoards: () => [{ url: UPPER }], candidates: () => [LOWER] });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.board, LOWER);
+});
