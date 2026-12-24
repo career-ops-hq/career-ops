@@ -258,7 +258,17 @@ export function createUpstreamFixture(fb) {
       if (command === 'systemctl') return state() === 'running' ? result(0, 'active\\n') : result(3, 'inactive\\n');
       return state() === 'running' ? result(0, 'state = running') : result(113, '', 'Could not find service');
     }
-    if (['bootout', 'stop', '/End'].includes(verb)) { setState('stopped'); return result(0); }
+    if (['bootout', 'stop', '/End'].includes(verb)) {
+      // A commit of the user's own made while the dashboard is stopping.
+      if (env.CO_TEST_STOP_COMMIT) {
+        const repo = path.join(env.CO_TEST_WEB_DIR, '..');
+        fs.writeFileSync(path.join(repo, env.CO_TEST_STOP_COMMIT), 'mine\\n');
+        realExecFileSync('git', ['add', '--', env.CO_TEST_STOP_COMMIT], { cwd: repo, stdio: 'ignore' });
+        realExecFileSync('git', ['commit', '-q', '-m', 'my commit during the update', '--', env.CO_TEST_STOP_COMMIT], { cwd: repo, stdio: 'ignore' });
+      }
+      setState('stopped');
+      return result(0);
+    }
     if (['bootstrap', 'start', '/Run'].includes(verb)) {
       if (env.CO_TEST_SVC_START_FAIL) return result(5, '', 'Bootstrap failed: 5: Input/output error');
       setState('running');

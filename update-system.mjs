@@ -6437,7 +6437,9 @@ async function runWebUpdate({ source, coreVersion, dataRoot, label, rollbackFrom
   } catch (err) {
     result = { status: 'deferred', reason: `the web/ update could not start (${err.message})` };
   }
-  return reportWebResult(result);
+  // The commit is the one the transaction made and kept: an update it undid,
+  // or refused because HEAD had moved, names none.
+  return { ok: reportWebResult(result), commit: result.status === 'updated' ? result.commit || '' : '' };
 }
 
 /** The web/ files were put back, but HEAD moved on from the web/ commit and was left alone. */
@@ -8687,25 +8689,27 @@ async function apply() {
         if (deferral) {
           webOk = reportWebResult({ status: 'deferred', reason: deferral });
         } else {
-          let webParent = '';
-          try {
-            webParent = git('rev-parse', 'HEAD');
-          } catch {
-            // Without it the web/ commit is not recorded, and a retry stays a rollback point of its own.
-          }
-          webOk = await runWebUpdate({
+          const web = await runWebUpdate({
             source: targetCommit,
             coreVersion: remote,
             dataRoot,
             label: `apply v${remote}`,
           });
+          webOk = web.ok;
           if (webOk) console.log(`To undo web/ as well: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`);
           // The web/ commit is this update's as well, and HEAD now sits on it:
           // the same command run again from here (after a dashboard that did not
           // start, or just repeated) is a second run of this update, linked to
-          // this backup like one that starts from the core commit. Read after
-          // the step returned, so a web/ commit it undid is not recorded.
-          const webCommit = webParent ? commitMadeOn(webParent) : '';
+          // this backup like one that starts from the core commit. Only the
+          // commit the transaction itself made, and only while it is still
+          // HEAD: a commit of the user's made meanwhile is never recorded as
+          // this update's, so a retry after it stays a rollback point of its own.
+          let webCommit = '';
+          try {
+            if (web.commit && git('rev-parse', 'HEAD') === web.commit) webCommit = web.commit;
+          } catch {
+            // HEAD unreadable: nothing is recorded.
+          }
           if (webCommit) {
             try {
               recordInstalledCommit(backupBranch, webCommit);
@@ -9240,14 +9244,14 @@ async function rollback() {
     }
     let webOk = true;
     if (includeWeb) {
-      webOk = await runWebUpdate({
+      ({ ok: webOk } = await runWebUpdate({
         source: latestCommit,
         coreVersion: localVersion(),
         dataRoot: await resolvedDataRoot(),
         label: `rollback ${latest}`,
         rollbackFrom: latest,
         rollback: true,
-      });
+      }));
       if (pendingWebUpdateJournal()) {
         throw new Error('the web/ step left its update journal in place (see above), so the core files were left as they are. '
           + `Run \`node update-system.mjs recover-web\`, then \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\` again`);

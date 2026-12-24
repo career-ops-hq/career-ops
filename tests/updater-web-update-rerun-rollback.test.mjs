@@ -3,7 +3,8 @@
  * updater-web-update-rerun-rollback.test.mjs — the opt-in web/ update through
  * the CLI (#3269), the cases a review of it added: the same `apply
  * --include-web --confirm` run again from the web/ commit is still linked to
- * the first run's backup; `rollback --include-web` does not report a restored
+ * the first run's backup, while a commit of the user's made meanwhile is never
+ * taken for the update's; `rollback --include-web` does not report a restored
  * web/ as not restored when only the dashboard start failed; and the rollback
  * path guards are read again after the web/ step.
  *
@@ -55,6 +56,25 @@ try {
       && r.status === 0 && picked && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha) {
       pass('a dashboard that did not start again (exit 4, web/ committed), then run again: the retry is linked to the first run\'s backup');
     } else fail(`retry after a failed dashboard start: first ${first.status}, second ${second.status}, backup ${picked} ${tail(first)} ${tail(second)}`);
+  }
+
+  // A commit of the user's made while the dashboard was stopping: the web/
+  // transaction refuses the moved HEAD and makes no commit, and the user's
+  // commit, though a child of the commit the step started from, is not
+  // recorded as this update's. The retry is a rollback point of its own.
+  if (serviceSupported) {
+    reset();
+    installService(true);
+    const first = cli(['apply', '--include-web', '--confirm'], { CO_TEST_STOP_COMMIT: 'my-notes.md' });
+    const mine = head();
+    const second = cli(['apply', '--include-web', '--confirm']);
+    const r = cli(['rollback']);
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (first.status === 4 && /HEAD moved during the web\/ update/.test(first.stderr) && git(inst, 'log', '-1', '--format=%s', mine) === 'my commit during the update'
+      && second.status === 0 && !/continues the update backed up in/.test(second.stdout) && r.status === 0
+      && picked && git(inst, 'rev-parse', `${picked}^{commit}`) === mine) {
+      pass('a commit of the user\'s made during the web/ step is not recorded as the update\'s: the retry is not linked, and rollback restores its own backup');
+    } else fail(`user commit during the web/ step: first ${first.status}, second ${second.status}, backup ${picked} ${tail(first)} ${tail(second)}`);
   }
 
   // rollback --include-web with the dashboard not starting again: web/ is
