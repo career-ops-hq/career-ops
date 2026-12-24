@@ -47,10 +47,12 @@ export type SavedBoardsSnapshot = {
   policyError?: string;
 };
 
-/** Write the ephemeral filter file to a temp path; caller cleans it up. With
- *  saved, the file also lists those tracked_companies for scan.mjs, with the
- *  policy read in the same pass (#9444). */
-export function writeTempPortals(f: FilterLists, saved?: SavedBoardsSnapshot): string {
+/** Write the ephemeral filter file to a temp path; caller cleans it up. With a
+ *  snapshot, its workplace policy is the one written, so every source of one
+ *  Explore search runs under the same revision of portals.yml; with boards
+ *  (the saved-boards run), the file also lists the snapshot's tracked_companies
+ *  for scan.mjs (#9444). */
+export function writeTempPortals(f: FilterLists, saved?: SavedBoardsSnapshot, { boards = true }: { boards?: boolean } = {}): string {
   // A copy a crashed or killed web process left behind is reclaimed first: with
   // saved boards it holds the user's portals.yml entries (#9444).
   reapAbandonedExploreFiles(os.tmpdir());
@@ -72,19 +74,30 @@ export function writeTempPortals(f: FilterLists, saved?: SavedBoardsSnapshot): s
   const filters = serializePortals(f, policy);
   // Owner-only: with saved boards the copy holds the user's portals.yml entries,
   // and os.tmpdir() can be shared (#9444).
-  fs.writeFileSync(file, saved ? savedBoardsPortalsYaml(filters, saved.boards) : filters, { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(file, saved && boards ? savedBoardsPortalsYaml(filters, saved.boards) : filters, { encoding: "utf8", mode: 0o600 });
   return file;
 }
 
 /** The enabled tracked_companies of the real portals.yml, read-only. A missing
- *  or unreadable file has none: Explore then searches the ATS network alone. */
+ *  file has none; one that cannot be read or parsed is an error naming it. */
 export function readSavedBoards(): Record<string, unknown>[] {
   return readSavedBoardsSnapshot().boards;
 }
 
-/** The saved boards and their workplace policy from one parse of portals.yml. */
+/** The saved boards and their workplace policy from one parse of portals.yml.
+ *  A missing file is an empty snapshot. A file that cannot be read or parsed
+ *  throws an error naming portals.yml, so a broken file fails the search the
+ *  user can fix, never silently drops their saved boards. */
 export function readSavedBoardsSnapshot(): SavedBoardsSnapshot {
-  const doc = readYamlMapping(portalsConfigPath());
+  const file = portalsConfigPath();
+  let parsed: unknown;
+  try {
+    parsed = loadYaml(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { boards: [] };
+    throw new Error(`portals.yml could not be read (${file}): ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const doc = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
   const boards = enabledSavedBoards(doc, {
     coreProviders: coreProviderIds(resolveCodeRoot(process.cwd(), process.env)),
   });

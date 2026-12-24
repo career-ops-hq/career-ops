@@ -10,7 +10,7 @@ import { pass, fail, ROOT } from './helpers.mjs';
 
 console.log('\nscan-ats-full — Workable feed copy');
 
-const { workableFeedCache, drainOrFailure, reapAbandonedDownloads } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+const { workableFeedCache, drainOrFailure, reapAbandonedDownloads, stagingOwner, ABANDONED_STAGING_MS } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
 const { createGzip } = await import('node:zlib');
 const { Writable } = await import('node:stream');
 const { loadWorkableFeed } = await import(pathToFileURL(join(ROOT, 'providers/workable.mjs')).href);
@@ -144,7 +144,7 @@ try {
   // 10. The copy file fails while gzip waits for room: the read goes on and does not stall.
   const badFile = mkdtempSync(join(tmpdir(), 'career-ops-workable-cache-badfile-'));
   try {
-    mkdirSync(join(badFile, `workable.xml.gz.tmp-${process.pid}-b10c4ed`));
+    mkdirSync(join(badFile, `workable.xml.gz.tmp-${stagingOwner()}-${process.pid}-b10c4ed`));
     const big = feed(...Array.from({ length: 300 }, (_, i) => job(`QA Engineer ${i}`, `L${i}`).replace('</title>', `</title><description>${cdata(randomBytes(4096).toString('hex'))}</description>`)));
     const run = load(workableFeedCache({ cacheDir: badFile, fetchStream: network({ text: big }), stagingSuffix: () => 'b10c4ed' }));
     const timeout = new Promise((r) => setTimeout(() => r('timeout'), 15_000).unref());
@@ -178,34 +178,58 @@ try {
 }
 
 // A scan stopped mid-download leaves its staging file; the next cache reclaims
-// it, but never a live scan's (#9444).
+// it, but never a live scan's, nor one whose pid this namespace cannot check (#9444).
 {
   const dir = mkdtempSync(join(tmpdir(), 'co-workable-reap-'));
   try {
+    const owner = 'abcd1234';
+    const foreign = '0f0f0f0f';
+    const P = 'workable.xml.gz.tmp-';
     // Two fixture pids distinct from each other and from this process.
     const [dead, live] = [process.pid + 1001, process.pid + 2002];
     const names = {
-      deadNew: `workable.xml.gz.tmp-${dead}-a1b2c3`,
-      deadOld: `workable.xml.gz.tmp-${dead}`,
-      live: `workable.xml.gz.tmp-${live}-d4e5f6`,
-      own: `workable.xml.gz.tmp-${process.pid}-0a0b0c`,
+      dead: `${P}${owner}-${dead}-a1b2c3`,
+      live: `${P}${owner}-${live}-d4e5f6`,
+      own: `${P}${owner}-${process.pid}-0a0b0c`,
+      foreignDead: `${P}${foreign}-${dead}-a1b2c3`,
+      legacy: `${P}${dead}`,
+      legacyRandom: `${P}${dead}-a1b2c3`,
     };
     for (const name of [...Object.values(names), 'workable.xml.gz', `other.tmp-${dead}`]) writeFileSync(join(dir, name), 'x');
-    reapAbandonedDownloads(dir, 'workable.xml.gz.tmp-', (pid) => pid === live);
+    const checked = [];
+    reapAbandonedDownloads(dir, P, { owner, isAlive: (pid) => { checked.push(pid); return pid === live; } });
     const left = readdirSync(dir).sort();
-    const expected = [`other.tmp-${dead}`, 'workable.xml.gz', names.live, names.own].sort();
+    const expected = [`other.tmp-${dead}`, 'workable.xml.gz', names.live, names.own, names.foreignDead, names.legacy, names.legacyRandom].sort();
     check(
       JSON.stringify(left) === JSON.stringify(expected),
       'an abandoned feed download is reclaimed; a live scan\'s staging file, this process\'s and the copy stay',
       JSON.stringify(left),
     );
-    reapAbandonedDownloads(join(dir, 'missing'), 'workable.xml.gz.tmp-');
+    check(
+      JSON.stringify(checked.sort()) === JSON.stringify([dead, live].sort()),
+      'only pids from this pid namespace are checked: a foreign or unmarked staging file\'s pid never is',
+      JSON.stringify(checked),
+    );
+    // A day without a write ends any staging file but this process's own.
+    const later = () => Date.now() + ABANDONED_STAGING_MS + 60_000;
+    reapAbandonedDownloads(dir, P, { owner, isAlive: () => true, now: later });
+    const afterDay = readdirSync(dir).sort();
+    check(
+      JSON.stringify(afterDay) === JSON.stringify([`other.tmp-${dead}`, 'workable.xml.gz', names.own].sort()),
+      'a staging file untouched for a day goes whoever made it; this process\'s own stays',
+      JSON.stringify(afterDay),
+    );
+    reapAbandonedDownloads(join(dir, 'missing'), P);
     pass('a missing cache folder is not an error');
+    // A path under a file (ENOTDIR) is no error either: the reaper is best effort.
+    reapAbandonedDownloads(join(dir, 'workable.xml.gz', 'sub'), P);
+    pass('a cache path that cannot be read is not an error');
     // The real liveness check fails closed: a pid process.kill cannot even take is kept.
-    const huge = 'workable.xml.gz.tmp-99999999999-a1b2c3';
+    const huge = `${P}${stagingOwner()}-99999999999-a1b2c3`;
     writeFileSync(join(dir, huge), 'x');
-    reapAbandonedDownloads(dir, 'workable.xml.gz.tmp-');
+    reapAbandonedDownloads(dir, P);
     check(readdirSync(dir).includes(huge), 'only ESRCH proves a process is gone: an unusable pid keeps its file');
+    check(/^[0-9a-f]{8}$/.test(stagingOwner()) && stagingOwner() === stagingOwner(), 'the pid namespace marker is 8 hex characters and stable');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -217,14 +241,14 @@ try {
   const linkParent = mkdtempSync(join(tmpdir(), 'co-workable-reap-link-'));
   const link = join(linkParent, 'cache');
   try {
-    const name = `workable.xml.gz.tmp-${process.pid + 3003}-a1b2c3`;
+    const name = `workable.xml.gz.tmp-${stagingOwner()}-${process.pid + 3003}-a1b2c3`;
     writeFileSync(join(real, name), 'x');
     let linked = true;
     try { symlinkSync(real, link, 'junction'); } catch { linked = false; }
     if (!linked) {
       pass('a symlinked cache folder is skipped (symlinks unavailable here)');
     } else {
-      reapAbandonedDownloads(link, 'workable.xml.gz.tmp-', () => false);
+      reapAbandonedDownloads(link, 'workable.xml.gz.tmp-', { isAlive: () => false, now: () => Date.now() + ABANDONED_STAGING_MS * 2 });
       check(existsSync(join(real, name)), 'a symlinked cache folder is skipped, its target untouched');
     }
   } finally {

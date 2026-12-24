@@ -409,8 +409,7 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /const savedRun = runSavedBoards\(filters, saved, onEvent, signal\)\.then\(\(run\) => \{\n    for \(const o of run\.offers\) emit\(o\);/, "saved-board offers go out when their scan finishes");
   assert.match(scan, /Promise\.all\(\[ats, savedRun\]\)/, "both sources run side by side");
   // A request the browser left stops the ATS children too, not only the saved-boards child.
-  assert.match(scan, /if \(!saved\?\.boards\.length\) return runDiscovery\(filters, onEvent, signal\);/);
-  assert.match(scan, /\}, signal\)\.catch\(/, "the combined run hands its signal to the ATS run");
+  assert.match(scan, /\}, signal, saved\)\.catch\(/, "the combined run hands its signal and its snapshot to the ATS run");
   assert.equal((scan.match(/roleTargets, signal\)/g) || []).length, 2, "every ATS child gets the signal");
   // stopChildOn's behaviour is tested in child-stop.test.mjs; each ATS child goes through it.
   assert.match(scan, /const guard = stopChildOn\(child, \{ timeoutMs, signal \}\);/);
@@ -430,7 +429,14 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   assert.match(scan, /tempPortals = writeTempPortals\(filters, saved\);/);
   // The copy holds the user's portals.yml entries; os.tmpdir() can be shared.
   const portals = readFileSync(join(SRC, "lib/core/portals.ts"), "utf8");
-  assert.match(portals, /saved \? savedBoardsPortalsYaml\(filters, saved\.boards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
+  assert.match(portals, /saved && boards \? savedBoardsPortalsYaml\(filters, saved\.boards\) : filters, \{ encoding: "utf8", mode: 0o600 \}\)/);
+  // The ATS scan beside the saved boards runs under the same snapshot's policy, never a re-read.
+  assert.match(scan, /const tempPortals = writeTempPortals\(filters, policyFrom \?\? undefined, \{ boards: false \}\);/);
+  assert.match(scan, /if \(!saved\?\.boards\.length\) return runDiscovery\(filters, onEvent, signal, saved\);/);
+  // A broken portals.yml is an error naming it; only a missing one is an empty snapshot.
+  const snapFn = portals.slice(portals.indexOf("export function readSavedBoardsSnapshot("), portals.indexOf("export function cleanupTempPortals("));
+  assert.match(snapFn, /if \(\(error as NodeJS\.ErrnoException\)\.code === "ENOENT"\) return \{ boards: \[\] \};\n    throw new Error\(`portals\.yml could not be read/);
+  assert.doesNotMatch(snapFn, /readYamlMapping/, "the snapshot never swallows a read or parse error");
   assert.match(portals, /if \(saved\) \{\n    if \(saved\.policyError\) throw new Error\(saved\.policyError\);\n    policy = saved\.policy;/, "with saved boards the policy is the snapshot's, never a second read");
   assert.match(portals, /reapAbandonedExploreFiles\(os\.tmpdir\(\)\);\n  const file = path\.join\(os\.tmpdir\(\), exploreTempName\(randomUUID\(\)\)\);/, "a crashed process's copy is reclaimed before each write");
   assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");

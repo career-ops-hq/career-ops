@@ -60,7 +60,8 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, readdirSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, readdirSync, readlinkSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { hostname } from 'os';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash, randomBytes } from 'crypto';
@@ -1075,36 +1076,70 @@ export function drainOrFailure(gzip, out) {
   });
 }
 
+/** A staging file no write has touched for this long belongs to no live
+ *  download, whoever made it: a download writes as it reads. */
+export const ABANDONED_STAGING_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The pid namespace this process's pids are numbered in, as a short hex marker:
+ * the host name plus, on Linux, the pid namespace's inode. A scan in a container
+ * that shares the cache folder with the host (a bind mount) gets a different
+ * marker, so neither judges the other's pids, which mean nothing across that
+ * boundary.
+ */
+export function stagingOwner() {
+  let ns = '';
+  try { ns = readlinkSync('/proc/self/ns/pid'); } catch { /* not Linux */ }
+  return createHash('sha256').update(`${hostname()}\0${ns}`).digest('hex').slice(0, 8);
+}
+
 /**
  * Remove the staging files of downloads whose process is gone. A scan stopped
  * mid-download (the web's SIGTERM on a retired or timed-out search, a SIGKILL,
  * a crash) exits without commit() or discard(), and each download stages under
- * its own name, so nothing else would ever reclaim its file. A file whose pid
- * is still running is another scan's live download and is left alone. Each
- * name is <prefix><pid>-<random>, so a later process that reuses a dead pid
- * stages under a name a delayed reaper never checked and cannot remove. A
- * symlinked folder is skipped: the cache never writes through one either.
+ * its own name, so nothing else would ever reclaim its file.
+ *
+ * Each name is <prefix><owner>-<pid>-<random>. The pid is checked only when
+ * <owner> is this process's own pid namespace (stagingOwner()): a pid from a
+ * container or another host sharing the folder cannot be checked here. A file
+ * whose pid still runs is another scan's live download and stays; a later
+ * process that reuses a dead pid stages under a name a delayed reaper never
+ * saw. Any staging file but this process's own, a foreign owner's and one
+ * from before the owner marker included, also goes once no write has touched
+ * it for ABANDONED_STAGING_MS.
+ * A symlinked folder is skipped: the cache never writes through one either.
+ * Best effort throughout: a folder or file it cannot read is left as it is.
  *
  * @param {string} dir
  * @param {string} prefix e.g. "workable.xml.gz.tmp-"
- * @param {(pid: number) => boolean} [isAlive]
+ * @param {{ isAlive?: (pid: number) => boolean, owner?: string, now?: () => number }} [opts]
  */
-export function reapAbandonedDownloads(dir, prefix, isAlive = processIsAlive) {
-  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+export function reapAbandonedDownloads(dir, prefix, { isAlive = processIsAlive, owner = stagingOwner(), now = Date.now } = {}) {
   let names;
   try {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return;
     names = readdirSync(dir);
   } catch {
     return;
   }
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
-    // <pid>-<random>, or a bare <pid> from before the random part.
-    const m = /^(\d+)(?:-[0-9a-f]+)?$/.exec(name.slice(prefix.length));
-    if (!m) continue;
-    const pid = Number(m[1]);
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue;
-    try { unlinkSync(path.join(dir, name)); } catch { /* already gone */ }
+    const file = path.join(dir, name);
+    const m = /^([0-9a-f]{8})-(\d+)-[0-9a-f]+$/.exec(name.slice(prefix.length));
+    const pid = m && m[1] === owner ? Number(m[2]) : null;
+    if (pid === process.pid) continue;
+    let abandoned = pid !== null && Number.isSafeInteger(pid) && pid > 0 && !isAlive(pid);
+    if (!abandoned) {
+      try {
+        const st = lstatSync(file);
+        abandoned = st.isFile() && now() - st.mtimeMs > ABANDONED_STAGING_MS;
+      } catch {
+        abandoned = false;
+      }
+    }
+    if (abandoned) {
+      try { unlinkSync(file); } catch { /* already gone */ }
+    }
   }
 }
 
@@ -1133,7 +1168,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
   const file = path.join(cacheDir, WORKABLE_FEED_CACHE_FILE);
   const metaFile = path.join(cacheDir, WORKABLE_FEED_META_FILE);
   // Unique per download, not only per process: see reapAbandonedDownloads().
-  const tmp = `${file}.tmp-${process.pid}-${stagingSuffix()}`;
+  const tmp = `${file}.tmp-${stagingOwner()}-${process.pid}-${stagingSuffix()}`;
   /** @type {'network' | 'cache' | 'stale-cache'} */
   let from = 'network';
   /** Last-Modified of the download in `tmp`, written beside the copy on commit(). */

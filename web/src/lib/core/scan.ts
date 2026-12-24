@@ -359,8 +359,10 @@ function runScanner(
 
 const NO_OUTPUT = "The scanner returned no readable output.";
 
-export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void, signal?: AbortSignal): Promise<DiscoveredOffer[]> {
-  const tempPortals = writeTempPortals(filters);
+export async function runDiscovery(filters: ExploreFilters, onEvent: (e: ScanEvent) => void, signal?: AbortSignal, policyFrom?: SavedBoardsSnapshot | null): Promise<DiscoveredOffer[]> {
+  // With Explore's snapshot, the ATS scan runs under the same workplace policy
+  // as the saved boards beside it, not a later re-read of portals.yml (#9444).
+  const tempPortals = writeTempPortals(filters, policyFrom ?? undefined, { boards: false });
   const ats = (filters.ats.length ? filters.ats : [...ATS_SOURCES]).filter((a) => (ATS_SOURCES as readonly string[]).includes(a));
   const useJson = scannerSupportsJson();
   // Read once per run: every child gets the same budget, and the copy quotes it
@@ -520,7 +522,7 @@ export async function runExploreDiscovery(
   onEvent: (e: ScanEvent) => void,
   { signal, saved = filters.savedBoards === false || !scannerListsOffers() ? null : readSavedBoardsSnapshot() }: { signal?: AbortSignal; saved?: SavedBoardsSnapshot | null } = {},
 ): Promise<DiscoveredOffer[]> {
-  if (!saved?.boards.length) return runDiscovery(filters, onEvent, signal);
+  if (!saved?.boards.length) return runDiscovery(filters, onEvent, signal, saved);
 
   const seen = new Set<string>();
   const offers: DiscoveredOffer[] = [];
@@ -538,7 +540,7 @@ export async function runExploreDiscovery(
     else if (e.kind === "summary") atsSummary = e;
     else if (e.kind === "error") atsError = e.message;
     else onEvent(e);
-  }, signal).catch((err: unknown) => {
+  }, signal, saved).catch((err: unknown) => {
     atsError = err instanceof Error ? err.message : "discovery failed";
     return [] as DiscoveredOffer[];
   });
