@@ -128,27 +128,45 @@ consent.code === 'redirected_to_landing'
   ? pass('"You need to sign a consent form" is not a sign-in prompt')
   : fail(`consent wording classified ${consent.result} (${consent.code})`);
 
-// A board's apply link hands the reader to the employer's own form (LaraJobs,
-// #8320). The id in the link is the board's, so its loss is not a closure.
+// A board's apply link hands the reader to the employer's own page (LaraJobs,
+// #8320). The id in the link is the board's, so its absence from the employer's
+// address is not a redirect off the posting, and the page is read as the
+// posting. An id can hold five digits in a row by chance, which the verifier
+// takes for a posting id; most hold none (0 of 4 on the board on 2026-12-24).
+// Both must read the same.
 const employerForm = 'Join Acme. Tell us about yourself. First name. Last name. Email. Upload your resume. Submit application. '.repeat(4);
+const digitRunAd = 'https://board.example.test/jobs/acme-php-developer-01m9012345dk6hyjydk6zfmzq1/apply';
+const plainAd = 'https://board.example.test/jobs/acme-php-developer-01m90yrgy8dk6hyjydk6zfmzq1/apply';
 const handoff = (extra) => classifyLiveness({
   status: 200,
-  requestedUrl: 'https://board.example.test/jobs/acme-php-developer-01m9012345dk6hyjydk6zfmzq1/apply',
+  requestedUrl: digitRunAd,
   finalUrl: 'https://careers.acme.test/openings/php',
   bodyText: employerForm,
   applyControls: ['Submit application'],
   expectedTitle: 'PHP Developer',
   ...extra,
 });
-const handedOff = handoff();
-handedOff.result === 'uncertain' && handedOff.code === 'redirected_off_posting'
-  ? pass('an apply link that lands on the employer\'s form, title unnamed -> uncertain, not expired')
-  : fail(`application handoff classified ${handedOff.result} (${handedOff.code})`);
+for (const [label, requestedUrl] of [['a digit run in its id', digitRunAd], ['no digit run in its id', plainAd]]) {
+  const open = handoff({ requestedUrl });
+  open.result === 'active' && open.code === 'apply_control_visible'
+    ? pass(`an apply link with ${label} that lands on the employer's page, title unnamed -> active`)
+    : fail(`application handoff (${label}) classified ${open.result} (${open.code})`);
 
-const handoffClosed = handoff({ bodyText: `${employerForm} This position has been filled.` });
-handoffClosed.result === 'expired' && handoffClosed.code === 'expired_body'
-  ? pass('a closure stated on the employer\'s page still expires the posting')
-  : fail(`closed handoff classified ${handoffClosed.result} (${handoffClosed.code})`);
+  const noControl = handoff({ requestedUrl, applyControls: [] });
+  noControl.result === 'uncertain' && noControl.code === 'no_apply_control'
+    ? pass(`an apply link with ${label} that lands on a page with no apply control -> uncertain, not expired`)
+    : fail(`handoff with no apply control (${label}) classified ${noControl.result} (${noControl.code})`);
+
+  const closed = handoff({ requestedUrl, bodyText: `${employerForm} This position has been filled.` });
+  closed.result === 'expired' && closed.code === 'expired_body'
+    ? pass(`an apply link with ${label}: a closure stated on the employer's page still expires the posting`)
+    : fail(`closed handoff (${label}) classified ${closed.result} (${closed.code})`);
+
+  const gone = handoff({ requestedUrl, status: 404, bodyText: 'Not found', applyControls: [] });
+  gone.result === 'expired' && gone.code === 'http_gone'
+    ? pass(`an apply link with ${label}: a 404 at the employer's address is a gone posting`)
+    : fail(`handoff to a 404 (${label}) classified ${gone.result} (${gone.code})`);
+}
 
 const backOnBoard = handoff({ finalUrl: 'https://board.example.test/', bodyText: landing });
 backOnBoard.result === 'expired' && backOnBoard.code === 'redirected_to_landing'

@@ -705,11 +705,12 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
 }
 
 // A job board's own apply link (/jobs/{slug}/apply) exists to send the reader
-// to the employer's application page on another site. That page's address
-// never carried the board's id and need not repeat the board's wording of the
-// title, so neither absence says the posting closed (LaraJobs, #8320). A
-// closed ad's link that 404s, or lands back on the board (its www host or
-// another of its subdomains included), is not a handoff.
+// to the employer's page for the job on another site. That page's address
+// never carried the board's id, so the id's absence there is not a redirect
+// off the posting: the page is read as the posting, like the landing page of
+// a link that carries no id at all (LaraJobs, #8320). A closed ad's link that
+// 404s, or lands back on the board (its www host or another of its subdomains
+// included), is not a handoff.
 export function applicationHandoff(requestedUrl, finalUrl) {
   try {
     const from = new URL(requestedUrl);
@@ -1016,7 +1017,9 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // (#9186) reads a reissued id for sign-in text but not for a sign-in URL
   // (#8427).
   const jobId = jobIdToken(requestedUrl);
-  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId));
+  // An application handoff never had the id to lose: see applicationHandoff.
+  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId))
+    && !applicationHandoff(requestedUrl, finalUrl);
   const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
   // A redirect that left the posting for a sign-in wall lost the id to
   // authentication, not to a closure, so the copy on that page is not this
@@ -1070,11 +1073,7 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
     // posting keeps its title, so a page that shows the title stays uncertain.
-    // An application handoff is the exception: the employer's form is where
-    // the link was meant to go, so it stays uncertain. A closure stated on
-    // that page was already read above.
-    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)
-      && !applicationHandoff(requestedUrl, finalUrl)) {
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
       return {
         result: 'expired',
         code: 'redirected_to_landing',
