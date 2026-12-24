@@ -29,20 +29,22 @@ function cell(v: unknown, max?: number): string {
 
 const TABLE_HEADER = "| num | appNum | date | company | role | channel | contact | notes |\n|---|---|---|---|---|---|---|---|\n";
 
-/** After a failed append: cut the log back to `before`, how it was read (null: no
- *  log). True when nothing of `text` is left. Only while the log is `before` plus
- *  the start of `text`, which is what this save leaves. Otherwise someone else
- *  changed the log, and cutting could take that with it. */
-function takeBack(file: string, before: Buffer | null, text: string): boolean {
-  const old = before ?? Buffer.alloc(0);
+/** After a failed append: cut the log back to `before`, how it was read. Only while
+ *  it is exactly `before` plus `piece`, the bytes this save wrote. Otherwise someone
+ *  else changed the log, and cutting could take that with it. The check and the cut
+ *  use one open file, so a log that is replaced in between is never cut. */
+function takeBack(file: string, before: Buffer, piece: Buffer): boolean {
   try {
-    const now = fs.readFileSync(file);
-    const whole = Buffer.concat([old, Buffer.from(text, "utf8")]);
-    if (now.length < old.length || !now.equals(whole.subarray(0, now.length))) return false;
-    if (now.length > old.length) fs.truncateSync(file, old.length);
-    return true;
-  } catch (e) {
-    return !before && (e as NodeJS.ErrnoException).code === "ENOENT";
+    const fd = fs.openSync(file, "r+");
+    try {
+      if (!fs.readFileSync(fd).equals(Buffer.concat([before, piece]))) return false;
+      fs.ftruncateSync(fd, before.length);
+      return true;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
   }
 }
 
@@ -50,11 +52,19 @@ function takeBack(file: string, before: Buffer | null, text: string): boolean {
  *  half a row, and logging again would add a second one. Never by replacing the
  *  file. modes/followup.md has the assistant add rows by hand without the lock,
  *  and a replacement would drop one written since the log was read. */
-function appendWhole(file: string, before: Buffer | null, text: string): void {
+function appendWhole(file: string, before: Buffer, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  // writeSync says how much it wrote; appendFileSync does not.
+  let written = 0;
   try {
-    fs.appendFileSync(file, text, "utf8");
+    const fd = fs.openSync(file, "a");
+    try {
+      while (written < bytes.length) written += fs.writeSync(fd, bytes, written);
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (cause) {
-    if (takeBack(file, before, text)) throw cause;
+    if (written === 0 || takeBack(file, before, bytes.subarray(0, written))) throw cause;
     const reason = cause instanceof Error ? cause.message : String(cause);
     throw new Error(`Check the end of the follow-up log before you try again. Saving failed (${reason}), and part of this row may be in it.`, { cause });
   }
@@ -110,13 +120,13 @@ export async function POST(req: Request) {
   try {
     return await withFollowupsWrite(file, () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      let current: Buffer | null = null;
+      let current = Buffer.alloc(0);
       try {
         current = fs.readFileSync(file);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
       }
-      const existing = current?.toString("utf8") ?? "";
+      const existing = current.toString("utf8");
 
       // Auto-increment num = max existing TABLE num + 1 (legacy bullets carry none).
       let maxNum = 0;

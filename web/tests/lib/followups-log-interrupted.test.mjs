@@ -61,13 +61,15 @@ function fixture(t) {
   return { folder, log: path.join(root, "data", "follow-ups.md") };
 }
 
+const diskFull = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+
 /** Fill the disk: the write that carries the new row stops after `keep` of its
  *  bytes, whichever way the route writes it. `before` and `after` are what someone
  *  else adds to the log around that write. */
 async function onFullDisk(t, keep, run, { before = () => {}, after = () => {} } = {}) {
-  const real = { writeFileSync: fs.writeFileSync, appendFileSync: fs.appendFileSync };
+  const real = { writeFileSync: fs.writeFileSync, appendFileSync: fs.appendFileSync, writeSync: fs.writeSync, closeSync: fs.closeSync };
   let full = false;
-  for (const name of Object.keys(real)) {
+  for (const name of ["writeFileSync", "appendFileSync"]) {
     t.mock.method(fs, name, (file, data, ...rest) => {
       const bytes = Buffer.from(data);
       const rowAt = bytes.indexOf("Fixture Labs");
@@ -77,9 +79,34 @@ async function onFullDisk(t, keep, run, { before = () => {}, after = () => {} } 
       before();
       real[name](file, bytes.subarray(0, keep(bytes, rowAt)), ...rest);
       after();
-      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      throw diskFull();
     });
   }
+  // writeSync reports a short write by its count, and only the next one fails.
+  // When everything was written, the error comes from closing the file.
+  let failing = null;
+  let whole = false;
+  t.mock.method(fs, "writeSync", (fd, data, ...rest) => {
+    if (fd === failing) throw diskFull();
+    const bytes = Buffer.from(data);
+    const rowAt = bytes.indexOf("Fixture Labs");
+    if (rowAt === -1 || full) return real.writeSync(fd, data, ...rest);
+    full = true;
+    before();
+    const part = bytes.subarray(0, keep(bytes, rowAt));
+    if (part.length) real.writeSync(fd, part);
+    after();
+    failing = fd;
+    whole = part.length === bytes.length;
+    if (!part.length) throw diskFull();
+    return part.length;
+  });
+  t.mock.method(fs, "closeSync", (fd) => {
+    real.closeSync(fd);
+    if (fd !== failing) return;
+    failing = null;
+    if (whole) throw diskFull();
+  });
   try {
     return await run();
   } finally {
@@ -141,13 +168,12 @@ test("a row added by hand while the save runs is kept", async (t) => {
   assert.equal(fs.readFileSync(log, "utf8"), `${EXISTING}${BY_HAND}| 2 ${NEW_ROW}`);
 });
 
-for (const [when, keep] of [["before", insideTheRow], ["after", insideTheRow], ["after, on a write that added nothing", () => 0]]) {
+for (const when of ["before", "after"]) {
   test(`a row added by hand during a failed save is kept (${when})`, async (t) => {
     const { log } = fixture(t);
     fs.writeFileSync(log, EXISTING);
     // The next write goes to the real file: `full` is set by then.
-    const add = () => fs.appendFileSync(log, BY_HAND);
-    const failed = await onFullDisk(t, keep, logFollowup, when === "before" ? { before: add } : { after: add });
+    const failed = await onFullDisk(t, insideTheRow, logFollowup, { [when]: () => fs.appendFileSync(log, BY_HAND) });
     assert.equal(failed.status, 500);
     // Not safe to simply try again: the page has to say so.
     assert.match((await failed.json()).error, /^Check the end of the follow-up log before you try again\..*ENOSPC/);
@@ -156,6 +182,41 @@ for (const [when, keep] of [["before", insideTheRow], ["after", insideTheRow], [
     assert.ok(left.includes(BY_HAND), "the row added by hand is gone");
   });
 }
+
+for (const [which, row] of [["another row", BY_HAND], ["the very same row", `| 2 ${NEW_ROW}`]]) {
+  test(`a save that wrote nothing leaves ${which} added by hand meanwhile`, async (t) => {
+    const { log } = fixture(t);
+    fs.writeFileSync(log, EXISTING);
+    const failed = await onFullDisk(t, () => 0, logFollowup, { after: () => fs.appendFileSync(log, row) });
+    assert.equal(failed.status, 500);
+    // Nothing of this save is in the log, so no warning about a leftover.
+    assert.doesNotMatch((await failed.json()).error, /Check the end/);
+    assert.equal(fs.readFileSync(log, "utf8"), `${EXISTING}${row}`);
+  });
+}
+
+test("a log that is replaced right before the cut keeps everything in the new file", {
+  skip: process.platform === "win32" && "an open file can't be replaced",
+}, async (t) => {
+  const { log } = fixture(t);
+  fs.writeFileSync(log, EXISTING);
+  const newer = `${EXISTING}${BY_HAND}`;
+  let replaced = false;
+  for (const name of ["truncateSync", "ftruncateSync"]) {
+    const real = fs[name];
+    t.mock.method(fs, name, (...args) => {
+      if (!replaced) {
+        replaced = true;
+        fs.writeFileSync(`${log}.new`, newer);
+        fs.renameSync(`${log}.new`, log);
+      }
+      return real(...args);
+    });
+  }
+  assert.equal((await onFullDisk(t, insideTheRow, logFollowup)).status, 500);
+  assert.ok(replaced, "the log was never replaced");
+  assert.equal(fs.readFileSync(log, "utf8"), newer);
+});
 
 test("a log replaced by a shorter one during a failed save is left alone", async (t) => {
   const { log } = fixture(t);
@@ -170,9 +231,11 @@ test("a log replaced by a shorter one during a failed save is left alone", async
 test("a half row that cannot be taken back out is reported", async (t) => {
   const { log } = fixture(t);
   fs.writeFileSync(log, EXISTING);
-  t.mock.method(fs, "truncateSync", () => {
-    throw Object.assign(new Error("EIO: i/o error, ftruncate"), { code: "EIO" });
-  });
+  for (const name of ["truncateSync", "ftruncateSync"]) {
+    t.mock.method(fs, name, () => {
+      throw Object.assign(new Error("EIO: i/o error, ftruncate"), { code: "EIO" });
+    });
+  }
   const failed = await onFullDisk(t, insideTheRow, logFollowup);
   assert.equal(failed.status, 500);
   assert.match((await failed.json()).error, /^Check the end of the follow-up log before you try again\..*ENOSPC/);
