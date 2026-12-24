@@ -1314,7 +1314,9 @@ goes to Skip, because it shares only "engineer", just like `Sales Engineer`. Add
 the title variants you want to `target_roles` in your profile.
 
 Any location that says "remote" counts as a fit, including `Remote - Germany` when
-you live elsewhere, so check eligibility before evaluating.
+you live elsewhere, so check eligibility before evaluating. "Non-remote" and "not
+remote" do not. A two-letter code in `candidate.location`, such as the `CA` of
+`San Francisco, CA`, is not matched: set `location.country` to match a whole country.
 
 `data/shortlist.md` is rewritten on every successful run and safe to delete. An
 error leaves the previous one in place, and so does a missing pipeline file, which

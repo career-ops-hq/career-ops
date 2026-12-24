@@ -132,8 +132,9 @@ export function loadTargets(profile) {
 
 /**
  * Location needles from the profile: location.city, location.country, and the
- * comma-separated parts of candidate.location. Matched with word boundaries so
- * short needles like "CA" never fire inside "Barcelona".
+ * comma-separated parts of candidate.location, minus two-letter codes there: the
+ * "CA" of "San Francisco, CA" is also Canada, and "IN" is a word. Matched with
+ * word boundaries so a short country like "US" never fires inside "Austin".
  *
  * @param {object} profile - Parsed config/profile.yml.
  * @returns {RegExp[]} Case-insensitive word-bounded matchers.
@@ -142,7 +143,7 @@ export function loadLocationNeedles(profile) {
   const raw = [
     profile?.location?.city,
     profile?.location?.country,
-    ...String(profile?.candidate?.location ?? '').split(','),
+    ...String(profile?.candidate?.location ?? '').split(',').filter(part => !/^[a-z]{2}$/i.test(part.trim())),
   ];
   const needles = new Set();
   for (const part of raw) {
@@ -203,6 +204,7 @@ export function matchTitle(title, targets) {
 }
 
 const REMOTE_RE = /\b(remote|anywhere|worldwide|distributed|wfh)\b|work from home/i;
+const NOT_REMOTE_RE = /\b(?:non|not|no)[\s-]+remote\b/gi;
 
 /**
  * Assess a posting location against the profile needles. Remote always fits,
@@ -216,7 +218,7 @@ const REMOTE_RE = /\b(remote|anywhere|worldwide|distributed|wfh)\b|work from hom
 export function assessLocation(location, needles) {
   const label = String(location ?? '').trim();
   if (!label) return { status: 'unknown', label };
-  if (REMOTE_RE.test(label)) return { status: 'fit', label };
+  if (REMOTE_RE.test(label.replace(NOT_REMOTE_RE, ''))) return { status: 'fit', label };
   if (needles.some(re => re.test(label))) return { status: 'fit', label };
   return { status: 'mismatch', label };
 }

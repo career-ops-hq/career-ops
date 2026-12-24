@@ -229,6 +229,19 @@ eq('other city is a mismatch', assessLocation('Berlin, Germany', needles).status
 // Word-boundary matching: "CA" must not fire inside "Barcelona".
 eq('short needles do not fire mid-word', assessLocation('Barcelona, Spain', needles).status, 'mismatch');
 
+for (const label of ['Berlin, Germany (non-remote)', 'Not remote, Berlin', 'Berlin, no remote']) {
+  eq(`"${label}" is not remote`, assessLocation(label, needles).status, 'mismatch');
+}
+eq('a non-remote posting in the home city fits', assessLocation('San Francisco (non-remote)', needles).status, 'fit');
+
+// "CA" is California and Canada, "IN" is Indiana and a word.
+const placeNeedles = location => loadLocationNeedles({ candidate: { location } });
+eq('a state code is not a location fit', assessLocation('Toronto, ON, CA', placeNeedles('San Francisco, CA')).status, 'mismatch');
+eq('a state code that is a word is not a location fit', assessLocation('Hybrid in London', placeNeedles('Indianapolis, IN')).status, 'mismatch');
+eq('the city beside a state code still fits', assessLocation('Indianapolis, IN', placeNeedles('Indianapolis, IN')).status, 'fit');
+eq('a two-letter location.country still fits', assessLocation('Austin, US', loadLocationNeedles({ location: { country: 'US' } })).status, 'fit');
+eq('a two-character city that is not a code still fits', assessLocation('東京', placeNeedles('東京, 日本')).status, 'fit');
+
 eq('a place that starts with a non-ASCII letter still matches',
   assessLocation('Łódź, Poland', loadLocationNeedles({ location: { city: 'Łódź' } })).status, 'fit');
 
