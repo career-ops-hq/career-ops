@@ -140,7 +140,7 @@ const LAST_DATE_CLAIM_RE = new RegExp(
 // before the date is read, so the date behind it is read (CodeRabbit on #8960).
 const CONTINUATION_RE = /^\s*\(?\s*(?:to\s+(?:apply|submit|register|enter|send)|for\s+(?:applications?|submissions?|entries|roles?|consideration))\s*\)?/i;
 const LEAD_IN_RE = new RegExp(
-  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)\\s+)*'
+  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)(?:\\s*:\\s*|\\s+))*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
   'i',
 );
@@ -237,7 +237,9 @@ function extensionDate(text, today) {
     const sentence = before.slice(breaks[breaks.length - 1] + 1) + cue[0];
     if (!CROSS_SENTENCE_SUBJECT_RE.test(sentence)) return null;
   }
-  const read = readDate(text.slice(cue.index + cue[0].length), today);
+  // The announced date takes the same lead-in as a stated one: "extended to
+  // Thu, Nov 5", "new deadline is 2026-11-05", "extended until: 2026-11-05".
+  const read = readDate(text.slice(cue.index + cue[0].length).replace(LEAD_IN_RE, ''), today);
   return read && read.date ? read : null;
 }
 

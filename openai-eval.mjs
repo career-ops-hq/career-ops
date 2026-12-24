@@ -3,9 +3,9 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Together, Groq, DeepSeek, Zhipu GLM,
- * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, llama.cpp,
- * vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
+ * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
+ * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
  * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
  * market layers language.modes_dir selects, via lib/eval-mode-files.mjs), reads the
@@ -143,6 +143,7 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     Hopscotch:   --url https://api.hopscotchlabs.ai/v1  --model z-ai/glm-5.3
     AtmoRouter:  --url https://atmorouter.dev/v1       --model zai/glm-5.3
     BullModel:   --url https://api.bullmodel.com/v1         --model deepseek-v4.1-flash
+    Fluence Inference: --url https://api.fluence.cloud/v1  --model deepseek/deepseek-v4.1-flash
     Together:    --url https://api.together.xyz/v1     --model meta-llama/Llama-3.3-70B-Instruct-Turbo
     Groq:        --url https://api.groq.com/openai/v1  --model llama-3.3-70b-versatile
     DeepSeek:    --url https://api.deepseek.com/v1     --model deepseek-chat

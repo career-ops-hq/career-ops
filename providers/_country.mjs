@@ -10,6 +10,7 @@
 // location-normalize.mjs imports this module too. Its table is read only
 // inside functions (usStateName below), so either module can load first.
 import { USPS_STATES } from '../lib/location-normalize.mjs';
+import { locationNameVariants } from './_location-names.mjs';
 
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
 
@@ -473,10 +474,14 @@ const AMBIGUOUS_CITIES = [['GB', 'london'], ['FR', 'paris'], ['IE', 'dublin'], [
   .map(([codes, name]) => ({ codes: codes.split(' '), match: word(name) }));
 const PLACES = [...COUNTRY_NAMES, ...COUNTRY_ALIASES].map(c => ({ codes: [c.code], match: c.match }))
   .concat(PLACE_ALIASES.map(([code, name]) => ({ codes: [code], match: word(name) })));
+// A country's well-known cities in every spelling boards print, as a pattern:
+// "Muenchen" and "Munchen" are Munich too.
+const citySpellings = (code) => [...new Set(PLACE_ALIASES.filter(([c]) => c === code)
+  .flatMap(([, name]) => locationNameVariants(name)).map(name => escape(fold(name))))].join('|');
 // Per country code, its known cities followed right there by that code: "Pune, IN",
 // "pune in". In "Pune or Indianapolis, IN" the IN belongs to Indianapolis.
 const CITY_BEFORE_OWN_CODE = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
-  const cities = PLACE_ALIASES.filter(([c]) => c === code).map(([, name]) => escape(name)).join('|');
+  const cities = citySpellings(code);
   const own = `(?:\\s*,\\s*|\\s+)${code.toLowerCase()}(?![\\p{L}\\p{N}])`;
   return [code, new RegExp(`(?<![\\p{L}\\p{N}])(${cities})(?:${own})+`, 'gu')];
 }));
@@ -501,6 +506,112 @@ export function withoutCityCountryCode(location, code) {
   const text = fold(location);
   const rest = text.replace(pairs, '$1');
   return rest === text ? location : rest;
+}
+
+/**
+ * Two-letter codes of the countries the places in a location end in: a
+ * three-letter code ("Ottawa, ON, CAN"), a country slot ("Bengaluru, KA, IN",
+ * see countrySlot), a city's country code ("Paris, FR", see cityCountryCode) or
+ * a well-known city's own code ("Pune, IN"). A location
+ * names a country this way without writing its name, so a location_filter
+ * entry that names the country ("India") is read against these. A US state
+ * code is no country here: "Dublin, OH", "Indianapolis, IN" and "Austin TX,
+ * US" give nothing but the US.
+ *
+ * A slot that is also a US state code (IN, CA, DE, IL) counts only with more
+ * evidence in the same place, because US boards list places with commas too:
+ * "Seattle, WA, San Francisco, CA" and "Chicago, Cook County, IL" are no
+ * country. The evidence is a region code right before the slot that is no US
+ * state's and is one of that country's regions ("Toronto, ON, CA", "München,
+ * BY, DE"; SLOT_REGIONS), or a well-known city of that country ("Chennai, TN, IN").
+ * @param {unknown} location
+ * @returns {string[]}
+ */
+// Per country code, its well-known cities anywhere in a place: "chennai, tn" for IN.
+const CITIES_OF_COUNTRY = new Map([...new Set(PLACE_ALIASES.map(([code]) => code))].map((code) => {
+  const cities = citySpellings(code);
+  return [code, new RegExp(`(?<![\\p{L}\\p{N}])(?:${cities})(?![\\p{L}\\p{N}])`, 'u')];
+}));
+// Region codes that boards print before a slot that is also a US state code, and
+// that are no US code themselves ("Toronto, ON, CA", "München, BY, DE",
+// "Bengaluru, KA, IN"). DC, US and SF are not here: "Remote - NY, DC, CA" is US.
+const SLOT_REGIONS = new Map(Object.entries({
+  CA: 'ab bc mb nb nl ns nt nu on pe qc sk yt',
+  DE: 'bw by be bb hb hh he mv ni nw rp sl sn st sh th',
+  IN: 'an ap br cg ch dl dn gj hp hr jh jk ka kl ld mh ml mz od pb py rj sk tg ts tr up uk wb',
+}).map(([country, regions]) => [country, new Set(regions.split(' '))]));
+// A part that is only a postcode: digits ("600001", "560 001"), or the Canadian
+// ("M5V 2T6") or British ("SW1A 1AA") shape.
+const POSTCODE_PART = /^\s*(?:\d[\d -]{2,9}|[a-z]\d[a-z] ?\d[a-z]\d|[a-z]{1,2}\d[a-z\d]? ?\d[a-z]{2})\s*$/i;
+function foreignSlotEvidence(slot, code) {
+  // Work-mode words come off each part before the postcode test, so "600001
+  // (Hybrid)" is a postcode too; the city test reads the part as written.
+  const head = slot.head.split(',').filter((part) => {
+    const bare = withoutWorkModeWords(part);
+    return bare && !POSTCODE_PART.test(bare);
+  });
+  const region = withoutWorkModeWords(head.at(-1) ?? '');
+  if (SLOT_REGIONS.get(code)?.has(region)) return true;
+  // A US state right before the slot names a US city, "Vancouver, WA, 98660, CA" or "Vancouver, Washington, CA",
+  // unless the slot's country has that region too: "Chennai, TN, IN" is Tamil Nadu.
+  if (USPS_STATE_CODES.has(region) && !REGIONS_LIKE_US_STATES.get(code)?.has(region)) return false;
+  if (usStateName(region)) return false;
+  // Only the address the slot ends: the city and its region, the two parts
+  // before the code once a postcode is set aside. "Vancouver, WA, San
+  // Francisco, CA" names a US Vancouver; "Chennai, TN, 600001, IN" names Chennai.
+  return CITIES_OF_COUNTRY.get(code)?.test(fold(head.slice(-2).join(','))) ?? false;
+}
+// The country of a place that is only a city and a code: "Paris, FR", "Dublin, IE",
+// "London, UK". A US state code is the state here ("Indianapolis, IN"), and a code
+// that is also a region is read only when it is clearly the country. "St. John's, NL"
+// and "Adelaide, SA" are how Canadian and Australian places are written, so NL, PE,
+// SK and SA name no country; "Berlin, BE" is the city's own state, not Belgium. A
+// known city's own code ("Amsterdam, NL") is read by CITY_BEFORE_OWN_CODE.
+// A work mode can stand for the city ("Remote, FR"), except after a dash, where the
+// code belongs to the country before it: "Australia - Remote, VC" is Victoria.
+// "Remote, US" is left to scan.mjs, which reads it with the posting's work mode.
+function cityCountryCode(segment, afterDash) {
+  const written = segment.split(',');
+  const parts = written.filter((part) => withoutWorkModeWords(part));
+  const workModeOnly = parts.length === 1 && withoutWorkModeWords(written[0]) === '' && written[0].trim() !== '';
+  if (parts.length !== 2 && (!workModeOnly || afterDash)) return '';
+  const token = withoutWorkModeWords(parts.at(-1));
+  if (!/^[a-z]{2}$/.test(token) || USPS_STATE_CODES.has(token)) return '';
+  const code = token === 'uk' ? 'GB' : token.toUpperCase();
+  if (!isAssignedCountryCode(code) || SLOT_REGIONS.get('CA').has(token) || token === 'sa') return '';
+  if (workModeOnly) return code === 'US' ? '' : code;
+  const city = fold(parts[0]);
+  for (const [country, regions] of SLOT_REGIONS) {
+    if (regions.has(token) && (CITIES_OF_COUNTRY.get(country).test(city)
+      || AMBIGUOUS_CITIES.some(c => c.codes.includes(country) && c.match.test(city)))) return '';
+  }
+  return code;
+}
+export function placeCountryCodes(location) {
+  if (typeof location !== 'string') return [];
+  const codes = new Set(trailingCountryCodes(location));
+  // A spaced dash between two addresses ends a place, as in REGION_BEFORE_COUNTRY:
+  // "Toronto, ON, CA - Austin, TX" is two places, and "Toronto, ON, CA - Hybrid"
+  // keeps its slot in the first.
+  const pieces = location.split(/([;·|/]|\s(?:or|and|&)\s|\s[–—-]\s)/);
+  for (let i = 0; i < pieces.length; i += 2) {
+    const segment = pieces[i];
+    const slot = countrySlot(segment);
+    if (!slot) {
+      const code = cityCountryCode(segment, /[–—-]/.test(pieces[i - 1] ?? ''));
+      if (code) codes.add(code);
+      continue;
+    }
+    const code = slot.code === 'uk' ? 'GB' : slot.code.toUpperCase();
+    if (!isAssignedCountryCode(code)) continue;
+    if (USPS_STATE_CODES.has(slot.code) && !foreignSlotEvidence(slot, code)) continue;
+    codes.add(code);
+  }
+  const text = fold(location);
+  for (const [code, cities] of CITY_BEFORE_OWN_CODE) {
+    if (text.search(cities) !== -1) codes.add(code);
+  }
+  return [...codes];
 }
 // "MI, Italy" or "WA 6000, Australia" at the end of a place: a two-letter region, its
 // postcode if there is one, and the country after it, up to the next separator. A "/"
@@ -594,6 +705,52 @@ export function withUsStateComma(hint) {
     USPS_STATE_CODES.has(code) && !isAssignedCountryCode(code.toUpperCase()) ? `${head}, ${code}` : whole);
 }
 
+// What is left of a place part once its work mode goes: "IN (Remote)" is "in", "Hybrid" is "".
+const withoutWorkModeWords = (part) => stripWorkMode(fold(part)).replace(/[()[\]|/-]+/g, ' ').trim();
+
+/**
+ * The country code that ends one place, and the text before it. Several ISO
+ * codes are also USPS codes, so "Bengaluru, Karnataka, IN" must not read as
+ * Indiana nor "Toronto, ON, CA" as California. A two-letter last part with two
+ * or more parts before it is the country slot, unless it is a US state code that
+ * is no country's ("Downtown, Austin, TX") or DC. So is the last part of "Austin TX, US" or "Perth WA, AU", where a state
+ * code ends the city part. "Dublin, OH" and "Santa Fe, NM" end in their state.
+ * "LA, CA" is two state codes, and "Brooklyn, NY, NY" writes the state twice,
+ * so neither has a slot. A part that is only a work mode names no place and is
+ * not counted, wherever it stands: "Bengaluru, KA, IN, Remote" and "Toronto,
+ * ON, CA (Hybrid)" keep their slot, and "Remote, Los Angeles, CA" has none.
+ * @param {string} place - one place, any case
+ * @returns {{code: string, head: string} | null} the code in lower case and
+ *   the place before it, or null when the place has no country slot
+ */
+export function countrySlot(place) {
+  const text = String(place);
+  if (!text.includes(',')) return null;
+  // scan.mjs asks once per place for each of ~50 state codes: keep recent answers.
+  if (COUNTRY_SLOTS.has(text)) return COUNTRY_SLOTS.get(text);
+  if (COUNTRY_SLOTS.size >= 2000) COUNTRY_SLOTS.clear();
+  const slot = readCountrySlot(text);
+  COUNTRY_SLOTS.set(text, slot);
+  return slot;
+}
+const COUNTRY_SLOTS = new Map();
+// A US state code that is no country's ("Downtown, Austin, TX"), and DC: such a
+// last part is the state. Any other code stays a slot, assigned or not ("Modena,
+// MO, EU"), so it never lends its region a US state.
+const US_ONLY_CODES = new Set([...USPS_STATE_CODES, 'dc'].filter(code => !isAssignedCountryCode(code.toUpperCase())));
+function readCountrySlot(place) {
+  const parts = place.split(',').filter((part) => withoutWorkModeWords(part));
+  const code = parts.length >= 2 ? withoutWorkModeWords(parts.at(-1)) : '';
+  if (!/^\p{L}{2}$/u.test(code) || US_ONLY_CODES.has(code)) return null;
+  if (parts.length === 2) {
+    const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
+    if (!cityTail || !USPS_STATE_CODES.has(cityTail[1].toLowerCase()) || USPS_STATE_CODES.has(code)) return null;
+  } else if (USPS_STATE_CODES.has(code) && parts.at(-2).trim().toLowerCase() === code) {
+    return null;
+  }
+  return Object.freeze({ code, head: parts.slice(0, -1).join(',') });
+}
+
 /**
  * @param {unknown} location
  * @param {Set<string>} home ISO codes from homeCountryCodes
@@ -612,6 +769,48 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     if (GEORGIA.test(segment)) named.push(['GE', 'US']);
     const part = segment.replace(US_STATE_NAMES_WITH_COUNTRY_WORD, ' ');
     const ownRegions = withoutForeignRegionCode(part);
+    // "Toronto, ON, CA" ends in its country, so its CA is Canada. The slot and
+    // the region code before it ("Madrid, MD, ES", "Madrid, MD - Remote, ES")
+    // are no US state, and the city is no other country's ("London, ON, CA" is
+    // not England). Places joined by "or", "and" or "&" are read one by one, so
+    // the CA in "Toronto, Canada or San Francisco, CA" stays California. A known
+    // city's own code goes first, as scan.mjs does: in "Pune, IN or
+    // Indianapolis, IN" the last IN is Indiana's.
+    // Separators are kept, so the rest of the text reads as it did.
+    const pieces = part.split(/([·|/]|\s(?:or|and|&)\s)/);
+    const cityPieces = [...pieces];
+    for (let i = 0; i < pieces.length; i += 2) {
+      const place = pieces[i];
+      const slot = countrySlot(place);
+      if (!slot || slot.code === 'us' || !countrySlot(withoutCityCountryCode(place, slot.code))) continue;
+      const code = isoCountryCode(slot.code);
+      pieces[i] = stripWorkMode(slot.head).replace(/[\s()[\]\u2013\u2014-]+$/u, '').replace(/,\s*\p{L}{2}\s*$/u, '');
+      // An unresolved code ("Berlin, BE, EU") names no country, so its city still
+      // counts. A resolved one rules out the city it ends, not a place before a
+      // spaced dash ("London - Paris, Île-de-France, FR"). Without a dash every
+      // part before it is the same address ("London, Middlesex County, ON, CA").
+      // A dash before a work mode ("Madrid, MD - Remote, ES") is no boundary, and
+      // nor is one between a region code and a country, which restates the
+      // address ("London, ON - Canada, Ontario, CA"). Otherwise a country with
+      // more parts is a second place ("London, Greater London - Singapore,
+      // Central Region, SG").
+      if (!code) continue;
+      named.push([code]);
+      const before = [...slot.head.matchAll(/\s-\s/g)]
+        .filter((m) => {
+          const rest = slot.head.slice(m.index + m[0].length).split(/\s-\s/)[0];
+          const first = rest.split(',')[0];
+          if (!withoutWorkModeWords(first)) return false;
+          if (!countryOnlyPiece(first)) return true;
+          if (rest === first) return false;
+          const prefix = slot.head.slice(0, m.index).split(',').map(withoutWorkModeWords).filter(Boolean);
+          const region = prefix.length >= 2 && /^\p{L}{2}$/u.test(prefix.at(-1)) ? prefix.at(-1) : '';
+          return !region || countryOnlyPiece(region);
+        }).at(-1);
+      cityPieces[i] = before ? slot.head.slice(0, before.index) : '';
+    }
+    const stateText = pieces.join('');
+    const stateRegions = withoutForeignRegionCode(stateText);
     // After a foreign region, "aus" in lower case is a country code too.
     if (ownRegions !== part) named.push(...trailingCountryCodes(part.toUpperCase()).map(code => [code]));
     named.push(...PLACES.filter(p => p.match.test(part)).map(p => p.codes));
@@ -622,11 +821,11 @@ export function namesPlaceOutsideHome(location, home, namesUsState = false) {
     if (loneCode) named.push(USPS_STATE_CODES.has(lone) ? [loneCode, 'US'] : [loneCode]);
     // "Bremen, DE" stays Germany for a German home; elsewhere ", DE" is Delaware.
     const usStateCode = [...USPS_STATE_CODES].some(code => !home.has(isoCountryCode(code))
-      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(ownRegions, code)));
+      && new RegExp(`,\\s*${code}(?![\\p{L}\\p{N}])`, 'u').test(withoutCityCountryCode(stateRegions, code)));
     const usState = typeof namesUsState === 'function' ? namesUsState(segment) : namesUsState;
     if (usState || usStateCode || US_MARKER.test(part)) named.push(['US']);
     else {
-      const cities = withoutForeignRegionCities(part);
+      const cities = withoutForeignRegionCities(cityPieces.join(''));
       named.push(...AMBIGUOUS_CITIES.filter(p => p.match.test(cities)).map(p => p.codes));
     }
   }

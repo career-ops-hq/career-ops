@@ -12849,10 +12849,10 @@ try {
 // re-reserved after its stale sentinel was collected. Before #8091 the tier
 // then overwrote the row's score, date, report and notes while keeping its
 // title, so the result looked like a re-evaluation of a req the user never
-// re-evaluated. The tier now requires the same corroboration the fuzzy tier
-// asks for — a fuzzy title match, plus the cross-board seniority check when
-// the URLs sit on different boards — and otherwise appends the row: a visible
-// duplicate the user can merge beats a silent overwrite.
+// re-evaluated. The tier now runs the fuzzy tier's own test (a fuzzy title
+// match, the cross-board seniority check when the URLs sit on different
+// boards, and that tier's Via and req-number guards) and otherwise appends
+// the row: a visible duplicate the user can merge beats a silent overwrite.
 console.log('\n🧪 Testing merge-tracker tier-2 (entry num) collision appends...');
 try {
   const { roleFuzzyMatch } = await import(pathToFileURL(join(ROOT, 'role-matcher.mjs')).href);
