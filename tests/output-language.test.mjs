@@ -94,6 +94,25 @@ const jdLanguageRules = listTree(modesDir, { match: /\.md$/ })
   .map(rel);
 check(jdLanguageRules.length === 0, `no mode tells the agent to write in the JD's language${jdLanguageRules.length ? `: ${jdLanguageRules.join(', ')}` : ''}`);
 
+// Two rules of the same lists still said something else (#9454): mode _shared.md
+// rule 8 asked for "Native tech English" while rule 6 above it asked for
+// {language.output}, and modes/email.md's Language section followed the JD
+// ("Match the JD/report language", "If the JD is Chinese, use Simplified
+// Chinese") instead of the router's authoritative language.output.
+const OLD_ENGLISH_RULE_8 = /^8\..*Native tech English/m;
+const englishRule8 = listTree(modesDir, { match: /\.md$/ })
+  .filter((path) => OLD_ENGLISH_RULE_8.test(readFileSync(path, 'utf-8')))
+  .map(rel);
+check(englishRule8.length === 0, `no mode's rule 8 asks for English only${englishRule8.length ? `: ${englishRule8.join(', ')}` : ''}`);
+const baseShared = readFileSync(join(modesDir, '_shared.md'), 'utf-8');
+check(/^8\. .*\{language\.output\}.*rule 6/m.test(baseShared), "modes/_shared.md rule 8 defers to rule 6's {language.output}");
+const emailMode = readFileSync(join(modesDir, 'email.md'), 'utf-8');
+check(emailMode.includes('labels and preference line into `language.output`'), 'localize contact labels and preference');
+const trEmail = readFileSync(join(modesDir, 'tr', 'email.md'), 'utf-8');
+check(trEmail.includes('etiketleri ve tercih satırını `language.output`'), 'localize Turkish contact labels and preference');
+check(emailMode.includes('`language.output` from `config/profile.yml`'), 'modes/email.md writes the email in language.output');
+check(!/Match the JD\/report language|use Simplified Chinese/.test(emailMode), 'modes/email.md no longer follows the JD/report language for the email');
+
 // ── language.modes_dir as a list (#3793) ─────────────────────────────────
 //
 // A candidate running parallel campaigns in more than one market at once
