@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { cleanFullScan } from "../../src/lib/scheduled-full-scan.mjs";
+import { cleanFullScan, HISTORY_ONLY_VENDORS, SWEEP_VENDORS } from "../../src/lib/scheduled-full-scan.mjs";
+import { SOURCES } from "../../../scan-ats-full.mjs";
+import { KNOWN_ATS_VENDORS } from "../../../ats-vendor.mjs";
 import { buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
 
 const JOB_ID = "00000000-0000-4000-8000-000000000001";
@@ -71,4 +73,19 @@ test("executeJob hands the engine the sweep flags with the digest under the data
 test("vendor lists reject non-string entries", () => {
   assert.throws(() => cleanFullScan({ vendors: [null] }), /Invalid vendor list/);
   assert.throws(() => cleanFullScan({ skipVendors: ["lever", 5] }), /Invalid skipped vendor list/);
+});
+
+test("vendor names must be ones the sweep accepts", () => {
+  assert.throws(() => cleanFullScan({ vendors: ["foo"] }), /Invalid vendor list/);
+  assert.throws(() => cleanFullScan({ vendors: ["hibob"] }), /Invalid vendor list/);
+  assert.throws(() => cleanFullScan({ skipVendors: ["foo"] }), /Invalid skipped vendor list/);
+  assert.deepEqual(cleanFullScan({ skipVendors: ["hibob"] }).skipVendors, ["hibob"]);
+});
+
+test("mirrored vendor names match the sweep's own sets", () => {
+  assert.deepEqual([...SWEEP_VENDORS].sort(), Object.keys(SOURCES).sort());
+  assert.deepEqual(
+    [...new Set([...SWEEP_VENDORS, ...HISTORY_ONLY_VENDORS])].sort(),
+    [...new Set([...Object.keys(SOURCES), ...KNOWN_ATS_VENDORS])].sort(),
+  );
 });

@@ -1,11 +1,25 @@
 import path from "node:path";
 
-const VENDOR_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+// Mirrors of the engine's SOURCES keys and of the KNOWN_ATS_VENDORS names it
+// has no directory for; a parity test holds them equal. `--vendors` takes only
+// the first set here (no --history-seeds), `--skip-vendors` takes both.
+export const SWEEP_VENDORS = ["greenhouse", "lever", "ashby", "workday", "icims", "bamboohr", "paylocity", "join", "workable"];
+export const HISTORY_ONLY_VENDORS = [
+  "successfactors", "dayforce", "ultipro", "taleo", "hibob", "smartrecruiters",
+  "csod", "hirehive", "talentlink", "oraclecloud", "adp-workforcenow", "applicantpro",
+  "breezy", "comeet", "gem", "homerun", "jazzhr", "jobvite",
+  "keka", "mokahr", "personio", "pinpoint", "polymer", "prevueaps",
+  "recruitee", "rippling", "schoolspring", "taleez", "teamtailor", "trakstar",
+  "turbohire", "applitrack", "avature", "careerpuck", "clearcompany", "deel",
+  "dover", "kula", "manatal", "notion", "softgarden", "collage",
+  "darwinbox", "eightfold", "hiringroom", "inhire", "inrecruiting", "paycom",
+  "peopleforce", "velorahr", "zoho-recruit", "varbi", "adp-myjobs",
+];
 
-function cleanVendorList(value, label) {
+function cleanVendorList(value, label, accepted) {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error(`Invalid ${label}.`);
   const names = [...new Set(value.map((item) => item.trim().toLowerCase()))].filter(Boolean);
-  if (names.length > 20 || names.some((name) => !VENDOR_RE.test(name))) throw new Error(`Invalid ${label}.`);
+  if (names.length > 20 || names.some((name) => !accepted.includes(name))) throw new Error(`Invalid ${label}.`);
   return names;
 }
 
@@ -22,8 +36,8 @@ export function cleanFullScan(raw, base) {
   if (raw === undefined) return base;
   if (raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid full scan options.");
-  const vendors = raw.vendors === undefined ? [] : cleanVendorList(raw.vendors, "vendor list");
-  const skipVendors = raw.skipVendors === undefined ? [] : cleanVendorList(raw.skipVendors, "skipped vendor list");
+  const vendors = raw.vendors === undefined ? [] : cleanVendorList(raw.vendors, "vendor list", SWEEP_VENDORS);
+  const skipVendors = raw.skipVendors === undefined ? [] : cleanVendorList(raw.skipVendors, "skipped vendor list", [...SWEEP_VENDORS, ...HISTORY_ONLY_VENDORS]);
   return {
     ...(vendors.length ? { vendors } : {}),
     ...(skipVendors.length ? { skipVendors } : {}),
