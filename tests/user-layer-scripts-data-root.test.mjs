@@ -1,7 +1,9 @@
 // User Layer paths in batch-tailor.mjs, cv-templates.mjs and openrouter-runner.mjs
 // must follow the data root (getCareerOpsRoot(): CAREER_OPS_ROOT /
 // CAREER_OPS_DATA_DIR > .career-ops-data marker > repo root), while System
-// Layer paths (batch/, templates/) stay on the code checkout.
+// Layer paths (batch prompts/scripts, templates/) stay on the code checkout.
+// Batch runtime state (batch/batch-state.tsv) prefers the data root and falls
+// back to the code checkout for older installs.
 //
 // Each script used to resolve reports/, config/profile.yml or
 // data/model-blacklist.json off its own __dirname, so with an external data
@@ -120,9 +122,33 @@ function run(f, script, args, env, input) {
 // ── batch-tailor.mjs ─────────────────────────────────────────────────────────
 
 for (const mode of MODES) {
-  test(`batch-tailor.mjs reads reports/ from the data root (${mode})`, (t) => {
+  test(`batch-tailor.mjs prefers data-root batch-state.tsv and reads reports/ from the data root (${mode})`, (t) => {
     const f = fixture(t, 'batch-tailor.mjs');
-    // batch/ is System Layer: the default state file stays on the code root.
+    write(join(f.data, 'batch', 'batch-state.tsv'),
+      'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+      + '1\thttps://example.com/job\tcompleted\t-\t-\t007\t4.5\t-\t0\n');
+    // Decoy checkout state file: must not shadow the data-root state file.
+    write(join(f.code, 'batch', 'batch-state.tsv'),
+      'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
+      + '1\thttps://example.com/decoy\tcompleted\t-\t-\t008\t4.9\t-\t0\n');
+    const report = join(f.data, 'reports', '007-fabrikam-2026-01-01.md');
+    write(report, '# Fabrikam\n');
+    write(join(f.code, 'reports', '007-decoy-2026-01-01.md'), '# decoy\n');
+
+    const env = envFor(mode, f);
+    for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+    env.PATH = join(f.dir, 'empty-bin');
+
+    const result = run(f, 'batch-tailor.mjs', ['--min-score', '4.0'], env);
+    assert.equal(result.status, 1, describeSpawn(result));
+    assert.ok(result.output.includes(`Report: ${report}`),
+      `expected the data-root report to be handed to the worker:\n${result.output}`);
+    assert.doesNotMatch(result.output, /decoy/, `batch-tailor read checkout state or reports/:\n${result.output}`);
+  });
+
+  test(`batch-tailor.mjs falls back to checkout batch-state.tsv and reads reports/ from the data root (${mode})`, (t) => {
+    const f = fixture(t, 'batch-tailor.mjs');
+    // Legacy split-root install: batch-state.tsv still lives in the checkout.
     write(join(f.code, 'batch', 'batch-state.tsv'),
       'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n'
       + '1\thttps://example.com/job\tcompleted\t-\t-\t007\t4.5\t-\t0\n');

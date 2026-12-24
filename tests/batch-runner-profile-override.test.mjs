@@ -65,7 +65,8 @@ function fixture({ resolver = 'current', externalDataRoot = false } = {}) {
   const captureDir = join(dir, 'captures');
   const altDir = join(dir, 'alt');
   const dataRoot = externalDataRoot ? join(dir, 'data-root') : dir;
-  for (const d of [batchDir, binDir, captureDir, altDir, join(dataRoot, 'config'), join(dataRoot, 'reports'), join(dataRoot, 'data')]) {
+  const runtimeBatchDir = join(dataRoot, 'batch');
+  for (const d of [batchDir, runtimeBatchDir, binDir, captureDir, altDir, join(dataRoot, 'config'), join(dataRoot, 'reports'), join(dataRoot, 'data')]) {
     mkdirSync(d, { recursive: true });
   }
 
@@ -78,7 +79,7 @@ function fixture({ resolver = 'current', externalDataRoot = false } = {}) {
   writeFileSync(join(altDir, 'me.yml'), OVERRIDE_PROFILE);
 
   writeFileSync(join(batchDir, 'batch-prompt.md'), '# Fixture batch worker prompt\n\nURL: {{URL}}\n');
-  writeFileSync(join(batchDir, 'batch-input.tsv'), [
+  writeFileSync(join(runtimeBatchDir, 'batch-input.tsv'), [
     'id\turl\tsource\tnotes',
     '1\thttps://example.com/job\tfixture\t-',
   ].join('\n') + '\n');

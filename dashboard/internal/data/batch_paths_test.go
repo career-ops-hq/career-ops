@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// batch/batch-runner.sh keeps batch-input.tsv and batch-state.tsv beside
-// itself in the checkout, even when CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / a
-// .career-ops-data marker put the data root somewhere else (#5115, #5116). The
-// dashboard's batch-based job URL fallbacks must read them from there, not
-// from the data root, or those rows lose their posting link.
+// On a split-root install (CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / a
+// .career-ops-data marker), batch/batch-runner.sh keeps batch-input.tsv and
+// batch-state.tsv under <data root>/batch/, while older installs may still have
+// them in the checkout. The dashboard's batch-based job URL fallbacks prefer
+// the data root and fall back to the checkout when the data root has none.
 
 const batchInputFixture = "id\turl\tsource\tnotes\n" +
 	"7\thttps://jobs.example.com/listing/7\tmanual\tPlatform Engineer @ Acme | 90% | https://jobs.example.com/acme-platform\n" +
@@ -93,31 +93,33 @@ func TestParseApplicationsReadsBatchFilesFromTheCheckout(t *testing.T) {
 	assertBatchTierURLs(t, dataRoot)
 }
 
-// writeStaleBatchDataRoot gives the data root its own batch files, whose URLs
-// differ from the checkout's, so a test can tell which copy was read.
-func writeStaleBatchDataRoot(t *testing.T, root string) {
+// writeStaleBatchCheckout gives the checkout its own stale batch files, whose
+// URLs differ from the data root's, so a test can tell which copy was read.
+func writeStaleBatchCheckout(t *testing.T, root string) {
 	t.Helper()
 	stale := func(s string) string { return strings.ReplaceAll(s, "jobs.example.com", "stale.example.com") }
+	writeTestFile(t, filepath.Join(root, repoRootMarker), "// marker\n")
 	writeTestFile(t, filepath.Join(root, "batch", "batch-input.tsv"), stale(batchInputFixture))
 	writeTestFile(t, filepath.Join(root, "batch", "batch-state.tsv"), stale(batchStateFixture))
 }
 
-func TestParseApplicationsPrefersCheckoutBatchFilesOverDataRootCopies(t *testing.T) {
+func TestParseApplicationsPrefersDataRootBatchFilesOverCheckoutCopies(t *testing.T) {
 	t.Setenv("CAREER_OPS_TRACKER", "")
 
 	checkout := t.TempDir()
-	writeBatchCheckout(t, checkout)
+	writeStaleBatchCheckout(t, checkout)
 	dataRoot := t.TempDir()
 	writeBatchDataRoot(t, dataRoot)
-	writeStaleBatchDataRoot(t, dataRoot)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"), batchInputFixture)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), batchStateFixture)
 	chdirForTest(t, checkout)
 
 	assertBatchTierURLs(t, dataRoot)
 }
 
-func TestParseApplicationsDoesNotFallBackWhenTheCheckoutBatchFileIsUnreadable(t *testing.T) {
-	// Only a missing checkout file falls back. Any other stat error must not
-	// swap in the data root's older copy.
+func TestParseApplicationsDoesNotFallBackWhenTheDataRootBatchFileIsUnreadable(t *testing.T) {
+	// Only a missing data-root file falls back. Any other stat error must not
+	// swap in the checkout's older copy.
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permissions do not block stat on Windows")
 	}
@@ -127,21 +129,22 @@ func TestParseApplicationsDoesNotFallBackWhenTheCheckoutBatchFileIsUnreadable(t 
 	t.Setenv("CAREER_OPS_TRACKER", "")
 
 	checkout := t.TempDir()
-	writeBatchCheckout(t, checkout)
+	writeStaleBatchCheckout(t, checkout)
 	dataRoot := t.TempDir()
 	writeBatchDataRoot(t, dataRoot)
-	writeStaleBatchDataRoot(t, dataRoot)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"), batchInputFixture)
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-state.tsv"), batchStateFixture)
 	chdirForTest(t, checkout)
 
-	batchDir := filepath.Join(checkout, "batch")
+	batchDir := filepath.Join(dataRoot, "batch")
 	if err := os.Chmod(batchDir, 0o000); err != nil {
-		t.Fatalf("chmod checkout batch/: %v", err)
+		t.Fatalf("chmod data root batch/: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(batchDir, 0o755) })
 
 	for i, app := range mustParseApplications(t, dataRoot) {
 		if strings.Contains(app.JobURL, "stale.example.com") {
-			t.Errorf("row %d: JobURL = %q came from the data root's copy", i+1, app.JobURL)
+			t.Errorf("row %d: JobURL = %q came from the checkout's stale copy", i+1, app.JobURL)
 		}
 	}
 }
@@ -172,6 +175,43 @@ func TestParseApplicationsFallsBackToDataRootBatchFilesWithoutACheckout(t *testi
 		t.Skipf("a checkout was found via the executable (%q, %v); this case needs none", root, err)
 	}
 	assertBatchTierURLs(t, dataRoot)
+}
+
+func TestParseApplicationsIgnoresCrossRootBatchIDMismatch(t *testing.T) {
+	// If data-root batch-input.tsv defines id 8 -> Y while checkout retains
+	// id 8 -> X completed as report 002 in batch-state.tsv, report 002 must not
+	// be assigned Y's URL. A matching URL on another ID (id 9 -> report 003)
+	// still resolves.
+	t.Setenv("CAREER_OPS_TRACKER", "")
+
+	checkout := t.TempDir()
+	writeStaleBatchCheckout(t, checkout)
+	writeTestFile(t, filepath.Join(checkout, "batch", "batch-state.tsv"),
+		"id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n"+
+			"8\thttps://stale.example.com/listing/8\tcompleted\t2026-08-01T00:00:00Z\t2026-08-01T00:10:00Z\t002\t4.1\t-\t0\n"+
+			"9\thttps://jobs.example.com/listing/9\tcompleted\t2026-08-01T00:00:00Z\t2026-08-01T00:10:00Z\t003\t4.2\t-\t0\n")
+	dataRoot := t.TempDir()
+	writeTestFile(t, filepath.Join(dataRoot, "data", "applications.md"),
+		batchTrackerFixture+"| 4 | 2026-08-01 | Umbrella Corp | Staff Engineer | 4.2/5 | Evaluated | — | [003](../reports/003-umbrella.md) | matching cross-root report |\n")
+	writeTestFile(t, filepath.Join(dataRoot, "reports", "001-acme.md"), "# Evaluation: Acme — Platform Engineer\n\n**Batch ID:** 7\n")
+	writeTestFile(t, filepath.Join(dataRoot, "reports", "002-globex.md"), "# Evaluation: Globex — Data Engineer\n\n**Date:** 2026-08-01\n")
+	writeTestFile(t, filepath.Join(dataRoot, "reports", "003-umbrella.md"), "# Evaluation: Umbrella — Staff Engineer\n\n**Date:** 2026-08-01\n")
+	writeTestFile(t, filepath.Join(dataRoot, "batch", "batch-input.tsv"),
+		"id\turl\tsource\tnotes\n"+
+			"8\thttps://jobs.example.com/different/8\tmanual\tDifferent @ Other | 90% | https://jobs.example.com/different-role\n"+
+			"9\thttps://jobs.example.com/listing/9\tmanual\tStaff Engineer @ Matching | 90% | https://jobs.example.com/matching-role\n")
+	chdirForTest(t, checkout)
+
+	apps := mustParseApplications(t, dataRoot)
+	if len(apps) != 4 {
+		t.Fatalf("expected 4 applications, got %d", len(apps))
+	}
+	if got := apps[1].JobURL; got != "" {
+		t.Errorf("row 2 (report 002 with mismatched cross-root ID 8): JobURL = %q, want empty", got)
+	}
+	if got := apps[3].JobURL; got != "https://jobs.example.com/matching-role" {
+		t.Errorf("row 4 (report 003 with matching cross-root ID 9): JobURL = %q, want %q", got, "https://jobs.example.com/matching-role")
+	}
 }
 
 func TestParseApplicationsFallsBackToDataRootBatchFilesTheCheckoutLacks(t *testing.T) {
