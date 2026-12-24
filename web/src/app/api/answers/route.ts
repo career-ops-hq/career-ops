@@ -58,6 +58,8 @@ type Stored = {
   source?: "saved" | "block-h";
   /** Which saved answers these are, see answers-revision.mjs. */
   revision: string;
+  /** The whole section, for the core writer to compare. Missing with an older core. */
+  identity?: string;
   /** The three groups this panel does not edit, carried so a save cannot drop them. */
   rest: { selections: unknown[]; fieldValues: unknown[]; files: unknown[] };
 };
@@ -74,6 +76,9 @@ const ANSWERS_CHANGED = {
   error: "The answers saved on this report are not the ones this page last loaded, so nothing was saved. Copy what you want to keep, then reload the page.",
   code: "answers-changed",
 };
+
+/** application-answers.mjs exits with this when `--expect-section` no longer matches. */
+const SECTION_MOVED = 3;
 
 // One save per report at a time: each compares the report with its base and then
 // writes through a child process, and two saves in between would both pass.
@@ -119,15 +124,18 @@ async function readStored(file: string): Promise<Stored> {
   }
 
   const mod = await loadCore();
-  return { ...(readAnswersSection(mod, text) as Omit<Stored, "revision">), revision: answersRevision(mod, text) };
+  return { ...(readAnswersSection(mod, text) as Omit<Stored, "revision">), revision: answersRevision(mod, text), identity: mod?.applicationAnswersSectionIdentity?.(text) };
 }
 
 /**
  * Persist through the core script so the CLI and the web UI produce a
  * byte-identical section. The payload, including the three groups this panel
  * does not edit, is built by answers-snapshot.mjs; see its tests for why.
+ *
+ * `expect` is the identity of the section the payload was built from. The script
+ * compares it under its own lock, because the CLI can save after this route's read.
  */
-function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>): Promise<{ ok: boolean; error?: string }> {
+function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>, expect?: string): Promise<{ ok: boolean; moved?: boolean; error?: string }> {
   const { state } = snapshot;
   const payload = JSON.stringify(snapshot);
   const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
@@ -137,7 +145,7 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
     // console kills every child with 0xC0000142 on Windows; never inherit one.
     execFile(
       process.execPath,
-      [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state],
+      [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state, ...(expect ? ["--expect-section", expect] : [])],
       { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 20_000, windowsHide: true },
       (err, _out, stderr) => {
         try {
@@ -145,7 +153,7 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
         } catch {
           /* best effort */
         }
-        if (err) resolve({ ok: false, error: (stderr || err.message).slice(0, 200) });
+        if (err) resolve({ ok: false, moved: err.code === SECTION_MOVED, error: (stderr || err.message).slice(0, 200) });
         else resolve({ ok: true });
       },
     );
@@ -165,7 +173,7 @@ export async function GET(req: Request) {
   // findReportFile enforces containment under the project root.
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
-  const { rest: _rest, readable: _readable, ...stored } = await readStored(file);
+  const { rest: _rest, readable: _readable, identity: _identity, ...stored } = await readStored(file);
   return Response.json(stored);
 }
 
@@ -219,7 +227,7 @@ export async function POST(req: Request) {
     if (planned.conflict || !planned.payload) {
       return { ok: false as const, conflict: true as const };
     }
-    const written = await writeStored(file, planned.payload);
+    const written = await writeStored(file, planned.payload, accepted === undefined ? undefined : current.identity);
     // What this save wrote, not what the report holds by now: the CLI can save
     // right after it, and the page has not seen those answers.
     return { ...written, conflict: false as const, revision: sent };

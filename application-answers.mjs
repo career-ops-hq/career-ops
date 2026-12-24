@@ -11,6 +11,9 @@ import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
 
 export const APPLICATION_ANSWERS_HEADING = '## Application Answers';
 
+// The exit code set-status.mjs uses when a row changed since it was read.
+const EXIT_SECTION_CHANGED = 3;
+
 const VALID_STATES = new Set(['filled', 'submitted']);
 // A level-1/2 Markdown heading closes this section, including tabs, up to
 // three leading spaces, and empty headings. Level-3 groups stay inside it.
@@ -241,6 +244,23 @@ function extractSectionSpan(report) {
     end,
     body: report.slice(afterHeading, end),
   };
+}
+
+/**
+ * SHA-256 of the whole `## Application Answers` section as it stands in the
+ * report, or of nothing when there is none. A caller that builds a snapshot from
+ * a read passes it as `--expect-section`, and the write is refused when another
+ * save changed the section after that read. The other sections of the report and
+ * its line endings do not count.
+ *
+ * @param {string} reportText
+ * @returns {string} 64 lowercase hex characters
+ */
+export function applicationAnswersSectionIdentity(reportText) {
+  const report = String(reportText ?? '').replace(/\r\n/g, '\n');
+  const span = extractSectionSpan(report);
+  const section = span ? report.slice(span.start, span.end).trimEnd() : '';
+  return createHash('sha256').update(section, 'utf8').digest('hex');
 }
 
 /** Split a rendered section body into its four `###` groups (stopping before `### Version history`). */
@@ -856,7 +876,7 @@ function upsertAsLf(reportText, snapshot) {
   return updated.endsWith('\n') ? updated : `${updated}\n`;
 }
 
-const VALUE_FLAGS = ['--report', '--input', '--state', '--date'];
+const VALUE_FLAGS = ['--report', '--input', '--state', '--date', '--expect-section'];
 const KNOWN_FLAGS = ['--help', '-h', '--read', '--read-draft', '--strict', ...VALUE_FLAGS];
 
 // The shared validator rejects an unknown flag before --help, refuses a value
@@ -878,11 +898,13 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    'Usage: node application-answers.mjs --report <report.md> --input <answers.json> [--state filled|submitted] [--date YYYY-MM-DD]',
+    'Usage: node application-answers.mjs --report <report.md> --input <answers.json> [--state filled|submitted] [--date YYYY-MM-DD] [--expect-section HASH]',
     '       node application-answers.mjs --report <report.md> --read [--strict]',
     '       node application-answers.mjs --report <report.md> --read-draft',
     '',
     'The input JSON may contain: freeText, selections, fieldValues, files, date, state.',
+    '--expect-section requires the section to match this hash (applicationAnswersSectionIdentity in this file),',
+    'checked under the report lock. If another save changed it, nothing is written and the exit code is 3.',
     '--read prints the parsed ## Application Answers snapshot as JSON (null when the section is absent).',
     '--strict makes --read refuse a partially unreadable section, naming every line it could not parse,',
     'instead of skipping it. Recovery callers (modes/apply.md) want the refusal; the default stays total.',
@@ -902,6 +924,12 @@ async function main() {
   }
   if (args.read && args.readDraft) {
     console.error(`--read and --read-draft print different sections; pass one.\n\n${usage()}`);
+    process.exitCode = 1;
+    return;
+  }
+  const expected = args['expect-section'];
+  if (expected !== undefined && (args.read || args.readDraft || !/^[a-f0-9]{64}$/.test(expected))) {
+    console.error(`--expect-section only applies to a write and takes a lowercase SHA-256 hash (64 hex characters).\n\n${usage()}`);
     process.exitCode = 1;
     return;
   }
@@ -959,7 +987,13 @@ async function main() {
   const lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000 });
   if (!lock) throw new Error(`report is busy: ${reportPath}; retry saving the answers`);
   try {
-    const updated = upsertApplicationAnswersSection(readFileSync(reportPath, 'utf-8'), snapshot);
+    const report = readFileSync(reportPath, 'utf-8');
+    if (expected !== undefined && applicationAnswersSectionIdentity(report) !== expected) {
+      console.error(`the Application Answers section changed since it was read, so nothing was saved: ${reportPath}; read it again before retrying`);
+      process.exitCode = EXIT_SECTION_CHANGED;
+      return;
+    }
+    const updated = upsertApplicationAnswersSection(report, snapshot);
     writeFileSync(reportPath, updated, 'utf-8');
   } finally {
     releaseOrWarn(lock);

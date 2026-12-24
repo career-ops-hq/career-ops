@@ -50,7 +50,7 @@ before(() => {
   // no portals.yml; the stand-in verifier never reads it.
   writeFileSync(join(dataRoot, "portals.yml"), "tracked_companies: []\n");
   childProcess.execFile = function recordingExecFile(file, args, options, callback) {
-    launches.push({ file, script: args?.[0], options });
+    launches.push({ file, script: args?.[0], args, options });
     return realExecFile.call(this, file, args, options, callback);
   };
   syncBuiltinESMExports();
@@ -188,13 +188,15 @@ test("answers saves through the section writer with process.execPath and windows
   const req = new Request("http://localhost/api/answers", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ n: "1", questions: [{ question: "Why us?", answer: "fit" }] }),
+    body: JSON.stringify({ n: "1", base: "", questions: [{ question: "Why us?", answer: "fit" }] }),
   });
   const { body, launches: made } = await call(POST, req);
   assert.ok(body.ok, `answers: the save answered ok (${JSON.stringify(body)})`);
   assert.equal(made.length, 1, "answers: one launch");
   assert.equal(made[0].file, process.execPath, "answers: launched with the very Node serving the page");
   assert.match(String(made[0].script), /application-answers/, "answers: ran the section writer");
+  // This writer has no applicationAnswersSectionIdentity, like an older checkout's
+  assert.ok(!made[0].args.includes("--expect-section"), "answers: an older writer gets no option it would reject");
   assert.equal(made[0].options?.windowsHide, true, "answers: launched with windowsHide");
 });
 

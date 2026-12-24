@@ -11,13 +11,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
 // No AI tool runs here: the planner answers with what globalThis.__planner returns.
-// The route's writer is the real one; globalThis.__written runs before the route hears it finished.
+// The route's writer is the real one; globalThis.__starting runs just before it starts, and
+// globalThis.__written before the route hears it finished.
 const stubs = {
   "node:child_process": `import * as real from "node:child_process";
-    export const execFile = (file, args, opts, done) => real.execFile(file, args, opts, async (...result) => {
-      await globalThis.__written?.(args);
-      done(...result);
-    });`,
+    export const execFile = (file, args, opts, done) => {
+      globalThis.__starting?.(args);
+      return real.execFile(file, args, opts, async (...result) => {
+        await globalThis.__written?.(args);
+        done(...result);
+      });
+    };`,
   "@/lib/clis": `export const resolveCli = () => ({ spec: {}, binPath: "/fixture/never-run" });`,
   "@/lib/apply/planner": `export const runPlanner = async () => ({ buf: JSON.stringify(await globalThis.__planner()), code: 0, signal: null });`,
 };
@@ -36,6 +40,7 @@ mkdirSync(join(dataRoot, "reports"));
 Object.assign(process.env, { CAREER_OPS_CODE_ROOT: codeRoot, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: dataRoot });
 after(() => rmSync(dataRoot, { recursive: true, force: true }));
 beforeEach(() => {
+  globalThis.__starting = undefined;
   globalThis.__written = undefined;
   writeFileSync(report, "# Acme - Engineer\n\nReport body.\n");
 });
@@ -103,6 +108,34 @@ test("answers the CLI saves right after this one are not taken for this page's o
   assert.equal(first.status, 200);
   assert.equal((await save([WHY, { question: "Anything else?", answer: "No." }], first.revision)).status, 409);
   assert.deepEqual(await saved(), [["When can you start?", "In March."]]);
+});
+
+test("what the CLI saves between the route's check and its write is kept", async () => {
+  for (const first of [[], [WHY]]) {
+    for (const snapshot of [{ freeText: [{ ...WHY, answer: "The team." }] }, { freeText: first, files: [{ field: "Resume", path: "cv.pdf" }] }]) {
+      writeFileSync(report, "# Acme - Engineer\n\nReport body.\n");
+      if (first.length) cliSaves(first);
+      const { revision } = await load();
+      let kept;
+      globalThis.__starting = () => {
+        globalThis.__starting = undefined;
+        writeFileSync(report, core.upsertApplicationAnswersSection(readFileSync(report, "utf8"), { state: "submitted", ...snapshot }));
+        kept = readFileSync(report, "utf8");
+      };
+      const res = await save([WHEN], revision);
+      assert.equal(res.status, 409, JSON.stringify(snapshot));
+      assert.equal(res.code, "answers-changed");
+      assert.equal(readFileSync(report, "utf8"), kept);
+    }
+  }
+});
+
+test("drafts go back to the page when the CLI saves just before the write", async () => {
+  globalThis.__starting = () => cliSaves([WHY]);
+  const res = await draft([BLANK], (await load()).revision);
+  assert.equal(res.status, 409);
+  assert.equal(res.questions[0].answer, "Drafted.");
+  assert.deepEqual(await saved(), [["Why us?", "The product."]]);
 });
 
 test("a CLI change past the panel's limits is a change", async () => {
