@@ -205,8 +205,12 @@ export default {
       if (jobs.length >= MAX_JOBS) break;
       if (total !== null && (page + 1) * PAGE_SIZE >= total) { atCap = false; break; }
     }
+    // A board whose own count is no larger than what was read was read whole,
+    // even when the walk stopped at MAX_JOBS on its last posting: 1,000
+    // postings and a 1,000-posting cap is a complete read, not a short one.
+    const unread = total === null || jobs.length < total;
     // A probe (verify-portals passes maxPages) reads one page on purpose.
-    if (atCap && !(Number(ctx?.maxPages) > 0)) {
+    if (atCap && unread && !(Number(ctx?.maxPages) > 0)) {
       return markTruncated(jobs, jobs.length >= MAX_JOBS ? 'job-cap' : 'page-cap', { fetched: jobs.length });
     }
     return jobs;

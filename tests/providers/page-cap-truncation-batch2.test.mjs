@@ -28,6 +28,19 @@ try {
     else fail(`beesite cap truncation = ${JSON.stringify(t)}`);
   }
   {
+    // Exactly MAX_JOBS postings: the walk stops on the job cap and the board
+    // has nothing left, so it was read whole.
+    let calls = 0;
+    const ctx = { sleep: async () => {}, fetchJson: async () => {
+      calls += 1;
+      const ids = Array.from({ length: 100 }, (_, i) => (calls - 1) * 100 + i + 1);
+      return beePage(ids, 1000);
+    } };
+    const jobs = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, ctx);
+    if (jobs.length === 1000 && boardTruncation(jobs) === null) pass('beesite does not flag a 1,000-posting board read whole at the 1,000 job cap');
+    else fail(`beesite exactly-at-cap board: ${jobs.length} jobs, ${JSON.stringify(boardTruncation(jobs))}`);
+  }
+  {
     const ctx = { sleep: async () => {}, fetchJson: async () => beePage([1, 2], 2) };
     const jobs = await beesite.fetch({ name: 'MB', api: 'https://x.app.beesite.de' }, ctx);
     if (boardTruncation(jobs) === null && jobs.length === 2) pass('beesite stays quiet when the board ends inside the cap');
