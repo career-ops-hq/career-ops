@@ -340,6 +340,22 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
+  if (process.platform !== "win32") {
+    add("an AI fill that starts while a frozen page is still being released ends too", async () => {
+      const form = await open(NAME + CITY + NOTICE("setTimeout(() => { for (;;); }, 1500)"));
+      const first = form.post();
+      while (!globalThis.__coApplyDrives.get(form.page)?.released) await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      let timer;
+      const again = await Promise.race([form.aiFills(), new Promise((resolve) => { timer = setTimeout(resolve, 40_000, "still waiting"); })]);
+      clearTimeout(timer);
+      assert.notEqual(again, "still waiting");
+      assert.deepEqual(codes({ issues: again.done.gaps ?? [] }), ["submit-held"]);
+      assert.ok(codes(await first).includes("submit-held"));
+      await form.close();
+    });
+  }
+
   for (const how of ["post", "aiFills"]) {
     if (how === "aiFills" && process.platform === "win32") continue;
     add(`a page that wakes up during the next fill is not sent before that fill blocks it (${how})`, async () => {
@@ -424,18 +440,23 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
-  add("a fill whose form turns out to be in another frame leaves no block there", async () => {
-    const form = await open(NAME + CITY, { framed: true });
+  add("a fill stops when its form turns out to be in another frame, and nothing is sent there", async () => {
+    const form = await open(`<label>Full name <input name="name" aria-label="Full name" oninput="this.form.submit()"></label>${CITY}`, { framed: true });
     const session = globalThis.__coApplySessions.get(form.id);
-    session.frame = form.page.mainFrame();
-    const filling = form.fill();
-    // An AI fill that ends just then names the frame that it found the form in.
-    while (!globalThis.__coApplyDrives.has(form.page)) await new Promise((resolve) => setTimeout(resolve, 1));
-    session.frame = form.frame;
-    await filling;
-    assert.equal(await form.frame.inputValue("[name=city]"), "Springfield");
-    assert.equal(await form.frame.evaluate(() => !!window.__coSubmitBlock), false);
-    await form.humanSubmits();
+    const outer = session.frame = form.page.mainFrame();
+    const evaluate = outer.evaluate.bind(outer);
+    outer.evaluate = async (fn, arg) => {
+      const result = await evaluate(fn, arg);
+      // An AI fill that ends just then names the frame that it found the form in, right
+      // after this one blocked the frame it started in.
+      if (fn.name === "armSubmitBlock") session.frame = form.frame;
+      return result;
+    };
+    const result = await form.post();
+    assert.equal(form.seen.posts, 0);
+    assert.equal(await form.frame.inputValue("[name=name]"), "");
+    assert.equal(result.handedOff, false);
+    assert.ok(codes(result).includes("fill-ended"), JSON.stringify(codes(result)));
     await form.close();
   });
 

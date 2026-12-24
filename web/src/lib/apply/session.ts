@@ -582,6 +582,7 @@ function isResumeField(f: ApplyField): boolean {
  *  human. */
 async function fillFields(
   s: Session,
+  frame: Frame,
   answers: Record<string, string>,
   fieldsMeta: ApplyField[],
   mayFill: () => Promise<boolean>,
@@ -612,7 +613,7 @@ async function fillFields(
       let ok = false;
       try {
         if (!(await mayFill())) throw new Error("not filled");
-        await s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
+        await frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
         ok = true;
       } catch {
         // A replaced/missing resume control does not identify another upload.
@@ -640,7 +641,7 @@ async function fillFields(
     let gaveUp = false;
     try {
       if (!(await mayFill())) throw new Error("not filled");
-      const loc = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
+      const loc = frame.locator(`[data-co-field="${cssAttr(fid)}"]`).first();
       if (meta.combobox) {
         // react-select: open, type to filter, CLICK the matching option. We never
         // press Enter — in a form, Enter can submit. Clicking an option can't.
@@ -654,7 +655,7 @@ async function fillFields(
         });
         await s.page.waitForTimeout(300);
         const menu = '.select__menu .select__option, .select__menu-list [role="option"], [class*="menu" i] [role="option"]';
-        const options = s.frame.locator(menu);
+        const options = frame.locator(menu);
         const pick = pickComboboxOption(await options.allInnerTexts(), value);
         if (pick >= 0) {
           await options.nth(pick).click();
@@ -671,7 +672,7 @@ async function fillFields(
       } else if (meta.type === "checkbox" && meta.options?.length) {
         const wanted = checkboxSelections(value, meta.options);
         const consent = (label: string) => /\b(i (have )?read|i agree|i consent|i accept|consent to|privacy notice|terms|gdpr|data protection)\b/i.test(label);
-        const boxes = s.frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
+        const boxes = frame.locator(`[data-co-field="${cssAttr(fid)}"]`);
         const count = await boxes.count();
         let checked = 0;
         let missed = 0;
@@ -706,7 +707,7 @@ async function fillFields(
             done = true;
           } else {
             const cid = await loc.getAttribute("id").catch(() => null);
-            const lab = cid ? s.frame.locator(`label[for="${cssAttr(cid)}"]`).first() : null;
+            const lab = cid ? frame.locator(`label[for="${cssAttr(cid)}"]`).first() : null;
             if (lab && (await lab.count())) {
               await lab.click().catch(() => {});
               done = true;
@@ -722,11 +723,11 @@ async function fillFields(
         }
         gaveUp = !done;
       } else if (meta.type === "radio") {
-        const r = s.frame.locator(`[data-co-field="${cssAttr(fid)}"][data-co-option="${cssAttr(value)}"]`).first();
+        const r = frame.locator(`[data-co-field="${cssAttr(fid)}"][data-co-option="${cssAttr(value)}"]`).first();
         await r.check({ timeout: 3000 }).catch(async () => {
           await r.check({ force: true }).catch(async () => {
             const rid = await r.getAttribute("id").catch(() => null);
-            if (rid) await s.frame.locator(`label[for="${cssAttr(rid)}"]`).first().click().catch(() => { gaveUp = true; });
+            if (rid) await frame.locator(`label[for="${cssAttr(rid)}"]`).first().click().catch(() => { gaveUp = true; });
             else gaveUp = true;
           });
         });
@@ -787,14 +788,17 @@ export async function fillSession(
   }
   // One fill or drive at a time on this page: the first to finish would take the
   // block off under the other.
-  const run = await takeDrive(s.page, s.frame);
+  // An AI drive that is just ending can find the form in another frame. This fill keeps
+  // to its own, and stops then.
+  const { frame } = s;
+  const run = await takeDrive(s.page, frame);
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the
   // caller can flag it instead of silently "succeeding". `moved` keeps it for
   // every later fill, by the AI too: the application may still have been sent.
   // `navigated` is that memory, `movedNow` is about this fill alone.
-  const watch = watchFrame(s.page, s.frame);
+  const watch = watchFrame(s.page, frame);
   let finished = () => {};
   run.acting = new Promise<void>((resolve) => { finished = resolve; });
   let blockable = true;
@@ -802,18 +806,16 @@ export async function fillSession(
   // block's listeners. False leaves the rest of the form alone. A new document has
   // none of these fields, and each would wait out its timeout.
   const mayFill = async () => {
-    if (run.ended || !blockable || watch.replaced) return false;
-    // An AI drive that ends just then can find the form in another frame.
-    run.frames.add(s.frame);
-    blockable = await s.frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
-    return blockable && !run.ended && !watch.replaced;
+    if (run.ended || !blockable || watch.replaced || s.frame !== frame) return false;
+    blockable = await frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
+    return blockable && !run.ended && !watch.replaced && s.frame === frame;
   };
   let steps: FillStep[];
   let late = 0;
   let readback: ApplyIssue[] = [];
   try {
     try {
-      steps = await fillFields(s, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
+      steps = await fillFields(s, frame, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
       // The settling time runs from the end of the last field, not from its start.
       if (steps.length) await mayFill();
     } finally {
@@ -826,7 +828,7 @@ export async function fillSession(
     // error? — so we warn the user about silent divergence before the handoff.
     // A page that is still blocked is not opened, and it may never answer.
     if (!run.ended && !run.held && !watch.replaced) {
-      readback = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
+      readback = await verifyFill(frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
         { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
       ] as ApplyIssue[]);
     }
@@ -842,7 +844,7 @@ export async function fillSession(
   if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
   // Another fill started, perhaps only while this one read the form back: handing the
   // page over would end that one.
-  if (run.ended) issues.push(fillIssue("fill-ended"));
+  if (run.ended || s.frame !== frame) issues.push(fillIssue("fill-ended"));
   if (run.held) issues.push(fillIssue("submit-held"));
   else if (late && !movedNow) issues.push(fillIssue("submit-stopped"));
   return { steps, navigated, movedNow, issues };

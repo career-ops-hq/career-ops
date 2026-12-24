@@ -656,6 +656,8 @@ export async function takeDrive(page, frame = null) {
   if (latest) latest.ended = true;
   LATEST.set(page, run);
   await run.acting;
+  // The older one may only now have found that its block has to stay on.
+  run.held = !!previous?.held;
   return run;
 }
 

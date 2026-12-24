@@ -152,7 +152,7 @@ const FILL_ISSUE = {
   "submit-held": "This form kept trying to submit itself, or could not be checked, so career-ops is still blocking it. If its window is open, the submit button there may not work. Open the posting in your own browser and fill it in there.",
   "submit-unblockable": "career-ops could not block this page from submitting itself, so it stopped there. Open the posting in your own browser and fill it in there.",
   "page-moved": "The form's page changed after career-ops started filling it, so the application may already have been sent. Check the real page before you submit anything.",
-  "fill-ended": "This fill stopped because another one started on the same form, or the form was being opened for you.",
+  "fill-ended": "This fill stopped because another one was running on the same form, or the form was being opened for you.",
 };
 
 /**

@@ -177,8 +177,8 @@ function parseAction(out: string): Action | null {
  *  (full). `isFormReady` lets the caller stop the loop the moment a fillable form
  *  appears (hybrid hand-back). `emit` streams each step to the UI. */
 export async function driveSession(page: Page, ...rest: DriveArgs): Promise<DriveResult> {
-  if (await stillHeld(page)) return { reached: false, turns: 0, reason: "held", steps: [], held: true };
   const run = await takeDrive(page);
+  if (await stillHeld(page)) return { reached: false, turns: 0, reason: "held", steps: [], held: true };
   let late = 0;
   let result: DriveResult | undefined;
   let failure: unknown;

@@ -1230,8 +1230,9 @@ test("driveSession hands every action to executeAction, with this turn's actiona
 });
 
 test("driveSession lifts the submit block on every way out", () => {
-  // Left on, the block would stop the human's own submit.
-  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);[^{}]*try \{\s*result = await driveLoop\(run, page, \.\.\.rest\);\s*\} catch \(error\) \{\s*failure = error;\s*\} finally \{\s*late = await endDrive\(page, run\);/);
+  // Left on, the block would stop the human's own submit. Only a page that an earlier
+  // fill left blocked, and that does not answer, keeps it.
+  assert.match(DRIVE_CODE, /const run = await takeDrive\(page\);\s*if \(await stillHeld\(page\)\) return \{[^{}]*held: true \};[^{}]*try \{\s*result = await driveLoop\(run, page, \.\.\.rest\);\s*\} catch \(error\) \{\s*failure = error;\s*\} finally \{\s*late = await endDrive\(page, run\);/);
   assert.equal((DRIVE_CODE.match(/\bdriveLoop\(/g) ?? []).length, 2, "the loop is defined once and called once");
   assert.doesNotMatch(DRIVE_CODE, /export async function driveLoop/);
   // A planner that is not told would repeat the stopped click until the budget ends.
