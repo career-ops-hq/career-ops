@@ -620,7 +620,8 @@ function calledOff(body, index) {
 }
 
 // The same in German: "abgesagt", "verschoben".
-const CALLED_OFF_GERMAN = /\b(?:abgesagt|absagen|verschoben|verschieben)\b/i;
+// "Ein Verschieben des Termins" names the act without doing it.
+const CALLED_OFF_GERMAN = /\b(?:abgesagt|verschoben|(?<!\b(?:ein|das|kein|beim|zum)\s)(?:absagen|verschieben))\b/i;
 const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
 // "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
 const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
@@ -630,12 +631,14 @@ const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n
 const DEFINITE_CALL_OFF = new RegExp([
   String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
   String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
-  String.raw`\b(?:wurden?|haben|mussten?)\b[^,]{0,120}?\b(?:abgesagt|absagen|verschoben|verschieben)\b`,
+  String.raw`\b(?:wurden?|haben|mussten?)\b[^,]{0,120}?\b(?:abgesagt|verschoben|(?<!\b(?:ein|das|kein|beim|zum)\s)(?:absagen|verschieben))\b`,
 ].join('|'), 'i');
+// "If you have not heard, your interview is cancelled" tells the news, whatever the reader knows.
+const NEWS_CONDITION = /^if\s+you\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:yet\s+|already\s+)?(?:heard|seen|been\s+(?:told|informed|notified))\b/i;
 const withoutCallOffCondition = (condition) => {
   const comma = condition.indexOf(',');
   const mainClause = comma === -1 ? '' : condition.slice(comma);
-  return DEFINITE_CALL_OFF.test(mainClause) ? mainClause : ' ';
+  return DEFINITE_CALL_OFF.test(mainClause) || NEWS_CONDITION.test(condition) ? mainClause : ' ';
 };
 // "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
 const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
