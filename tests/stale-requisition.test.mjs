@@ -417,3 +417,25 @@ test('a stale skip that was recorded nowhere keeps its report number reserved', 
     assert.equal(released(block, 1), true, 'a recovery record was written');
   }
 });
+
+test('a stale skip that was recorded nowhere is not logged as a discard', () => {
+  // The offer runs again as pending, so it is not a discard yet.
+  const blocks = SRC.match(/^( *)if \(\( (?:early_stale_rc|stale_rc) == 3 \)\); then\n[\s\S]*?\n\1fi$/gm) ?? [];
+  assert.equal(blocks.length, 2, 'the two stale skips');
+  const logged = (block, stateRc) => inTempDir((dir) => {
+    const script = [
+      'quarantine_attempt_artifacts() { :; }; release_report_num() { :; }',
+      `update_state_retrying() { return ${stateRc}; }`,
+      'log_discard() { echo "discarded $1"; }',
+      'report_num=007; early_stale_rc=3; stale_rc=3; id=1; url=u; jd_file="$1"',
+      `skip() {\n${block}\n}`,
+      'skip',
+    ].join('\n');
+    return spawnSync(getBash(), ['-c', script, 'bash', join(dir, 'jd.txt')], { encoding: 'utf8' }).stdout.includes('discarded 1');
+  });
+  for (const block of blocks) {
+    assert.equal(logged(block, 2), false, 'nothing recorded the skip');
+    assert.equal(logged(block, 0), true, 'the state row was written');
+    assert.equal(logged(block, 1), true, 'a recovery record was written');
+  }
+});
