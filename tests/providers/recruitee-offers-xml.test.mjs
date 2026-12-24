@@ -138,6 +138,64 @@ try {
   } else {
     fail(`JSON-first fetch = ${JSON.stringify({ calls: noJsonCalls, rows: rowsFromJson.length })}`);
   }
+  // --- a malformed character reference in one posting
+  // `&#99999999;` is above 0x10FFFF, so String.fromCodePoint throws a RangeError
+  // and one bad entity failed the whole board. The shared decoder leaves a
+  // reference it cannot construct in place, so the board still reads.
+  {
+    const bad = xml.replace('<title>Branch Manager, France</title>',
+      '<title>Branch Manager &#99999999; France</title>');
+    let got = null;
+    try { got = parseRecruiteeXmlResponse(bad); } catch (e) { got = e; }
+    const title = got?.offers?.[0]?.title;
+    if (title === 'Branch Manager &#99999999; France') pass('an unconstructible character reference leaves the board readable');
+    else fail(`bad character reference = ${got instanceof Error ? got.message : JSON.stringify(title)}`);
+  }
+
+  // --- <offers> holding something else is a feed this parser does not know
+  {
+    const foreign = `<?xml version="1.0" encoding="UTF-8"?><hash><offers><posting><title>X</title></posting></offers></hash>`;
+    let err = null;
+    try { parseRecruiteeXmlResponse(foreign); } catch (e) { err = e; }
+    if (err && /<offers> holds <posting>, not <offer>/.test(err.message)) pass('an <offers> of foreign children fails with their name, not as an empty board');
+    else fail(`foreign <offers> = ${err ? err.message : 'no error'}`);
+  }
+
+  // --- a 500 that mentions "forbidden" is a server error, not the token gate
+  {
+    let xmlCalls = 0;
+    let err = null;
+    try {
+      await recruitee.fetch(entry, {
+        fetchJson: async () => { const e = new Error('500 Internal Server Error: forbidden'); e.status = 500; throw e; },
+        fetchText: async () => { xmlCalls++; return xml; },
+      });
+    } catch (e) { err = e; }
+    if (err && xmlCalls === 0) pass('a 500 whose message says forbidden does not switch to the XML feed');
+    else fail(`500 with forbidden = ${JSON.stringify({ threw: Boolean(err), xmlCalls })}`);
+  }
+  {
+    let xmlCalls = 0;
+    const rows = await recruitee.fetch(entry, {
+      fetchJson: async () => { const e = new Error('401 Unauthorized'); e.status = 401; throw e; },
+      fetchText: async () => { xmlCalls++; return xml; },
+    });
+    if (xmlCalls === 1 && rows.length > 0) pass('a 401 still switches to the XML feed');
+    else fail(`401 fallback = ${JSON.stringify({ xmlCalls, rows: rows.length })}`);
+  }
+
+  // --- titles are escaped twice in the feed, like descriptions
+  // Verified against bunq's live feed on 2026-12-24: the XML carries
+  // `<title>Branch Manager France &amp;amp; Italy</title>`, which is one decode
+  // short of the JSON endpoint's "Branch Manager France & Italy".
+  {
+    const doubled = xml.replace('<title>Branch Manager, France</title>',
+      '<title>Branch Manager France &amp;amp; Italy</title>');
+    const parsed = parseRecruiteeXmlResponse(doubled);
+    if (parsed.offers[0].title === 'Branch Manager France & Italy') pass('a title escaped twice reads as the JSON endpoint writes it');
+    else fail(`double-escaped title = ${JSON.stringify(parsed.offers[0].title)}`);
+  }
+
 } catch (e) {
   fail(`recruitee offers.xml tests crashed: ${e.message}`);
 }

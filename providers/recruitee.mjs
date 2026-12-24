@@ -11,6 +11,7 @@
 import { employmentTypeField } from './_employment-type.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { decodeEntities } from './_html-entities.mjs';
 
 const RECRUITEE_HOST_RE = /^[a-z0-9][a-z0-9-]*\.recruitee\.com$/;
 // /api/offers/ carries every offer's full text and settings: 11.05 MB for
@@ -61,18 +62,6 @@ function resolveXmlUrl(entry) {
   return `https://${parsed.hostname}${RECRUITEE_XML_SUFFIX}`;
 }
 
-/** The five XML entities Recruitee writes, plus numeric character references. */
-function decodeXmlText(text) {
-  return text
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
 /**
  * Split an XML document into nodes: `{ name, attrs, children, text }`.
  *
@@ -92,7 +81,7 @@ export function parseRecruiteeXml(xml) {
   const pushText = (raw) => {
     if (!raw) return;
     const text = raw.replace(/^<!\[CDATA\[|\]\]>$/g, '');
-    stack[stack.length - 1].text += decodeXmlText(text);
+    stack[stack.length - 1].text += decodeEntities(text);
   };
   while ((m = tagRe.exec(xml))) {
     pushText(xml.slice(last, m.index));
@@ -103,7 +92,7 @@ export function parseRecruiteeXml(xml) {
       continue;
     }
     const attrs = {};
-    for (const a of attrText.matchAll(/([A-Za-z0-9:_-]+)\s*=\s*"([^"]*)"/g)) attrs[a[1]] = decodeXmlText(a[2]);
+    for (const a of attrText.matchAll(/([A-Za-z0-9:_-]+)\s*=\s*"([^"]*)"/g)) attrs[a[1]] = decodeEntities(a[2]);
     const node = { name, attrs, children: [], text: '' };
     stack[stack.length - 1].children.push(node);
     if (!selfClosing) stack.push(node);
@@ -144,9 +133,11 @@ function xmlValue(node) {
  * A Recruitee `/api/offers.xml` document as the JSON payload the offer parser
  * already understands, so one mapper serves both feeds. Exported for unit tests.
  *
- * Descriptions and requirements arrive escaped twice in the feed (`&amp;lt;p`
- * for a literal `&lt;p`), so those two are decoded one extra time to match what
- * the JSON endpoint returns.
+ * Titles, descriptions and requirements arrive escaped twice in the feed
+ * (`&amp;amp;` for a literal `&amp;`, `&amp;lt;p` for a literal `&lt;p`), so
+ * those three are decoded one extra time to match what the JSON endpoint
+ * returns. Department, location and the rest are escaped once and are left as
+ * the single decode gives them.
  *
  * @param {string} xml
  * @returns {{offers: any[]}}
@@ -156,6 +147,14 @@ export function parseRecruiteeXmlResponse(xml) {
   const hash = nodes.find((n) => n.name === 'hash') ?? nodes[0];
   const offersNode = hash?.children?.find((n) => n.name === 'offers');
   if (!offersNode) throw new Error('recruitee: unexpected XML response — expected <offers>, got none');
+  // `<offers>` with anything but `<offer>` inside is a feed this parser does
+  // not know, not a company with no openings: reading it as one silently drops
+  // every posting on the board.
+  const foreign = offersNode.children.filter((n) => n.name !== 'offer');
+  if (foreign.length > 0 && foreign.length === offersNode.children.length) {
+    const names = [...new Set(foreign.map((n) => `<${n.name}>`))].join(', ');
+    throw new Error(`recruitee: unexpected XML — <offers> holds ${names}, not <offer>`);
+  }
   const offers = offersNode.children
     .filter((n) => n.name === 'offer')
     .map((n) => {
@@ -170,9 +169,9 @@ export function parseRecruiteeXmlResponse(xml) {
           offer[field] = only === undefined ? [] : [].concat(only);
         }
       }
-      for (const field of ['description', 'requirements']) {
+      for (const field of ['title', 'description', 'requirements']) {
         if (typeof offer[field] === 'string' && offer[field] !== '') {
-          offer[field] = decodeXmlText(offer[field]);
+          offer[field] = decodeEntities(offer[field]);
         }
       }
       return offer;
@@ -277,8 +276,12 @@ export default {
  * @returns {boolean}
  */
 function isAuthRefusal(err) {
-  const status = err?.status ?? err?.statusCode ?? err?.response?.status;
-  if (status === 401 || status === 403) return true;
+  const raw = err?.status ?? err?.statusCode ?? err?.response?.status;
+  const status = typeof raw === 'string' && /^\d{3}$/.test(raw.trim()) ? Number(raw.trim()) : raw;
+  // A status is the answer, so it decides alone: a 500 whose body happens to
+  // say "forbidden" is a server error, not the token gate, and switching feeds
+  // on it would hide the failure.
+  if (typeof status === 'number' && Number.isFinite(status)) return status === 401 || status === 403;
   if (typeof err?.kind === 'string' && err.kind === 'auth') return true;
   if (typeof err?.code === 'string' && (err.code === 'auth' || err.code === 'unauthorized')) return true;
   return /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(String(err?.message ?? ''));
