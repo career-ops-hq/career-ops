@@ -719,6 +719,8 @@ node openrouter-runner.mjs help              # Show this help
 3. Free API key: https://openrouter.ai
 ```
 
+A free model that refuses access (HTTP 403) or answers three requests in a row with HTTP 429 is written to `data/model-blacklist.json` and skipped from then on. Delete the file to try those models again. A spent budget, missing credit or an unknown key ends the run instead, because every model would give the same answer.
+
 ### Path B: Fully Local with Ollama (`ollama:eval`)
 
 If you want **zero network calls** and complete privacy, run evaluations against a local Ollama instance:

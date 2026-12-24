@@ -160,6 +160,64 @@ export function isDailyQuotaExhausted(status, bodyText) {
     lower.includes('daily quota exceeded');
 }
 
+/**
+ * OpenRouter refused the account or the key, not the model: the key is unknown,
+ * the credit is gone, or a budget or the key's own limit is spent. Every model
+ * and every posting gets the same answer, so it ends a run as a spent daily
+ * quota does.
+ */
+export class AccountRefusedError extends QuotaExhaustedError {
+  constructor(message) {
+    super(message);
+    this.name = 'AccountRefusedError';
+  }
+}
+
+/** The error object in one of OpenRouter's error bodies, or undefined for any other text. */
+function errorIn(bodyText) {
+  try { return JSON.parse(bodyText)?.error; } catch { return undefined; }
+}
+
+/**
+ * What a failed request says something about. Only a refusal of the model may
+ * put it on the blacklist. The fields are the ones OpenRouter documents for
+ * branching: https://openrouter.ai/docs/api/reference/errors-and-debugging
+ *
+ * @param {number} status
+ * @param {string} bodyText
+ * @returns {'account' | 'request' | 'model'}
+ */
+export function refusalScope(status, bodyText) {
+  const error = errorIn(bodyText);
+  const meta = error?.metadata ?? {};
+  // "openrouter_key_limit", "openrouter_free_tier_per_minute": one limit for all models.
+  const ownLimit = String(meta.limit_source ?? '').startsWith('openrouter_');
+  if (status === 401 || status === 402) {
+    // The in-flight budget frees up again as soon as running requests end.
+    return meta.provider_name || meta.limit_source === 'openrouter_in_flight_budget' ? 'request' : 'account';
+  }
+  if (status === 403) {
+    if (ownLimit || (!meta.provider_name && /\blimit exceeded\b/i.test(error?.message))) return 'account';
+    // A content filter or a guardrail declined this posting, or a proxy's page answered.
+    const declined = /^(?:content_policy_violation|refusal)$/.test(meta.error_type) || meta.flagged_input !== undefined
+      || meta.patterns !== undefined || /^request blocked/i.test(error?.message);
+    return declined || !error ? 'request' : 'model';
+  }
+  return status === 429 && ownLimit ? 'request' : 'model';
+}
+
+/** The error for a request that OpenRouter answered with an HTTP error status. */
+function requestError(status, bodyText) {
+  if (isDailyQuotaExhausted(status, bodyText)) {
+    return new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(bodyText).slice(0, 120)})`);
+  }
+  const scope = refusalScope(status, bodyText);
+  if (scope !== 'account') return Object.assign(new Error(`HTTP ${status}: ${redactKey(bodyText).slice(0, 120)}`), { scope });
+  // OpenRouter's own sentence names the limit and when it resets.
+  const reason = redactKey(String(errorIn(bodyText)?.message || bodyText)).slice(0, 240);
+  return new AccountRefusedError(`OpenRouter refused the account or the key (HTTP ${status}: ${reason})`);
+}
+
 export function validateEvaluationResponse(content) {
   if (!content || typeof content !== 'string') {
     return { ok: false, reason: 'empty_response' };
@@ -297,7 +355,8 @@ function saveBlacklist(set) {
   } catch { }
 }
 
-// Models that failed permanently (403, timeout, persistent 429) — never retry
+// Models that failed for good (their own 403, or a persistent 429 of theirs): never retry.
+// A limit on the account or a declined posting is not the model's: see refusalScope().
 const blacklistedModels = new Set(loadPersistedBlacklist());
 if (blacklistedModels.size > 0) {
   console.log(`[blacklist] Loaded ${blacklistedModels.size} pre-blacklisted model(s) from disk.`);
@@ -498,11 +557,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
         signal: ctrl.signal,
       });
       if (!resp.ok) {
-        const t = await resp.text();
-        if (isDailyQuotaExhausted(resp.status, t)) {
-          throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(t).slice(0, 120)})`);
-        }
-        throw new Error(`HTTP ${resp.status}: ${redactKey(t).slice(0, 120)}`);
+        throw requestError(resp.status, await resp.text());
       }
       const data = await resp.json();
       if (data.error) throw new Error(redactKey(data.error.message));
@@ -530,7 +585,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
   }
   // Build the active (non-blacklisted) model list in rotation order
   const active = models.filter(m => !blacklistedModels.has(m));
-  if (active.length === 0) throw new Error('All loaded models have been blacklisted this session.');
+  if (active.length === 0) {
+    throw new Error(`All ${models.length} free models are on the list of models to skip, from this run or an earlier one. Delete ${BLACKLIST_FILE} to try them again.`);
+  }
 
   for (let attempt = 0; attempt < active.length; attempt++) {
     const model = active[(modelIndex % active.length + attempt) % active.length];
@@ -567,11 +624,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
           signal: controller.signal,
         });
         if (!resp.ok) {
-          const t = await resp.text();
-          if (isDailyQuotaExhausted(resp.status, t)) {
-            throw new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(t).slice(0, 120)})`);
-          }
-          throw new Error(`HTTP ${resp.status}: ${redactKey(t).slice(0, 120)}`);
+          throw requestError(resp.status, await resp.text());
         }
         data = await resp.json();
       } catch (e) {
@@ -602,10 +655,14 @@ async function callOpenRouter(systemPrompt, userMessage) {
       lastError = e;
       const msg = e.message.split('\n')[0];
 
+      // A refusal that is not about the model never puts it on the blacklist.
+      const aboutModel = e.scope !== 'request';
       const is403 = msg.includes('HTTP 403');
       const isTimeout = msg.startsWith('Timeout');
-      const is429 = msg.includes('HTTP 429') || msg.includes('rate-li') || msg.includes('rate limit') || msg.includes('temporarily rate');
-      if (is403) {
+      const is429 = aboutModel && (msg.includes('HTTP 429') || msg.includes('rate-li') || msg.includes('rate limit') || msg.includes('temporarily rate'));
+      if (is403 && !aboutModel) {
+        console.log(`FAILED (${msg})`);
+      } else if (is403) {
         blacklistedModels.add(model);
         saveBlacklist(blacklistedModels);
         console.log(`SKIP (blacklisted: ${msg})`);
@@ -1348,7 +1405,7 @@ async function cmdPipeline(ctx, options = {}) {
       }
     } catch (e) {
       if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
-        console.error(`\n🛑 OpenRouter daily quota exhausted: ${e.message}`);
+        console.error(`\n🛑 ${e instanceof AccountRefusedError ? '' : 'OpenRouter daily quota exhausted: '}${e.message}`);
         console.error('Stopping pipeline immediately to avoid wasting requests.');
         break;
       }
@@ -1469,7 +1526,11 @@ if (invokedDirectly) switch (command) {
 
   case 'evaluate':
   case 'eval': {
-    const res = await cmdEvaluate(args.join(' ').trim() || null, ctx);
+    const res = await cmdEvaluate(args.join(' ').trim() || null, ctx).catch((e) => {
+      if (!(e instanceof QuotaExhaustedError)) throw e;
+      console.error(e.message);
+      return null;
+    });
     if (res?.success !== true) process.exitCode = 1;
     break;
   }
