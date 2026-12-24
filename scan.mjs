@@ -5969,7 +5969,7 @@ async function main() {
   // Opt-in: portals.yml search_queries, one headless WebSearch run per query.
   // Not boards: a query that returns nothing is recorded as `empty`.
   if (args.includes('--search-queries')) {
-    const { makeWebsearchProvider, searchQueryTargets, unsupportedSearchCli } = await import('./lib/websearch-queries.mjs');
+    const { makeWebsearchProvider, searchQueryTargets, searchesOnlySkippedSites, unsupportedSearchCli } = await import('./lib/websearch-queries.mjs');
     const { readRememberedCli } = await import('./lib/agent-cli.mjs');
     const cliProblem = unsupportedSearchCli(readRememberedCli(DATA_ROOT));
     if (cliProblem) {
@@ -5985,14 +5985,16 @@ async function main() {
     const companyMatches = filterCompanyRaw == null ? null : (name) => name.toLowerCase().includes(filterCompany)
       || normalizeCompany(name) === normalizeCompany(filterCompanyRaw)
       || companiesMatchIgnoringCorporateForm(name, filterCompanyRaw, legalSuffixes);
-    const websearchProvider = makeWebsearchProvider({
-      skipUrl: (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url),
-      companyMatches,
-    });
+    const skipUrl = (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url);
+    const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches });
     for (const t of searchQueryTargets(config)) {
       if (filterCompany && !t.name.toLowerCase().includes(filterCompany) && !companyMatches(t.searchName)) continue;
-      targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _isWebsearch: true, _targetId: targets.length });
       companyFilterMatched = true;
+      if (searchesOnlySkippedSites(t.query, skipUrl)) {
+        console.log(`websearch "${t.searchName}": not run, because it searches only job boards whose hits are dropped`);
+        continue;
+      }
+      targets.push({ ...t, _provider: websearchProvider, _isBoard: false, _isWebsearch: true, _targetId: targets.length });
     }
     if (!verify) console.warn('--search-queries without --verify: web-search hits can be weeks stale and reach pipeline.md unchecked');
   }

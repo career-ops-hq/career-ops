@@ -57,6 +57,13 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
       null,
     ],
   });
+  {
+    const skipUrl = (url) => /^https:\/\/([a-z]+\.)*board\.example(\/|$)/.test(url);
+    const only = (query) => m.searchesOnlySkippedSites(query, skipUrl);
+    check(only('site:board.example/jobs "Engineer"') && only('(site:www.board.example OR site:board.example) x'), 'a query limited to skipped sites is recognised');
+    check(!only('site:board.example OR site:jobs.lever.co x') && !only('"Engineer" remote -site:board.example') && !only('website:board.example'),
+      'a query that can reach another site is not');
+  }
   check(targets.length === 1, 'searchQueryTargets keeps only queries with enabled: true and a non-empty query', targets);
   check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
   check(m.searchQueryTargets({ search_queries: [{ query: 'no name query', enabled: true }] })[0].searchName === 'no name query', 'an unnamed query is named by its query text');
@@ -200,13 +207,13 @@ search_queries:
     enabled: true
 tracked_companies: []
 `;
-    const runScan = (extra, history = '', extraEnv = {}) => {
+    const runScan = (extra, history = '', extraEnv = {}, portalsText = PORTALS) => {
       const dir = mkdtempSync(join(tmpdir(), 'co-websearch-'));
       try {
         mkdirSync(join(dir, 'data'), { recursive: true });
         writeFileSync(join(dir, 'data', 'applications.md'), TRACKER);
         const portals = join(dir, 'portals.yml');
-        writeFileSync(portals, PORTALS);
+        writeFileSync(portals, portalsText);
         if (history) writeFileSync(join(dir, 'data', 'scan-history.tsv'), history);
         const marker = join(dir, 'claude-runs.txt');
         const childEnv = { ...process.env };
@@ -249,6 +256,20 @@ tracked_companies: []
 
     // The fake claude is a shebang script, which execFile cannot start on Windows.
     if (process.platform !== 'win32') {
+      const boardOnly = PORTALS.replace('tracked_companies: []', `  - name: LinkedIn Platform
+    query: 'site:linkedin.com/jobs "Platform"'
+    enabled: true
+  - name: Reposts Platform
+    query: '(site:jooble.org OR site:www.indeed.com) "Platform"'
+    enabled: true
+  - name: Mixed Platform
+    query: 'site:linkedin.com/jobs OR site:jobs.ashbyhq.com "Platform" -site:jooble.org'
+    enabled: true
+tracked_companies: []`);
+      const boards = runScan(['--search-queries'], '', {}, boardOnly);
+      check(boards.runs === 2, 'a query that searches only dropped boards starts no claude run; one that also searches an ATS does', boards);
+      check(['LinkedIn Platform', 'Reposts Platform'].every((name) => boards.out.includes(`websearch "${name}": not run`)) && !boards.out.includes('websearch "Mixed Platform": not run'),
+        'the scan names each query it did not run', boards.out);
       const on = runScan(['--search-queries']);
       check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
       check(urlsIn(on.pipeline).has(HIT), 'the search hit reaches pipeline.md through the normal path', on);
