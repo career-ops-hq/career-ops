@@ -71,6 +71,9 @@ test('the figure is compared by value, not by spelling', () => {
     ['Support Engineer (35-40k) plus benefits', '£35,000 - £40,000'],
     ['Full time\n45k\nChesterfield', '£45,000'],
     ['£25k basic salary (40k OTE)', '£40,000 OTE'],
+    ['Sales Executive, 45k+', '£45,000'],
+    ['Sales Executive, 45k + bonus', '£45,000'],
+    ['Salary range: 401000-450000', 'INR 401,000 - INR 450,000'],
     ['£31,000 - £41,000 per annum, paid monthly', '£31,000/yr - £41,000/yr'],
   ]) assertKept(posting, bullet(figure));
 });
@@ -81,6 +84,7 @@ test('an advertised figure the posting does not print is still removed', () => {
     ['We raised $50M in Series B.', '$140,000'],
     ['£500 joining bonus', '£28,000'],
     ['Car allowance £31,000', '£31,000 - £41,000'],
+    ['Ward Manager\n£31,000 - £41,000\nLiverpool', '£31,000 - £41 million'],
   ]) {
     assertUnknown(posting, bullet(figure));
     assert.equal(normalizeEvaluationText(reply(bullet(figure)), posting).includes(figure), false, figure);
@@ -102,6 +106,7 @@ test('a number of a thousand or more without a currency is pay only behind a pay
   assertUnknown('Leipzig office, 04552 Borna', bullet('€4,552'));
   // A "k" on its own can count anything as well.
   assertUnknown('We support 120k users.', bullet('$120k'));
+  assertUnknown('We support 120k+ users.', bullet('$120k'));
   assertUnknown('From 100k to 120k lines of code.', bullet('$100k'));
   assertUnknown('Benefits: 401k, dental.', bullet('$401k'));
   assertKept('Salaris tussen 2500-2900 bruto per maand', bullet('€2,500 - €2,900 per month'));
