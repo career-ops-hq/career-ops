@@ -27,7 +27,7 @@ import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
+import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, offscreenStatusRefusals, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
 import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
@@ -393,7 +393,7 @@ export function PipelineView({
   const onHeldSave = useCallback((
     key: string,
     n: string,
-    event: { type: "start"; status: string } | { type: "fail"; error: string } | { type: "clear" },
+    event: { type: "start"; status: string } | { type: "fail" | "refuse"; error: string } | { type: "clear" },
   ) => {
     // A clear event has no application number. Adding one
     // makes the object fail the event union.
@@ -558,7 +558,9 @@ export function PipelineView({
   // an error, or a save in flight is taller and does not set that height.
   const [rowPx, setRowPx] = useState(TRACKER_ROW_PX);
   const mountedRows = filtered.slice(span.start, span.end);
-  const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
+  const mountedKeys = mountedRows.map((row) => applicationKey(row));
+  const offscreenFailures = offscreenStatusFailures(heldSaves, mountedKeys);
+  const offscreenRefusals = offscreenStatusRefusals(heldSaves, mountedKeys);
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
   const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
@@ -668,9 +670,7 @@ export function PipelineView({
       ];
       const failedNums = new Set(notSaved.map((f) => f.n));
       const savedNums = new Set(saved);
-      // A row that got another status key meanwhile stays checked, like a failed one.
-      const settled = rows.filter((row) => !running.refused.has(applicationKey(row)));
-      setSelected((current) => new Set(selectionAfterFailedSave([...current], settled, failedNums, applicationKey)));
+      setSelected((current) => new Set(selectionAfterFailedSave([...current], rows, failedNums, applicationKey)));
       if (notSaved.length > 0) {
         setBulkError(t("{count} not saved: {details}", {
           count: notSaved.length,
@@ -680,8 +680,9 @@ export function PipelineView({
       if (saved.length > 0 || failed.length > 0) {
         setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
-      // A row that now has the chosen status no longer has an older failure to show.
-      const doneKeys = settled.filter((row) => !failedNums.has(row.n)).map((row) => applicationKey(row));
+      // A row that now has the chosen status no longer has an older failure to
+      // show. A key refused during this save is newer, so its message stays.
+      const doneKeys = rows.filter((row) => !failedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refused.has(key));
       setHeldSaves((prev) => clearHeldSaves(prev, doneKeys));
       startTransition(() => {
         for (const row of write) {
@@ -695,15 +696,15 @@ export function PipelineView({
     }
   }
 
-  // Only one save runs at a time. The key is not kept for later: checked rows
-  // stay checked until their save ends, so it could change rows nobody meant.
+  // The key is not kept for later: checked rows stay checked until their save
+  // ends, so it could change rows nobody meant.
   function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
-    const { write, inFlight } = excludeInFlightStatusRows(refusedStatusRows(rows, status, running, applicationKey), heldSaves, applicationKey);
-    const error = t("Another save was still running, so {status} was not saved. Set it again on this row.", { status: translateStatus(t, status) });
-    for (const row of write) {
+    const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
+    const error = t("Another save was still running, so {status} was not saved. Set it again.", { status: translateStatus(t, status) });
+    for (const row of refusedStatusRows(write, status, running, applicationKey)) {
       const key = applicationKey(row);
       running.refused.add(key);
-      onHeldSave(key, row.n, { type: "fail", error });
+      onHeldSave(key, row.n, { type: "refuse", error });
     }
     // The row's own picker is saving. Its hold must stay, so say it above the table.
     if (inFlight.length > 0) {
@@ -1251,8 +1252,13 @@ export function PipelineView({
         <p role="alert" className="mt-2 text-xs text-red-500">{bulkError}</p>
       )}
 
-      {visibleTab !== "INBOX" && offscreenFailures.length > 0 && (
+      {visibleTab !== "INBOX" && offscreenFailures.length + offscreenRefusals.length > 0 && (
         <div className="mt-3 space-y-1">
+          {offscreenRefusals.map((refusal) => (
+            <p key={refusal.error} role="alert" className="text-xs text-red-500">
+              {`${refusal.numbers.map((n) => `#${n}`).join(", ")}: ${refusal.error}`}
+            </p>
+          ))}
           {offscreenFailures.map((failure) => (
             <p key={failure.key} role="alert" className="text-xs text-red-500">
               {t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}

@@ -68,7 +68,7 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   await page.keyboard.press("5");
   await until(() => statusOf(cursorN) === "Offer");
   // The file can change before the browser finishes the POST. Until the
-  // announcement is up, busyRef can ignore the next status key.
+  // announcement is up, the page can refuse the next status key.
   await until(async () => (await page.locator('p[role="status"].sr-only').innerText()).includes("set to Offer"));
   assert.notEqual(beforeCursor, "Offer");
   for (const n of [10, 11, 12, 13]) {
@@ -139,7 +139,7 @@ test("a status key pressed during another save says on the row that it was not s
   const row = (n) => page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
   const statusOf = (n) => fs.readFileSync(tracker, "utf8").split("\n").find((line) => line.startsWith(`| ${n} |`))?.split("|")[6]?.trim();
   const alertOn = (n) => row(n).locator('[role="alert"]');
-  const refusal = (status) => `Another save was still running, so ${status} was not saved. Set it again on this row.`;
+  const refusal = (status) => `Another save was still running, so ${status} was not saved. Set it again.`;
   async function until(check, what) {
     const begun = Date.now();
     while (!await check()) {
@@ -211,9 +211,13 @@ test("a status key pressed during another save says on the row that it was not s
   await until(async () => (await page.locator('p[role="alert"]').allInnerTexts()).some((text) => text.includes("1 not saved: #10 (Fixture tracker busy)")), "the failed save is reported");
   assert.deepEqual([statusOf(10), statusOf(11)], ["Rejected", "Evaluated"]);
 
-  // Checked rows: refused rows stay checked, so the key again means them and
-  // not the cursor row. Applied is refused too, because its question would be
-  // about a status the rows are about to lose.
+  // Choosing the status the row already has saves nothing, and settles it.
+  await page.keyboard.press("1");
+  await until(async () => (await alertOn(11).count()) === 0, "#11 has no message left");
+
+  // Checked rows. Applied is refused too, because its question would be about a
+  // status the rows are about to lose. The rows are unchecked as after any
+  // save, so a later key cannot reach them from another tab.
   posts.length = 0;
   await row(12).getByRole("checkbox").click();
   await row(13).getByRole("checkbox").click();
@@ -229,7 +233,11 @@ test("a status key pressed during another save says on the row that it was not s
   await saveHeld();
   letGo();
   await announced("2 applications set to Rejected.");
-  for (const n of [12, 13]) assert.equal(await row(n).getByRole("checkbox").isChecked(), true, `#${n} stays checked`);
+  for (const n of [12, 13]) {
+    assert.equal(await alertOn(n).innerText(), refusal("Applied"), `#${n} keeps its message`);
+    await until(async () => !(await row(n).getByRole("checkbox").isChecked()), `#${n} is unchecked`);
+    await row(n).getByRole("checkbox").click();
+  }
   await page.keyboard.press("5");
   await saveHeld();
   letGo();
@@ -260,4 +268,37 @@ test("a status key pressed during another save says on the row that it was not s
   letGo();
   await until(() => statusOf(13) === "Applied", "#13 is saved as Applied");
   assert.equal(statusOf(12), "Interview");
+
+  // An older error of the row's own picker does not hide the message.
+  await page.locator("h1").first().click();
+  await row(10).getByRole("button", { name: /^Edit status for/ }).click();
+  await row(10).getByRole("combobox").selectOption("Responded");
+  await saveHeld();
+  letGo({ fail: true });
+  await until(async () => (await alertOn(10).count()) === 1 && (await alertOn(10).innerText()) === "Fixture tracker busy", "the picker shows its error");
+  await row(10).getByRole("button", { name: /^Cancel editing status for/ }).focus();
+  await page.keyboard.press("4");
+  await saveHeld();
+  for (let n = 13; n > 10; n -= 1) await page.keyboard.press("k");
+  await until(async () => (await row(10).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #10");
+  await page.keyboard.press("7");
+  await until(async () => (await alertOn(10).innerText()) === refusal("Discarded"), "#10 shows the newer message");
+  letGo();
+  await until(() => statusOf(13) === "Interview", "#13 is saved as Interview");
+
+  // On a status tab the saved row leaves the list. Its message moves above the
+  // table, and the row that takes its place gets neither message nor status.
+  await page.goto(`${origin.origin}/pipeline?tab=INTERVIEW&sort=tracker&dir=1`);
+  await row(13).getByRole("checkbox").waitFor();
+  await page.keyboard.press("j");
+  await until(async () => (await row(12).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #12");
+  await page.keyboard.press("5");
+  await saveHeld();
+  await page.keyboard.press("6");
+  await until(async () => (await alertOn(12).count()) === 1, "#12 says it was not saved");
+  letGo();
+  await until(async () => (await row(12).count()) === 0, "#12 leaves the tab");
+  await until(async () => (await page.locator('p[role="alert"]').allInnerTexts()).includes(`#12: ${refusal("Rejected")}`), "the message is above the table");
+  assert.equal(await alertOn(13).count(), 0);
+  assert.deepEqual([statusOf(12), statusOf(13)], ["Offer", "Interview"]);
 });

@@ -1,10 +1,11 @@
 // A pipeline row can unmount while its status save is still running. The
 // editor's own error state goes with it, so the page keeps the pending save
-// and any failure here until that row is mounted again.
+// and any failure here until that row is mounted again. A status key refused
+// during another save is kept here too.
 
 /**
- * @typedef {{ phase: "pending", status: string, n: string } | { phase: "failed", error: string, n: string }} HeldStatusSave
- * @typedef {{ type: "start", key: string, status: string, n: string } | { type: "fail", key: string, error: string, n: string } | { type: "clear", key: string }} HeldStatusSaveEvent
+ * @typedef {{ phase: "pending", status: string, n: string } | { phase: "failed", error: string, n: string, refused?: true }} HeldStatusSave
+ * @typedef {{ type: "start", key: string, status: string, n: string } | { type: "fail" | "refuse", key: string, error: string, n: string } | { type: "clear", key: string }} HeldStatusSaveEvent
  */
 
 /** @param {ReadonlyMap<string, HeldStatusSave>} holds @param {HeldStatusSaveEvent} event */
@@ -22,11 +23,11 @@ export function reduceHeldSave(holds, event) {
     next.set(event.key, { phase: "pending", status: event.status, n: event.n });
     return next;
   }
-  if (event.type === "fail") {
+  if (event.type === "fail" || event.type === "refuse") {
     const prev = holds.get(event.key);
     if (prev?.phase === "failed" && prev.error === event.error && prev.n === event.n) return holds;
     const next = new Map(holds);
-    next.set(event.key, { phase: "failed", error: event.error, n: event.n });
+    next.set(event.key, { phase: "failed", error: event.error, n: event.n, ...(event.type === "refuse" ? { refused: true } : {}) });
     return next;
   }
   return holds;
@@ -95,9 +96,25 @@ export function offscreenStatusFailures(holds, mountedKeys) {
   const visible = new Set(mountedKeys);
   const failures = [];
   for (const [key, hold] of holds) {
-    if (hold.phase === "failed" && !visible.has(key)) {
+    if (hold.phase === "failed" && !hold.refused && !visible.has(key)) {
       failures.push({ key, n: hold.n, error: hold.error });
     }
   }
   return failures;
+}
+
+/** Refused status keys for rows that are not currently mounted. One key can be
+ * refused for every checked row, so rows with the same message share a line.
+ * @param {ReadonlyMap<string, HeldStatusSave>} holds
+ * @param {Iterable<string>} mountedKeys
+ * @returns {{ error: string, numbers: string[] }[]}
+ */
+export function offscreenStatusRefusals(holds, mountedKeys) {
+  const visible = new Set(mountedKeys);
+  const numbersByError = new Map();
+  for (const [key, hold] of holds) {
+    if (hold.phase !== "failed" || !hold.refused || visible.has(key)) continue;
+    numbersByError.set(hold.error, [...(numbersByError.get(hold.error) ?? []), hold.n]);
+  }
+  return [...numbersByError].map(([error, numbers]) => ({ error, numbers }));
 }
