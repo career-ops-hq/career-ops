@@ -166,6 +166,27 @@ for (const [label, requestedUrl] of [['a digit run in its id', digitRunAd], ['no
   gone.result === 'expired' && gone.code === 'http_gone'
     ? pass(`an apply link with ${label}: a 404 at the employer's address is a gone posting`)
     : fail(`handoff to a 404 (${label}) classified ${gone.result} (${gone.code})`);
+
+  // A sign-in path is never the posting, whatever the page says or shows.
+  const loginWall = handoff({
+    requestedUrl,
+    finalUrl: 'https://accounts.acme.test/login?next=%2Fopenings%2Fphp',
+    bodyText: `${'Email address. Password. Forgot your password? Remember this device. '.repeat(8)} This position has been filled.`,
+    applyControls: ['Apply with LinkedIn'],
+  });
+  loginWall.result === 'uncertain' && loginWall.code === 'sign_in_required'
+    ? pass(`an apply link with ${label} that lands on a sign-in path -> uncertain, whatever the page says`)
+    : fail(`handoff to a sign-in path (${label}) classified ${loginWall.result} (${loginWall.code})`);
+
+  const returnAddress = handoff({ requestedUrl, finalUrl: 'https://careers.acme.test/openings/php?next=/login' });
+  returnAddress.result === 'active' && returnAddress.code === 'apply_control_visible'
+    ? pass(`an apply link with ${label}: a sign-in return address in the query is still the employer's page`)
+    : fail(`handoff with a sign-in return address (${label}) classified ${returnAddress.result} (${returnAddress.code})`);
+
+  const signInCopy = handoff({ requestedUrl, bodyText: `${employerForm} Sign in to apply faster next time.` });
+  signInCopy.result === 'active' && signInCopy.code === 'apply_control_visible'
+    ? pass(`an apply link with ${label}: sign-in copy on the employer's page does not make it a sign-in wall`)
+    : fail(`handoff with sign-in copy (${label}) classified ${signInCopy.result} (${signInCopy.code})`);
 }
 
 const backOnBoard = handoff({ finalUrl: 'https://board.example.test/', bodyText: landing });

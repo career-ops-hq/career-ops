@@ -1018,8 +1018,8 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // (#8427).
   const jobId = jobIdToken(requestedUrl);
   // An application handoff never had the id to lose: see applicationHandoff.
-  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId))
-    && !applicationHandoff(requestedUrl, finalUrl);
+  const handoff = applicationHandoff(requestedUrl, finalUrl);
+  const lostJobId = Boolean(jobId && finalUrl && !finalUrl.toLowerCase().includes(jobId)) && !handoff;
   const reissued = lostJobId && reissuedPostingId(requestedUrl, finalUrl, jobId);
   // A redirect that left the posting for a sign-in wall lost the id to
   // authentication, not to a closure, so the copy on that page is not this
@@ -1035,10 +1035,16 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // break ("Job" / blank line / "not found.") missed, so the page read as a
   // sign-in wall instead of a closed posting (CodeRabbit on #9675).
   const structuralText = cutAtRelatedRail(bodyLines);
-  if (lostJobId && !reissued && (signInUrl
+  // A handoff that lands on a sign-in path hit authentication too, whatever
+  // id its link carried, so that page is never read as the posting. Only the
+  // path names it: an employer's page with a return address in its query
+  // (?next=/login) is still that page. Sign-in copy is not read here, since
+  // an open posting can carry it.
+  const handoffSignIn = handoff && firstMatch(SIGN_IN_URL_PATTERNS, new URL(finalUrl).pathname);
+  if (handoffSignIn || (lostJobId && !reissued && (signInUrl
     || (signInCopy
       && !firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText.replace(/\n+/g, '\n'))
-      && !firstStandaloneLineNotice(structuralText)))) {
+      && !firstStandaloneLineNotice(structuralText))))) {
     return {
       result: 'uncertain',
       code: 'sign_in_required',
