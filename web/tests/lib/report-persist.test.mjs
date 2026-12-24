@@ -752,7 +752,7 @@ function interruptedSave(t, { url = "https://acme.com/jobs/7", pipeline = "", ..
   return {
     root,
     save,
-    merge: () => {
+    mergeForReal: () => {
       const { status, stdout, stderr } = spawnSync(process.execPath, [join(coreRoot, "merge-tracker.mjs")], { cwd: root, env: { ...process.env, ...env }, encoding: "utf8" });
       return { exitCode: status, stdout, stderr };
     },
@@ -1104,10 +1104,10 @@ test("persistEvaluation: a report another run adds in the meantime keeps its row
       if (!others++) {
         writeFileSync(join(run.root, "reports", "002-acme-ai-2026-08-04.md"), AGAIN);
         writeFileSync(join(dir, "002-acme-ai.tsv"), readFileSync(join(dir, "001-acme-ai.tsv"), "utf8").replaceAll("001", "002").replace("4.2/5", "2.0/5"));
-        assert.equal(run.merge().exitCode, 0);
+        assert.equal(run.mergeForReal().exitCode, 0);
         assert.ok(run.rows()[0].includes("002-acme-ai-2026-08-04.md"));
       }
-      return run.merge();
+      return run.mergeForReal();
     },
   });
   assert.equal(again.num, "003");
