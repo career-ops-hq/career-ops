@@ -463,8 +463,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       }
       setError(null);
       // The rows are saved either way. Keep the ones whose scan-history write
-      // failed, so "Try again" can send them once more: the core's dedup then
-      // skips the Inbox row and writes only the history.
+      // failed, so "Try again" can send them once more: the core's dedup skips
+      // a row still in the Inbox and writes only the history.
       const sent = new Set(fresh.map((o) => o.url));
       setHistoryMissing((m) => [...m.filter((o) => !sent.has(o.url)), ...(d.historyError ? fresh : [])]);
       // A posting the core's dedup skipped is already in the pipeline, so the
