@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { CompRow } from "@/lib/comp-server";
@@ -51,6 +51,8 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
     [params, router, pathname],
   );
 
+  const qInput = useRef<HTMLInputElement>(null);
+  const locInput = useRef<HTMLInputElement>(null);
   const statuses = useMemo(
     () => [...new Set(rows.map((r) => r.status).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [rows],
@@ -119,12 +121,14 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
       {/* filters */}
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
         <input
+          ref={qInput}
           defaultValue={q}
           onChange={(e) => setParams({ q: e.target.value })}
           placeholder="Company or role…"
           className="w-44 rounded-md border border-border bg-surface/60 px-2 py-1 text-xs outline-none placeholder:text-faint focus:border-brand/50"
         />
         <input
+          ref={locInput}
           defaultValue={loc}
           onChange={(e) => setParams({ loc: e.target.value })}
           placeholder="Location…"
@@ -155,7 +159,12 @@ export function SalaryView({ rows, profile }: { rows: CompRow[]; profile: Return
         {hasFilters && (
           <button
             type="button"
-            onClick={() => setParams({ src: null, status: null, q: null, loc: null })}
+            onClick={() => {
+              // Uncontrolled inputs: the URL change alone leaves their text.
+              if (qInput.current) qInput.current.value = "";
+              if (locInput.current) locInput.current.value = "";
+              setParams({ src: null, status: null, q: null, loc: null });
+            }}
             className="text-faint transition-colors hover:text-brand-text"
           >
             Clear filters
