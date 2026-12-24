@@ -304,7 +304,8 @@ const SUBMIT_WORDING = { always: [SUBMIT_RX, CJK_SUBMIT_RX], inForm: [IN_FORM_RX
  *  submit control, or from a listener it put on the window before the first action;
  *  a form in another frame or window, and a saved `submit` on a form that targets
  *  one; and a form that sends itself with its own request or to another window from
- *  a script inside a write(), or after a rewrite through a method the page saved.
+ *  a script inside a write(), or after a rewrite through a method the page saved
+ *  or locked.
  *
  *  @param {Element | null} el
  *  @param {{ always: RegExp[], inForm: RegExp[] }} [wording] needed with `el` */

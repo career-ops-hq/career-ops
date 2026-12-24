@@ -496,7 +496,8 @@ export async function refusedDestination(id: string): Promise<UnsupportedApplySe
   const s = SESSIONS.get(id);
   if (!s) return null;
   const { frame } = await pickFormFrame(s.page);
-  return refuseSessionAt(id, s, [s.page.url(), frame.url()]);
+  // The frame that was filled may have moved to a page with no fields yet.
+  return refuseSessionAt(id, s, [s.page.url(), frame.url(), s.frame.url()]);
 }
 
 // The first of these URLs that is a refused host closes the session's window

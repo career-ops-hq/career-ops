@@ -138,7 +138,9 @@ test("a form that submits itself during a fill is not sent, and the human can st
       return route.fulfill({ contentType: "text/html", headers, body: post ? "received" : outer ? `<iframe src="/inner" width="700" height="500"></iframe>` : form });
     });
     await page.goto("https://jobs.example.test/form", { waitUntil: "networkidle" });
-    const frame = framed ? page.frames().find((f) => f.url().endsWith("/inner")) : page.mainFrame();
+    const wanted = () => framed ? page.frames().find((f) => f.url().endsWith("/inner")) : page.mainFrame();
+    while (!wanted()) await page.waitForTimeout(50);
+    const frame = wanted();
     const { fields } = await extractForm(frame);
     const answers = Object.fromEntries(fields.filter((f) => ANSWERS[f.label]).map((f) => [f.id, ANSWERS[f.label]]));
     const id = crypto.randomUUID();
@@ -797,6 +799,24 @@ test("a form that submits itself during a fill is not sent, and the human can st
       assert.ok(codes(again).includes("page-moved"));
       assert.ok(again.steps.every((step) => step.ok));
       assert.equal(again.handedOff, true);
+      await form.close();
+    });
+  }
+
+  const LACKS_RESUME = `<label>Resume <input type="file" name="resume" required></label>`;
+  for (const [when, more, framed] of [["with its résumé missing", LACKS_RESUME, false], ["with nothing missing", "", false], ["in an iframe", LACKS_RESUME, true]]) {
+    add(`a page that moves to a refused site ${when} is not opened, and may already have been sent`, async () => {
+      const site = "https://acme.wd5.myworkdayjobs.com/en-US/jobs/job/1";
+      const form = await open(NAME + more + NOTICE(`setTimeout(() => { location.href = '${site}' }, 100)`), { framed });
+      await form.page.route(site, (route) => route.fulfill({ contentType: "text/html", body: "Loading" }));
+      let shown = 0;
+      form.page.bringToFront = async () => { shown++; };
+      const result = await form.post();
+      assert.equal(shown, 0);
+      assert.equal(result.unsupported, true, JSON.stringify(result.issues));
+      assert.equal(result.postingUrl, site);
+      assert.match(result.message, /may already have been sent.*This posting is on Workday/);
+      assert.equal(form.page.isClosed(), true);
       await form.close();
     });
   }

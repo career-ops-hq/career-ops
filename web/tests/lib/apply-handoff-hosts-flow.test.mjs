@@ -630,7 +630,8 @@ describe("the streamed drive refuses a listed host", { concurrency: 1 }, () => {
     const check = route.indexOf("await refusedDestination(sessionId)");
     const fill = route.indexOf("await fillSession(");
     assert.ok(cv > 0 && check > 0 && fill > 0, "anchors still exist");
-    assert.equal(route.split("await refusedDestination(").length - 1, 1, "one check");
+    assert.equal(route.split("await refusedDestination(").length - 1, 2, "one check before the fill, one after it");
+    assert.ok(route.lastIndexOf("await refusedDestination(") > fill, "the second is for a page that moved during the fill");
     assert.ok(cv < check && check < fill, "CV lookup, then the check, then the fill");
   });
 

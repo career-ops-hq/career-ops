@@ -72,6 +72,13 @@ export async function POST(req: Request) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }
     const opening = !!handoff && decision.handoff;
+    // The page can also move onto a refused host during the fill. The refusal closes the
+    // window, so it has to say itself that the application may have been sent.
+    const movedTo = opening && result.movedNow ? await refusedDestination(sessionId) : null;
+    if (movedTo) {
+      const refusal = unsupportedSessionJson(movedTo, application, true);
+      return Response.json({ ...refusal, message: `${fillIssue("page-moved").message} ${refusal.message}` });
+    }
     const handedOff = opening && (await handoffSession(sessionId)) !== false;
     if (opening && !handedOff) issues.push(fillIssue("submit-held"));
     return Response.json({ ...result, issues, handedOff, cvAttached: !!cvPath });
