@@ -401,14 +401,11 @@ export function readStaleThreshold(): StaleThreshold {
   let read: StaleThreshold | null;
   try {
     read = cachedFileValue(portalsConfigPath(), "stale-after-days", (text): StaleThreshold => {
-      // Blank or comments only: not configured yet, which onboarding reports.
-      // js-yaml throws on a file with no document, so this is checked first.
-      if (!text.split(/\r?\n/).some((line) => line.trim() && !line.trim().startsWith("#"))) {
-        return { days: DEFAULT_STALE_AFTER_DAYS, error: null };
-      }
+      // loadYaml reads a blank or comments-only file as null: not configured
+      // yet, which onboarding reports, so it is not an error here.
       let doc: unknown;
       try {
-        doc = yaml.load(text);
+        doc = loadYaml(text);
       } catch {
         return { days: DEFAULT_STALE_AFTER_DAYS, error: "portals.yml contains invalid YAML" };
       }
