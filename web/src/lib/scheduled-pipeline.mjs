@@ -7,6 +7,10 @@ import path from "node:path";
 // rebuild the ranked list. A job without `pipeline` scans only, as before.
 
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+// flock -E: its own exit for a lock it could not get, apart from its other errors.
+const LOCK_BUSY_EXIT = 75;
+// batch-runner.sh --fail-on-error: the batch finished, but some offers failed.
+const OFFERS_FAILED_EXIT = 65;
 
 /**
  * @param {unknown} raw the request's `pipeline` value
@@ -155,9 +159,12 @@ export function postScanSteps(job, codeRoot) {
       "batch/batch-runner.sh",
       ...(model ? ["--model", model] : []),
       "--limit", String(limit),
+      // The runner otherwise exits 0 with failed offers, and the run would count as scored.
+      "--fail-on-error",
       ...(livenessGate ? ["--liveness-gate"] : []),
     ];
-    steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false });
+    // Some failed offers fail the run, but the scored ones still get the later steps.
+    steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
     // A default run skips rows paused by a spend or session limit.
     if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: true, scanLock: false });
   }
@@ -190,7 +197,7 @@ export function acquireScanLock(env = process.env, spawnFn) {
   const waitMinutes = Number(env.CAREER_OPS_SCAN_LOCK_WAIT_MINUTES);
   const waitSeconds = Number.isFinite(waitMinutes) && waitMinutes >= 0 ? Math.round(waitMinutes * 60) : 90 * 60;
   const fd = fs.openSync(lockPath, "a");
-  const result = spawnFn("flock", ["-w", String(waitSeconds), "3"], {
+  const result = spawnFn("flock", ["-E", String(LOCK_BUSY_EXIT), "-w", String(waitSeconds), "3"], {
     stdio: ["ignore", "ignore", "pipe", fd],
     encoding: "utf8",
     windowsHide: true,
@@ -198,6 +205,7 @@ export function acquireScanLock(env = process.env, spawnFn) {
   if (result.status === 0) return fd;
   fs.closeSync(fd);
   if (result.error) throw new Error(`Could not take the shared scan lock: ${result.error.message}`);
+  if (result.status !== LOCK_BUSY_EXIT) throw new Error(`Could not take the shared scan lock: flock exited with ${result.status ?? result.signal}.`);
   throw Object.assign(new Error(`Another scan held the shared scan lock for ${Math.round(waitSeconds / 60)} minutes.`), { code: "SCAN_LOCK_TIMEOUT" });
 }
 
