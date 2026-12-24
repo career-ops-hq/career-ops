@@ -276,6 +276,7 @@ test("a status key pressed during another save says on the row that it was not s
   await saveHeld();
   letGo();
   await until(() => statusOf(13) === "Applied", "#13 is saved as Applied");
+  await announced("1 application set to Applied.");
   assert.equal(statusOf(12), "Interview");
 
   // An older error of the row's own picker does not hide the message.
