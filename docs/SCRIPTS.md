@@ -1293,6 +1293,8 @@ Defaults are unchanged, so a single-lane setup needs none of this. Note that the
 
 **Dated postings only:** `--dated-only` drops a posting with no usable publish date before the company+role dedupe, so it cannot claim a key a dated posting needs. The `--json` receipt counts them in `filtered_undated`. By default `scan.mjs` keeps undated postings.
 
+**Offer details in the receipt:** `--list-offers` adds `added_offers` to the `--json` receipt: for each added offer its `url`, `company`, `title`, `location`, `posted_at`, `posted_ms` (exact time, when dated), `source` and, with a `location_filter.workplace_policy`, the `geography_evidence` the policy read. Without it the receipt lists only `added_urls`. Explore's saved-boards search runs with it.
+
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
 
 ---

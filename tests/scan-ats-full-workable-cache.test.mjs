@@ -1,7 +1,7 @@
 // tests/scan-ats-full-workable-cache.test.mjs — the copy of Workable's job
 // feed: kept only after a complete read, revalidated with If-Modified-Since
 // on every run, read as stale when a request is refused before it started.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { pass, fail, ROOT } from './helpers.mjs';
 
 console.log('\nscan-ats-full — Workable feed copy');
 
-const { workableFeedCache, drainOrFailure, reapAbandonedDownloads, stagingOwner, ABANDONED_STAGING_MS } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+const { workableFeedCache, drainOrFailure, reapAbandonedDownloads, stagingOwner } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
 const { createGzip } = await import('node:zlib');
 const { Writable } = await import('node:stream');
 const { loadWorkableFeed } = await import(pathToFileURL(join(ROOT, 'providers/workable.mjs')).href);
@@ -232,15 +232,14 @@ try {
       'only pids from this pid namespace are checked: a foreign or unmarked staging file\'s pid never is',
       JSON.stringify(checked),
     );
-    // A day without a write ends a staging file whose pid cannot be checked here;
-    // a live owner in this namespace keeps its file however old (it may be paused before commit).
-    const later = () => Date.now() + ABANDONED_STAGING_MS + 60_000;
-    reapAbandonedDownloads(dir, P, { owner, isAlive: () => true, now: later });
-    const afterDay = readdirSync(dir).sort();
+    // Age proves nothing: files a year old, whose pid cannot be checked here, all stay.
+    const yearAgo = new Date(Date.now() - 365 * 86_400_000);
+    for (const name of [names.foreignDead, names.legacy, names.legacyRandom, names.live]) utimesSync(join(dir, name), yearAgo, yearAgo);
+    reapAbandonedDownloads(dir, P, { owner, isAlive: (pid) => pid === live });
     check(
-      JSON.stringify(afterDay) === JSON.stringify([`other.tmp-${dead}`, 'workable.xml.gz', names.live, names.own].sort()),
-      'a staging file untouched for a day goes when its pid cannot be checked; a live owner\'s stays',
-      JSON.stringify(afterDay),
+      JSON.stringify(readdirSync(dir).sort()) === JSON.stringify(expected),
+      'an old staging file stays unless its owner, in this namespace, is gone',
+      JSON.stringify(readdirSync(dir).sort()),
     );
     reapAbandonedDownloads(join(dir, 'missing'), P);
     pass('a missing cache folder is not an error');
@@ -267,11 +266,17 @@ try {
     const name = `workable.xml.gz.tmp-${stagingOwner()}-${process.pid + 3003}-a1b2c3`;
     writeFileSync(join(real, name), 'x');
     let linked = true;
-    try { symlinkSync(real, link, 'junction'); } catch { linked = false; }
+    try {
+      symlinkSync(real, link, 'junction');
+    } catch (err) {
+      // Only a platform that cannot make the link skips; any other setup error is a failure.
+      if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(err?.code)) throw err;
+      linked = false;
+    }
     if (!linked) {
-      pass('a symlinked cache folder is skipped (symlinks unavailable here)');
+      console.log('  ⏭️  symlinked cache folder check skipped: symlinks unavailable here');
     } else {
-      reapAbandonedDownloads(link, 'workable.xml.gz.tmp-', { isAlive: () => false, now: () => Date.now() + ABANDONED_STAGING_MS * 2 });
+      reapAbandonedDownloads(link, 'workable.xml.gz.tmp-', { isAlive: () => false });
       check(existsSync(join(real, name)), 'a symlinked cache folder is skipped, its target untouched');
     }
   } finally {

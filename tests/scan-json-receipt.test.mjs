@@ -156,7 +156,6 @@ test('--json emits exactly one clean successful receipt', () => {
       duplicates: 0,
       added: 0,
       added_urls: [],
-      added_offers: [],
       errors: [],
       failed_boards: [],
       recovered_boards: [],
@@ -261,11 +260,15 @@ test('the receipt lists each added offer with what a reader needs to show it (#9
   return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 2 } });
 };
 `);
-  const result = runJson(root, preload);
+  const result = runJson(root, preload, ['--dry-run', '--json', '--list-offers']);
   assert.equal(result.status, 0, describeSpawn(result));
   const receipt = JSON.parse(result.stdout);
   const byUrl = Object.fromEntries(receipt.added_offers.map((o) => [o.url, o]));
   assert.deepEqual(receipt.added_offers.map((o) => o.url).sort(), [...receipt.added_urls].sort());
+  // Without --list-offers a receipt reader gets the URLs alone, as before.
+  const plain = JSON.parse(runJson(root, preload).stdout);
+  assert.equal('added_offers' in plain, false, 'offer details are opt-in');
+  assert.deepEqual(plain.added_urls.sort(), [...receipt.added_urls].sort());
   assert.deepEqual(byUrl[jobUrl(1)], {
     url: jobUrl(1), company: 'Acme', title: 'Data Engineer', location: 'Berlin',
     posted_at: published.slice(0, 10), posted_ms: Date.parse(published), source: 'greenhouse-api',
@@ -298,7 +301,7 @@ test('with a workplace policy, a listed offer keeps the evidence the policy read
   return Response.json({ jobs: ${JSON.stringify(jobs)}, meta: { total: 1 } });
 };
 `);
-    const result = runJson(root, preload);
+    const result = runJson(root, preload, ['--dry-run', '--json', '--list-offers']);
     assert.equal(result.status, 0, describeSpawn(result));
     return JSON.parse(result.stdout).added_offers;
   };

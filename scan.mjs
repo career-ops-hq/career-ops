@@ -36,6 +36,8 @@
  *   node scan.mjs --quiet                      # suppress the manifesto footer
  *   node scan.mjs --core-only                  # core providers only: never load a provider plugin
  *   node scan.mjs --dated-only                 # drop undated postings before dedupe (the --json receipt counts them)
+  node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
+ *   node scan.mjs --json --list-offers         # the receipt also lists each added offer's details (added_offers)
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
@@ -5365,7 +5367,7 @@ function guardStatusFor(code) {
 const KNOWN_FLAGS = [
   '--dry-run', '--verify', '--headed-fallback', '--throttle', '--rediscover-404',
   '--include-blacklisted', '--company', '--posted-after', '--posted-before',
-  '--since', '--quiet', '--json', '--core-only', '--dated-only', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
+  '--since', '--quiet', '--json', '--core-only', '--dated-only', '--list-offers', '--index-debug', '--index-consent', '--index-held', '--index-held-add', '--help', '-h',
 ];
 
 // Flags whose space-separated value is the NEXT argv token (the `--flag=value`
@@ -5481,6 +5483,10 @@ async function main() {
   // so it cannot claim a company+role key a dated posting needs. Off by
   // default: scan.mjs keeps undated postings (Explore's search, #9444).
   const datedOnly = args.includes('--dated-only');
+  // --list-offers: the --json receipt also carries added_offers, each added
+  // offer's details (Explore lists a dry run's offers from them, #9444). Off by
+  // default, so a receipt reader gets only the URLs it always got.
+  const listOffers = args.includes('--list-offers');
   if (jsonMode) console.log = console.error.bind(console);
   const verify = args.includes('--verify');
   // Opt-in: on an anti-bot challenge (e.g. pracuj.pl Cloudflare wall), retry the
@@ -7506,9 +7512,10 @@ async function main() {
       duplicates: totalDupes,
       added: addedOffers.length,
       added_urls: addedOffers.map(offer => offer.url),
-      // The same offers with what a reader needs to show them (#9444): the
-      // web's Explore lists a dry run's offers without reading pipeline.md.
-      added_offers: addedOffers.map(offer => ({
+      // --list-offers: the same offers with what a reader needs to show them
+      // (#9444): the web's Explore lists a dry run's offers without reading
+      // pipeline.md.
+      ...(listOffers ? { added_offers: addedOffers.map(offer => ({
         url: offer.url,
         company: offer.company,
         title: offer.title,
@@ -7522,7 +7529,7 @@ async function main() {
         // description...), so a reader that re-checks the policy before saving
         // it sees the same evidence. Only with a policy, as scan-ats-full.mjs.
         ...(config.location_filter?.workplace_policy ? { geography_evidence: captureWorkplaceEvidence(offer) } : {}),
-      })),
+      })) } : {}),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
       failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),

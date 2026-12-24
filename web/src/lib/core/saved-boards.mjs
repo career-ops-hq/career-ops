@@ -82,13 +82,14 @@ export function savedBoardsPortalsYaml(filtersYaml, entries) {
  *   • posted_ms and a timestamp --posted-after: without them, the rolling
  *     "Posted within" cutoff cannot be held on the saved boards;
  *   • '--dated-only': without it an undated posting can claim a company+role
- *     key before Explore drops it, hiding a dated posting with the same key.
+ *     key before Explore drops it, hiding a dated posting with the same key;
+ *   • '--list-offers': the receipt lists added_offers only when asked.
  *
  * @param {string} src The text of the local scan.mjs.
  * @returns {boolean}
  */
 export function scannerSourceListsOffers(src) {
-  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp") && src.includes("'--dated-only'");
+  return typeof src === "string" && src.includes("added_offers") && src.includes("'--core-only'") && src.includes("posted_ms:") && src.includes("isValidIsoTimestamp") && src.includes("'--dated-only'") && src.includes("'--list-offers'");
 }
 
 /** Explore's ephemeral portals file: career-ops-explore-<pid>-<uuid>.yml. */
@@ -157,7 +158,8 @@ function processIsAlive(pid) {
 export function savedBoardsArgs(sinceDays, cutoffMs) {
   // --dated-only: Explore lists dated postings only, and dropping the others
   // before the dedupe keeps one from hiding a dated posting with its key.
-  const base = ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only"];
+  // --list-offers: the receipt carries added_offers, the rows Explore lists.
+  const base = ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--list-offers"];
   if (Number.isFinite(cutoffMs)) return [...base, "--posted-after", new Date(/** @type {number} */ (cutoffMs)).toISOString()];
   return [...base, "--since", String(savedBoardsSinceDays(sinceDays))];
 }

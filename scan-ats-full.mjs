@@ -1076,10 +1076,6 @@ export function drainOrFailure(gzip, out) {
   });
 }
 
-/** A staging file no write has touched for this long belongs to no live
- *  download, whoever made it: a download writes as it reads. */
-export const ABANDONED_STAGING_MS = 24 * 60 * 60 * 1000;
-
 /**
  * The pid namespace this process's pids are numbered in, as a short hex marker:
  * the host name plus, on Linux, the pid namespace's inode. A scan in a container
@@ -1099,22 +1095,22 @@ export function stagingOwner() {
  * a crash) exits without commit() or discard(), and each download stages under
  * its own name, so nothing else would ever reclaim its file.
  *
- * Each name is <prefix><owner>-<pid>-<random>. The pid is checked only when
- * <owner> is this process's own pid namespace (stagingOwner()): a pid from a
- * container or another host sharing the folder cannot be checked here. A file
- * whose pid still runs is another scan's live download and stays; a later
- * process that reuses a dead pid stages under a name a delayed reaper never
- * saw. A staging file whose pid cannot be checked here, a foreign owner's or
- * one from before the owner marker, goes once no write has touched it for
- * ABANDONED_STAGING_MS.
+ * Each name is <prefix><owner>-<pid>-<random>. Only a file whose <owner> is
+ * this process's own pid namespace (stagingOwner()) and whose pid is gone is
+ * removed. A pid from a container or another host sharing the folder means
+ * nothing here, and neither age nor anything else proves such an owner gone,
+ * so a foreign owner's file, and one named before the owner marker, is left
+ * alone, as before this reaper. A file whose pid still runs is another scan's
+ * live download, at any age (it may be paused before commit()); a later
+ * process that reuses a dead pid stages under a name a delayed reaper never saw.
  * A symlinked folder is skipped: the cache never writes through one either.
- * Best effort throughout: a folder or file it cannot read is left as it is.
+ * Best effort throughout: a folder it cannot read is left as it is.
  *
  * @param {string} dir
  * @param {string} prefix e.g. "workable.xml.gz.tmp-"
- * @param {{ isAlive?: (pid: number) => boolean, owner?: string, now?: () => number }} [opts]
+ * @param {{ isAlive?: (pid: number) => boolean, owner?: string }} [opts]
  */
-export function reapAbandonedDownloads(dir, prefix, { isAlive = processIsAlive, owner = stagingOwner(), now = Date.now } = {}) {
+export function reapAbandonedDownloads(dir, prefix, { isAlive = processIsAlive, owner = stagingOwner() } = {}) {
   let names;
   try {
     if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) return;
@@ -1124,26 +1120,11 @@ export function reapAbandonedDownloads(dir, prefix, { isAlive = processIsAlive, 
   }
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
-    const file = path.join(dir, name);
     const m = /^([0-9a-f]{8})-(\d+)-[0-9a-f]+$/.exec(name.slice(prefix.length));
-    const pid = m && m[1] === owner ? Number(m[2]) : null;
-    if (pid === process.pid) continue;
-    // A pid from this namespace decides alone: a live owner keeps its file at
-    // any age (it may be paused before commit()), a dead one's goes now.
-    const checkable = pid !== null && Number.isSafeInteger(pid) && pid > 0;
-    if (checkable && isAlive(pid)) continue;
-    let abandoned = checkable;
-    if (!abandoned) {
-      try {
-        const st = lstatSync(file);
-        abandoned = st.isFile() && now() - st.mtimeMs > ABANDONED_STAGING_MS;
-      } catch {
-        abandoned = false;
-      }
-    }
-    if (abandoned) {
-      try { unlinkSync(file); } catch { /* already gone */ }
-    }
+    if (!m || m[1] !== owner) continue;
+    const pid = Number(m[2]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid)) continue;
+    try { unlinkSync(path.join(dir, name)); } catch { /* already gone */ }
   }
 }
 

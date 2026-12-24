@@ -135,9 +135,9 @@ test("an Explore temp file a dead web process left is reclaimed, a live one's ne
 });
 
 test("the scan.mjs flags always include --dry-run and --json", () => {
-  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--since", "14"]);
+  assert.deepEqual(savedBoardsArgs(14), ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--list-offers", "--since", "14"]);
   // The exact rolling cutoff replaces --since, whose later-computed whole day could narrow it past midnight.
-  assert.deepEqual(savedBoardsArgs(14, Date.parse("2026-12-10T12:34:56.789Z")), ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--posted-after", "2026-12-10T12:34:56.789Z"]);
+  assert.deepEqual(savedBoardsArgs(14, Date.parse("2026-12-10T12:34:56.789Z")), ["--dry-run", "--json", "--quiet", "--core-only", "--dated-only", "--list-offers", "--posted-after", "2026-12-10T12:34:56.789Z"]);
   for (const bad of [undefined, NaN, 0, -3]) assert.deepEqual(savedBoardsArgs(bad).slice(-1), ["7"]);
 });
 
@@ -221,7 +221,7 @@ test("a saved-board posting is held to the same rolling cutoff as the ATS path",
 });
 
 test("only a scan.mjs with offer rows, --core-only and exact posting times runs the saved boards", () => {
-  const current = "  added_offers: x,\n  '--since', '--core-only', '--dated-only',\n  posted_ms: offer.postedAt,\n  const isValidIsoTimestamp = (s) =>";
+  const current = "  added_offers: x,\n  '--since', '--core-only', '--dated-only', '--list-offers',\n  posted_ms: offer.postedAt,\n  const isValidIsoTimestamp = (s) =>";
   assert.equal(scannerSourceListsOffers(current), true);
   assert.equal(scannerSourceListsOffers(readFileSync(SCAN, "utf8")), true, "the core scanner this web ships with");
   assert.equal(scannerSourceListsOffers("  '--since', '--json',"), false, "no offer rows");
@@ -229,6 +229,7 @@ test("only a scan.mjs with offer rows, --core-only and exact posting times runs 
   assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',\n  isValidIsoTimestamp"), false, "no exact posting times");
   assert.equal(scannerSourceListsOffers("  added_offers: x,\n  '--core-only',\n  posted_ms: y,"), false, "no timestamp --posted-after");
   assert.equal(scannerSourceListsOffers(current.replace("'--dated-only',", "")), false, "no --dated-only");
+  assert.equal(scannerSourceListsOffers(current.replace("'--list-offers',", "")), false, "no --list-offers");
   assert.equal(scannerSourceListsOffers(""), false);
   assert.equal(scannerSourceListsOffers(undefined), false);
 });
