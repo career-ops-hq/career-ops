@@ -305,9 +305,10 @@ test('an image named by a Windows drive path is a local file', () => {
 });
 
 // The browser ignores a data: or javascript: <base>, so a relative file still
-// resolves beside the template. Under a vbscript: one it does not load at all.
-test('a data:, javascript: or vbscript: <base> does not hide a local file', () => {
-  for (const base of ['data:text/plain,', 'DATA:text/plain,x', 'javascript:void(0)', 'vbscript:x']) {
+// resolves beside the template. Under any other base with no path, such as
+// about:blank, it does not load at all.
+test('a <base> that no relative URL resolves against does not hide a local file', () => {
+  for (const base of ['data:text/plain,', 'DATA:text/plain,x', 'javascript:void(0)', 'vbscript:x', 'about:blank', 'urn:x', 'blob:x', 'mailto:a@example.com']) {
     has(validatePack(styled(`<base href="${base}"></head><body><img src="theme.png">`)), /cv-template\.plain\.html: local-file: theme\.png/);
   }
 });

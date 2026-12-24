@@ -2598,7 +2598,7 @@ export async function inlineLocalFonts(html) {
       _fontDataUrlCache.set(fontPath, dataUrl);
       dataUrls.set(name, dataUrl);
     } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
+      if (!['ENOENT', 'ENAMETOOLONG', 'ENOTDIR'].includes(err?.code)) throw err;
       console.warn(`⚠️  Font file not found, keeping original reference: fonts/${name}`);
     }
   }
