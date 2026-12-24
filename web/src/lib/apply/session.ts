@@ -756,7 +756,8 @@ async function fillFields(
   return steps;
 }
 
-type FillResult = { steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[] };
+/** `takenOver` says whether another fill has started on the page since. */
+type FillResult = { steps: FillStep[]; navigated: boolean; movedNow: boolean; issues: ApplyIssue[]; takenOver?: () => boolean };
 
 /** The answer to a fill of a page that an earlier one left blocked, and that does not
  *  answer. Null when the page can be filled. */
@@ -845,10 +846,11 @@ export async function fillSession(
   if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
   // Another fill started, perhaps only while this one read the form back: handing the
   // page over would end that one.
-  if (run.ended || s.frame !== frame) issues.push(fillIssue("fill-ended"));
+  const takenOver = () => run.ended || s.frame !== frame;
+  if (takenOver()) issues.push(fillIssue("fill-ended"));
   if (run.held) issues.push(fillIssue("submit-held"));
   else if (late && !movedNow) issues.push(fillIssue("submit-stopped"));
-  return { steps, navigated, movedNow, issues };
+  return { steps, navigated, movedNow, issues, takenOver };
 }
 
 /** Hand the real (now pre-filled) form to the HUMAN to review + submit. The

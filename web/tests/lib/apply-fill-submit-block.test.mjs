@@ -821,6 +821,40 @@ test("a form that submits itself during a fill is not sent, and the human can st
     });
   }
 
+  for (const how of ["post", "aiFills"]) {
+    if (how === "aiFills" && process.platform === "win32") continue;
+    add(`a fill that starts while an older one checks where the page moved to is not ended by it (${how})`, async () => {
+      const form = await open(NAME + CITY + LACKS_RESUME + NOTICE("if (!sessionStorage.moved) { sessionStorage.moved = 1; location.href = '/next'; }"));
+      let shown = 0;
+      form.page.bringToFront = async () => { shown++; };
+      const frames = form.page.frames.bind(form.page);
+      let newer;
+      form.page.frames = () => {
+        // The older fill is over, and this is the check that comes after it.
+        if (!newer && globalThis.__coApplyLatest.has(form.page) && !globalThis.__coApplyDrives.has(form.page)) {
+          const evaluate = form.frame.evaluate;
+          form.frame.evaluate = async (...args) => {
+            form.frame.evaluate = evaluate;
+            newer = form[how]();
+            while (!globalThis.__coApplyDrives.has(form.page)) await new Promise((resolve) => setTimeout(resolve, 20));
+            return evaluate.apply(form.frame, args);
+          };
+        }
+        return frames();
+      };
+      const older = await form.post();
+      const result = await newer;
+      const issues = how === "post" ? result.issues : result.done.gaps;
+      assert.deepEqual(
+        { shown, handedOff: older.handedOff, older: codes(older).includes("fill-ended"), newer: codes({ issues }).includes("fill-ended") },
+        { shown: 0, handedOff: false, older: true, newer: false },
+      );
+      assert.ok(codes(older).includes("page-moved"));
+      assert.equal(await form.frame.inputValue("[name=city]"), "Springfield");
+      await form.close();
+    });
+  }
+
   add("a form the human reloaded between two fills is filled again with no warning", async () => {
     const form = await open(NAME + NOTICE());
     await form.post();

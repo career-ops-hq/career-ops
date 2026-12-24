@@ -79,8 +79,11 @@ export async function POST(req: Request) {
       const refusal = unsupportedSessionJson(movedTo, application, true);
       return Response.json({ ...refusal, message: `${fillIssue("page-moved").message} ${refusal.message}` });
     }
-    const handedOff = opening && (await handoffSession(sessionId)) !== false;
-    if (opening && !handedOff) issues.push(fillIssue("submit-held"));
+    // Asked again after that wait, and with none before the handoff: another fill can
+    // have started, and the handoff would end it.
+    const takenOver = opening && !!result.takenOver?.();
+    const handedOff = opening && !takenOver && (await handoffSession(sessionId)) !== false;
+    if (opening && !handedOff) issues.push(fillIssue(takenOver ? "fill-ended" : "submit-held"));
     return Response.json({ ...result, issues, handedOff, cvAttached: !!cvPath });
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message.slice(0, 200) : "fill failed" }, { status: 500 });
