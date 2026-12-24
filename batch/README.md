@@ -128,7 +128,18 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 
 ## Resumability
 
-`batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically, and results that the stopped run never merged into the tracker are merged, even when no offer is left to process. They wait while an offer in `batch-input.tsv` is still marked `processing` or `rate_limited`, because its worker may still be running; a run without filters finishes it and merges everything. Use `node merge-tracker.mjs` when `batch-input.tsv` is empty, or when a waiting result belongs to an unfinished offer that is no longer in it. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
+`batch-state.tsv` tracks the status of every offer (`pending`, `processing`, `completed`, `failed`, `skipped`, `rate_limited`, `paused_rate_limit`, `needs_confirmation`). If the batch is interrupted, re-running `batch-runner.sh` picks up where it left off -- completed offers are skipped automatically, and results that the stopped run never merged into the tracker are merged, even when no offer is left to process. They wait while an offer in `batch-input.tsv` is still marked `processing` or `rate_limited`, because its worker may still be running; a run without filters finishes it and merges everything. Use `node merge-tracker.mjs` when `batch-input.tsv` is empty, or when a waiting result belongs to an unfinished offer that is no longer in it. `rate_limited` is a non-completed state used while the runner waits before retrying, so interrupted rate-limited jobs are eligible on the next normal run.
+
+Stopping a run with Ctrl+C or a TERM signal, or by closing its terminal, ends its workers first and then releases `batch-runner.pid`, which can take a few seconds. The offers they were working on stay `processing` (or `rate_limited`) and are evaluated again on the next run. A runner killed with SIGKILL cannot do this: its workers finish on their own, so wait for them before starting another run.
+
+A worker that was already saving its result when the stop came tries to finish that first, so its offer can end with that result's status instead. In a parallel run it has 20 seconds before it is killed. A plain restart goes by the status that was saved:
+
+- `completed` and `skipped` are done and are not run again.
+- `failed` is tried again until its tries are used up; after that, raise `--max-retries`.
+- `paused_rate_limit` is skipped until you resume it with `--resume-paused`.
+- `needs_confirmation` is skipped: evaluate the posting in a session and answer its question there. `./batch/batch-runner.sh --status` shows the question.
+
+If the result cannot be saved in `batch-state.tsv`, or the worker is killed first, the offer keeps its earlier status there, and `--status` shows that one. When a save fails, the runner's warning says whether the result was kept for the next run. A normal run first tries to recover the results that were kept. An offer whose result is recovered goes by its new status, as listed above; any other goes by its earlier status.
 
 `paused_rate_limit` is different: a worker hit a Claude session/usage limit, zero-wait pause, or a `Retry-After` above the configured ceiling, so the runner stopped scheduling new offers and preserved the retry count. Resume those rows explicitly after the limit resets:
 
@@ -138,7 +149,7 @@ Batch mode reads offers from `batch-input.tsv`, but the `data/pipeline.md` inbox
 
 Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
 
-A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a previous run crashed, the stale lock is detected and removed automatically.
+A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. It is created as a hard link, so the filesystem holding `batch/` must support hard links. If a previous run crashed, the stale lock is detected and removed automatically. Only one run at a time can replace a stale lock. If a run is force-killed while doing so, the `batch-runner.pid.recover` directory stays behind. Before removing it, stop all other batch runs and make sure none starts until it is gone.
 
 ## Prerequisites
 

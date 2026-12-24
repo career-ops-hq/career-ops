@@ -2,9 +2,9 @@
  * tests/report-rewrite-safety.test.mjs: what has to hold when a report file is
  * rewritten, and when two writers touch the same report.
  *
- * Two commands rewrite a report: debrief-sync (a confirmed dealbreaker) and the
- * job-facts cache invalidation (a closure marker). Each of them replaces the
- * whole file, so each has to keep the report's mode, refuse a write that would
+ * These tests cover two commands that rewrite a report: debrief-sync (a confirmed
+ * dealbreaker) and the job-facts cache invalidation (a closure marker). Each of
+ * them replaces the whole file, so each has to keep the report's mode, refuse a write that would
  * drop the other's change, and say what it did when it could not finish.
  *
  * Run: node test-all.mjs --only report-rewrite-safety

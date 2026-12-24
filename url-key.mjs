@@ -1029,6 +1029,22 @@ function personioJobId(url) {
   return match ? `${host[1]}/${match[1]}` : null;
 }
 
+/**
+ * A PeopleForce vacancy as `<tenant>/<id>`, or null when this URL is not a
+ * PeopleForce vacancy page. The id is the vacancy: the title slug, the `/a/new`
+ * application form and the query (`?source=dou`) are spellings of one page.
+ * The tenant stays in the key because ids are per tenant.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function peopleForceJobId(url) {
+  const tenant = /^([a-z0-9][a-z0-9-]*)\.peopleforce\.io$/.exec(url.hostname)?.[1];
+  if (!tenant || tenant === 'app') return null;
+  const id = /^\/careers\/v\/([1-9][0-9]*)(?:-[^/]*)?(?:\/a\/new)?\/?$/i.exec(url.pathname)?.[1];
+  return id ? `${tenant}/${id}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -1063,6 +1079,11 @@ export function canonicalJobKey(raw) {
 
   const indeed = indeedJobId(u);
   if (indeed) return `indeed.com:${indeed}`;
+
+  // A PeopleForce vacancy is checked before Greenhouse: its own id wins over a
+  // stray gh_jid query value, the same as the Microsoft shape above.
+  const peopleForce = peopleForceJobId(u);
+  if (peopleForce) return `peopleforce:${peopleForce}`;
 
   const greenhouse = greenhouseJobId(u);
   if (greenhouse) return `greenhouse:${greenhouse}`;
