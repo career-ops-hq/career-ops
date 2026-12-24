@@ -1884,13 +1884,20 @@ export async function mergeTracker(options = {}) {
     // Detect the tracker's column layout via header names so parsing and writing
     // both work whether the table uses the original 9-column layout or a customized
     // one (e.g. with a Location column after Role). Falls back to the legacy layout.
-    COLMAP = detectColumns(appLines) || LEGACY_COLMAP;
+    const detectedColmap = detectColumns(appLines);
+    COLMAP = detectedColmap || LEGACY_COLMAP;
     // Capture the header's real width so buildRow emits rows of exactly that shape
     // (see HEADER_WIDTH). Detected from the same line detectColumns matched, so the
     // two can never disagree.
     HEADER_WIDTH = (() => {
+      // Only the header detectColumns matched: a later table's header (a summary
+      // below a headerless tracker) passes isHeaderRow on its own and is not the
+      // tracker's, so taking its width made buildRow write rows narrower than
+      // the tracker - a nine-column tracker got five-cell rows and lost status,
+      // report and notes. No detected header means the legacy width.
+      if (!detectedColmap) return null;
       for (const line of appLines) {
-        if (!line.startsWith('|') || !isHeaderRow(line)) continue;
+        if (!line.startsWith('|') || !detectColumns([line])) continue;
         // Counted as if the header closed with a pipe, the shape buildRow
         // writes. A header without one (`| # | … | Notes`) is still a Markdown
         // table header, and parseTrackerRow reads rows of that shape already

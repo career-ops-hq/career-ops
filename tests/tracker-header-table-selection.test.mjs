@@ -87,3 +87,55 @@ test('a header whose first label starts with a number is still a header', () => 
   assert.equal(row.company, 'Acme');
   assert.equal(row.score, '4.2/5');
 });
+
+test('a new row keeps the headerless tracker width, not the summary table\'s', async () => {
+  // The tracker below has no header of its own and nine columns; the summary
+  // table under it has five. merge-tracker took the summary's header for the
+  // row width, so an addition was written with five cells and the status, report
+  // and notes columns were dropped without a word.
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { NODE, ROOT, isolatedBatchStatePath } = await import('./helpers.mjs');
+
+  const dir = mkdtempSync(join(tmpdir(), 'merge-width-'));
+  try {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    mkdirSync(join(dir, 'reports'), { recursive: true });
+    mkdirSync(join(dir, 'additions'), { recursive: true });
+    const tracker = join(dir, 'data', 'applications.md');
+    writeFileSync(tracker, [
+      '# Applications Tracker',
+      '',
+      '| 1 | 2026-12-01 | Acme Corp | Senior Engineer | 4.2/5 | Applied | yes | [r](reports/1-a.md) | n1 |',
+      '',
+      '## Summary',
+      '',
+      '| # | Company | Role | Score | Status |',
+      '|---|---|---|---|---|',
+      '| 1 | Acme Corp | Senior Engineer | 4.2/5 | Applied |',
+      '',
+    ].join('\n'));
+    // The additions file is the batch runner's TSV: #, date, company, role,
+    // status, score, pdf, report, notes.
+    writeFileSync(join(dir, 'additions', '2-b.tsv'),
+      ['2', '2026-12-02', 'Beta Ltd', 'Ops Engineer', 'Applied', '3.9/5', 'no', '[2](reports/2-beta.md)', 'n2'].join('\t'));
+
+    execFileSync(NODE, [join(ROOT, 'merge-tracker.mjs'), '--allow-headerless'], {
+      cwd: dir,
+      encoding: 'utf-8',
+      env: { ...process.env, CAREER_OPS_TRACKER: tracker, CAREER_OPS_ADDITIONS: join(dir, 'additions'), CAREER_OPS_BATCH_STATE: isolatedBatchStatePath(join(dir, 'additions')) },
+    });
+
+    const text = readFileSync(tracker, 'utf-8');
+    const row = text.split('\n').find((l) => l.startsWith('| 2 |')) || '';
+    const cells = row.split('|').slice(1, -1).map((c) => c.trim());
+    assert.equal(cells.length, 9, `row width: ${JSON.stringify(row)}`);
+    assert.equal(cells[5], 'Applied', 'status survives');
+    assert.match(cells[7], /reports\/2-beta\.md/, 'report survives');
+    assert.equal(cells[8], 'n2', 'notes survive');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
