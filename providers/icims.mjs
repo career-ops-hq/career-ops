@@ -19,6 +19,9 @@ import { resolvePageBound } from './_page-bound.mjs';
 
 // ~20 postings/page → 30 pages covers 600 postings; tenants bigger than that
 // are rare on iCIMS and a reverse scan only needs the fresh slice anyway.
+// Also the absolute ceiling: an entry asking for more still reads 30 pages, as
+// it always did, because providers/ADDING_A_PROVIDER.md asks every provider for
+// a ceiling and a five-thousand-page walk would be a crawl.
 const ICIMS_MAX_PAGES = 30;
 // Same per-tenant courtesy delay as workday.mjs — only multi-page tenants pay it.
 const INTER_PAGE_DELAY_MS = 250;
@@ -141,9 +144,9 @@ export function movedIcimsOrigin(origin, location) {
  */
 async function fetchPortal(origin, entry, ctx, hops = 0) {
   const all = [];
-  // The entry's own max_pages and a caller's bound both narrow the walk; the
-  // constant is only the default.
-  const maxPages = resolvePageBound(entry, ctx, { defaultMax: ICIMS_MAX_PAGES });
+  // The entry's own max_pages and a caller's bound both narrow the walk, and
+  // the constant is both the default and the ceiling: neither can widen it.
+  const maxPages = resolvePageBound(entry, ctx, { defaultMax: ICIMS_MAX_PAGES, cap: ICIMS_MAX_PAGES });
   let prevFirstUrl = null;
   // Distinguishes "walked the whole board" from "stopped at the page cap".
   // Exhausting the cap silently would drop every later posting and look

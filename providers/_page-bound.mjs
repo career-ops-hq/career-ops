@@ -11,6 +11,11 @@
 // over the provider default and is capped by it, and a caller's bound wins over
 // both because it is the narrowest thing asked for. A probe wider than the entry
 // keeps the entry's bound.
+//
+// Both are read as whole numbers only. `Number()` would take "5" as five and
+// `true` as one, and no provider accepted either before this rule was shared, so
+// a quoted or boolean setting falls back to the default instead of quietly
+// changing how many pages a scan walks.
 
 /**
  * The page count a walk may read.
@@ -22,11 +27,11 @@
  * @returns {number}
  */
 export function resolvePageBound(entry, ctx, { defaultMax, cap = Infinity }) {
-  const configured = Number(entry?.max_pages);
+  const configured = entry?.max_pages;
   const entryMax = Number.isInteger(configured) && configured > 0
     ? Math.min(configured, cap)
     : Math.min(defaultMax, cap);
 
-  const caller = Number(ctx?.maxPages);
+  const caller = ctx?.maxPages;
   return Number.isInteger(caller) && caller > 0 ? Math.min(entryMax, caller) : entryMax;
 }

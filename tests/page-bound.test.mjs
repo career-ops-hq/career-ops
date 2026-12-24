@@ -27,6 +27,10 @@ try {
     [{ max_pages: 7 }, { maxPages: 1 }, { defaultMax: 3 }, 1, "a caller's bound wins over the entry's"],
     [{ max_pages: 2 }, { maxPages: 9 }, { defaultMax: 3 }, 2, "a caller's bound wider than the entry keeps the entry's"],
     [{ max_pages: 'lots' }, {}, { defaultMax: 3 }, 3, 'an unreadable setting falls back to the default'],
+    [{ max_pages: '5' }, {}, { defaultMax: 3 }, 3, 'a quoted setting is not a whole number, so the default stands'],
+    [{ max_pages: true }, {}, { defaultMax: 3 }, 3, 'a boolean setting is not a page count'],
+    [{}, { maxPages: '1' }, { defaultMax: 4 }, 4, 'a quoted caller bound is not a bound'],
+    [{ max_pages: 5000 }, {}, { defaultMax: 30, cap: 30 }, 30, 'icims: a setting above the ceiling reads the ceiling'],
     [{}, { maxPages: 0 }, { defaultMax: 4 }, 4, 'a zero caller bound is not a bound'],
   ];
   for (const [entry, ctx, options, expected, why] of cases) {
