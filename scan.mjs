@@ -6139,6 +6139,8 @@ async function main() {
   const seenUrls = dedupSnapshot.seen;
   const seenUrlVariants = dedupSnapshot.seenUrlVariants ?? new Map();
   const seenCompanyRoles = dedupSnapshot.seenCompanyRoles;
+  // URL keys --search-queries hits claimed this run (not from history).
+  const searchClaims = new Set();
   const seenCompanyRoleRequisitions = dedupSnapshot.seenCompanyRoleRequisitions ?? new Map();
   const locatedRequisitionsByBase = dedupSnapshot.locatedRequisitionsByBase ?? new Map();
   const seenCompanyRoleLanguages = dedupSnapshot.seenCompanyRoleLanguages ?? new Map();
@@ -6697,6 +6699,7 @@ async function main() {
         // URL now for same-run URL dedup, but wait to pin its cross-URL identity
         // until liveness verification accepts an offer.
         markOfferSeen(job, seenUrls, { includeIdentity: !verify });
+        if (company._isWebsearch) searchClaims.add(seenJobKey(job.url));
         recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
         if (key !== null && !verify) {
           seenCompanyRoles.add(key);
@@ -7073,10 +7076,10 @@ async function main() {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
-      // A search hit --verify or experience_filter set aside claimed its URL
-      // for this run only: nothing took the held row's place.
-      const setAside = new Set([...droppedOffers, ...experienceDropped].filter((offer) => offer.source === 'websearch-api').map((offer) => seenJobKey(offer.url)));
-      const known = (url) => added.has(seenJobKey(url)) || (seenUrls.has(seenJobKey(url)) && !setAside.has(seenJobKey(url)));
+      // A search hit claims its URL for this run only: a later filter,
+      // liveness, or same-role check can still drop it, and then nothing took
+      // the held row's place. Only a saved hit counts.
+      const known = (url) => added.has(seenJobKey(url)) || (seenUrls.has(seenJobKey(url)) && !searchClaims.has(seenJobKey(url)));
       const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);

@@ -12,11 +12,14 @@ console.log('\nscan.mjs — search hits never displace career-ops Map postings')
 
 const URL_HIT = 'https://jobs.lever.co/acmeco/platform-director-fixture';
 const HELD = 'data/career-ops-map-held.jsonl';
+// The same company and role at a second URL.
+const URL_TWIN = 'https://jobs.lever.co/acmeco/platform-director-twin';
 
-// The index answers from here; liveness finds no Apply control on every page.
-const PRELOAD = `
+// The index answers from here. By default it lists URL_HIT and liveness finds
+// no Apply control on any page.
+const preloadFor = ({ indexUrl = URL_HIT, verdict = { result: 'uncertain', code: 'no_apply_control', reason: 'no Apply control' } } = {}) => `
 import { registerHooks } from 'node:module';
-const url = ${JSON.stringify(URL_HIT)};
+const url = ${JSON.stringify(indexUrl)};
 const body = { jsonrpc: '2.0', id: 1, result: { content: [], isError: false, structuredContent: {
   notice: 'fixture', total: 1, catalog: { built_at: '2026-12-01T00:00:00Z' },
   results: [{ id: 'jc_000000000000000000000001', title: 'Director, Platform Engineering', employer: { name: 'Acme Co' },
@@ -37,7 +40,7 @@ const stubs = {
     'export * from ' + JSON.stringify(real + '?real') + '; export const checkLivenessViaApi = async () => null;'),
   '/liveness-browser.mjs': (real) => data(
     'export * from ' + JSON.stringify(real + '?real') + ';' +
-    'const verdict = async () => ({ result: "uncertain", code: "no_apply_control", reason: "no Apply control" });' +
+    'const verdict = async () => (${JSON.stringify(verdict)});' +
     'export const checkUrlLiveness = verdict; export const checkUrlLivenessWithFallback = verdict;' +
     'export const newLivenessPage = async () => ({}); export const installLivenessRouteGuard = async () => {};'),
 };
@@ -49,7 +52,7 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 `;
 
-function scan({ portalsExtra, args, files = {} }) {
+function scan({ portalsExtra, args, files = {}, ...preloadOptions }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-search-map-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n## Processed\n');
@@ -64,7 +67,7 @@ search_queries:
     enabled: true
 `);
   const preload = join(dir, 'preload.mjs');
-  writeFileSync(preload, PRELOAD);
+  writeFileSync(preload, preloadFor(preloadOptions));
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.toUpperCase().startsWith('CAREER_OPS_')) delete env[k];
   const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf-8') : '');
@@ -104,6 +107,18 @@ if (process.platform === 'win32') {
     if (!tooSenior) fail(`experience_filter did not drop the hit: ${dropped.history}`);
     else if (dropped.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) pass('a search hit experience_filter drops leaves the held Map row');
     else fail('the held Map row was deleted for a search hit experience_filter dropped');
+
+    const twin = scan({ portalsExtra: 'index: on\njob_boards: []', args: ['--verify'], indexUrl: URL_TWIN,
+      verdict: { result: 'active', code: 'ok' }, files: { [HELD]: `${row}\n` } });
+    const added = (url) => twin.history.split('\n').some((l) => l.startsWith(`${url}\t`) && l.split('\t')[5] === 'added');
+    if (!added(URL_TWIN) || added(URL_HIT)) fail(`expected only the Map twin to be added: ${twin.history}`);
+    else if (twin.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) pass('a search hit dropped as a same-role duplicate leaves the held Map row');
+    else fail('the held Map row was deleted for a search hit dropped as a same-role duplicate');
+
+    // Inverse: a hit that is saved takes the held row off.
+    const saved = scan({ portalsExtra: 'index: off', args: ['--verify'], verdict: { result: 'active', code: 'ok' }, files: { [HELD]: `${row}\n` } });
+    if (saved.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) fail('a saved search hit left its held Map row behind');
+    else pass('a saved search hit takes the held Map row off');
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}\n${err.stderr ?? ''}`);
   }
