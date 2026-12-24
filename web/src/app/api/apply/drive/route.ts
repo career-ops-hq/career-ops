@@ -3,6 +3,7 @@ import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
+import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
 import { answersForRefreshedFields, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareLabeledAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { readbackIssues } from "@/lib/apply/prefilled-banner.mjs";
@@ -88,8 +89,9 @@ export async function POST(req: Request) {
           // done stream as the other gaps.
           let cvPath: string | null = null;
           let cvResolveError = "";
+          let cvAmbiguous = false;
           try {
-            cvPath = await resolveSessionCv({ company, application, title: s.title });
+            cvPath = await resolveSessionCv({ company, application, title: s.title, onAmbiguous: () => { cvAmbiguous = true; } });
           } catch (error) {
             cvPath = null;
             cvResolveError = error instanceof Error ? error.message.slice(0, 160) : "Could not resolve the résumé.";
@@ -144,6 +146,7 @@ export async function POST(req: Request) {
             : [];
           const gaps = [
             ...(cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }] : []),
+            ...(cvAmbiguous ? [CV_ROLES_ISSUE] : []),
             ...(Array.isArray(fin.issues) ? fin.issues : []),
             ...decision.gaps,
             ...readback,

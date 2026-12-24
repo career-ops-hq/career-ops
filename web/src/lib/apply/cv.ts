@@ -7,6 +7,7 @@ import { companySlug } from "@/lib/company-slug.mjs";
 import { reportNumberFor } from "@/lib/apply-checklist.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
 import { keysHeldByOtherCompanies, matchesCompanyKeys, matchesTailoredCv, preferFoldedSlug, sortNewestFirst } from "./cv-match.mjs";
+import { cvsSpanRoles, isHiddenEmployer } from "./cv-roles.mjs";
 import { styledCvNames } from "./ats-pdf.mjs";
 import { cvUploadName } from "./upload-name.mjs";
 
@@ -18,8 +19,15 @@ import { cvUploadName } from "./upload-name.mjs";
  * so an older role cannot accidentally receive the company's newest CV. Company
  * matching remains as a fallback for manually pasted URLs. Returns an absolute
  * path or null.
+ *
+ * `accept` sees every usable CV for the company before the newest is picked,
+ * and can refuse them all. Only resolveSessionCv() passes it.
  */
-export async function resolveTailoredCv(company?: string, applicationNumber?: string): Promise<string | null> {
+export async function resolveTailoredCv(
+  company?: string,
+  applicationNumber?: string,
+  accept: (names: string[], company: { keys: string[]; trackedReports: Set<number> | null }) => boolean = () => true,
+): Promise<string | null> {
   const root = careerOpsRoot();
   if (applicationNumber?.trim()) {
     const id = applicationNumber.trim();
@@ -69,7 +77,9 @@ export async function resolveTailoredCv(company?: string, applicationNumber?: st
     // A directory or a symlink placed in output/ is not a CV. Dropped before the
     // preference, so it cannot hide the usable file beside it.
     .filter((f) => isRegularContainedFile(path.join(dir, f), dir));
-  const matches = preferFoldedSlug(matchesTailoredCv, styledCvNames(companyEligible), keys[0]);
+  const usable = styledCvNames(companyEligible);
+  if (!accept(usable, { keys, trackedReports: reportNumbers })) return null;
+  const matches = preferFoldedSlug(matchesTailoredCv, usable, keys[0]);
   if (!matches.length) return null;
   const sorted = sortNewestFirst(dir, matches);
   if (!sorted.length) return null;
@@ -137,14 +147,27 @@ export function reportNumbersForCompany(companyName: string, apps: { company?: s
  *
  * Both routes call this. Two copies of the same three-way expression, one per
  * route, is how they drift apart again.
+ *
+ * With no application number, CVs that may belong to different roles resolve to
+ * nothing instead of to the newest one, and so does a hidden employer
+ * ("Confidential"). `onAmbiguous` runs in the first case, so the route can tell
+ * the user why (#10034).
  */
-export async function resolveSessionCv(opts: { company?: string; application?: string; title?: string }): Promise<string | null> {
-  const direct = await resolveTailoredCv(opts.company, opts.application);
-  if (direct) return direct;
+export async function resolveSessionCv(opts: { company?: string; application?: string; title?: string; onAmbiguous?: () => void }): Promise<string | null> {
+  let ambiguous = false;
+  const oneRole = (names: string[], company: { keys: string[]; trackedReports: Set<number> | null }) => {
+    ambiguous = cvsSpanRoles(careerOpsRoot(), names, company);
+    if (ambiguous) opts.onAmbiguous?.();
+    return !ambiguous;
+  };
+  if (!opts.application && isHiddenEmployer(opts.company)) return null;
+  const direct = await resolveTailoredCv(opts.company, opts.application, oneRole);
+  if (direct || ambiguous) return direct;
   // An application number that resolved nothing means THIS role has no tailored
   // CV. Guessing a company off the page title would attach a sibling role's.
   if (opts.application) return null;
-  return resolveTailoredCv(companyFromTitle(opts.title));
+  const titled = companyFromTitle(opts.title);
+  return isHiddenEmployer(titled) ? null : resolveTailoredCv(titled, undefined, oneRole);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { fillSession, handoffSession, getSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
+import { CV_ROLES_ISSUE } from "@/lib/apply/cv-roles.mjs";
 import { handoffDecision } from "@/lib/apply/handoff-gate.mjs";
 import { prepareFillAnswers, readApplyProfile } from "@/lib/apply/blank-unknown.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
@@ -35,7 +36,8 @@ export async function POST(req: Request) {
   // Resolve the tailored CV server-side (never trust a client path): by the
   // offer's company if known, else best-effort from the form title.
   const session = getSession(sessionId);
-  const cvPath = (await resolveSessionCv({ company, application, title: session?.title })) ?? undefined;
+  let cvAmbiguous = false;
+  const cvPath = (await resolveSessionCv({ company, application, title: session?.title, onAmbiguous: () => { cvAmbiguous = true; } })) ?? undefined;
 
   try {
     const cvUploadName = cvPath ? uploadNameForCv({ application, title: session?.title }) : undefined;
@@ -63,7 +65,7 @@ export async function POST(req: Request) {
       steps: result.steps,
       unmetLabels,
     });
-    const issues = [...(result.issues ?? [])];
+    const issues = [...(result.issues ?? []), ...(cvAmbiguous ? [CV_ROLES_ISSUE] : [])];
     for (const gap of decision.gaps) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }
