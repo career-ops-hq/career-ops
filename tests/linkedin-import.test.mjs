@@ -280,6 +280,15 @@ test('a title on the link line and the company below it are read from a recommen
   ]);
 });
 
+for (const label of ['View job:', 'Jobangebot ansehen:']) {
+  test(`a "${label}" link with nothing above it still takes its title from the slug`, () => {
+    const text = `${label} https://www.linkedin.com/jobs/view/staff-analyst-4000000007/?trk=x`;
+    const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+    assert.equal(offer.title, 'Staff Analyst');
+    assert.equal(offer.company, 'LinkedIn');
+  });
+}
+
 const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
 
 for (const [label, firstLink] of [
