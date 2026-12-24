@@ -213,6 +213,11 @@ test("web postingUrlRelation matches core on every relation", () => {
     ["https://boards.greenhouse.io/acme/jobs/4001?ref=1", "https://boards.greenhouse.io/acme/jobs/4001?ref=2", "same"],
     ["https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1", "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1", "same"],
     ["https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1", "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R2", "distinct"],
+    ["https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1", "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1?source=LinkedIn", "same"],
+    ["https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902", "https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn", "same"],
+    ["https://careers-acme.icims.com/jobs/1234/analyst/job", "https://careers-acme.icims.com/jobs/1234/analyst/job?in_iframe=1", "same"],
+    ["https://careers-acme.icims.com/jobs/1234/analyst/job", "https://careers-acme.icims.com/jobs/1234/Analyst/job?in_iframe=1", "distinct"],
+    ["https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902", "https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?team=sales", "distinct"],
   ];
   for (const [a, b, expected] of CASES) {
     assert.equal(webRelation(a, b), expected, `web: ${a} vs ${b}`);
