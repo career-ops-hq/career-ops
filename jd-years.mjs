@@ -396,8 +396,9 @@ function latinHeadingKind(line, item) {
   // Qualifications turned the bars after it into a confident drop. A colon
   // makes a list item a heading, but "Experience in fintech:" introduces the
   // items after it, not a section.
-  if (known === 'required' && ((item && !/:$/.test(bare)) || /^experience (?:in|with|of)\b/i.test(bare))) return null;
-  return known ?? europeanHeadingKind(bare) ?? 'other';
+  const kind = known ?? europeanHeadingKind(bare);
+  if (kind === 'required' && ((item && !/:$/.test(bare)) || /^experience (?:in|with|of)\b/i.test(bare))) return null;
+  return kind ?? 'other';
 }
 
 /**
