@@ -425,11 +425,25 @@ export function companySimilarity(a, b) {
 // ASCII company name that happens to contain an underscore. The first
 // pattern captures `(.+)` and was never script-bound.
 const APPLICATION_COMPANY = /([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[!?;:\r\n]|,(?=[ \t]+(?:we|unfortunately|however|(?:and|but)[ \t]+(?:we|you|they|i|it|this|that|the|our|unfortunately|however))\b)|$)/u;
+// The company after the usual application wording: "applying to Acme", "your
+// interest in joining Acme", "the Data Engineer role at Acme". Case counts here,
+// unlike in the patterns below: a name opens with a capital, so "the role at this
+// time" names no company. It ends where the sentence goes on ("Acme and the ...",
+// "Acme on January 5") or at the possessive of a role ("Acme's Data Engineer role").
+const NAMED_COMPANY = String.raw`([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&'’ -]{1,60}?)(?:\.(?=\s|$)|[!?;:()\r\n]|,?[ \t]+(?:(?:and|but)[ \t]+(?:the|a|an|your|our|we|you|they|it|will|have|has|are|is|would)|on|for|has|have|is|was|will|[Ww]e|[Uu]nfortunately|[Hh]owever|this|next|via|after)\b|['’]s[ \t]+[^\r\n.!?]{0,80}?\b(?:role|position|opening|opportunity|team|job)\b|$)`;
+const APPLICATION_WORDS = String.raw`(?:[Ii]nterest[ \t]+in|[Aa]ppl(?:y|ying|ied|ication)[ \t]+(?:to|for)|[Ii]nterview(?:ing)?[ \t]+for)`;
+const APPLICATION_COMPANY_PATTERNS = [
+  new RegExp(String.raw`\b${APPLICATION_WORDS}[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${NAMED_COMPANY}`, 'u'),
+  new RegExp(String.raw`\b(?:[Ii]nterest[ \t]+in(?:[ \t]+(?:joining|working[ \t]+(?:for|with)))?|[Aa]ppl(?:y|ying|ied)[ \t]+to)[ \t]+${NAMED_COMPANY}`, 'u'),
+];
+// "Applying to Senior Data Engineer" names the role.
+const ROLE_NAME_END = /(?:^|\s)(?:role|position|engineer|developer|manager|analyst|scientist|designer|architect|consultant|specialist|coordinator|director|assistant|associate|intern|internship|administrator|technician|representative|officer|lead)$/i;
 const COMPANY_LINE_PATTERNS = [
   /(?:^|\n)\s*company\s*[:\-]\s*(.+)/i,
   /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
   /(?:phone screen|screening|interview)\s*[-–—:]\s*([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\s+opportunity)?(?:[.,\n]|$)/iu,
   /schedule your (?:phone screen|interview)\s*(?:[-–—:]\s*)?([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)\s*opportunity/iu,
+  ...APPLICATION_COMPANY_PATTERNS,
   new RegExp(String.raw`\bapplying[ \t]+to[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
   new RegExp(String.raw`\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
   /\bthe[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)[ \t]+(?:recruiting|talent)[ \t]+team\b/iu,
@@ -450,6 +464,7 @@ export function extractCompany(text) {
     const m = text.match(pattern);
     if (m && m[1]) {
       const candidate = m[1].trim().replace(/[.,;:]+$/, '');
+      if (APPLICATION_COMPANY_PATTERNS.includes(pattern) && ROLE_NAME_END.test(candidate)) continue;
       if (candidate.length >= 2 && candidate.length <= 60) return candidate;
     }
   }
