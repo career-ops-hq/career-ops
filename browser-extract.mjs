@@ -1895,11 +1895,13 @@ function embeddedGreenhouseJob(page) {
  *
  * Text long enough on the first read is taken as it is, unless `settle` asks
  * for a page that has stopped changing: a JD saved for later has nobody
- * watching it, so half of one must not pass for all of it.
+ * watching it, so half of one must not pass for all of it. `embeds: false` keeps
+ * to the page: a Greenhouse job it frames is not read from Greenhouse's API.
  *
  * @returns {Promise<{ result?: any, failure?: { error: string, code: string, status?: number }, documentUrl?: string }>}
  */
-export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeout = DEFAULT_TIMEOUT_MS, settle = false } = {}) {
+export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeout = DEFAULT_TIMEOUT_MS, settle = false, embeds = true } = {}) {
+  const framedJob = () => (embeds ? embeddedGreenhouseJob(page) : null);
   let late = settle;
   const jdText = (raw) => normalizeJd(raw, url, maxChars).text;
   const floor = Math.min(MIN_JD_TEXT_CHARS, maxChars);
@@ -1908,7 +1910,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
     unsettled: (raw, stableMs) => {
       if (jdText(raw).length >= floor) return late && stableMs < SETTLED_MS;
       late = true;
-      if (embeddedGreenhouseJob(page)) return false;
+      if (framedJob()) return false;
       // Short, but already saying what it is: closed, or a bot check.
       return jdFailure(normalizeJd(raw, url, maxChars), maxChars)?.code === 'empty_text';
     },
@@ -1918,13 +1920,15 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
 
   // A wall served in place of the posting: Cloudflare's, or LinkedIn's
   // sign-in page, judged by the URL the document read was loaded from.
-  const wall = linkedInWallFailure(url, documentUrl)
-    || challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
-  if (wall) return { failure: wall };
-  // Before the length check below: a CAPTCHA page can be long, and can answer 200.
+  const signIn = linkedInWallFailure(url, documentUrl);
+  if (signIn) return { failure: signIn };
+  // Whatever its status and length: a CAPTCHA page can be long, can answer 200,
+  // and is not the rate limit that a plain 429 is.
   if (isCaptchaPage({ title: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}` })) {
     return { failure: { error: 'the site served a CAPTCHA page, not the posting', code: 'bot_challenge', url: finalUrl } };
   }
+  const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
+  if (wall) return { failure: wall };
   const result = normalizeJd(raw, finalUrl, maxChars);
 
   // Judged whenever the page loaded another document on its own, whether
@@ -1935,8 +1939,9 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
 
   // The careers page is a frame around the employer's Greenhouse board
   // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.
-  // Not when the page itself says the posting is gone: the frame is then another job.
-  const embedded = !failure || failure.code === 'empty_text' ? embeddedGreenhouseJob(page) : null;
+  // Not when the page says the posting is gone or answers with an error: what it
+  // frames then says nothing about this posting.
+  const embedded = documentStatus < 400 && (!failure || failure.code === 'empty_text') ? framedJob() : null;
   if (embedded) {
     const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };

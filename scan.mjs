@@ -4332,9 +4332,7 @@ const MIN_LISTED_JD_WORDS = 150;
  * No request. A posting that already has a capture keeps it.
  */
 export async function saveListedDescriptions(offers, date, jdsDir = path.join(DATA_ROOT, 'jds')) {
-  const [{ jdHtmlToText }, { findCaptureForUrl }, { saveJd }] = await Promise.all([
-    import('./browser-extract.mjs'), import('./jd-capture.mjs'), import('./prefetch-jds.mjs'),
-  ]);
+  const [{ jdHtmlToText }, { saveJd }] = await Promise.all([import('./browser-extract.mjs'), import('./prefetch-jds.mjs')]);
   let saved = 0;
   for (const offer of offers) {
     // --rediscover-404 moved it: the description is the old posting's.
@@ -4344,11 +4342,9 @@ export async function saveListedDescriptions(offers, date, jdsDir = path.join(DA
     const text = (/<\/?[a-z][^>]*>/i.test(raw) ? jdHtmlToText(raw) : raw).trim();
     if (!url || text.split(/\s+/).length < MIN_LISTED_JD_WORDS || /(?:\u2026|\.\.\.)$/.test(text)) continue;
     try {
-      if (findCaptureForUrl(jdsDir, url)) continue;
-      saveJd(jdsDir, { url, company: offer.company, role: offer.title }, { text }, date);
-      saved++;
+      if (await saveJd(jdsDir, { url, company: offer.company, role: offer.title }, { text }, date)) saved++;
     } catch (err) {
-      console.error(`⚠️  could not save the listed JD of ${url}: ${err.message}`);
+      console.error(`⚠️  could not save the listed JD of ${url}: ${err.message}. No later scan saves it; prefetch-jds.mjs can still read the posting itself.`);
     }
   }
   if (saved > 0) process.stderr.write(`scan: saved ${saved} job description(s) the boards already listed to jds/\n`);

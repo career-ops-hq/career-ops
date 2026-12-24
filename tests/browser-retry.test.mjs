@@ -75,3 +75,25 @@ test('rate_limit_retry.browser is off unless it is exactly true', () => {
   assert.notEqual(resolveRateLimitRetry({ browser: 'yes' }, (m) => warnings.push(m)).browser, true);
   assert.match(warnings[0], /rate_limit_retry\.browser/);
 });
+
+test('Eightfold leaves a refusal to a caller that waits it out itself, and still waits out its own', async () => {
+  const { default: eightfold } = await import('../providers/eightfold.mjs');
+  const run = async (fields) => {
+    let requests = 0;
+    let waits = 0;
+    const refuse = async () => {
+      requests++;
+      throw Object.assign(new Error('HTTP 429'), { status: 429, ...fields });
+    };
+    await assert.rejects(eightfold.fetch(
+      { name: 'Acme', careers_url: 'https://acme.eightfold.ai/careers?domain=acme.com' },
+      { fetchJson: refuse, fetchText: refuse, sleep: async () => { waits++; } },
+    ));
+    return { requests, waits };
+  };
+  const own = await run({});
+  const callers = await run({ retriedByCaller: true });
+  assert.ok(own.waits > 0);
+  assert.equal(callers.waits, 0);
+  assert.ok(callers.requests < own.requests, `${callers.requests} of ${own.requests}`);
+});

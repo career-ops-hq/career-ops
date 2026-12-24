@@ -156,6 +156,8 @@ test('a partial JobPosting gets the sections the page shows; a complete one is u
   assert.equal(withMissingSections(intro, `<main><p>${intro}</p></main>`), intro);
   const repeated = `<main><p>${intro.slice(-200)}</p><h2>About this role</h2><p>${intro}</p></main>`;
   assert.equal(withMissingSections(intro, repeated), intro, 'a summary that repeats the ending does not double the JD');
+  const card = `<main><p>${intro}</p><h2>Requirements</h2><p>${duties}</p><h3>Related jobs</h3><p>${intro.slice(-200)}</p></main>`;
+  assert.match(withMissingSections(intro, card), /\n\nRequirements\nYou will own/, 'a related job that repeats the ending does not hide the sections');
   assert.equal(withMissingSections(intro, '<main><h2>Requirements</h2><p>unrelated</p></main>'), intro, 'no overlap, nothing added');
 });
 
@@ -267,6 +269,22 @@ test('a closed posting that frames another Greenhouse job is closed, not that jo
   const { results } = await inBrowser([C], { gamma: () => ({ at: [[0, 'This job is no longer available']], frames: ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) });
   assert.equal(results[C].code, 'closed', JSON.stringify(results[C]));
   assert.equal(calls.length, 0);
+});
+
+test('a framed Greenhouse job does not speak for an error page, and pageOnly does not ask for it', async () => {
+  const calls = stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 123, title: 'Framed', content: `<p>${JD}</p>`, location: { name: 'New York' } }), { status: 200 }) });
+  const frames = ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'];
+  const error = await inBrowser([C], { gamma: () => ({ status: 404, at: [[0, 'Oops']], frames }) });
+  assert.equal(error.results[C].code, 'http_error');
+  const page = await inBrowser([C], { gamma: () => ({ at: [[0, 'Apply below']], frames }) }, { retries: 0 }, { pageOnly: true });
+  assert.equal(page.results[C].code, 'empty_text');
+  assert.deepEqual(calls, []);
+});
+
+test('a 429 page whose body is a CAPTCHA is not retried', async () => {
+  const { results, seen } = await inBrowser([A], { alpha: () => ({ status: 429, title: 'Acme careers', at: [[0, 'Please verify that you are human to continue']] }) });
+  assert.equal(results[A].code, 'bot_challenge');
+  assert.equal(seen.visits.length, 1);
 });
 
 test('a Greenhouse iframe with almost no text is not a JD', async () => {
@@ -411,13 +429,16 @@ test('prefetch: a copy saved meanwhile is kept, and a URL the lookup refuses is 
     writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n- [ ] ${site(1)} | Company 1 | Engineer\n- [ ] ${odd} | Odd | Engineer\n`);
     const { saveJd } = await import('../prefetch-jds.mjs');
     const jds = join(dataRoot, 'jds');
-    const calls = stubFetch({ site: () => { saveJd(jds, { url: site(1), company: 'Company 1', role: 'Engineer' }, { text: 'The first copy.' }); return html(posting(JD)); } });
+    const calls = stubFetch({ site: async () => { await saveJd(jds, { url: site(1), company: 'Other label', role: 'Engineer' }, { text: 'The first copy.' }); return html(posting(JD)); } });
     const r = await prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browser: false });
     assert.equal(r.already, 1);
     assert.deepEqual(r.saved, []);
     assert.match(readFileSync(findCaptureForUrl(jds, site(1)).path, 'utf-8'), /The first copy\./);
     assert.deepEqual(r.failed.map((f) => [f.url, f.code]), [[odd, 'invalid_url']]);
     assert.equal(calls.some((c) => c.includes('odd')), false);
+    await assert.rejects(saveJd(jds, { url: odd, company: 'Odd', role: 'Engineer' }, { text: JD }), /url must be/);
+    const names = await Promise.all(['A', 'B', 'C'].map((company) => saveJd(jds, { url: site(2), company, role: 'Engineer' }, { text: JD })));
+    assert.equal(names.filter(Boolean).length, 1, 'writers at the same moment leave one copy');
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

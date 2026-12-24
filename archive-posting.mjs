@@ -30,7 +30,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { captureSlug, reportPrefix } from './jd-capture.mjs';
-import { LIVENESS_CONTEXT_OPTIONS, rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
+import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { cloudflareInterstitial } from './liveness-core.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -437,9 +437,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     throw new Error(`refusing to archive restricted destination: ${preGuard.reason}`);
   }
 
-  // Playwright's default user agent says HeadlessChrome, which Cloudflare answers
-  // with a 429 on hosts that serve the same page to this context.
-  const context = await browser.newContext(LIVENESS_CONTEXT_OPTIONS);
+  const context = await browser.newContext();
   await installEgressGuard(context);
   const page = await context.newPage();
 

@@ -171,7 +171,7 @@ test('a 429 whose body never arrives still reads as rate-limited, with Retry-Aft
 });
 
 /** A page that shows `titles` in turn, one per load, and may report a navigation. */
-function shownPage({ titles = [], text = '', goesTo } = {}) {
+function shownPage({ titles = [], text = '', goesTo, response = null } = {}) {
   const seen = { gotos: 0, requests: 0 };
   let url = 'about:blank';
   let onRequest = () => {};
@@ -188,6 +188,7 @@ function shownPage({ titles = [], text = '', goesTo } = {}) {
         throw new Error('net::ERR_TUNNEL_CONNECTION_FAILED');
       }
       url = target;
+      return response;
     },
     evaluate: async () => { seen.requests++; return { status: 200, ok: true, body: '{}' }; },
   };
@@ -205,6 +206,60 @@ test('a CAPTCHA on the landing page stops before the request, and the next read 
   const held = shownPage({ text: 'Press & Hold to confirm you are a human' });
   await assert.rejects(held.s.fetchJson(API), (err) => err.code === 'bot_challenge');
   await held.s.close();
+});
+
+test('a Cloudflare challenge on the landing page stops there; a plain 429 landing page does not', async () => {
+  const titled = shownPage({ titles: ['Just a moment...'], text: 'Checking' });
+  await assert.rejects(titled.s.fetchJson(API), (err) => err.code === 'bot_challenge');
+  const header = shownPage({ response: { status: () => 429, headers: () => ({ 'cf-mitigated': 'challenge' }) } });
+  await assert.rejects(header.s.fetchJson(API), (err) => err.code === 'bot_challenge');
+  assert.equal(titled.seen.requests + header.seen.requests, 0);
+  const plain = shownPage({ response: { status: () => 429, headers: () => ({}) } });
+  assert.deepEqual(await plain.s.fetchJson(API), {});
+  await Promise.all([titled, header, plain].map(({ s }) => s.close()));
+});
+
+test('a request after withPage() loads its own page, also when that read failed', async () => {
+  const { s, seen } = shownPage();
+  await s.fetchJson(API);
+  await s.fetchJson(API);
+  assert.equal(seen.gotos, 1, 'requests share a landing page');
+  await assert.rejects(s.withPage(API, async () => { throw new Error('read failed'); }));
+  await s.fetchJson(API);
+  assert.equal(seen.gotos, 2);
+  await s.close();
+});
+
+test("the user's proxy carries the browser only with CAREER_OPS_TRUST_PROXY_EGRESS=1", async () => {
+  const { createServer } = await import('node:http');
+  const { connect } = await import('node:net');
+  const asked = [];
+  const theirs = createServer().on('connect', (req, socket) => { asked.push(req.url); socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
+  await new Promise((done) => theirs.listen(0, '127.0.0.1', done));
+  const keys = ['CAREER_OPS_TRUST_PROXY_EGRESS', 'https_proxy', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY'];
+  const prior = keys.map((key) => [key, process.env[key]]);
+  try {
+    for (const key of keys) delete process.env[key];
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${theirs.address().port}`;
+    for (const trusted of [false, true]) {
+      if (trusted) process.env.CAREER_OPS_TRUST_PROXY_EGRESS = '1';
+      let filter = '';
+      const { loadChromium } = fakeChromium();
+      const fake = await loadChromium();
+      const s = createBrowserSession({ paceMs: 0, loadChromium: async () => ({ launch: async (options) => { filter = options.proxy.server; return fake.launch(); } }) });
+      await s.fetchJson(API);
+      // A name that never resolves: direct, it goes nowhere.
+      await new Promise((done) => {
+        const socket = connect(Number(new URL(filter).port), '127.0.0.1', () => socket.write('CONNECT jobs.invalid:443 HTTP/1.1\r\n\r\n'));
+        socket.on('data', () => socket.destroy()).on('error', () => {}).on('close', done);
+      });
+      assert.equal(asked.length, trusted ? 1 : 0);
+      await s.close();
+    }
+  } finally {
+    for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    theirs.close();
+  }
 });
 
 test('a site that sends the page to LinkedIn is named as that, for a request and for a page', async () => {

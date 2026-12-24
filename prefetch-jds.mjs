@@ -25,6 +25,7 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { entryPosting, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { loadBrowserRetry, readJdPlain, readJdsInBrowser, worthBrowser } from './lib/read-jd.mjs';
 import { getDataRoot, resolvePipelinePath } from './path-resolver.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
 
 const DEFAULT_LIMIT = 25;
 const USAGE = `Usage: node prefetch-jds.mjs [--limit N] [--no-browser] [--json]
@@ -52,15 +53,24 @@ export function pendingWithoutCapture(pipelineText, jdsDir) {
   return { jobs, saved };
 }
 
-/** Write one JD to jds/ and return its file name. */
-export function saveJd(jdsDir, job, { title = '', text }, date = today()) {
+/**
+ * Write one JD to jds/ and return its file name, or null when the posting already
+ * has a capture. The first copy stays, whichever run wrote it and under whatever
+ * name, so the check and the write hold one lock. Throws on a URL that
+ * `capture-jd.mjs --find` would refuse to look up.
+ */
+export async function saveJd(jdsDir, job, { title = '', text }, date = today()) {
+  validateCaptureUrl(job.url);
   const derived = deriveLabels(job.url, title);
   const company = job.company || derived.company;
   const role = job.role || derived.role;
   mkdirSync(jdsDir, { recursive: true });
   const name = captureName({ company, role, url: job.url, date });
-  atomicWrite(join(jdsDir, name), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
-  return name;
+  return withPipelineLock(join(jdsDir, '.captures'), () => {
+    if (findCaptureForUrl(jdsDir, job.url)) return null;
+    atomicWrite(join(jdsDir, name), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
+    return name;
+  });
 }
 
 // When each pending posting was last tried without success, keyed by a hash of
@@ -96,23 +106,22 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
   };
   const saved = [];
   const failed = [];
-  const settle = (pass) => (job, read) => {
+  const settle = (pass) => async (job, read) => {
     if (read.ok) {
-      // Another run or a scan may have saved it since this run began: the first
-      // copy stays, so an evaluation never sees it change.
-      if (findCaptureForUrl(jdsDir, job.url)) {
-        already++;
-        return;
-      }
       let file;
       try {
-        file = saveJd(jdsDir, job, read);
+        file = await saveJd(jdsDir, job, read);
       } catch (err) {
         // One file that cannot be written does not cost the others theirs.
         const reason = `could not write the JD: ${String(err?.message ?? err).split('\n')[0]}`;
         failed.push({ url: job.url, code: 'save_failed', reason });
         noteFailure(job.url);
         log(`  not saved ${job.company || '?'} | ${job.role || '?'} (${reason.slice(0, 160)})`);
+        return;
+      }
+      // Another run or a scan saved it since this run began.
+      if (!file) {
+        already++;
         return;
       }
       saved.push({ url: job.url, file, pass, method: read.method, chars: read.text.length });
@@ -130,11 +139,11 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
     try {
       validateCaptureUrl(job.url);
     } catch (err) {
-      settle(1)(job, { ok: false, code: 'invalid_url', reason: err.message });
+      await settle(1)(job, { ok: false, code: 'invalid_url', reason: err.message });
       continue;
     }
     const read = await readJdPlain(job.url);
-    if (read.ok || !browser || !worthBrowser(read)) settle(1)(job, read);
+    if (read.ok || !browser || !worthBrowser(read)) await settle(1)(job, read);
     else missed.push(job);
   }
   await readJdsInBrowser(missed, {
