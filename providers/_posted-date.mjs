@@ -48,9 +48,9 @@ export function postedDateMs(value) {
  * @returns {number}
  */
 export function postedMidnightMs(instant, timeZone) {
-  if (typeof timeZone !== 'string') return instant;
+  // sv-SE prints "2026-12-24 00:00:00" and leaves the milliseconds out.
+  if (typeof timeZone !== 'string' || instant % 1000 !== 0) return instant;
   try {
-    // sv-SE prints "2026-12-24 00:00:00".
     return notBeforeItsDay(instant, new Date(instant).toLocaleString('sv-SE', { timeZone }));
   } catch {
     return instant; // Node knows no such zone.

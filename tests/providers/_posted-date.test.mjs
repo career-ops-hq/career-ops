@@ -61,6 +61,8 @@ for (const zone of ['America/Los_Angeles', 'UTC', 'Europe/Prague', 'Asia/Kolkata
       for (const timeZone of ['Europe/Berlin', 'Nowhere/Land', '', undefined, null]) {
         assert.equal(postedMidnightMs(evening, timeZone), evening, String(timeZone));
       }
+      const afterMidnight = Date.parse('2026-12-23T23:00:00.001Z');
+      assert.equal(postedMidnightMs(afterMidnight, 'Europe/Berlin'), afterMidnight);
     });
 
     inZone('varbi: the feed stamps the day at Swedish midnight', () => {
