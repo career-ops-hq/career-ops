@@ -75,6 +75,13 @@ test("a role that was saved counts as added when only the scan history fails", a
   assert.deepEqual(result, { added: 1 }, "the add itself did not fail");
   assert.ok(historyError, "but the history failure is reported");
   assert.match(readFileSync(join(root, "data", "pipeline.md"), "utf8"), /^- \[ \] .*\/acme\/5555/m);
+
+  // Sent again once the history can be written: no second row, and the history
+  // line that was missing.
+  rmSync(join(root, "data", "scan-history.tsv"), { recursive: true });
+  assert.deepEqual(await addOffersToPipeline([offer("5555")]), { added: 0 });
+  const lines = (file) => readFileSync(join(root, "data", file), "utf8").split("\n").filter((line) => line.includes("/acme/5555")).length;
+  assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 1]);
 });
 
 test("an add whose pipeline write fails is still an error", async (t) => {
@@ -85,33 +92,58 @@ test("an add whose pipeline write fails is still an error", async (t) => {
 });
 
 // Explore's own addToPipeline callback, taken from the provider and run with
-// stand-ins for React's setters, so the test sees what a user would.
-async function addInExplore(answer) {
+// stand-ins for React's state, so the test sees what a user would.
+function explore() {
   const provider = readFileSync(join(WEB, "src", "components", "explore", "explore-provider.tsx"), "utf8");
-  const source = /const addToPipeline = useCallback\((async [\s\S]*?\n  \}), \[added, router\]\);/.exec(provider)?.[1];
+  const source = /const addToPipeline = useCallback\((async [\s\S]*?\n  \}), \[added, historyMissing, router\]\);/.exec(provider)?.[1];
   assert.ok(source, "addToPipeline changed shape; update this test");
-  const seen = { added: new Set(), refreshed: 0, error: undefined };
-  const stubs = {
-    added: new Set(),
-    setAdding: () => {},
-    setAdded: (next) => { seen.added = next(seen.added); },
-    setError: (error) => { seen.error = error; },
-    msg: (text) => text,
-    rawMsg: (text) => text,
-    router: { refresh: () => { seen.refreshed += 1; } },
-    window: undefined,
-    fetch: async () => Response.json(answer),
-  };
   const code = stripTypeScriptTypes(`const add = ${source};`);
-  const add = new Function(...Object.keys(stubs), `${code}\nreturn add;`)(...Object.values(stubs));
-  const count = await add([offer("7777")]);
-  return { count, marked: seen.added.has(offer("7777").url), refreshed: seen.refreshed, error: seen.error };
+  const state = { added: new Set(), historyMissing: [], error: null, refreshed: 0, sent: [] };
+  const ids = (offers) => offers.map((o) => o.url.split("/").pop());
+  const add = async (offers, answer) => {
+    const stubs = {
+      added: state.added,
+      historyMissing: state.historyMissing,
+      setAdding: () => {},
+      setAdded: (next) => { state.added = next(state.added); },
+      setHistoryMissing: (next) => { state.historyMissing = next(state.historyMissing); },
+      setError: (error) => { state.error = error; },
+      msg: (text) => text,
+      rawMsg: (text) => text,
+      router: { refresh: () => { state.refreshed += 1; } },
+      window: undefined,
+      fetch: async (_url, { body }) => { state.sent.push(ids(JSON.parse(body).offers)); return Response.json(answer); },
+    };
+    return new Function(...Object.keys(stubs), `${code}\nreturn add;`)(...Object.values(stubs))(offers);
+  };
+  return { state, add, missing: () => ids(state.historyMissing), marked: (o) => state.added.has(o.url) };
 }
 
-test("Explore marks a saved role as added and only notes the history failure", async () => {
-  const note = "The scan history could not be updated.";
-  assert.deepEqual(await addInExplore({ added: 1 }), { count: 1, marked: true, refreshed: 1, error: null });
-  assert.deepEqual(await addInExplore({ added: 1, historyError: "disk full" }), { count: 1, marked: true, refreshed: 1, error: note });
-  assert.deepEqual(await addInExplore({ added: 0, historyError: "disk full" }), { count: 0, marked: true, refreshed: 0, error: note });
-  assert.deepEqual(await addInExplore({ added: 0, error: "locked" }), { count: 0, marked: false, refreshed: 0, error: "locked" });
+test("Explore marks a saved role as added, and keeps it for another try at the history", async () => {
+  const { state, add, missing, marked } = explore();
+  assert.equal(await add([offer("a")], { added: 1, historyError: "disk full" }), 1);
+  assert.deepEqual([marked(offer("a")), missing(), state.error, state.refreshed], [true, ["a"], null, 1]);
+
+  // Another add that works doesn't hide that the first is still missing.
+  await add([offer("b")], { added: 1 });
+  assert.deepEqual([marked(offer("b")), missing()], [true, ["a"]]);
+
+  // Try again: still failing keeps it once, working clears it.
+  await add(state.historyMissing, { added: 0, historyError: "disk full" });
+  assert.deepEqual(missing(), ["a"]);
+  await add(state.historyMissing, { added: 0, error: "locked" });
+  assert.deepEqual([missing(), state.error], [["a"], "locked"]);
+  await add(state.historyMissing, { added: 0 });
+  assert.deepEqual([missing(), state.error], [[], null]);
+  assert.deepEqual(state.sent, [["a"], ["b"], ["a"], ["a"], ["a"]]);
+
+  // With nothing missing, an added role is not sent again.
+  await add([offer("a")], { added: 0 });
+  assert.equal(state.sent.length, 5);
+});
+
+test("Explore keeps a role whose add failed as not added", async () => {
+  const { state, add, missing, marked } = explore();
+  assert.equal(await add([offer("c")], { added: 0, error: "locked" }), 0);
+  assert.deepEqual([marked(offer("c")), missing(), state.error, state.refreshed], [false, [], "locked", 0]);
 });
