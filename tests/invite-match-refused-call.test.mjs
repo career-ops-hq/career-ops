@@ -20,7 +20,6 @@ import { pass, fail, rmSync } from './helpers.mjs';
 console.log('\ninvite-match.mjs — an email that says no to a call');
 
 const SCRIPT_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'invite-match.mjs');
-const refusedCallSentence = (text) => findRefusedCall(text)?.shown ?? '';
 const check = (label, ok, got = '') => (ok ? pass(label) : fail(`${label}${got === '' ? '' : `: got ${JSON.stringify(got)}`}`));
 
 for (const text of [
@@ -50,7 +49,7 @@ for (const text of [
   'We cannot set up a phone screen with you, as the role was filled before we reached your application.',
   'We will not be scheduling interviews over the coming months.',
   'Thank you for applying, but it is not possible to schedule a phone screen with you.',
-]) check(`says no: ${text.replaceAll('\n', ' / ')}`, refusedCallSentence(`Hi Sam,\n\n${text}\n\nThanks,\nJordan`) === text.replaceAll('\n', ' ').replaceAll('\u2019', "'"), refusedCallSentence(`Hi Sam,\n\n${text}`));
+]) check(`says no: ${text.replaceAll('\n', ' / ')}`, findRefusedCall(`Hi Sam,\n\n${text}\n\nThanks,\nJordan`) === text.replaceAll('\n', ' ').replaceAll('\u2019', "'"), findRefusedCall(`Hi Sam,\n\n${text}`));
 
 for (const text of [
   'We would like to invite you to an interview.',
@@ -81,11 +80,11 @@ for (const text of [
   '-----Original Message-----\nI cannot schedule a call this month, sorry. We cannot schedule an interview.',
   'On Tue, 5 Jan 2027, Sam Taylor wrote:\nI cannot schedule a call.',
   '> We cannot schedule an interview with you.',
-]) check(`no refusal: ${text}`, refusedCallSentence(`Hi Sam,\n\n${text}\n\nThanks,\nJordan`) === '', refusedCallSentence(text));
+]) check(`no refusal: ${text}`, findRefusedCall(`Hi Sam,\n\n${text}\n\nThanks,\nJordan`) === '', findRefusedCall(text));
 
 // The warning is one line of plain text, whatever the email holds.
 {
-  const said = refusedCallSentence(`We cannot\u001b[31m schedule. We cannot schedule an interview\u001b[2J\u202e with ${'you '.repeat(200)}`);
+  const said = findRefusedCall(`We cannot\u001b[31m schedule. We cannot schedule an interview\u001b[2J\u202e with ${'you '.repeat(200)}`);
   check('the sentence holds no control characters and at most 200 characters', said.length > 0 && said.length <= 200 && !/[\p{Cc}\p{Cf}]/u.test(said), said);
 }
 
@@ -97,37 +96,17 @@ const analyze = (text) => analyzeInvite(text, [], { });
   check('... and without a clarification draft', r.clarificationDraft?.skipped === true && /says no to a call/.test(r.clarificationDraft.skipReason), r.clarificationDraft);
 }
 {
-  const long = refusedCallSentence(`Thank you for your interest in the ${'very '.repeat(60)}senior role, but we cannot set up a phone screen with you.`);
+  const long = findRefusedCall(`Thank you for your interest in the ${'very '.repeat(60)}senior role, but we cannot set up a phone screen with you.`);
   check('a long sentence is shown from its refusal on', long === '... cannot set up a phone screen with you.', long);
 }
-{
-  const when = new Date(Date.now() + 14 * 864e5);
-  const day = `${when.getDate()} ${when.toLocaleString('en-US', { month: 'long' })} ${when.getFullYear()} at 10:00`;
-  const later = day.replace('10:00', '15:00');
-  const subject = 'Subject: Re: Invitation to interview\n\n';
-  check('a refused time is no live interview', analyze(`${subject}We cannot hold the interview on ${day} because the role was filled.`).refusedCall !== null);
-  check('a new time beside a refused one is a live interview', analyze(`${subject}We cannot hold the interview on ${day}. Can we do ${later} instead?`).refusedCall === null);
-  check('... also on a "When:" line', analyze(`${subject}We cannot hold the interview on ${day}.\nWhen: ${later}`).refusedCall === null);
-  check('a "When:" line with the refused time is no new time', analyze(`${subject}We cannot hold the interview on ${day}.\nWhen: ${day}`).refusedCall !== null);
-  check('... also in the refusing sentence', analyze(`${subject}We cannot hold the interview on ${day}, but can meet on ${later}.`).refusedCall === null);
-  check('two refused times are no new time', analyze(`${subject}We cannot hold the interview on ${day}. We cannot hold the interview on ${later}.`).refusedCall !== null);
-  check('a time about something else is no interview', analyze(`${subject}We cannot set up a phone screen. The role was filled on ${day}.`).refusedCall !== null);
-  check("the subject's time is no new time", analyze(`Subject: Re: Invitation to interview on ${day}\n\nWe cannot set up a phone screen.`).refusedCall !== null);
-  const link = 'https://calendly.com/acme/interview';
-  check('a booking link in the new message is a live interview', analyze(`${subject}We cannot set up a phone screen, but you can book an interview here: ${link}`).refusedCall === null);
-  check('... also in the refusing sentence', analyze(`${subject}We are not able to book your interview for you, please pick a time at ${link}`).refusedCall === null);
-  check('... also with an HTML-escaped query', analyze(`${subject}We cannot offer an onsite interview, please book a video interview: ${link}?month=2027-01&amp;name=Sam`).refusedCall === null);
-  check('a cancelled time after "so" is no new time', analyze(`${subject}We cannot hold your interview, so the call on ${day} is cancelled.`).refusedCall !== null);
-  for (const [name, old] of [['>', `On Mon, 4 Jan 2027, Jordan wrote:\n> Book your interview here: ${link}`],
-    ['Original Message', `-----Original Message-----\nBook your interview here: ${link}`], ['time', `On Mon, 4 Jan 2027, Jordan wrote:\n> Your interview is on ${day}.`]]) {
-    check(`the quoted invitation is no live interview (${name})`, analyze(`${subject}We cannot set up a phone screen with you.\n\n${old}`).refusedCall !== null);
-  }
-  check('a Date: header is no new time', analyze(`From: Jordan Reyes <jordan@acme.example>\nDate: ${later}\n${subject}We cannot hold the interview on ${day} because the role was filled.`).refusedCall !== null);
-  check('another time is a live interview', analyze(`${subject}We cannot set up a phone screen. Your interview is on ${later}.`).refusedCall === null);
+const soon = new Date(Date.now() + 14 * 864e5);
+const day = `${soon.getDate()} ${soon.toLocaleString('en-US', { month: 'long' })} ${soon.getFullYear()}`;
+for (const [name, more] of [['a booking link', 'You can book an interview here: https://calendly.com/acme/interview'], ['another time', `Your interview is on ${day} at 15:00.`]]) {
+  const r = analyze(`Subject: Re: Invitation to interview\n\nWe cannot set up a phone screen. ${more}`);
+  check(`${name} does not drop the warning`, Boolean(r.inviteEvidence.bookingLink || r.inviteEvidence.when) && r.refusedCall === 'We cannot set up a phone screen.', r.refusedCall);
 }
 check('an invite has no warning', analyze('We would like to invite you to a phone screen.').refusedCall === null);
-check('an email that is no invite has no warning', analyze('Thank you for your application.').refusedCall === null);
-check('a booking link is a live interview', analyze('We cannot set up a phone screen by email. Schedule your interview here: https://calendly.com/acme/interview').refusedCall === null);
+check('an email that is no invite has no warning', analyze('Thank you for applying. We cannot offer you an interview.').refusedCall === null);
 
 // --apply waits for --id, also when the subject alone would be enough to apply.
 const target = { appNumber: 12, company: 'Acme', role: 'Designer', status: 'Applied', nameScore: 1 };
@@ -136,7 +115,7 @@ check('no --id: not applied, and the sentence is shown', /We cannot set up a cal
 check('--id applies as before', selectApplyTarget(refused, 12).target === target);
 check('without the warning a strong invite applies', selectApplyTarget({ ...refused, refusedCall: null }, null).target === target);
 
-check('an answer below a quote is read', refusedCallSentence('On Tue, 5 Jan 2027, Sam Taylor wrote:\n> Any news?\n\nWe cannot set up a phone screen with you.') !== '');
+check('an answer below a quote is read', findRefusedCall('On Tue, 5 Jan 2027, Sam Taylor wrote:\n> Any news?\n\nWe cannot set up a phone screen with you.') !== '');
 {
   const two = selectApplyTarget({ ...refused, candidates: [target, { ...target, appNumber: 13 }] }, null);
   check('two rows: still ambiguous, and the sentence is shown', two.code === 3 && two.candidates.length === 2 && /We cannot set up a call\./.test(two.error), two.error);

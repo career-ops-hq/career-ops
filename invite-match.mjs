@@ -30,8 +30,8 @@
  * An invite in which the employer also says no to a call ("we cannot set up a
  * phone screen with you") stays an invite, because an interview may still stand,
  * but `refusedCall` holds that sentence as a warning. --apply then needs --id,
- * and no clarification draft is made. An email whose own text has another
- * interview time, a booking link or a meeting link gets no warning.
+ * and no clarification draft is made, also when the email offers another time or
+ * a link: a person decides.
  *
  * Run: node invite-match.mjs < invite.txt          (JSON to stdout)
  *      node invite-match.mjs --file invite.txt
@@ -52,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { findRefusedCall, formatWallTime, inviteEvidence, outsideSpans, parseProposedTime, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { findRefusedCall, inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -1400,24 +1400,6 @@ export function buildClarificationDraft(analysis, text, options = {}) {
 }
 
 /**
- * Whether an email that says no to a call has another interview on: a booking or
- * meeting link in the new message (a quoted email keeps the old one), or a time
- * outside every refusal. Next to a refused time, any other time is the new one.
- * Otherwise it must be about an interview: "the role was filled on 8 January at
- * 15:00" is not.
- */
-function stillInvites({ refused, rest }, { bookingLink, meetingLink }) {
-  // A link counts in the refusing sentence too: "we cannot book it for you, please use <link>".
-  const links = [rest, ...refused].join(' ');
-  if ([bookingLink, meetingLink].some(link => link && links.includes(link))) return true;
-  const refusedTimes = refused.map(clause => formatWallTime(parseProposedTime(clause))).filter(Boolean);
-  const time = refusedTimes.length
-    ? formatWallTime(parseProposedTime(rest))
-    : inviteEvidence({ subject: 'Interview', text: rest }).when;
-  return Boolean(time) && !refusedTimes.includes(time);
-}
-
-/**
  * End-to-end: parse invite text, load the tracker, return ranked candidates
  * plus the signals that were extracted (so the caller/CLI can show what was
  * understood from the email, not just the result).
@@ -1426,7 +1408,7 @@ function stillInvites({ refused, rest }, { bookingLink, meetingLink }) {
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
  * @param {{clarificationDraft?: boolean, readReport?: (row: object) => string}} [options] - clarificationDraft:false suppresses the draft (`--no-clarification-draft`); readReport is injectable for tests.
  * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null, refusedCall: string|null}}
- *   refusedCall: in an invite with no other time and no link, the sentence that says no to a call.
+ *   refusedCall: in an invite, the sentence that says no to a call.
  */
 export function analyzeInvite(text, trackerRows = null, options = {}) {
   const company = extractCompany(text);
@@ -1466,8 +1448,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // the evidence pass, so a promoted invite still gets length-not-stated.
   const constraints = extractConstraints(text, { classification });
   const result = { signals, classification, matchedPhrases, phraseStrength, candidates, constraints };
-  const no = classification === 'invite' ? findRefusedCall(body) : null;
-  const refusedCall = no && !stillInvites(no, evidence) ? no.shown : null;
+  const refusedCall = (classification === 'invite' && findRefusedCall(body)) || null;
   // Additive (#6092): appended last so every existing key keeps its position.
   // null unless the text is an invite and the draft was not suppressed.
   let clarificationDraft = null;
