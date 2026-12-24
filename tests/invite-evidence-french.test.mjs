@@ -7,6 +7,7 @@
 // Run: node --test tests/invite-evidence-french.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { analyzeInvite } from '../invite-match.mjs';
 import { inviteEvidence, parseProposedTime, formatWallTime } from '../lib/invite-evidence.mjs';
 
 const REF = new Date(2026, 11, 1, 9);
@@ -31,6 +32,7 @@ test('June and July, which share three letters in French, stay apart', () => {
 });
 
 const INVITES = [
+  ['Votre candidature', 'Nous ne pouvons pas vous recevoir mais nous vous proposons un entretien le 16 décembre 2026 à 10 h 30.', '2026-12-16T10:30'],
   ['Votre candidature chez Acme', "Bonjour,\nNous souhaitons vous rencontrer lors d'un entretien le mercredi 16 décembre à 14h.\nCordialement", '2026-12-16T14:00'],
   ['Votre candidature', "Merci pour votre candidature. Nous avons le plaisir de vous inviter à un entretien le 16 décembre 2026 à 14h30.", '2026-12-16T14:30'],
   ['Entretien téléphonique', 'Votre entretien est confirmé pour le 5 janvier 2027 à 9h30.', '2027-01-05T09:30'],
@@ -64,6 +66,7 @@ const NOT_INVITES = [
   ['cleaning job', "Offre d'emploi", "Le poste d'agent d'entretien débute le 16 décembre 2026 à 6h."],
   ['upkeep work', 'Information', "L'entretien des locaux aura lieu le 16 décembre 2026 à 6h."],
   ['"merci" for an interview held', 'Votre entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.'],
+  ['minutes of the interview held', 'Votre entretien', 'Je vous remercie pour votre entretien et vous adresse le compte rendu de notre échange du 1er décembre 2026 à 14h.', CLAIRE],
   ['vehicle upkeep', 'Information', "L'entretien de votre véhicule aura lieu le 16 décembre 2026 à 6h.", CLAIRE],
   ['thanks under a kept invitation subject', 'Re: Invitation à un entretien', 'Nous vous remercions pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
   ['thanks under an invitation subject', 'Invitation à un entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h.', CLAIRE],
@@ -108,3 +111,11 @@ for (const [name, subject, text] of STILL_INVITES) {
     assert.equal(e.when, '2026-12-16T10:00');
   });
 }
+
+test('"Objet :" is read as the subject of a pasted email', () => {
+  const day = new Date(Date.now() + 20 * 864e5);
+  const pad = (n) => String(n).padStart(2, '0');
+  const date = `${pad(day.getDate())}/${pad(day.getMonth() + 1)}/${day.getFullYear()}`;
+  const { inviteEvidence: evidence } = analyzeInvite(`Objet : Convocation à un entretien\n\nMerci de vous présenter le ${date} à 10h00.`, []);
+  assert.equal(evidence.invite, true, evidence.reasons.join('; '));
+});
