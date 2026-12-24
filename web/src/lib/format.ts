@@ -25,6 +25,8 @@ export const CANONICAL_STATES = [
   "Hired",
   "Rejected",
   "Discarded",
+  "Timeout",
+  "Offline",
   "SKIP",
 ] as const;
 
@@ -38,7 +40,7 @@ export function statusDot(status: string): string {
   if (c.includes("APPLIED") || c.includes("RESPONDED") || c.includes("ASSESSMENT")) return "bg-sky-400";
   if (c.includes("SPECULATIVE")) return "bg-pink-400";
   if (c.includes("REJECTED") || c.includes("SKIP")) return "bg-red-400";
-  if (c.includes("DISCARDED")) return "bg-zinc-600";
+  if (c.includes("DISCARDED") || c.includes("TIMEOUT") || c.includes("OFFLINE")) return "bg-zinc-600";
   return "bg-zinc-500"; // Evaluated / unknown
 }
 

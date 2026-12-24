@@ -71,6 +71,20 @@ states:
     dashboard_group: discarded
     terminal: true
 
+  - id: timeout
+    label: Timeout
+    aliases: [timed out, timed_out, no response, no_response, no reply, no_reply, sin respuesta, 已超时, 已超時, 超时, 超時, "sans réponse", sans_reponse, "yanıt yok", yanit_yok, "yanit yok"]
+    description: No response for over 6 months (terminal; set by hand or when confirmed during followup/outcome review, never automatically on read)
+    dashboard_group: timeout
+    terminal: true
+
+  - id: offline
+    label: Offline
+    aliases: [posting closed, posting_closed, closed, 已下线, 已下線, 下线, 下線, "offre fermée", offre_fermee]
+    description: Posting closed after applying (terminal; set by hand or when confirmed during followup/outcome review, never automatically on read)
+    dashboard_group: offline
+    terminal: true
+
   - id: skip
     label: SKIP
     aliases: [no_aplicar, no aplicar, skip, monitor, geo blocker, geo_blocker, "uygun değil", uygun_değil, "uygun degil", uygun_degil, 不投, 跳过, 跳過, "ne pas postuler"]
