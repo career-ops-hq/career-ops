@@ -184,5 +184,5 @@ test('confirm: a portals.yml board keeps its provider', async () => {
 test('confirm: no_board names a registry board that did not answer', async () => {
   const { r } = await confirm({}, { candidates: () => [] });
   assert.equal(r.verdict, 'no_board');
-  assert.ok(r.evidence.includes(REG));
+  assert.equal(r.evidence, `no ATS board found for "Acme"; the registry lists ${REG}, which gave no usable answer`);
 });
