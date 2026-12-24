@@ -22,7 +22,7 @@ const ANSWER = `**Decision:** Apply\n\n## A) Role\nBackend role.\n\n${summary('4
 const sse = (...events) => [...events.map((e) => JSON.stringify(e)), '[DONE]'].map((data) => `data: ${data}\n\n`).join('');
 const delta = (fields) => ({ choices: [{ delta: fields }] });
 const STOP = { choices: [{ delta: {}, finish_reason: 'stop' }] };
-const ndjson = (content) => `${JSON.stringify({ message: { content }, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop' })}\n`;
+const ndjson = (content, thinking) => `${JSON.stringify({ message: { content, thinking }, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop' })}\n`;
 
 /** Run one script against a canned reply, in a data root of its own. */
 function run(script, reply, args) {
@@ -110,6 +110,9 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
     'It is `literal </think> example`.', 'It is `a\nliteral </think> example`.', 'I write <think>x</think> tags.',
     // A backtick left open on another line does not undo the span, before it or after it.
     'I end with `</think>`.\nUse ` here.', 'Use ` here.\nI end with `</think>`.', 'It is `Tag: </think> Example`.\nUse ` here.',
+    // Nor does it undo a span that wraps, on either side of it.
+    'It is `a\nliteral </think> Example`.\nUse ` here.', 'Use ` here.\nIt is `a\nliteral </think> Example`.', 'It is `x` and `a\nliteral </think> Example`.\nUse ` here.',
+    'Example: ````Tag: </think> Example````.', 'Example: `````Tag: </think> Example`````.\nUse ` here.',
     // A sentence that mentions the tag, with and without quotes.
     'I must emit </think> before the answer.', 'I must emit "</think>" before the answer.', 'I must emit \u201c</think>\u201d first.',
     // One line break on: this fence can close the block that shows the tag.
@@ -137,6 +140,7 @@ for (const [name, engine, reply] of [
   ['openai-eval, a closing tag in the answer', 'openai', sse(delta({ reasoning_content: DRAFT }), delta({ content: `${ANSWER}\n\nSome models end with </think> here.` }), STOP)],
   ['ollama-eval, reasoning in the content', 'ollama', ndjson(`<think>\n${DRAFT}\n</think>\n\n${ANSWER}`)],
   ['ollama-eval, only the closing tag', 'ollama', ndjson(`${DRAFT}\n</think>\n\n${ANSWER}`)],
+  ['ollama-eval, reasoning in its own field, a closing tag on a line of the answer', 'ollama', ndjson(`${ANSWER}\n</think>`, DRAFT)],
   ['ollama-eval, a closing tag in the answer', 'ollama', ndjson(`<think>\n${DRAFT}\n</think>\n\n${ANSWER}\n\nSome models end with </think> here.`)],
   ['openai-eval, only the closing tag, at the end of a line', 'openai', sse(delta({ content: `${DRAFT}</think>\n${ANSWER}` }), STOP)],
 ]) {

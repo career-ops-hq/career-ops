@@ -419,7 +419,7 @@ try {
 
   // Streamed /api/chat is newline-delimited JSON: one object per token, the last carrying
   // done:true and the token counts.
-  let acc = '', buf = '';
+  let acc = '', reasoning = '', buf = '';
   let completed = false;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   // Cap each decoded NDJSON record at 1 Mi UTF-16 code units, not the whole
@@ -432,6 +432,8 @@ try {
     if (obj.error) throw new Error(String(obj.error).slice(0, 300));
     if (completed) throw new Error('Unexpected data after completed evaluation');
     if (obj.message?.tool_calls?.length) throw new Error('Ollama returned an unsupported tool call instead of an evaluation.');
+    // A thinking model's reasoning comes in a field of its own.
+    if (obj.message?.thinking) reasoning += obj.message.thinking;
     if (obj.message?.content) acc += obj.message.content;
     if (obj.done === true) {
       if (obj.done_reason && obj.done_reason !== 'stop') {
@@ -460,8 +462,8 @@ try {
   }
   consumeLine(buf + decoder.decode());
   if (!completed) throw new Error('Incomplete evaluation: stream ended before done:true');
-  const reply = splitReasoning(acc);
-  evaluationReasoning = reply.reasoning;
+  const reply = splitReasoning(acc, { promptOpened: !reasoning.trim() });
+  evaluationReasoning = [reasoning.trim(), reply.reasoning].filter(Boolean).join('\n\n');
   evaluationText = reply.answer.trim();
   if (!evaluationText) {
     throw new Error(evaluationReasoning ? 'The model returned its reasoning and no answer.' : 'Ollama returned an empty response.');
