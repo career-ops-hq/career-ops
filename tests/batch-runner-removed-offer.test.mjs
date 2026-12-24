@@ -23,9 +23,11 @@ const pipeline = (...names) => `## Pending\n\n${names.map((name) => `- [ ] ${url
 
 // Each worker logs the offer it got. Offer 1's worker first applies `edit`, so
 // the queue changes while the later offers are still waiting. With `editOn:
-// 'reserve'`, the second report-number reservation applies it instead: offer 2
-// has then passed its first check and has no state row yet.
-function fixture(edit, { offers = ['a', 'b'], state = '', editOn = 'worker' } = {}) {
+// 'reserve'`, the second report-number reservation applies it instead, and with
+// `editOn: 'blacklist'` the blacklist check of offer b, which matches: offer 2
+// has then passed its first check and has no state row yet. `recovery` is a state
+// row an earlier run could not write.
+function fixture(edit, { offers = ['a', 'b'], state = '', recovery = '', editOn = 'worker' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-removed-offer-'));
   const file = (name) => join(root, name);
   for (const dir of ['batch', 'bin', 'data', 'reports']) mkdirSync(file(dir));
@@ -33,6 +35,24 @@ function fixture(edit, { offers = ['a', 'b'], state = '', editOn = 'worker' } = 
   writeFileSync(file('batch/batch-prompt.md'), 'Test prompt');
   writeFileSync(file('batch/batch-input.tsv'), queue(...offers));
   if (state) writeFileSync(file('batch/batch-state.tsv'), STATE_HEADER + state);
+  if (recovery) {
+    mkdirSync(file('batch/batch-state-recovery.d'));
+    writeFileSync(file('batch/batch-state-recovery.d/rec-test01'), recovery);
+  }
+  if (editOn === 'blacklist') {
+    writeFileSync(file('data/blacklist.md'), '');
+    writeFileSync(file('batch/company-scope.mjs'), "export const companyOfNotes = () => '';\n");
+    writeFileSync(file('scan.mjs'), [
+      "import { spawnSync } from 'node:child_process';",
+      'export const loadBlacklist = () => [];',
+      'export const findBlacklistEntry = (list, company, url) => {',
+      `  if (url !== ${JSON.stringify(url('b'))}) return null;`,
+      "  if (spawnSync(process.execPath, ['edit.mjs']).status !== 0) throw new Error('edit failed');",
+      "  return { company: 'Acme' };",
+      '};',
+      '',
+    ].join('\n'));
+  }
   writeFileSync(file('reserve-report-num.mjs'), [
     "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
     "if (process.argv.includes('--release')) {",
@@ -59,6 +79,14 @@ function fixture(edit, { offers = ['a', 'b'], state = '', editOn = 'worker' } = 
     '',
   ].join('\n'));
   writeFileSync(file('bin/curl'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+  // While the file `awk-fails` exists, the next read of the state file fails.
+  writeFileSync(file('bin/awk'), [
+    '#!/usr/bin/env bash',
+    'if [[ -f awk-fails && "$*" == *batch-state.tsv* ]]; then rm awk-fails; exit 2; fi',
+    'PATH="${PATH#*:}"',
+    'exec awk "$@"',
+    '',
+  ].join('\n'), { mode: 0o755 });
   writeFileSync(file('bin/claude'), [
     '#!/usr/bin/env bash',
     'all="$*"',
@@ -122,19 +150,35 @@ test('a posting that got the id of a pruned offer is evaluated by the next run',
   });
 });
 
-test('an offer pruned while its report number is reserved does not take the id either', () => {
-  const edit = `sync(${JSON.stringify(pipeline('a'))}, '--prune');\nsync(${JSON.stringify(pipeline('a', 'c'))});`;
-  withFixture(edit, { editOn: 'reserve' }, (f) => {
-    const out = f.run();
-    assert.match(f.input(), new RegExp(`^2\t${url('c')}\t`, 'm'), 'the sync gives id 2 to the new posting');
-    assert.deepEqual(f.workers(), ['1 a']);
-    assert.ok(out.includes(SKIPPED_B), out);
-    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
-    assert.ok(f.released().includes('002'), 'the reserved report number is given back');
+for (const [editOn, when] of [['reserve', 'its report number is reserved'], ['blacklist', 'the blacklist check holds it']]) {
+  test(`an offer pruned while ${when} does not take the id either`, () => {
+    const edit = `sync(${JSON.stringify(pipeline('a'))}, '--prune');\nsync(${JSON.stringify(pipeline('a', 'c'))});`;
+    withFixture(edit, { editOn }, (f) => {
+      const out = f.run();
+      assert.match(f.input(), new RegExp(`^2\t${url('c')}\t`, 'm'), 'the sync gives id 2 to the new posting');
+      assert.deepEqual(f.workers(), ['1 a']);
+      assert.ok(out.includes(SKIPPED_B), out);
+      assert.doesNotMatch(out, /Needs confirmation: http/);
+      assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
+      if (editOn === 'reserve') assert.ok(f.released().includes('002'), 'the reserved report number is given back');
 
+      f.run();
+      assert.deepEqual(f.workers(), ['1 a', '2 c']);
+      assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('c'), 'completed'] });
+    });
+  });
+}
+
+test('a hold an earlier run could not write does not go to the posting that got the id', () => {
+  const recovery = `2\t${url('b')}\tneeds_confirmation\t-\t-\t-\t-\tblacklist\t0\n`;
+  withFixture('', { offers: ['a', 'c'], recovery }, (f) => {
     f.run();
     assert.deepEqual(f.workers(), ['1 a', '2 c']);
     assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('c'), 'completed'] });
+  });
+  withFixture('', { offers: ['a', 'b'], recovery }, (f) => {
+    f.run();
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('b'), 'needs_confirmation'] }, 'an offer still queued keeps its hold');
   });
 });
 
@@ -164,8 +208,18 @@ test('a removed offer that already has a state row still runs', () => {
   });
 });
 
+// Git Bash can put its own awk before the stand-in, so not on Windows.
+test('a finished offer that left the queue is saved when the state file cannot be read', { skip: process.platform === 'win32' }, () => {
+  withFixture(`queue(${JSON.stringify(queue())});\nwriteFileSync('awk-fails', '');`, { offers: ['a'] }, (f) => {
+    f.run();
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
+    assert.ok(!existsSync(join(f.root, 'awk-fails')), 'one read of the state file failed');
+  });
+});
+
 for (const [name, edit] of [
   ['only its id and link, with no newline at the end', `queue(${JSON.stringify(queue('a', 'b').replace(/\ttest\t-\n$/, ''))});`],
+  ['only its id and link, with Windows line ends', `queue(${JSON.stringify(queue('a', 'b').replace(/\ttest\t-\n/g, '\r\n'))});`],
   ['an empty file', "queue('');"],
   ['no file', "rmSync('batch/batch-input.tsv');"],
   // A folder opens like a file, and then every read fails.

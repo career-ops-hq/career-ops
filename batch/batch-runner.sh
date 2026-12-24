@@ -837,16 +837,21 @@ get_retries() {
 # written for it would mark that one as done. An id that already has a state row
 # is never given out again, so that offer runs. The queue is read like the list
 # in main(), so an unchanged row compares equal. One that is missing, empty or
-# cannot be read to its end does not say the offer was removed.
+# cannot be read to its end does not say the offer was removed. Nor does a state
+# file that cannot be read: "no row" would drop the result of a finished offer.
 taken_out() {
-  local rows qid qurl lines=0
-  [[ "$(get_status "$1")" == "none" ]] || return 1
+  local has_row rows qid qurl lines=0
+  if [[ -e "$STATE_FILE" ]]; then
+    has_row=$(awk -F'\t' -v id="$1" '$1 == id { found = 1 } END { print found + 0 }' "$STATE_FILE" 2>/dev/null) || return 1
+    [[ "$has_row" == "0" ]] || return 1
+  fi
   # Read it all first: `read` ends the same way on a read error as at the end of
   # the file. The <<< needs a temp file, so it can fail and give no line as well.
   rows=$(cat "$INPUT_FILE" 2>/dev/null) || return 1
   [[ -n "$rows" ]] || return 1
   while IFS=$'\t' read -r qid qurl _; do
-    [[ "$qid" == "$1" && "$qurl" == "$2" ]] && return 1
+    # Windows line ends: a row of only id and link has the CR in its link.
+    [[ "$qid" == "$1" && "${qurl%$'\r'}" == "${2%$'\r'}" ]] && return 1
     lines=1
   done <<< "$rows"
   (( lines ))
@@ -1140,6 +1145,8 @@ STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
 # Every write is checked: on a full disk an unchecked one renamed a cut-off
 # copy over the state file, and the offers behind the cut were forgotten. Set -e
 # does not help, as callers run this in an `if`.
+# Status 3: the offer has no row yet and was taken out of the queue. Nothing is
+# written, and trying again does not help.
 update_state_unlocked() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
 
@@ -1153,6 +1160,7 @@ update_state_unlocked() {
   error=${error//$'\n'/ }
   error=${error//$'\t'/ }
 
+  if taken_out "$id" "$url"; then return 3; fi
   init_state || return 1
 
   # A tmp file of its own per rewrite, beside the state file so mv stays a
@@ -1272,9 +1280,10 @@ recovery_record_is_superseded() {
 # over $STATE_FILE), so calling it here does not re-enter the non-reentrant
 # mkdir lock.
 #
-# Exit codes: 0 merged · 3 superseded (record is stale, caller should drop
-# it) · anything else is a real failure. 3 avoids colliding with the 1 that
-# acquire_state_lock returns when the lock itself is unreachable.
+# Exit codes: 0 merged · 3 superseded, or its offer was taken out of the queue
+# (record is stale, caller should drop it) · anything else is a real failure. 3
+# avoids colliding with the 1 that acquire_state_lock returns when the lock
+# itself is unreachable.
 reconcile_one_unlocked() {
   local id="$1"
   local current
@@ -1283,7 +1292,12 @@ reconcile_one_unlocked() {
     echo "    Superseded: offer id=$id already '$current' in state — discarding stale recovery record (would have rolled it back to '$3')."
     return 3
   fi
-  update_state_unlocked "$@"
+  local rc=0
+  update_state_unlocked "$@" || rc=$?
+  if (( rc == 3 )); then
+    echo "    Dropped: offer id=$id was taken out of batch-input.tsv, so its recovery record ('$3') is not used."
+  fi
+  return "$rc"
 }
 
 reconcile_one() {
@@ -1294,7 +1308,7 @@ reconcile_one() {
 # single-threaded at the very start of main(), before any worker is spawned,
 # so there is no lock contention here — this is the one place these records
 # are guaranteed a clean shot at the lock. Each record file is deleted only
-# after its transition lands in $STATE_FILE (or is found to be superseded);
+# after its transition lands in $STATE_FILE (or is found to be stale);
 # genuine failures leave the file in place for the run after that.
 reconcile_recovery_records() {
   [[ -d "$RECOVERY_DIR" ]] || return 0
@@ -1337,8 +1351,8 @@ reconcile_recovery_records() {
       merged=$((merged + 1))
     elif (( rc == 3 )); then
       # Stale by definition, not a failure — the row it targets already
-      # finished. Dropping the file is correct; keeping it would retry the
-      # same rollback on every subsequent run.
+      # finished, or its offer was taken out of the queue. Dropping the file is
+      # correct; keeping it would retry the same rollback on every subsequent run.
       rm -f "$f"
       superseded=$((superseded + 1))
     else
@@ -1365,15 +1379,18 @@ reconcile_recovery_records() {
 # succeeded, so a human gate must stop and surface the persistence failure
 # (found under --parallel 5 on Git Bash/Windows: ~47 of 50 jobs silently
 # dropped in one run from exactly this before the retry+recovery-log fix).
+# Return 3 means a waiting offer was taken out of the queue: nothing to record.
 # A stop waits for it: a finished evaluation whose write failed still gets its
 # recovery record, or the next run would pay for the offer again.
 update_state_retrying() {
-  local attempt=0 status=1 held="${HOLD_STOP:-0}"
+  local attempt=0 status=1 rc held="${HOLD_STOP:-0}"
   local max_attempts=3
   HOLD_STOP=1
   while (( attempt < max_attempts )); do
-    if update_state "$@"; then
-      status=0
+    rc=0
+    update_state "$@" || rc=$?
+    if (( rc == 0 || rc == 3 )); then
+      status=$rc
       break
     fi
     attempt=$((attempt + 1))
@@ -1384,7 +1401,7 @@ update_state_retrying() {
     # No time to retry once a stop is waiting: go straight to the record.
     if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
   done
-  if (( status != 0 )); then
+  if (( status == 1 )); then
     if append_recovery_record "$@"; then
       echo "    ⚠️  State update failed after $attempt attempt(s) — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
     else
@@ -1500,17 +1517,13 @@ reserve_report_num_unlocked() {
     echo "    ❌ reserve-report-num.mjs returned no report number for offer id=$id" >&2
     return 1
   fi
-  # process_offer checked this too, but the blacklist check, the wait for the
-  # lock and the reservation above leave time to take the offer out.
-  if taken_out "$id" "$url"; then
-    release_report_num "$report_num"
-    return 3
-  fi
   # A worker whose number is not in the state file is not found again if the
   # run stops, so do not start one.
-  if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
+  local rc=0
+  update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries" || rc=$?
+  if (( rc != 0 )); then
     release_report_num "$report_num"
-    return 1
+    return "$rc"
   fi
 
   printf '%s\n' "$report_num"
@@ -1785,6 +1798,10 @@ process_offer() {
     quarantine_attempt_artifacts blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
+    if (( blacklist_rc == 3 )); then
+      echo "$taken_out_line"
+      return 0
+    fi
     echo "    Needs confirmation: $url — $blacklist_hold"
     if (( blacklist_rc == 2 )); then
       echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
