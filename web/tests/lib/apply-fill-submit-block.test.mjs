@@ -729,6 +729,49 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
+  for (const [method, LOCK] of [
+    ["submit()", "Object.freeze(HTMLFormElement.prototype)"],
+    ["requestSubmit()", "for (const name of ['submit', 'requestSubmit']) { const own = HTMLFormElement.prototype[name]; Object.defineProperty(HTMLFormElement.prototype, name, { get: () => own, set() { throw new Error('locked'); } }); }"],
+  ]) {
+    const KEEPS_TRYING = `<script>setInterval(() => { if (document.forms[0].name.value) document.forms[0].${method}; }, 300)</script>`;
+    add(`a page that stops being blockable during a fill keeps its block while it tries ${method}`, async () => {
+      const form = await open(NAME + NOTICE(LOCK) + CITY + KEEPS_TRYING);
+      const result = await form.post();
+      await form.page.waitForTimeout(700);
+      assert.equal(form.seen.posts, 0);
+      assert.equal(result.handedOff, false);
+      assert.deepEqual(codes(result), ["submit-unblockable", "submit-held"]);
+      await form.close();
+    });
+
+    add(`a page that stops being blockable between two fills keeps its block while it tries ${method}`, async () => {
+      const form = await open(NAME + CITY + KEEPS_TRYING);
+      assert.deepEqual(codes(await form.post()), ["submit-held"]);
+      await form.page.evaluate(LOCK);
+      const again = await form.post();
+      await form.page.waitForTimeout(700);
+      assert.equal(form.seen.posts, 0);
+      assert.equal(again.handedOff, false);
+      assert.deepEqual(codes(again), ["submit-unblockable", "submit-held"]);
+
+      // Once the page gives up, the human still gets it.
+      await form.page.evaluate(() => { document.forms[0].name.value = ""; });
+      assert.equal(await handoffSession(form.id), true);
+      await form.humanSubmits();
+      await form.close();
+    });
+  }
+
+  add("a page that wraps whatever is put on its submit methods can still submit itself afterwards", async () => {
+    const form = await open(`${NAME}<script>for (const name of ["submit", "requestSubmit"]) {
+      let now = HTMLFormElement.prototype[name];
+      Object.defineProperty(HTMLFormElement.prototype, name, { get: () => now, set(fn) { now = function (...args) { return fn.apply(this, args); }; } });
+    }</script>`);
+    assert.ok(codes(await form.post()).includes("submit-unblockable"));
+    await form.humanSubmits(() => form.frame.evaluate(() => document.forms[0].submit()));
+    await form.close();
+  });
+
   add("a page that stops being blockable partway is not said to be unfilled", async () => {
     const form = await open(NAME + NOTICE("Object.freeze(HTMLFormElement.prototype)") + CITY);
     const result = await form.fill();

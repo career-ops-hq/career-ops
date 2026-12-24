@@ -315,6 +315,21 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
   // apart from this action's own count.
   const previous = win.__coSubmitBlock;
   const late = previous ? previous.late + previous.stopped - previous.read : 0;
+  // A page can lock these methods between two steps: a frozen prototype ignores the
+  // assignment instead of throwing. So ask before the block of the step before comes
+  // off, and leave that one on, since the answers so far are still on the page.
+  const form = win.HTMLFormElement.prototype;
+  const takes = (/** @type {string} */ name) => {
+    const own = form[name];
+    const probe = () => {};
+    form[name] = probe;
+    const took = form[name] === probe;
+    // Also when not: a page's own setter may have kept the probe in a wrapper.
+    form[name] = own;
+    return took;
+  };
+  if (previous) previous.actedAt = Date.now();
+  if (!["submit", "requestSubmit"].every(takes)) throw new Error("form submission cannot be blocked on this page");
   previous?.release();
   const field = /** @type {HTMLInputElement} */ (el);
   const reading = () => !el ? "" : [
@@ -389,7 +404,6 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
       win.__coSubmitBlock?.listen();
     }
   };
-  const form = win.HTMLFormElement.prototype;
   // The browser's own methods, two prototypes up. The document's own properties are
   // the page's, and so is a global called `Document`.
   const page = Object.getPrototypeOf(Object.getPrototypeOf(win.document));
@@ -420,11 +434,9 @@ export const armSubmitBlock = (el, wording = { always: [], inForm: [] }) => {
   try {
     listen();
     navigation?.addEventListener("navigate", onNavigate);
-    // submit() fires no event at all, so the method itself has to refuse.
+    // submit() fires no event at all, so the method itself has to refuse. A page can
+    // be blocked without the document's, which only matter if it rewrites itself.
     for (const { on, name, held } of swaps) on[name] = held;
-    // A frozen prototype ignores the assignment instead of throwing. A page can be
-    // blocked without the other methods, which only matter if it rewrites itself.
-    if (swaps.some(({ on, name, held }) => on === form && on[name] !== held)) throw new Error("form submission cannot be blocked on this page");
   } catch (error) {
     block.release();
     throw error;
