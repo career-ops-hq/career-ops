@@ -15,6 +15,7 @@ import { FollowupStatusSelect } from "@/components/followups/followup-status-sel
 import { scoreTone } from "@/lib/format";
 import {
   type CadenceEntry,
+  type FollowupLogEntry,
   type CadenceMetadata,
   type Urgency,
   daysHeatClass,
@@ -28,6 +29,7 @@ import { FollowupsTableRowsSkeleton } from "@/components/page-loading-skeletons"
 import { startRouteProgress } from "@/components/route-progress";
 import { selectUpcomingFollowups } from "@/lib/core/followup-view.mjs";
 import { followupsSummarySlot } from "@/lib/followups-summary-slot.mjs";
+import { displayedFollowup } from "@/lib/displayed-followup.mjs";
 import { FOLLOWUPS_NETWORK_ERROR, followupsAfterRefreshFailure, followupsAfterServerError } from "@/lib/followups-refresh.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
@@ -258,13 +260,13 @@ export function FollowupsView() {
     });
   }, [entries, tab, q, sortKey, dir]);
 
-  const removeLogged = async (num: number) => {
+  const removeLogged = async (entry: FollowupLogEntry) => {
     setActionError(null);
     try {
       const res = await fetch("/api/followups/log", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ num }),
+        body: JSON.stringify({ num: entry.num, expectFollowup: displayedFollowup(entry) }),
       });
       if (!res.ok) {
         const j = (await res.json().catch(() => ({}))) as { error?: string };
@@ -497,7 +499,7 @@ function FollowupRow({
   onLog: () => void;
   onPin: () => void;
   onStatusSaved: () => void;
-  onRemove: (num: number) => void;
+  onRemove: (entry: FollowupLogEntry) => void;
 }) {
   const t = useT();
   const statusLabel = e.status.charAt(0).toUpperCase() + e.status.slice(1);
@@ -605,7 +607,7 @@ function FollowupRow({
   );
 }
 
-function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (num: number) => void }) {
+function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (entry: FollowupLogEntry) => void }) {
   // Tolerate an older core engine (CAREER_OPS_ROOT can point at a separate
   // checkout whose followup-cadence.mjs predates the per-entry followups[]).
   const history = e.followups ?? [];
@@ -624,7 +626,7 @@ function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (
                 {f.num != null && (
                   <button
                     type="button"
-                    onClick={() => onRemove(f.num!)}
+                    onClick={() => onRemove(f)}
                     title={t("Remove this logged follow-up (added by mistake?)")}
                     aria-label={t("Remove follow-up logged {date}", { date: f.date })}
                     className="rounded p-0.5 text-faint opacity-0 transition group-hover/item:opacity-100 hover:text-red-500 focus-visible:opacity-100"

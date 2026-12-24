@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 const inheritedDomainsPath = process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
 process.env.CAREER_OPS_AGGREGATOR_DOMAINS =
   fileURLToPath(new URL('../data-static/aggregator-domains.txt', import.meta.url));
-const { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey } =
+const { normalizeUrl, isLossyPostingKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingLanguageKey, postingUrlRelation, canonicalJobKey, sameFoldedPosting } =
   await import('../url-key.mjs?shipped-aggregator-list');
 // Put the environment back: the suites after this one share the process.
 if (inheritedDomainsPath === undefined) delete process.env.CAREER_OPS_AGGREGATOR_DOMAINS;
@@ -430,6 +430,40 @@ ok('two spellings canonicalJobKey reads as one posting are the same page', () =>
   const WD = 'https://acme.wd5.myworkdayjobs.com/External/job/Remote-USA/Data-Engineer_R123';
   assert.equal(postingUrlRelation(WD, 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123'), 'same');
   assert.equal(postingUrlRelation(WD, 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R124'), 'distinct');
+});
+ok('a channel or frame param is not a second page on an ATS host that keeps the posting in its path', () => {
+  const WD = 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Data-Engineer_R123';
+  const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const AB = 'https://jobs.ashbyhq.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  const IC = 'https://careers-acme.icims.com/jobs/1234/data-engineer/job';
+  assert.equal(postingUrlRelation(WD, `${WD}?source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(`${WD}?src=Indeed`, `${WD}?source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(LV, `${LV}?lever-source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(LV, `${LV}?lever-source%5B%5D=LinkedIn&lever-origin=applied`), 'same');
+  assert.equal(postingUrlRelation(AB, `${AB}?utm_source=x&source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(IC, `${IC}?in_iframe=1`), 'same');
+  assert.equal(postingUrlRelation(`${IC}?mode=job&in_iframe=1`, `${IC}?mode=job`), 'same');
+  assert.equal(postingUrlRelation(WD, `${WD}?Source=LinkedIn`), 'same');
+  assert.equal(postingUrlRelation(`${WD}?source=a`, `${WD}?source=b`), 'same');
+  assert.equal(postingUrlRelation('https://jobs.jobvite.com/acme/job/oAbC123', 'https://jobs.jobvite.com/acme/job/oAbC123?source=LinkedIn'), 'same');
+  assert.equal(postingUrlRelation('https://apply.workable.com/acme/j/ABC123', 'https://apply.workable.com/acme/j/ABC123?source=LinkedIn'), 'same');
+  // Another posting, another functional param, or an iCIMS path in another
+  // case is still a second page.
+  assert.equal(postingUrlRelation(`${WD}?source=LinkedIn`, WD.replace('R123', 'R124')), 'distinct');
+  assert.equal(postingUrlRelation(`${LV}?team=sales`, LV), 'distinct');
+  assert.equal(postingUrlRelation(IC, `${IC.replace('data-engineer', 'Data-Engineer')}?in_iframe=1`), 'distinct');
+  assert.equal(postingUrlRelation('https://careers.acme.example/job?source=LinkedIn', 'https://careers.acme.example/job'), 'distinct');
+  assert.equal(postingUrlRelation('https://careers.acme.example/job?in_iframe=1', 'https://careers.acme.example/job'), 'distinct');
+});
+ok('sameFoldedPosting folds channel params only on an ATS host, and frame params only on iCIMS', () => {
+  const lever = normalizeUrl('https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902');
+  assert.equal(sameFoldedPosting('jobs.lever.co', lever, normalizeUrl(`${lever}?source=LinkedIn`)), true);
+  assert.equal(sameFoldedPosting('jobs.lever.co', lever, normalizeUrl(`${lever}?in_iframe=1`)), false);
+  const icims = normalizeUrl('https://careers-acme.icims.com/jobs/1234/analyst/job');
+  assert.equal(sameFoldedPosting('careers-acme.icims.com', icims, normalizeUrl(`${icims}?in_iframe=1&source=LinkedIn`)), true);
+  assert.equal(sameFoldedPosting('careers-acme.icims.com', icims, normalizeUrl(`${icims}?hub=7`)), false);
+  const generic = normalizeUrl('https://careers.acme.example/job');
+  assert.equal(sameFoldedPosting('careers.acme.example', generic, normalizeUrl(`${generic}?source=LinkedIn`)), false);
 });
 ok('the same page with a language on one side only is its own relation, in either order', () => {
   assert.equal(postingUrlRelation('https://acme.recruitee.com/o/a', 'https://acme.recruitee.com/o/a?lang=de'), 'one-sided-language');

@@ -32,6 +32,7 @@ import {
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
   stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+  statusDateInCell, prependNote, hasNoteEntry,
 } from './tracker-utils.mjs';
 import {
   resolveColumns, parseTrackerRow, isUnsetUrlCell, normalizeVia, extractReqNumber,
@@ -758,6 +759,23 @@ for (const [company, companyEntries] of groups) {
       }
     }
 
+    // A dated Status cell (`Applied 2026-09-03`) this merge would drop: every
+    // removed row's, and the keeper's own when a promotion replaces it. Its date
+    // is often the only record of when the row reached that state, so the whole
+    // cell moves to the keeper's Notes below, as normalize-statuses does.
+    // A removed cell identical to the one the keeper keeps loses nothing.
+    const keptCell = bestStatus === keeper.status ? String(keeper.status ?? '').trim() : null;
+    const datedCells = [];
+    for (const row of cluster) {
+      const cell = String(row.status ?? '').trim();
+      if (cell === keptCell) continue;
+      if (statusDateInCell(cell) && !datedCells.includes(cell)) datedCells.push(cell);
+    }
+    if (datedCells.length && COLMAP.notes == null) {
+      console.warn(`⚠️  Skipping merge into #${keeper.num}: no Notes column to keep the status date in "${datedCells[0]}".`);
+      continue;
+    }
+
     // Update keeper's status if a removed entry had a more advanced one
     if (bestStatus !== keeper.status) {
       const lineIdx = keeper.lineIdx;
@@ -786,7 +804,13 @@ for (const [company, companyEntries] of groups) {
       splitNoteSegments(notes).some((part) => part.trim() === segment);
     let mergedNotes = String(keeper.notes || '').trim();
     const originalNotes = mergedNotes;
-    const reports = COLMAP.report == null ? markedNotesReportLinks(mergedNotes) : [];
+    // A Report column that names a report is the keeper's active report, and
+    // markers in Notes are history only. When the column exists but the cell
+    // is empty (`—`), the keeper's active report is the marked Notes link —
+    // the same fallback merge-tracker reads — so the removed row's link has
+    // to become history there too (#9720).
+    const keeperReportInColumn = COLMAP.report != null && !isUnsetUrlCell(keeper.report);
+    const reports = keeperReportInColumn ? [] : markedNotesReportLinks(mergedNotes);
     const seenReports = new Set(reports.filter(field => field.reportNumber != null).map(field => field.link));
     const lastLink = reports.at(-1)?.link;
     for (let k = 1; k < cluster.length; k++) {
@@ -795,6 +819,11 @@ for (const [company, companyEntries] of groups) {
       if (dupReportNum !== null && dupReportNum !== extractReportNum(keeper.report)) {
         const reportNote = `also evaluated in ${dupReport}`;
         if (!hasNoteSegment(mergedNotes, reportNote)) {
+          // A bare final `Report: [1](…)` marker is accepted only while it
+          // ends the cell; text appended after it has to be preceded by the
+          // period the reader requires. A marker that already has its period
+          // is left as written.
+          if (reports.at(-1)?.end === mergedNotes.length && !mergedNotes.endsWith('.')) mergedNotes += '.';
           mergedNotes = mergedNotes && mergedNotes !== 'N/A' && mergedNotes !== '-' ? `${mergedNotes}; ${reportNote}` : reportNote;
         }
       }
@@ -824,6 +853,24 @@ for (const [company, companyEntries] of groups) {
             ? `${mergedNotes}; ${additions.join('; ')}`
             : additions.join('; ');
         }
+      }
+    }
+
+    // The moved cells go first, unless Notes already holds an apply date:
+    // parseAppliedDate() takes the first one, and a date the user wrote in
+    // Notes outranks one copied from a Status cell. They stay in the cluster's
+    // score order as one block: prepending them one at a time reversed it, and
+    // a moved `Applied` cell then sent the cells after it to the end. Loaded
+    // only when a dated cell moves, like the status hooks below.
+    const moved = datedCells.filter(cell => !hasNoteEntry(mergedNotes, cell));
+    if (moved.length) {
+      const { parseAppliedDate } = await import('./followup-cadence.mjs');
+      if (parseAppliedDate(mergedNotes)) {
+        // A bare final link needs its terminator once it is no longer last.
+        if (lastLink && mergedNotes.endsWith(lastLink)) mergedNotes += '.';
+        mergedNotes = `${mergedNotes}; ${moved.join('; ')}`;
+      } else {
+        mergedNotes = prependNote(mergedNotes, moved.join('; '));
       }
     }
 
