@@ -20,7 +20,6 @@ import { isJdRef } from "./jd-source.mjs";
 import { postingUrlRelation } from "./core/url-key.mjs";
 import { readTrackerFile } from "./core/tracker-files.mjs";
 import { parseApplications } from "./tracker-table.mjs";
-import { reportNumberFromCell } from "./apply/cv-selection.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
 import { summaryText } from "./machine-summary-section.mjs";
 import { loadMachineSummary } from "./machine-summary.mjs";
@@ -237,12 +236,18 @@ function trackerRows(root, coreRoot) {
 }
 
 /**
- * The reports a row links. A row typed by hand can hold a plain path, a label
- * that is not the number, or the link in Notes.
+ * The report files a row links, oldest first: the ones in its Report cell, or in
+ * Notes when that has none, where merge-tracker.mjs writes the link of a tracker
+ * without a Report column. A web address is not a report.
  */
-function rowReportNumbers({ report, notes }) {
-  const linked = [...`${report} ${notes}`.matchAll(/\breports[\\/]0*(\d+)-/gi)].map((match) => Number(match[1]));
-  return [...linked, reportNumberFromCell(report) ?? 0];
+function rowReports({ report, notes }) {
+  // A Report cell can leave out the folder. In Notes, only reports/ says it is one.
+  for (const [cell, link] of [[report, /(?:^|[\\/(])(\d+-[^\\/\s()]+\.md)/gi], [notes, /\breports[\\/](\d+-[^\\/\s()]+\.md)/gi]]) {
+    const local = cell.replace(/(?:[a-z][a-z\d+.-]*:)?\/\/[^\s)]*/gi, " ");
+    const files = [...local.matchAll(link)].map((match) => match[1]);
+    if (files.length) return files;
+  }
+  return [];
 }
 
 /**
@@ -260,7 +265,7 @@ function rowReportNumbers({ report, notes }) {
  *
  * @param {string} root
  * @param {{url: string, notes: string}} evaluation
- * @returns {{num: string, reportFile: string, tsvPath: string, date: string, meta: {company: string, role: string, score: string} | null}[]}
+ * @returns {{num: string, reportFile: string, tsvPath: string, date: string, company: string, role: string, meta: {score: string} | null}[]}
  */
 function interruptedSaves(root, { url, notes }) {
   const additionsDir = path.join(root, "batch", "tracker-additions");
@@ -285,7 +290,7 @@ function interruptedSaves(root, { url, notes }) {
           ...meta, num, reportFile, today: cell("date"), notes: cell("notes"), url: cell("url"),
         })) continue;
       }
-      saves.push({ num, reportFile, tsvPath, date: cell("date"), meta });
+      saves.push({ num, reportFile, tsvPath, date: cell("date"), company: cell("company"), role: cell("role"), meta });
     } catch {}
   }
   return saves.sort((a, b) => Number(a.num) - Number(b.num));
@@ -335,8 +340,8 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
 
   const reportsDir = path.join(root, "reports");
   const additionsDir = path.join(root, "batch", "tracker-additions");
-  const merge = () => spawnScript({
-    spawnFn, execPath, root: coreRoot, cwd: root, script: "merge-tracker.mjs",
+  const merge = (args = []) => spawnScript({
+    spawnFn, execPath, root: coreRoot, cwd: root, script: "merge-tracker.mjs", args,
   });
 
   // Complete the discovery only after the report and tracker row were saved.
@@ -365,13 +370,15 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     ? interruptedSaves(root, { url: postingUrl, notes: evaluationNotes })
     : [];
   // A save whose report, or a newer one of this posting, is in a row already
-  // was not interrupted.
+  // was not interrupted. A row without the posting's URL does not say whose it
+  // is. Only merge-tracker.mjs knows, so it is asked before it writes anything.
   const rows = waiting.length ? trackerRows(root, coreRoot) : [];
-  const linksTo = (row, reportFile) => row.report.includes(`/${reportFile}`);
-  const asNew = (row, num) => rowReportNumbers(row).some((linked) => linked >= Number(num));
-  const interrupted = waiting.filter(({ num, reportFile }) => !rows.some((row) =>
-    linksTo(row, reportFile) || (asNew(row, num)
-      && (postingUrl ? samePosting(row.url, postingUrl) : row.notes.includes(jdReference)))));
+  const asNew = (row, num) => rowReports(row).some((file) => Number.parseInt(file, 10) >= Number(num));
+  const planned = waiting.length ? (await merge(["--dry-run"])).stdout : "";
+  const interrupted = waiting.filter(({ num, reportFile, company, role }) => !rows.some((row) =>
+    rowReports(row).includes(reportFile) || (asNew(row, num)
+      && ((postingUrl ? samePosting(row.url, postingUrl) : row.notes.includes(jdReference))
+        || planned.includes(`Update: #${Number(row.n)} ${company} — ${role} (`)))));
   if (interrupted.length) {
     const warnings = [];
     // A save the app was closed on still holds its number, which its report has
@@ -386,11 +393,8 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     // The merge takes every waiting addition, and a later one for this posting
     // (another scope, a batch run) takes the row. Then, or when the report is
     // gone, there is nothing to finish, and this run's report is saved below.
-    // The same goes for a row that held a newer report before the merge: only
-    // merge-tracker.mjs knows which row an addition without a URL belongs to.
     const after = trackerRows(root, coreRoot);
-    const finished = interrupted.find(({ num, reportFile, meta }) => meta && after.some((row) =>
-      linksTo(row, reportFile) && !rows.some((before) => Number(before.n) === Number(row.n) && asNew(before, num))));
+    const finished = interrupted.find(({ reportFile, meta }) => meta && after.some((row) => rowReports(row).at(-1) === reportFile));
     if (finished) {
       const { num, reportFile, tsvPath, date, meta: { score } } = finished;
       warnings.unshift(
