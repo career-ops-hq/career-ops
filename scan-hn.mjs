@@ -170,6 +170,7 @@ async function main() {
   const newOffers = [];
   let aiCalls = 0;
   let aiFailures = 0;
+  let aiUnread = 0;
   let firstAiError = '';
 
   // STEP 2: The Architecture Branch
@@ -206,7 +207,16 @@ async function main() {
         if (err?.code !== 'PRIVACY_GUARD_BLOCKED') gate.markSeen(job);
         continue;
       }
-      if (!extracted || !extracted.company || !extracted.title) { gate.markSeen(job); continue; }
+      // A reply can be a list with an entry per role, or a value YAML cannot parse. The post
+      // passed the keywords all the same, so it is queued from its header line, as it is
+      // without a key. Dropped here, it was missing from the run and from its summary.
+      if (!extracted || !extracted.company || !extracted.title) {
+        aiUnread++;
+        if (gate.check(job)) continue;
+        newOffers.push({ ...job, source: 'hn-hiring' });
+        console.log(`  ✅ Match: ${job.company} (from the header line)`);
+        continue;
+      }
       // The provider's own postedAt (the comment's created_at), never the scan
       // time: scan-history records it as posted_at, and a guessed date is
       // worse than an absent one (modes/oferta.md).
@@ -241,6 +251,7 @@ async function main() {
   console.log(`New offers:         ${newOffers.length}`);
   const skipped = formatSkipCounts(gate.counts);
   if (skipped) console.log(`Skipped:            ${skipped}`);
+  if (aiUnread > 0) console.log(`AI replies unread:  ${aiUnread} of ${aiCalls} (no company or title, header line used)`);
   if (aiFailures > 0) {
     console.log(`AI errors:          ${aiFailures} of ${aiCalls}`);
     console.warn(`\n⚠️  ${aiFailures} of ${aiCalls} Gemini extractions failed, so those postings were not checked. First error: ${firstAiError}`);
