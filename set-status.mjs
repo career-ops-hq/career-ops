@@ -1193,6 +1193,7 @@ if (!undone && (statusChanged || flags.repairFollowup) && newStatus === 'Applied
   if (flags.repairFollowup && !statusChanged) authoredNotes = await notesForRepair(target.num, authoredNotes);
   followupSeeded = await seedFollowupOnApplied(target.num, {
     trackerPath: APPS_FILE,
+    expectRow: target,
     // --on is the only explicit date. An Applied date in the notes the user
     // wrote, or in --note, still outranks the cell. Text moved out of the old
     // status cell is left out above, including on a repair. The cell day is
