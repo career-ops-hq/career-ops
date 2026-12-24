@@ -317,15 +317,16 @@ export async function run(args, deps = {}) {
     return { code: 1, stdout: '', stderr: `Error: portals.yml not found at ${portalsPath}. Run onboarding first: it creates portals.yml, then pick boards into it.\n` };
   }
 
-  // With --write, the file a linked portals.yml leads to, looked up once: the
-  // lock, the read, the copy and the write are all for that file, also when the
-  // link changes meanwhile. `.native` follows a linked folder before a "..", as
-  // opening the file does.
-  const target = write ? realpathSync.native(portalsPath) : portalsPath;
-
   const { loadProviders, resolveProvider } = await import('./providers/_registry.mjs');
   const providers = await loadProviders(deps.providersDir ?? join(HERE, 'providers'));
   const blacklist = loadBlacklist(blacklistPath);
+  // With --write, the file a linked portals.yml leads to, looked up once: the
+  // read, the copy and the write are all for that file, also when the link
+  // changes while this waits for the lock. The lock gets portalsPath, as in
+  // discover-ats.mjs, so both make the same lock name from it. It follows the
+  // link when it is called, so nothing may wait between this line and that call.
+  // `.native` follows a linked folder before a "..", as opening the file does.
+  const target = write ? realpathSync.native(portalsPath) : portalsPath;
 
   /** @returns {{result?: ReturnType<typeof plan>, error?: string, written: boolean, refused: boolean, backup: string|null, pending: string}} */
   const step = () => {
@@ -352,7 +353,7 @@ export async function run(args, deps = {}) {
     replaceUserFile(target, next);
     return { result, written: true, refused: false, backup, pending: '' };
   };
-  const res = write ? await withPipelineLock(target, step) : step();
+  const res = write ? await withPipelineLock(portalsPath, step) : step();
   if (res.error || !res.result) return { code: 1, stdout: '', stderr: `Error: ${res.error}\n` };
   const r = res.result;
   const termsAts = Object.keys(r.termsByAts).sort();

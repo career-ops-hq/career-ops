@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { setTimeout } from 'node:timers/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadYaml } from '../lib/yaml-document.mjs';
@@ -245,6 +244,28 @@ test('--write through a linked portals.yml changes the file it leads to and keep
   } finally { fx.done(); rmSync(shared, { recursive: true, force: true }); }
 });
 
+/**
+ * Start the command while something else holds the lock on `lockPath`, and run
+ * `during` once the command waits for that lock. The pause between two tries for
+ * the lock is the only timer the command sets, so a command that never waits
+ * finishes first, and fails here however slow the machine is.
+ */
+async function whileLocked(t, lockPath, go, during) {
+  let going;
+  await withPipelineLock(lockPath, async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const waits = new Promise((resolve) => {
+      t.mock.method(globalThis, 'setTimeout', (...args) => { resolve('waits'); return realSetTimeout(...args); });
+    });
+    going = go();
+    const first = await Promise.race([waits, going.then(() => 'finished')]);
+    t.mock.restoreAll();
+    assert.equal(first, 'waits', 'the command waits for the lock');
+    during();
+  });
+  return going;
+}
+
 test('a link that changes while the command waits: the lock and the write are both for the file it led to', async (t) => {
   const fx = fixture({ portals: null });
   try {
@@ -252,17 +273,11 @@ test('a link that changes while the command waits: the lock and the write are bo
     const second = join(fx.dir, 'second.yml');
     for (const f of [first, second]) writeFileSync(f, PORTALS);
     if (!linkPortals(t, first, fx.portalsPath)) return;
-    let going;
-    await withPipelineLock(first, async () => {
-      going = fx.go('acme', '--write');
+    const r = await whileLocked(t, first, () => fx.go('acme', '--write'), () => {
       rmSync(fx.portalsPath);
       symlinkSync(second, fx.portalsPath, 'file');
-      // Time for a command that does not wait for this lock to finish its write.
-      await setTimeout(500);
-      assert.equal(readFileSync(first, 'utf8'), PORTALS, 'it waits for the lock on the first file');
       writeFileSync(first, `${PORTALS}# Added by the lock holder.\n`);
     });
-    const r = await going;
     assert.equal(r.code, 0, r.stderr);
     assert.match(readFileSync(first, 'utf8'), /- name: Acme Robotics/);
     assert.match(readFileSync(first, 'utf8'), /# Added by the lock holder\./);
@@ -271,16 +286,20 @@ test('a link that changes while the command waits: the lock and the write are bo
 });
 
 // Windows drops the ".." before it follows a link, so both spellings name one file there.
-test('a path with ".." after a linked folder: the file the system opens is changed, not the one the text names', { skip: process.platform === 'win32' }, async () => {
+test('a path with ".." after a linked folder: the file the system opens is changed, under the lock discover-ats takes for that path', { skip: process.platform === 'win32' }, async (t) => {
   const fx = fixture();
   try {
     mkdirSync(join(fx.dir, 'shared', 'child'), { recursive: true });
     const opened = join(fx.dir, 'shared', 'portals.yml');
     writeFileSync(opened, PORTALS);
     symlinkSync(join(fx.dir, 'shared', 'child'), join(fx.dir, 'linked'));
-    const r = await run(['acme', '--write'], { ...fx.deps, portalsPath: `${fx.dir}/linked/../portals.yml` });
+    const portalsPath = `${fx.dir}/linked/../portals.yml`;
+    const r = await whileLocked(t, portalsPath, () => run(['acme', '--write'], { ...fx.deps, portalsPath }), () => {
+      writeFileSync(opened, `${PORTALS}# Added by the lock holder.\n`);
+    });
     assert.equal(r.code, 0, r.stderr);
     assert.match(readFileSync(opened, 'utf8'), /- name: Acme Robotics/);
+    assert.match(readFileSync(opened, 'utf8'), /# Added by the lock holder\./);
     assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
   } finally { fx.done(); }
 });
