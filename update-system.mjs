@@ -6397,6 +6397,9 @@ async function webUpdateContext(dataRoot) {
     dataRoot,
     env: process.env,
     locallyModified: (paths, ref) => locallyModifiedSystemFiles(paths, ref),
+    // The user layer, with what this install declares in LOCAL_PATHS_FILE: a
+    // path in it under web/ is never deleted or replaced by the web/ step.
+    userPaths: () => effectiveUserPaths(),
     installTimeoutMs: WEB_INSTALL_TIMEOUT_MS,
     buildTimeoutMs: WEB_BUILD_TIMEOUT_MS,
     lockWaitMs: WEB_LOCK_WAIT_MS,
@@ -6463,7 +6466,7 @@ const DASHBOARD_START_HINT = 'Once the cause is fixed, start it with: node updat
  * Print what the web/ transaction did, in the terms the user acts on.
  *
  * @param {{status: string, reason?: string, from?: string, to?: string, saved?: string, carried?: string[], serviceError?: string,
- *   plan?: {localChanges?: string[], untrackedCollisions?: string[]}}} result
+ *   plan?: {localChanges?: string[], untrackedCollisions?: string[], userOwned?: string[]}}} result
  * @returns {boolean} true when complete.
  */
 export function reportWebResult(result) {
@@ -6506,6 +6509,11 @@ export function reportWebResult(result) {
       if (result.plan?.localChanges?.length || result.plan?.untrackedCollisions?.length) {
         console.error('web/ is replaced as one unit, so these cannot be kept. Commit them somewhere else or remove them');
         console.error('(git status -- web/ lists them), then run the same command again.');
+      }
+      listed(`Paths declared as yours (${LOCAL_PATHS_FILE}) that the update would delete or replace`, result.plan?.userOwned);
+      if (result.plan?.userOwned?.length) {
+        console.error("Install and build output under web/ is deleted with the old tree, and an ignored file is replaced where the target ships one.");
+        console.error('Move these out of there, then run the same command again.');
       }
       if (result.serviceError) {
         // A start an earlier run still owed, tried here and failed: it stays on
