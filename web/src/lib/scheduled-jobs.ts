@@ -18,7 +18,6 @@ export type ScheduleUnit = "minutes" | "hours" | "days";
 /** Steps a job runs after a successful scan (web/src/lib/scheduled-pipeline.mjs). */
 export type ScheduledPipeline = {
   verify: boolean;
-  searchQueries: boolean;
   detectReposts: boolean;
   liveness: boolean;
   archivePostings: boolean;

@@ -298,16 +298,18 @@ function outageStoppedResult(startedAt, attempt, parsed) {
     durationMs: Date.now() - startedAt,
     message: outageStoppedMessage(parsed),
     resumable: parsed.outageCheckpointWritten === true,
+    expected: true,
   };
 }
 
 /*
- * A stop the next run continues from a checkpoint is planned, so the process
- * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * A stop the next run continues from a checkpoint, a resolver outage stop, or a
+ * scan-lock timeout is an expected, recoverable state, so the process exits 0
+ * and systemd keeps the unit green. The run record still says failed.
  * Any other failed result throws, which exits 1.
  */
 export function completionOutput(claim, result) {
-  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  if (result.state === "failed" && result.resumable !== true && result.expected !== true) throw new Error(result.message);
   return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
@@ -478,7 +480,12 @@ function runStep(root, step, spawnFn) {
     timeout: STEP_TIMEOUT_MS,
     windowsHide: true,
   });
-  return { name: step.name, ok: result.status === 0 && !result.error, optional: step.optional };
+  return {
+    name: step.name,
+    ok: result.status === 0 && !result.error,
+    optional: step.optional,
+    continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
+  };
 }
 
 /*
@@ -494,7 +501,8 @@ export function executeJob(root, job, options = {}) {
   try {
     lockFd = acquireScanLock(env, spawnFn);
   } catch (error) {
-    return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message: error instanceof Error ? error.message : String(error) };
+    const message = error instanceof Error ? error.message : String(error);
+    return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
     const scan = runScan(root, job, { ...options, spawnFn });
@@ -516,7 +524,7 @@ export function executeJob(root, job, options = {}) {
       }
       if (!outcome.ok && !outcome.optional) {
         failed = true;
-        break;
+        if (!outcome.continues) break;
       }
     }
     return {
