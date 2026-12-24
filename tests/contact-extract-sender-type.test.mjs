@@ -44,3 +44,12 @@ test('a long hostile text stays fast', () => {
   for (const unit of ['the hiring manager ', 'i am ', 'hiring manager, ', 'recruiter\n']) inferContactType(unit.repeat(5000));
   assert.ok(performance.now() - started < 2000);
 });
+
+test('the signature decides, not a mention, a footer or a name that spells a verb', () => {
+  for (const [text, type] of [
+    ['I have feedback from the hiring manager on your interview.\n\nJane Doe\nSenior Recruiter, Acme', 'recruiter'],
+    ['Thank you for your time.\n\nJane Doe\nHiring Manager\nAcme GmbH\nData Platform\n1 Main Street\n10115 Berlin\nPhone 000\nMobile 000\njane@acme.example\nacme.example\nRegister 000', 'hiring-manager'],
+    ['Thank you for your time.\n\nWill Smith | Hiring Manager', 'hiring-manager'],
+    ['I was your interviewer yesterday.\nPlease contact the recruiter for feedback once the process ends.\nBob', 'interviewer'],
+  ]) assert.equal(inferContactType(text), type, JSON.stringify(text));
+});
