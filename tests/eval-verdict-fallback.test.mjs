@@ -71,7 +71,9 @@ test('a company the posting does not name is left out', () => {
   }
   // A name has to stand there as words of its own. Chinese puts no space around it.
   for (const [name, posting, named] of [['Meta', 'We make metal parts.', false], ['Meta', 'Meta\u2019s team is hiring.', true], ['-', 'We make metal parts.', false],
-    ['Acme Labs', 'https://acmelabs.example.com/42', true], ['Acme, Inc.', 'Acme is hiring.', true], ['\u5b57\u8282\u8df3\u52a8', '\u6211\u4eec\u662f\u5b57\u8282\u8df3\u52a8\u516c\u53f8', true]]) {
+    ['Acme Labs', 'https://acmelabs.example.com/42', true], ['Acme, Inc.', 'Acme is hiring.', true], ['Acme Inc.', 'https://acmeinc.example/jobs/42', true],
+    ['Meta Inc.', 'https://metalinc.example/jobs/42', false], ['Caf\u00e9 Nord', 'https://jobs.example/Caf%C3%A9%20Nord/42?q=%E9', true],
+    ['\u5b57\u8282\u8df3\u52a8', '\u6211\u4eec\u662f\u5b57\u8282\u8df3\u52a8\u516c\u53f8', true]]) {
     assert.equal(parseReportVerdict(HEADER.replace('Acme', name), posting).company, named ? name : '', posting);
   }
 });
