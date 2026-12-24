@@ -136,3 +136,53 @@ test('confirm: one board listing the role per location has no alternates', async
   const { r } = await confirm({ [REG]: twice, [GUESS]: other(GUESS) });
   assert.deepEqual(r.alternates, []);
 });
+
+for (const [match, title] of [['near', 'Senior Product Manager Platform'], ['contained', 'Senior Product Manager Payments Platform Team']]) {
+  test(`confirm: a ${match} title on a second board survives an exact hit elsewhere`, async () => {
+    const wanted = { ...posting, title: match === 'near' ? 'Senior Product Manager Platform Team' : 'Senior Product Manager' };
+    const r = await confirmAtEmployer(wanted, {
+      listBoard: async (url) => (url === REG ? [{ title: wanted.title, url: `${REG}/p/1` }] : [{ title, url: `${GUESS}/p/1` }]),
+      registryBoards: () => [{ url: REG }], candidates: () => [GUESS],
+    });
+    assert.equal(r.match, 'exact');
+    assert.deepEqual(r.alternates, [{ title, url: `${GUESS}/p/1`, board: GUESS }]);
+  });
+}
+
+const SPM = { ...posting, title: 'Senior Product Manager' };
+const FULL = 'Senior Product Manager Payments Platform Team';
+
+for (const [name, other] of [['contained', 'Senior Product Manager Risk Fraud'], ['near', 'Senior Product Manager Risk']]) {
+  test(`confirm: a second board with another ${name} title does not cancel the first`, async () => {
+    const r = await confirmAtEmployer(SPM, {
+      listBoard: async (url) => [{ title: url === REG ? other : FULL, url: `${url}/p/1` }],
+      registryBoards: () => [{ url: REG }], candidates: () => [GUESS],
+    });
+    assert.equal(r.verdict, 'found');
+    assert.equal(r.alternates.length, 1);
+    assert.deepEqual([r.board, r.alternates[0].board].sort(), [REG, GUESS].sort());
+  });
+}
+
+for (const [name, listed, guess] of [
+  ['letter case', 'https://jobs.ashbyhq.com/Acme', 'https://jobs.ashbyhq.com/acme'],
+  ['Personio domain', 'https://acme.jobs.personio.com', 'https://acme.jobs.personio.de'],
+]) {
+  test(`confirm: a guess differing from a registry board by ${name} is not read`, async () => {
+    const { calls } = await confirm({ [listed]: other(listed) }, { registryBoards: () => [{ url: listed }], candidates: () => [guess, GUESS] });
+    assert.deepEqual(calls, [listed, GUESS]);
+  });
+}
+
+test('confirm: a portals.yml board keeps its provider', async () => {
+  const seen = [];
+  const portalsText = `tracked_companies:\n  - name: Acme\n    provider: phenom\n    careers_url: ${BRANDED}\n`;
+  await confirmAtEmployer(posting, { portalsText, listBoard: async (url, company, provider) => { seen.push([url, provider]); return []; } });
+  assert.deepEqual(seen, [[BRANDED, 'phenom']]);
+});
+
+test('confirm: no_board names a registry board that did not answer', async () => {
+  const { r } = await confirm({}, { candidates: () => [] });
+  assert.equal(r.verdict, 'no_board');
+  assert.ok(r.evidence.includes(REG));
+});

@@ -19,13 +19,13 @@
  *      with slug probing over the discover-ats vendors (plus Personio). An empty
  *      SmartRecruiters answer is no board: that API answers an empty list for any
  *      slug (#4179). No board → `no_board`.
- *   5. List every board found and match the title:
+ *   5. List every board found and match the title, each board on its own:
  *      - the same title (gender tags dropped, `Sr.` → `senior`), the only near
  *        title (token Dice ≥ 0.8) when both have three words or more, or the
  *        only board title that contains ours or is contained in it (three
  *        content words or more) → `found` with `match` saying which; a board
- *        title match is a candidate the agent compares with the listing, and
- *        `alternates` holds the same title found on other boards;
+ *        title match is a candidate the agent compares with the listing. The
+ *        strongest board's posting wins; `alternates` holds the other boards';
  *      - otherwise → `board_without_role` with the three nearest titles, so the
  *        agent decides between "renamed" and "stale" (AGENTS.md step 3).
  *        `complete: false` when a board was read only in part or was found by
@@ -221,7 +221,7 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
 const REGISTRY_DIR = fileURLToPath(new URL('./employers/boards', import.meta.url));
 
 /**
- * Boards the employer registry lists for a company of exactly this name. A name
+ * Boards the employer registry lists for a company of this name, legal suffixes aside. A name
  * match is a lead, not proof: two employers can share a name. Retired rows and
  * the systems employers-pick never picks are skipped. An unreadable registry
  * only means no hint from it.
@@ -239,6 +239,16 @@ export function registryBoards(company, { boardsDir = REGISTRY_DIR } = {}) {
     && !Object.hasOwn(EXCLUDED_ATS, r.ats) && companyKey(r.name) === key);
   return [...new Map(hits.map((r) => [r.careers_url,
     { url: r.careers_url, ...(OWN_DOMAIN_ATS.includes(r.ats) ? { provider: r.ats } : {}) }])).values()];
+}
+
+/** careers_url → provider for the company's portals.yml entries that name one. */
+function knownProviders(company, portalsText) {
+  const key = companyKey(company);
+  try {
+    return new Map((loadYaml(portalsText)?.tracked_companies || [])
+      .filter((e) => e?.careers_url && e.provider && e.enabled !== false && companyKey(e.name) === key)
+      .map((e) => [e.careers_url, e.provider]));
+  } catch { return new Map(); }
 }
 
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
@@ -384,9 +394,14 @@ export async function confirmAtEmployer(posting, deps = {}) {
   // match alone is not proof of that.
   const lists = new Map();
   const boards = knownBoards(company, { portalsText, historyText, historyPath }).map((url) => ({ url, source: 'known' }));
+  let listed = new Map();
   if (!boards.length) {
-    const listed = new Map(lookupRegistry(company).map((b) => [b.url, b.provider]));
-    const all = [...new Set([...listed.keys(), ...candidates(company)])];
+    listed = new Map(lookupRegistry(company).map((b) => [b.url, b.provider]));
+    // A guess that only respells a registry board (letter case, Personio's two domains) is that board.
+    // The registry's spelling is the one read: some vendors answer no other.
+    const same = (u) => u.toLowerCase().replace(/\.jobs\.personio\.com$/, '.jobs.personio.de');
+    const seen = new Set([...listed.keys()].map(same));
+    const all = [...listed.keys(), ...new Set(candidates(company).filter((u) => !seen.has(same(u))))];
     const probed = await Promise.all(all.map(async (c) => [c, await listBoard(c, company, listed.get(c))]));
     for (const [c, jobs] of probed) {
       // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
@@ -394,14 +409,18 @@ export async function confirmAtEmployer(posting, deps = {}) {
       boards.push({ url: c, source: listed.has(c) ? 'registry' : 'probe' }); lists.set(c, jobs);
     }
   }
-  if (!boards.length) return out({ verdict: 'no_board', evidence: `no ATS board found for "${company}"` });
+  if (!boards.length) {
+    const silent = listed.size ? `; the registry lists ${[...listed.keys()].join(', ')}, which gave no usable answer` : '';
+    return out({ verdict: 'no_board', evidence: `no ATS board found for "${company}"${silent}` });
+  }
 
   // 5. Match the title across the boards.
+  const providers = knownProviders(company, portalsText);
   const jobs = [];
   const read = [];
   let complete = boards.every((b) => b.source === 'known');
   for (const b of boards) {
-    const list = lists.has(b.url) ? lists.get(b.url) : await listBoard(b.url, company);
+    const list = lists.has(b.url) ? lists.get(b.url) : await listBoard(b.url, company, providers.get(b.url));
     if (!Array.isArray(list)) { complete = false; continue; }
     read.push(b.url);
     if (boardTruncation(list)) complete = false;
@@ -415,21 +434,23 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const key = (j) => titleTokens(j.title).join(' ');
   const sole = (list) => (list.length && new Set(list.map(key)).size === 1 ? list[0] : null);
   const words = (t) => new Set(titleTokens(t)).size;
-  const exact = jobs.find((j) => j.s === 1);
-  const near = sole(jobs.filter((j) => j.s >= TITLE_MATCH));
-  const contained = sole(jobs.filter((j) => j.c));
-  const [hit, match] = exact ? [exact, 'exact']
-    : near && words(title) >= 3 && words(near.title) >= 3 ? [near, 'near']
-    : contained ? [contained, 'contained'] : [null, ''];
+  const pick = (list) => {
+    const exact = list.find((j) => j.s === 1);
+    if (exact) return [exact, 'exact'];
+    const near = sole(list.filter((j) => j.s >= TITLE_MATCH));
+    if (near && words(title) >= 3 && words(near.title) >= 3) return [near, 'near'];
+    const contained = sole(list.filter((j) => j.c));
+    return contained ? [contained, 'contained'] : [null, ''];
+  };
+  // Each board picks on its own, so one board's title never cancels another's.
+  const RANK = ['exact', 'near', 'contained'];
+  const picks = read.map((board) => pick(jobs.filter((j) => j.board === board))).filter(([j]) => j)
+    .sort((a, b) => RANK.indexOf(a[1]) - RANK.indexOf(b[1]) || b[0].s - a[0].s);
+  const [hit, match] = picks[0] || [null, ''];
   if (hit) {
-    // Another board can carry the same title (a namesake employer, another requisition), and board
-    // order alone picked `hit`: give the first such posting of every other board to compare too.
-    const alternates = [];
-    for (const j of jobs) {
-      if (j.board === hit.board || alternates.some((a) => a.board === j.board)) continue;
-      if (match === 'exact' ? j.s === 1 : key(j) === key(hit)) alternates.push({ title: j.title, url: j.url, board: j.board });
-    }
-    const also = alternates.length ? `; the title is also listed on ${alternates.map((a) => a.board).join(', ')}` : '';
+    // Another board's pick can be the right one (a namesake employer, another requisition).
+    const alternates = picks.slice(1).map(([j]) => ({ title: j.title, url: j.url, board: j.board }));
+    const also = alternates.length ? `; candidates are also listed on ${alternates.map((a) => a.board).join(', ')}` : '';
     return out({ verdict: 'found', match, employerUrl: hit.url, board: hit.board, live: 'open', alternates,
       evidence: `"${hit.title}" is listed on ${hit.board} today (${match} title match): compare it with the listing before treating it as the same role${also}` });
   }
