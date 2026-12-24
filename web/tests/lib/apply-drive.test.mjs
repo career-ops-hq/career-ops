@@ -1254,8 +1254,7 @@ test("the watcher tells a page that moved from one that only changed its address
     const page = new EventEmitter();
     let url = start;
     const frame = { url: () => url };
-    page.mainFrame = () => frame;
-    const watch = watchFrame(page);
+    const watch = watchFrame(page, frame);
     const events = page.eventNames();
     steps({
       request() {
@@ -1290,7 +1289,7 @@ test("the watcher tells a page that moved from one that only changed its address
     ["is such a frame and changes its fragment", false, false, ({ lands }) => lands("about:srcdoc#a"), "about:srcdoc"],
     ["is closed", true, true, ({ emit }) => emit("close")],
     ["loses its frame", true, true, ({ emit }) => emit("framedetached")],
-    ["is sent on by a redirect", true, true, ({ request, lands }) => { answered(request()); answered(request()); lands("https://jobs.example.test/2"); }],
+    ["starts another load before the first is answered", true, true, ({ request, lands }) => { request(); answered(request()); lands(FORM); }],
   ];
   for (const [name, replaced, moved, how, start] of CASES) assert.deepEqual(play(how, start), [replaced, moved], `a page that ${name}`);
 });

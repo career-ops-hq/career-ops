@@ -244,7 +244,8 @@ test("an AI drive with nothing to review opens no window, and says what is known
     ["the AI is stuck", { driveResult: stuck }, false, []],
     ["the page moved during an earlier fill", { driveResult: stuck }, true, ["page-moved"]],
     ["it can't be read as a form", { finalizeResult: null }, false, ["fill-unverified"]],
-    ["a newer fill has it", { driveResult: { ...stuck, reached: true, takenOver: () => true } }, false, ["fill-ended"]],
+    ["the page moved earlier, and is still blocked", { driveResult: { ...stuck, held: true } }, true, ["page-moved", "submit-held"]],
+    ["a newer fill has it", { cvPath: "/fixture/cv.pdf", driveResult: { ...stuck, reached: true, takenOver: () => true } }, false, ["fill-ended"]],
   ]) {
     resetFixture(over);
     globalThis.__applyFixture.session.moved = moved;
@@ -252,7 +253,17 @@ test("an AI drive with nothing to review opens no window, and says what is known
     assert.equal(done.filled, false, name);
     assert.deepEqual(done.gaps.map((gap) => gap.code), codes, name);
     assert.deepEqual(globalThis.__applyFixture.handoffCalls, [], name);
+    assert.equal(globalThis.__applyFixture.fillCalls, 0, `${name}: no CV is attached`);
   }
+});
+
+test("a page that moved while the AI drive attached the CV is not shown while an answer is missing", async () => {
+  resetFixture({ cvPath: "/fixture/cv.pdf", fillResult: { steps: [], movedNow: true, issues: [fillIssue("page-moved")] } });
+  globalThis.__applyFixture.session.fields = [{ id: "visa", type: "text", label: "Will you require visa sponsorship?", required: true }];
+  const done = (await postDrive({ answers: [] })).find((event) => event.t === "done");
+  assert.equal(done.filled, false);
+  assert.deepEqual(done.gaps.map((gap) => gap.code), ["screening-empty", "page-moved"]);
+  assert.deepEqual(globalThis.__applyFixture.handoffCalls, []);
 });
 
 test("the AI drive passes on what attaching the CV did to the page", async () => {

@@ -540,9 +540,9 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
  *
  *  @typedef {{ replaced: boolean, moved: boolean, stop: () => void }} FrameWatch
  *  @param {import("playwright-core").Page} page
- *  @param {import("playwright-core").Frame} [frame]
+ *  @param {import("playwright-core").Frame} frame
  *  @returns {FrameWatch} */
-export function watchFrame(page, frame = page.mainFrame()) {
+export function watchFrame(page, frame) {
   const placeNow = () => {
     try {
       const { protocol, host, pathname, href } = new URL(frame.url());

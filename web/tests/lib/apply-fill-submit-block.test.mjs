@@ -51,6 +51,8 @@ process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 const NAME = `<label>Full name <input name="name" aria-label="Full name" oninput="firstAnswer()"></label>`;
 const CITY = `<label>City <input name="city" aria-label="City"></label>`;
 const NOTICE = (onchange = "") => `<label>Notice period <select name="notice" onchange="${onchange}"><option>None</option><option>Two weeks</option></select></label>`;
+/** Freezes the page for good, without keeping a processor busy: other cases run beside it. */
+const FREEZE = "const never = new XMLHttpRequest(); never.open('GET', '/never', false); never.send();";
 const CLOCK = (offset) => `<script>{ const now = Date.now; Date.now = () => now() + ${offset}; }</script>`;
 const RESUME = `<label>Resume <input type="file" name="resume" onchange="this.form.submit()"></label>`;
 const ANSWERS = { "Full name": "Jane Doe", City: "Springfield", "Notice period": "Two weeks", Team: "Platform" };
@@ -128,6 +130,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await page.exposeFunction("firstAnswer", () => typed());
     const form = `<!doctype html><title>Fictional application</title><form method="post" action="${action}">${body}<button id="send">Send</button></form>`;
     await context.route("**/*", (route) => {
+      if (route.request().url().endsWith("/never")) return;
       if (route.request().url().endsWith(".js")) return route.fulfill({ contentType: "text/javascript", body: `document.write("gone")` });
       const post = route.request().method() === "POST";
       if (post) seen.posts++;
@@ -318,7 +321,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
   });
 
   add("a fill of a page that then freezes for good still ends, and says that it is blocked", async () => {
-    const form = await open(NAME + CITY + NOTICE("setTimeout(() => { for (;;); }, 1500)"));
+    const form = await open(NAME + CITY + NOTICE(`setTimeout(() => { ${FREEZE} }, 1500)`));
     let timer;
     const result = await Promise.race([form.post(), new Promise((resolve) => { timer = setTimeout(resolve, 40_000, "still waiting"); })]);
     clearTimeout(timer);
@@ -342,7 +345,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
 
   if (process.platform !== "win32") {
     add("an AI fill that starts while a frozen page is still being released ends too", async () => {
-      const form = await open(NAME + CITY + NOTICE("setTimeout(() => { for (;;); }, 1500)"));
+      const form = await open(NAME + CITY + NOTICE(`setTimeout(() => { ${FREEZE} }, 1500)`));
       const first = form.post();
       while (!globalThis.__coApplyDrives.get(form.page)?.released) await new Promise((resolve) => setTimeout(resolve, 20));
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -379,7 +382,7 @@ test("a form that submits itself during a fill is not sent, and the human can st
 
   add("a page that sent the application, came back and froze says that it may have been sent", async () => {
     // Its own request, which the block does not cover. The page that comes back freezes.
-    const form = await open(`${NAME}${CITY}${NOTICE("setTimeout(() => fetch('/sent', { method: 'POST' }).then(() => { sessionStorage.sent = 1; location.reload(); }), 1500)")}<script>if (sessionStorage.sent) setTimeout(() => { for (;;); }, 0);</script>`);
+    const form = await open(`${NAME}${CITY}${NOTICE("setTimeout(() => fetch('/sent', { method: 'POST' }).then(() => { sessionStorage.sent = 1; location.reload(); }), 1500)")}<script>if (sessionStorage.sent) setTimeout(() => { ${FREEZE} }, 0);</script>`);
     let timer;
     const result = await Promise.race([form.post(), new Promise((resolve) => { timer = setTimeout(resolve, 40_000, "still waiting"); })]);
     clearTimeout(timer);

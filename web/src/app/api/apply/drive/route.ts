@@ -141,7 +141,6 @@ export async function POST(req: Request) {
             steps: attached.steps,
             unmetLabels,
             issues: attached.issues,
-            movedNow: attached.movedNow,
           });
           const handedOff = decision.handoff && (await handoffSession(s.id)) !== false;
           const readback = readbackIssues(attached.issues);
