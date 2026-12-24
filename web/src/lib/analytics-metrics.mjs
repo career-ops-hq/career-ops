@@ -65,7 +65,7 @@ export function computeProgressMetrics(applications = [], achievements) {
   // Go dashboard. SKIP is not an applied/active stage; do not silently change
   // this denominator into an eligible-to-apply subset.
   const tracked = apps.length;
-  const applied = achievements?.applied ?? count("APPLIED") + count("RESPONDED") + count("ASSESSMENT") + count("INTERVIEW") + count("OFFER") + count("HIRED") + count("REJECTED");
+  const applied = achievements?.applied ?? count("APPLIED") + count("RESPONDED") + count("ASSESSMENT") + count("INTERVIEW") + count("OFFER") + count("HIRED") + count("REJECTED") + count("TIMEOUT") + count("OFFLINE");
   const responded = achievements?.responded ?? count("RESPONDED") + count("ASSESSMENT") + count("INTERVIEW") + count("OFFER") + count("HIRED") + count("REJECTED");
   // Upstream's ledger-aware core helper recovers prior interview/offer stages
   // for applications that are now rejected or discarded.
