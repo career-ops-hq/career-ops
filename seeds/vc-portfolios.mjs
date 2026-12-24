@@ -28,7 +28,7 @@ import { isIP } from 'node:net';
 import { DEFAULT_USER_AGENT } from '../user-agent.mjs';
 import { decodeEntities } from '../providers/_html-entities.mjs';
 import { isBlockedAddress, blockedAddressError } from '../providers/_ip-guard.mjs';
-import { kebab } from '../lib/output-names.mjs';
+import { companyBoardSlug } from '../lib/output-names.mjs';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -154,7 +154,7 @@ export function parseYCPayload(payload) {
     if (!name) continue;
 
     // Prefer explicit slug; derive from name as fallback.
-    const rawSlug = typeof item.slug === 'string' ? item.slug.trim() : kebab(name);
+    const rawSlug = typeof item.slug === 'string' ? item.slug.trim() : companyBoardSlug(name);
     if (!rawSlug || !SLUG_RE.test(rawSlug)) continue;
 
     // Deduplicate by slug.
@@ -285,7 +285,7 @@ function a16zSlug(name) {
   const base = name
     .replace(/\s*\([^)]*\)\s*$/, '')
     .replace(/,?\s+(?:inc|incorporated|llc|ltd|corp)\.?$/i, '');
-  return kebab(base || name);
+  return companyBoardSlug(base || name);
 }
 
 /**

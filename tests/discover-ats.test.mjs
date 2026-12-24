@@ -77,6 +77,9 @@ eq('accents fold to their base letter', deriveSlug('Zürich Insurance'), 'zurich
 eq('several accents in one name', deriveSlug('Société Générale'), 'societe-generale');
 eq('letters with no accent to strip fold too', deriveSlug('Ørsted'), 'orsted');
 eq('no Latin letters → empty', deriveSlug('楽天'), '');
+eq('a trademark sign is dropped, not spelled out', deriveSlug('Acme™'), 'acme');
+eq('a service mark sign is dropped, not spelled out', deriveSlug('Acme℠'), 'acme');
+eq('a trademark sign still separates words', deriveSlug('Foo™Bar'), 'foo-bar');
 
 // ============================================================================
 // 2. parseCompanyInput

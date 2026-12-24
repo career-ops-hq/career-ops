@@ -23,3 +23,10 @@ test('a16z: an accented name folds, and its legal suffix is still dropped', () =
   assert.equal(company.slug, 'nestle-soren');
   assert.equal(company.name, 'Nestlé Søren, Inc.');
 });
+
+test('YC and a16z: a trademark sign is dropped from the slug, not spelled out', () => {
+  const [fromYC] = parseYCPayload({ companies: [{ name: 'Acme™' }] });
+  const [fromA16z] = parseA16zPayload('<script>window.a16z_portfolio_companies = [{"title":"Acme™"}];</script>');
+  assert.equal(fromYC.slug, 'acme');
+  assert.equal(fromA16z.slug, 'acme');
+});
