@@ -16,6 +16,7 @@ import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
 import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
+import { atomicWrite } from "@/lib/core/safe-write";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -106,7 +107,8 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
   const { state } = snapshot;
   const payload = JSON.stringify(snapshot);
   const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
-  fs.writeFileSync(tmp, payload);
+  // 600: on Linux every account shares the temp folder.
+  atomicWrite(tmp, payload, 0o600);
   return new Promise((resolve) => {
     // process.execPath + windowsHide: see api/doctor/route.ts — a stale inherited
     // console kills every child with 0xC0000142 on Windows; never inherit one.
