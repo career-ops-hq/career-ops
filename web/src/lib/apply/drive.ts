@@ -356,7 +356,10 @@ Reply ONE action JSON.`;
     const acting = executeAction(page, frame, act, snap.actionable);
     run.acting = acting;
     const { detail, note, refusal } = await acting;
-    if (watch && refusal) watch.pressed = false;
+    // A refusal or a note means that nothing was pressed, or that the press was stopped
+    // from submitting. After any other press the flag stays on: a form often saves first
+    // and only then goes to its next page.
+    if (watch && (refusal || note)) watch.pressed = false;
     await page.waitForTimeout(700);
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };
     steps.push(s);

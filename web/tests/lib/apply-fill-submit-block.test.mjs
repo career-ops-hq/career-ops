@@ -424,6 +424,21 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
+  add("a fill whose form turns out to be in another frame leaves no block there", async () => {
+    const form = await open(NAME + CITY, { framed: true });
+    const session = globalThis.__coApplySessions.get(form.id);
+    session.frame = form.page.mainFrame();
+    const filling = form.fill();
+    // An AI fill that ends just then names the frame that it found the form in.
+    while (!globalThis.__coApplyDrives.has(form.page)) await new Promise((resolve) => setTimeout(resolve, 1));
+    session.frame = form.frame;
+    await filling;
+    assert.equal(await form.frame.inputValue("[name=city]"), "Springfield");
+    assert.equal(await form.frame.evaluate(() => !!window.__coSubmitBlock), false);
+    await form.humanSubmits();
+    await form.close();
+  });
+
   add("a page that can't be read at the end is not said to have moved", async () => {
     const form = await open(NAME + CITY);
     afterRelease(form.frame, () => { throw new Error("fixture: the page cannot be read"); });
@@ -564,6 +579,8 @@ test("a form that submits itself during a fill is not sent, and the human can st
 
     for (const [how, onward] of [
       ["loads", "location.href = '/form?page=2'"],
+      // Once the press is over: a form often saves before it goes on.
+      ["loads a moment later", "setTimeout(() => { location.href = '/form?page=2' }, 500)"],
       ["shows", "history.pushState(null, '', '/form/2'); document.getElementById('two').hidden = false; this.remove()"],
     ]) {
       add(`an AI that presses Next is not warned about the page that Next ${how}`, async () => {
@@ -580,6 +597,27 @@ test("a form that submits itself during a fill is not sent, and the human can st
         await form.close();
       });
     }
+
+    add("a page that moves by itself after the AI's press was held back may have been sent, and the result says so", async () => {
+      const form = await open(`${NAME}<button type="button">Next</button>`);
+      const find = form.frame.$.bind(form.frame);
+      let held = false;
+      form.frame.$ = async (selector) => {
+        // The button gets another label while the AI is thinking.
+        held ||= await form.frame.evaluate(() => {
+          if (!document.forms[0].name.value) return false;
+          document.querySelector("button[type=button]").textContent = "Continue";
+          setTimeout(() => { location.href = "/form?page=2"; }, 1500);
+          return true;
+        });
+        return find(selector);
+      };
+      const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
+      assert.ok(steps.some((step) => /label changed/.test(step.detail)), JSON.stringify(steps.map((step) => step.detail)));
+      assert.ok(codes({ issues: done.gaps }).includes("page-moved"), JSON.stringify(done));
+      assert.equal(done.filled, false);
+      await form.close();
+    });
 
     add("the AI fills a form that keeps trying to submit, and it is neither sent nor opened", async () => {
       const form = await open(NAME + CITY + WHEN_COMPLETE(false));

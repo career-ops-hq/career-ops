@@ -803,6 +803,8 @@ export async function fillSession(
   // none of these fields, and each would wait out its timeout.
   const mayFill = async () => {
     if (run.ended || !blockable || watch.replaced) return false;
+    // An AI drive that ends just then can find the form in another frame.
+    run.frames.add(s.frame);
     blockable = await s.frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
     return blockable && !run.ended && !watch.replaced;
   };
