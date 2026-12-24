@@ -66,6 +66,9 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['the same, without reasoning', `${RIGHT}\n\nSome models end with </think> here.`],
     ['more reasoning after the answer, with a tag in it', `<think>\nHm.\n</think>\n\n${RIGHT}\n\n<think>\nI end with </think>.\n${WRONG}\n</think>`],
     ['a tag shown in a code block after the answer', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\nThe template:\n\`\`\`xml\n</think>\n\`\`\``],
+    ['the same, with a longer closing fence', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`xml\n</think>\n\`\`\`\`\``],
+    ['the same, with tildes', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n~~~\n</think>\n~~~~`],
+    ['a closing tag after a colon', `${RIGHT}\n\nThe closing tag is: </think> here.`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
   const { status, out } = grade(replies);
@@ -82,6 +85,8 @@ test('a draft in the reasoning is not the verdict', () => {
     ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
     ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
     ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
+    // The draft's fence is never closed, so the answer's opening fence seems to close it.
+    ['the same, with the draft in a fence left open', `\`\`\`\n${RIGHT}\n</think>\n\n\`\`\`\n${WRONG}\n\`\`\``],
     ['the same, with its closing tag between two sentences', `${RIGHT}\nDone. </think> The role is a good match.`],
   ]);
   assert.doesNotMatch(out, /✅ case-|\(match\)/, out);

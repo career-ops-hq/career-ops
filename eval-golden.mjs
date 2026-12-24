@@ -133,10 +133,10 @@ const THINK_RE = /^[ \t]*<think(?:ing)?>(?:(?:(?!^[ \t]*<think)[\s\S])*?^[ \t]*<
 // A closing tag left after that ends the reasoning a chat template opened, unless a sentence
 // mentions it: "Some models end with </think> here."
 const THINK_CLOSE_RE = /<\/think(?:ing)?>/gi;
-const isMentioned = (text, start, end) => /[\p{L}\p{N},][ \t]$/u.test(text.slice(Math.max(0, start - 3), start))
+const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slice(Math.max(0, start - 3), start))
   && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(text.slice(end, end + 20));
 // A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
-const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^`\n]*\n(?:(?![ \t]*\1)[^\n]*\n)*[ \t]*\1[ \t]*$/gm;
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^`\n]*\n(?:(?![ \t]*\1)[^\n]*\n)*[ \t]*\1[`~]*[ \t]*$/gm;
 const withoutShownTags = (text) => text
   .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? '' : code))
   .replace(QUOTED_TAG_RE, '');
