@@ -6265,7 +6265,7 @@ async function main() {
   // Values providers resolve once and reuse on later scans (provider-id-cache.mjs).
   const idCaches = openProviderIdCache(path.join(DATA_ROOT, PROVIDER_ID_CACHE_DIR));
 
-  // Fetch every target concurrently, but filter board copies only after all
+  // Fetch every target concurrently, but filter board and search copies only after all
   // employers have made their location decisions for this scan's URLs.
   const deferredBoards = [];
   // --search-queries hits are processed last of all, after the career-ops Map.
@@ -6526,7 +6526,7 @@ async function main() {
         // job.title is passed so a role whose remoteness is stated in the title
         // ("Program Manager - Remote") isn't rejected for a city-only location.
         const locationUrl = normalizeUrlForDedup(job.url);
-        const employerRejected = company._isBoard && employerLocationRejected.has(locationUrl)
+        const employerRejected = (company._isBoard || company._isWebsearch) && employerLocationRejected.has(locationUrl)
           && !employerLocationAccepted.has(locationUrl);
         if (employerRejected || !locationFilter(job.location, job.url, job.title, job)) {
           if (!company._isBoard && !company._isWebsearch) employerLocationRejected.add(locationUrl);
