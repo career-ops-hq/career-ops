@@ -55,19 +55,60 @@ const MAX_TIMER_MS = 2_147_483_647;
  *   `lookup` replaces the resolver (tests only).
  * @returns {Promise<string[]>}
  */
-export async function resolveAndValidate(hostname, { allowsLocalhost = false, timeoutMs = DEFAULT_DNS_TIMEOUT_MS, lookup = dnsLookup } = {}) {
-  // An IP literal host: validate directly (no DNS).
-  if (isIP(hostname)) {
-    if (isBlockedIp(hostname)) {
-      if (allowsLocalhost && isLoopbackLiteral(hostname)) return [hostname];
-      throw new Error(`plugin egress to ${hostname} is blocked (private/loopback/metadata range)`);
+export function normalizeHostEntry(raw) {
+  let s = String(raw ?? '').trim().replace(/^\[|\]$/g, '');
+  const pct = s.indexOf('%');
+  if (pct !== -1) {
+    const before = s.slice(0, pct);
+    if (isIP(before) === 6) s = before;
+  }
+  s = s.replace(/\.+$/, '').toLowerCase();
+  if (isIP(s) === 6) {
+    try {
+      return new URL(`http://[${s}]/`).hostname.slice(1, -1);
+    } catch {
+      return s;
     }
-    return [hostname];
+  }
+  return s;
+}
+
+export function isLoopbackHost(raw) {
+  const host = normalizeHostEntry(raw);
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (isIP(host) === 4) return host.split('.')[0] === '127';
+  if (host === '::1') return true;
+  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host)) return true;
+  return false;
+}
+
+export async function resolveAndValidate(hostname, { allowsLocalhost = false, timeoutMs = DEFAULT_DNS_TIMEOUT_MS, lookup = dnsLookup } = {}) {
+  const lookupHost = String(hostname ?? '').trim().replace(/^\[|\]$/g, '');
+  const clean = normalizeHostEntry(hostname);
+  if (!clean || !lookupHost) throw new Error('plugin egress: empty hostname');
+
+  // An IP literal host: validate directly (no DNS).
+  if (isIP(clean)) {
+    if (isBlockedIp(clean)) {
+      if (allowsLocalhost && isLoopbackLiteral(clean)) return [clean];
+      throw new Error(`plugin egress to ${clean} is blocked (private/loopback/metadata range)`);
+    }
+    return [clean];
   }
 
-  if (allowsLocalhost && LOOPBACK_HOSTS.has(hostname.toLowerCase())) {
-    // Local-AI providers (Ollama/LM Studio). Resolve but allow loopback through.
+  const lower = clean.toLowerCase();
+  const isLoopbackName = LOOPBACK_HOSTS.has(lower) || lower.endsWith('.localhost');
+  if (isLoopbackName && !allowsLocalhost) {
+    throw new Error(`plugin egress to ${clean} is blocked (loopback host without allowsLocalhost)`);
+  }
+  // Only exact non-trailing-dot loopback names skip DNS; trailing-dot and
+  // subdomain forms (e.g. `localhost.`, `sub.localhost`) validate DNS answers.
+  if (LOOPBACK_HOSTS.has(lookupHost.toLowerCase())) {
     return ['127.0.0.1'];
+  }
+  if (lower.endsWith('.local') || lower.endsWith('.internal')) {
+    throw new Error(`plugin egress to ${clean} is blocked (private/internal hostname)`);
   }
 
   const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? timeoutMs : DEFAULT_DNS_TIMEOUT_MS;
@@ -83,26 +124,25 @@ export async function resolveAndValidate(hostname, { allowsLocalhost = false, ti
       }, limit);
     });
     // A late rejection from the abandoned lookup must not become an unhandled one.
-    const pending = Promise.resolve(lookup(hostname, { all: true }));
+    const pending = Promise.resolve(lookup(lookupHost, { all: true }));
     pending.catch(() => {});
     addrs = await Promise.race([pending, timeout]);
   } catch (err) {
-    throw new Error(`plugin egress: cannot resolve ${hostname} — ${err.message}`);
+    throw new Error(`plugin egress: cannot resolve ${lookupHost} — ${err.message}`);
   } finally {
     clearTimeout(timer);
   }
-  if (!addrs.length) throw new Error(`plugin egress: ${hostname} resolved to no addresses`);
+  if (!addrs.length) throw new Error(`plugin egress: ${lookupHost} resolved to no addresses`);
   for (const { address } of addrs) {
     if (isBlockedIp(address)) {
       if (allowsLocalhost && isLoopbackLiteral(address)) continue;
-      throw new Error(`plugin egress: ${hostname} resolves to a blocked address (${address}) — possible SSRF/rebinding`);
+      throw new Error(`plugin egress: ${lookupHost} resolves to a blocked address (${address}) — possible SSRF/rebinding`);
     }
   }
   return addrs.map(a => a.address);
 }
 
 function isLoopbackLiteral(ip) {
-  if (ip === '::1') return true;
-  if (isIP(ip) === 4) return ip.split('.')[0] === '127';
-  return false;
+  const bare = normalizeHostEntry(ip);
+  return isIP(bare) !== 0 && isLoopbackHost(bare);
 }

@@ -3,8 +3,8 @@
 // answers. The templates are copied line for line and only the answered
 // fields change, so every comment and every tracked company survives.
 
-import { existsSync, mkdirSync, readFileSync } from 'fs';
-import { dirname, join, resolve } from 'path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { compileKeyword, foldTitle } from './title-keywords.mjs';
@@ -24,7 +24,8 @@ const USAGE = `
 
   node onboard-write.mjs --answers <file.json | -> [--target <dir>] [--force] [--only profile|portals]
 
-  Existing files are kept unless --force. --only limits the run to one file. Prints {"written":[],"kept":[]} as JSON.
+  Existing files are kept unless --force, which first copies each replaced file to {file}.bak-{timestamp}.
+  --only limits the run to one file. Prints {"written":[],"kept":[],"backedUp":[]} as JSON.
   Answers shape:
   {
     "candidate": { "full_name", "email", "location", "phone"?, "linkedin"?, "portfolio_url"?, "github"?, "twitter"?, "years_of_experience"? },
@@ -40,6 +41,7 @@ const USAGE = `
       "negative": ["extra excluded word", ...],
       "countries": ["United States"],
       "cities": ["Berlin"],
+      "remote_regions"?: ["Europe", "EMEA", "Worldwide"],
       "max_posting_age_days": 45,
       "experience_filter"?: { "stretch_years"?: 1, "action"?: "label" | "drop" }
     }
@@ -105,10 +107,10 @@ export function normalizeAnswers(raw) {
   if (!['economy', 'standard', 'premium'].includes(tier)) {
     throw new AnswerError(`spend_tier must be economy, standard or premium, got "${tier}"`);
   }
-  const places = [...list(portals.countries), ...list(portals.cities)];
+  const places = [...list(portals.countries), ...list(portals.cities), ...list(portals.remote_regions)];
   const notPlace = places.find((p) => NOT_A_PLACE.test(p));
   if (notPlace) {
-    throw new AnswerError(`portals.countries and portals.cities take places only, not "${notPlace}". An allow-list entry like that admits every country, so leave it out.`);
+    throw new AnswerError(`portals.countries, portals.cities and portals.remote_regions take places only, not "${notPlace}". An allow-list entry like that admits every country, so leave it out.`);
   }
   const archetypes = Array.isArray(a.archetypes) ? a.archetypes.map((x, i) => ({
     name: required(x?.name, `archetypes[${i}].name`),
@@ -195,6 +197,7 @@ export function normalizeAnswers(raw) {
       negative,
       countries: list(portals.countries),
       cities: list(portals.cities),
+      remote_regions: list(portals.remote_regions),
       max_posting_age_days: age,
       experience_filter: experienceFilter,
     },
@@ -283,7 +286,10 @@ export function buildProfile(template, a) {
 
 function blockAfter(lines, header, nextHeader) {
   const start = lines.findIndex((l) => l === header);
-  const next = lines.findIndex((l, i) => i > start && l === nextHeader);
+  // The block ends at the named header, or else at the next sibling key or
+  // top-level line (the last block under its parent has no named successor).
+  const next = start < 0 ? -1 : lines.findIndex((l, i) => i > start
+    && (nextHeader ? l === nextHeader : (/^\S/.test(l) || /^ {2}[^\s#]/.test(l))));
   if (start < 0 || next < 0) throw new Error(`template has no "${header.trim()}" block`);
   return [start, next];
 }
@@ -299,7 +305,7 @@ export function buildPortals(template, a) {
     const matches = compileKeyword(negative);
     return p.positive.some((positive) => matches(foldTitle(positive)));
   }));
-  const [negStart, negEnd] = blockAfter(lines, '  negative:', '  seniority_boost:');
+  const [negStart, negEnd] = blockAfter(lines, '  negative:', null);
   for (let i = negEnd - 1; i > negStart; i--) {
     const match = lines[i].match(/^\s+-\s+(.+)$/);
     if (!match) continue;
@@ -307,7 +313,7 @@ export function buildPortals(template, a) {
     try { value = loadYaml(match[1]); } catch { continue; }
     if (typeof value === 'string' && conflicting.has(foldTitle(value))) lines.splice(i, 1);
   }
-  const [, filteredNegEnd] = blockAfter(lines, '  negative:', '  seniority_boost:');
+  const [, filteredNegEnd] = blockAfter(lines, '  negative:', null);
   let negInsert = filteredNegEnd;
   while (lines[negInsert - 1].trim() === '') negInsert--;
   const extra = [...new Set(p.negative)].filter((n) => !shippedNegatives.includes(foldTitle(n)));
@@ -335,12 +341,15 @@ export function buildPortals(template, a) {
       `  stretch_years: ${p.experience_filter.stretch_years}`, `  action: ${p.experience_filter.action}`, '');
   }
 
-  if (p.countries.length || p.cities.length) {
+  if (p.countries.length || p.cities.length || p.remote_regions.length) {
     const at = lines.findIndex((l) => l.startsWith('# -- Country-eligibility filter'));
     if (at < 0) throw new Error('template has no country-eligibility section to anchor location_filter');
     const block = ['location_filter:'];
     if (p.countries.length) block.push('  always_allow:', ...p.countries.map((c) => `    - ${q(c)}`));
-    block.push('  allow:', ...[...p.countries, ...p.cities].map((c) => `    - ${q(c)}`), '');
+    // A region admits the postings that name it ("Remote - EMEA"), not every
+    // place inside it: "Berlin, Germany" does not say "Europe".
+    const allow = [...new Set([...p.countries, ...p.cities, ...p.remote_regions])];
+    block.push('  allow:', ...allow.map((c) => `    - ${q(c)}`), '');
     lines.splice(at, 0, ...block);
   }
   return lines.join('\n');
@@ -415,6 +424,22 @@ export function main(argv = process.argv.slice(2)) {
     keep: (opts.only !== undefined && opts.only !== t.key) || (existsSync(t.path) && !opts.force),
   }));
   const texts = planned.map((t) => (t.keep ? null : t.build()));
+  // --force rebuilds the whole file from the template and the answers, so a
+  // setting the answers don't carry would be lost. Copy the file first, named
+  // like safe-write.ts's backups ({file}.bak-{ts}, gitignored by *.bak*). A
+  // failed copy stops the run before anything is replaced.
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const backedUp = [];
+  planned.forEach((t) => {
+    if (t.keep || !existsSync(t.path)) return;
+    const backup = `${t.path}.bak-${ts}`;
+    copyFileSync(t.path, backup);
+    // Report where the copy really is: relative to the data root when it sits
+    // inside it, else absolute (CAREER_OPS_PROFILE / CAREER_OPS_PORTALS can
+    // point outside the root).
+    const fromRoot = relative(root, resolve(backup));
+    backedUp.push(fromRoot && !fromRoot.startsWith('..') && !isAbsolute(fromRoot) ? fromRoot.split(sep).join('/') : resolve(backup));
+  });
   planned.forEach((t, i) => {
     if (t.keep) return;
     mkdirSync(dirname(t.path), { recursive: true });
@@ -423,6 +448,7 @@ export function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify({
     written: planned.filter((t) => !t.keep).map((t) => t.rel),
     kept: planned.filter((t) => t.keep).map((t) => t.rel),
+    backedUp,
   }));
   return 0;
 }

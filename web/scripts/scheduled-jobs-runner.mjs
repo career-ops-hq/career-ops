@@ -13,6 +13,7 @@ import {
 } from "../src/lib/scheduled-jobs-store.mjs";
 import { nextScheduledRun, onAllowedWeekday } from "../src/lib/scheduled-cadence.mjs";
 import { isMainModule } from "../../lib/is-main-module.mjs";
+import { loadYaml } from "../../lib/yaml-document.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
 import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
@@ -160,7 +161,7 @@ function listOrFallback(jobList, portalsList) {
 export function writeJobPortals(root, job) {
   if (!isSafeScheduledId(job.id)) throw new Error("Invalid scheduled job identifier.");
   const portalsPath = path.join(root, "portals.yml");
-  const base = yaml.load(fs.readFileSync(portalsPath, "utf8"));
+  const base = loadYaml(fs.readFileSync(portalsPath, "utf8"));
   if (!base || typeof base !== "object") throw new Error("portals.yml must contain a mapping");
 
   const filters = job.filters || {};
@@ -288,7 +289,18 @@ function outageStoppedResult(startedAt, attempt, parsed) {
     rolesFound: parsed.saved === true && Number.isFinite(count) ? count : 0,
     durationMs: Date.now() - startedAt,
     message: outageStoppedMessage(parsed),
+    resumable: parsed.outageCheckpointWritten === true,
   };
+}
+
+/*
+ * A stop the next run continues from a checkpoint is planned, so the process
+ * exits 0 and systemd keeps the unit green. The run record still says failed.
+ * Any other failed result throws, which exits 1.
+ */
+export function completionOutput(claim, result) {
+  if (result.state === "failed" && result.resumable !== true) throw new Error(result.message);
+  return { status: result.state === "failed" ? "stopped" : "success", jobId: claim.job.id, ...result };
 }
 
 /*
@@ -340,6 +352,10 @@ export function executeJob(root, job, options = {}) {
             // and a fallback checkpoint write keeps the previous savedAt, so
             // the timestamp cannot say which attempt saved the roles.
             CAREER_OPS_SCAN_RUN: scanRunId,
+            // A run the 15-minute tick started (not one run by hand): the
+            // scanner spreads its first request to the career-ops index.
+            // With it, the time limit below: the spread takes at most half of it.
+            ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
             ...(process.env.CAREER_OPS_PROFILE?.trim() ? { CAREER_OPS_PROFILE: getProfilePath(root) } : {}),
@@ -369,7 +385,10 @@ export function executeJob(root, job, options = {}) {
             };
           }
           if (parsed?.stoppedEarly === true) {
-            return stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true);
+            return {
+              ...stoppedSweepResult(startedAt, attempt, parsed.saved, parsed.postingsKept, parsed.checkpointAvailable === true),
+              resumable: parsed.checkpointAvailable === true,
+            };
           }
           // spawnSync with a timeout drops the handler's stdout and still reports status 0.
           // partialSave counts only when this attempt stamped it. An older
@@ -526,10 +545,9 @@ async function main() {
 
       if (!claim) return { status: "idle" };
 
-      const result = executeJob(root, claim.job);
+      const result = executeJob(root, claim.job, manualJobId ? {} : { trigger: "schedule" });
       await recordCompletion(storePath, claim, result);
-      if (result.state === "failed") throw new Error(result.message);
-      return { status: "success", jobId: claim.job.id, ...result };
+      return completionOutput(claim, result);
     },
     { timeoutMs: 1_000, staleMs: SCAN_TIMEOUT_MS * MAX_ATTEMPTS + 60_000 },
   );

@@ -302,9 +302,9 @@ if (!existsSync(WEB_PKG)) {
       '>=22 <25': '22.0.0',
       '>=22 <=22': '22.0.0',
       '^22.0.0': '22.0.0',
-      '^22.13.0 || >=23.4.0': '22.13.0',   // NODE_ENGINES (lib/node-floor.mjs)
-      '>=23.4.0 || ^22.13.0': '22.13.0',   // order-independent
-      '^22.13.0||>=23.4.0': '22.13.0',     // npm needs no spaces around ||
+      '^22.19.0 || >=23.4.0': '22.19.0',   // NODE_ENGINES (lib/node-floor.mjs)
+      '>=23.4.0 || ^22.19.0': '22.19.0',   // order-independent
+      '^22.19.0||>=23.4.0': '22.19.0',     // npm needs no spaces around ||
       '^22.0.0 || >=20.0.0': '20.0.0',     // union — the second term is lower
       '^24 || ^20': '20.0.0',              // union — the second term is lower
     };
@@ -347,15 +347,15 @@ if (!existsSync(WEB_PKG)) {
   });
 
   // ── ...and reads web's declared range at its edges (#5929) ──
-  // node:sqlite needs no flag from 22.13 on the 22.x line but only from 23.4 on
-  // the 23.x line, so 23.0–23.3 sit numerically above the floor yet outside
+  // undici 8 needs 22.19 on the 22.x line and node:sqlite needs 23.4 on the
+  // 23.x line, so 23.0–23.3 sit numerically above the floor yet outside
   // the range. A parser that only took the minimum would admit them. The range
   // is read from web/package.json, so a coordinated change to it and to
   // NODE_ENGINES that moves these edges fails here too.
   scenario("that web's engines range admits exactly the supported Node versions", () => {
     const RANGE = pkg.engines?.node ?? '';
-    const ADMITTED = ['22.13.0', '22.13.1', '22.20.0', '22.99.99', '23.4.0', '23.11.1', '24.0.0', '26.10.0'];
-    const EXCLUDED = ['20.19.0', '21.7.3', '22.0.0', '22.12.0', '22.12.9', '23.0.0', '23.3.0', '23.3.9'];
+    const ADMITTED = ['22.19.0', '22.19.1', '22.20.0', '22.99.99', '23.4.0', '23.11.1', '24.0.0', '26.10.0'];
+    const EXCLUDED = ['20.19.0', '21.7.3', '22.0.0', '22.12.0', '22.13.0', '22.18.9', '23.0.0', '23.3.0', '23.3.9'];
     const wrong = [
       ...ADMITTED.filter((v) => admits(RANGE, v) !== true).map((v) => `${v} should be admitted`),
       ...EXCLUDED.filter((v) => admits(RANGE, v) !== false).map((v) => `${v} should be excluded`),

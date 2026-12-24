@@ -7,6 +7,7 @@ import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, blockedAfterAction, waitForBlankPopup, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, LOGIN_WALL_MESSAGE, type ApplyIssue } from "./diagnose";
 import { interpretFormWithAgent, type AgentInterpretation } from "./agent-interpret";
+import { handOver } from "./drive-action.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
 import { isResumeLabel } from "./resume-label.mjs";
@@ -786,16 +787,20 @@ export async function fillSession(
 export async function handoffSession(id: string): Promise<void> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found");
-  try {
-    const cdp = await s.context.newCDPSession(s.page);
-    const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
-    await cdp.send("Browser.setWindowBounds", {
-      windowId,
-      bounds: { left: 80, top: 60, width: 1280, height: 920, windowState: "normal" },
-    });
-    await cdp.detach().catch(() => {});
-  } catch {
-    /* CDP unavailable → bringToFront still raises it */
-  }
-  await s.page.bringToFront().catch(() => {});
+  // A drive that is still running would act on the human's page and stop their
+  // submit. A client that lost its stream can get here through a plain fill.
+  await handOver(s.page, async () => {
+    try {
+      const cdp = await s.context.newCDPSession(s.page);
+      const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
+      await cdp.send("Browser.setWindowBounds", {
+        windowId,
+        bounds: { left: 80, top: 60, width: 1280, height: 920, windowState: "normal" },
+      });
+      await cdp.detach().catch(() => {});
+    } catch {
+      /* CDP unavailable → bringToFront still raises it */
+    }
+    await s.page.bringToFront().catch(() => {});
+  });
 }

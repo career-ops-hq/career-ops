@@ -25,6 +25,21 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<details>
+<summary><strong>Mới trong 2.0 · career-ops Map.</strong> Lượt quét của bạn giờ có thể tìm trong hàng triệu tin tuyển dụng từ hàng chục nghìn công ty. <em>Xem video (33&nbsp;giây)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Cùng tìm với tất cả chúng ta.</strong> Map được xây từ <a href="employers/">một danh mục</a> mà ai cũng có thể thêm công ty vào: <a href="https://career-ops.org/map">từ trang web</a> hoặc <a href="employers/README.md">bằng pull request</a>. Mỗi công ty đều được xem xét trước khi được&nbsp;thêm.<br>
+<strong>Ít token hơn.</strong> Việc làm của Map đến với bạn qua script quét, không phải qua việc agent của bạn tìm trên&nbsp;web.<br>
+<strong>CV của bạn không bao giờ được gửi tới&nbsp;Map.</strong>
+</p>
+
+<p align="center">Cách có nó: <a href="#bắt-đầu-nhanh">cài career-ops ở bên dưới</a> và đồng ý khi lượt quét đầu tiên hỏi. · <a href="https://career-ops.org/map">Khám phá Map trên trình&nbsp;duyệt</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Tạo bởi <a href="https://github.com/santifer"><strong>@santifer</strong></a>, cùng&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.vi.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.vi.md#builders">900+ người đóng góp</a></p>
@@ -154,7 +169,7 @@ Dán một tin tuyển dụng. Nó cho bạn biết buổi tối đó có đáng
 - **Không hợp với bạn?** Nó chấm điểm vai trò dựa trên CV thật của bạn và khuyên bỏ qua những tin kém phù hợp. Bạn có thể quyết định khác.
 - **Đáng không?** Nó soạn nháp CV, cover letter và các câu trả lời. Bạn đọc. Bạn gửi.
 - **Nói chuyện với ai?** Nó tìm người phù hợp và soạn nháp tin nhắn. Nó không bao giờ gửi.
-- **Mọi thứ nằm ở đâu?** Mọi đơn ứng tuyển ở lại trên máy bạn. Không gì được tải lên cho chúng tôi.
+- **Mọi thứ nằm ở đâu?** CV của bạn không bao giờ rời khỏi máy bạn, ngoại trừ tới nhà cung cấp AI bạn chọn và các nhà tuyển dụng bạn ứng tuyển. Không gì về bạn được chia sẻ khi chưa có sự đồng ý của bạn. Chi tiết trong [Những gì rời khỏi máy tính của bạn](#những-gì-rời-khỏi-máy-tính-của-bạn).
 - **Nên học gì?** Sau một chuỗi bị từ chối, nó chỉ ra khoảng trống.
 
 Những lần chạy đầu còn thô. Nó chưa biết bạn. Hãy trò chuyện với nó: CV của bạn, điều bạn muốn, điều bạn từ chối. Hãy coi đó là tuần đầu tiên của một recruiter.
@@ -165,10 +180,32 @@ Lần khởi động đầu tiên, nó hỏi tất cả những điều đó nga
 
 - **Tự động nộp đơn ứng tuyển.** Nó soạn nháp câu trả lời cho mọi ô; bạn xem lại và bấm Submit. Script không bao giờ POST (`prepare-application.mjs`).
 - **Gửi email.** Chỉ soạn nháp. Không có thành phần gửi thư nào trong codebase này.
-- **Gửi dữ liệu về máy chủ của chúng tôi.** Không telemetry, không backend của chúng tôi. CV của bạn đi từ máy bạn tới nhà cung cấp AI bạn chọn, và không đi đâu khác. Sổ cái công khai duy nhất là repo này: `HIRED.md` và các issue của nó.
+- **Chia sẻ bất cứ điều gì về bạn khi chưa có sự đồng ý của bạn.** CV và hồ sơ của bạn đi từ máy bạn tới nhà cung cấp AI bạn chọn và tới các nhà tuyển dụng bạn ứng tuyển, và không đi đâu khác. Tìm trên bản đồ chung là lựa chọn của bạn: nó hỏi trước, chỉ gửi bộ lọc tìm kiếm của bạn, và bạn có thể tắt bằng `index: off`. Sổ cái công khai duy nhất là repo này: `HIRED.md` và các issue của nó.
 - **Thúc bạn ứng tuyển khi điểm dưới 4.0/5.** Nó sẽ khuyên bạn đừng. Bạn có thể quyết định khác, và nó sẽ nói rõ điều đó.
 
 Nó diễn đạt lại CV của bạn; nó không bao giờ được bịa ra. Một bước kiểm tra trong mã sẽ chặn PDF có số liệu hoặc thông tin không xuất hiện trong CV hay article digest của bạn, nhưng nó chưa thể đánh giá mọi cách diễn đạt lại. Hãy đọc từng CV trước khi gửi. Chi tiết trong [Câu hỏi thường gặp](#câu-hỏi-thường-gặp).
+
+## career-ops Map
+
+Bản đồ chung về những nơi đang tuyển, do chính những người đang tìm việc xây dựng. Hàng triệu tin tuyển dụng từ các trang tuyển dụng của hàng chục nghìn công ty. Mỗi tin đều dẫn tới bài đăng gốc. Miễn phí, không cần tài khoản.
+
+- **Cùng tìm với tất cả chúng ta.** Lần đầu bạn quét, career-ops hỏi: "Tìm cả trong career-ops Map? Chỉ bộ lọc tìm kiếm của bạn được gửi đi, không bao giờ là CV của bạn." Với Map, lượt quét của bạn nhìn xa hơn các công ty trong danh sách của bạn. Xem [Những gì rời khỏi máy tính của bạn](#những-gì-rời-khỏi-máy-tính-của-bạn).
+- **Ít token hơn.** Việc làm của Map đến với bạn qua script quét, không phải qua việc agent của bạn tìm trên web.
+- **Chọn công ty cho danh sách của riêng bạn.** `node employers-pick.mjs --name telefonica` hiển thị các trang tuyển dụng khớp trong danh mục đi kèm career-ops. Thêm `--write` để đưa chúng vào `portals.yml` của bạn. Không dùng mạng, không dùng AI.
+- **Xây từ một danh mục mở.** Map được xây từ [một danh mục](employers/) mà ai cũng có thể thêm công ty vào: [từ trang web](https://career-ops.org/map) hoặc [bằng pull request](employers/README.md). Mỗi công ty đều được xem xét trước khi được thêm.
+
+Xem tại [career-ops.org/map](https://career-ops.org/map).
+
+## Những gì rời khỏi máy tính của bạn
+
+- **Tới nhà cung cấp AI bạn chọn:** bất cứ thứ gì bạn yêu cầu nó đọc, kể cả CV của bạn. Chính sách quyền riêng tư của họ được áp dụng.
+- **Tới bản đồ chung, chỉ khi bạn đồng ý:** career-ops hỏi trước khi lần đầu tìm trên bản đồ (hoặc bạn đặt `index: on`). Sau đó mỗi lượt quét gửi bộ lọc tìm kiếm của bạn: các từ trong bộ lọc chức danh và, nếu bạn đã đặt, hình thức làm việc, loại công việc và quốc gia, cùng ngày bắt đầu tìm. Không bao giờ gửi CV, hồ sơ hay đơn ứng tuyển của bạn. Máy chủ không lưu văn bản tìm kiếm của bạn. Để áp giới hạn sử dụng, nó đếm số yêu cầu theo từng địa chỉ dưới một dấu vân tay ngẫu nhiên thay đổi mỗi ngày; các số đếm bị xóa mỗi ngày. Nếu bạn dùng bản đồ, `doctor` cũng kiểm tra máy chủ có đang hoạt động không. Đặt `index: off` để dừng; chạy `node scan.mjs --index-debug` để in ra chính xác các yêu cầu mà không gửi chúng.
+- **Tới career-ops.org, chỉ khi bạn chia sẻ công ty:** sau một lượt quét có Map, career-ops có thể hỏi bạn có muốn chia sẻ các trang tuyển dụng bạn theo dõi mà danh mục chưa có không (tối đa mỗi tháng một lần). Nếu bạn đồng ý, trước tiên nó đọc một trang của mỗi trang tuyển dụng để kiểm tra trang đó có đăng việc làm, rồi gửi địa chỉ của từng trang tới career-ops.org, và không gì khác: không tên, không CV, không nội dung tìm kiếm của bạn. Như mọi trang web, nó thấy địa chỉ IP của bạn khi bạn kết nối. Nếu việc đó thất bại, bạn có thể mở một pull request công khai thay thế: ở đó, tên người dùng của bạn hiển thị công khai bên cạnh các công ty bạn thêm, và commit mang tên và email mà tài khoản GitHub của bạn dùng. Xem [Share a company you know](employers/README.md#share-a-company-you-know).
+- **Khi bạn ứng tuyển:** những gì bạn điền vào biểu mẫu của nhà tuyển dụng sẽ tới nhà tuyển dụng đó. Bạn là người bấm Submit.
+- **Tới các trang tuyển dụng và dịch vụ khác:** các yêu cầu cần thiết cho điều bạn yêu cầu, gửi trực tiếp từ máy bạn, kể cả mọi plugin bạn bật. Ứng dụng web lấy logo công ty từ Google: Google nhận tên miền mà career-ops có hoặc đoán cho công ty đó (có thể thử nhiều hơn một) và, như với mọi yêu cầu, địa chỉ IP của bạn. Nó cũng hỏi GitHub xem có phiên bản mới không, và việc cài đặt phiên bản đó sẽ tải các gói từ npm và một trình duyệt cho Playwright. Ở chế độ phát triển, Next.js cũng kiểm tra npm để biết phiên bản mới nhất của chính nó.
+- **Tới chúng tôi, không gì khác.** Không có analytics trong công cụ, không tài khoản. Nếu bạn mở một liên kết career-ops.org, đó là một lượt truy cập web bình thường, và trang web có analytics riêng.
+
+Ai vận hành máy chủ và lưu gì trong bao lâu: [thông báo quyền riêng tư](https://career-ops.org/privacy#index-server).
 
 ## Tính năng
 
@@ -190,7 +227,7 @@ Nó diễn đạt lại CV của bạn; nó không bao giờ được bịa ra. 
 | **Kho câu chuyện phỏng vấn** | Tích lũy các câu chuyện STAR+Reflection qua các lần đánh giá -- 5-10 câu chuyện gốc bạn có thể điều chỉnh cho các câu hỏi hành vi |
 | **Kịch bản đàm phán**    | Khung đàm phán lương, phản biện việc giảm lương theo địa lý, đòn bẩy từ offer cạnh tranh |
 | **Nháp email ứng tuyển** | Email ứng tuyển chính thức tới recruiter/người giới thiệu/cold email từ một báo cáo hoặc JD dán vào, kèm dòng tiêu đề, danh sách tệp đính kèm, các điểm phù hợp có nguồn và khối liên hệ lấy từ hồ sơ. Chỉ soạn nháp -- career-ops không bao giờ gửi, nộp hay bấm bất cứ thứ gì. |
-| **Scanner cổng việc làm** | 100+ công ty cấu hình sẵn (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + truy vấn tùy chỉnh trên Ashby, Greenhouse, Lever, Wellfound |
+| **Scanner cổng việc làm** | Đi kèm một danh mục 50.000+ công ty: career-ops Map (tùy chọn bật) tìm tin tuyển dụng từ các công ty đó cho bạn, và `employers-pick` thêm bất kỳ công ty nào trong số đó vào danh sách của riêng bạn, vốn bắt đầu với 180+ công ty cấu hình sẵn (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) + truy vấn tùy chỉnh trên Ashby, Greenhouse, Lever, Wellfound |
 | **Khám phá công ty vừa gọi vốn** | Lệnh `company:funded` ưu tiên xem lại trước hiển thị các công ty vừa gọi vốn và chẩn đoán nguồn từ các feed công khai có cấu trúc mà không sửa dữ liệu của bạn |
 | **Xử lý hàng loạt**      | Đánh giá song song với các worker CLI headless (`claude -p` / `opencode run`) |
 | **Dashboard TUI**        | Giao diện terminal để duyệt, lọc và sắp xếp pipeline của bạn |
@@ -400,7 +437,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 
 ## Các cổng đã cấu hình sẵn
 
-Scanner đi kèm **100+ công ty** sẵn sàng quét và **35+ truy vấn tìm kiếm** trên các cổng việc làm lớn. Sao chép `templates/portals.example.yml` thành `portals.yml` và thêm của riêng bạn:
+career-ops đi kèm một danh mục **50.000+ công ty**. career-ops Map (tùy chọn bật) tìm tin tuyển dụng từ các công ty đó cho bạn; thêm bất kỳ công ty nào trong số đó vào danh sách của riêng bạn bằng `employers-pick`. Danh sách của bạn bắt đầu với **180+ công ty** và **40+ truy vấn tìm kiếm** trên các cổng việc làm lớn. Sao chép `templates/portals.example.yml` thành `portals.yml` và thêm của riêng bạn:
 
 **Phòng thí nghiệm AI:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **AI giọng nói:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -584,7 +621,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops là một công cụ cục bộ, mã nguồn mở, KHÔNG phải dịch vụ được lưu trữ.** Khi dùng phần mềm này, bạn thừa nhận:
 
-1. **Bạn kiểm soát dữ liệu của mình.** CV, thông tin liên hệ và dữ liệu cá nhân của bạn ở lại trên máy bạn và được gửi trực tiếp tới nhà cung cấp AI bạn chọn (Anthropic, OpenAI, v.v.). Chúng tôi không thu thập, lưu trữ hay truy cập bất kỳ dữ liệu nào của bạn.
+1. **Bạn kiểm soát dữ liệu của mình.** CV, thông tin liên hệ và dữ liệu cá nhân của bạn ở lại trên máy bạn và được gửi trực tiếp tới nhà cung cấp AI bạn chọn (Anthropic, OpenAI, v.v.) và tới các nhà tuyển dụng bạn ứng tuyển. Chúng tôi không thu thập hay lưu trữ chúng. Nếu bạn chọn tìm trên career-ops Map, máy chủ của nó nhận bộ lọc tìm kiếm của bạn, không bao giờ nhận CV của bạn: xem [Những gì rời khỏi máy tính của bạn](#những-gì-rời-khỏi-máy-tính-của-bạn).
 2. **Bạn kiểm soát AI.** Các prompt mặc định yêu cầu AI không tự động nộp đơn, nhưng mô hình AI có thể hành xử khó đoán. Nếu bạn sửa prompt hoặc dùng mô hình khác, bạn tự chịu rủi ro. **Luôn xem lại nội dung do AI tạo ra để đảm bảo chính xác trước khi nộp.**
 3. **Bạn tuân thủ điều khoản dịch vụ của bên thứ ba.** Bạn phải dùng công cụ này theo Điều khoản dịch vụ của các cổng việc làm bạn tương tác (Greenhouse, Lever, Workday, LinkedIn, v.v.). Không dùng công cụ này để spam nhà tuyển dụng hay làm quá tải hệ thống ATS.
 4. **Không có đảm bảo.** Đánh giá là khuyến nghị, không phải sự thật. Mô hình AI có thể bịa ra kỹ năng hoặc kinh nghiệm. Các tác giả không chịu trách nhiệm về kết quả việc làm, đơn bị từ chối, hạn chế tài khoản hay bất kỳ hậu quả nào khác.

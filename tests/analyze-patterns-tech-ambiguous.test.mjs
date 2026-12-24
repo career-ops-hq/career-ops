@@ -69,3 +69,64 @@ test('all-caps JAVA / RUBY / RAILS name the stack', () => {
   assert.deepEqual(extractTechMentions('RUBY required'), ['Ruby']);
   assert.deepEqual(extractTechMentions('RAILS required'), ['Rails']);
 });
+
+test('the verb "react" is not React', () => {
+  for (const prose of [
+    'Needs to react quickly to production incidents',
+    'Ability to react calmly and effectively in emergency situations',
+    'Understand and react to client needs',
+    'Ability to react and remain calm in difficult situations',
+    'Ability to react appropriately to feedback',
+    'Please react-to team feedback',
+    'Ability to react/appropriately to feedback',
+    'Hybrid role; must be strong and react quickly to incidents',
+    'Strong react-to feedback ability',
+    'Must be strong and react and remain calm under stress',
+  ]) {
+    assert.deepEqual(extractTechMentions(prose), [], prose);
+  }
+  // The gap falls through to the blocker it is about.
+  assert.equal(
+    extractBlockerType({ description: 'Hybrid role; must be strong and react quickly to incidents', severity: 'hard' }),
+    'onsite-requirement',
+  );
+  assert.deepEqual(extractTechMentions('Use Python and react promptly to incidents'), ['Python']);
+  assert.deepEqual(extractTechMentions('Use Python and react as needed'), ['Python']);
+});
+
+test('React, REACT and a lowercase react in a stack context still count', () => {
+  const cases = [
+    ['No React experience', ['React']],
+    ['REACT required', ['React']],
+    ['react js and node.js', ['React', 'Node.js']],
+    ['react developer needed', ['React']],
+    ['react-developer needed', ['React']],
+    ['react development', ['React']],
+    ['react engineers wanted', ['React']],
+    ['react engineering', ['React']],
+    ['react components', ['React']],
+    ['react hooks', ['React']],
+    ['react/hooks experience', ['React']],
+    ['react apps', ['React']],
+    ['react applications', ['React']],
+    ['react code', ['React']],
+    ['react frontend', ['React']],
+    ['react front-end', ['React']],
+    ['react experience', ['React']],
+    ['react 18 upgrade', ['React']],
+    ['experience with react', ['React']],
+    ['experience with react to build dashboards', ['React']],
+    ['WPF, react, angular or similar', ['React', 'Angular']],
+    ['react native apps', ['React Native']],
+  ];
+  for (const [text, want] of cases) {
+    assert.deepEqual(extractTechMentions(text), want, text);
+  }
+});
+
+test('hyphenated React Native keeps its existing React classification', () => {
+  for (const description of ['Requires react-native experience', 'Requires React-Native experience']) {
+    assert.deepEqual(extractTechMentions(description), ['React'], description);
+    assert.equal(extractBlockerType({ description, severity: 'hard' }), 'stack-mismatch');
+  }
+});

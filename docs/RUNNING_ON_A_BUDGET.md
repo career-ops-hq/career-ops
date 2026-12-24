@@ -346,10 +346,10 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```bash
 > OPENAI_BASE_URL=https://api.martllm.com/v1 \
 > OPENAI_MODEL=deepseek/deepseek-v4-flash \
-> OPENAI_API_KEY=your_uberllm_key \
+> OPENAI_API_KEY=your_martllm_key \
 > node openai-eval.mjs --file ./jds/job.txt
 > ```
-> As with other hosted providers, this sends your CV and job description to the configured endpoint. UberLLM then routes each request to one of the third-party model providers it works with, so your CV and job description also reach that provider.
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. MartLLM then routes each request to one of the third-party model providers it works with, so your CV and job description also reach that provider.
 >
 > Standard Compute (`https://api.stdcmpt.com/v1`) is another OpenAI-compatible endpoint that works the same way. The `StandardCompute` model id sends each request to the cheapest enabled model that can handle it, with automatic fallback; pinned model ids are listed at `https://api.stdcmpt.com/v1/models`:
 > ```bash
@@ -396,7 +396,97 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. How TopxAI handles request content is described at `https://api.topxai.xyz/privacy-policy`.
 >
-> Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
+> IteraCompute (`https://api.iteracompute.com/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `deepseek/deepseek-v4.1-flash-1017` or `anthropic/claude-sonnet-5-5`. Live vendor-prefixed model ids are listed at `https://iteracompute.com/models/` (and `https://api.iteracompute.com/v1/models`):
+> ```bash
+> OPENAI_BASE_URL=https://api.iteracompute.com/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash-1017 \
+> OPENAI_API_KEY=your_iteracompute_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. IteraCompute forwards each request to the model's upstream provider, and request-content handling is described at `https://iteracompute.com/privacy.html`.
+>
+> Lunomi (`https://api.lunomi.io/v1`) is another OpenAI-compatible endpoint, serving 1M-context open-weight FP8 models (`deepseek-v4.1-flash-uncensored`, `deepseek-v4.1-flash-uncensored-nothink`, `qwen4-35b-a3b-uncensored`, and `qwen4-35b-a3b-uncensored-nothink`) with automatic prefix caching. Models and prices are listed at `https://lunomi.io/pricing`:
+> ```bash
+> OPENAI_BASE_URL=https://api.lunomi.io/v1 \
+> OPENAI_MODEL=deepseek-v4.1-flash-uncensored-nothink \
+> OPENAI_API_KEY=your_lunomi_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How Lunomi handles request content is described at `https://lunomi.io/privacy`.
+>
+> Atlara (`https://api.atlara.ai/v1`) is an OpenAI-compatible endpoint: one key serves open models such as DeepSeek and Qwen alongside Claude, GPT and Gemini. `GET /v1/models` with your key lists the model ids; docs are at `https://cloud.atlara.ai/docs`:
+> ```bash
+> OPENAI_BASE_URL=https://api.atlara.ai/v1 \
+> OPENAI_MODEL=DeepSeek-V4.1-Flash \
+> OPENAI_API_KEY=your_atlara_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How Atlara handles request content is described at `https://atlara.ai/privacy`.
+>
+> airub (`https://api.airub.ru/v1`) is another OpenAI-compatible endpoint that works the same way, for example with `gpt-5.4-mini` or `claude-sonnet-5-5`. Model ids are listed at `https://airub.ru/models` (in Russian) and at `https://api.airub.ru/v1/models` (needs a key):
+> ```bash
+> OPENAI_BASE_URL=https://api.airub.ru/v1 \
+> OPENAI_MODEL=gpt-5.4-mini \
+> OPENAI_API_KEY=your_airub_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Request-content handling is described at `https://airub.ru/privacy` (in Russian).
+>
+> AIGROW (`https://aigrow.gg/v1`) is another OpenAI-compatible endpoint: one prepaid key serves Claude, GPT, Gemini, Grok, Qwen and Kimi models, for example `claude-haiku-5.5` or `claude-sonnet-5.5`. `GET https://aigrow.gg/v1/models` lists the model ids with their prices and needs no key:
+> ```bash
+> OPENAI_BASE_URL=https://aigrow.gg/v1 \
+> OPENAI_MODEL=claude-haiku-5.5 \
+> OPENAI_API_KEY=your_aigrow_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How AIGROW handles request content is described at `https://aigrow.gg/privacy`.
+>
+> bf16.ai (`https://api.bf16.ai/v1`) is another OpenAI-compatible endpoint that works the same way, serving 1M-context uncensored open-weight models (`deepseek/deepseek-v4.1-flash-uncensored`, `qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`) and router aliases (`bf16/auto`). Models and prices are listed at `https://bf16.ai/pricing` (and publicly at `https://api.bf16.ai/v1/models` with no key required):
+> ```bash
+> OPENAI_BASE_URL=https://api.bf16.ai/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash-uncensored \
+> OPENAI_API_KEY=sk-bf16-v1-... \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How bf16.ai handles request content and retention is described at `https://bf16.ai/privacy`.
+>
+> Hopscotch (`https://api.hopscotchlabs.ai/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids are `provider/model`, for example `z-ai/glm-5.3` or `anthropic/claude-sonnet-5-5`; `GET https://api.hopscotchlabs.ai/v1/models` lists them (needs a key). Docs are at `https://docs.hopscotchlabs.ai/integrations/overview`:
+> ```bash
+> OPENAI_BASE_URL=https://api.hopscotchlabs.ai/v1 \
+> OPENAI_MODEL=z-ai/glm-5.3 \
+> OPENAI_API_KEY=your_hopscotch_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. Hopscotch forwards each request to the model's upstream provider; request-content handling is described at `https://hopscotchlabs.ai/privacy`.
+>
+> AtmoRouter (`https://atmorouter.dev/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids carry a route prefix, for example `zai/glm-5.3`; `GET https://atmorouter.dev/v1/models` lists them and needs no key. It is prepaid and pay-as-you-go:
+> ```bash
+> OPENAI_BASE_URL=https://atmorouter.dev/v1 \
+> OPENAI_MODEL=zai/glm-5.3 \
+> OPENAI_API_KEY=your_atmorouter_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How AtmoRouter handles request content is described at `https://atmorouter.dev/privacy`.
+>
+> BullModel (`https://api.bullmodel.com/v1`) is another OpenAI-compatible multi-model gateway that works the same way (`deepseek-v4.1-flash`, `gpt-5.4-mini`, `claude-sonnet-5.5`). Check `https://www.bullmodel.com/assets/model-catalog.json` (no key needed) or `GET https://api.bullmodel.com/v1/models` (with your key), and see [BullModel docs](https://www.bullmodel.com/docs):
+> ```bash
+> OPENAI_BASE_URL=https://api.bullmodel.com/v1 \
+> OPENAI_MODEL=deepseek-v4.1-flash \
+> OPENAI_API_KEY=your_bullmodel_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. BullModel routes prompts solely for inference and does not train models on your traffic (`https://www.bullmodel.com/privacy`).
+>
+> Fluence Inference (`https://api.fluence.cloud/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids are `vendor/model`, for example `deepseek/deepseek-v4.1-flash`, `z-ai/glm-5.3` or `openai/gpt-5.4-mini`. The model list and prices are public: `GET https://api.fluence.cloud/v1/models` needs no key, and the same catalog is at `https://inference.fluence.cloud/models`. Usage is billed from prepaid credits:
+> ```bash
+> OPENAI_BASE_URL=https://api.fluence.cloud/v1 \
+> OPENAI_MODEL=deepseek/deepseek-v4.1-flash \
+> OPENAI_API_KEY=your_fluence_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. The example as written does not ask for a zero-data-retention route, so the serving provider may retain them. `GET https://api.fluence.cloud/v1/models?zdr=true` lists the models that offer zero-data-retention routes (`zdr_available`); confirm the retention terms with Fluence if that matters to you.
+>
+> Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / Rapid-MLX / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.
 

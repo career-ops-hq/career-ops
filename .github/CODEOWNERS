@@ -75,6 +75,8 @@
 /plugins/_net.mjs              @santifer
 /plugins/_registry.mjs         @santifer
 /.github/workflows/            @santifer
+# The scripts those workflows run, several with write tokens.
+/.github/scripts/              @santifer
 /docs/PLUGIN_REVIEW.md         @santifer
 
 # Employer registry: community data kept in the repository (the updater does

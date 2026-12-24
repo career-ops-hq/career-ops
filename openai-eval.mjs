@@ -3,9 +3,9 @@
  * openai-eval.mjs — OpenAI-compatible Job Offer Evaluator for career-ops
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
- * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, Together, Groq, DeepSeek, Zhipu GLM,
- * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, llama.cpp,
- * vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
+ * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
+ * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
+ * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
  * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
  * market layers language.modes_dir selects, via lib/eval-mode-files.mjs), reads the
@@ -36,9 +36,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
-import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
-import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
-import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
+import { evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
@@ -48,11 +46,12 @@ import { untrustedInput } from './lib/untrusted-input.mjs';
 import { endpointHeaders, buildTokenLimit } from './lib/endpoint-headers.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
-  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
-import { NO_INVENTED_PAY_RULE, normalizeEvaluationText } from './lib/eval-evidence.mjs';
+import { normalizeEvaluationText } from './lib/eval-evidence.mjs';
 
 // Ambient guard over global fetch (idempotent); the explicit gate below is the
 // primary layer, this covers anything the script hands to fetch directly.
@@ -80,7 +79,6 @@ const PATHS = {
   cv:        join(DATA_ROOT, 'cv.md'),
   profileYml: getProfilePath(),
   profile:    join(DATA_ROOT, 'modes', '_profile.md'),
-  custom:     join(DATA_ROOT, 'modes', '_custom.md'),
   reports:    join(DATA_ROOT, 'reports'),
   // CAREER_OPS_ADDITIONS mirrors merge-tracker.mjs:43. Writing under DATA_ROOT
   // regardless would drop the addition somewhere the merge it instructs never
@@ -140,6 +138,12 @@ if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     onomeo:      --url https://onomeo.com/v1  --model deepseek-v4.1-flash
     TrustedRouter: --url https://api.trustedrouter.com/v1  --model deepseek/deepseek-v4-flash
     Straitly:    --url https://api.straitly.ai/v1        --model deepseek/deepseek-v4-1-flash-1017
+    IteraCompute: --url https://api.iteracompute.com/v1  --model deepseek/deepseek-v4.1-flash-1017
+    airub:       --url https://api.airub.ru/v1         --model gpt-5.4-mini
+    Hopscotch:   --url https://api.hopscotchlabs.ai/v1  --model z-ai/glm-5.3
+    AtmoRouter:  --url https://atmorouter.dev/v1       --model zai/glm-5.3
+    BullModel:   --url https://api.bullmodel.com/v1         --model deepseek-v4.1-flash
+    Fluence Inference: --url https://api.fluence.cloud/v1  --model deepseek/deepseek-v4.1-flash
     Together:    --url https://api.together.xyz/v1     --model meta-llama/Llama-3.3-70B-Instruct-Turbo
     Groq:        --url https://api.groq.com/openai/v1  --model llama-3.3-70b-versatile
     DeepSeek:    --url https://api.deepseek.com/v1     --model deepseek-chat
@@ -224,6 +228,11 @@ if (!jdText) {
   console.error('❌  No Job Description provided. Run with --help for usage.');
   process.exit(1);
 }
+
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
 
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
@@ -315,18 +324,14 @@ console.log('\n📂  Loading context files...');
 
 const cvContent     = readFile(PATHS.cv,         'cv.md');
 const profileYml    = readFile(PATHS.profileYml, 'config/profile.yml');
-// language.modes_dir picks the market layers read on top of the English canon.
-const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
-for (const warning of modeFiles.warnings) console.warn(`⚠️   ${warning}`);
-const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
-  modeFiles,
-  (rel) => readFile(join(ROOT, rel), rel),
-);
-console.log(`🧭  Mode files: ${describeEvalModeFiles(modeFiles)}`);
+// Mode files, _custom.md and the output language: lib/eval-context.mjs, as for every engine.
+const evalContext = loadEvalContext({
+  codeRoot: ROOT,
+  dataRoot: DATA_ROOT,
+  profileYml,
+  readModeFile: (rel) => readFile(join(ROOT, rel), rel),
+});
 const profileContent = readFile(PATHS.profile,   'modes/_profile.md');
-// _custom.md is optional: an absent file is a valid end state, so no warning.
-const customContent = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
-const languageInstruction = outputLanguageInstruction(parseOutputLanguage(profileYml));
 
 // Output cap. With no limit in the request, a gateway budgets the call for the
 // model's whole output window: OpenRouter reserves prompt + max output at the
@@ -351,12 +356,12 @@ if (!(maxTokens > 0)) {
 // Build system prompt with token budget management
 // ---------------------------------------------------------------------------
 const { contextBody, budgetReport } = buildBudgetedPrompt({
-  sharedContent: sharedContext,
-  ofertaContent: ofertaLogic,
+  sharedContent: evalContext.sharedContent,
+  ofertaContent: evalContext.evaluationContent,
   cvContent,
   profileYml,
   profileContent,
-  customContent,
+  customContent: evalContext.customContent,
   jdText,
   jdInContext: false, // The user message carries the JD; still budget it once.
   noCompress,
@@ -384,25 +389,7 @@ Your evaluation methodology is defined below. Follow it exactly.
 
 ${contextBody}
 
-═══════════════════════════════════════════════════════
-IMPORTANT OPERATING RULES FOR THIS SESSION
-═══════════════════════════════════════════════════════
-1. You do NOT have access to WebSearch, Playwright, or file writing tools.
-   - ${NO_INVENTED_PAY_RULE}
-   - Block G (Legitimacy): analyze JD text only; skip URL/page freshness checks.
-   - Post-evaluation file saving is handled by the script, not by you.
-2. ${languageInstruction}
-3. Generate Blocks A through G in full.
-4. At the very end, output this exact machine-readable block:
-
----SCORE_SUMMARY---
-COMPANY: <company name or "Unknown">
-ROLE: <role title>
-SCORE: <global score as decimal, e.g. 3.8>
-ARCHETYPE: <detected archetype>
-LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
----END_SUMMARY---
-`;
+${evaluationRules(evalContext.languageInstruction)}`;
 
 // ---------------------------------------------------------------------------
 // Prompt caching (#1709) — engine 2 of the four from #1709, same shape as the
@@ -484,7 +471,7 @@ try {
       model:    modelName,
       messages: [
         buildSystemMessage(systemPrompt, endpointHost),
-        { role: 'user', content: untrustedInput(jdText) },
+        { role: 'user', content: `${posting.blockG}${untrustedInput(jdText)}` },
       ],
       stream:      true,
       ...(withUsage && { stream_options: { include_usage: true } }),
@@ -641,6 +628,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by ' + modelName + ' (' + endpointHost + ')');
@@ -714,35 +703,24 @@ ${evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').tri
       // merge-tracker.mjs applies dedup, status validation, report-link
       // normalization and the tracker lock. A pasted literal skipped all of that,
       // and at 8 cells it was also silently dropped by every reader's width guard.
-      // Field order is the TSV contract's -- status BEFORE score; merge-tracker
-      // swaps them into the tracker's own column order, resolved by name.
+      // trackerTsvLine() writes the header row, so merge-tracker resolves every
+      // field by name (#3517).
       const additionName = `${num}-${companySlug}.tsv`;
-      const trackerFields = [
-        String(parseInt(num, 10)),
-        today,
-        tsvSafe(company),
-        tsvSafe(role),
-        'Evaluated',
-        normalizedTrackerScore(score),
-        '❌',
-        `[${num}](reports/${filename})`,
-        tsvSafe(`OpenAI-compatible evaluation (${modelName})`),
-      ];
-      // Optional tenth field, labelled in the header below so it resolves by name.
-      // Pass 0 can then match on it instead of waiting for --backfill-urls.
-      if (postingUrl) trackerFields.push(tsvSafe(postingUrl));
-      // Header row first (#3517/#3706): merge-tracker resolves the fields by name,
-      // so this row cannot be ingested into the wrong columns. The optional URL
-      // needs its own label -- values are read BY label, so a tenth field the
-      // header does not name is not mis-mapped, it is dropped.
-      const additionHeader = postingUrl ? `${TSV_ADDITION_HEADER}\turl` : TSV_ADDITION_HEADER;
+      // The optional `url` column puts the row on merge-tracker's URL tier, the
+      // one that can tell two same-title openings apart (#3517).
       saveStage = 'tracker addition';
       mkdirSync(PATHS.trackerAdditions, { recursive: true });
-      writeFileSync(
-        join(PATHS.trackerAdditions, additionName),
-        `${additionHeader}\n${trackerFields.join('\t')}\n`,
-        'utf-8',
-      );
+      writeFileSync(join(PATHS.trackerAdditions, additionName), trackerTsvLine({
+        num,
+        today,
+        company: tsvSafe(company),
+        role: tsvSafe(role),
+        score: normalizedTrackerScore(score),
+        reportFile: filename,
+        notes: tsvSafe(`OpenAI-compatible evaluation (${modelName})`),
+        via: null,
+        url: postingUrl ? tsvSafe(postingUrl) : '',
+      }), 'utf-8');
       console.log(`\n📊  Tracker addition saved: batch/tracker-additions/${additionName}`);
       console.log('    Run `node merge-tracker.mjs` to merge it into the tracker.');
     }

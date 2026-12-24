@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 // How long GET /api/portals/verify lets verify-portals.mjs run (#8631).
 //
@@ -29,7 +29,7 @@ export const VERIFY_CAP_MS = 1_140_000;
 export function countVerifiableEntries(file) {
   let doc;
   try {
-    doc = yaml.load(fs.readFileSync(file, "utf8"));
+    doc = loadYaml(fs.readFileSync(file, "utf8"));
   } catch {
     return 0;
   }
