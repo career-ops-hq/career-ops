@@ -702,6 +702,11 @@ export function PipelineView({
   // ends, so it could change rows nobody meant.
   function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
+    // A row whose own picker is already saving this status loses nothing.
+    const blocked = inFlight.filter((row) => {
+      const hold = heldSaves.get(applicationKey(row));
+      return hold?.phase === "pending" && hold.status !== status;
+    });
     const refused = refusedStatusRows(write, status, running, applicationKey);
     const error = t("Another save was still running, so {status} was not saved for {rows}. Set it again there.", {
       status: translateStatus(t, status),
@@ -716,10 +721,10 @@ export function PipelineView({
     // Several checked rows share one line, like their other errors. So does a
     // row whose own picker is saving, because its hold must stay.
     const notes = refused.length > 0 ? [error] : [];
-    if (inFlight.length > 0) {
+    if (blocked.length > 0) {
       notes.push(t("{count} not saved: {details}", {
-        count: inFlight.length,
-        details: inFlight.map((row) => `#${row.n} (${t("a status save is already in progress")})`).join(", "),
+        count: blocked.length,
+        details: blocked.map((row) => `#${row.n} (${t("a status save is already in progress")})`).join(", "),
       }));
     }
     if (notes.length === 0) return;

@@ -295,6 +295,31 @@ test("a status key pressed during another save says on the row that it was not s
   letGo();
   await until(() => statusOf(13) === "Interview", "#13 is saved as Interview");
 
+  // A row whose own picker is saving: the status it is getting says nothing,
+  // another one is reported above the table.
+  await announced("1 application set to Interview.");
+  posts.length = 0;
+  await page.keyboard.press("5");
+  await saveHeld();
+  await row(11).getByRole("button", { name: /^Edit status for/ }).click();
+  await row(11).getByRole("combobox").selectOption("Offer");
+  await until(() => held.length === 2, "the picker's save reaches the server too");
+  await page.locator("h1").first().click();
+  await page.keyboard.press("j");
+  await until(async () => (await row(11).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #11");
+  await page.keyboard.press("5");
+  await page.keyboard.press("j");
+  await until(async () => (await row(12).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #12");
+  assert.equal(await page.locator('p[role="alert"]').count(), 0, "#11 is getting Offer, so nothing is lost");
+  await page.keyboard.press("k");
+  await until(async () => (await row(11).getAttribute("data-tracker-cursor")) === "true", "the cursor is back on #11");
+  await page.keyboard.press("6");
+  await aboveTable("1 not saved: #11 (a status save is already in progress)");
+  letGo();
+  letGo();
+  await until(() => statusOf(10) === "Offer" && statusOf(11) === "Offer", "both saves end as Offer");
+  assert.deepEqual(posts, ["10 Offer", "11 Offer"]);
+
   // On a status tab the saved row leaves the list. Its message moves above the
   // table, and the row that takes its place gets neither message nor status.
   await page.goto(`${origin.origin}/pipeline?tab=INTERVIEW&sort=tracker&dir=1`);
