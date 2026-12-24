@@ -64,6 +64,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
   splitTrackerCells,
+  separatorForColmap,
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
@@ -526,7 +527,7 @@ function detectLayout(lines) {
       separatorIndex,
     };
   };
-  for (let i = 0; i < lines.length; i++) if (isHeaderRow(lines[i])) return at(i);
+  for (let i = 0; i < lines.length; i++) if (isHeaderRow(lines[i], TRACKER_LAYOUT_OPTIONS)) return at(i);
   for (let i = 1; i < lines.length; i++) {
     if (isSeparatorRow(lines[i]) && lines[i - 1].startsWith('|')) return at(i - 1);
   }
@@ -547,8 +548,8 @@ const TRACKER_LAYOUT_OPTIONS = { allowTabs: true, allowIndentation: true };
  * @param {string} row - A trimmed markdown table row.
  * @returns {string[]}
  */
-function headerLabels(row) {
-  const parts = splitTrackerCells(row).map(c => c.trim());
+function headerLabels(row, separator = null) {
+  const parts = splitTrackerCells(row, separator).map(c => c.trim());
   const cells = parts.slice(1);
   if (cells.length && cells[cells.length - 1] === '' && row.endsWith('|')) cells.pop();
   return cells;
@@ -584,6 +585,9 @@ function parseMarkdownRows(text, diag) {
   // (a user's own `| … | Notes | Priority |`) makes every row look one cell too
   // wide, and the stray-pipe fold below then swallows that column into notes.
   const width = layout ? layout.labels.length + 2 : Math.max(...Object.values(colmap)) + 2;
+  // The file's own layout, from its header: a pipe typed into a free-text cell
+  // must not flip that one row to the other splitter.
+  const fileSeparator = separatorForColmap(colmap);
   // Column indices the nine schema fields occupy; everything else in a row is
   // carried through the round-trip positionally (see SCHEMA_FIELDS).
   const schemaIndices = new Set(Object.keys(SCHEMA_FIELDS).map(k => colmap[k]).filter(i => i != null));
@@ -607,20 +611,23 @@ function parseMarkdownRows(text, diag) {
   for (let index = 0; index < lines.length; index++) {
     const t = lines[index];
     if (!t.startsWith('|')) continue;
-    let parts = splitTrackerCells(t).map(c => c.trim());
+    let parts = splitTrackerCells(t, fileSeparator).map(c => c.trim());
     if (parts.length < 3) continue; // needs at least one real cell
     // A hand-edited row need not end with a pipe. The stray-pipe fold below and
     // the extras loop both count the trailing empty part a closed row carries,
     // so give an unclosed row the same shape instead of reading it one cell
     // short (CodeRabbit review on #9704).
     if (!t.endsWith('|')) parts.push('');
-    const isStructure = index === layout?.headerIndex || isHeaderRow(t) || isSeparatorRow(t);
+    const isStructure = index === layout?.headerIndex || isHeaderRow(t, TRACKER_LAYOUT_OPTIONS) || isSeparatorRow(t);
     if (isStructure && layout && index > (layout.separatorIndex ?? layout.headerIndex)
         && secondaryFrom === null) {
       secondaryFrom = rows.length;
     }
     if (index === layout?.headerIndex) continue;
-    if ((parts[colmap.num] ?? '') === '#' || isHeaderRow(t) || /^[-: ]*$/.test(parts.join(''))) continue; // header / separator
+    // isSeparatorRow() reads the raw line: the joined-cells test below only
+    // recognises a pipe separator row, and a tab file's separator row joins to
+    // '---|' which is not all dashes.
+    if ((parts[colmap.num] ?? '') === '#' || isHeaderRow(t, TRACKER_LAYOUT_OPTIONS) || isSeparatorRow(t) || /^[-: ]*$/.test(parts.join(''))) continue; // header / separator
     // A pipe typed into a free-text cell splits it into extra cells, and every
     // column to its right moves one place. Notes is the column users type prose
     // into, so the extra cells are folded back there and the columns the header
@@ -739,7 +746,7 @@ export function removeRowByNum(content, num) {
   const kept = lines.filter((line) => {
     const t = line.trim();
     if (!t.startsWith('|')) return true; // non-table line — keep verbatim
-    const parts = splitTrackerCells(t).map((c) => c.trim());
+    const parts = splitTrackerCells(t, separatorForColmap(colmap)).map((c) => c.trim());
     const numCell = parts[colmap.num] ?? '';
     if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return true; // header / separator
     if (numCell === target) {

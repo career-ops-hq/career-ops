@@ -23,7 +23,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, separatorForColmap, replaceTrackerCell } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -83,23 +83,12 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
 
     const info = { num: row.num, company: row.company, role: row.role, link, cell: row.report, line: i + 1 };
 
-    // Replace just this cell's link in the raw line, so no other byte of it
-    // moves. A split on '|' is the pipe layout only: a tab-separated row has a
-    // different cell splitter and a different separator to rejoin with, so the
-    // cell's own text (it is exactly one link, checked above) locates the
-    // replacement, and the pipe split stays as the fallback it always was.
-    const cellText = String(row.report ?? '').trim();
-    const at = cellText ? lines[i].indexOf(cellText) : -1;
-    if (at !== -1) {
-      out[i] = lines[i].slice(0, at) + NO_REPORT + lines[i].slice(at + cellText.length);
-    } else {
-      const parts = lines[i].split('|');
-      const raw = parts[COLS.report] ?? '';
-      const lead = raw.match(/^\s*/)[0];
-      const trail = raw.match(/\s*$/)[0];
-      parts[COLS.report] = `${lead}${NO_REPORT}${trail}`;
-      out[i] = parts.join('|');
-    }
+    // Replace just this cell, located by its column rather than by its text:
+    // the same link can sit in another cell (a custom layout with Notes before
+    // Report, the same dead link in both), and searching for the text would
+    // blank the wrong one. replaceTrackerCell keeps the separator the file uses
+    // and every other byte of the line.
+    out[i] = replaceTrackerCell(lines[i], COLS.report, NO_REPORT, separatorForColmap(COLS));
     changed.push(info);
   }
   return { lines: out, changed, skipped, inspectionErrors, hasReportColumn: true };

@@ -294,14 +294,103 @@ export function trackerRowSeparator(line) {
   return line.includes('\t') && line.split('|').length <= 3 ? '\t' : '|';
 }
 
+/**
+ * The separator a row actually uses, decided by structure rather than by how
+ * many pipes appear in it: free text ("apply | follow up" in Notes) must not
+ * turn a tab-separated row back into a pipe row.
+ *
+ * The header's separator wins when the file has one - the caller passes it in
+ * from the column map it resolved. Without a header, the row's cell count has
+ * to fit the width the caller knows: whichever split produces a complete row is
+ * the row's own layout, and a split that leaves the row short is the wrong one.
+ *
+ * @param {string} line
+ * @param {string|null} [headerSeparator] - The separator the header used, when known.
+ * @param {number|null} [width] - The header's cell count, when known.
+ * @returns {'|'|'\t'}
+ */
+export function rowSeparatorFor(line, headerSeparator = null, width = null) {
+  if (width == null) return headerSeparator ?? trackerRowSeparator(line);
+  // A complete row is the test: the header's layout first (it is the file's
+  // own), then the other one, and only when neither yields a full row does the
+  // header's layout stand. A mixed file - a pipe header with a tab-separated
+  // row - therefore keeps working, and a pipe typed into a tab row's free text
+  // cannot flip that row.
+  const fits = (sep) => splitTrackerCells(line, sep).length >= width + 1;
+  const order = headerSeparator
+    ? [headerSeparator, headerSeparator === '|' ? '\t' : '|']
+    : [trackerRowSeparator(line)];
+  for (const sep of order) if (fits(sep)) return sep;
+  return headerSeparator ?? trackerRowSeparator(line);
+}
+
 /** Return raw cells in the same index space as line.split('|'). */
-export function splitTrackerCells(line) {
-  if (trackerRowSeparator(line) === '|') return line.split('|');
+export function splitTrackerCells(line, separator = null) {
+  if ((separator ?? trackerRowSeparator(line)) === '|') return line.split('|');
   const opening = line.indexOf('|');
   if (opening < 0) return line.split('|');
   const closing = line.trimEnd().endsWith('|') ? line.lastIndexOf('|') : -1;
   const body = line.slice(opening + 1, closing > opening ? closing : undefined);
   return [line.slice(0, opening), ...body.split('\t'), ...(closing > opening ? [line.slice(closing + 1)] : [])];
+}
+
+/**
+ * The separator the column map's header used, or null when the map has no
+ * header behind it (the legacy fixed layout, or a bare map).
+ *
+ * A writer that must edit one cell of a row needs this: the row's layout is the
+ * file's layout, and locating a cell by its text instead would hit the first
+ * cell that happens to say the same thing.
+ *
+ * @param {Object<string,number>} colmap
+ * @returns {'|'|'\t'|null}
+ */
+export function separatorForColmap(colmap) {
+  return COLMAP_SEPARATOR.get(colmap) ?? null;
+}
+
+/**
+ * Replace one cell of a row, keeping every other byte of the line.
+ *
+ * `index` is in the same index space as `splitTrackerCells`: cell 0 is the text
+ * before the opening pipe. The cell's own padding is kept, the separator is the
+ * one the row actually uses, and the line is reassembled from its pieces rather
+ * than rejoined blindly, so a tab row's pipes stay exactly where they were.
+ *
+ * @param {string} line - The raw row.
+ * @param {number} index - The cell to replace.
+ * @param {string} value - The new cell text, already trimmed.
+ * @param {'|'|'\t'|null} [separator] - From separatorForColmap(); the row's own layout otherwise.
+ * @returns {string}
+ */
+export function replaceTrackerCell(line, index, value, separator = null) {
+  const sep = separator ?? trackerRowSeparator(line);
+  if (sep === '|') {
+    const parts = line.split('|');
+    if (index < 0 || index >= parts.length) return line;
+    const raw = parts[index];
+    const lead = raw.match(/^\s*/)[0];
+    const trail = raw.match(/\s*$/)[0];
+    parts[index] = `${lead}${value}${trail}`;
+    return parts.join('|');
+  }
+  // Tab layout: the cells live between the opening and closing pipe, so the
+  // replacement has to stay inside that frame.
+  const opening = line.indexOf('|');
+  if (opening < 0) return line;
+  const closing = line.trimEnd().endsWith('|') ? line.lastIndexOf('|') : -1;
+  const inner = line.slice(opening + 1, closing > opening ? closing : undefined);
+  const cells = inner.split('\t');
+  const at = index - 1;
+  if (at < 0 || at >= cells.length) return line;
+  const raw = cells[at];
+  const lead = raw.match(/^\s*/)[0];
+  const trail = raw.match(/\s*$/)[0];
+  cells[at] = `${lead}${value}${trail}`;
+  const body = cells.join('\t');
+  return closing > opening
+    ? `${line.slice(0, opening + 1)}${body}${line.slice(closing)}`
+    : `${line.slice(0, opening + 1)}${body}`;
 }
 
 /**
@@ -317,12 +406,16 @@ export function splitTrackerCells(line) {
 export function detectColumns(lines, { allowTabs = false, allowIndentation = false } = {}) {
   for (const line of lines) {
     if (!(allowIndentation ? line.trimStart() : line).startsWith('|')) continue;
-    const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+    const headerSeparator = allowTabs ? trackerRowSeparator(line) : '|';
+    const cells = allowTabs ? splitTrackerCells(line, headerSeparator) : line.split('|');
     const map = headerSchemaMap(cells.map(s => s.trim().toLowerCase()));
     if (map) {
       // Real cell count, not the map's highest index: an unmapped trailing
       // column is still a column of the file.
       COLMAP_WIDTH.set(map, cells.length - (line.trimEnd().endsWith('|') ? 2 : 1));
+      // Every row of this file is split the way its header was, so a pipe in a
+      // free-text cell cannot flip one row to the other layout.
+      COLMAP_SEPARATOR.set(map, headerSeparator);
       return map;
     }
   }
@@ -373,10 +466,16 @@ export function resolveColumns(lines, options) {
 // user's column into Notes. A WeakMap keeps the map's own shape unchanged -
 // every caller does `Math.max(...Object.values(colmap))` on it.
 const COLMAP_WIDTH = new WeakMap();
+// The separator the header of that same file used: a row's layout is the file's
+// layout, not a count of the pipes that happen to sit in its free text.
+const COLMAP_SEPARATOR = new WeakMap();
 
 export function parseTrackerRow(line, colmap = LEGACY_COLMAP, { allowTabs = false, allowIndentation = false } = {}) {
   if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return null;
-  const parts = (allowTabs ? splitTrackerCells(line) : line.split('|')).map(s => s.trim());
+  const separator = allowTabs
+    ? rowSeparatorFor(line, COLMAP_SEPARATOR.get(colmap) ?? null, COLMAP_WIDTH.get(colmap) ?? null)
+    : '|';
+  const parts = splitTrackerCells(line, separator).map(s => s.trim());
   // Dynamic width guard: a complete row splits into leading '' + one cell per
   // column (+ trailing '' when the row ends with a pipe). Anything shorter is
   // missing a cell, and a missing INTERIOR cell shifts every later column one
