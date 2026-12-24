@@ -22,7 +22,6 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "{count} selected": "{count} valgt",
   "{count} tokens": "{count} tokens",
   "{current} of {threshold} applications": "{current} av {threshold} søknader",
-  "{error} — retry": "{error} — prøv på nytt",
   "{error}. Other conversations are still available.": "{error}. Andre samtaler er fortsatt tilgjengelige.",
   "{identified} of the applications could be matched to an ATS vendor, and {min} are needed before a per-vendor rate means anything.": "{identified} av applikasjonene kunne knyttes til en ATS-leverandør, og {min} er nødvendig før en pris per leverandør gir mening.",
   "{identified} of the applications could be matched to an ATS vendor.": "{identified} av søknadene kunne knyttes til en ATS-leverandør.",
