@@ -80,8 +80,8 @@ const ANSWERS_CHANGED = {
 /** application-answers.mjs exits with this when `--expect-section` no longer matches. */
 const SECTION_MOVED = 3;
 
-// One save per report at a time: each compares the report with its base and then
-// writes through a child process, and two saves in between would both pass.
+// One save per report at a time, so of two sent together the second is compared with
+// what the first wrote. With an older core nothing else keeps them apart.
 const saving = new Map<string, Promise<unknown>>();
 function oneSaveAtATime<T>(file: string, fn: () => Promise<T>): Promise<T> {
   const run = (saving.get(file) ?? Promise.resolve()).then(fn);
