@@ -262,3 +262,19 @@ test('an undated last Applied does not borrow the date of an earlier one', t => 
   // The date column only: the note column keeps the old cell text.
   assert.notEqual(log.trim().split('\t')[1], '2025-01-10');
 });
+
+test('a state word inside a remark does not take the date of the Applied before it', t => {
+  const f = fixture(t, 'Applied 2026-12-05, Applied 2026-12-05, email sent');
+  const r = setStatus(f, ['--row', '42', 'Applied']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const ledger = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8').trim().split('\n').at(-1).split('\t');
+  assert.equal(ledger[1], '2026-12-05');
+});
+
+test('a retry that expects the dated cell it finds leaves it as it is', t => {
+  const f = fixture(t, 'Applied 2026-08-03');
+  const r = setStatus(f, ['--row', '42', 'Applied', '--expect-status', 'Applied 2026-08-03']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  assert.equal(statusCell(f), 'Applied 2026-08-03');
+  assert.equal(existsSync(join(f.dir, 'data', 'status-log.tsv')), false);
+});
