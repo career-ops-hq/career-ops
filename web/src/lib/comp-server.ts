@@ -2,10 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { loadYaml } from "@/lib/core/yaml-document.mjs";
-import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
-import { profileComp } from "@/lib/comp.mjs";
+import { profileComp, withLocations } from "@/lib/comp.mjs";
 
 export type CompFields = {
   comp_min: number | null;
@@ -63,7 +63,7 @@ export function readCompRows(): Promise<CompRow[]> {
         if (err) return resolve([]);
         try {
           const rows = JSON.parse(stdout || "[]");
-          resolve(Array.isArray(rows) ? rows.filter((r) => r && "comp_source" in r) : []);
+          resolve(Array.isArray(rows) ? withLocations(rows.filter((r) => r && "comp_source" in r), readApplications()) : []);
         } catch {
           resolve([]);
         }

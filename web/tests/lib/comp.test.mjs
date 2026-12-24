@@ -20,6 +20,7 @@ import {
   roleFamily,
   locationLabel,
   salaryView,
+  withLocations,
   SOURCE_FILTERS,
   SOURCE_BADGES,
   sourceFilterKey,
@@ -277,4 +278,9 @@ test("posted pay that cannot be compared is not counted as unposted", () => {
   const out = compAnalytics([row({ comp_currency: null }), row({ comp_min: null, comp_max: null, comp_source: null })], profileComp(null));
   assert.equal(out.notCompared, 1);
   assert.equal(out.noPay, 1);
+});
+
+test("tracker rows take their location from the application with the same number", () => {
+  const rows = withLocations([row({ id: 7 }), row({ id: 8 })], [{ n: "007", location: "Berlin" }, { n: "8", location: "" }]);
+  assert.deepEqual(rows.map((r) => r.location), ["Berlin", null]);
 });

@@ -551,3 +551,12 @@ export function salaryView(rows, profile, f = {}) {
     rows: out,
   };
 }
+
+/**
+ * `tracker.mjs query` rows carry no location; take the tracker's Location cell
+ * from the parsed applications, matched by row number.
+ */
+export function withLocations(rows, applications) {
+  const byId = new Map(applications.map((a) => [Number.parseInt(a.n, 10), a.location]));
+  return rows.map((r) => ({ ...r, location: byId.get(Number(r.id)) || null }));
+}
