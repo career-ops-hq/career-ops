@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmodSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, fstatSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -29,6 +29,7 @@ function runJson(root, preload, flags = ['--dry-run', '--json']) {
     env: {
       ...process.env,
       CAREER_OPS_ROOT: root,
+      CAREER_OPS_TRACKER: '',
       CAREER_OPS_PORTALS: join(root, 'portals.yml'),
       CAREER_OPS_PROFILE: join(root, 'config', 'profile.yml'),
       CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md'),
@@ -327,3 +328,52 @@ test('--json keeps a failed board when another entry with the same name recovers
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Each case fails one file operation that comes after the jobs are saved: on the
+// file itself, or on its lock. The Map's held list has no offers here, so only its
+// lock is touched; tests/scan-career-ops-index.test.mjs fails its write.
+for (const { file, calls, warning, runRow, lock = false, partial = false } of [
+  { file: 'portal-health.tsv', calls: ['writeFileSync', 'appendFileSync', 'openSync'], warning: 'save', runRow: true },
+  { file: 'scan-runs.tsv', calls: ['writeFileSync', 'appendFileSync', 'openSync'], warning: 'save', runRow: false },
+  { file: 'scan-runs.tsv', calls: ['appendFileSync'], warning: 'save', runRow: false, partial: true },
+  { file: 'portal-health.tsv', calls: ['mkdirSync'], warning: 'save', runRow: true, lock: true },
+  { file: 'scan-runs.tsv', calls: ['mkdirSync'], warning: 'save', runRow: false, lock: true },
+  { file: 'portal-health.tsv', calls: ['readFileSync'], warning: 'read', runRow: true },
+  { file: 'career-ops-map-held.jsonl', calls: ['mkdirSync'], warning: 'save', runRow: true, lock: true },
+]) {
+  test(`a scan that cannot ${warning} ${file}${lock ? ' (its lock)' : ''}${partial ? ' (after its bytes are written)' : ''} still reports the jobs it saved`, (t) => {
+    const root = workspace('tracked_companies:\n  - name: Acme\n    careers_url: https://job-boards.greenhouse.io/acme\njob_boards: []\n');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const url = 'https://job-boards.greenhouse.io/acme/jobs/1';
+    if (warning === 'read') writeFileSync(join(root, 'data', file), 'timestamp\tcompany\tstatus\n');
+    const preload = join(root, 'full-disk.mjs');
+    writeFileSync(preload, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+for (const name of ${JSON.stringify(calls)}) {
+  const call = fs[name];
+  fs[name] = (path, ...rest) => {
+    const reads = name === 'openSync' && (rest[0] === undefined || rest[0] === 'r');
+    if (!reads && String(path).includes('${file}') && String(path).includes('.lock') === ${lock}) {
+      if (${partial}) call(path, ...rest);
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    }
+    return call(path, ...rest);
+  };
+}
+syncBuiltinESMExports();
+globalThis.fetch = async (input) => {
+  if (new URL(input).hostname !== 'boards-api.greenhouse.io') throw new Error('unexpected request: ' + input);
+  return Response.json({ jobs: [{ id: 1, title: 'Data Engineer', absolute_url: '${url}', location: { name: 'Remote' } }], meta: { total: 1 } });
+};
+`);
+    const result = runJson(root, preload, ['--json']);
+    const data = (name) => (existsSync(join(root, 'data', name)) ? readFileSync(join(root, 'data', name), 'utf-8') : '');
+    assert.equal(data('pipeline.md').split(url).length, 2, describeSpawn(result));
+    assert.equal(data('scan-history.tsv').split(url).length, 2, describeSpawn(result));
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.deepEqual(JSON.parse(result.stdout).added_urls, [url]);
+    assert.ok(result.stderr.includes(`could not ${warning} ${file}: ENOSPC`), describeSpawn(result));
+    assert.equal(/\tcompleted\t/.test(data('scan-runs.tsv')), runRow, data('scan-runs.tsv'));
+    assert.doesNotMatch(data('scan-runs.tsv'), /\tfailed\t/);
+  });
+}
