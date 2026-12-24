@@ -46,7 +46,7 @@ export function cleanFullScan(raw, base) {
   };
 }
 
-/** Where a job's markdown digests go; the engine writes `<date>.md` there. */
+/** Where a job's markdown digests go; the engine writes `<job id>/<date>.md` there. */
 export const FULL_SCAN_REPORT_DIR = "reverse-ats-digests";
 
 /**
@@ -60,6 +60,6 @@ export function fullScanArgs(job, root) {
     ...(fullScan.vendors?.length ? ["--vendors", fullScan.vendors.join(",")] : []),
     ...(fullScan.skipVendors?.length ? ["--skip-vendors", fullScan.skipVendors.join(",")] : []),
     ...(fullScan.liveness ? ["--liveness"] : []),
-    ...(fullScan.report && root ? ["--md-out", path.join(root, FULL_SCAN_REPORT_DIR)] : []),
+    ...(fullScan.report && root ? ["--md-out", path.join(root, FULL_SCAN_REPORT_DIR, path.basename(job.id || ""))] : []),
   ];
 }

@@ -62,7 +62,7 @@ test("executeJob hands the engine the sweep flags with the digest under the data
     assert.equal(result.state, "success");
     assert.equal(result.rolesFound, 2);
     assert.equal(args[0], "scan-ats-full.mjs");
-    assert.equal(args[args.indexOf("--md-out") + 1], path.join(temp, "reverse-ats-digests"));
+    assert.equal(args[args.indexOf("--md-out") + 1], path.join(temp, "reverse-ats-digests", JOB_ID));
     assert.equal(args.includes("--ats"), false);
     assert.equal(args.includes("--limit"), false);
   } finally {
@@ -88,4 +88,10 @@ test("mirrored vendor names match the sweep's own sets", () => {
     [...new Set([...SWEEP_VENDORS, ...HISTORY_ONLY_VENDORS])].sort(),
     [...new Set([...Object.keys(SOURCES), ...KNOWN_ATS_VENDORS])].sort(),
   );
+});
+
+test("each job writes its digest to its own directory", () => {
+  const root = path.join(os.tmpdir(), "career-ops-fullscan-root");
+  const args = buildScanCommand({ id: JOB_ID, engine: "full", filters: {}, fullScan: { report: true } }, root).args;
+  assert.equal(args[args.indexOf("--md-out") + 1], path.join(root, "reverse-ats-digests", JOB_ID));
 });
