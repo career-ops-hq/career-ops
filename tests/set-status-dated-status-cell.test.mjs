@@ -35,7 +35,7 @@ function setStatus(f, args) {
     cwd: ROOT,
     encoding: 'utf-8',
     timeout: 30_000,
-    env: { ...process.env, CAREER_OPS_ROOT: f.dir, CAREER_OPS_TRACKER: f.tracker, CAREER_OPS_TRACKER_LOCK: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: f.dir, CAREER_OPS_TRACKER: f.tracker, CAREER_OPS_TRACKER_LOCK: '', CAREER_OPS_FOLLOWUPS: '' },
   });
 }
 
@@ -277,4 +277,12 @@ test('a retry that expects the dated cell it finds leaves it as it is', t => {
   assert.equal(r.status, 0, describeSpawn(r));
   assert.equal(statusCell(f), 'Applied 2026-08-03');
   assert.equal(existsSync(join(f.dir, 'data', 'status-log.tsv')), false);
+});
+
+test('a slash between Applied and its date keeps that date', t => {
+  const f = fixture(t, 'Applied / 2026-12-05, Applied / 2026-12-05');
+  const r = setStatus(f, ['--row', '42', 'Applied']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const ledger = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8').trim().split('\n').at(-1).split('\t');
+  assert.equal(ledger[1], '2026-12-05');
 });

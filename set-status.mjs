@@ -751,7 +751,7 @@ const dateAfterState = (value, label) => {
     .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   // The date is optional in the match: a last mention without one has none, and
   // an earlier mention's date is not its date.
-  const mention = new RegExp(`(?<=(?:^|\\d{4}-\\d{2}-\\d{2})[^\\p{L}\\p{N}]*)(?:${names})(?![\\p{L}\\p{N}])(?:[\\s(,:–—-]*(?:on\\s+)?(\\d{4}-\\d{2}-\\d{2}))?`, 'giu');
+  const mention = new RegExp(`(?<=(?:^|\\d{4}-\\d{2}-\\d{2})[^\\p{L}\\p{N}]*)(?:${names})(?![\\p{L}\\p{N}])(?:[\\s(,:/–—-]*(?:on\\s+)?(\\d{4}-\\d{2}-\\d{2}))?`, 'giu');
   return [...String(value ?? '').replace(/\*\*/g, '').matchAll(mention)].at(-1)?.[1] ?? '';
 };
 
