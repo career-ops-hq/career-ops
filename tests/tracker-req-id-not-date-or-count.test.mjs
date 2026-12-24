@@ -33,10 +33,14 @@ cases('a count behind a label is not an id', [
   ['job 2 of 3 at this company', null],
   ['Posting 1 week old', null],
   ['Req 1311 days', null],
+  ['Posting 3-days old', null],
+  ['Req 2-interviews left', null],
+  ['job 2-of-3 at this company', null],
 ]);
 
 cases('an id later in the same note is still read', [
   ['Posting 3 days old, req JR-10423', 'JR-10423'],
+  ['Posting 3-days old, req JR-10423', 'JR-10423'],
   ['Posting 2026-11-30, Job ID 65136', '65136'],
 ]);
 
@@ -47,6 +51,7 @@ cases('ids that look like dates or counts but are not stay ids', [
   ['Req #1311', '1311'],
   ['Req 1311, applied 2026-10-01', '1311'],
   ['Posting ID 5340', '5340'],
+  ['Req 10423-A', '10423-A'],
 ]);
 
 // A count noun after an explicit id label (`Job ID`, `Req No.`, `Req #`) or an
@@ -59,6 +64,8 @@ cases('a count noun after an explicit id label keeps the id', [
   ['Req ID: 1312 contacts: recruiter', '1312'],
   ['Requisition Number 1311 days to close', '1311'],
   ['Req No. 1311 rounds done', '1311'],
+  ['ReqNo. 1311 interviews', '1311'],
+  ['ReqNo: 1311 interviews', '1311'],
   ['Req #1311 interviews', '1311'],
   ['JR25919 weeks open', '25919'],
 ]);

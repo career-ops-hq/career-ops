@@ -487,12 +487,14 @@ export const REQ_NUMBER_RE = /\b(?:job\s*id|posting\s*id|(?:requisition|req|job|
 // real id behind a later one (`Posting 3 days old, req JR-10423`).
 const REQ_NUMBER_RE_ALL = new RegExp(REQ_NUMBER_RE.source, 'gi');
 const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const COUNT_NOUN_RE = /^\s+(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?|of)\b/i;
+// A hyphen can join the two: "3-days old".
+const COUNT_NOUN_RE = /^(?:\s+|-)(?:days?|weeks?|months?|years?|hours?|rounds?|interviews?|contacts?|of)\b/i;
 // A label that already says the number is an id: `Job ID`, `Requisition Number`,
 // `Req No.`, `Req #`, a named id parameter (`gh_jid`, `job_id`), or an id with a
 // prefix of its own (`JR`, `R_`). A count noun after such a number is the next
 // word of the note (`R_1494379 interviews scheduled`), not what it counts.
-const EXPLICIT_ID_LABEL_RE = /id\b|number\b|\bno\b|#|^(?:jr|r_)/i;
+// "No." can be glued to its label (`ReqNo. 1311`).
+const EXPLICIT_ID_LABEL_RE = /id\b|number\b|no\s*[.:#]|#|^(?:jr|r_)/i;
 
 /**
  * Extract a req/job/posting number from a tracker Notes cell, if present.
@@ -532,7 +534,8 @@ export function extractReqNumber(notes) {
 function isDateOrCount(id, after, label) {
   if (CALENDAR_DATE_RE.test(id)) return true;
   if (EXPLICIT_ID_LABEL_RE.test(label)) return false;
-  return /^\d+$/.test(id) && COUNT_NOUN_RE.test(after);
+  const digits = /^\d+/.exec(id)?.[0];
+  return Boolean(digits) && COUNT_NOUN_RE.test(id.slice(digits.length) + after);
 }
 
 /**
