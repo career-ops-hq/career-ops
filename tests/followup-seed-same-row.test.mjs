@@ -127,11 +127,13 @@ test('a shared number is still seeded for the row that was expected', () => inSa
   assert.equal(result.seeded, true);
 }));
 
-test('backfill schedules from the rows as they are after the wait', () => inSandbox(async (box) => {
-  const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, SECOND, 'Evaluated'));
-  assert.deepEqual(value?.seeded, []);
-  assert.deepEqual(pins(box), []);
-}));
+for (const status of ['Applied', 'Evaluated']) {
+  test(`backfill schedules none when the number goes to another ${status} job`, () => inSandbox(async (box) => {
+    const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, SECOND, status));
+    assert.deepEqual(value?.seeded, []);
+    assert.deepEqual(pins(box), []);
+  }));
+}
 
 test('backfill leaves a row marked Applied during the wait to the run that marked it', () => inSandbox(async (box) => {
   writeRow(box, FIRST, 'Evaluated');

@@ -43,7 +43,7 @@
  *   1 usage or validation error (incl. impossible --date, non-Applied row
  *     without --force, unknown flag)
  *   2 row not found (or tracker missing)
- *   3 the number went to another job while waiting for the lock
+ *   3 the row's company or role changed while waiting for the lock
  *   4 lock timeout
  *
  * Env overrides (mirroring merge-tracker.mjs / followup-cadence.mjs):
@@ -740,7 +740,8 @@ export async function seedFollowup(appNum, options = {}) {
 /**
  * Seed every tracker row whose status normalizes to `applied` that doesn't
  * already have a pin or follow-up table row. Non-Applied rows are skipped
- * silently. Idempotent — re-running seeds nothing new.
+ * silently, and so are rows that were not the same Applied job before the wait
+ * for the follow-ups lock. Idempotent — re-running seeds no row twice.
  *
  * @param {object} [options] - Same shape as seedFollowup's options (minus `date`/appNum).
  * @returns {Promise<{seeded: object[], skipped: object[]}>}
@@ -800,8 +801,8 @@ export async function seedBackfill(options = {}) {
 
   try {
     const { rows, appliedRows: appliedNow } = readRows();
-    // A row marked Applied during the wait is left to the run that marked it:
-    // only that run knows the apply date the user gave.
+    // Only the jobs that were Applied before the wait. One marked Applied since
+    // is left to the run that marked it, which knows the apply date the user gave.
     const appliedRows = appliedNow.filter(row => before.appliedRows.some(b =>
       b.num === row.num && b.company === row.company && b.role === row.role));
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
