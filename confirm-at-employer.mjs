@@ -215,8 +215,7 @@ export function knownBoards(company, { portalsText = '', historyText = '', histo
 /** Slugs to probe for a company name: hyphenated and joined, legal suffixes dropped. */
 export function companySlugs(company) {
   const base = String(company || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().replace(LEGAL, '');
-  // deriveSlug keeps ASCII only: fold accents first, so "Café" probes "cafe", not "caf".
-  const slug = deriveSlug(base.replace(/ß/g, 'ss').normalize('NFKD').replace(/\p{Mn}/gu, ''));
+  const slug = deriveSlug(base);
   return [...new Set([slug, slug.replace(/-/g, '')])].filter((s) => s && s.length >= 3);
 }
 
