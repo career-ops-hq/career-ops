@@ -5628,7 +5628,7 @@ async function main() {
       console.error(`--index-consent ${parsed.answer}: not saved under --dry-run.`);
       return;
     }
-    writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
+    await writeIndexState(DATA_ROOT, { consent: parsed.answer, consentAt: new Date().toISOString() });
     console.error(indexAnswerLine(parsed.answer));
     if (indexSetting.setting !== 'ask') {
       console.error(`Note: index: ${indexSetting.setting} in portals.yml wins over this answer. Set index: ask (or remove the line) for it to count.`);
@@ -6977,22 +6977,23 @@ async function main() {
       // file holds a limited number and keeps the first ones.
       // One date for all searches covers these, unless it was ahead of the clock
       // when this scan started, and so not used. The clock may have passed it since.
-      const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
-      const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
-      const stored = { ...searches };
-      for (const search of indexPlan.searches) {
-        const key = indexSearchKey(search);
-        const read = indexState.searches?.[key];
-        if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
-      }
-      const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
-      if ((searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+      await writeIndexState(DATA_ROOT, ({ searches, lastBuiltAt }) => {
+        const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
+        const stored = { ...searches };
+        for (const search of indexPlan.searches) {
+          const key = indexSearchKey(search);
+          const read = indexState.searches?.[key];
+          if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
+        }
+        const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
+        return (searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key]) ? { searches: { ...kept, ...stored } } : null;
+      });
     } catch (err) {
       console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
   } else if (!dryRun && indexOutcome?.builtAt) {
     try {
-      writeIndexState(DATA_ROOT, {
+      await writeIndexState(DATA_ROOT, {
         searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
         ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
       });

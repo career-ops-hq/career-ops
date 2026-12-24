@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -19,7 +19,7 @@ import {
   INDEX_CHAT_QUESTION, INDEX_CONSENT_QUESTION, INDEX_DEFAULT, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
   askIndexConsent, buildIndexSearches, canAskOnTerminal, indexAnswerLine, parseConsentFlag,
   checkIndexServer, decideIndexUse, formatIndexDebug, indexUnavailableLine, keywordToQuery, parseConsentAnswer,
-  readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
+  indexStatePath, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState, INDEX_MAX_SEARCHES,
   indexSearchKey, nextIndexProgress, planIndexResume,
   indexRecheckJobs, nextIndexRecheck, parseIndexRecheck, loadIndexRecheck, saveIndexRecheck, INDEX_RECHECK_DAYS,
   indexSentReceipt, indexSentLine, indexValueLine, locationFilterNamesPlaces,
@@ -29,7 +29,11 @@ import {
   INDEX_NEW_COMPANIES_SHOWN, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine, isRemoteWithoutCountry,
 } from '../../lib/career-ops-index.mjs';
 import { normalizeCompanyName } from '../../invite-match.mjs';
+import { withPipelineLock } from '../../pipeline-lock.mjs';
 import { buildCompanyCanonicalizer, buildLocationFilter, buildRegionMatcher, isOfferSeen, markOfferSeen } from '../../scan.mjs';
+
+// The state file's lock reads its timing from these.
+for (const name of Object.keys(process.env)) if (name.toUpperCase().startsWith('CAREER_OPS_PIPELINE_LOCK_')) delete process.env[name];
 
 const SINCE = '2026-11-24T00:00:00Z';
 const BUILT = '2026-12-01T00:51:18Z';
@@ -715,9 +719,9 @@ test('settleIndexUse: on/off in the config win over the stored answer, and the d
   const root = dataRoot();
   try {
     const never = async () => assert.fail('asked');
-    writeIndexState(root, { consent: 'yes' });
+    await writeIndexState(root, { consent: 'yes' });
     assert.equal((await settleIndexUse({ setting: 'off', dataRoot: root, interactive: true, ask: never })).use, false);
-    writeIndexState(root, { consent: 'no' });
+    await writeIndexState(root, { consent: 'no' });
     assert.equal((await settleIndexUse({ setting: 'on', dataRoot: root, interactive: true, ask: never })).use, true);
     const fresh = dataRoot();
     try {
@@ -746,11 +750,11 @@ test('settleIndexUse under --dry-run asks but stores nothing', async () => {
   }
 });
 
-test('state file: merged writes, broken file read as empty, watermark drives first_seen_since', () => {
+test('state file: merged writes, broken file read as empty, watermark drives first_seen_since', async () => {
   const root = dataRoot();
   try {
-    writeIndexState(root, { consent: 'yes', consentAt: '2026-12-01T10:00:00.000Z' });
-    writeIndexState(root, { lastBuiltAt: BUILT });
+    await writeIndexState(root, { consent: 'yes', consentAt: '2026-12-01T10:00:00.000Z' });
+    await writeIndexState(root, { lastBuiltAt: BUILT });
     const raw = JSON.parse(readFileSync(join(root, 'data', '.career-ops-index.json'), 'utf-8'));
     assert.deepEqual(raw, { consent: 'yes', consent_at: '2026-12-01T10:00:00.000Z', last_catalog_built_at: BUILT });
     assert.equal(resolveFirstSeenSince(readIndexState(root).lastBuiltAt, Date.parse('2026-12-02T00:00:00Z')), BUILT);
@@ -760,6 +764,30 @@ test('state file: merged writes, broken file read as empty, watermark drives fir
   const now = Date.parse('2026-12-01T12:00:00Z');
   assert.equal(resolveFirstSeenSince(null, now), '2026-11-24T12:00:00Z');
   assert.equal(resolveFirstSeenSince('2027-01-01T00:00:00Z', now), '2026-11-24T12:00:00Z', 'a future watermark is ignored');
+});
+
+test('state file: writes wait for its lock and keep what was saved meanwhile; null writes nothing', async () => {
+  const root = dataRoot();
+  try {
+    await writeIndexState(root, () => null);
+    assert.ok(!existsSync(indexStatePath(root)));
+    await writeIndexState(root, { consent: 'yes' });
+    const search = (query) => ({ [indexSearchKey({ query })]: { since: BUILT } });
+    const waiting = [];
+    await withPipelineLock(indexStatePath(root), () => {
+      waiting.push(
+        writeIndexState(root, { lastBuiltAt: BUILT }),
+        writeIndexState(root, ({ searches }) => ({ searches: { ...searches, ...search('b*') } })),
+      );
+      assert.deepEqual(JSON.parse(readFileSync(indexStatePath(root), 'utf-8')), { consent: 'yes' }, 'nothing written while the lock is held');
+      writeFileSync(indexStatePath(root), JSON.stringify({ consent: 'no', searches: { [indexSearchKey({ query: 'a*' })]: { since: BUILT } } }));
+    });
+    await Promise.all(waiting);
+    assert.deepEqual(readIndexState(root), { consent: 'no', consentAt: null, lastBuiltAt: BUILT, searches: { ...search('a*'), ...search('b*') } });
+    assert.deepEqual(readdirSync(join(root, 'data')), ['.career-ops-index.json'], 'no lock or temporary file left');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // ── debug and doctor ────────────────────────────────────────────────
@@ -921,11 +949,11 @@ test('per-search progress: plan from where each search stands, then move only wh
   assert.ok(!(indexSearchKey({ query: 'gone' }) in next), 'searches no longer planned are dropped');
 });
 
-test('per-search progress survives the state file and broken values are dropped', () => {
+test('per-search progress survives the state file and broken values are dropped', async () => {
   const root = mkdtempSync(join(tmpdir(), 'co-progress-'));
   try {
     const key = indexSearchKey({ query: 'a*' });
-    writeIndexState(root, { lastBuiltAt: BUILT, searches: { [key]: { since: BUILT, cursor: 'k', cursorBuiltAt: BUILT } } });
+    await writeIndexState(root, { lastBuiltAt: BUILT, searches: { [key]: { since: BUILT, cursor: 'k', cursorBuiltAt: BUILT } } });
     assert.deepEqual(readIndexState(root).searches, { [key]: { since: BUILT, cursor: 'k', cursorBuiltAt: BUILT } });
     writeFileSync(join(root, 'data', '.career-ops-index.json'), JSON.stringify({ searches: { [key]: { since: 'soon', cursor: 'k' }, other: 'x' } }));
     assert.deepEqual(readIndexState(root).searches, { [key]: { since: null } }, 'a cursor without its catalog is dropped');
