@@ -99,6 +99,29 @@ try {
   } else {
     fail(`resolveConfig brand + /go/ wrong: base=${brandGo.base} tileApi=${brandGo.tileApi}`);
   }
+  // A posting page copied as careers_url resolves to the tenant root too: RMK's
+  // /job/<Title>/<id>/ and CSB's /job/<Title>/<id>-<locale> (the shape the
+  // SAP-hosted *.jobs.hr.cloud.sap sites serve), with a brand segment kept.
+  const sapRoot = 'https://acme.jobs.hr.cloud.sap';
+  for (const [label, url, want] of [
+    ['CSB posting page', `${sapRoot}/job/Berlin-Engineer/9752-de_DE`, sapRoot],
+    ['RMK posting page', `${goRoot}/job/Toronto-Analyst-ON/1234567/`, goRoot],
+    ['brand posting page', 'https://careers.nemetschek.com/Bluebeam/job/Sales-Rep/123/', 'https://careers.nemetschek.com/Bluebeam'],
+  ]) {
+    const job = resolveConfig({ name: 'X', careers_url: url });
+    if (job.base === want && job.tileApi === `${want}/tile-search-results/`) {
+      pass(`resolveConfig: ${label} resolves to the board root`);
+    } else {
+      fail(`resolveConfig ${label} wrong: base=${job.base} tileApi=${job.tileApi}`);
+    }
+  }
+  // A path that only names a job section, with no posting id, is left alone.
+  const jobSection = resolveConfig({ name: 'X', careers_url: 'https://careers.example.com/Brand/job/' });
+  if (jobSection.base === 'https://careers.example.com/Brand/job') {
+    pass('resolveConfig: a /job/ path without a posting id is kept');
+  } else {
+    fail(`resolveConfig /job/ section wrong: base=${jobSection.base}`);
+  }
   // Only a /go/ page is stripped: a brand whose own name is "go", or a path that
   // merely contains /go/, must be left alone.
   const goBrand = resolveConfig({ name: 'X', careers_url: 'https://careers.example.com/go/' });
@@ -126,6 +149,38 @@ try {
   } else {
     fail('successfactors.detect() must not auto-claim branded hosts');
   }
+  // SAP-hosted RMK sites: <tenant>.jobs.hr.cloud.sap, one tenant label, same host guard.
+  const sapHosted = [
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap/' }, true],
+    [{ careers_url: 'https://ACME.Jobs.HR.Cloud.SAP/search/?q=engineer' }, true],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap./' }, true],
+    [{ api: 'https://acme.jobs.hr.cloud.sap/search/' }, true],
+    [{ careers_url: 'https://bücher.jobs.hr.cloud.sap/' }, true],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap:443/' }, true],
+    [{ api: 'https://jobs.zf.com', careers_url: 'https://acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://-acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://a.acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://acme-jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap.evil.example/' }, false],
+    [{ careers_url: 'https://evil.example/acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'http://acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://user:pw@acme.jobs.hr.cloud.sap/' }, false],
+    [{ careers_url: 'https://acme.jobs.hr.cloud.sap:8443/' }, false],
+  ];
+  const sapWrong = sapHosted.filter(([e, want]) => (sf.detect({ name: 'X', ...e }) !== null) !== want);
+  if (sapWrong.length === 0) {
+    pass('successfactors.detect() claims <tenant>.jobs.hr.cloud.sap and refuses nested, bare, lookalike, http, credential and non-default port URLs');
+  } else {
+    fail(`successfactors.detect() wrong for: ${sapWrong.map(([e]) => e.careers_url || e.api).join(', ')}`);
+  }
+  const sapHit = sf.detect({ name: 'X', careers_url: '  https://acme.jobs.hr.cloud.sap/  ' });
+  const sapDot = sf.detect({ name: 'X', careers_url: 'https://acme.jobs.hr.cloud.sap./' });
+  if (sapHit?.url === 'https://acme.jobs.hr.cloud.sap/' && sapDot?.url === 'https://acme.jobs.hr.cloud.sap./') {
+    pass('successfactors.detect() returns the jobs.hr.cloud.sap URL trimmed, otherwise as given');
+  } else {
+    fail(`successfactors.detect() jobs.hr.cloud.sap url wrong: ${JSON.stringify(sapHit)}`);
+  }
 
   // cityFromSlug — recover the city prefix from an RMK /job/{City}-{Title}-{code}/ slug.
   if (cityFromSlug('/job/Hyderabad-Specialist-Low-Level-Driver-Development-TG-500032/1399717233/', 'Specialist -Low Level Driver Development') === 'Hyderabad') {
@@ -141,6 +196,17 @@ try {
     fail(`cityFromSlug multi-word wrong: ${cityFromSlug('/job/Levallois-Perret-Data-Management-Engagement-Architect-92300/1400945133/', 'Data Management Engagement Architect')}`);
   }
   // Accented title (Ingénieur) — unicode word matching keeps the anchor intact.
+  // The title starts on a whole slug word, not on letters inside the city; its end can run on where the slug drops a "/".
+  for (const [slugPath, title, want] of [
+    ['/job/Detroit-IT/123/', 'IT', 'Detroit'],
+    ['/job/Detroit-IT-Manager-MI-48201/123/', 'IT Manager', 'Detroit'],
+    ['/job/London-SAP-S4HANA-Programme-Test-Manager/123/', 'SAP S/4HANA Programme Test Manager', 'London'],
+  ]) {
+    const got = cityFromSlug(slugPath, title);
+    if (got === want) pass(`cityFromSlug starts on a whole word: ${slugPath}`);
+    else fail(`cityFromSlug whole word start: ${slugPath} gave ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  }
+
   if (cityFromSlug('/job/Massy-Ing%C3%A9nieur-Commercial-91743/1351400755/', 'Ingénieur Commercial') === 'Massy') {
     pass('cityFromSlug handles accented (unicode) titles');
   } else {
@@ -512,11 +578,12 @@ try {
       const rmkCtx = (c) => ({ sleep: async () => {}, fetchText: async (u) => { c.n++; return tilePage(Number(new URL(u).searchParams.get('startrow'))); } });
       warns.length = 0; calls = { n: 0 };
       jobs = await sf.fetch({ name: 'RmkCo', careers_url: 'https://jobs.rmkco.example' }, rmkCtx(calls));
-      if (jobs.length === 1000 && calls.n === 40 && warns.length === 1 && /RmkCo truncated at max_pages=40, max_jobs=1000/.test(warns[0])) pass('successfactors RMK default cap warns when still receiving new postings');
+      // 40 tile pages and the /search/ page, which lists no locale here.
+      if (jobs.length === 1000 && calls.n === 41 && warns.length === 1 && /RmkCo truncated at max_pages=40, max_jobs=1000/.test(warns[0])) pass('successfactors RMK default cap warns when still receiving new postings');
       else fail(`successfactors RMK default cap wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
       warns.length = 0; calls = { n: 0 };
       jobs = await sf.fetch({ name: 'RmkCo', careers_url: 'https://jobs.rmkco.example', max_pages: 60, max_jobs: 1500 }, rmkCtx(calls));
-      if (jobs.length === 1500 && calls.n === 60 && warns.length === 1) pass('successfactors RMK opt-in raises the cap (and still warns when the new cap is hit)');
+      if (jobs.length === 1500 && calls.n === 61 && warns.length === 1) pass('successfactors RMK opt-in raises the cap (and still warns when the new cap is hit)');
       else fail(`successfactors RMK opt-in wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
       // A lower CSB max_pages still applies alongside a raised max_jobs; a probe (ctx.maxPages) stays at one page without a warning.
       warns.length = 0; calls = { n: 0 };
@@ -586,7 +653,7 @@ try {
       // RMK walks by source rows: a malformed tile neither ends the walk nor shifts the next offset.
       const asked = [];
       const bad2 = (id) => `<li class="job-tile job-id-${id}"><a data-url="/job/x/${id}/" href="#"></a></li>`;
-      jobs = await sf.fetch({ name: 'Malformed', careers_url: 'https://jobs.malformed.example' }, { sleep: async () => {}, fetchText: async (u) => { const r = Number(new URL(u).searchParams.get('startrow')); asked.push(r); if (r === 0) return bad2(9001) + bad2(9002); if (r === 2) return tilePage(100).split('</li>').slice(0, 5).join('</li>') + '</li>'; return ''; } });
+      jobs = await sf.fetch({ name: 'Malformed', careers_url: 'https://jobs.malformed.example' }, { sleep: async () => {}, fetchText: async (u) => { if (!/tile-search/.test(u)) return ''; const r = Number(new URL(u).searchParams.get('startrow')); asked.push(r); if (r === 0) return bad2(9001) + bad2(9002); if (r === 2) return tilePage(100).split('</li>').slice(0, 5).join('</li>') + '</li>'; return ''; } });
       if (asked.join() === '0,2,7' && jobs.length === 5) pass('successfactors RMK advances by source rows and walks past a page of malformed tiles');
       else fail(`successfactors RMK malformed-tile walk wrong: asked=${asked.join()} jobs=${jobs.length}`);
       // RMK board that ends naturally: no warning.
@@ -594,6 +661,99 @@ try {
       jobs = await sf.fetch({ name: 'SmallCo', careers_url: 'https://jobs.smallco.example' }, { sleep: async () => {}, fetchText: async (u) => (new URL(u).searchParams.get('startrow') === '0' ? tilePage(0) : '') });
       if (jobs.length === 25 && warns.length === 0) pass('successfactors RMK board that ends before the cap does not warn');
       else fail(`successfactors RMK natural end wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}`);
+
+      // RMK locales: the default read returns only the default-locale set, so every
+      // locale the /search/ switcher lists is read too, and postings are deduped by id.
+      // `sets` maps a locale (or '' for no locale param) to the tile ids it lists.
+      const idTiles = (ids) => ids.map((id) => `<li class="job-tile job-id-${id}"><a data-url="/job/x/${id}/" class="jobTitle-link" href="#">Role ${id}</a></li>`).join('');
+      const range = (from, n) => Array.from({ length: n }, (_, i) => from + i);
+      const localeCtx = (sets, switcher, log, { failLocale = null } = {}) => ({
+        sleep: async () => {},
+        fetchText: async (u) => {
+          log.push(u);
+          if (!/tile-search/.test(u)) {
+            if (switcher === null) throw new Error('search page down');
+            return switcher.map((l) => `<a href="/search/?q=&amp;startrow=0&amp;locale=${l}">${l}</a>`).join('');
+          }
+          const p = new URL(u).searchParams;
+          const loc = p.get('locale') || '';
+          if (loc && loc === failLocale) throw new Error('locale down');
+          const ids = sets[loc] || [];
+          const r = Number(p.get('startrow'));
+          return idTiles(ids.slice(r, r + 25));
+        },
+      });
+      const tileReads = (log, loc) => log.filter((u) => /tile-search/.test(u) && (new URL(u).searchParams.get('locale') || '') === loc).length;
+
+      // Partitioned tenant: the default set equals en_US, and de_DE and fr_FR list other postings.
+      warns.length = 0;
+      let log = [];
+      const partitioned = { '': range(1, 30), en_US: range(1, 30), de_DE: range(101, 10), fr_FR: range(201, 3) };
+      jobs = await sf.fetch({ name: 'Partitioned', careers_url: 'https://jobs.partitioned.example' }, localeCtx(partitioned, ['fr_FR', 'en_US', 'de_DE'], log));
+      const urls = jobs.map((j) => j.url);
+      if (jobs.length === 43 && new Set(urls).size === 43 && urls.every((u) => !/locale=/.test(u)) && urls[0] === 'https://jobs.partitioned.example/job/x/1/' && warns.length === 0
+        && log.some((u) => /\/search\/$/.test(u)) && tileReads(log, 'de_DE') > 0 && tileReads(log, 'fr_FR') > 0) pass('successfactors RMK reads every advertised locale and adds the postings missing from the default set');
+      else fail(`successfactors RMK partitioned locales wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}, log=${log.join(' ')}`);
+
+      // Shared tenant: every locale lists the same postings, so nothing is added and nothing warns.
+      warns.length = 0; log = [];
+      const shared = { '': range(1, 30), de_DE: range(1, 30), en_US: range(1, 30) };
+      jobs = await sf.fetch({ name: 'Shared', careers_url: 'https://jobs.shared.example' }, localeCtx(shared, ['de_DE', 'en_US'], log));
+      if (jobs.length === 30 && warns.length === 0 && !jobs.truncated) pass('successfactors RMK adds nothing on a tenant whose locales list the same postings');
+      else fail(`successfactors RMK shared locales wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}`);
+
+      // Locale discovery fails: the default set is returned, marked partial, with a warning.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'NoSwitcher', careers_url: 'https://jobs.noswitcher.example' }, localeCtx(partitioned, null, log));
+      if (jobs.length === 30 && jobs.truncated?.reason === 'fetch-error' && warns.length === 1 && /locale list not read/.test(warns[0]) && log.filter((u) => /locale=/.test(u)).length === 0) pass('successfactors RMK returns the default set marked partial when locale discovery fails');
+      else fail(`successfactors RMK discovery failure wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // One locale read fails: the postings read so far stay, the next locales are still read, and the result is marked partial.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'OneDown', careers_url: 'https://jobs.onedown.example' }, localeCtx(partitioned, ['de_DE', 'fr_FR'], log, { failLocale: 'de_DE' }));
+      if (jobs.length === 33 && jobs.truncated?.reason === 'fetch-error' && warns.length === 1 && /de_DE failed/.test(warns[0])) pass('successfactors RMK keeps the other locales when one locale read fails, warns and marks the result partial');
+      else fail(`successfactors RMK failing locale wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // A cap and a failed locale in one run: both are warned about, and the failure sets the marker.
+      warns.length = 0; log = [];
+      // de_DE is read first (priority order) and fails; fr_FR then passes max_jobs.
+      jobs = await sf.fetch({ name: 'CapAndFail', careers_url: 'https://jobs.capandfail.example', max_jobs: 32 }, localeCtx(partitioned, ['fr_FR', 'de_DE'], log, { failLocale: 'de_DE' }));
+      if (jobs.length === 32 && warns.length === 2 && warns.some((w) => /truncated/.test(w)) && warns.some((w) => /de_DE failed/.test(w)) && jobs.truncated?.reason === 'fetch-error') pass('successfactors RMK reports a failed locale next to a cap');
+      else fail(`successfactors RMK cap plus failure wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // More locales than the 16-locale limit: the first 16 are read, and the rest are named and mark the result partial.
+      warns.length = 0; log = [];
+      const many = Array.from({ length: 18 }, (_, i) => `x${String.fromCharCode(97 + i)}_XX`);
+      jobs = await sf.fetch({ name: 'ManyLocales', careers_url: 'https://jobs.manylocales.example' }, localeCtx({ '': range(1, 5) }, many, log));
+      const localeReads = new Set(log.map((u) => new URL(u).searchParams.get('locale')).filter(Boolean));
+      if (localeReads.size === 16 && jobs.truncated?.reason === 'fetch-error' && warns.length === 1 && /over the 16-locale limit: xq_XX, xr_XX/.test(warns[0])) pass('successfactors RMK names the locales over the 16-locale limit and marks the result partial');
+      else fail(`successfactors RMK locale limit wrong: ${localeReads.size} locales read, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // max_jobs bounds the whole board: once reached, later locales are not read, and the warning names them.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'JobCap', careers_url: 'https://jobs.jobcap.example', max_jobs: 35 }, localeCtx(partitioned, ['de_DE', 'fr_FR'], log));
+      if (jobs.length === 35 && tileReads(log, 'fr_FR') === 0 && warns.length === 1 && /locales not read: fr_FR/.test(warns[0]) && jobs.truncated?.reason === 'job-cap') pass('successfactors RMK stops at max_jobs across locales and names the locales it did not read');
+      else fail(`successfactors RMK cross-locale job cap wrong: ${jobs.length} jobs, warns=${JSON.stringify(warns)}, log=${log.join(' ')}`);
+
+      // A default read that ends exactly at max_jobs on a short page reads no locale, but names the locales it skipped.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'FullDefault', careers_url: 'https://jobs.fulldefault.example', max_jobs: 30 }, localeCtx(partitioned, ['de_DE'], log));
+      if (jobs.length === 30 && tileReads(log, 'de_DE') === 0 && warns.length === 1 && /locales not read: de_DE/.test(warns[0]) && jobs.truncated?.reason === 'job-cap') pass('successfactors RMK names the locales it skipped when the default read reaches max_jobs');
+      else fail(`successfactors RMK default at max_jobs wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // The marker follows the cap that stopped a read, not the final count: the default read
+      // stops at the 40-page cap, then de_DE (a full page with one new posting, then a short page
+      // with two) ends on its own exactly at max_jobs.
+      warns.length = 0; log = [];
+      jobs = await sf.fetch({ name: 'PageThenEnd', careers_url: 'https://jobs.pagethenend.example', max_jobs: 1003 }, localeCtx({ '': range(1, 1010), de_DE: [...range(1, 24), ...range(2001, 3)] }, ['de_DE'], log));
+      if (jobs.length === 1003 && tileReads(log, '') === 40 && tileReads(log, 'de_DE') === 2 && warns.length === 1 && !/de_DE/.test(warns[0]) && jobs.truncated?.reason === 'page-cap') pass('successfactors RMK marks a page cap even when a later locale ends exactly at max_jobs');
+      else fail(`successfactors RMK page cap then max_jobs wrong: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, warns=${JSON.stringify(warns)}`);
+
+      // A bounded probe reads one page and no locale.
+      log = [];
+      await sf.fetch({ name: 'Probe', careers_url: 'https://jobs.probe.example' }, { ...localeCtx(partitioned, ['de_DE'], log), maxPages: 1 });
+      if (log.length === 1) pass('successfactors RMK probe reads no locale');
+      else fail(`successfactors RMK probe read locales: ${log.join(' ')}`);
     } finally {
       console.error = origErr;
     }

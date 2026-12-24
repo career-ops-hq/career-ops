@@ -27,6 +27,21 @@
 
 <p align="center"><a href="https://career-ops.org/de/docs?utm_source=readme&utm_content=de">Vollständige Dokumentation auf Deutsch: career-ops.org/de/docs</a></p>
 
+<details>
+<summary><strong>Neu in 2.0 · die career-ops Map.</strong> Dein Scan kann jetzt Millionen von Stellenanzeigen von Zehntausenden Unternehmen durchsuchen. <em>Ansehen (33&nbsp;s)</em></summary>
+<br>
+
+https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
+
+<p align="center">
+<strong>Such mit uns allen.</strong> Die Map entsteht aus <a href="employers/">einem Register</a>, in das alle Unternehmen eintragen können: <a href="https://career-ops.org/map">über die Website</a> oder <a href="employers/README.md">per Pull Request</a>. Jedes Unternehmen wird geprüft, bevor es aufgenommen&nbsp;wird.<br>
+<strong>Weniger Tokens.</strong> Die Stellen der Map erreichen dich über das Scan-Skript, nicht dadurch, dass dein Agent das Web&nbsp;durchsucht.<br>
+<strong>Dein Lebenslauf wird nie an die Map&nbsp;gesendet.</strong>
+</p>
+
+<p align="center">So bekommst du sie: <a href="#schnellstart">installiere career-ops weiter unten</a> und sag ja, wenn dein erster Scan fragt. · <a href="https://career-ops.org/map">Erkunde die Map in deinem&nbsp;Browser</a></p>
+</details>
+
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
 <p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;Erstellt von <a href="https://github.com/santifer"><strong>@santifer</strong></a>, mit&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.de.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.de.md#builders">900+ Mitwirkenden</a></p>
@@ -156,7 +171,7 @@ Füge eine Stelle ein. Es sagt dir, ob sich der Abend lohnt.
 - **Nichts für dich?** Es bewertet die Stelle gegen deinen echten Lebenslauf und rät dir bei schwacher Passung ab. Du kannst es überstimmen.
 - **Lohnt es sich?** Es entwirft Lebenslauf, Anschreiben und Antworten. Du liest sie. Du schickst sie ab.
 - **Mit wem rede ich?** Es findet die Person und entwirft die Nachricht. Abschicken tut es sie nie.
-- **Wo landet das alles?** Jede Bewerbung bleibt auf deinem Rechner. Zu uns wird nichts hochgeladen.
+- **Wo landet das alles?** Dein Lebenslauf verlässt deinen Rechner nie, außer zum KI-Anbieter deiner Wahl und zu den Arbeitgebern, bei denen du dich bewirbst. Nichts über dich wird ohne dein Ja geteilt. Details in [Was deinen Rechner verlässt](#was-deinen-rechner-verlässt).
 - **Was sollte ich lernen?** Nach einer Serie von Absagen benennt es die Lücke.
 
 Die ersten Durchläufe sind holprig. Es kennt dich noch nicht. Sprich mit ihm: dein Lebenslauf, was du willst, was du ablehnst. Stell es dir wie die erste Woche eines Recruiters vor.
@@ -167,10 +182,32 @@ Beim ersten Start fragt es das alles im Chat ab. Nichts von Hand zu konfiguriere
 
 - **Eine Bewerbung automatisch absenden.** Es entwirft die Antwort für jedes Feld; du prüfst und klickst auf Absenden. Das Skript sendet nie einen POST (`prepare-application.mjs`).
 - **Eine E-Mail senden.** Nur Entwürfe. Nirgendwo in diesem Code gibt es einen Mailversand.
-- **Nach Hause funken.** Keine Telemetrie, kein Backend von uns. Dein Lebenslauf geht von deinem Rechner zum KI-Anbieter deiner Wahl, und nirgendwo sonst. Das einzige öffentliche Register ist dieses Repository: `HIRED.md` und seine Issues.
+- **Etwas über dich ohne dein Ja teilen.** Dein Lebenslauf und dein Profil gehen von deinem Rechner zum KI-Anbieter deiner Wahl und zu den Arbeitgebern, bei denen du dich bewirbst, und nirgendwo sonst. Ob du die gemeinsame Karte durchsuchst, entscheidest du: Es fragt vorher, sendet nur deine Suchfilter, und du kannst es mit `index: off` abschalten. Das einzige öffentliche Register ist dieses Repository: `HIRED.md` und seine Issues.
 - **Dich zu Bewerbungen unter 4,0/5 drängen.** Es rät dir davon ab. Du kannst dich darüber hinwegsetzen, und es sagt es dir.
 
 Es formuliert deinen Lebenslauf um; es darf ihn nie erfinden. Eine Prüfung im Code stoppt ein PDF, dessen Zahlen oder Fakten weder in deinem Lebenslauf noch in deinem `article-digest.md` stehen, kann aber noch nicht jede Umformulierung beurteilen. Lies jeden Lebenslauf, bevor du ihn abschickst. Details in den [FAQ](#faq).
+
+## Die career-ops Map
+
+Die gemeinsame Karte, wer gerade einstellt, gebaut von den Menschen, die suchen. Millionen von Stellenanzeigen aus den Jobbörsen von Zehntausenden Unternehmen. Jede Stelle verlinkt auf die Originalanzeige. Kostenlos, ohne Konto.
+
+- **Such mit uns allen.** Beim ersten Scan fragt career-ops: „Auch die career-ops Map durchsuchen? Gesendet werden nur deine Suchfilter, nie dein Lebenslauf.“ Mit der Map schaut dein Scan über die Unternehmen auf deiner Liste hinaus. Siehe [Was deinen Rechner verlässt](#was-deinen-rechner-verlässt).
+- **Weniger Tokens.** Die Stellen der Map erreichen dich über das Scan-Skript, nicht dadurch, dass dein Agent das Web durchsucht.
+- **Wähle Unternehmen für deine eigene Liste.** `node employers-pick.mjs --name telefonica` zeigt die passenden Jobbörsen im Register, das mit career-ops kommt. Mit `--write` landen sie in deiner `portals.yml`. Es nutzt kein Netzwerk und keine KI.
+- **Gebaut aus einem offenen Register.** Die Map entsteht aus [einem Register](employers/), in das alle Unternehmen eintragen können: [über die Website](https://career-ops.org/map) oder [per Pull Request](employers/README.md). Jedes Unternehmen wird geprüft, bevor es aufgenommen wird.
+
+Sieh sie dir an unter [career-ops.org/map](https://career-ops.org/map).
+
+## Was deinen Rechner verlässt
+
+- **An den KI-Anbieter deiner Wahl:** alles, was du ihn lesen lässt, auch deinen Lebenslauf. Es gilt seine Datenschutzerklärung.
+- **An die gemeinsame Karte, nur wenn du ja sagst:** career-ops fragt, bevor es die Karte zum ersten Mal durchsucht (oder du setzt `index: on`). Danach sendet jeder Scan deine Suchfilter: die Wörter in deinem Titelfilter und, wo du sie gesetzt hast, Arbeitsmodell, Anstellungsart und Land, dazu das Datum, ab dem gesucht wird. Nie deinen Lebenslauf, dein Profil oder deine Bewerbungen. Der Server speichert den Text deiner Suche nicht. Um Nutzungslimits durchzusetzen, zählt er Anfragen pro Adresse unter einem zufälligen Fingerabdruck, der sich jeden Tag ändert; die Zählungen werden jeden Tag gelöscht. Wenn du die Karte nutzt, prüft `doctor` auch, ob der Server erreichbar ist. Setze `index: off`, um aufzuhören; führe `node scan.mjs --index-debug` aus, um die genauen Anfragen auszugeben, ohne sie zu senden.
+- **An career-ops.org, nur wenn du Unternehmen teilst:** Nach einem Scan mit der Map fragt career-ops dich vielleicht, ob du die Jobbörsen teilen willst, die du verfolgst und die das Register noch nicht hat (höchstens einmal im Monat). Wenn du ja sagst, liest es zuerst eine Seite jeder Jobbörse, um zu prüfen, ob dort Stellen stehen, und sendet dann die Adresse jeder Jobbörse an career-ops.org, und sonst nichts: weder deinen Namen noch deinen Lebenslauf noch deine Suche. Wie jede Website sieht sie deine IP-Adresse, wenn du dich verbindest. Wenn das fehlschlägt, kannst du stattdessen einen öffentlichen Pull Request öffnen: Dort steht dein Benutzername öffentlich neben den Unternehmen, die du hinzufügst, und der Commit trägt den Namen und die E-Mail-Adresse, die dein GitHub-Konto verwendet. Siehe [Share a company you know](employers/README.md#share-a-company-you-know).
+- **Wenn du dich bewirbst:** Was du in das Formular des Arbeitgebers einträgst, geht an diesen Arbeitgeber. Du klickst auf Absenden.
+- **An Jobbörsen und andere Dienste:** die Anfragen, die für das nötig sind, worum du bittest, direkt von deinem Rechner gesendet, einschließlich jedes Plugins, das du einschaltest. Die Web-App holt Firmenlogos von Google: Google erhält die Domain, die career-ops für dieses Unternehmen hat oder vermutet (es kann mehr als eine ausprobieren), und wie bei jeder Anfrage deine IP-Adresse. Sie fragt außerdem GitHub, ob es eine neue Version gibt, und deren Installation lädt Pakete von npm und einen Browser für Playwright herunter. Im Entwicklungsmodus prüft Next.js außerdem bei npm seine eigene neueste Version.
+- **An uns sonst nichts.** Keine Analytics im Tool, kein Konto. Wenn du einen Link zu career-ops.org öffnest, ist das ein normaler Webseitenbesuch, und die Seite hat ihre eigene Analytics.
+
+Wer den Server betreibt und wie lange er was aufbewahrt: [Datenschutzhinweis](https://career-ops.org/privacy#index-server).
 
 ## Features
 
@@ -192,7 +229,7 @@ Es formuliert deinen Lebenslauf um; es darf ihn nie erfinden. Eine Prüfung im C
 | **Interview Story Bank** | Sammelt STAR+Reflection-Geschichten über Bewertungen hinweg: 5-10 Master-Stories, die du an die Behavioral Questions anpassen kannst, die dir gestellt werden |
 | **Verhandlungsskripte**  | Frameworks für Gehaltsverhandlungen, Pushback gegen geografische Abschläge, Hebel durch konkurrierende Angebote                          |
 | **Bewerbungs-E-Mail-Entwürfe** | Formelle E-Mails an Recruiter:innen, für Empfehlungen oder Initiativbewerbungen aus einem Report oder einer eingefügten Stellenbeschreibung, mit Betreff, Anhang-Checkliste, belegten Fit-Punkten und einem Kontaktblock aus deinem Profil. Nur Entwürfe: career-ops sendet, reicht ein oder klickt nie etwas. |
-| **Portal-Scanner**       | 100+ vorkonfigurierte Unternehmen (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) plus eigene Websuche-Queries über Ashby, Greenhouse, Lever, Wellfound |
+| **Portal-Scanner**       | Kommt mit einem Register von 50.000+ Unternehmen: Die career-ops Map (Opt-in) durchsucht für dich Stellenanzeigen dieser Unternehmen, und `employers-pick` fügt jedes davon deiner eigenen Liste hinzu, die mit 180+ vorkonfigurierten startet (Anthropic, OpenAI, ElevenLabs, Retool, n8n...) plus eigene Websuche-Queries über Ashby, Greenhouse, Lever, Wellfound |
 | **Finanzierte Unternehmen entdecken** | Der Befehl `company:funded` (erst prüfen, dann handeln) zeigt kürzlich finanzierte Unternehmen und Quellendiagnosen aus strukturierten öffentlichen Feeds, ohne deine Daten anzufassen |
 | **Batch-Verarbeitung**   | Parallele Bewertung mit headless CLI-Workern (`claude -p` / `opencode run`)                                                             |
 | **Dashboard TUI**        | Terminal-UI zum Durchsuchen, Filtern und Sortieren deiner Pipeline                                                                       |
@@ -398,7 +435,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 
 ## Vorkonfigurierte Portale
 
-Der Scanner kommt mit **100+ Unternehmen**, die sofort gescannt werden können, und **35+ Suchanfragen** über die großen Jobbörsen. Kopiere `templates/portals.example.yml` nach `portals.yml` und füge deine eigenen hinzu:
+career-ops kommt mit einem Register von **50.000+ Unternehmen**. Die career-ops Map (Opt-in) durchsucht für dich Stellenanzeigen dieser Unternehmen; mit `employers-pick` fügst du jedes davon deiner eigenen Liste hinzu. Deine Liste startet mit **180+ Unternehmen** und **40+ Suchanfragen** über die großen Jobbörsen. Kopiere `templates/portals.example.yml` nach `portals.yml` und füge deine eigenen hinzu:
 
 **AI Labs:** Anthropic, OpenAI, Mistral, Cohere, LangChain, Pinecone
 **Voice AI:** ElevenLabs, PolyAI, Parloa, Hume AI, Deepgram, Vapi, Bland AI
@@ -582,7 +619,7 @@ Wikidata: [Santiago Fernández de Valderrama Aparicio](https://www.wikidata.org/
 
 **career-ops ist ein lokales Open-Source-Tool, KEIN gehosteter Service.** Mit der Nutzung dieser Software erkennst du an:
 
-1. **Du kontrollierst deine Daten.** Dein Lebenslauf, deine Kontaktdaten und persönlichen Daten bleiben auf deinem Rechner und werden direkt an den KI-Anbieter gesendet, den du auswählst (Anthropic, OpenAI usw.). Wir sammeln, speichern oder sehen keine deiner Daten.
+1. **Du kontrollierst deine Daten.** Dein Lebenslauf, deine Kontaktdaten und persönlichen Daten bleiben auf deinem Rechner und werden direkt an den KI-Anbieter gesendet, den du auswählst (Anthropic, OpenAI usw.), und an die Arbeitgeber, bei denen du dich bewirbst. Wir sammeln und speichern sie nicht. Wenn du dich entscheidest, die career-ops Map zu durchsuchen, erhält ihr Server deine Suchfilter, nie deinen Lebenslauf: siehe [Was deinen Rechner verlässt](#was-deinen-rechner-verlässt).
 2. **Du kontrollierst die KI.** Die Standard-Prompts weisen die KI an, Bewerbungen nicht automatisch abzusenden, aber KI-Modelle können sich unvorhersehbar verhalten. Wenn du die Prompts änderst oder andere Modelle nutzt, tust du das auf eigenes Risiko. **Prüfe KI-generierte Inhalte immer auf Richtigkeit, bevor du sie absendest.**
 3. **Du hältst dich an die AGB Dritter.** Du musst dieses Tool im Einklang mit den Nutzungsbedingungen der Karriereportale verwenden, mit denen du interagierst (Greenhouse, Lever, Workday, LinkedIn usw.). Nutze dieses Tool nicht, um Arbeitgeber zu spammen oder ATS-Systeme zu überlasten.
 4. **Keine Garantien.** Bewertungen sind Empfehlungen, keine Wahrheit. KI-Modelle können Kenntnisse oder Erfahrungen halluzinieren. Die Autor:innen haften nicht für Beschäftigungsergebnisse, abgelehnte Bewerbungen, Kontosperren oder andere Folgen.

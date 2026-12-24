@@ -57,6 +57,11 @@ function runMerge(env, args = []) {
   };
   delete childEnv.CAREER_OPS_DATA_DIR;
   delete childEnv.CAREER_OPS_CODE_ROOT;
+  // The shipped aggregator list decides whether a pair is one posting on two
+  // boards; a developer's override without a board these cases name splits them.
+  delete childEnv.CAREER_OPS_AGGREGATOR_DOMAINS;
+  // CSV-import mode turns off the fuzzy company+title tier these cases test.
+  delete childEnv.CAREER_OPS_MERGE_CSV_IMPORT;
   return execFileSync('node', [MERGE, '--allow-headerless', ...args], { encoding: 'utf-8', env: childEnv });
 }
 function trackerRows(env) {
@@ -439,6 +444,35 @@ ok('one Greenhouse posting on boards. and job-boards.greenhouse.io stays ONE row
   assertMerged(rows, 'one Greenhouse id on its old and current board host');
 });
 
+ok('one posting with and without a channel param stays ONE row', () => {
+  const WD = 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote-USA/Director-of-Marketing_R7001';
+  assertMerged(mergeTwoWithUrls(WD, `${WD}?source=LinkedIn`), 'a Workday posting with ?source=LinkedIn');
+  const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  assertMerged(mergeTwoWithUrls(LV, `${LV}?lever-source%5B%5D=LinkedIn`), 'a Lever posting with lever-source[]');
+  const IC = 'https://careers-acme.icims.com/jobs/7001/director-of-marketing/job';
+  assertMerged(mergeTwoWithUrls(IC, `${IC}?in_iframe=1`), 'an iCIMS posting with ?in_iframe=1');
+  const AB = 'https://jobs.ashbyhq.com/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+  assertMerged(mergeTwoWithUrls(AB, `${AB}?utm_source=x&source=LinkedIn`), 'an Ashby posting with a source param');
+  assert.equal(mergeTwoWithUrls(WD, `${WD.replace('R7001', 'R7002')}?source=LinkedIn`).length, 2,
+    'another Workday requisition with a channel param is still a second row');
+});
+
+ok('a re-evaluation of the same report updates the row across a channel param', () => {
+  const env = makeEnv();
+  try {
+    const LV = 'https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902';
+    writeTracker(env, [
+      `| 1 | 2026-06-01 | Acme | Director of Marketing | 4.0/5 | Applied | ❌ | [1](reports/1-acme.md) | n | ${LV} |`,
+    ]);
+    addTsv(env, '1-acme.tsv', ['1', '2026-06-03', 'Acme', 'Director of Marketing', 'Evaluated', '4.1/5', '❌',
+      '[1](reports/1-acme.md)', 're-eval', `${LV}?lever-source=LinkedIn`]);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 1, `expected the row to be UPDATED through the report number, got ${rows.length} rows`);
+    assert.ok(rows[0].includes('4.1/5'), 're-eval score written through');
+  } finally { cleanup(env); }
+});
+
 ok('a re-evaluation of the same report updates the row across two spellings of one posting', () => {
   const env = makeEnv();
   try {
@@ -819,6 +853,17 @@ ok('two Jobicy job ids stay TWO rows; one id stays ONE row (#4469)', () => {
     'https://www.jobicy.com/jobs/161691-director-of-marketing/'), 'same feed id');
 });
 
+ok('two builtin.com job ids stay TWO rows; one id stays ONE row', () => {
+  // The national site puts the job id last, as the city sites do. Before it had
+  // an id rule, two requisitions at one title folded into one tracker row.
+  assert.equal(mergeTwoWithUrls(
+    'https://builtin.com/job/senior-customer-success-manager/3300392',
+    'https://builtin.com/job/senior-customer-success-manager/3300417').length, 2, 'two job ids are two postings');
+  assertMerged(mergeTwoWithUrls(
+    'https://builtin.com/job/senior-customer-success-manager/3300417',
+    'https://www.builtin.com/job/senior-customer-success-manager/3300417/'), 'same job id');
+});
+
 ok('KNOWN LIMITATION: an unmapped aggregator id shape over-merges two requisitions', () => {
   // This pins today's behaviour; it does not endorse it. JV_1 and JV_2 are two
   // DIFFERENT listings, and with no extractable id they fold into ONE row — the
@@ -945,4 +990,61 @@ ok('the merge ignores a batch-state inherited from the environment', () => {
     rmSync(canary, { force: true });
     cleanup(env);
   }
+});
+
+// #9097: normalizeUrl drops a fragment that is not a recognized posting
+// route, so two hash-routed postings on one board key to the same host root.
+// Pass 0 read that shared key as one posting, and a new evaluation renamed and
+// relinked the existing row, Applied included, to a different job. A key that
+// lost a fragment, or is an index page, now needs the role to agree as well.
+const roleCell = (row) => row.split('|').map(s => s.trim())[4];
+const statusCell = (row) => row.split('|').map(s => s.trim())[6];
+const reportCell = (row) => row.split('|').map(s => s.trim())[8];
+
+ok('#9097: two SPA postings on one host root with different roles stay two rows', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Director of Platform Engineering | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#/position/101 |',
+    ]);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-25', 'Acme', 'Senior Data Scientist', 'Evaluated', '3.6/5', '❌',
+      '[2](reports/2-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/#/position/202']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+    const applied = rowNumbered(rows, 1);
+    assert.equal(roleCell(applied), 'Director of Platform Engineering', 'the Applied row keeps its role');
+    assert.equal(statusCell(applied), 'Applied', 'the Applied row keeps its status');
+    assert.equal(reportCell(applied), '[1](reports/1-acme-2026-06-01.md)', 'the Applied row keeps its report link');
+  } finally { cleanup(env); }
+});
+
+ok('#9097: a re-evaluation of the same SPA posting still updates its row', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Director of Platform Engineering | 4.3/5 | Evaluated | ❌ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/#/position/101 |',
+    ]);
+    addTsv(env, '9-acme.tsv', ['9', '2026-06-25', 'Acme', 'Director of Platform Engineering', 'Evaluated', '4.5/5', '❌',
+      '[9](reports/9-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/#/position/101']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 1, `expected 1 row, got ${rows.length}`);
+    assert.match(rows[0], /4\.5\/5/, 'the row took the new score');
+  } finally { cleanup(env); }
+});
+
+ok('#9097: two roles linked to the same careers index page stay two rows', () => {
+  const env = makeEnv();
+  try {
+    writeTracker(env, [
+      '| 1 | 2026-06-01 | Acme | Director of Platform Engineering | 4.3/5 | Applied | ✅ | [1](reports/1-acme-2026-06-01.md) | n | https://careers.acme.example/ |',
+    ]);
+    addTsv(env, '2-acme.tsv', ['2', '2026-06-25', 'Acme', 'Senior Data Scientist', 'Evaluated', '3.6/5', '❌',
+      '[2](reports/2-acme-2026-06-25.md)', 'n', 'https://careers.acme.example/']);
+    runMerge(env);
+    const rows = trackerRows(env);
+    assert.equal(rows.length, 2, `expected 2 rows, got ${rows.length}`);
+    assert.equal(roleCell(rowNumbered(rows, 1)), 'Director of Platform Engineering', 'the Applied row keeps its role');
+  } finally { cleanup(env); }
 });

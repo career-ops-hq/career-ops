@@ -17,12 +17,12 @@ import { slugify } from "./pdf-paths.mjs";
 import { setInboxSkip } from "./inbox-skip.mjs";
 import { isJdRef } from "./jd-source.mjs";
 import { parseEvaluationOptions } from "./evaluation-options.mjs";
-import { machineSummarySection } from "./machine-summary-section.mjs";
+import { summaryText } from "./machine-summary-section.mjs";
+import { loadMachineSummary } from "./machine-summary.mjs";
 import { classifyEvaluationGate, evaluationGateConflictsWithReport } from "./evaluation-gate.mjs";
 import { APPLY_LINE } from "./report-sections.mjs";
 
 const ISO_DATE_RE = /^20\d{2}-\d{2}-\d{2}$/;
-const YAML_FENCE = /^##\s*Machine Summary\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)\n```/i;
 const TITLE_RE = /^#\s+Evaluation:\s+(.+?)\s+(?:—|--|–|-)\s+(.+)$/m;
 
 /**
@@ -80,26 +80,6 @@ export function evaluationOutcomeEvent(outcome, { tokens, costUsd } = {}) {
 }
 
 /**
- * Read a YAML scalar from a Machine Summary fence. Quoted or bare; `null` / `~`
- * / empty → null. Does not parse nested maps — company/role/score/via are
- * top-level scalars in batch/batch-prompt.md.
- *
- * @param {string} block
- * @param {string} key
- * @returns {string|null}
- */
-export function yamlScalar(block, key) {
-  const m = String(block ?? "").match(new RegExp(`^${key}:\\s*(.*)$`, "m"));
-  if (!m) return null;
-  let v = m[1].trim();
-  if (!v || v === "null" || v === "~") return null;
-  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-    v = v.slice(1, -1);
-  }
-  return v.trim() || null;
-}
-
-/**
  * Score as the tracker writes it (`X.X/5`). Null unless the value is a finite
  * number in 0..5. A trailing `/5` does not skip that range check.
  * @param {string|null} raw
@@ -137,12 +117,12 @@ function tsvUnsafe(value) {
 }
 
 export function parseReportMeta(markdown) {
-  const fence = machineSummarySection(markdown).match(YAML_FENCE)?.[1] ?? "";
+  const summary = loadMachineSummary(markdown) ?? {};
   const title = String(markdown ?? "").match(TITLE_RE);
-  const company = yamlScalar(fence, "company") || title?.[1]?.trim() || null;
-  const role = yamlScalar(fence, "role") || title?.[2]?.trim() || null;
-  const score = formatScore(yamlScalar(fence, "score"));
-  const via = yamlScalar(fence, "via");
+  const company = summaryText(summary.company) || title?.[1]?.trim() || null;
+  const role = summaryText(summary.role) || title?.[2]?.trim() || null;
+  const score = formatScore(summaryText(summary.score));
+  const via = summaryText(summary.via);
   if (!company || !role) {
     return { ok: false, error: "The report's Machine Summary is missing company or role, so the tracker row cannot be built." };
   }
@@ -357,6 +337,20 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   if (held) return held;
   const warnings = [];
   if (merged.stderr) warnings.push(merged.stderr);
+  // merge-tracker.mjs exits 0 when it skips an addition it will not merge
+  // (a report number batch-state.tsv marks failed, a row it cannot parse),
+  // and it leaves that file in batch/tracker-additions/ for a re-run. Its
+  // warning is in merged.stderr above. The addition is the tracker's record
+  // of this evaluation, so while it is still waiting, the discovery is not
+  // done: leave its inbox checkbox open.
+  if (fs.existsSync(tsvPath)) {
+    warnings.push(
+      `Report ${num} was saved, but merge-tracker.mjs did not add it to the tracker: `
+      + `batch/tracker-additions/${path.basename(tsvPath)} is still waiting${merged.stderr ? " (see the warning above)" : ""}. `
+      + "The inbox item was left open.",
+    );
+    return { ok: true, num, reportFile, warnings };
+  }
   // Complete the discovery only after the report and tracker row were saved.
   // A direct URL evaluation may have no inbox entry. Failure here must not
   // turn a saved evaluation into a failed one; readInbox also reconciles

@@ -40,6 +40,7 @@ import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils
 import { buildBudgetedPrompt } from './lib/context-budget.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
 import { assertLlmRequestAllowed } from './lib/llm-outbound.mjs';
+import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import {
   isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
@@ -207,6 +208,11 @@ if (!jdText) {
   process.exit(1);
 }
 
+// Posting integrity gate (#46): the model reads the guard's cleaned text, never
+// the raw posting, and gets the guard's findings as Block G input.
+const posting = guardPosting(jdText);
+jdText = posting.clean;
+
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`
 // satisfies a prefix test and merge-tracker.mjs:697 would then classify it as
@@ -349,6 +355,16 @@ if (budgetReport.compressed) {
   console.log(`📊  Token budget: ${budgetReport.totalTokens} tokens (within ${budgetReport.budget} limit)`);
 }
 
+// An over-budget prompt is a request Ollama truncates: the report comes back
+// short or missing blocks, and it reads as a bad model rather than a bad
+// setting. Stop before the chat request and name the setting that would fit.
+// numCtx is also options.num_ctx below, so the window printed is the one sent.
+if (budgetReport.overBudget) {
+  console.error(`❌  The prompt is ${budgetReport.afterTokens} tokens after compression, ${budgetReport.afterTokens - budgetReport.budget} over the ${budgetReport.budget}-token budget.`);
+  console.error(`    OLLAMA_NUM_CTX is ${numCtx}; set it to at least ${budgetReport.neededMaxTokens}, or shorten the CV, the JD, or the mode files.`);
+  process.exit(1);
+}
+
 const systemPrompt = `You are career-ops, an AI-powered job search assistant.
 You evaluate job offers against the user's CV using a structured A-G scoring system.
 
@@ -393,7 +409,7 @@ try {
     model:    modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user',   content: untrustedInput(jdText) },
+      { role: 'user',   content: `${posting.blockG}${untrustedInput(jdText)}` },
     ],
     // stream:true so response headers arrive with the FIRST token. With stream:false
     // Ollama sends nothing until the whole report is generated, and Node's undici client
@@ -483,6 +499,8 @@ try {
 // Display evaluation
 // ---------------------------------------------------------------------------
 evaluationText = normalizeEvaluationText(evaluationText, jdText);
+// The saved Block G carries the guard's verdict, whatever line the model wrote (#46).
+evaluationText = withIntegrityLine(evaluationText, posting.findings);
 
 console.log('\n' + '═'.repeat(66));
 console.log('  CAREER-OPS EVALUATION — powered by Ollama (' + modelName + ')');

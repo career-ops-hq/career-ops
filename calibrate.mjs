@@ -36,7 +36,7 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
-import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow } from './tracker-parse.mjs';
+import { parseTrackerRow, resolveColumns, isSeparatorRow, isHeaderRow, parseScore } from './tracker-parse.mjs';
 import { resolveTrackerPath, resolveWorkspaceRoot, loadCanonicalStates } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { canonicalOutcome } from './lib/outcome-types.mjs';
@@ -247,11 +247,11 @@ export function loadTrackerRows(appsFile) {
     if (!line.trim().startsWith('|') || isHeaderRow(line) || isSeparatorRow(line)) continue;
     const row = parseTrackerRow(line, colmap);
     if (!row || !Number.isFinite(row.num)) continue;
-    // parseFloat reads "4.4" and the "4.4/5" cell form identically (it stops
-    // at the slash); a blank or textual score cell becomes null, not 0 — a
-    // zero would silently land the row in the lowest band.
-    const score = parseFloat(String(row.score ?? ''));
-    rows.push({ num: row.num, company: row.company || '', score: Number.isFinite(score) ? score : null, status: row.status || '' });
+    // The shared reader: `4,4/5`, `４.４/5` and `**4.4/5**` are all 4.4 (#9272).
+    // Its 0 means the cell holds no number; that becomes null, not 0 — a zero
+    // would silently land the row in the lowest band.
+    const score = parseScore(row.score);
+    rows.push({ num: row.num, company: row.company || '', score: score > 0 ? score : null, status: row.status || '' });
   }
   return rows;
 }

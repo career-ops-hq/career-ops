@@ -84,7 +84,7 @@ import { DEFAULT_MAX_BODY_BYTES } from './providers/_http.mjs';
 import { providerFetchContext } from './providers/_ip-guard.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
-import { companyTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
+import { companyTokens, fillerTokens, matchCompany, parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { entryPosting, pipelineEntries } from './lib/pipeline-md.mjs';
 import { flagValue, hasFlag, safeIntFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -606,8 +606,30 @@ export function lookupSponsor(index, company) {
     };
   }
 
+  // Tiers 3 and 3b compare distinctive tokens only, and filler words
+  // ("group", "consulting", "capital") are not distinctive, so "The One Group"
+  // and "CAPITAL ONE (EUROPE) PLC" both reduce to {one}. The register carries
+  // the full legal name, so a posting's name is normally a shortening of it:
+  // a filler word the posting names and the register name lacks means a
+  // different organisation. Such a row drops to the candidate tier below.
+  // Singular and plural count as one word ("Technology", "Technologies"), and
+  // a bracketed word counts too: "Acme (Consulting) Limited" keeps
+  // "consulting", though companyTokens() leaves bracketed text out.
+  const stem = (t) => t.replace(/ies$/, 'y').replace(/s$/, '');
+  const queryFiller = fillerTokens(tokens).map(stem);
+  const lacksFiller = new Set();
+  const withFiller = (ids) => ids.filter((id) => {
+    if (!queryFiller.length) return true;
+    const { all, parenthetical } = index.tokensById[id];
+    const words = new Set([...all, ...companyTokens(parenthetical).all].map(stem));
+    if (queryFiller.every((t) => words.has(t))) return true;
+    lacksFiller.add(id);
+    return false;
+  });
+
   // Tier 3: distinctive sets equal — matchCompany()'s 'strong'.
-  const strong = resolve(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+  const strong = withFiller(index.byDistinctive.get(distinctiveKey(tokens.distinctive)) || [])
+    .map((id) => index.organisations[id])
     .filter((org) => matchCompany(tokens, companyTokens(org.name)) === 'strong');
   if (strong.length) return decide(base, strong, 'strong');
 
@@ -619,12 +641,15 @@ export function lookupSponsor(index, company) {
   // UK Limited") this reports both rather than choosing.
   const folded = jurisdictionFoldedKey(tokens.distinctive);
   if (folded) {
-    const jurisdiction = resolve(index.byJurisdictionFolded.get(folded) || []);
+    const jurisdiction = resolve(withFiller(index.byJurisdictionFolded.get(folded) || []));
     if (jurisdiction.length) return decide(base, jurisdiction, 'jurisdiction');
   }
 
   // Tier 4: containment, both directions. Candidates only, never a verdict.
-  const candidateIds = new Set();
+  // A row ruled out above for a missing filler word starts the list: "Acme UK
+  // Consulting" and "Acme GB Limited" contain neither the other, and would
+  // otherwise read as not found.
+  const candidateIds = new Set(lacksFiller);
 
   // query ⊆ candidate: intersect the posting lists of every query token.
   const postings = tokens.distinctive.map((t) => index.byToken.get(t) || []);
@@ -696,11 +721,13 @@ export function lookupSponsor(index, company) {
       // entity) or a shorter one (likely a different, broader organisation).
       relation: initialismIds.has(id)
         ? 'register-name-expands-the-initials'
-        : overlapIds.has(id)
-          ? 'shares-two-or-more-words'
-          : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
-            ? 'register-name-is-longer'
-            : 'register-name-is-shorter',
+        : lacksFiller.has(id)
+          ? 'register-name-lacks-a-filler-word'
+          : overlapIds.has(id)
+            ? 'shares-two-or-more-words'
+            : isSubset(tokens.distinctive, index.tokensById[id].distinctive)
+              ? 'register-name-is-longer'
+              : 'register-name-is-shorter',
     }))
     .sort((a, b) => b.sharedWords - a.sharedWords
       || a.name.length - b.name.length
