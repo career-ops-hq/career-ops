@@ -49,7 +49,7 @@ import { fetchTextWithRetry, BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs'
 import { attrsOf } from './_html-attrs.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, isWholeElement, malformedPage, failedWalk } from './_paginate.mjs';
 
 const FEED_URL = 'https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed';
 const TRUSTED_HOST = 'www.jobbank.gc.ca';
@@ -57,11 +57,10 @@ const TRUSTED_HOST = 'www.jobbank.gc.ca';
 /** Measured page size; a short page (< this) is the end of that keyword's results. */
 const PAGE_SIZE = 100;
 
-/** Pages per keyword; 5 covers a common keyword (~500 postings) with room to spare. */
-const DEFAULT_MAX_PAGES = 5;
-
-/** Hard ceiling on a configured `max_pages`, so one entry cannot sweep forever. */
-const MAX_PAGES_CAP = 20;
+// Each keyword walk ends only on proof its results are done
+// (providers/_paginate.mjs): a short or empty page, or a page of entries
+// already seen. No page cap: an entry `max_pages` is an explicit sample per
+// keyword, reported as a partial read.
 
 /** robots.txt: `Crawl-delay: 5`. Applied between every request, including the first. */
 const INTER_REQUEST_DELAY_MS = 5000;
@@ -225,50 +224,55 @@ export default {
       throw new Error(`jobbankca: entry "${entry?.name || '(unnamed)'}" has no jobbankca.keywords[] and no config/profile.yml target_roles to fall back to`);
     }
 
-    const entryMaxPages = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
-      ? Math.min(entry.max_pages, MAX_PAGES_CAP)
-      : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(
-      entryMaxPages,
-      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity,
-    );
-
     /** @type {Map<string, {title: string, url: string, company: string, location: string, postedAt?: number}>} */
     const byUrl = new Map();
     const errors = [];
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
     let succeeded = 0;
-    let laterPageFailed = false; // a page after the first failed: that keyword is only partly read
 
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     for (const keyword of keywords) {
-      let keywordFailed = false;
-      for (let page = 1; page <= maxPages; page++) {
-        await sleep(INTER_REQUEST_DELAY_MS, ctx);
-
+      // robots.txt Crawl-delay holds before every request: the walk paces the
+      // pages after the first (delayMs); this paces each keyword's first page,
+      // since an earlier keyword or entry may have just asked the same host.
+      await sleep(INTER_REQUEST_DELAY_MS, ctx);
+      /** @param {number} page */
+      const fetchPage = async (page) => {
         const url = assertJobBankUrl(buildFeedUrl(keyword, page));
-        let xml;
-        try {
-          xml = await fetchTextWithRetry(ctx, url, {
-            headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
-            redirect: 'error',
-          });
-        } catch (err) {
-          if (page === 1) {
-            keywordFailed = true;
-            errors.push(`"${keyword}": ${(err && err.message) || err}`);
-          } else {
-            laterPageFailed = true; // the pages already read are kept
-          }
-          break;
-        }
-
-        const rawEntryCount = (String(xml ?? '').match(/<entry\b[^>]*>[\s\S]*?<\/entry>/gi) || []).length;
-        const parsed = parseJobBankFeed(xml);
-        for (const job of parsed) {
-          if (!byUrl.has(job.url)) byUrl.set(job.url, job);
-        }
-        if (rawEntryCount < PAGE_SIZE) break; // short feed page — end of this keyword's results
+        const xml = await fetchTextWithRetry(ctx, url, {
+          headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT },
+          redirect: 'error',
+        });
+        // A body that is not a whole Atom feed is a failed page: cut off part-way,
+        // it would count as a short last page.
+        if (!isWholeElement(xml, 'feed', 'entry')) throw malformedPage(`jobbankca: page ${page} for "${keyword}" is not a complete Atom feed`);
+        const blocks = String(xml ?? '').match(/<entry\b[^>]*>[\s\S]*?<\/entry>/gi) || [];
+        // Progress counts every feed entry, parsed or not. A short feed page
+        // is the end of this keyword's results.
+        return { rows: blocks, items: parseJobBankFeed(xml), next: blocks.length < PAGE_SIZE ? null : page + 1 };
+      };
+      let walk;
+      try {
+        walk = await paginate(ctx, entry, {
+          start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_REQUEST_DELAY_MS,
+          // An entry's <id>, trimmed; a blank or absent one is no id, and the
+          // walk keys that entry by its stable fingerprint instead.
+          rowId: (/** @type {string} */ b) => b.match(/<id\b[^>]*>([\s\S]*?)<\/id>/i)?.[1]?.trim() || null,
+        });
+      } catch (err) {
+        // A health probe's rejection (its request budget) is the probe's answer.
+        if (probing) throw err;
+        // The keyword's first page failed: recall-first, keep going.
+        errors.push(`"${keyword}": ${(err && err.message) || err}`);
+        walks.push(failedWalk(err, 0));
+        continue;
       }
-      if (!keywordFailed) succeeded++;
+      succeeded++;
+      walks.push(walk.truncated); // a later page failed: the pages already read are kept
+      for (const job of walk.items) {
+        if (!byUrl.has(job.url)) byUrl.set(job.url, job);
+      }
     }
 
     // Total outage = every keyword's first request failed. A keyword that
@@ -279,11 +283,9 @@ export default {
     }
 
     // Part of the board was never read: a keyword failed while another
-    // answered, or a later page failed. scan.mjs takes a board's health from
-    // the returned array, so the result says so; unmarked, the board is logged
-    // reachable as if fully read.
-    const jobs = [...byUrl.values()];
-    if (errors.length || laterPageFailed) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    return jobs;
+    // answered, a later page failed, or an entry max_pages cut a keyword.
+    // scan.mjs takes a board's health from the returned array, so the result
+    // says so; unmarked, the board is logged reachable as if fully read.
+    return reportWalks([...byUrl.values()], 'jobbankca', entry?.name, walks);
   },
 };

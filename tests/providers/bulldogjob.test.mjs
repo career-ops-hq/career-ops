@@ -62,7 +62,8 @@ async function captureStderr(fn) {
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/bulldogjob.mjs')).href);
   const bj = mod.default;
-  const { parseBulldogjobPage, buildSearchPath, resolveMaxPages } = mod;
+  const { parseBulldogjobPage, buildSearchPath } = mod;
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
   // ── id ──
   if (bj.id === 'bulldogjob') pass('bulldogjob.id is "bulldogjob"');
@@ -180,47 +181,56 @@ try {
     }
     if (calls.every((c) => c.opts && c.opts.redirect === 'error')) pass('fetch() passes redirect:"error" on every request');
     else fail(`fetch() must pass redirect:"error" on every request: ${JSON.stringify(calls.map((c) => c.opts))}`);
-    if (!jobs.bulldogjobTruncated) pass('fetch() does not tag a complete board as truncated');
+    if (!boardTruncation(jobs)) pass('fetch() does not tag a complete board as truncated');
     else fail('fetch() tagged a complete board as truncated');
   }
 
   {
-    // Total reached on a full page: no request for a page past the end.
-    const { ctx, calls } = makeCtx({ 1: page(postings(50, 0), 50) });
+    // A reported total is never proof of the end: a board that ends on a full
+    // page costs one more request, which comes back empty.
+    const { ctx, calls } = makeCtx({ 1: page(postings(50, 0), 50), 2: page([], 50) });
     const jobs = await bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs/s/role,devops' }, ctx);
-    if (jobs.length === 50 && calls.length === 1) pass('fetch() stops when the reported total is reached');
-    else fail(`fetch() should stop at the reported total: ${jobs.length} jobs, ${calls.length} requests`);
+    if (jobs.length === 50 && calls.length === 2 && !boardTruncation(jobs)) pass('fetch() reads past a full page that meets the reported total and ends on the empty page');
+    else fail(`fetch() exact-multiple board: ${jobs.length} jobs, ${calls.length} requests, t=${JSON.stringify(boardTruncation(jobs))}`);
   }
 
   {
     // A short page wins even when the source still reports more.
     const { ctx, calls } = makeCtx({ 1: page(postings(50, 0), 999), 2: page(postings(10, 50), 999) });
     const jobs = await bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs/s/role,devops' }, ctx);
-    if (jobs.length === 60 && calls.length === 2 && !jobs.bulldogjobTruncated) pass('fetch() stops on a short page without tagging the board truncated');
-    else fail(`fetch() should stop on a short page: ${jobs.length} jobs, ${calls.length} requests, truncated=${jobs.bulldogjobTruncated}`);
+    if (jobs.length === 60 && calls.length === 2 && !boardTruncation(jobs)) pass('fetch() stops on a short page without tagging the board truncated');
+    else fail(`fetch() should stop on a short page: ${jobs.length} jobs, ${calls.length} requests, truncated=${JSON.stringify(boardTruncation(jobs))}`);
   }
 
   {
-    // The provider's own page ceiling bounds a board that keeps reporting more.
+    // (a) 300 full pages + a short one = 15,010 postings: 12x the old 25-page default, 3x the old 100-page cap.
     const pages = {};
-    for (let n = 1; n <= 200; n++) pages[n] = page(postings(50, (n - 1) * 50), 1_000_000);
+    for (let n = 1; n <= 300; n++) pages[n] = page(postings(50, (n - 1) * 50), 15_010);
+    pages[301] = page(postings(10, 15_000), 15_010);
     const { ctx, calls } = makeCtx(pages);
     const { result: jobs, lines } = await captureStderr(() => bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs' }, ctx));
-    const cap = resolveMaxPages({});
-    if (calls.length === cap && jobs.length === cap * 50) pass(`fetch() stops at its own DEFAULT_MAX_PAGES (${cap}) whatever the source reports`);
-    else fail(`fetch() made ${calls.length} requests, expected ${cap}`);
-    if (jobs.bulldogjobTruncated === true && lines.some((l) => l.includes('raise max_pages'))) pass('fetch() warns and tags the board when the page ceiling truncates it');
-    else fail(`fetch() should warn + tag on the ceiling: ${JSON.stringify(lines)}`);
+    if (calls.length === 301 && jobs.length === 15_010 && new Set(jobs.map((j) => j.url)).size === 15_010 && lines.length === 0 && !boardTruncation(jobs)) {
+      pass('fetch() reads a 15,010-posting board (301 pages, past the old 25-page default and 100-page cap) whole, silently');
+    } else fail(`fetch() big board: ${calls.length} requests, ${jobs.length} jobs, stderr ${JSON.stringify(lines)}, t=${JSON.stringify(boardTruncation(jobs))}`);
   }
 
   {
-    // max_pages: positive integer honoured, capped; junk falls back to the default.
-    if (resolveMaxPages({ max_pages: 3 }) === 3 && resolveMaxPages({ max_pages: 10_000 }) === 100
-      && resolveMaxPages({ max_pages: 0 }) === resolveMaxPages({}) && resolveMaxPages({ max_pages: '5' }) === resolveMaxPages({})) {
-      pass('resolveMaxPages honours a positive max_pages, caps it, ignores junk');
-    } else {
-      fail('resolveMaxPages mishandles max_pages');
-    }
+    // A source that ignores /page,N ends on the repeated page, not a cap.
+    const { ctx, calls } = makeCtx(new Proxy({}, { get: () => page(postings(50, 0), 900) }));
+    const jobs = await bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs' }, ctx);
+    if (jobs.length === 50 && calls.length === 2 && boardTruncation(jobs)?.reason === 'repeated-page') pass('fetch() ends on a page of already-seen postings (source ignoring the page), reported partial while the total says more');
+    else fail(`fetch() repeated page: ${jobs.length} jobs, ${calls.length} requests`);
+  }
+
+  {
+    // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
+    const pages = {};
+    for (let n = 1; n <= 10; n++) pages[n] = page(postings(50, (n - 1) * 50), 900);
+    const { ctx, calls } = makeCtx(pages);
+    const { result: jobs, lines } = await captureStderr(() => bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs', max_pages: 3 }, ctx));
+    if (calls.length === 3 && jobs.length === 150 && boardTruncation(jobs)?.reason === 'entry-limit' && lines.some((l) => /Bulldogjob partly read \(entry-limit/.test(l))) {
+      pass('fetch() honours an entry max_pages and reports it partial (entry-limit)');
+    } else fail(`fetch() entry max_pages: ${calls.length} requests, t=${JSON.stringify(boardTruncation(jobs))}, stderr ${JSON.stringify(lines)}`);
   }
 
   // ── probe cooperation ──
@@ -229,7 +239,7 @@ try {
     const { result: jobs, lines } = await captureStderr(() => bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs' }, ctx));
     if (calls.length === 1 && jobs.length === 50) pass('fetch() issues exactly one list request under ctx.maxPages: 1');
     else fail(`fetch() under ctx.maxPages: 1 made ${calls.length} requests`);
-    if (!jobs.bulldogjobTruncated && !lines.some((l) => l.includes('raise max_pages'))) pass('fetch() does not warn or tag a probe-capped walk');
+    if (!boardTruncation(jobs) && lines.length === 0) pass('fetch() (b) does not warn or tag a probe-capped walk');
     else fail('fetch() must not tie the max_pages warning to ctx.maxPages');
   }
 
@@ -247,8 +257,8 @@ try {
     const gone = Object.assign(new Error('HTTP 404'), { status: 404 });
     const { ctx } = makeCtx({ 1: page(postings(50, 0), 300), 2: gone });
     const { result: jobs, lines } = await captureStderr(() => bj.fetch({ name: 'Bulldogjob', careers_url: 'https://bulldogjob.pl/companies/jobs' }, ctx));
-    if (jobs.length === 50 && jobs.bulldogjobTruncated === true) pass('fetch() keeps page 1 and tags the board when page 2 fails');
-    else fail(`fetch() should keep page 1 on a page-2 failure: ${jobs.length} jobs, truncated=${jobs.bulldogjobTruncated}`);
+    if (jobs.length === 50 && boardTruncation(jobs)?.reason === 'fetch-error') pass('fetch() keeps page 1 and marks the board partial (fetch-error) when page 2 fails');
+    else fail(`fetch() should keep page 1 on a page-2 failure: ${jobs.length} jobs, truncated=${JSON.stringify(boardTruncation(jobs))}`);
     if (lines.some((l) => l.includes('stopped at page 2')) && !lines.some((l) => l.includes('raise max_pages'))) pass('fetch() warns about the fetch error, not about max_pages');
     else fail(`fetch() warning on a fetch-error stop is wrong: ${JSON.stringify(lines)}`);
   }

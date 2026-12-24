@@ -10,17 +10,16 @@
 //
 // The sitemap holds ids only, no titles, so the posting page IS the list
 // read here: one request per posting, counted as one "page" of results.
-// That is why the walk is bounded like a paginated one: `max_pages` on the
-// entry (DEFAULT_MAX_PAGES when unset, MAX_PAGES_CAP at most) and
-// `ctx.maxPages` both cap the number of posting pages read, newest id first,
-// with a pause between pages. A board with more postings than the cap comes
-// back marked truncated. Under a health probe (`ctx.maxPages: 1`) the sitemap
-// plus one posting page is read, which proves both the sitemap and the
-// JSON-LD path still work.
+// The walk over those pages ends only when every posting the sitemap lists
+// has been read (providers/_paginate.mjs, one posting per "page", newest id
+// first, with a pause between pages); there is no posting count. An entry
+// `max_pages`/`max_jobs` is an explicit sample and comes back reported as a
+// partial read. Under a health probe (`ctx.maxPages: 1`) the sitemap plus one
+// posting page is read, which proves both the sitemap and the JSON-LD path
+// still work.
 //
 //   - name: Example employer
 //     careers_url: https://exampleco.recman.io/jobs
-//     max_pages: 50   # optional: posting pages read per scan (default 50, max 500)
 //
 // An unknown or closed posting (404/410) is skipped, a posting whose page has
 // no JobPosting block is skipped, and any other failed page is counted: a
@@ -29,17 +28,15 @@
 
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { flattenJsonLd, isJobPosting } from './_json-ld.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, isWholeElement } from './_paginate.mjs';
 
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.recman\.(?:io|no|page)$/;
 // Labels under recman.* that serve the vendor's own site, not a tenant board.
 const VENDOR_LABELS = new Set(['www', 'app', 'api', 'cdn', 'cp-analytics', 'admin', 'support', 'static']);
 
-const DEFAULT_MAX_PAGES = 50;
-const MAX_PAGES_CAP = 500;
 const INTER_PAGE_DELAY_MS = 1000;
 
 /** @param {unknown} value */
@@ -69,13 +66,6 @@ export function resolveOrigin(entry) {
   return { origin: `https://${host}`, host };
 }
 
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @param {unknown} value */
 function toEpochMs(value) {
   if (!value || typeof value !== 'string') return undefined;
@@ -91,7 +81,7 @@ function toEpochMs(value) {
  * @returns {string[]}
  */
 export function parseSitemapIds(xml, host) {
-  if (typeof xml !== 'string' || !/<urlset\b/i.test(xml)) {
+  if (typeof xml !== 'string' || !isWholeElement(xml, 'urlset', 'url')) {
     throw new Error('recman: unexpected sitemap.xml response (expected an XML urlset)');
   }
   const ids = new Set();
@@ -175,41 +165,44 @@ export default {
     const board = resolveOrigin(entry);
     if (!board) throw new Error(`recman: no <tenant>.recman.io/.no/.page board in careers_url/api for ${entry?.name}`);
     const probing = Number(ctx?.maxPages) > 0;
-    const pages = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);
 
     const xml = await fetchTextWithRetry(ctx, `${board.origin}/sitemap.xml`, { redirect: 'error' });
     const ids = parseSitemapIds(xml, board.host);
     const company = text(entry?.name);
+    if (ids.length === 0) return [];
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
     let failed = 0;
     let unreadable = 0; // 200 answers without a JobPosting payload (not the closed 404/410 pages)
-    let read = 0;
-    for (const id of ids.slice(0, pages)) {
-      if (read > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      read++;
+    /**
+     * One posting page per "page"; the cursor is the posting's index in the
+     * sitemap. The id always counts as progress, so a skipped posting (closed,
+     * failed, no payload) does not end the walk.
+     * @param {number} i
+     */
+    const fetchPage = async (i) => {
+      const id = ids[i];
+      const next = i + 1 < ids.length ? i + 1 : null;
       let html;
       try {
         html = await fetchTextWithRetry(ctx, `${board.origin}/job/${id}`, { redirect: 'error' });
       } catch (err) {
         if (probing) throw err;
         if (err?.status !== 404 && err?.status !== 410) failed++;
-        continue;
+        return { items: [], rows: [id], next, total: ids.length };
       }
       const job = parsePosting(html, board.origin, id, company, board.host);
-      if (job) jobs.push(job); else unreadable++;
-    }
+      if (!job) unreadable++;
+      return { items: job ? [job] : [], rows: [id], next, total: ids.length };
+    };
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
+    const jobs = walk.items;
+    const read = walk.pages;
     if (read > 0 && !jobs.length && failed + unreadable === read) {
       throw new Error(`recman: ${ids.length} postings listed in ${board.origin}/sitemap.xml, none readable (${failed} failed, ${unreadable} without a JobPosting payload)`);
     }
-    const capped = !probing && ids.length > pages;
-    if (capped) {
-      console.warn(`recman: ${entry.name} lists ${ids.length} postings, read the newest ${pages}; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length, total: ids.length });
-    } else if (failed || unreadable) {
-      markTruncated(jobs, 'fetch-error', { fetched: jobs.length, total: ids.length });
-    }
-    return jobs;
+    // Posting pages that failed or had no payload are a failed part of the
+    // read; reportWalks ranks that above an entry-limit sample.
+    const lost = failed || unreadable ? { reason: 'fetch-error', fetched: jobs.length, total: ids.length } : null;
+    return reportWalks(jobs, 'recman', entry.name, [lost ?? walk.truncated]);
   },
 };

@@ -603,163 +603,138 @@ try {
     fail(`parseWorkdayResponse should not throw on null/undefined entries: ${e2.message}`);
   }
 
-  // fetch() pagination cap — an inflated `total` must not trigger unbounded
-  // requests (DEFAULT_MAX_PAGES = 100 in providers/workday.mjs), and hitting
-  // the cap must be visible (console.error), not silent — real tenants
-  // (Dollar Tree, total=23,609; CVS Health, total=16,974) already exceed the
-  // 100-page/2000-job default.
-  let hugeWorkdayRequests = 0;
-  const { result: fetchedHugeWorkday, errors: capturedWarnings } = await captureConsoleErrors(() =>
-    workday.fetch(entry, mkWorkdayCtx(async () => {
-      hugeWorkdayRequests++;
-      return { total: 1_000_000, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) };
-    })));
-  if (hugeWorkdayRequests === 100 && fetchedHugeWorkday.length === 2000) {
-    pass('workday.fetch() caps pagination at DEFAULT_MAX_PAGES despite an inflated total');
-  } else {
-    fail(`workday fetch pagination cap: requests=${hugeWorkdayRequests}, total=${fetchedHugeWorkday.length} (expected 100/2000)`);
-  }
-  if (capturedWarnings.some(w => /truncated at max_pages=\d+/.test(w))) {
-    pass('workday.fetch() warns (console.error) when the cap truncates real results');
-  } else {
-    fail(`workday fetch cap: expected a truncation warning, got ${JSON.stringify(capturedWarnings)}`);
-  }
-  if (fetchedHugeWorkday.truncated?.reason === 'page-cap' && fetchedHugeWorkday.truncated?.fetched === 2000
-    && fetchedHugeWorkday.truncated?.total === 1_000_000 && fetchedHugeWorkday.workdayTruncated === undefined) {
-    pass('workday.fetch() marks a page-capped board with jobs.truncated, leaving workdayTruncated (retry hint) unset');
-  } else {
-    fail(`workday cap flag: truncated=${JSON.stringify(fetchedHugeWorkday.truncated)} workdayTruncated=${fetchedHugeWorkday.workdayTruncated}`);
-  }
-  {
-    const page = () => ({ total: 1_000_000, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) });
-    const { result: probed, errors: probeWarnings } = await captureConsoleErrors(() =>
-      workday.fetch({ ...entry, max_pages: 1 }, { ...mkWorkdayCtx(async () => page()), maxPages: 1 }));
-    !probed.truncated && !probeWarnings.some((w) => /truncated at/.test(w))
-      ? pass('workday.fetch() neither flags nor warns on a probe when entry and probe caps are both 1')
-      : fail(`workday probe with max_pages 1: truncated=${JSON.stringify(probed.truncated)} warnings=${JSON.stringify(probeWarnings)}`);
-    // No total and a short first page under max_pages: 1 is the natural end.
-    const { result: short, errors: shortWarnings } = await captureConsoleErrors(() =>
-      workday.fetch({ ...entry, max_pages: 1 }, mkWorkdayCtx(async () => ({ jobPostings: Array.from({ length: 5 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) }))));
-    short.length === 5 && !short.truncated && !shortWarnings.some((w) => /truncated at/.test(w))
-      ? pass('workday.fetch() treats a short last page as complete even at max_pages (no flag, no warning)')
-      : fail(`workday short page at cap: ${short.length} jobs, truncated=${JSON.stringify(short.truncated)} warnings=${JSON.stringify(shortWarnings)}`);
-    const { result: exact } = await captureConsoleErrors(() =>
-      workday.fetch({ ...entry, max_pages: 2 }, mkWorkdayCtx(async () => ({ ...page(), total: 40 }))));
-    // total === max_pages x 20 is what Workday's server clamp reports, so a
-    // full walk to it cannot be told from a clamped one: it stays marked.
-    exact.length === 40 && exact.truncated?.reason === 'page-cap' && exact.truncated?.total === 40
-      ? pass('workday.fetch() keeps a board whose total equals max_pages x 20 marked (indistinguishable from a server clamp)')
-      : fail(`workday exact-cap board: ${exact.length} jobs, truncated=${JSON.stringify(exact.truncated)}`);
-  }
-
-  // Which cap warning fires is keyed on ENTRY PROVENANCE, not on the date
-  // bound (#2495). "raise max_pages on this entry for more" is only actionable
-  // when the caller has a real portals.yml tracked_companies entry to edit;
-  // scan-ats-full.mjs synthesizes its entries from an external dataset and has
-  // nothing to point at, so it gets the terser line.
+  // ── Pagination ends only on proof (providers/_paginate.mjs) ──────────
+  // The walk used to end at DEFAULT_MAX_PAGES (100 pages = 2,000 postings,
+  // raisable per entry up to MAX_PAGES_CAP), so every bigger board was cut at
+  // the constant. It now ends on the board's own proof: an empty page, a short
+  // page, or a page of postings already read (the CXS offset clamp). The
+  // reported `total` is never an end: Workday clamps it at 2,000.
   //
-  // `sinceMs === null` used to stand in for that distinction because
-  // scan-ats-full.mjs was the only caller setting it. Since #2418 `scan.mjs
-  // --since` sets ctx.sinceMs too, so the proxy silently mislabels a tracked
-  // entry as synthesized. These three cases pin the two messages to provenance
-  // so the next caller to start setting sinceMs cannot re-couple them.
-  const capEntry = { name: 'CappedCo', careers_url: 'https://cappedco.wd5.myworkdayjobs.com/careers', max_pages: 3 };
-  // total=200 → 10 pages available, capped at 3. Every posting is "Posted
-  // Today" so the --since early-stop never pre-empts the cap.
-  const capPage = () => ({
-    total: 200,
-    jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}`, postedOn: 'Posted Today' })),
-  });
-  const runCapCase = async (ctxExtra) => {
-    const { errors } = await captureConsoleErrors(() =>
-      workday.fetch(capEntry, mkWorkdayCtx(async () => capPage(), ctxExtra)));
-    return errors.map(String);
+  // fakeBoard honours the request offset: `size` distinct postings; past
+  // `clampAt` the backend repeats from the start (the CXS offset clamp, #3310);
+  // past `size` an empty page. `total` is what each response reports.
+  const fakeBoard = (size, { total = size, clampAt = Infinity, tag = 'job', posting = {} } = {}) => {
+    const calls = [];
+    const fetchJson = async (_url, opts) => {
+      const { offset, limit } = JSON.parse(opts.body);
+      calls.push(offset);
+      const start = offset >= clampAt ? offset % clampAt : offset;
+      const n = Math.max(0, Math.min(limit, size - start));
+      return { total, jobPostings: Array.from({ length: n }, (_, i) => ({ title: `${tag} ${start + i}`, externalPath: `/job/board/${tag}-${start + i}`, ...posting })) };
+    };
+    return { calls, fetchJson };
   };
-  const ADVICE = /raise max_pages on this entry for more/;
-  const sevenDaysAgo = Date.now() - 7 * 86_400_000;
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
-  // scan.mjs without --since — the case that always worked.
-  const capFullRun = await runCapCase({});
-  if (capFullRun.some(w => ADVICE.test(w))) {
-    pass('workday.fetch() cap warning: a full scan.mjs run gets the "raise max_pages" advice');
-  } else {
-    fail(`workday cap warning (full run): expected the raise-max_pages advice, got ${JSON.stringify(capFullRun)}`);
+  {
+    // 5,000 postings = 250 full pages, 2.5x the old 100-page default: read
+    // whole. An exact multiple of the page size costs one more request, the
+    // empty page that proves the end.
+    const big = fakeBoard(5000);
+    const { result: bigJobs, errors: bigWarnings } = await captureConsoleErrors(() =>
+      workday.fetch(entry, mkWorkdayCtx(big.fetchJson)));
+    const distinct = new Set(bigJobs.map((j) => j.url)).size;
+    bigJobs.length === 5000 && distinct === 5000 && big.calls.length === 251
+      && !boardTruncation(bigJobs) && bigJobs.workdayTruncated === undefined && bigWarnings.length === 0
+      ? pass('workday.fetch() reads a 5,000-posting board (2.5x the old cap) whole: 251 requests, no truncation, no warning')
+      : fail(`workday 5,000-posting board: ${bigJobs.length} jobs (${distinct} distinct), ${big.calls.length} requests, truncated=${JSON.stringify(boardTruncation(bigJobs))}, workdayTruncated=${bigJobs.workdayTruncated}, warnings=${JSON.stringify(bigWarnings)}`);
+
+    // A short last page is the end: no extra request.
+    const odd = fakeBoard(5010);
+    const oddJobs = await workday.fetch(entry, mkWorkdayCtx(odd.fetchJson));
+    oddJobs.length === 5010 && odd.calls.length === 251 && !boardTruncation(oddJobs)
+      ? pass('workday.fetch() ends a 5,010-posting board on its short last page (251 requests)')
+      : fail(`workday 5,010-posting board: ${oddJobs.length} jobs, ${odd.calls.length} requests`);
+
+    // A board whose reported total equals what it serves is no longer
+    // indistinguishable from a clamp: the empty page past it proves the end.
+    const exact = fakeBoard(40);
+    const exactJobs = await workday.fetch(entry, mkWorkdayCtx(exact.fetchJson));
+    exactJobs.length === 40 && exact.calls.length === 3 && !boardTruncation(exactJobs) && exactJobs.workdayTruncated === undefined
+      ? pass('workday.fetch() reads a board of exactly total=40 complete (3 requests, the last one empty), not marked')
+      : fail(`workday exact board: ${exactJobs.length} jobs, ${exact.calls.length} requests, truncated=${JSON.stringify(exactJobs.truncated)}`);
+
+    // An inflated total does not drive the walk: a board that serves 300 and
+    // reports 1,000,000 ends on its own empty page.
+    const inflated = fakeBoard(300, { total: 1_000_000 });
+    const inflatedJobs = await workday.fetch(entry, mkWorkdayCtx(inflated.fetchJson));
+    inflatedJobs.length === 300 && inflated.calls.length === 16 && !boardTruncation(inflatedJobs)
+      ? pass('workday.fetch() ends on the board\'s own empty page whatever total it reports (300 served, 1,000,000 reported)')
+      : fail(`workday inflated total: ${inflatedJobs.length} jobs, ${inflated.calls.length} requests`);
   }
 
-  // scan.mjs --since — same tracked entry, same cap; only the date bound differs.
-  const capSinceRun = await runCapCase({ sinceMs: sevenDaysAgo, includeUndated: true });
-  if (capSinceRun.some(w => ADVICE.test(w))) {
-    pass('workday.fetch() cap warning: a scan.mjs --since run keeps the "raise max_pages" advice');
-  } else {
-    fail(`workday cap warning (--since run): expected the raise-max_pages advice, got ${JSON.stringify(capSinceRun)}`);
+  {
+    // The CXS offset clamp with no facets to prove it: offset 2000 repeats
+    // offset 0, so the walk ends there ('no-new-ids') after 101 requests. That
+    // is a partial read the facet split cannot route around: reported as
+    // 'source-window' and STRUCTURAL (a retry reaches the same wall).
+    for (const [label, total] of [['total 1,000,000', 1_000_000], ['total clamped at 2000', 2000]]) {
+      const clamped = fakeBoard(1_000_000, { total, clampAt: 2000 });
+      const { result: cj, errors: cw } = await captureConsoleErrors(() =>
+        workday.fetch(entry, mkWorkdayCtx(clamped.fetchJson)));
+      const t = boardTruncation(cj);
+      cj.length === 2000 && clamped.calls.length === 101 && t?.reason === 'source-window' && t?.fetched === 2000 && t?.total === total
+        && cj.workdayTruncated === 'structural'
+        && cw.some((w) => /partly read \(source-window, 2000 of /.test(String(w)))
+        && !cw.some((w) => /raise max_pages/.test(String(w)))
+        ? pass(`workday.fetch() reports an unsplittable offset clamp (${label}) as a structural source-window partial read after 101 requests`)
+        : fail(`workday unsplittable clamp (${label}): ${cj.length} jobs, ${clamped.calls.length} requests, truncated=${JSON.stringify(t)}, workdayTruncated=${cj.workdayTruncated}, warnings=${JSON.stringify(cw)}`);
+    }
   }
 
-  // scan-ats-full.mjs — synthesized entries, nothing for the user to edit.
-  const capReverseScan = await runCapCase({ sinceMs: sevenDaysAgo, syntheticEntries: true });
-  if (capReverseScan.some(w => /truncated at 3 pages/.test(w)) && !capReverseScan.some(w => ADVICE.test(w))) {
-    pass('workday.fetch() cap warning: a reverse scan (synthesized entries) stays terse, no advice');
-  } else {
-    fail(`workday cap warning (reverse scan): expected the terse line without advice, got ${JSON.stringify(capReverseScan)}`);
+  {
+    // A health probe (ctx.maxPages: 1, verify-portals / discover-ats) is one
+    // silent page, with or without an entry max_pages.
+    for (const probeEntry of [entry, { ...entry, max_pages: 1 }]) {
+      const probed = fakeBoard(5000);
+      const { result: pj, errors: pw } = await captureConsoleErrors(() =>
+        workday.fetch(probeEntry, { ...mkWorkdayCtx(probed.fetchJson), maxPages: 1 }));
+      probed.calls.length === 1 && pj.length === 20 && !boardTruncation(pj) && pj.workdayTruncated === undefined && pw.length === 0
+        ? pass(`workday.fetch() probe (ctx.maxPages 1${probeEntry.max_pages ? ', entry max_pages 1' : ''}) is one silent request`)
+        : fail(`workday probe: ${probed.calls.length} requests, ${pj.length} jobs, truncated=${JSON.stringify(pj.truncated)}, warnings=${JSON.stringify(pw)}`);
+    }
+    // No total and a short first page under max_pages: 1 is the natural end.
+    const short = fakeBoard(5, { total: undefined });
+    const { result: sj, errors: sw } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, max_pages: 1 }, mkWorkdayCtx(short.fetchJson)));
+    sj.length === 5 && !sj.truncated && sw.length === 0
+      ? pass('workday.fetch() treats a short last page as complete even at max_pages (no flag, no warning)')
+      : fail(`workday short page at max_pages: ${sj.length} jobs, truncated=${JSON.stringify(sj.truncated)} warnings=${JSON.stringify(sw)}`);
   }
 
-  // The "total may be Workday-capped" tag rides on the terse line and is about
-  // the tenant's total, not about provenance — it must survive the rekey.
-  const suspectEntry = { name: 'SuspectCo', careers_url: 'https://suspectco.wd5.myworkdayjobs.com/careers', max_pages: 3 };
-  const { errors: suspectWarnings } = await captureConsoleErrors(() =>
-    workday.fetch(suspectEntry, mkWorkdayCtx(async () => ({
-      total: 60, // exactly max_pages * PAGE_SIZE → the suspicious shape
-      jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}`, postedOn: 'Posted Today' })),
-    }), { sinceMs: sevenDaysAgo, syntheticEntries: true })));
-  if (suspectWarnings.some(w => /total may be Workday-capped, not real/.test(String(w)))) {
-    pass('workday.fetch() cap warning: the Workday-capped-total tag survives on the reverse-scan line');
-  } else {
-    fail(`workday cap warning (suspect total): expected the capped-total tag, got ${JSON.stringify(suspectWarnings)}`);
-  }
+  {
+    // An entry max_pages / max_jobs is an explicit sample: honoured, but
+    // reported as 'entry-limit' (structural: a retry reaches it again), and the
+    // advice is to remove it — never to raise it. The same in every caller
+    // context (tracked run, --since run, reverse scan).
+    const sevenDaysAgo = Date.now() - 7 * 86_400_000;
+    for (const [label, extra] of [['full run', {}], ['--since run', { sinceMs: sevenDaysAgo, includeUndated: true }], ['reverse scan', { sinceMs: sevenDaysAgo, syntheticEntries: true }]]) {
+      const limited = fakeBoard(5000, { posting: { postedOn: 'Posted Today' } });
+      const { result: lj, errors: lw } = await captureConsoleErrors(() =>
+        workday.fetch({ ...entry, max_pages: 3 }, mkWorkdayCtx(limited.fetchJson, extra)));
+      const t = boardTruncation(lj);
+      limited.calls.length === 3 && lj.length === 60 && t?.reason === 'entry-limit' && t?.fetched === 60
+        && lj.workdayTruncated === 'structural'
+        && lw.some((w) => /partly read \(entry-limit/.test(String(w)) && /remove them/.test(String(w)))
+        && !lw.some((w) => /raise max_pages/.test(String(w)))
+        ? pass(`workday.fetch() entry max_pages 3 (${label}): 3 requests, 60 jobs, reported entry-limit, structural`)
+        : fail(`workday entry max_pages (${label}): ${limited.calls.length} requests, ${lj.length} jobs, truncated=${JSON.stringify(t)}, workdayTruncated=${lj.workdayTruncated}, warnings=${JSON.stringify(lw)}`);
+    }
+    const byJobs = fakeBoard(5000);
+    const { result: mj } = await captureConsoleErrors(() =>
+      workday.fetch({ ...entry, max_jobs: 50 }, mkWorkdayCtx(byJobs.fetchJson)));
+    byJobs.calls.length === 3 && mj.length === 50 && boardTruncation(mj)?.reason === 'entry-limit'
+      ? pass('workday.fetch() entry max_jobs 50: 3 requests, 50 jobs, reported entry-limit')
+      : fail(`workday entry max_jobs: ${byJobs.calls.length} requests, ${mj.length} jobs, truncated=${JSON.stringify(mj.truncated)}`);
 
-  // fetch() pagination cap — entry.max_pages raises the cap for a genuinely
-  // large tenant (e.g. Deutsche Bank-scale postings)
-  let overriddenWorkdayRequests = 0;
-  const bigWorkdayEntry = { name: 'BigCo', careers_url: 'https://bigco.wd5.myworkdayjobs.com/careers', max_pages: 80 };
-  const fetchedOverriddenWorkday = await workday.fetch(bigWorkdayEntry, mkWorkdayCtx(async () => {
-    overriddenWorkdayRequests++;
-    return { total: 1_000_000, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) };
-  }));
-  if (overriddenWorkdayRequests === 80 && fetchedOverriddenWorkday.length === 1600) {
-    pass('workday.fetch() honors entry.max_pages to raise the cap above the default');
-  } else {
-    fail(`workday fetch max_pages override: requests=${overriddenWorkdayRequests}, total=${fetchedOverriddenWorkday.length} (expected 80/1600)`);
-  }
-
-  // entry.max_pages is itself capped (MAX_PAGES_CAP = 1500) — an absurd
-  // override can't turn this into an unbounded scan either.
-  let absurdWorkdayRequests = 0;
-  const absurdWorkdayEntry = { name: 'AbsurdCo', careers_url: 'https://absurdco.wd5.myworkdayjobs.com/careers', max_pages: 100_000 };
-  const fetchedAbsurdWorkday = await workday.fetch(absurdWorkdayEntry, mkWorkdayCtx(async () => {
-    absurdWorkdayRequests++;
-    return { total: 10_000_000, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) };
-  }));
-  if (absurdWorkdayRequests === 1500 && fetchedAbsurdWorkday.length === 30_000) {
-    pass('workday.fetch() caps an absurd entry.max_pages at MAX_PAGES_CAP');
-  } else {
-    fail(`workday fetch max_pages hard cap: requests=${absurdWorkdayRequests}, total=${fetchedAbsurdWorkday.length} (expected 1500/30000)`);
-  }
-
-  // Invalid max_pages values (negative, zero, non-numeric) fall back to
-  // DEFAULT_MAX_PAGES, same as omitting max_pages entirely.
-  for (const invalidMaxPages of [-5, 0, 'abc', NaN, null]) {
-    let invalidRequests = 0;
-    const invalidEntry = { name: 'InvalidCo', careers_url: 'https://invalidco.wd5.myworkdayjobs.com/careers', max_pages: invalidMaxPages };
-    const fetchedInvalid = await workday.fetch(invalidEntry, mkWorkdayCtx(async () => {
-      invalidRequests++;
-      return { total: 1_000_000, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Job ${i}`, externalPath: `/job/board/${i}` })) };
-    }));
-    // Number.isNaN(NaN) is true but JSON.stringify(NaN) === 'null', which would
-    // be indistinguishable from the literal `null` case in the log below.
-    const label = Number.isNaN(invalidMaxPages) ? 'NaN' : JSON.stringify(invalidMaxPages);
-    if (invalidRequests === 100 && fetchedInvalid.length === 2000) {
-      pass(`workday.fetch() falls back to DEFAULT_MAX_PAGES for invalid max_pages=${label}`);
-    } else {
-      fail(`workday fetch invalid max_pages=${label}: requests=${invalidRequests}, total=${fetchedInvalid.length} (expected 100/2000)`);
+    // An invalid max_pages is no limit at all: the board is read to its end.
+    for (const invalidMaxPages of [-5, 0, 'abc', NaN, null]) {
+      const label = Number.isNaN(invalidMaxPages) ? 'NaN' : JSON.stringify(invalidMaxPages);
+      const b = fakeBoard(300);
+      const ij = await workday.fetch({ ...entry, max_pages: invalidMaxPages }, mkWorkdayCtx(b.fetchJson));
+      ij.length === 300 && b.calls.length === 16 && !boardTruncation(ij)
+        ? pass(`workday.fetch() ignores invalid max_pages=${label} and reads the board to its end`)
+        : fail(`workday invalid max_pages=${label}: ${b.calls.length} requests, ${ij.length} jobs, truncated=${JSON.stringify(ij.truncated)}`);
     }
   }
 
@@ -1093,37 +1068,35 @@ try {
     if (body.offset === 0) {
       return { total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Old ${i}`, externalPath: `/job/board/old-${i}`, postedOn: 'Posted 30+ Days Ago' })) };
     }
+    if (body.offset >= 40) return { total: 40, jobPostings: [] }; // the board's end
     return { total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Old2 ${i}`, externalPath: `/job/board/old2-${i}`, postedOn: 'Posted 30+ Days Ago' })) };
   }, { sinceMs: wideSinceMs, includeUndated: true }));
-  if (wideRequests === 2 && wideJobs.length === 40) {
+  // 2 full pages + the empty page that proves the end (total is not an end rule).
+  if (wideRequests === 3 && wideJobs.length === 40) {
     pass('workday.fetch() never early-stops off the unbounded "30+ Days Ago" bucket');
   } else {
-    fail(`workday wide-since: requests=${wideRequests}, jobs=${wideJobs.length} (expected 2/40)`);
+    fail(`workday wide-since: requests=${wideRequests}, jobs=${wideJobs.length} (expected 3/40)`);
   }
 
-  // fetch() cap-hit warning — reverse-scan context (ctx.syntheticEntries set,
-  // as scan-ats-full.mjs does) where entries are synthesized from an
-  // external dataset, not portals.yml: there's no portal entry to edit, and
-  // — per the "no fixed cap can guarantee full coverage" conclusion — no
-  // fix to advise at all, so the message is just the short fact, with
-  // neither "raise max_pages" nor a portals.yml edit suggested.
+  // fetch() partial-read warning — reverse-scan context (ctx.syntheticEntries
+  // set, as scan-ats-full.mjs does) where entries are synthesized from an
+  // external dataset, not portals.yml: the offset clamp with no facets to
+  // split on is reported as the fact, with no portal-entry advice.
   // includeUndated: true forces this past the no-date-skip short-circuit
-  // (tested separately below) so the fetch actually reaches the cap.
+  // (tested separately below) so the walk actually reaches the clamp.
   const noDateSinceMs = nowMs - SINCE_DAYS * 86_400_000;
+  const noDateBoard = fakeBoard(1_000_000, { total: 1_000_000, clampAt: 2000, tag: 'nodate' }); // no postedOn
   const { errors: noDateWarnings } = await captureConsoleErrors(() =>
-    workday.fetch(entry, mkWorkdayCtx(async () => ({
-      total: 1_000_000,
-      jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `NoDate ${i}`, externalPath: `/job/board/nodate-${i}` })), // no postedOn
-    }), { sinceMs: noDateSinceMs, includeUndated: true, syntheticEntries: true })));
-  if (noDateWarnings.some(w => /truncated at \d+ pages/.test(w))) {
-    pass('workday.fetch() cap-hit warning fires in reverse-scan context (tenant has no dates, includeUndated on)');
+    workday.fetch(entry, mkWorkdayCtx(noDateBoard.fetchJson, { sinceMs: noDateSinceMs, includeUndated: true, syntheticEntries: true })));
+  if (noDateWarnings.some(w => /partly read \(source-window, 2000 of 1000000\)/.test(w))) {
+    pass('workday.fetch() offset-window warning fires in reverse-scan context (tenant has no dates, includeUndated on)');
   } else {
-    fail(`workday no-date cap warning missing: ${JSON.stringify(noDateWarnings)}`);
+    fail(`workday no-date window warning missing: ${JSON.stringify(noDateWarnings)}`);
   }
   if (!noDateWarnings.some(w => /raise max_pages|portal entry|portals\.yml/.test(w))) {
-    pass('workday.fetch() reverse-scan cap warning gives no inactionable advice (no portal entry to edit)');
+    pass('workday.fetch() reverse-scan partial-read warning gives no inactionable advice (no portal entry to edit)');
   } else {
-    fail(`workday reverse-scan cap warning should not suggest editing a portal entry: ${JSON.stringify(noDateWarnings)}`);
+    fail(`workday reverse-scan warning should not suggest editing a portal entry: ${JSON.stringify(noDateWarnings)}`);
   }
 
   // fetch() no-date-skip — the default case (includeUndated NOT set, as
@@ -1169,50 +1142,32 @@ try {
     noSkipWithIncludeUndatedRequests++;
     const body = JSON.parse(opts.body);
     if (body.offset === 0) return { total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `ND ${i}`, externalPath: `/job/board/nd-${i}` })) };
+    if (body.offset >= 40) return { total: 40, jobPostings: [] }; // the board's end
     return { total: 40, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `ND2 ${i}`, externalPath: `/job/board/nd2-${i}` })) };
   }, { sinceMs: skipSinceMs, includeUndated: true }));
-  if (noSkipWithIncludeUndatedRequests === 2 && noSkipJobs.length === 40) {
+  if (noSkipWithIncludeUndatedRequests === 3 && noSkipJobs.length === 40) {
     pass('workday.fetch() does not no-date-skip when includeUndated is true');
   } else {
-    fail(`workday no-date-skip gate: requests=${noSkipWithIncludeUndatedRequests}, jobs=${noSkipJobs.length} (expected 2/40)`);
+    fail(`workday no-date-skip gate: requests=${noSkipWithIncludeUndatedRequests}, jobs=${noSkipJobs.length} (expected 3/40)`);
   }
 
-  // fetch() cap-hit warning — reverse-scan context, tenant genuinely has
-  // more within --since than the cap allows (total far above the window,
-  // e.g. cvshealth-scale): short line, no suspect-cap tag.
-  const datedCapSinceMs = nowMs - SINCE_DAYS * 86_400_000;
-  const { errors: datedCapWarnings } = await captureConsoleErrors(() =>
-    workday.fetch(entry, mkWorkdayCtx(async () => ({
-      total: 1_000_000,
-      jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Fresh ${i}`, externalPath: `/job/board/fresh-${i}`, postedOn: 'Posted Today' })),
-    }), { sinceMs: datedCapSinceMs, syntheticEntries: true })));
-  if (datedCapWarnings.some(w => /truncated at \d+ pages \(2000 of 1000000 jobs\)/.test(w))) {
-    pass('workday.fetch() cap-hit warning reports the short "truncated at N pages" form');
-  } else {
-    fail(`workday dated cap-hit warning mismatch: ${JSON.stringify(datedCapWarnings)}`);
-  }
-  if (!datedCapWarnings.some(w => /Workday-capped/.test(w))) {
-    pass('workday.fetch() cap-hit warning omits the suspected-Workday-cap tag when total is far above the window');
-  } else {
-    fail(`workday cap-hit warning should not suspect a Workday-side cap here (total=1,000,000, window=2,000): ${JSON.stringify(datedCapWarnings)}`);
-  }
-
-  // fetch() cap-hit warning — Workday's own CXS backend has been observed
-  // reporting `total` as exactly maxPages*PAGE_SIZE even when the real count
-  // is far higher (verified live: dickssportinggoods reported total=2000 but
-  // its public careers page listed 7,120 openings, and offset=2000/4000
-  // requests returned the same first posting as offset=0 instead of new
-  // results). This exact-match case must carry a distinct, short tag.
-  const suspectCapSinceMs = nowMs - SINCE_DAYS * 86_400_000;
-  const { errors: suspectCapWarnings } = await captureConsoleErrors(() =>
-    workday.fetch(entry, mkWorkdayCtx(async () => ({
-      total: 2000, // === DEFAULT_MAX_PAGES (100) * PAGE_SIZE (20)
-      jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `Suspect ${i}`, externalPath: `/job/board/suspect-${i}`, postedOn: 'Posted Today' })),
-    }), { sinceMs: suspectCapSinceMs, syntheticEntries: true })));
-  if (suspectCapWarnings.some(w => /\(total may be Workday-capped, not real\)/.test(w))) {
-    pass('workday.fetch() cap-hit warning flags a suspected Workday-side total cap when total === maxPages*PAGE_SIZE');
-  } else {
-    fail(`workday suspected-cap tag missing: ${JSON.stringify(suspectCapWarnings)}`);
+  // fetch() — reverse-scan context, a dated tenant (every posting inside
+  // --since) behind the offset clamp: the walk reads all 2,000 postings the
+  // backend serves and reports the rest as unreachable, in the short form.
+  // Whether `total` reads 1,000,000 or exactly the 2,000 Workday clamps it
+  // to, the repeated page at offset 2000 is what proves the window — no
+  // guess from the total is needed (the old "total may be Workday-capped" tag).
+  for (const reported of [1_000_000, 2000]) {
+    const datedCapSinceMs = nowMs - SINCE_DAYS * 86_400_000;
+    const dated = fakeBoard(1_000_000, { total: reported, clampAt: 2000, tag: 'fresh', posting: { postedOn: 'Posted Today' } });
+    const { result: datedJobs, errors: datedCapWarnings } = await captureConsoleErrors(() =>
+      workday.fetch(entry, mkWorkdayCtx(dated.fetchJson, { sinceMs: datedCapSinceMs, syntheticEntries: true })));
+    if (datedJobs.length === 2000 && dated.calls.length === 101
+      && datedCapWarnings.some(w => new RegExp(`partly read \\(source-window, 2000 of ${reported}\\)`).test(w))) {
+      pass(`workday.fetch() reports a dated clamped tenant (total ${reported}) as "source-window, 2000 of ${reported}" after 101 requests`);
+    } else {
+      fail(`workday dated clamped tenant (total ${reported}): ${datedJobs.length} jobs, ${dated.calls.length} requests, warnings ${JSON.stringify(datedCapWarnings)}`);
+    }
   }
 
   // Verify POST method was used
@@ -1527,10 +1482,13 @@ try {
           jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: `${searchText} ${i}`, externalPath: `/job/USA/${searchText}-${i}` })),
         };
       })));
-    if (capBodies === 2 && capJobs.truncated?.reason === 'page-cap' && capJobs.length === 40
-      && capJobs.queryScope?.queries.length === 2
-      && capWarnings.some((w) => /keyword "Engineer" truncated at max_pages=1/.test(String(w)))) {
-      pass('workday.fetch() marks a multi-keyword page cap partial and keeps every keyword result');
+    // An entry max_pages applies to each keyword's walk and is reported as an
+    // entry-limit (structural), never as advice to raise it.
+    if (capBodies === 2 && capJobs.truncated?.reason === 'entry-limit' && capJobs.length === 40
+      && capJobs.queryScope?.queries.length === 2 && capJobs.workdayTruncated === 'structural'
+      && capWarnings.some((w) => /partly read \(entry-limit/.test(String(w)))
+      && !capWarnings.some((w) => /raise max_pages/.test(String(w)))) {
+      pass('workday.fetch() marks a multi-keyword entry max_pages as entry-limit and keeps every keyword result');
     } else {
       fail(`multi-keyword cap: calls=${capBodies}, jobs=${capJobs.length}, truncated=${JSON.stringify(capJobs.truncated)}, warnings=${JSON.stringify(capWarnings)}`);
     }
@@ -1541,10 +1499,14 @@ try {
       budgetCalls++;
       return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/USA/Engineer_R5' }] };
     }));
-    if (budgetCalls === 5 && budgetJobs.truncated?.reason === 'page-budget'
-      && budgetJobs.queryScope?.queries.length === 5
-      && budgetJobs.workdayTruncated === 'structural') {
-      pass('workday.fetch() shares pageBudget across keywords and marks the unqueried tail');
+    // No page budget shared across keywords any more (it was a multiple of the
+    // removed max_pages default): every keyword is queried, each walk ends on
+    // its own short page. The tenant's time budget still bounds the keyword
+    // loop (tests/providers/workday-board-budget.test.mjs).
+    if (budgetCalls === 6 && !budgetJobs.truncated
+      && budgetJobs.queryScope?.queries.length === 6
+      && budgetJobs.workdayTruncated === undefined) {
+      pass('workday.fetch() queries every keyword (no shared page budget) and reads each to its own end');
     } else {
       fail(`keyword page budget: calls=${budgetCalls}, truncated=${JSON.stringify(budgetJobs.truncated)}, scope=${JSON.stringify(budgetJobs.queryScope)}, workdayTruncated=${budgetJobs.workdayTruncated}`);
     }

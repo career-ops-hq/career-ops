@@ -1,5 +1,6 @@
 // tests/providers/jobbankca.test.mjs
-import { pass, fail, ROOT, rmSync } from '../helpers.mjs';
+import { pass, fail, ROOT, rmSync, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
@@ -421,6 +422,39 @@ try {
     else fail(`jobbankca.fetch() only slept ${slept}ms total for 2 requests`);
   }
 
+  // A blank <id> is no id: two full pages whose entries all carry blank ids
+  // but distinct links are two pages of progress, not a repeated page.
+  {
+    const blankEntry = (n) => `<entry><title><![CDATA[role ${n}]]></title><link rel="alternate" href="https://www.jobbank.gc.ca/jobsearch/jobposting/${n}"/><id>   </id><updated>2026-08-20T08:00:00Z</updated></entry>`;
+    const feed = (from, n) => `<?xml version="1.0"?><feed>${Array.from({ length: n }, (_, i) => blankEntry(from + i)).join('')}</feed>`;
+    let calls = 0;
+    const got = await jobbankca.fetch(
+      { provider: 'jobbankca', name: 'Blank ids', jobbankca: { keywords: ['developer'] } },
+      { sleep: async () => {}, fetchText: async (url) => { calls++; const page = Number(new URL(url).searchParams.get('page')); return page === 1 ? feed(0, 100) : page === 2 ? feed(100, 100) : feed(200, 1); } },
+    );
+    if (calls === 3 && got.length === 201 && !got.truncated) pass('jobbankca.fetch() treats blank feed ids as missing and keeps walking');
+    else fail(`jobbankca blank ids: ${calls} requests, ${got.length} jobs, truncated=${JSON.stringify(got.truncated)}`);
+  }
+
+  // A health probe's request-budget rejection propagates unchanged, never
+  // recorded as a failed keyword with a partial-read warning.
+  {
+    class ProbePageBudgetReached extends Error {}
+    const budget = new ProbePageBudgetReached('budget');
+    let caught = null;
+    const origErr = console.error;
+    const warned = [];
+    console.error = (m) => warned.push(String(m));
+    try {
+      await jobbankca.fetch(
+        { provider: 'jobbankca', name: 'Probe', jobbankca: { keywords: ['a', 'b'] } },
+        { maxPages: 1, sleep: async () => {}, fetchText: async (url) => { if (url.includes('searchstring=b')) throw budget; return '<?xml version="1.0"?><feed></feed>'; } },
+      );
+    } catch (err) { caught = err; } finally { console.error = origErr; }
+    if (caught === budget && warned.length === 0) pass('jobbankca.fetch() rethrows a probe rejection unchanged');
+    else fail(`jobbankca probe rejection: caught=${caught?.message} warnings=${JSON.stringify(warned)}`);
+  }
+
   // A page can contain the full 100 raw Atom entries even when one is
   // filtered during parsing. Pagination is determined by the upstream page
   // size, not by how many rows survive local validation.
@@ -584,21 +618,46 @@ try {
     fail('assertJobBankUrl() should return a trusted URL unchanged');
   }
 
-  // ── fetch(): entry.max_pages is clamped to MAX_PAGES_CAP (20) ──
+  // ── fetch(): no page cap — each keyword walk ends only on proof of its end ──
+  // The old walk stopped at 5 pages per keyword (20 at most); a 6,000-posting
+  // keyword (60 pages, 3x the old cap) is read whole.
   {
-    const fullPage = (n) => `<?xml version="1.0"?><feed>${Array.from({ length: 100 }, (_, i) => `<entry><title><![CDATA[r${n}-${i}]]></title><link rel="alternate" href="https://www.jobbank.gc.ca/jobsearch/jobposting/${n}-${i}"/><id>${n}-${i}</id><updated>2026-08-20T08:00:00Z</updated><summary><![CDATA[x]]></summary></entry>`).join('')}</feed>`;
+    const TOTAL = 6000;
+    const entryXml = (n) => `<entry><title><![CDATA[r${n}]]></title><link rel="alternate" href="https://www.jobbank.gc.ca/jobsearch/jobposting/${n}"/><id>${n}</id><updated>2026-08-20T08:00:00Z</updated><summary><![CDATA[x]]></summary></entry>`;
     let requestCount = 0;
-    await jobbankca.fetch(
-      // Every page returns a FULL (100-entry) page, so pagination would run
-      // forever without the cap — this isolates the cap as the only thing
-      // that can stop it.
-      { provider: 'jobbankca', name: 'Cap test', jobbankca: { keywords: ['x'] }, max_pages: 100 },
-      { sleep: async () => {}, fetchText: async () => fullPage(requestCount++) },
-    );
-    if (requestCount === 20) {
-      pass('jobbankca.fetch() clamps entry.max_pages (100) down to MAX_PAGES_CAP (20)');
+    const board = async (url) => {
+      requestCount++;
+      const page = Number(new URL(url).searchParams.get('page'));
+      const from = (page - 1) * 100;
+      return `<?xml version="1.0"?><feed>${Array.from({ length: Math.max(0, Math.min(100, TOTAL - from)) }, (_, i) => entryXml(from + i)).join('')}</feed>`;
+    };
+    const big = await captureConsoleErrors(() => jobbankca.fetch(
+      { provider: 'jobbankca', name: 'Big', jobbankca: { keywords: ['x'] } }, { sleep: async () => {}, fetchText: board }));
+    if (big.result.length === TOTAL && new Set(big.result.map((j) => j.url)).size === TOTAL && requestCount === 61 && big.errors.length === 0 && !boardTruncation(big.result)) {
+      pass('jobbankca.fetch() reads a 6,000-posting keyword (3x the old 20-page cap) whole, ending on the empty page past it');
     } else {
-      fail(`jobbankca.fetch() made ${requestCount} requests with max_pages:100 (expected 20, the cap)`);
+      fail(`jobbankca.fetch() big keyword: ${big.result.length} jobs, ${requestCount} requests, errors=${JSON.stringify(big.errors)}`);
+    }
+
+    // An entry max_pages is an explicit sample: honoured, and reported partial (entry-limit).
+    requestCount = 0;
+    const sample = await captureConsoleErrors(() => jobbankca.fetch(
+      { provider: 'jobbankca', name: 'Sampled', jobbankca: { keywords: ['x'] }, max_pages: 3 }, { sleep: async () => {}, fetchText: board }));
+    const t = boardTruncation(sample.result);
+    if (sample.result.length === 300 && requestCount === 3 && t?.reason === 'entry-limit' && sample.errors.some((e) => /Sampled partly read \(entry-limit/.test(String(e)))) {
+      pass('jobbankca.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    } else {
+      fail(`jobbankca.fetch() entry max_pages: ${sample.result.length} jobs, ${requestCount} requests, t=${JSON.stringify(t)}, errors=${JSON.stringify(sample.errors)}`);
+    }
+
+    // A probe reads one page, silently.
+    requestCount = 0;
+    const probe = await captureConsoleErrors(() => jobbankca.fetch(
+      { provider: 'jobbankca', name: 'Probe', jobbankca: { keywords: ['x'] } }, { sleep: async () => {}, fetchText: board, maxPages: 1 }));
+    if (probe.result.length === 100 && requestCount === 1 && probe.errors.length === 0 && !boardTruncation(probe.result)) {
+      pass('jobbankca.fetch() probe (ctx.maxPages: 1) reads one page, unreported');
+    } else {
+      fail(`jobbankca.fetch() probe: ${probe.result.length} jobs, ${requestCount} requests, errors=${JSON.stringify(probe.errors)}`);
     }
   }
 } catch (e) {

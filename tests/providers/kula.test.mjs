@@ -57,7 +57,7 @@ const ENTRY = { name: 'Acme', careers_url: 'https://careers.kula.ai/acme' };
 try {
   const kulaModule = await import(pathToFileURL(join(ROOT, 'providers/kula.mjs')).href);
   const kula = kulaModule.default;
-  const { parseKulaFeed, MAX_FEED_ITEMS } = kulaModule;
+  const { parseKulaFeed } = kulaModule;
 
   if (kula.id === 'kula') pass('kula.id is "kula"');
   else fail(`kula.id is ${JSON.stringify(kula.id)}`);
@@ -520,47 +520,17 @@ try {
   if (untitledOnly.length === 0) pass('a feed whose only item is untitled yields no posting (and is not read as a format change)');
   else fail(`untitled-only feed → ${JSON.stringify(untitledOnly)}`);
 
-  // --- hard item cap (the feed is one unpaginated document)
-  if (MAX_FEED_ITEMS === 20_000) pass('MAX_FEED_ITEMS is a fixed constant (20000), not taken from the source');
-  else fail(`MAX_FEED_ITEMS = ${MAX_FEED_ITEMS}`);
-  const five = feed([1, 2, 3, 4, 5].map((n) => item({ title: `Role ${n}`, link: `https://careers.kula.ai/acme/${400 + n}` })));
-  const warnings = [];
-  const origError = console.error;
-  console.error = (...args) => { warnings.push(args.join(' ')); };
-  let capped;
-  try {
-    capped = parseKulaFeed(five, 'acme', 'Acme', { maxItems: 3 });
-  } finally {
-    console.error = origError;
-  }
-  if (capped.length === 3 && warnings.some((w) => /5 items; parsed the first 3/.test(w))) {
-    pass('the item cap stops the parse and warns that the list was truncated');
-  } else {
-    fail(`capped parse = ${capped?.length} jobs, warnings ${JSON.stringify(warnings)}`);
-  }
-  if (capped.truncated?.reason === 'item-cap' && capped.truncated.fetched === 3 && capped.truncated.total === 5) {
-    pass('a feed cut at the item cap carries the canonical jobs.truncated marker (reason item-cap, fetched 3 of 5)');
-  } else {
-    fail(`capped parse truncated marker = ${JSON.stringify(capped?.truncated)}`);
-  }
-  const whole = parseKulaFeed(five, 'acme', 'Acme');
-  if (whole.truncated === undefined) pass('a feed read in full carries no truncated marker');
-  else fail(`full read truncated marker = ${JSON.stringify(whole.truncated)}`);
-  // The ceiling holds even against an override: a feed one item past
-  // MAX_FEED_ITEMS, parsed with a huge maxItems, still stops at the ceiling.
-  const huge = feed(Array.from({ length: MAX_FEED_ITEMS + 1 }, (_, n) => `<item><title>R${n}</title><link>https://careers.kula.ai/acme/${n + 1}</link></item>`));
+  // --- the feed is one unpaginated document: every item is parsed, no count ends it
+  const huge = feed(Array.from({ length: 25_000 }, (_, n) => `<item><title>R${n}</title><link>https://careers.kula.ai/acme/${n + 1}</link></item>`));
   const hugeWarnings = [];
+  const origError = console.error;
   console.error = (...args) => { hugeWarnings.push(args.join(' ')); };
-  let overCap;
-  try {
-    overCap = parseKulaFeed(huge, 'acme', 'Acme', { maxItems: 10 ** 9 });
-  } finally {
-    console.error = origError;
-  }
-  if (overCap.length === MAX_FEED_ITEMS && hugeWarnings.some((w) => /MAX_FEED_ITEMS/.test(w))) {
-    pass('a maxItems override cannot raise the hard ceiling (MAX_FEED_ITEMS + 1 items → MAX_FEED_ITEMS, with a warning)');
+  let whole;
+  try { whole = parseKulaFeed(huge, 'acme', 'Acme'); } finally { console.error = origError; }
+  if (whole.length === 25_000 && whole.truncated === undefined && hugeWarnings.length === 0) {
+    pass('a 25,000-item feed is parsed whole, unmarked and without a warning');
   } else {
-    fail(`over-cap parse = ${overCap?.length}, warnings ${JSON.stringify(hugeWarnings)}`);
+    fail(`25,000-item parse = ${whole?.length}, truncated ${JSON.stringify(whole?.truncated)}, warnings ${JSON.stringify(hugeWarnings)}`);
   }
 
   // --- fetch(): exact URL, redirect:'error', one request

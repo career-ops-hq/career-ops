@@ -3,7 +3,7 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 /** @typedef {import('./_types.js').Provider} Provider */
 
@@ -14,11 +14,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // Response shape: { jobs: [ { id, title, company, url, location, remote,
 //   published_at, ... } ], total, page, page_size, total_pages, facets }
 //
-// Paginated 50/page via `?page=N` (0-indexed); the response carries
-// `total_pages`, so iteration is bounded by min(total_pages, max_pages).
-// Page budgets are sized in 50-job pages — see DEFAULT_MAX_PAGES and
-// MAX_PAGES_CAP below. Either raise `max_pages` on the entry or narrow
-// server-side with `q:` (the feed runs full-text search with synonym
+// Paginated 50/page via `?page=N` (0-indexed). The walk ends only on proof the
+// feed is done (providers/_paginate.mjs): an empty page, a page of already-seen
+// ids, or (only when the feed omits `total_pages`) a short page. There is no
+// page count: an entry `max_pages`/`max_jobs` is an explicit, reported sample.
+// Narrow server-side with `q:` (the feed runs full-text search with synonym
 // expansion, e.g. "ml", "swe", "nyc").
 //
 // Optional feed filters, passed through to the same query (documented
@@ -48,15 +48,6 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 const FEED_BASE = 'https://speedrun-talent-network.com/api/v1/jobs';
 const TRUSTED_HOST = 'speedrun-talent-network.com';
 const PER_PAGE = 50;
-const DEFAULT_MAX_PAGES = 6; // × PER_PAGE = the 300-job default scan
-// Runaway bound, not a coverage target: iteration already stops at the
-// feed's reported total_pages (or, when the feed omits it, a short page), so
-// on an honest feed the cap costs nothing and full-board sweeps keep working
-// as the board grows.
-// It only bites a misbehaving feed or an absurd max_pages entry — so it
-// sits well above plausible board size (~353 pages / ~17.6k jobs as of
-// 2026-08), same policy as workday.mjs's cap.
-const MAX_PAGES_CAP = 1000;
 const DETAIL_BATCH = 5;
 // Pause between detail batches, so a long read does not hit the feed in a burst.
 const INTER_BATCH_DELAY_MS = 250;
@@ -99,13 +90,6 @@ function assertFeedUrl(url) {
     throw new Error(`a16z-speedrun-talent: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
   }
   return url;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** Optional server-side query: `q:` on the entry, else joined `keywords:`. */
@@ -382,21 +366,18 @@ export default {
 
   async fetch(entry, ctx) {
     assertFeedUrl(FEED_BASE);
-    const maxPages = resolveMaxPages(entry);
     // verify-portals' and audit-portals' health probe sets ctx.maxPages (1): it
-    // only needs to know the feed is live, so it reads that many pages and is
-    // never warned about or marked as a max_pages cut. Kept apart from
-    // maxPages, which a probe on a max_pages: 1 entry would equal (#7180).
+    // only needs to know the feed is live; the helper reads it as a silent
+    // bound, never a partial read (#7180).
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
     const q = resolveQuery(entry);
     const filters = resolveFilters(entry);
     // read before any request, so a bad detail setting fails the scan up front
     const { fetchDetails, detailLimit } = resolveDetails(entry);
     const fallbackCompany = entry?.name;
-    const out = [];
 
-    for (let page = 0; page < pagesToFetch; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const params = new URLSearchParams({ page: String(page), source: 'career-ops' });
       if (q) params.set('q', q);
       for (const [key, value] of filters) params.set(key, value);
@@ -405,54 +386,43 @@ export default {
       // Retried on transient upstream failures (429/5xx/timeout): this board
       // paginates into the hundreds of pages, so a single blip mid-sweep used
       // to abort the whole provider and return NOTHING. Retries are bounded
-      // and, once exhausted, the error still propagates — a silent partial
-      // board would be worse than an loud empty one (#2506).
+      // and, once exhausted, the error propagates: a first-page failure fails
+      // the board, a later one is a reported partial read (paginate), never a
+      // silent one (#2506).
       const json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
       if (!json || !Array.isArray(json.jobs)) {
         throw new Error(
           `a16z-speedrun-talent: unexpected API response on page ${page} — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
-      for (const j of json.jobs) {
-        const normalized = normalizeSpeedrunJob(j, fallbackCompany);
-        if (normalized) out.push(normalized);
-      }
-      // Stop at the last page. Termination priority (#2547):
-      //   1. An empty page always ends iteration — nothing left to read, and
-      //      it bounds a feed that over-reports total_pages instead of burning
-      //      requests up to max_pages.
-      //   2. The feed's own total_pages when present. A page that comes back
-      //      49/50 because a listing was deleted between requests on a board
-      //      that rotates mid-sweep is NOT the last page; treating it as one
-      //      ended the sweep silently, at a clean exit code — the cap warning
-      //      below is gated on max_pages and is never reached from here.
+      const items = json.jobs.map((j) => normalizeSpeedrunJob(j, fallbackCompany)).filter(Boolean);
+      // End rules (#2547), all proof from the feed itself:
+      //   1. An empty page always ends iteration (the helper's 'empty'), which
+      //      also bounds a feed that over-reports total_pages.
+      //   2. A short page is the last page, unless the feed's own positive
+      //      `total_pages` says more pages follow: on a board that rotates
+      //      mid-sweep a page can come back 49/50 because a listing was
+      //      deleted between requests, and that is not the end. `total_pages`
+      //      is only ever a reason to go on, never a reason to stop: a full
+      //      page is always followed, whatever the count says, so a feed that
+      //      under-reports total_pages is still read to its empty page.
       //      A non-positive total_pages is not a statement about board size,
-      //      so it counts as absent: a feed reporting 0 alongside 50 real
-      //      rows contradicts itself, and the rows win. Trusting them can
-      //      only cost requests (bounded by rule 1 and max_pages), never jobs.
-      //   3. A short page, only as the fallback for feeds whose total_pages is
-      //      absent or non-positive. Demoting it (rather than merely
-      //      reordering the two checks) is what fixes #2547: a 49-row page
-      //      fails the total_pages test and would still break out on the
-      //      next line.
-      if (json.jobs.length === 0) break;
-      if (Number.isInteger(json.total_pages) && json.total_pages > 0) {
-        if (page + 1 >= json.total_pages) break;
-      } else if (json.jobs.length < PER_PAGE) {
-        break;
-      }
-      // Cap warning (same pattern as jibeapply/workday): the feed had more
-      // pages than we were allowed to read — surface it, with the fix.
-      if (!probing && page + 1 >= maxPages && Number.isInteger(json.total_pages) && json.total_pages > maxPages) {
-        const name = typeof fallbackCompany === 'string' && fallbackCompany ? fallbackCompany : 'a16z speedrun talent network';
-        console.error(
-          `⚠️  a16z-speedrun-talent: ${name} truncated at max_pages=${maxPages} (${out.length} of ${Number.isInteger(json.total) ? json.total : 'many'} jobs) — raise max_pages on this entry or narrow with q: for more`,
-        );
-        // The same cut marks the result, so scan.mjs logs the board partial
-        // instead of reachable (lib/board-truncation.mjs).
-        markTruncated(out, 'page-cap', { fetched: out.length });
-      }
-    }
+      //      so it counts as absent (a feed reporting 0 alongside 50 real rows
+      //      contradicts itself, and the rows win).
+      const morePages = Number.isInteger(json.total_pages) && json.total_pages > 0 && page + 1 < json.total_pages;
+      const lastPage = json.jobs.length < PER_PAGE && !morePages;
+      return {
+        // Progress counts every row the feed returned, kept or not, with or
+        // without an id (an id-less row is keyed by its content).
+        rows: json.jobs,
+        items,
+        total: Number.isInteger(json.total) ? json.total : null,
+        next: lastPage ? null : page + 1,
+      };
+    };
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.externalId ?? job.url, rowId: (j) => j?.id });
+    const name = typeof fallbackCompany === 'string' && fallbackCompany ? fallbackCompany : 'a16z speedrun talent network';
+    const out = reportWalks(walk.items, 'a16z-speedrun-talent', name, [walk.truncated]);
 
     // Detail enrichment answers "what does this job say", not "is this feed
     // alive": skipped while probing, like smartrecruiters and vdab.

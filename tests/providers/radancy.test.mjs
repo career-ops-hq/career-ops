@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — radancy (TalentBrew SSR search-results parser)');
 try {
@@ -56,15 +57,15 @@ try {
   if (badRows.length === 1 && badRows[0].title === 'Bad&#xD800;Entity') pass('radancy.parseResults() tolerates an invalid numeric entity (no RangeError crash)');
   else fail(`radancy.parseResults() should degrade a malformed entity to literal text, got: ${JSON.stringify(badRows)}`);
 
-  // fetch — paginates ?p=N, stops when a page brings no fresh ids.
+  // fetch — paginates ?p=N; a page shorter than page 1 is the board's last.
   const radPages = [html, '<html>' + card('111', 'C', 'Kiel, Germany') + '</html>', '<html></html>'];
   let radCalls = 0;
   const radSeen = [];
   const radCtx = { sleep: async () => {}, fetchText: async (url) => { radSeen.push(url); return radPages[radCalls++] ?? '<html></html>'; } };
   const radJobs = await radancy.fetch({ name: 'Munich Re', api: 'https://careers.munichre.com/en/search-jobs' }, radCtx);
-  if (radJobs.length === 3 && radCalls === 3) pass('radancy.fetch() paginates and stops on the first empty page');
+  if (radJobs.length === 3 && radCalls === 2) pass('radancy.fetch() paginates and stops on a page shorter than page 1');
   else fail(`radancy.fetch() returned ${radJobs.length} jobs after ${radCalls} calls`);
-  if (radJobs.truncated === undefined) pass('radancy.fetch() leaves an HTML walk that reached an empty page unmarked');
+  if (radJobs.truncated === undefined) pass('radancy.fetch() leaves an HTML walk that reached its short last page unmarked');
   else fail(`radancy.fetch() natural HTML end was marked: ${JSON.stringify(radJobs.truncated)}`);
   if (radSeen[0]?.endsWith('?p=1') && radSeen[1]?.endsWith('?p=2')) pass('radancy.fetch() pages via ?p=N (1-based)');
   else fail(`radancy.fetch() paged wrong: ${JSON.stringify(radSeen)}`);
@@ -92,13 +93,9 @@ try {
   if (partialJobs.truncated?.reason === 'fetch-error' && partialJobs.truncated.fetched === 2) pass('radancy.fetch() marks the board partial when a later HTML page fails');
   else fail(`radancy.fetch() later HTML page failure: truncated = ${JSON.stringify(partialJobs.truncated)}`);
 
-  // The HTML walk can also stop at its own limits with pages left: past
-  // max_jobs (the slice drops the rows that crossed it) or at max_pages on a
-  // full page (the site hard-codes 15 rows per ?p=N page). Both are cap stops,
-  // marked page-cap and warned like the fragment path's. A short last page at
-  // the max_pages boundary is the board's natural end, and an exact max_jobs
-  // match cannot be told from one (no reported total on this path), so neither
-  // is marked; nor is the one-page health probe.
+  // Pagination ends only on proof of the board's end, never on a count. The old
+  // provider stopped at 200 pages and, silently, at a 2,000-posting default.
+  // Entry max_pages / max_jobs are an explicit sample, reported entry-limit.
   const htmlPage = (n, size) => '<html>' + Array.from({ length: size }, (_, i) => card(String(5000 + n * 100 + i), `Role ${n}-${i}`, 'Berlin, Germany')).join('') + '</html>';
   const htmlWalk = async (entryExtra, { size = 15, ...ctxExtra } = {}) => {
     const calls = [];
@@ -108,62 +105,128 @@ try {
     try {
       const jobs = await radancy.fetch(
         { name: 'HtmlWalk', api: 'https://careers.munichre.com/en/search-jobs', ...entryExtra },
-        { sleep: async () => {}, fetchText: async (url) => { calls.push(url); return htmlPage(Number(new URL(url).searchParams.get('p')), size); }, ...ctxExtra },
+        {
+          sleep: async () => {},
+          fetchText: async (url) => {
+            calls.push(url);
+            const p = Number(new URL(url).searchParams.get('p'));
+            return htmlPage(p, typeof size === 'function' ? size(p) : size);
+          },
+          ...ctxExtra,
+        },
       );
       return { jobs, calls: calls.length, lines };
     } finally {
       console.error = origError;
     }
   };
-  const overshot = await htmlWalk({ max_jobs: 20 });
-  if (overshot.jobs.length === 20 && overshot.calls === 2 && overshot.jobs.truncated?.reason === 'page-cap' && overshot.jobs.truncated.fetched === 20
-      && overshot.lines.some((l) => /raise max_jobs\/max_pages/.test(l))) {
-    pass('radancy.fetch() marks the HTML walk page-cap and warns when max_jobs cuts a page');
+  // (a) 6,005 postings on the HTML transport: 401 pages, twice the old 200-page cap, read whole.
+  const bigHtml = await htmlWalk({}, { size: (p) => Math.max(0, Math.min(15, 6005 - (p - 1) * 15)) });
+  if (bigHtml.jobs.length === 6005 && bigHtml.calls === 401 && !boardTruncation(bigHtml.jobs) && bigHtml.lines.length === 0) {
+    pass('radancy.fetch() reads a 6,005-posting HTML board whole (401 pages, ends on the short page, not reported partial)');
   } else {
-    fail(`radancy.fetch() HTML max_jobs overshoot: ${overshot.jobs.length} jobs, ${overshot.calls} pages, truncated = ${JSON.stringify(overshot.jobs.truncated)}, warnings ${JSON.stringify(overshot.lines)}`);
+    fail(`radancy.fetch() big HTML board: ${bigHtml.jobs.length} jobs, ${bigHtml.calls} pages, truncated = ${JSON.stringify(boardTruncation(bigHtml.jobs))}, warnings ${JSON.stringify(bigHtml.lines.slice(0, 3))}`);
+  }
+  // An exact multiple of the page size ends on the empty page after it.
+  const exactHtml = await htmlWalk({}, { size: (p) => (p <= 200 ? 15 : 0) });
+  if (exactHtml.jobs.length === 3000 && exactHtml.calls === 201 && !boardTruncation(exactHtml.jobs)) {
+    pass('radancy.fetch() ends an exact-multiple HTML board on the empty page after it');
+  } else {
+    fail(`radancy.fetch() exact-multiple HTML board: ${exactHtml.jobs.length} jobs, ${exactHtml.calls} pages`);
+  }
+  // (c) entry max_jobs / max_pages: an explicit sample, reported entry-limit.
+  const overshot = await htmlWalk({ max_jobs: 20 });
+  if (overshot.jobs.length === 20 && overshot.calls === 2 && overshot.jobs.truncated?.reason === 'entry-limit' && overshot.jobs.truncated.fetched === 20
+      && overshot.lines.some((l) => /partly read \(entry-limit, 20 read\)/.test(l))) {
+    pass('radancy.fetch() honours max_jobs on the HTML walk as a reported entry-limit (returned count, not the pre-slice buffer)');
+  } else {
+    fail(`radancy.fetch() HTML max_jobs: ${overshot.jobs.length} jobs, ${overshot.calls} pages, truncated = ${JSON.stringify(overshot.jobs.truncated)}, warnings ${JSON.stringify(overshot.lines)}`);
   }
   const pageCapped = await htmlWalk({ max_pages: 2 });
-  if (pageCapped.jobs.length === 30 && pageCapped.calls === 2 && pageCapped.jobs.truncated?.reason === 'page-cap' && pageCapped.jobs.truncated.fetched === 30
-      && pageCapped.lines.some((l) => /raise max_jobs\/max_pages/.test(l))) {
-    pass('radancy.fetch() marks the HTML walk page-cap and warns when max_pages ends it on a full page');
+  if (pageCapped.jobs.length === 30 && pageCapped.calls === 2 && pageCapped.jobs.truncated?.reason === 'entry-limit' && pageCapped.jobs.truncated.fetched === 30
+      && pageCapped.lines.some((l) => /partly read \(entry-limit/.test(l))) {
+    pass('radancy.fetch() honours max_pages on the HTML walk as a reported entry-limit');
   } else {
-    fail(`radancy.fetch() HTML max_pages cut: ${pageCapped.jobs.length} jobs, ${pageCapped.calls} pages, truncated = ${JSON.stringify(pageCapped.jobs.truncated)}, warnings ${JSON.stringify(pageCapped.lines)}`);
+    fail(`radancy.fetch() HTML max_pages: ${pageCapped.jobs.length} jobs, ${pageCapped.calls} pages, truncated = ${JSON.stringify(pageCapped.jobs.truncated)}, warnings ${JSON.stringify(pageCapped.lines)}`);
   }
-  const shortAtBoundary = await htmlWalk({ max_pages: 1 }, { size: 2 });
-  if (shortAtBoundary.jobs.length === 2 && shortAtBoundary.calls === 1 && shortAtBoundary.jobs.truncated === undefined && shortAtBoundary.lines.length === 0) {
-    pass('radancy.fetch() leaves a short last HTML page at the max_pages boundary unmarked and silent');
+  // A board that ends before the entry's limit is whole: unmarked and silent.
+  const endsFirst = await htmlWalk({ max_pages: 5, max_jobs: 100 }, { size: (p) => (p === 1 ? 15 : p === 2 ? 2 : 0) });
+  if (endsFirst.jobs.length === 17 && endsFirst.calls === 2 && endsFirst.jobs.truncated === undefined && endsFirst.lines.length === 0) {
+    pass('radancy.fetch() leaves an HTML board that ends before max_pages/max_jobs unmarked and silent');
   } else {
-    fail(`radancy.fetch() HTML short page at the boundary: ${shortAtBoundary.jobs.length} jobs, truncated = ${JSON.stringify(shortAtBoundary.jobs.truncated)}, warnings ${JSON.stringify(shortAtBoundary.lines)}`);
+    fail(`radancy.fetch() HTML board ending before its limit: ${endsFirst.jobs.length} jobs, ${endsFirst.calls} pages, truncated = ${JSON.stringify(endsFirst.jobs.truncated)}, warnings ${JSON.stringify(endsFirst.lines)}`);
   }
   // Fullness counts the cards the source sent: one malformed card (no title)
-  // does not make a full page short, so the cut is still marked.
+  // does not make a full page look short, so the walk goes on past it.
   const malformedCalls = [];
-  const malformedLines = [];
-  const errorBefore = console.error;
-  console.error = (m) => malformedLines.push(String(m));
-  let malformed;
-  try {
-    malformed = await radancy.fetch({ name: 'HtmlWalk', api: 'https://careers.munichre.com/en/search-jobs', max_pages: 1 }, {
-      sleep: async () => {},
-      fetchText: async (url) => {
-        malformedCalls.push(url);
-        return '<html>' + Array.from({ length: 14 }, (_, i) => card(String(7000 + i), `Role M${i}`, 'Berlin, Germany')).join('') + card('7099', '', 'Berlin, Germany') + '</html>';
-      },
-    });
-  } finally {
-    console.error = errorBefore;
-  }
-  if (malformed.length === 14 && malformedCalls.length === 1 && malformed.truncated?.reason === 'page-cap' && malformed.truncated.fetched === 14) {
-    pass('radancy.fetch() still marks a full HTML page page-cap when one of its 15 cards is malformed');
+  const malformed = await radancy.fetch({ name: 'HtmlWalk', api: 'https://careers.munichre.com/en/search-jobs' }, {
+    sleep: async () => {},
+    fetchText: async (url) => {
+      malformedCalls.push(url);
+      const p = Number(new URL(url).searchParams.get('p'));
+      if (p === 2) return '<html>' + Array.from({ length: 14 }, (_, i) => card(String(7000 + i), `Role M${i}`, 'Berlin, Germany')).join('') + card('7099', '', 'Berlin, Germany') + '</html>';
+      return htmlPage(p, p <= 3 ? 15 : 0);
+    },
+  });
+  if (malformed.length === 44 && malformedCalls.length === 4 && malformed.truncated === undefined) {
+    pass('radancy.fetch() reads past a full HTML page that holds one malformed card');
   } else {
-    fail(`radancy.fetch() full page with a malformed card: ${malformed.length} jobs, truncated = ${JSON.stringify(malformed.truncated)}`);
+    fail(`radancy.fetch() full page with a malformed card: ${malformed.length} jobs, ${malformedCalls.length} pages, truncated = ${JSON.stringify(malformed.truncated)}`);
   }
-  const exactFit = await htmlWalk({ max_jobs: 15 });
-  if (exactFit.jobs.length === 15 && exactFit.calls === 1 && exactFit.jobs.truncated === undefined && exactFit.lines.length === 0) {
-    pass('radancy.fetch() leaves an HTML walk that exactly fills max_jobs unmarked and silent');
-  } else {
-    fail(`radancy.fetch() HTML exact max_jobs: ${exactFit.jobs.length} jobs, truncated = ${JSON.stringify(exactFit.jobs.truncated)}, warnings ${JSON.stringify(exactFit.lines)}`);
+  // A later page whose cards are all present but none parse is a markup
+  // change: the walk keeps what it read, reported partial, never a clean end.
+  {
+    const lines = [];
+    const origError = console.error;
+    console.error = (m) => lines.push(String(m));
+    let drift;
+    try {
+      drift = await radancy.fetch({ name: 'HtmlWalk', api: 'https://careers.munichre.com/en/search-jobs' }, {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          const p = Number(new URL(url).searchParams.get('p'));
+          if (p === 2) return '<html>' + Array.from({ length: 15 }, (_, i) => card(String(8000 + i), '', 'Berlin, Germany')).join('') + '</html>';
+          return htmlPage(p, 15);
+        },
+      });
+    } finally { console.error = origError; }
+    if (drift.length === 15 && boardTruncation(drift)?.reason === 'malformed-page' && lines.some((l) => /partly read/.test(l))) pass('radancy.fetch() reports a later page of unparseable cards as a partial read, not an empty page');
+    else fail(`radancy.fetch() unparseable later page: ${drift.length} jobs, truncated = ${JSON.stringify(boardTruncation(drift))}`);
   }
+  // The documented result window: an empty fragment page exactly at offset
+  // 10,000, on a board claiming more, is reported 'source-window'; an empty
+  // page anywhere else (or on a board claiming no more) is a natural end.
+  {
+    const fragCard = (n) => card(String(900000 + n), `Role ${n}`, 'Berlin, Germany');
+    const windowWalk = async (claimed, lastFull) => {
+      const lines = [];
+      const origError = console.error;
+      console.error = (m) => lines.push(String(m));
+      try {
+        const jobs = await radancy.fetch({ name: 'Big', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs' }, {
+          sleep: async () => {},
+          fetchText: async () => { throw new Error('the HTML transport must not be used'); },
+          fetchJson: async (url) => {
+            const p = Number(new URL(url).searchParams.get('CurrentPage'));
+            const head = `<section id="search-results" data-total-results="${claimed}" data-total-pages="${Math.ceil(claimed / 100)}"></section>`;
+            if (p > lastFull) return { results: head, hasJobs: false };
+            return { results: head + Array.from({ length: 100 }, (_, i) => fragCard((p - 1) * 100 + i)).join(''), hasJobs: true };
+          },
+        });
+        return { jobs, lines };
+      } finally { console.error = origError; }
+    };
+    const win = await windowWalk(22_900, 100);
+    if (win.jobs.length === 10_000 && boardTruncation(win.jobs)?.reason === 'source-window' && win.lines.some((l) => /source-window/.test(l))) pass('radancy.fetch() reports the empty page at the 10,000 result window, on a board claiming more, as source-window');
+    else fail(`radancy.fetch() result window: ${win.jobs.length} jobs, truncated = ${JSON.stringify(boardTruncation(win.jobs))}`);
+    const exact = await windowWalk(10_000, 100);
+    if (exact.jobs.length === 10_000 && !boardTruncation(exact.jobs)) pass('radancy.fetch() ends a board of exactly 10,000 cleanly at the window (claims no more)');
+    else fail(`radancy.fetch() exact 10,000 board: truncated = ${JSON.stringify(boardTruncation(exact.jobs))}`);
+    const early = await windowWalk(22_900, 40);
+    if (early.jobs.length === 4_000 && !boardTruncation(early.jobs)) pass('radancy.fetch() treats an empty page away from the window as a natural end even when the total claims more');
+    else fail(`radancy.fetch() early empty page: truncated = ${JSON.stringify(boardTruncation(early.jobs))}`);
+  }
+  // (b) a probe stays one page, silent.
   const probedHtml = await htmlWalk({}, { maxPages: 1 });
   if (probedHtml.calls === 1 && probedHtml.jobs.truncated === undefined && probedHtml.lines.length === 0) {
     pass('radancy.fetch() leaves a one-page HTML probe unmarked and silent');
@@ -555,7 +618,7 @@ try {
   // max_jobs bounds the fragment walk.
   const capCtx = { sleep: async () => {}, fetchJson: async () => ({ results: LEGACY_UHG, hasJobs: true }), fetchText: async () => { throw new Error('unused'); } };
   const cappedJobs = await radancy.fetch({ name: 'Optum', careers_url: 'https://careers.unitedhealthgroup.com/search-jobs', max_jobs: 1 }, capCtx);
-  if (cappedJobs.length === 1) pass('radancy.fetch() honors max_jobs on the fragment transport');
+  if (cappedJobs.length === 1 && cappedJobs.truncated?.reason === 'entry-limit') pass('radancy.fetch() honours max_jobs on the fragment transport as a reported entry-limit');
   else fail(`radancy.fetch() max_jobs=1 returned ${cappedJobs.length}`);
 
   // The truncation warning must report what was RETURNED, not the pre-slice
@@ -583,13 +646,13 @@ try {
   } finally {
     console.error = realConsoleError;
   }
-  const warned = (overshootWarnings.join(' ').match(/truncated at (\d+) of (\d+)/) || [])[1];
+  const warned = (overshootWarnings.join(' ').match(/partly read \(entry-limit, (\d+) read\)/) || [])[1];
   if (overshootJobs.length === 4 && warned === '4') {
     pass('radancy truncation warning reports the returned count, not the pre-slice buffer');
   } else {
     fail(`radancy truncation warning: returned ${overshootJobs?.length}, warned "${warned}" (expected 4 / "4")`);
   }
-  if (overshootJobs.truncated?.reason === 'page-cap' && overshootJobs.truncated.fetched === 4) pass('radancy.fetch() marks the board partial when max_jobs cuts the fragment walk');
+  if (overshootJobs.truncated?.reason === 'entry-limit' && overshootJobs.truncated.fetched === 4) pass('radancy.fetch() marks the board partial when max_jobs cuts the fragment walk');
   else fail(`radancy.fetch() max_jobs cut: truncated = ${JSON.stringify(overshootJobs.truncated)}`);
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -716,10 +779,9 @@ try {
   // of 11 TalentBrew tenants — see the transport note at the top of the file)
   // ══════════════════════════════════════════════════════════════════════════
 
-  // jobs.length >= maxJobs alone is not proof max_jobs cut anything short —
-  // a tenant whose real total exactly fills the page(s) already walked must
-  // not false-positive into a 'cap' warning just because the count happens
-  // to land exactly on max_jobs.
+  // A board that ends before max_jobs is whole: no warning, no mark. (A board
+  // that exactly fills max_jobs cannot be told from a bigger one without one
+  // more request, so it is reported entry-limit; the user asked for a sample.)
   const exactWarnings = [];
   const exactCtx = {
     sleep: async () => {},
@@ -732,17 +794,15 @@ try {
   console.error = (m) => exactWarnings.push(String(m));
   let exactJobs;
   try {
-    exactJobs = await radancy.fetch({ name: 'ExactFit', careers_url: 'https://u.example/search-jobs', max_jobs: 3 }, exactCtx);
+    exactJobs = await radancy.fetch({ name: 'ExactFit', careers_url: 'https://u.example/search-jobs', max_jobs: 5 }, exactCtx);
   } finally {
     console.error = realConsoleError;
   }
-  if (exactJobs.length === 3 && exactWarnings.length === 0) {
-    pass('radancy.fetch() does not warn when max_jobs exactly matches a naturally-complete result');
+  if (exactJobs.length === 3 && exactWarnings.length === 0 && exactJobs.truncated === undefined) {
+    pass('radancy.fetch() leaves a board that ends before max_jobs unmarked and silent');
   } else {
-    fail(`radancy.fetch() exact-max_jobs handling: jobs=${exactJobs?.length} warnings=${JSON.stringify(exactWarnings)}`);
+    fail(`radancy.fetch() board under max_jobs: jobs=${exactJobs?.length} truncated=${JSON.stringify(exactJobs?.truncated)} warnings=${JSON.stringify(exactWarnings)}`);
   }
-  if (exactJobs.truncated === undefined) pass('radancy.fetch() leaves a naturally complete walk unmarked when max_jobs matches it exactly');
-  else fail(`radancy.fetch() exact max_jobs was marked: ${JSON.stringify(exactJobs.truncated)}`);
 
   // Every fetch call — both JSON fragment pages and the HTML fallback — must
   // refuse a redirect (#1440's mandatory SSRF guard, every peer provider
@@ -784,23 +844,9 @@ try {
     fail(`radancy.fetch() HTML redirect option: ${JSON.stringify(redirectCallsHtml)}`);
   }
 
-  // max_jobs must be clamped the same way max_pages already is — a garbage
-  // config value shouldn't be trusted just because it's a positive integer.
-  // The clamp lands at MAX_PAGES * 100 (the JSON transport's true ceiling,
-  // the more generous of the two transports), which happens to be
-  // unobservable through fetch() itself (max_pages already produces the same
-  // practical bound), so this is exercised directly.
-  const { resolveMaxJobs } = radancyModule;
-  if (resolveMaxJobs({ max_jobs: 999999999 }) === 20000) {
-    pass('radancy.resolveMaxJobs() clamps an absurd max_jobs to the true JSON-transport ceiling');
-  } else {
-    fail(`radancy.resolveMaxJobs() did not clamp: ${resolveMaxJobs({ max_jobs: 999999999 })}`);
-  }
-  if (resolveMaxJobs({}) === 2000) {
-    pass('radancy.resolveMaxJobs() defaults to 2000 when max_jobs is unset');
-  } else {
-    fail(`radancy.resolveMaxJobs() default wrong: ${resolveMaxJobs({})}`);
-  }
+  // No resolveMaxJobs: there is no default or clamped job cap to resolve.
+  if (radancyModule.resolveMaxJobs === undefined) pass('radancy exports no job-cap resolver (no silent default cap)');
+  else fail('radancy still exports resolveMaxJobs');
 
   // The cache-buster must vary per call — a caching layer keying on the URL
   // still produces a stable, wrong result if the extra parameter is itself
@@ -866,33 +912,67 @@ try {
   } finally {
     console.error = realConsoleError;
   }
-  const genuineCapWarned = capWarnings.some((m) => /raise max_jobs\/max_pages/.test(m));
+  const genuineCapWarned = capWarnings.some((m) => /partly read \(entry-limit/.test(m));
   if (genuineCapJobs.length === 200 && capPage === 2 && genuineCapWarned) {
-    pass('radancy.fetch() warns when max_pages caps the walk short of a larger source-reported totalPages');
+    pass('radancy.fetch() warns when entry max_pages stops the fragment walk with pages left');
   } else {
     fail(`radancy.fetch() genuine cap handling: jobs=${genuineCapJobs?.length} pages=${capPage} warned=${genuineCapWarned}`);
   }
-  if (genuineCapJobs.truncated?.reason === 'page-cap' && genuineCapJobs.truncated.fetched === 200) pass('radancy.fetch() marks the board partial when max_pages cuts the fragment walk');
+  if (genuineCapJobs.truncated?.reason === 'entry-limit' && genuineCapJobs.truncated.fetched === 200) pass('radancy.fetch() marks the board partial when max_pages cuts the fragment walk');
   else fail(`radancy.fetch() max_pages cut: truncated = ${JSON.stringify(genuineCapJobs.truncated)}`);
 
-  // A short last fragment page is the board's end even at max_pages and with no
-  // data-total-pages to say so: no cap warning, no mark.
+  // A fragment page shorter than page 1 is the board's end, with no
+  // data-total-pages to say so and before the entry's max_pages: no warning, no mark.
   const shortFragmentWarnings = [];
+  const shortCalls = [];
   console.error = (m) => shortFragmentWarnings.push(String(m));
   let shortFragment;
   try {
-    shortFragment = await radancy.fetch({ name: 'ShortFragment', careers_url: 'https://s.example/search-jobs', max_pages: 1 }, {
+    shortFragment = await radancy.fetch({ name: 'ShortFragment', careers_url: 'https://s.example/search-jobs', max_pages: 5 }, {
       sleep: async () => {},
-      fetchJson: async () => ({ results: `<section>${rowFor(61)}${rowFor(62)}</section>`, hasJobs: true }),
+      fetchJson: async (u) => {
+        const page = Number(new URL(u).searchParams.get('CurrentPage'));
+        shortCalls.push(page);
+        const n = page === 1 ? 100 : page === 2 ? 30 : 100;
+        return { results: `<section>${Array.from({ length: n }, (_, i) => rowFor(page * 1000 + i)).join('')}</section>`, hasJobs: true };
+      },
       fetchText: async () => { throw new Error('unused'); },
     });
   } finally {
     console.error = realConsoleError;
   }
-  if (shortFragment.length === 2 && shortFragment.truncated === undefined && !shortFragmentWarnings.some((m) => /raise max_jobs\/max_pages/.test(m))) {
-    pass('radancy.fetch() treats a short last fragment page at max_pages as the end of the board');
+  if (shortFragment.length === 130 && shortCalls.join(',') === '1,2' && shortFragment.truncated === undefined && shortFragmentWarnings.length === 0) {
+    pass('radancy.fetch() treats a fragment page shorter than page 1 as the end of the board');
   } else {
-    fail(`radancy.fetch() short fragment page at max_pages: ${shortFragment.length} jobs, truncated = ${JSON.stringify(shortFragment.truncated)}, warnings ${JSON.stringify(shortFragmentWarnings)}`);
+    fail(`radancy.fetch() short fragment page: ${shortFragment.length} jobs, pages ${shortCalls}, truncated = ${JSON.stringify(shortFragment.truncated)}, warnings ${JSON.stringify(shortFragmentWarnings)}`);
+  }
+
+  // (a) 25,050 postings on the fragment transport: 251 pages of 100, past the old
+  // 200-page cap and 12x the old silent 2,000-posting default, read whole.
+  // data-total-pages is overstated (500) and does not keep the walk going.
+  const bigCalls = [];
+  const bigWarnings = [];
+  console.error = (m) => bigWarnings.push(String(m));
+  let bigFrag;
+  try {
+    bigFrag = await radancy.fetch({ name: 'BigFragment', careers_url: 'https://big.example/search-jobs' }, {
+      sleep: async () => {},
+      fetchJson: async (u) => {
+        const page = Number(new URL(u).searchParams.get('CurrentPage'));
+        bigCalls.push(page);
+        const start = (page - 1) * 100;
+        const n = Math.max(0, Math.min(100, 25050 - start));
+        return { results: `<section data-total-results="50000" data-total-pages="500">${Array.from({ length: n }, (_, i) => rowFor(start + i)).join('')}</section>`, hasJobs: true };
+      },
+      fetchText: async () => { throw new Error('unused'); },
+    });
+  } finally {
+    console.error = realConsoleError;
+  }
+  if (bigFrag.length === 25050 && bigCalls.length === 251 && !boardTruncation(bigFrag) && bigWarnings.length === 0) {
+    pass('radancy.fetch() reads a 25,050-posting fragment board whole (251 requests, not reported partial)');
+  } else {
+    fail(`radancy.fetch() big fragment board: ${bigFrag.length} jobs, ${bigCalls.length} requests, truncated = ${JSON.stringify(boardTruncation(bigFrag))}, warnings ${JSON.stringify(bigWarnings.slice(0, 3))}`);
   }
 
   // A mid-walk JSON fetch error must keep earlier pages and log why
@@ -954,7 +1034,7 @@ try {
         }
       }
       return {
-        results: `<section data-total-results="500" data-total-pages="3">${rowFor(page * 10 + 1)}</section>`,
+        results: `<section data-total-results="500" data-total-pages="3">${page <= 3 ? rowFor(page * 10 + 1) : ''}</section>`,
         hasJobs: true,
       };
     },

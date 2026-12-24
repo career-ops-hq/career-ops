@@ -53,7 +53,6 @@ import { htmlToText } from './_html-to-text.mjs';
 import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { normalizeWorkplaceType } from './_workplace-type.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
 
 const KULA_HOST = 'careers.kula.ai';
 const KULA_ORIGIN = `https://${KULA_HOST}`;
@@ -66,11 +65,8 @@ const RESERVED_SEGMENTS = new Set(['api']);
 // Item link path: `/<slug>/<id>` or `/<slug>/<id>/apply`.
 const JOB_PATH_RE = /^\/([^/]+)\/(\d{1,15})(?:\/apply)?\/?$/;
 
-// The feed is one unpaginated document, so there is no page count to cap. The
-// hard ceiling bounds the parse instead — items, not jobs, because the
-// per-office variant repeats a posting once per office. A feed cut at the
-// ceiling is marked truncated (`jobs.truncated`, reason `item-cap`).
-export const MAX_FEED_ITEMS = 20_000;
+// The feed is one unpaginated document, already downloaded whole and checked
+// complete below, so every item in it is parsed: an item count is never an end.
 // A multi-MB feed on a big tenant can take several seconds end to end; the
 // shared 10 s default leaves too little room for a slow CDN miss.
 const FEED_TIMEOUT_MS = 30_000;
@@ -347,16 +343,14 @@ function salaryRanges(meta) {
  * incomplete (no closing </channel> / </rss>, or an <item> never closed: a
  * body cut off mid-transfer), throws — so the board fails loud instead of
  * reading 0 forever. A complete RSS channel with no items is an honest empty
- * board and returns []. An item with no title is skipped. A feed cut at the item
- * ceiling returns the postings read with `jobs.truncated` set.
+ * board and returns []. An item with no title is skipped.
  *
  * @param {unknown} xml - raw feed body
  * @param {string} slug - validated tenant slug
  * @param {string} [companyName]
- * @param {{maxItems?: number}} [opts] - test hook; clamped to MAX_FEED_ITEMS
  * @returns {Array<{title: string, url: string, company: string, location: string, externalId: string, postedAt?: number, description?: string, employmentType?: string, workplaceType?: string, locations?: string[], salary?: {min: number, max: number, currency: string, period?: string, posted?: {min: number, max: number}}}>}
  */
-export function parseKulaFeed(xml, slug, companyName = '', opts = {}) {
+export function parseKulaFeed(xml, slug, companyName = '') {
   const label = companyName || slug;
   if (typeof xml !== 'string' || !xml.trim()) {
     throw new Error(`kula: ${label}: empty or non-text feed body (got ${xml === null ? 'null' : typeof xml})`);
@@ -380,15 +374,7 @@ export function parseKulaFeed(xml, slug, companyName = '', opts = {}) {
   const firstItem = xml.search(/<item\b/i);
   const company = companyName || tagText(firstItem === -1 ? xml : xml.slice(0, firstItem), 'title');
 
-  const allItems = xml.match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
-  const cap = Number.isInteger(opts?.maxItems) && /** @type {number} */ (opts.maxItems) > 0
-    ? Math.min(/** @type {number} */ (opts.maxItems), MAX_FEED_ITEMS)
-    : MAX_FEED_ITEMS;
-  const items = allItems.slice(0, cap);
-  const itemsCut = allItems.length > items.length;
-  if (itemsCut) {
-    console.error(`⚠️  kula: ${label}: feed has ${allItems.length} items; parsed the first ${items.length} (MAX_FEED_ITEMS)`);
-  }
+  const items = xml.match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
 
   /** @type {Map<string, {title: string, postedAt?: number, description: string, employmentType: string, workplaces: Set<string>, locations: string[], places: string[], salaries: ReturnType<typeof salaryRanges>}>} */
   const byId = new Map();
@@ -481,6 +467,5 @@ export function parseKulaFeed(xml, slug, companyName = '', opts = {}) {
     }
     jobs.push(job);
   }
-  if (itemsCut) markTruncated(jobs, 'item-cap', { fetched: items.length, total: allItems.length });
   return jobs;
 }

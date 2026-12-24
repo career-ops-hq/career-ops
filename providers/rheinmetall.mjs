@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 import { decodeEntities } from './_html-entities.mjs';
-import { sleep } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Rheinmetall provider — single-company (like ibm.mjs / dassault.mjs). The
 // public vacancy list at https://www.rheinmetall.com/{lang}/career/vacancies is
@@ -26,8 +26,12 @@ import { sleep } from './_http.mjs';
 // The list carries no posting date; postedAt is omitted (consumers treat an
 // absent date as "unknown", never as stale).
 
-const MAX_PAGES = 150; // safety cap (~1350 postings at 10/page); tune via entry.max_pages
-const MAX_JOBS = 1500; // cap total postings pulled
+//
+// The ?page=N walk ends only on proof the list is done (providers/_paginate.mjs):
+// a page with no cards (past the last page) or a page of already-seen ids (the
+// server clamps past-the-end pages to the last one). There is no page or job
+// count: an entry `max_pages`/`max_jobs` is an explicit, reported sample.
+
 const PAGE_DELAY_MS = 150; // polite pacing — full walks are >100 sequential requests
 
 /** @param {string} s */
@@ -59,6 +63,24 @@ export function resolveListUrl(entry) {
   }
 }
 
+const CARD_LINK_RE = /href="(\/[a-z]{2}\/job\/[^"]+\/(\d+))"/;
+
+/**
+ * Every vacancy card on a page, as raw markup, kept or not: the walk judges
+ * progress on these, so a page of cards the parser drops is still progress.
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function cardBlocks(html) {
+  // Card wrapper split; slice(0) is the page head before the first card.
+  return typeof html === 'string' ? html.split(/<div class="flex gap-0\.5 group">/).slice(1) : [];
+}
+
+/** A card's posting id, from its job link. @param {string} block */
+export function cardId(block) {
+  return typeof block === 'string' ? (block.match(CARD_LINK_RE)?.[2] ?? null) : null;
+}
+
 /**
  * Parse one SSR vacancy page into raw {id, title, url, location} records.
  * @param {string} html @param {string} origin
@@ -67,10 +89,8 @@ export function parseVacancies(html, origin) {
   if (typeof html !== 'string') return [];
   const out = [];
   const seen = new Set();
-  // Card wrapper split; slice(0) is the page head before the first card.
-  const blocks = html.split(/<div class="flex gap-0\.5 group">/).slice(1);
-  for (const block of blocks) {
-    const link = block.match(/href="(\/[a-z]{2}\/job\/[^"]+\/(\d+))"/);
+  for (const block of cardBlocks(html)) {
+    const link = block.match(CARD_LINK_RE);
     if (!link) continue;
     const id = link[2];
     if (seen.has(id)) continue;
@@ -102,13 +122,6 @@ export function parseVacancies(html, origin) {
   return out;
 }
 
-/** Resolve the page cap: positive integer `max_pages`, else default. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
-  return MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'rheinmetall',
@@ -124,34 +137,24 @@ export default {
     const origin = new URL(listUrl).origin;
     const company = typeof entry?.name === 'string' ? entry.name : '';
 
-    const probeCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(resolveMaxPages(entry), probeCap);
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
       const html = await ctx.fetchText(`${listUrl}?page=${page}`, {
         headers: { accept: 'text/html' },
         redirect: 'error',
       });
       const rows = parseVacancies(html, origin);
-      if (rows.length === 0) {
-        if (page === 1) console.warn(`rheinmetall: page 1 returned no vacancy cards for ${company || '(unnamed)'} — markup may have changed`);
-        break; // past the last page
-      }
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        jobs.push({ title: row.title, url: row.url, company, location: row.location });
-      }
-      // No new ids → the server clamped ?page= to the last page (or looped). Stop.
-      if (fresh === 0) break;
-      if (jobs.length >= MAX_JOBS) break;
-    }
-    return jobs.slice(0, MAX_JOBS);
+      if (rows.length === 0 && index === 0) console.warn(`rheinmetall: page 1 returned no vacancy cards for ${company || '(unnamed)'} — markup may have changed`);
+      // The list prints no "last page" marker: the walk goes on until a page
+      // is empty or brings no fresh ids.
+      return {
+        rows: cardBlocks(html),
+        items: rows.map((row) => ({ id: row.id, title: row.title, url: row.url, company, location: row.location })),
+        next: page + 1,
+      };
+    };
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.id, rowId: cardId, delayMs: PAGE_DELAY_MS });
+    const jobs = walk.items.map(({ id: _id, ...job }) => job);
+    return reportWalks(jobs, 'rheinmetall', company || undefined, [walk.truncated]);
   },
 };

@@ -10,6 +10,7 @@ const { makeHttpCtx } = await import(pathToFileURL(join(ROOT, 'providers/_http.m
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/peoplesoft.mjs')).href);
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   const peoplesoft = mod.default;
   const {
     resolveConfig,
@@ -547,8 +548,10 @@ try {
     } else {
       fail(`fetch() request sequence wrong: ${JSON.stringify(seenMethods)}`);
     }
-    if (call === 2) pass('fetch() stops once the running unique count reaches the reported total (no wasted 3rd request)');
-    else fail(`fetch() made ${call} requests, expected exactly 2`);
+    // The reported total is never proof of the end (providers/_paginate.mjs): the walk
+    // asks once more and ends on the replay that brings no rows.
+    if (call === 3) pass('fetch() ends on the empty replay after the reported total, not on the total itself');
+    else fail(`fetch() made ${call} requests, expected exactly 3`);
     if (jobs.every((j) => j.url.includes('Page=HRS_APP_JBPST_FL') && j.url.includes('PostingSeq=1'))) {
       pass('fetch() builds each job.url as the canonical PostingSeq=1 detail URL');
     } else {
@@ -601,6 +604,30 @@ try {
       pass('fetch() marks a repeated ICStateNum replay incomplete instead of cleanly exhausted');
     } else {
       fail(`fetch() did not distinguish a stale ICStateNum replay: calls=${calls} marker=${JSON.stringify(jobs.peoplesoftIncomplete)}`);
+    }
+  }
+
+  {
+    // The initial grid's only row has a job id but no title: the parser drops
+    // it, but the page is not empty, so the load-more form is still submitted
+    // and the next page's posting is read (PRRT_kwDOR50T8s7FbTEN).
+    const titleless = `<form name="win0" action="/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL">
+      <input type="hidden" name="ICStateNum" value="1">
+      <li id="HRS_AGNT_RSLT_I$0_row_0"><a id="SCH_JOB_TITLE$0"></a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$0">NOTITLE</span></li>
+      </form>`;
+    const more = `<form name="win0" action="/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL">
+      <input type="hidden" name="ICStateNum" value="2">
+      <li id="HRS_AGNT_RSLT_I$0_row_0"><a id="SCH_JOB_TITLE$0"></a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$0">NOTITLE</span></li>
+      <li id="HRS_AGNT_RSLT_I$0_row_1"><a id="SCH_JOB_TITLE$1">Late Role</a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$1">LATE</span><span id="LOCATION$1">Remote</span></li>
+      </form>`;
+    let calls = 0;
+    const pages = [titleless, more, more.replace('value="2"', 'value="3"')];
+    const ctx = { sleep: async () => {}, fetchResponse: async () => new Response(pages[Math.min(calls++, 2)], { status: 200 }) };
+    const jobs = await peoplesoft.fetch({ name: 'ExampleU', careers_url: SEARCH_URL }, ctx);
+    if (calls >= 2 && jobs.length === 1 && jobs[0].title === 'Late Role') {
+      pass('fetch() submits load-more after a page whose only grid row was dropped (progress is the raw grid rows)');
+    } else {
+      fail(`fetch() stopped on a dropped-row page: calls=${calls} jobs=${JSON.stringify(jobs.map((j) => j.title))}`);
     }
   }
 
@@ -676,11 +703,16 @@ try {
         return new Response(calls === 1 ? firstPage : secondPage, { status: 200 });
       },
     };
-    const jobs = await peoplesoft.fetch({ name: 'ExampleU', careers_url: SEARCH_URL, max_pages: 1 }, ctx);
-    if (jobs.peoplesoftIncomplete?.reason === 'pagination-ceiling-reached') {
-      pass('fetch() reports pagination-ceiling-reached when max_pages stops an incomplete sweep');
+    const errs = [];
+    const realErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    let jobs;
+    try { jobs = await peoplesoft.fetch({ name: 'ExampleU', careers_url: SEARCH_URL, max_pages: 1 }, ctx); } finally { console.error = realErr; }
+    // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
+    if (calls === 1 && boardTruncation(jobs)?.reason === 'entry-limit' && errs.some((e) => /ExampleU partly read \(entry-limit/.test(e))) {
+      pass('fetch() reports an entry max_pages stop as a partial read (entry-limit)');
     } else {
-      fail(`fetch() pagination ceiling reason wrong: ${JSON.stringify(jobs.peoplesoftIncomplete)}`);
+      fail(`fetch() entry max_pages reason wrong: ${JSON.stringify(boardTruncation(jobs))}, errors=${JSON.stringify(errs)}`);
     }
   }
 
@@ -1046,26 +1078,33 @@ try {
   }
 
   {
-    // reportedTotal stays null, and every load-more page keeps returning a
-    // genuinely NEW row (never stabilizes) — the walk runs out to
-    // DEFAULT_MAX_LOAD_MORE with no natural stop, so this must also be
-    // incomplete, not silently "done" just because no total was ever seen.
+    // (a) No load-more ceiling (providers/_paginate.mjs): a tenant of 5,000 postings,
+    // 10 per replay = 500 pages (25x the old 20-replay default, 5x the old 100-replay
+    // hard cap), with no reported total, is read whole and ends on the empty replay.
     let call = 0;
     const ctx = {
       sleep: async () => {},
       fetchResponse: async () => {
         call++;
-        const html = `<form name="win0" action="/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL">
-          <li id="HRS_AGNT_RSLT_I$0_row_0"><a id="SCH_JOB_TITLE$0">Role ${call}</a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$0">J${call}</span><span id="LOCATION$0">Remote</span></li>
-          </form>`;
+        const rows = call <= 500
+          ? Array.from({ length: 10 }, (_, i) => {
+            const id = (call - 1) * 10 + i;
+            return `<li id="HRS_AGNT_RSLT_I$0_row_${i}"><a id="SCH_JOB_TITLE$${i}">Role ${id}</a><span id="HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$${i}">J${id}</span><span id="LOCATION$${i}">Remote</span></li>`;
+          }).join('')
+          : '';
+        const html = `<form name="win0" action="/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL"><input type="hidden" name="ICStateNum" value="${call}">${rows}</form>`;
         return new Response(html, { status: 200 });
       },
     };
-    const jobs = await peoplesoft.fetch({ name: 'ExampleU', careers_url: SEARCH_URL }, ctx);
-    if (jobs.peoplesoftIncomplete?.reason === 'pagination-ceiling-reached' && jobs.peoplesoftIncomplete?.reportedTotal === null) {
-      pass('fetch() marks incomplete when reportedTotal never reports and the walk runs out to the load-more ceiling');
+    const errs = [];
+    const realErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    let jobs;
+    try { jobs = await peoplesoft.fetch({ name: 'ExampleU', careers_url: SEARCH_URL }, ctx); } finally { console.error = realErr; }
+    if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && call === 501 && !boardTruncation(jobs) && errs.length === 0) {
+      pass('fetch() reads a 5,000-posting tenant (500 replays, past the old 100-replay cap) whole, ending on the empty replay, silently');
     } else {
-      fail(`fetch() should hit pagination-ceiling-reached with a null reportedTotal: ${JSON.stringify(jobs.peoplesoftIncomplete)}`);
+      fail(`fetch() big tenant: ${jobs.length} jobs, ${call} requests, t=${JSON.stringify(boardTruncation(jobs))}, errors=${JSON.stringify(errs.slice(0, 3))}`);
     }
   }
 

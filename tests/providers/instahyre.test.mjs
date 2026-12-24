@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — instahyre');
 
@@ -170,9 +171,9 @@ try {
     fail(`instahyre.fetch() externalId = ${JSON.stringify({ first: paged[0]?.externalId, last: paged[36]?.externalId })}`);
   }
 
-  // max_pages cap: only the first page is requested even though it is full.
-  // (The expected "raise max_pages" warning is silenced here; it is asserted
-  // in its own case below.)
+  // entry max_pages: an explicit sample, only the first page is requested even
+  // though it is full. (The partial-read warning is silenced here; it is
+  // asserted in its own case below.)
   const capRequested = [];
   const origErr = console.error;
   console.error = () => {};
@@ -190,8 +191,8 @@ try {
   } else {
     fail(`instahyre.fetch() max_pages:1 requested ${JSON.stringify(capRequested)}`);
   }
-  if (capped?.truncated?.reason === 'page-cap' && capped.truncated.fetched === 35) {
-    pass('instahyre.fetch() marks a capped result truncated { reason: "page-cap", fetched: 35 }');
+  if (capped?.truncated?.reason === 'entry-limit' && capped.truncated.fetched === 35) {
+    pass('instahyre.fetch() marks a max_pages sample truncated { reason: "entry-limit", fetched: 35 }');
   } else {
     fail(`instahyre.fetch() capped truncated = ${JSON.stringify(capped?.truncated)}`);
   }
@@ -246,8 +247,8 @@ try {
       throw err;
     };
     const windowed = await instahyre.fetch({ name: 'Instahyre' }, ctxWith(windowFetch));
-    if (windowed.length === 35 && !windowErrors.some((m) => m.includes('raise max_pages'))) {
-      pass('instahyre.fetch() treats the result-window 400 as a natural stop (keeps page 1, no cap warning)');
+    if (windowed.length === 35 && windowed.truncated?.reason === 'source-window' && windowErrors.some((m) => /partly read \(source-window/.test(m))) {
+      pass('instahyre.fetch() treats the result-window 400 as the source\'s window: keeps page 1, reported partial (source-window)');
     } else {
       fail(`instahyre.fetch() result-window: jobs=${windowed.length} errors=${JSON.stringify(windowErrors)}`);
     }
@@ -255,24 +256,57 @@ try {
     console.error = origError;
   }
 
-  // Reading the whole 10,000-row window via max_pages: 285 is not a cap —
-  // the next page would pass the window, so there is nothing left to fetch
-  // and no "raise max_pages" warning — but postings beyond 10,000 were
-  // never read, so the result is marked truncated 'result-window'.
+  // No page cap (the old walk stopped at 100 pages = 3,500 by default): a
+  // 49,817-posting board is read to the source's own 10,000-row window (285
+  // pages; the page at offset 9,975 would pass it and is never requested) and
+  // reported partial 'source-window', since postings beyond were never read.
   const windowEndErrors = [];
   console.error = (...args) => { windowEndErrors.push(args.join(' ')); };
   try {
+    let windowCalls = 0;
     const windowEnd = await instahyre.fetch(
-      { name: 'Instahyre', max_pages: 285 },
-      ctxWith(async () => page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35')),
+      { name: 'Instahyre' },
+      ctxWith(async (url) => {
+        windowCalls++;
+        const offset = Number(new URL(url).searchParams.get('offset'));
+        return page(Array.from({ length: 35 }, (_, i) => mk(offset + i)), `/api/v1/job_search?limit=35&offset=${offset + 35}`);
+      }),
     );
-    if (windowEnd.length === 285 * 35 && windowEnd.truncated?.reason === 'result-window' && windowEnd.truncated.fetched === 285 * 35 && !windowEndErrors.some((m) => m.includes('raise max_pages'))) {
-      pass('instahyre.fetch() marks the 285-page result window truncated { reason: "result-window", fetched: 9975 } (no cap warning)');
+    if (windowEnd.length === 285 * 35 && windowCalls === 285 && windowEnd.truncated?.reason === 'source-window' && windowEnd.truncated.fetched === 285 * 35
+        && windowEndErrors.some((m) => /partly read \(source-window/.test(m))) {
+      pass('instahyre.fetch() reads a 49,817-posting board to the 10,000-row window (285 pages) and reports it partial { reason: "source-window" }');
     } else {
-      fail(`instahyre.fetch() window end: jobs=${windowEnd.length} truncated=${JSON.stringify(windowEnd.truncated)} errors=${JSON.stringify(windowEndErrors)}`);
+      fail(`instahyre.fetch() window end: jobs=${windowEnd.length} calls=${windowCalls} truncated=${JSON.stringify(windowEnd.truncated)} errors=${JSON.stringify(windowEndErrors)}`);
     }
   } finally {
     console.error = origError;
+  }
+
+  // A board below the window (5,000 postings, past the old 100-page default)
+  // is read whole and ends on its short last page, unreported.
+  {
+    const bigErrors = [];
+    console.error = (...args) => { bigErrors.push(args.join(' ')); };
+    try {
+      let bigCalls = 0;
+      const TOTAL = 5000;
+      const big = await instahyre.fetch(
+        { name: 'Instahyre' },
+        ctxWith(async (url) => {
+          bigCalls++;
+          const offset = Number(new URL(url).searchParams.get('offset'));
+          const n = Math.max(0, Math.min(35, TOTAL - offset));
+          return page(Array.from({ length: n }, (_, i) => mk(offset + i)), offset + n < TOTAL ? `/api/v1/job_search?limit=35&offset=${offset + 35}` : null);
+        }),
+      );
+      if (big.length === TOTAL && new Set(big.map((j) => j.url)).size === TOTAL && bigCalls === Math.ceil(TOTAL / 35) && !boardTruncation(big) && bigErrors.length === 0) {
+        pass('instahyre.fetch() reads a 5,000-posting board (143 pages, past the old 100-page default) whole, unreported');
+      } else {
+        fail(`instahyre.fetch() big board: jobs=${big.length} calls=${bigCalls} truncated=${JSON.stringify(big.truncated)} errors=${JSON.stringify(bigErrors)}`);
+      }
+    } finally {
+      console.error = origError;
+    }
   }
 
   // Transient failure on page 2 that retry cannot clear: keeps page 1, warns
@@ -323,7 +357,7 @@ try {
     console.error = origError;
   }
 
-  // Cap warning: a full page at the page cap warns "raise max_pages".
+  // Sample warning: an entry max_pages that cuts a healthy board says so.
   const capErrors = [];
   console.error = (...args) => { capErrors.push(args.join(' ')); };
   try {
@@ -331,8 +365,8 @@ try {
       { name: 'Instahyre', max_pages: 1 },
       ctxWith(async () => page(Array.from({ length: 35 }, (_, i) => mk(i)), '/api/v1/job_search?limit=35&offset=35')),
     );
-    if (capErrors.some((m) => m.includes('raise max_pages'))) {
-      pass('instahyre.fetch() warns "raise max_pages" when the ceiling truncates a healthy board');
+    if (capErrors.some((m) => /instahyre: Instahyre partly read \(entry-limit/.test(m))) {
+      pass('instahyre.fetch() warns "partly read (entry-limit)" when an entry max_pages cuts a healthy board');
     } else {
       fail(`instahyre.fetch() cap warning missing: ${JSON.stringify(capErrors)}`);
     }

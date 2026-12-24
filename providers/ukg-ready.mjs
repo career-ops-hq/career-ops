@@ -6,7 +6,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { identityId } from './_ids.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // UKG Ready (formerly Kronos Workforce Ready, host `secureN.saashr.com`)
 // careers sites. The page `https://secureN.saashr.com/ta/{company}.careers` is a
@@ -45,8 +45,6 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 const HOST_RE = /^secure\d{0,3}\.saashr\.com$/;
 const PATH_RE = /^\/ta\/([A-Za-z0-9_-]{1,64})\.careers\/?$/;
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20; // 20*100 = 2,000 postings
-const MAX_PAGES_CAP = 100;
 const PAGE_DELAY_MS = 250;
 const DETAIL_PACE_MS = 250;
 const TIMEOUT_MS = 15_000;
@@ -124,7 +122,7 @@ export function parseRequisitions(json, board, companyName) {
       },
     });
   }
-  return { rows: jobs, rawCount: rows.length, total };
+  return { rows: jobs, rawRows: rows, rawCount: rows.length, total };
 }
 
 /**
@@ -139,13 +137,6 @@ export function parseDetailText(json) {
     .map((part) => htmlToText(part))
     .filter(Boolean)
     .join('\n\n');
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** @type {Provider} */
@@ -164,64 +155,27 @@ export default {
     }
     const companyName = text(entry?.name);
     const base = requisitionsBase(board);
-    const maxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const probing = ctxCap !== Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
-    /** @type {any[]} */
-    const jobs = [];
-    /** @type {string[]} */
-    const ids = [];
-    const seen = new Set();
-    let total = null;
-    let stopReason = 'complete';
-    let page = 0;
-
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, `${base}?offset=${page + 1}&size=${PAGE_SIZE}&sort=desc`, {
-          redirect: 'error',
-          headers: { accept: 'application/json' },
-          timeoutMs: TIMEOUT_MS,
-        });
-      } catch (err) {
-        // A probe needs the budget error unwrapped; a first-page failure is a broken board.
-        if (page === 0 || probing) throw err;
-        const message = err instanceof Error ? err.message : String(err);
-        console.error(`⚠️  ukg-ready: ${companyName} truncated at page ${page + 1} (${jobs.length} jobs): ${message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      const parsed = parseRequisitions(json, board, companyName);
-      if (total === null) total = parsed.total;
-      let fresh = 0;
-      for (const row of parsed.rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        jobs.push(row.job);
-        ids.push(row.id);
-      }
-      if (parsed.rawCount === 0 || parsed.rawCount < PAGE_SIZE) break;
-      if (fresh === 0) { // the source ignored the page number
-        stopReason = 'repeated-page';
-        console.error(`⚠️  ukg-ready: ${companyName} repeated page ${page} at page ${page + 1} (${jobs.length} jobs), the board may hold more`);
-        break;
-      }
-    }
-    if (stopReason === 'complete' && page === pagesToFetch && page === maxPages && maxPages < ctxCap) stopReason = 'cap';
-    if (stopReason === 'cap') {
-      console.error(`⚠️  ukg-ready: ${companyName} truncated at max_pages=${maxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs), raise max_pages on this entry for more`);
-    }
-    if (stopReason === 'cap' || stopReason === 'fetch-error' || stopReason === 'repeated-page') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, {
-        fetched: jobs.length,
-        ...(total === null ? {} : { total }),
-      });
-    }
+    /** @param {number} page 1-based */
+    const fetchPage = async (page) => {
+      const parsed = parseRequisitions(await fetchJsonWithRetry(ctx, `${base}?offset=${page}&size=${PAGE_SIZE}&sort=desc`, {
+        redirect: 'error',
+        headers: { accept: 'application/json' },
+        timeoutMs: TIMEOUT_MS,
+      }), board, companyName);
+      return {
+        rows: parsed.rawRows,
+        items: parsed.rows,
+        total: parsed.total,
+        next: parsed.rawCount < PAGE_SIZE ? null : page + 1,
+      };
+    };
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (row) => row.id, rowId: (row) => row?.id, delayMs: PAGE_DELAY_MS,
+    });
+    const ids = walk.items.map((row) => row.id);
+    const jobs = reportWalks(walk.items.map((row) => row.job), 'ukg-ready', companyName, [walk.truncated]);
 
     const cfg = entry?.ukg_ready || {};
     if (cfg.fetchDetails !== true || probing) return jobs;

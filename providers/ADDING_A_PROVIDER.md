@@ -108,6 +108,17 @@ export default {
   the provider loads on every fetch anyway gains nothing from the cache, so
   `providers/consider.mjs` does not use it). A provider never reads or writes
   files itself. Returns a normalized `Job[]`.
+- `incremental: true` — optional, for a provider whose API lists postings
+  newest-first and that has a stable `dedupKey`. When an earlier scan read the
+  board whole under the settings still in force, scan.mjs passes
+  `ctx.isKnownPosting(job)` (that read covered the posting); otherwise it
+  passes nothing and the board is read in full. Stop paging at the first
+  non-empty page whose postings are all known, and do not mark that stop as
+  truncated. Set `jobs.boardRead` to `'known-stop'` for such a read, to
+  `'whole'` for one that reached the board's end or the `ctx.sinceMs` bound,
+  and leave it unset when anything went unread: it is the proof the next
+  scan's stop rests on. Reference:
+  `providers/workday.mjs`, contract in `lib/incremental-read.mjs`.
 - `Job` — `title`, `url` (required, absolute — this is the dedup key),
   `company`, `location`; optional `postedAt` (epoch ms) and `description`.
   When the source lists distinct places before joining, set `locations`
@@ -486,37 +497,102 @@ that (#1555, #1639 — a combined `decimal|hex` regex silently misparses one
 form as the other), and a source-level test fails on a re-introduced private
 decoder (#2902).
 
-### Absolute page ceiling (MUST)
+### Paginate with `providers/_paginate.mjs` (MUST)
 
-For a paginating provider, the page count must **never** come from what the
-source reports (`pagination.pageCount`, `total`) alone — that is untrusted
-third-party data, and a growing or tampered response would turn one
-`portals.yml` line into an unbounded request loop (there is no per-provider
-timeout, only a per-request one). Define your own constant, independent of
-`ctx.maxPages` and `entry.max_pages`:
+A paginating provider walks its board with `paginate()` from
+`providers/_paginate.mjs`, never with its own page or job count. A count
+cannot know how big a board is: a `MAX_PAGES = 40` loop silently cut every
+board past 40 pages (SuccessFactors stopped one board at 884 of 1,116
+postings), and raising it per entry only moved the cliff.
+
+The boards listed in `NON_ENGLISH_OUT_OF_SCOPE`
+(`tests/pagination-caps-guard.test.mjs`) keep their own older loops. Do not
+copy one of those as a reference.
 
 ```js
-const DEFAULT_MAX_PAGES = 100;  // when the entry sets no max_pages
-const MAX_PAGES_CAP = 1500;     // hard ceiling even for a user override
-                               // — neither is tied to ctx.maxPages or to
-                               //   what the source reports
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
+import { paginate, reportWalks } from './_paginate.mjs';
+
+const walk = await paginate(ctx, entry, {
+  start: 0,
+  fetchPage: async (offset) => {
+    const json = await ctx.fetchJson(`${api}?offset=${offset}&limit=${PAGE_SIZE}`);
+    // `rows` is the source's own row list, as returned. Never default it to []:
+    // a response without it is a malformed page, and paginate() reports it so.
+    const rows = Array.isArray(json?.jobs) ? json.jobs : null;
+    return { rows, items: (rows ?? []).map(toJob).filter(Boolean), next: rows && rows.length === PAGE_SIZE ? offset + rows.length : null, total: json?.total };
+  },
+  rowId: (row) => row?.id,   // the raw row's id: progress is judged on source rows
+  idOf: (job) => job.id,     // a kept posting's id: dedup of the output
+  delayMs: PAGE_DELAY_MS,    // optional: this source's pause; default ctx.pageDelayMs
+});
+return reportWalks(walk.items, 'myprovider', entry.name, [walk.truncated]);
 ```
 
-A source-reported value enters the formula only through `Math.min(...)` with
-this ceiling, never on its own. Reference: `providers/workday.mjs`
-(`DEFAULT_MAX_PAGES`, `MAX_PAGES_CAP`, `resolveMaxPages()`). When the ceiling
-truncated the list, warn the user (`raise max_pages on this entry`) so a
-partial list is not mistaken for a complete one.
+The walk ends only on proof the board is done: an empty page, a page of only
+already-seen ids (an offset the server ignores, or a board that wraps; a
+repeated page with any row that carries no id proves nothing and is partial), or no
+next page (`next: null`: no next token, or a short page). `end: '<reason>'`
+ends it for a documented, deliberate early stop (`--since`). A reported
+`total` is not an end (see below); it only sizes `parallel` prefetch.
+
+Everything else that stops a walk is a partial read that `reportWalks()`
+marks on the result: the `SAFETY_CEILING_PAGES` (10,000 requests) guard
+against an endless source — a provider bug to fix, never a number to raise —,
+an entry's own `max_pages` / `max_jobs` (an explicit, reported sample), a
+later page that fails or comes back without its row list (`fetch-error`,
+`malformed-page`; what was read is kept), and the board running out of time
+(`deadline`: no page is waited for past the point where the board must hand
+back what it read). That limit covers the whole read, not only the walk: past
+it the shared `sleep()`, `withRetry()` and every request through `ctx` end or
+are refused (`walkReason: 'deadline'`), so use those for your own pauses and
+detail requests, and keep what you have when one fails. A walk throws when its
+board is cancelled. A provider that catches it need not check: the scan takes every
+answer through `readBoard()` and drops a cancelled board's. A first-page failure, a failure with nothing read, and any
+failure under a health probe are rethrown unchanged. The helper also paces
+every page after the first (`delayMs`, else `ctx.pageDelayMs`) and retries a
+transient transport failure (not again if your `fetchPage` already used
+`fetchJsonWithRetry`), so a provider needs neither its own `sleep` between
+pages nor its own partial-on-error handling. It reads `ctx.maxPages` (the
+health probe) and `entry.max_pages` itself, so a provider never does; a legacy
+alias goes through `aliasLimits(entry, { pages: entry.old_alias })`.
+
+A page that answered but cannot be read (changed markup, a missing envelope)
+is thrown with `malformedPage(message)`, or by wrapping your parser in
+`parsePage(() => parse(body))`: page one fails the board, a later page is a
+`malformed-page` partial read. Never rethrow `walk.error`: it discards the
+pages already read. For a source that answers an empty board with no content at
+all (`{}`, a blank body), return `contentlessPage(index)`: an empty board as the
+first page, a failed page after rows. If posting links are present but no card
+parses, that is a malformed page on every page, not an empty one. An XML feed
+checks `isWholeElement(xml, 'channel', 'item')` before it counts rows: a body cut
+off part-way holds fewer rows and would read as a short last page, and a row that
+never closes swallows the next one.
+
+An empty page that still hands out a next cursor returns `continues: true`, so
+the walk follows and counts it; never loop inside `fetchPage`. A source whose
+progress is its pager position, not its postings, checks each page with
+`pageRepeats()`, or a server that loops over pages is walked forever. Rows
+identified by more than one field use `fieldId(row, 'id', 'slug')`: bare
+fallbacks (`row.id ?? row.slug`) share one key space and can collide.
+
+Progress is judged on `rows`, never on the postings you keep: a page of rows
+your parser drops is still a page with rows, and `rowId` keys each one (a row
+with no usable id is keyed by a stable fingerprint, so a re-served page reads
+as already seen). Return null from `rowId` for a row with no id, never its text:
+only ids prove that a page of repeats is the board's end. That is why `rows` and `rowId` are required: a walk cannot
+end on a page of malformed rows, or run forever on rows keyed by position.
+`tests/pagination-caps-guard.test.mjs` fails a provider that names a page or
+job cap; `tests/providers/{name}.test.mjs` must read a fake board bigger than
+any count you might have been tempted to pick.
+
+Pass every cause you know of to `reportWalks()`, your own checks included, most
+serious first; a search whose first page failed goes in as `failedWalk(err, kept)`.
+Never call `markTruncated()` after it: the printed line would name another cause.
 
 Also say it in the return value, so `scan.mjs` can act on it: set
 `jobs.truncated = { reason, fetched?, total? }` on the returned array
 (`markTruncated()` in `lib/board-truncation.mjs` does this), with a short
-machine-readable `reason` such as `'page-cap'` or `'rate-limited'`. A board
+machine-readable `reason` such as `'source-window'` or `'rate-limited'`. A board
 marked this way is logged `partial` in `data/portal-health.tsv` instead of
 `reachable` and listed in the run summary and the `--json` receipt (Google
 AIP-217: a partly successful read must say what it did not reach). It does
@@ -557,12 +633,12 @@ When `ctx.maxPages` is set, `verify-portals` is running a liveness probe
 
 **Cap the walk (SHOULD).** Stop after `ctx.maxPages` pages, and skip any
 per-posting `fetchDetails` / detail enrichment (`eploy`, `peoplesoft`) —
-the probe has no use for it. Reference `providers/workday.mjs`:
+the probe has no use for it. A walk through `paginate()` gets the first half
+for free: the helper reads `ctx.maxPages` and stops there silently. The
+provider only checks it to skip its extras (`providers/workday.mjs`):
 
 ```js
-const ctxMaxPages = Number(ctx?.maxPages);
-const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
-const pagesToFetch = Math.min(resolveMaxPages(entry), ctxCap);
+const probe = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 ```
 
 A provider that ignores the hint is not *incorrect* — the probe wraps
@@ -582,9 +658,8 @@ rejection **unwrapped**. In a real scan (no `ctx.maxPages`) the recall-first
 "swallow and keep the pages so far" behavior is still fine — `vdab.mjs` shows
 both branches.
 
-Keep the "raise `max_pages`" warning tied to the
-`entry.max_pages` / `DEFAULT_MAX_PAGES` stop — never to a `ctx.maxPages` cap
-or a probe-budget cut-off.
+`paginate()` treats a `ctx.maxPages` stop as a silent probe bound, never as
+a partial read; a probe-budget cut-off is not one either.
 
 ### Pacing and retry (paginating providers)
 
@@ -635,35 +710,29 @@ per-posting detail fetches:
 error carries `.attempts` (the real request count). Decide per provider: keep
 the pages already collected and `warn` (`workday.mjs`), or fail loud rather
 than hand back a silent partial board (`a16z-speedrun-talent.mjs`). Either
-way, the "raise `max_pages`" warning must **not** fire when pagination
-stopped on a fetch error — that message means the ceiling truncated a
-healthy board, not that the board broke.
+way, a fetch-error stop is reported as `fetch-error` (`paginate()` does this
+for every later page), never as a ceiling.
 
 The same distinction carries to any incomplete marker a provider puts on the
 returned array: track *why* the walk stopped — ceiling, fetch error,
 unrecognised page — as one value, and drive both the warning and the marker's
 `reason` from it, so a consumer can tell "truncated a healthy board" from
 "the board broke". Reference: `workday.mjs`'s `stopReason`
-(`complete` / `cap` / `fetch-error` / …); `providers/phenom.mjs` is the
-compact version. Keep that reason independent of whether the source ever
-reported a `total`: a walk that hits its own ceiling — or breaks on a fetch
-error — with no `total` in hand still has to carry the stop reason and still
-warn. Deriving the incomplete marker and the warning only from a
-`total`-based "did we reach the count" check drops the signal on exactly the
-tenants that omit the count.
+(`complete` / `entry-limit` / `source-window` / `fetch-error` / …), read off
+the `paginate()` walk's `end`; `reportWalks()` is the compact version. Keep
+that reason independent of whether the source ever reported a `total`: a
+walk that stops on an entry sample or breaks on a fetch error with no
+`total` in hand still has to carry the stop reason and still warn. Deriving
+the incomplete marker and the warning only from a `total`-based "did we
+reach the count" check drops the signal on exactly the tenants that omit
+the count.
 
-A short final page wins over the ceiling. "Hit the ceiling" means the loop
-ran out of page budget *and* the last page it fetched was full: count the
-rows the **source** returned for that page (the raw count from the
-short-page stop above, before malformed rows are dropped), and if it is
-below the page size the board ended on its own — stop reason `complete`,
-not `cap`, and nothing warns. Only a full page at the cap boundary is a
-`cap` stop; a source-reported `total` disambiguates a full boundary page
-too. Gating the incomplete marker on the page index alone
-(`page === lastAllowedPage`) tags a naturally-short final page as
-truncated. Reference: `eightfold.mjs` ("a short page has to win");
-`jobbankca.mjs` keys the stop off `rawEntryCount`, the feed's own
-`<entry>` count.
+A short final page is the board's own end. Decide "short" on the rows the
+**source** returned for that page (the raw count, before malformed rows are
+dropped), and return `next: null` for it; `paginate()` then ends the walk
+as `last-page`, unmarked, even when an entry `max_pages` would have stopped
+it on the next request. Because `rows` carries the raw rows, a page whose
+rows all parse away is not read as a page of nothing new.
 
 A paginating JSON API can also hit a hard, source-side result-window
 ceiling that looks nothing like a short page: every page up to some round
@@ -675,8 +744,12 @@ an Elasticsearch/Solr-style backend, not a bug in the walk, and — unlike
 the clamped-`total` case above, which a facet-style query split can
 sometimes recover — a hard result-window ceiling generally has no
 client-side workaround unless the source exposes a documented alternate
-access path. Treat it exactly like any other natural stop (an empty page
-ends the walk, stop reason `complete`) and don't let `max_pages` /
+access path. When the source documents or announces the window (an in-band
+refusal, a known offset limit, a page that re-serves earlier rows while the
+total says more), throw from `fetchPage` with `walkReason: 'source-window'`
+so the walk is reported partial with that reason and the user is told to
+narrow the entry (`amazon.mjs`, `instahyre.mjs`). An empty page past a window the provider cannot recognise
+still ends the walk as the board's end. Either way, don't let `max_pages` /
 `max_jobs` take the blame for a ceiling that was never local.
 
 ### Health-check coverage (`verify-portals`)
@@ -774,16 +847,16 @@ went through them. Must cover:
   `scan.mjs`). Pick a second URL that URL dedup alone would treat as new;
   a variation it already normalizes away proves nothing about the identity
   (`tests/providers/join.test.mjs`).
-- Pagination (if any): the provider's own `DEFAULT_MAX_PAGES` stops it even
-  when the source reports more pages; `ctx.maxPages` stops it earlier. For a
+- Pagination (if any): a fake board bigger than any plausible cap (thousands
+  of postings over many pages) is read whole and unmarked; `ctx.maxPages`
+  stops it silently; an entry `max_pages` gives a reported `entry-limit`. For a
   provider that fans out over several query/category passes behind one shared
   `seen` set: a pass whose first page fully overlaps an earlier pass still
   walks its deeper pages and returns their unique postings — a
   "nothing new, stop" shortcut would drop them.
 - Pagination + transient failure (if any): a 429 / 5xx on page 2 that retry
   can't clear either keeps pages 1..N and warns, or fails loud — whichever
-  your provider chose — and the "raise `max_pages`" warning does *not* fire
-  on that fetch-error stop.
+  your provider chose — and that stop is reported as `fetch-error`.
 - `fetchDetails` + a failed detail fetch (if any): a detail fetch that
   exhausts retry is caught, the listing row comes back intact, and the sweep
   finishes — enrichment failure is never fatal to the target
@@ -926,8 +999,8 @@ provider whose tuning needs differ from the shared default
       `listingIdentity` (provider id, resolved board namespace, payload
       posting id, all strings, never trimmed or case-folded), and omits it when any part is
       missing or unusable — never parsed out of a URL, never a requisition id.
-- [ ] Pagination has its own `DEFAULT_MAX_PAGES` — the page count is never
-      decided by the source alone (`pageCount` / `total`).
+- [ ] Pagination goes through `paginate()` (`providers/_paginate.mjs`): no
+      page or job count of its own, and no end on a source `total`.
 - [ ] Pagination honors `ctx.maxPages` when present, skips `fetchDetails`
       enrichment while it is set, and a per-page `catch` propagates a
       `ctx.fetch*` rejection **unwrapped** during a probe (so
@@ -935,7 +1008,7 @@ provider whose tuning needs differ from the shared default
 - [ ] Paginating: an inter-page delay via the shared `sleep` (pages past the
       first only); page fetches wrapped in `fetchJsonWithRetry` /
       `fetchTextWithRetry`; a stated exhaustion policy (keep-partial + warn,
-      or fail loud) that doesn't misfire the "raise `max_pages`" warning.
+      or fail loud) reported as `fetch-error`, never as a ceiling.
 - [ ] A `fetchDetails` detail-fetch loop is paced and retry-wrapped the
       same way, even when the provider does not paginate.
 - [ ] No `enrichDate` unless `scan-ats-full.mjs` reaches the provider

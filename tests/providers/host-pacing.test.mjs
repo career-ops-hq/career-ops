@@ -58,7 +58,7 @@ test('paceHost records its wait on the pace meter of the current scope, and only
     const meter = createPaceMeter();
     const other = createPaceMeter();
     const signal = new AbortController().signal;
-    await withAbortScope(signal, () => paceHost('visa.wd5.myworkdayjobs.com'), other); // first slot: no wait
+    await withAbortScope(signal, () => paceHost('visa.wd5.myworkdayjobs.com'), { paceMeter: other }); // first slot: no wait
     let midWait = 0;
     await withAbortScope(signal, async () => {
       const waiting = paceHost('adobe.wd5.myworkdayjobs.com'); // ~100 ms
@@ -68,7 +68,7 @@ test('paceHost records its wait on the pace meter of the current scope, and only
       // Two overlapping waits of one board count once: ~100 ms more, not ~300.
       await Promise.all([paceHost('visa.wd5.myworkdayjobs.com'), paceHost('visa.wd5.myworkdayjobs.com')]);
       await paceHost('api.lever.co'); // not paced
-    }, meter);
+    }, { paceMeter: meter });
     assert.ok(midWait >= 40, `a wait in progress is visible (${midWait} ms)`);
     assert.ok(meter.waitedMs >= 280 && meter.waitedMs < 450, `waited ${meter.waitedMs} ms`);
     assert.equal(meter.active, 0);

@@ -82,7 +82,7 @@ await check('parseTaleoBePage reads title, place and a stable requisition URL; e
 await check('requisition links present but no parseable row throws; a page with none is []', () => {
   const b = { base: BASE, org: 'ACME', cws: '7' };
   assert.throws(() => parseTaleoBePage(`<a href="${BASE}/viewRequisition?org=ACME&cws=7&rid=3" class="renamed">x</a>`, b, 'Acme'), /taleobe: /);
-  assert.deepEqual(parseTaleoBePage('<html>No requisitions</html>', b, 'Acme'), { jobs: [], rawCount: 0 });
+  assert.deepEqual(parseTaleoBePage('<html>No requisitions</html>', b, 'Acme'), { jobs: [], rawCount: 0, rids: [] });
 });
 
 await check('fetch carries the session cookie to page two, passes redirect:error and stops on a short page', async () => {
@@ -126,29 +126,51 @@ await check('the maintenance page and a non-Taleo page throw; a Taleo page with 
   assert.deepEqual(await taleobe.fetch(entry, stubCtx(() => page([]))), []);
 });
 
+await check('a maintenance page on page two keeps page one and is reported malformed-page', async () => {
+  const ctx = stubCtx((url, n) => (n === 1 ? page(rowsFrom(1000)) : '<html><head><title>Come Back Soon | Taleo Business Edition</title></head></html>'));
+  const jobs = await taleobe.fetch(entry, ctx);
+  assert.ok(jobs.length > 0);
+  assert.equal(jobs.truncated?.reason, 'malformed-page');
+});
+
 await check('an untrusted host throws before any request', async () => {
   const ctx = stubCtx(() => page([]));
   await assert.rejects(() => taleobe.fetch({ name: 'X', careers_url: 'https://evil.example/a/ats/careers/v2/searchResults?org=A&cws=1' }, ctx), /taleobe: careers_url must be/);
   assert.equal(ctx.calls.length, 0);
 });
 
-await check('the provider ceiling marks the walk truncated; max_pages is capped', async () => {
-  const warn = console.warn;
-  const warned = [];
-  console.warn = (m) => warned.push(String(m));
-  try {
-    const ctx = stubCtx((url) => page(rowsFrom(Number(url.match(/rowFrom=(\d+)/)?.[1] ?? 0) + 5000)));
-    const jobs = await taleobe.fetch({ ...entry, max_pages: 3 }, ctx);
-    assert.equal(ctx.calls.length, 3);
-    assert.equal(jobs.length, 30);
-    assert.equal(jobs.truncated.reason, 'page-cap');
-    assert.ok(warned.some((m) => /raise max_pages/.test(m)));
-    const big = stubCtx((url) => page(rowsFrom(Number(url.match(/rowFrom=(\d+)/)?.[1] ?? 0) + 5000)));
-    await taleobe.fetch({ ...entry, max_pages: 99999 }, big);
-    assert.equal(big.calls.length, 200, 'MAX_PAGES_CAP');
-  } finally {
-    console.warn = warn;
-  }
+// Pagination ends only on proof (providers/_paginate.mjs). The old walk stopped
+// at 30 pages by default (200 at most) and called the rest 'page-cap'.
+const { boardTruncation } = await import('../../lib/board-truncation.mjs');
+const quietErrors = async (fn) => {
+  const err = console.error;
+  const errs = [];
+  console.error = (m) => errs.push(String(m));
+  try { return [await fn(), errs]; } finally { console.error = err; }
+};
+const bigBoard = (n) => stubCtx((url) => {
+  const from = Number(url.match(/rowFrom=(\d+)/)?.[1] ?? 0);
+  return page(rowsFrom(5000 + from, Math.max(0, Math.min(10, n - from))));
+});
+
+await check('a 6,005-posting board (601 pages, 3x the old 200-page clamp) is read whole, ending on its short last page', async () => {
+  const ctx = bigBoard(6005);
+  const [jobs, errs] = await quietErrors(() => taleobe.fetch(entry, ctx));
+  assert.equal(jobs.length, 6005);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, 6005);
+  assert.equal(ctx.calls.length, 601);
+  assert.equal(boardTruncation(jobs), null);
+  assert.equal(errs.length, 0);
+});
+
+await check('an entry max_pages is a reported partial read (entry-limit)', async () => {
+  const ctx = bigBoard(6005);
+  const [jobs, errs] = await quietErrors(() => taleobe.fetch({ ...entry, max_pages: 3 }, ctx));
+  assert.equal(ctx.calls.length, 3);
+  assert.equal(jobs.length, 30);
+  assert.equal(boardTruncation(jobs)?.reason, 'entry-limit');
+  assert.equal(errs.length, 1);
+  assert.match(errs[0], /Acme partly read \(entry-limit/);
 });
 
 await check('probe: ctx.maxPages issues one request, unmarked, and a rejection propagates unwrapped', async () => {
@@ -162,19 +184,32 @@ await check('probe: ctx.maxPages issues one request, unmarked, and a rejection p
   await assert.rejects(() => taleobe.fetch(entry, bad), (e) => e === boom);
 });
 
-await check('a failure on page two keeps page one and marks fetch-error without the max_pages warning', async () => {
+await check('a failure on page two keeps page one and marks fetch-error (reported), with no entry-limit warning', async () => {
   const boom = Object.assign(new Error('gone'), { status: 404 });
   const ctx = { sleep: async () => {}, n: 0, fetchResponse: async () => { if (ctx.n++ === 0) return new Response(page(rowsFrom(1))); throw boom; } };
   const warn = console.warn;
   const warned = [];
   console.warn = (m) => warned.push(String(m));
   let jobs;
+  let errs;
   try {
-    jobs = await taleobe.fetch(entry, ctx);
+    [jobs, errs] = await quietErrors(() => taleobe.fetch(entry, ctx));
   } finally {
     console.warn = warn;
   }
   assert.equal(jobs.length, 10);
   assert.equal(jobs.truncated.reason, 'fetch-error');
-  assert.equal(warned.some((m) => /raise max_pages/.test(m)), false);
+  assert.ok(warned.some((m) => /stopped at page 2: gone/.test(m)));
+  assert.ok(errs.some((m) => /Acme partly read \(fetch-error/.test(m)));
+  assert.equal(errs.some((m) => /entry-limit/.test(m)), false);
+});
+
+await check('full pages of title-less rows with different requisition ids are not read as repeats: the walk reaches the postings after them', async () => {
+  const untitled = (from) => page(Array.from({ length: 10 }, (_, i) => row(from + i, '')));
+  const seq = [page(rowsFrom(1000)), untitled(3000), untitled(3010), untitled(3020), page(rowsFrom(4000, 3))];
+  const ctx = stubCtx((url, n) => seq[n - 1]);
+  const jobs = await taleobe.fetch(entry, ctx);
+  assert.equal(ctx.calls.length, 5);
+  assert.equal(jobs.length, 13);
+  assert.equal(jobs.truncated, undefined);
 });

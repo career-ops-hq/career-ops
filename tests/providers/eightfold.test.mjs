@@ -274,7 +274,7 @@ try {
     fail(`empty board: ${none.length} jobs in ${empty.calls.length} requests`);
   }
 
-  // max_pages caps the loop even when the board claims more.
+  // An entry max_pages is an explicit sample: honoured even when the board claims more.
   const bigPages = {};
   for (let s = 0; s <= 500; s += 10) bigPages[s] = { count: 500, positions: full(10, s) };
   const capped = mockCtx(bigPages);
@@ -325,6 +325,33 @@ try {
     const calls = [];
     return { calls, ctx: { transport: 'http', sleep: async () => {}, fetchText: async () => { throw new Error('no fetchText'); }, fetchJson: async (url, opts) => { const c = { url, opts, n: calls.length }; calls.push(c); return respond(c); } } };
   };
+
+  // Contract (providers/_paginate.mjs): a full-board page with no positions
+  // list is a failed page (the pages read are kept, reported malformed-page), and a re-served page of id-less postings ends on
+  // their canonical URLs instead of reading as new rows at every offset.
+  const keptPages = async (ctx) => {
+    const orig = console.error;
+    const lines = [];
+    console.error = (...a) => lines.push(a.join(' '));
+    try { return { jobs: await ef.fetch(TENANT, ctx), lines }; } finally { console.error = orig; }
+  };
+  {
+    const { ctx } = recording((c) => {
+      const start = Number(new URL(c.url).searchParams.get('start') || 0);
+      return start === 0 ? { count: 30, positions: Array.from({ length: 10 }, (_, i) => position(String(i), `Role ${i}`)) } : { positions: null };
+    });
+    const { jobs, lines } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'malformed-page' && lines.some((l) => /no positions list at start=10/.test(l))
+      ? pass('eightfold full-board walk refuses a later {positions: null} page (a failed page, never the board\'s end)')
+      : fail(`full-board positions:null: ${jobs.length} jobs, ${JSON.stringify(jobs.truncated)}`);
+    let n = 0;
+    const idless = Array.from({ length: 10 }, (_, i) => ({ name: `Role ${i}`, canonicalPositionUrl: `https://microsoft.eightfold.ai/careers/job/u${i}` }));
+    const { ctx: repCtx } = recording(() => { n++; return { positions: idless }; });
+    const rep = await ef.fetch(TENANT, repCtx);
+    n === 2 && rep.length === 10
+      ? pass('eightfold ends on a re-served page of id-less postings (canonical URL progress key)')
+      : fail(`id-less re-served page: ${n} requests, ${rep.length} jobs`);
+  }
 
   // v2 403 -> one PCSX probe on the same host -> paging continues on PCSX.
   {
@@ -395,11 +422,10 @@ try {
       const start = Number(new URL(c.url).searchParams.get('start') || 0);
       return start === 0 ? pcsxPage(Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), 25) : null;
     });
-    let caught = null;
-    await ef.fetch(TENANT, ctx).catch((e) => { caught = e; });
-    caught && !(caught instanceof TypeError) && /unrecognized \/api\/pcsx\/search body at start=10/.test(caught.message)
+    const { jobs, lines } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'malformed-page' && lines.some((l) => /unrecognized \/api\/pcsx\/search body at start=10/.test(l))
       ? pass('eightfold reports a null PCSX page as an unrecognized body, not a TypeError')
-      : fail(`null pcsx page: ${caught && caught.constructor.name}: ${caught && caught.message}`);
+      : fail(`null pcsx page: ${jobs.length} jobs, ${lines}`);
   }
 
   // Only the first page decides the API. A 403 after v2 has served pages is an
@@ -412,11 +438,10 @@ try {
       if (start === 0) return { positions: Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), count: 30 };
       throw httpErr(403, 'Forbidden');
     });
-    let caught = null;
-    await ef.fetch(TENANT, ctx).catch((e) => { caught = e; });
-    caught?.status === 403 && calls.every((c) => c.url.includes('/api/apply/v2/jobs'))
+    const { jobs } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'fetch-error' && calls.every((c) => c.url.includes('/api/apply/v2/jobs'))
       ? pass('eightfold treats a 403 after page 0 as an error and never probes PCSX mid-walk')
-      : fail(`mid-walk 403: caught=${caught && caught.status} urls=${[...new Set(calls.map((c) => c.url.split('?')[0]))].join(' ')}`);
+      : fail(`mid-walk 403: ${jobs.length} jobs, ${JSON.stringify(jobs.truncated)} urls=${[...new Set(calls.map((c) => c.url.split('?')[0]))].join(' ')}`);
   }
 
   // A 200 from PCSX that is not a PCSX page means the endpoint moved again.
@@ -632,10 +657,10 @@ try {
         return pageOf(url);
       },
     };
-    const err = await ef.fetch(TENANT, ctx).then(() => null, (e) => e);
-    err instanceof SyntaxError && calls === 2 && waits.every((w) => w <= 250)
+    const { jobs } = await keptPages(ctx);
+    jobs.length === 10 && jobs.truncated?.reason === 'fetch-error' && calls === 2 && waits.every((w) => w <= 250)
       ? pass('eightfold does not retry or spend budget on a malformed JSON body')
-      : fail(`malformed JSON: ${err}, ${calls} calls, waits=${waits.join(',')}`);
+      : fail(`malformed JSON: ${jobs.length} jobs, ${calls} calls, waits=${waits.join(',')}`);
   }
   {
     // Retry-After longer than the request-level clamp is honored as the minimum
@@ -834,9 +859,9 @@ try {
       : fail(`truncation tag: partial=${jobs.eightfoldTruncated} complete=${complete.eightfoldTruncated}`);
   }
 
-  // The page cap cuts a board short exactly like a 429 does, so it is tagged the
-  // same way. A board that fits under the cap, or one the caller deliberately
-  // probes with ctx.maxPages beyond its end, must stay untagged.
+  // An entry max_pages sample cuts a board short exactly like a 429 does, so it
+  // is tagged the same way. A board that ends under the limit, or one the
+  // caller deliberately probes with ctx.maxPages, must stay untagged.
   {
     const page = (start) => Array.from({ length: 10 }, (_, i) => position(String(start + i), `R${start + i}`));
     const walk = (c) => {
@@ -849,11 +874,11 @@ try {
       return { positions: start < 40 ? page(start) : page(start).slice(0, 5), count: 45 };
     }).ctx);
     capped.length === 20 && capped.eightfoldTruncated === true && roomy.length === 45 && roomy.eightfoldTruncated === undefined
-      ? pass('eightfold tags a max_pages-truncated board eightfoldTruncated, and not a complete one')
+      ? pass('eightfold tags a board sampled by max_pages eightfoldTruncated, and not a complete one')
       : fail(`max_pages tag: capped=${capped.length}/${capped.eightfoldTruncated} roomy=${roomy.length}/${roomy.eightfoldTruncated}`);
 
     // A response with no `count`: a walk that stops at max_pages on a full page
-    // is still a cut, warned about and tagged; a short page at the ceiling is
+    // is still a sample, warned about and tagged; a short page at the limit is
     // still the board's own end.
     const noCountErrors = [];
     const errorBefore = console.error;
@@ -870,8 +895,8 @@ try {
       console.error = errorBefore;
     }
     noCount.length === 20 && noCount.eightfoldTruncated === true && noCountShort.length === 15 && noCountShort.eightfoldTruncated === undefined
-      && noCountErrors.length === 1 && /truncated at max_pages=2 \(20 jobs; the response gave no count\)/.test(noCountErrors[0])
-      ? pass('eightfold warns and tags a max_pages cut when the response gives no count, and not a short last page')
+      && noCountErrors.length === 1 && /Microsoft partly read \(entry-limit, 20 read\)/.test(noCountErrors[0])
+      ? pass('eightfold warns and tags a max_pages sample when the response gives no count, and not a short last page')
       : fail(`no-count cut: capped=${noCount?.length}/${noCount?.eightfoldTruncated} short=${noCountShort?.length}/${noCountShort?.eightfoldTruncated} errors=${JSON.stringify(noCountErrors)}`);
 
     // A reported count above what the board serves is not a cut either: a walk
@@ -900,7 +925,7 @@ try {
     console.error = (...args) => { errors.push(args.join(' ')); };
     const probeAt = async (maxPages) => {
       const jobs = await ef.fetch({ ...TENANT, max_pages: 2 }, { ...recording(walk).ctx, maxPages });
-      return { jobs, warned: errors.splice(0).filter((e) => /raise max_pages/.test(e)).length };
+      return { jobs, warned: errors.splice(0).filter((e) => /partly read/.test(e)).length };
     };
     let below, equal, above;
     try {
@@ -916,6 +941,84 @@ try {
     [equal, above].every((r) => r.jobs.length === 20 && r.jobs.eightfoldTruncated === undefined && r.warned === 0)
       ? pass('eightfold neither tags nor warns when a probe at or above max_pages ends at the cap')
       : fail(`probe at/above max_pages: equal=${equal.jobs.eightfoldTruncated}/${equal.warned} above=${above.jobs.eightfoldTruncated}/${above.warned}`);
+  }
+
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs).
+  // The walk used to stop at 200 pages (2,000 postings) unless the entry raised
+  // max_pages, up to 1,000 pages: a 2,083-posting tenant was cut at 2,000.
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const board = (TOTAL, { reportCount = true } = {}) => recording((c) => {
+      const start = Number(new URL(c.url).searchParams.get('start') || 0);
+      const n = Math.max(0, Math.min(10, TOTAL - start));
+      const positions = Array.from({ length: n }, (_, i) => position(String(start + i), `R${start + i}`));
+      return reportCount ? { positions, count: TOTAL } : { positions };
+    });
+    const errs = [];
+    const before = console.error;
+    console.error = (...a) => { errs.push(a.join(' ')); };
+    try {
+      // 6,005 postings: 3x the old default, read whole; the short last page ends it.
+      let b = board(6005);
+      let jobs = await ef.fetch(TENANT, b.ctx);
+      jobs.length === 6005 && new Set(jobs.map((j) => j.url)).size === 6005 && b.calls.length === 601
+        && !boardTruncation(jobs) && jobs.eightfoldTruncated === undefined && errs.length === 0
+        ? pass('eightfold reads a 6,005-posting board whole (old default: 2,000) in 601 requests, unmarked')
+        : fail(`big board: ${jobs.length} jobs in ${b.calls.length} requests, t=${JSON.stringify(boardTruncation(jobs))}, errs=${JSON.stringify(errs)}`);
+
+      // 12,000 postings, whole pages, no count: past the old 1,000-page ceiling;
+      // the empty page past the end ends it.
+      errs.length = 0;
+      b = board(12000, { reportCount: false });
+      jobs = await ef.fetch(TENANT, b.ctx);
+      jobs.length === 12000 && b.calls.length === 1201 && !boardTruncation(jobs) && errs.length === 0
+        ? pass('eightfold reads a 12,000-posting board with no count whole (old ceiling: 10,000), ending on the empty page')
+        : fail(`no-count huge board: ${jobs.length} jobs in ${b.calls.length} requests`);
+
+      // An overstated count never keeps the walk going, nor ends it early.
+      errs.length = 0;
+      b = recording((c) => {
+        const start = Number(new URL(c.url).searchParams.get('start') || 0);
+        const n = Math.max(0, Math.min(10, 2500 - start));
+        return { positions: Array.from({ length: n }, (_, i) => position(String(start + i), `R${start + i}`)), count: 1000 };
+      });
+      jobs = await ef.fetch(TENANT, b.ctx);
+      jobs.length === 2500 && b.calls.length === 251 && !boardTruncation(jobs)
+        ? pass('eightfold reads past an understated count to the board\'s own end (2,500 rows, count 1,000)')
+        : fail(`understated count: ${jobs.length} jobs in ${b.calls.length} requests`);
+
+      // A server that ignores `start` ends on a page of ids already seen.
+      b = recording(() => ({ positions: Array.from({ length: 10 }, (_, i) => position(String(i), `R${i}`)), count: 5000 }));
+      jobs = await ef.fetch(TENANT, b.ctx);
+      jobs.length === 10 && b.calls.length === 2 && boardTruncation(jobs)?.reason === 'repeated-page'
+        ? pass('eightfold ends a walk whose server ignores start on a page of already-seen ids, reported partial while count says more')
+        : fail(`start ignored: ${jobs.length} jobs in ${b.calls.length} requests`);
+
+      // A probe reads one page of a big board, silently.
+      errs.length = 0;
+      b = board(6005);
+      jobs = await ef.fetch(TENANT, { ...b.ctx, maxPages: 1 });
+      jobs.length === 10 && b.calls.length === 1 && !boardTruncation(jobs) && errs.length === 0
+        ? pass('eightfold probe (ctx.maxPages: 1) reads one page of a big board, silently')
+        : fail(`probe big board: ${jobs.length} jobs in ${b.calls.length} requests, errs=${JSON.stringify(errs)}`);
+
+      // An entry max_pages / max_jobs is a reported sample (entry-limit).
+      errs.length = 0;
+      b = board(6005);
+      jobs = await ef.fetch({ ...TENANT, max_pages: 3 }, b.ctx);
+      boardTruncation(jobs)?.reason === 'entry-limit' && jobs.length === 30 && b.calls.length === 3
+        && errs.length === 1 && /Microsoft partly read \(entry-limit, 30 of 6005\)/.test(errs[0])
+        ? pass('eightfold entry max_pages is a reported entry-limit sample (30 of 6005)')
+        : fail(`entry limit: ${jobs.length} jobs in ${b.calls.length}, t=${JSON.stringify(boardTruncation(jobs))}, errs=${JSON.stringify(errs)}`);
+      errs.length = 0;
+      b = board(6005);
+      jobs = await ef.fetch({ ...TENANT, max_jobs: 25 }, b.ctx);
+      boardTruncation(jobs)?.reason === 'entry-limit' && jobs.length === 25 && errs.length === 1
+        ? pass('eightfold entry max_jobs is a reported entry-limit sample')
+        : fail(`entry max_jobs: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}`);
+    } finally {
+      console.error = before;
+    }
   }
 
   // PCSX pages are paced for PCSX: Microsoft's edge 429s a walk at the v2
@@ -973,13 +1076,15 @@ try {
         ? pass('eightfold without eightfold.queries walks the full board with no query/location and no queryScope (#7792)')
         : fail(`default walk: ${calls.map((c) => c.url).join(' ')} scope=${JSON.stringify(jobs.queryScope)}`);
 
-      // The cross-query dedupe is scoped to query runs: this PR leaves the full
-      // walk's output as it was, row for row (scan.mjs dedupes by URL later).
+      // The cross-query dedupe is scoped to query runs. Within one walk the
+      // pagination helper keeps a posting a later page repeats once (it is the
+      // same posting; scan.mjs dedupes by URL anyway), and the repeat does not
+      // end the walk while the page still holds a new id.
       const repeat = recording((c) => ({ positions: startOf(c) === 0 ? rows(ids(1, 10)) : rows([10, 11]), count: 12 }));
       const walked = await ef.fetch(TENANT, repeat.ctx);
-      walked.length === 12
-        ? pass('eightfold\'s full walk output is unchanged: the query-run dedupe does not apply to it (#7792)')
-        : fail(`default walk repeat: ${walked.length} jobs (expected 12)`);
+      walked.length === 11 && new Set(walked.map((j) => j.url)).size === 11 && repeat.calls.length === 2
+        ? pass('eightfold\'s full walk keeps a posting a later page repeats once, and reads on past it (#7792)')
+        : fail(`default walk repeat: ${walked.length} jobs in ${repeat.calls.length} calls (expected 11 in 2)`);
     }
 
     // Multi-query run: each query is its own paginated walk, and a posting both
@@ -1204,7 +1309,7 @@ try {
         return pcsxPage(q === 'a' ? rows(ids(1, 10)) : rows([200]), q === 'a' ? 30 : 1);
       });
       const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b'] } }, ctx));
-      jobs.length === 11 && jobs.truncated?.reason === 'fetch-error'
+      jobs.length === 11 && jobs.truncated?.reason === 'malformed-page'
         && calls.some((c) => params(c).get('query') === 'b')
         && /"a" failed after 10 jobs \(.*unrecognized \/api\/pcsx\/search body/.test(errors[0] ?? '')
         ? pass('eightfold treats a malformed PCSX page as that query\'s failure, keeping its earlier rows (#7792)')
@@ -1224,7 +1329,7 @@ try {
       const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a', 'b', 'c'] } }, ctx));
       const empty = recording(() => ({ positions: [], count: 0 }));
       const { result: none } = await quiet(() => ef.fetch({ ...TENANT, eightfold: { queries: ['a'] } }, empty.ctx));
-      jobs.length === 1 && jobs.truncated?.reason === 'fetch-error' && errors.filter((e) => /no positions list/.test(e)).length === 2
+      jobs.length === 1 && jobs.truncated?.reason === 'malformed-page' && errors.filter((e) => /no positions list/.test(e)).length === 2
         && none.length === 0 && none.truncated === undefined
         ? pass('eightfold treats a query page with no positions list as a failed page, and an empty list as the end (#7792)')
         : fail(`no positions list: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errors=${JSON.stringify(errors)}, empty=${none.length}/${JSON.stringify(none.truncated)}`);
@@ -1246,7 +1351,7 @@ try {
     }
 
     // The partial board says why, in the canonical shape: a rate limit (scan
-    // again later) and a page cap (raise max_pages) are told apart.
+    // again later) and an entry max_pages sample are told apart.
     {
       const limited = recording((c) => {
         if (params(c).get('query') === 'a' && startOf(c) === 10) throw httpErr(429, 'slow down');
@@ -1258,8 +1363,8 @@ try {
       const full = recording((c) => ({ positions: rows(ids(1 + startOf(c), 10)), count: 100 }));
       const { result: fw } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2 }, full.ctx));
       rl.truncated?.reason === 'rate-limited' && rl.truncated.fetched === 10 && rl.eightfoldTruncated === true
-        && pc.truncated?.reason === 'page-cap' && pc.truncated.fetched === 20
-        && fw.truncated?.reason === 'page-cap' && fw.truncated.total === 100
+        && pc.truncated?.reason === 'entry-limit' && pc.truncated.fetched === 20
+        && fw.truncated?.reason === 'entry-limit' && fw.truncated.total === 100
         && boardTruncation(rl)?.reason === 'rate-limited'
         ? pass('eightfold marks a partial board with markTruncated\'s reason and counts, keeping the legacy tag (#7792)')
         : fail(`truncated reason: rl=${JSON.stringify(rl.truncated)} pc=${JSON.stringify(pc.truncated)} fw=${JSON.stringify(fw.truncated)}`);
@@ -1275,7 +1380,7 @@ try {
         : fail(`url-key dedupe: ${jobs.map((j) => j.url).join(' ')}`);
     }
 
-    // max_pages is per query, and a query it cuts short tags the board.
+    // max_pages is per query, and a query it samples tags the board.
     {
       const { ctx, calls } = recording((c) => {
         const q = params(c).get('query');
@@ -1286,7 +1391,7 @@ try {
       });
       const { result: jobs, errors } = await quiet(() => ef.fetch({ ...TENANT, max_pages: 2, eightfold: { queries: ['small', 'big'] } }, ctx));
       calls.filter((c) => params(c).get('query') === 'big').length === 2 && jobs.length === 21
-        && jobs.eightfoldTruncated === true && errors.length === 1 && /"big" truncated at max_pages=2 \(20 of 100 jobs\)/.test(errors[0])
+        && jobs.eightfoldTruncated === true && errors.length === 1 && /Microsoft partly read \(entry-limit, 21 read\)/.test(errors[0]) && jobs.truncated?.total === undefined
         ? pass('eightfold applies max_pages per query and tags/warns for the query it cut (#7792)')
         : fail(`per-query cap: ${calls.length} calls, ${jobs.length} jobs, tag=${jobs.eightfoldTruncated}, errors=${JSON.stringify(errors)}`);
     }

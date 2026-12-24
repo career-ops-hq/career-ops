@@ -123,11 +123,22 @@ try {
   if (considerThrew) pass('consider.fetch() rejects unsafe host before fetch');
   else fail('consider.fetch() must throw on an unsafe host without fetching');
 
-  // Malformed / empty payloads → empty array, no crash.
-  const considerEmpty = await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({}) });
+  // A missing `jobs` envelope is a failed page, never an empty board; a row with
+  // no URL is skipped.
+  const check = (cond, msg) => (cond ? pass(msg) : fail(msg));
+  let malformedThrew = false;
+  try { await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({}) }); } catch (e) { malformedThrew = /could not be read/.test(e.message); }
+  check(malformedThrew, 'consider.fetch() rejects a page-1 response with no jobs array (malformed envelope, not an empty board)');
+  {
+    const error = console.error; console.error = () => {};
+    let n = 0;
+    const later = await consider.fetch({ ...okEntry, consider_size: 10 }, { _acquireHandshake: noHandshake, fetchJson: async () => (n++ === 0 ? { jobs: Array.from({ length: 10 }, (_, i) => ({ title: `T${i}`, url: `https://jobs.example.com/${i}` })), meta: { sequence: 's1' } } : { jobs: null }) }).finally(() => { console.error = error; });
+    check(later.length === 10 && later.truncated?.reason === 'malformed-page', `consider.fetch() keeps earlier pages and reports a later jobs:null page as malformed-page (got ${later.length}, ${later.truncated?.reason})`);
+  }
+  const considerEmpty = await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({ jobs: [] }) });
   const considerNoUrl = await consider.fetch(okEntry, { _acquireHandshake: noHandshake, fetchJson: async () => ({ jobs: [{ title: 'No URL' }] }) });
   if (Array.isArray(considerEmpty) && considerEmpty.length === 0 && Array.isArray(considerNoUrl) && considerNoUrl.length === 0) {
-    pass('consider.fetch() tolerates malformed/empty payloads');
+    pass('consider.fetch() tolerates empty payloads and url-less rows');
   } else {
     fail(`consider.fetch() malformed handling: ${JSON.stringify({ considerEmpty, considerNoUrl })}`);
   }
@@ -618,13 +629,13 @@ try {
 
   const capped = await walkRun({ max_pages: 2 }, { pages: 5, total: 10 });
   if (capped.metas.length === 2 && capped.jobs?.length === 4 && capped.warnings.length === 1
-      && capped.warnings[0].includes('Acme Ventures truncated at max_pages=2 (4 of 10 jobs) — raise max_pages on this entry for more')) {
-    pass('consider.fetch() warns when max_pages ends the walk with a cursor left');
+      && capped.warnings[0].includes('consider: Acme Ventures partly read (entry-limit, 4 of 10)')) {
+    pass('consider.fetch() reports an entry max_pages sample as a partial read when it ends the walk with a cursor left');
   } else {
     fail(`consider.fetch() max_pages: ${JSON.stringify({ requests: capped.metas.length, warnings: capped.warnings })}`);
   }
   // Each warned stop is also marked, so scan.mjs logs the board partial, not reachable.
-  if (capped.jobs?.truncated?.reason === 'page-cap' && capped.jobs.truncated.fetched === 4) pass('consider.fetch() marks the board page-cap when max_pages ends the walk with a cursor left');
+  if (capped.jobs?.truncated?.reason === 'entry-limit' && capped.jobs.truncated.fetched === 4) pass('consider.fetch() marks the board entry-limit when max_pages ends the walk with a cursor left');
   else fail(`consider.fetch() max_pages cut: truncated = ${JSON.stringify(capped.jobs?.truncated)}`);
 
   const endsAtCap = await walkRun({ max_pages: 2 }, { pages: 2, total: 4 });
@@ -633,13 +644,14 @@ try {
   if (endsAtCap.jobs?.truncated === undefined) pass('consider.fetch() leaves a board that ends exactly at max_pages unmarked');
   else fail(`consider.fetch() board ending at max_pages was marked: ${JSON.stringify(endsAtCap.jobs?.truncated)}`);
 
-  const hardCap = await walkRun({ max_pages: 5000 }, { pages: 200, total: 400 });
-  if (hardCap.metas.length === 100 && hardCap.warnings.length === 1
-      && hardCap.warnings[0].includes('truncated at max_pages=100 (200 of 400 jobs) — the 100-page hard cap')
-      && !hardCap.warnings[0].includes('raise max_pages')) {
-    pass('consider.fetch() clamps max_pages to the hard cap and does not advise raising it there');
+  // No page cap (the old walk stopped at 10 pages by default, 100 at most): a
+  // 200-page board is read whole by following the cursor to its end, unreported.
+  const bigWalk = await walkRun({}, { pages: 200, total: 400 });
+  if (bigWalk.metas.length === 200 && bigWalk.jobs?.length === 400 && new Set(bigWalk.jobs.map((j) => j.url)).size === 400
+      && bigWalk.warnings.length === 0 && bigWalk.jobs?.truncated === undefined) {
+    pass('consider.fetch() reads a 200-page board (past the old 100-page hard cap) whole, unreported');
   } else {
-    fail(`consider.fetch() hard cap: ${JSON.stringify({ requests: hardCap.metas.length, warnings: hardCap.warnings })}`);
+    fail(`consider.fetch() big board: ${JSON.stringify({ requests: bigWalk.metas.length, rows: bigWalk.jobs?.length, warnings: bigWalk.warnings, truncated: bigWalk.jobs?.truncated })}`);
   }
 
   // consider_posted_since is the board's own "Posted" window, sent as query.postedSince on every page.
@@ -654,7 +666,7 @@ try {
   else fail(`consider.fetch() default query: ${JSON.stringify(fullWalk.queries)}`);
 
   const windowCapped = await walkRun({ consider_posted_since: 'P30D', max_pages: 2 }, { pages: 5, total: 10 });
-  if (windowCapped.metas.length === 2 && windowCapped.jobs?.truncated?.reason === 'page-cap') pass('consider.fetch() marks a windowed read page-cap when max_pages ends it with a cursor left');
+  if (windowCapped.metas.length === 2 && windowCapped.jobs?.truncated?.reason === 'entry-limit') pass('consider.fetch() marks a windowed read entry-limit when max_pages ends it with a cursor left');
   else fail(`consider.fetch() windowed page cap: ${JSON.stringify({ requests: windowCapped.metas.length, truncated: windowCapped.jobs?.truncated })}`);
 
   const durations = ['P7D', 'P2W', 'P1M', 'PT12H', 'P1DT12H', 'P1Y2M3DT4H5M6S'];
@@ -674,8 +686,9 @@ try {
 
   const failing = (rejection) => (page, response) => { if (page === 1) throw rejection; return response; };
   const laterFailure = await walkRun({}, { shape: failing(httpError(429)) });
-  if (laterFailure.jobs?.length === 2 && laterFailure.metas.length === 4 && laterFailure.warnings.length === 1
-      && laterFailure.warnings[0].includes('Acme Ventures truncated at page 2 of 10 after 3 attempts (2 jobs): HTTP 429')) {
+  if (laterFailure.jobs?.length === 2 && laterFailure.metas.length === 4 && laterFailure.warnings.length === 2
+      && laterFailure.warnings[0].includes('Acme Ventures truncated at page 2 after 3 attempts (2 jobs): HTTP 429')
+      && laterFailure.warnings[1].includes('Acme Ventures partly read (fetch-error')) {
     pass('consider.fetch() keeps the rows read and warns when a later page fails after its retries');
   } else {
     fail(`consider.fetch() later page failure: ${JSON.stringify({ rows: laterFailure.jobs?.length, requests: laterFailure.metas.length, warnings: laterFailure.warnings })}`);
@@ -684,7 +697,7 @@ try {
   else fail(`consider.fetch() later page failure: truncated = ${JSON.stringify(laterFailure.jobs?.truncated)}`);
 
   const notObject = await walkRun({}, { shape: failing('plain string rejection') });
-  if (notObject.warnings[0]?.includes('truncated at page 2 of 10 after an unknown number of attempts (2 jobs): plain string rejection')) {
+  if (notObject.warnings[0]?.includes('truncated at page 2 after an unknown number of attempts (2 jobs): plain string rejection')) {
     pass('consider.fetch() says the attempts are unknown when a later page rejects with a non-object');
   } else {
     fail(`consider.fetch() non-object rejection: ${JSON.stringify(notObject.warnings)}`);

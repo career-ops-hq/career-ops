@@ -1,10 +1,11 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // join.com provider — single-company ATS adapter for `tracked_companies:`.
 // Auto-detects from careers_url matching join.com/companies/<slug>.
@@ -68,15 +69,14 @@ const PUBLIC_JOBS_QUERY = `query PublicJobsList($input: PublicJobsQueryInput!) {
   }
 }`;
 
-// Safety cap on pagination — applied regardless of what the response reports
-// as pageInfo.pageCount, so a board that grows (or a payload that reports a
-// wrong pageCount) can't drive this into an unbounded fetch loop; nothing wraps
-// the provider call with a timeout of its own. At PAGE_SIZE jobs per page, 50
-// pages is far more than any single company's board needs; override with
-// `max_pages` on the portal entry for a tenant that genuinely exceeds it.
-const DEFAULT_MAX_PAGES = 50;
-// Hard ceiling even for an explicit override.
-const MAX_PAGES_CAP = 200;
+// Pagination ends only on proof the board is done (providers/_paginate.mjs):
+// an empty page, a page of jobs already seen, or a short page (fewer than
+// PAGE_SIZE rows) that pageInfo.pageCount agrees is the last. pageCount alone
+// never ends the walk (a reported count can be stale or clamped), and a short
+// page alone does not either (a server that clamps pageSize would cut every
+// board after one page). An entry `max_pages` is an explicit, reported sample;
+// ctx.maxPages (verify-portals' liveness probe) a silent bound. The helper's
+// safety ceiling bounds a source that never ends, and reports it.
 
 // The GraphQL endpoint rate-limits across all tenants: about 100 requests in a
 // burst, then every request is refused for a few seconds, and a sustained
@@ -121,13 +121,6 @@ function toEpochMs(value) {
   if (typeof value !== 'string') return undefined;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -283,59 +276,51 @@ export default {
 
     const companyId = await resolveCompanyId(entry, slug, ctx);
 
-    // Honor a context page cap — verify-portals' liveness probe sets
-    // `ctx.maxPages: 1` so it only needs to know a board is live, not its
-    // full count (mirrors providers/workday.mjs). No effect on real scans,
-    // which don't set ctx.maxPages. Kept separate from `maxPages` below so
-    // the "raise max_pages" warning only fires when the entry-level cap is
-    // what actually truncated the board, not the health-check probe.
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
-    const maxPages = resolveMaxPages(entry);
     const gqlCtx = rateLimitAware(ctx);
 
-    // A page that still fails after the retries fails the whole board: a
-    // partial list would read as postings that closed. The truncation warning
-    // and tag below are only for the page cap.
-    const allItems = [];
-    let reportedPageCount = 1;
-    let page = 1;
-    for (; page <= Math.min(reportedPageCount, maxPages, ctxCap); page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const json = /** @type {any} */ (await fetchJsonWithRetry(gqlCtx, GRAPHQL_URL, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          operationName: 'PublicJobsList',
-          query: PUBLIC_JOBS_QUERY,
-          variables: { input: { companyId, paginationPage: { page, pageSize: PAGE_SIZE }, filters: {} } },
-        }),
-        redirect: 'error',
-      }, RETRY_POLICY));
-      if (Array.isArray(json?.errors) && json.errors.length > 0) {
-        throw new Error(`join: publicJobs failed: ${json.errors[0]?.message || 'unknown GraphQL error'}`);
-      }
-      const items = json?.data?.publicJobs?.items;
-      if (!Array.isArray(items)) throw new Error('join: publicJobs response has no items array');
-      // A missing page count would end the walk after this page and return a
-      // partial board, so it fails like any other unexpected envelope. 0 is a
-      // valid count: an empty board reports it. A page that has jobs but a
-      // count below its own number ends the walk the same way, so it fails too.
-      const pageCount = json.data.publicJobs.pageInfo?.pageCount;
-      if (!Number.isInteger(pageCount) || pageCount < 0) {
-        throw new Error(`join: publicJobs response has no valid pageInfo.pageCount (got ${JSON.stringify(pageCount)})`);
-      }
-      if (items.length > 0 && pageCount < page) {
-        throw new Error(`join: publicJobs page ${page} has ${items.length} jobs but pageInfo.pageCount is ${pageCount}`);
-      }
-      allItems.push(...items);
-      reportedPageCount = pageCount;
-    }
-    const fetchedPages = page - 1;
-    const truncated = fetchedPages === maxPages && reportedPageCount > maxPages && ctxCap === Infinity;
-    if (truncated) {
-      console.error(`⚠️  join: ${entry.name} truncated at max_pages=${maxPages} of ${reportedPageCount} reported pages — raise max_pages on this entry for more`);
-    }
+    // A later page that still fails after the retries keeps the pages already
+    // read, reported partial (so it never reads as postings that closed); a
+    // first page that fails fails the board.
+    // A row without an integer id or a title is malformed: it is dropped
+    // before output dedup (so it cannot shadow a valid row with the same id),
+    // and still counts as progress through the raw rows.
+    /** @param {any} j */
+    const valid = (j) => Number.isInteger(j?.id) && typeof j.title === 'string' && j.title.trim() !== '';
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (j) => j.id,
+      rowId: (j) => j?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const json = /** @type {any} */ (await fetchJsonWithRetry(gqlCtx, GRAPHQL_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            operationName: 'PublicJobsList',
+            query: PUBLIC_JOBS_QUERY,
+            variables: { input: { companyId, paginationPage: { page, pageSize: PAGE_SIZE }, filters: {} } },
+          }),
+          redirect: 'error',
+        }, RETRY_POLICY));
+        if (Array.isArray(json?.errors) && json.errors.length > 0) {
+          throw new Error(`join: publicJobs failed: ${json.errors[0]?.message || 'unknown GraphQL error'}`);
+        }
+        const items = json?.data?.publicJobs?.items;
+        if (!Array.isArray(items)) throw new Error('join: publicJobs response has no items array');
+        // A missing or invalid page count is an unexpected envelope and fails
+        // the board. 0 is a valid count: an empty board reports it. A page that
+        // has jobs but a count below its own number is inconsistent, so it fails too.
+        const pageCount = json.data.publicJobs.pageInfo?.pageCount;
+        if (!Number.isInteger(pageCount) || pageCount < 0) {
+          throw new Error(`join: publicJobs response has no valid pageInfo.pageCount (got ${JSON.stringify(pageCount)})`);
+        }
+        if (items.length > 0 && pageCount < page) {
+          throw new Error(`join: publicJobs page ${page} has ${items.length} jobs but pageInfo.pageCount is ${pageCount}`);
+        }
+        return { rows: items, items: items.filter(valid), next: items.length < PAGE_SIZE && page >= pageCount ? null : page + 1 };
+      },
+    });
+    const allItems = walk.items;
 
     // The URL carries the job's numeric `id`, the one identifier that stays the
     // same for the posting's whole life, so it works as the scan's dedup key.
@@ -350,10 +335,8 @@ export default {
     // year old. The list payload carries each posting's full body, so the
     // description costs no extra request. `language` is the posting text's
     // ISO 639-1 code.
-    // A row without an integer id or a title is malformed: it is dropped and
-    // the rest of the board stands.
+    // Malformed rows were dropped in fetchPage (see `valid`).
     const jobs = allItems
-      .filter(j => Number.isInteger(j?.id) && typeof j.title === 'string' && j.title.trim())
       .map(j => {
         const postedAt = toEpochMs(j.createdAt);
         const description = htmlToText(j.descriptionHtml);
@@ -370,8 +353,6 @@ export default {
           ...(language ? { language } : {}),
         };
       });
-    // Tag a cap-truncated board (the workdayTruncated convention) so a caller can tell without reading stderr.
-    if (truncated) /** @type {any} */ (jobs).joinTruncated = true;
-    return jobs;
+    return reportWalks(jobs, 'join', entry.name, [walk.truncated]);
   },
 };

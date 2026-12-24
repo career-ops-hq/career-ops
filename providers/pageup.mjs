@@ -29,9 +29,10 @@
 // posting date (the date column, where present, is the CLOSING date), so jobs
 // come back with an empty location and no postedAt.
 
-import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
+import { fetchTextWithRetry, isRefusedRedirectError } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 /** @typedef {{tenant: string, site: string, lang: string}} PageupConfig */
 
@@ -41,11 +42,10 @@ const ORIGIN = 'https://careers.pageuppeople.com';
 // honoured it; a tenant that clamps it lower still paginates correctly,
 // see the stop rule in fetch().
 const PAGE_SIZE = 100;
-// Override with `max_pages` on the portal entry (a positive integer), itself
-// clamped to MAX_PAGES_CAP so a config typo can't turn one portals.yml line
-// into an unbounded request loop.
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 200;
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a
+// short page with no "More Jobs" link, an empty page, or a page of only
+// already-seen postings. No page count ends it; `max_pages` on the entry is an
+// explicit sample, reported as a partial read.
 // Courtesy delay between pages — only multi-page tenants pay it.
 const INTER_PAGE_DELAY_MS = 250;
 
@@ -75,16 +75,6 @@ function resolveConfig(entry) {
 /** @param {PageupConfig} cfg @param {number} page */
 const listingUrl = (cfg, page) =>
   `${ORIGIN}/${cfg.tenant}/${cfg.site}/${cfg.lang}/listing/?page=${page}&page-items=${PAGE_SIZE}`;
-
-/**
- * Resolve the page cap: a positive integer `max_pages` on the entry, capped.
- * @param {import('./_types.js').PortalEntry} entry
- */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (typeof v === 'number' && Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 // The parsing below is deliberately a series of bounded steps (indexOf scans,
 // `[^<>]*` tag matches) rather than one regex per row: a pattern that lets
@@ -137,7 +127,7 @@ const hasClass = (tag, token) => (attr(tag, 'class') ?? '').split(/\s+/).include
 export function parsePageupListing(html, cfg, companyName) {
   const doc = String(html);
   const open = doc.match(/<tbody\b[^<>]*(?<![\w-])id=["']search-results-content["'][^<>]*>/i);
-  if (!open) return { valid: false, reason: 'no-table', linkCount: 0, hasMore: false, jobs: [] };
+  if (!open) return { valid: false, reason: 'no-table', linkCount: 0, links: [], hasMore: false, jobs: [] };
   const start = (open.index ?? 0) + open[0].length;
   const close = doc.slice(start).search(/<\/tbody\s*>/i);
   const end = close === -1 ? doc.length : start + close;
@@ -148,6 +138,8 @@ export function parsePageupListing(html, cfg, companyName) {
   // Posting anchors seen, before any is dropped as malformed — the page's own
   // row count, which is what the short-page stop in fetch() has to compare.
   let linkCount = 0;
+  /** @type {string[]} the posting anchors as served: the page's raw rows */
+  const links = [];
   // Opening and closing anchor positions are each collected in one pass and
   // walked together, so pairing them stays linear even when no anchor closes.
   const opens = [...body.matchAll(/<a\b[^<>]*>/gi)];
@@ -158,6 +150,7 @@ export function parsePageupListing(html, cfg, companyName) {
     // `job-link` is one token in a class list a tenant can theme.
     if (!hasClass(tag[0], 'job-link')) continue;
     linkCount++;
+    links.push(tag[0]);
     const href = attr(tag[0], 'href');
     if (!href) continue;
     let parsed;
@@ -190,7 +183,7 @@ export function parsePageupListing(html, cfg, companyName) {
   // read from it. Keyed on those rather than on row count, so a "no jobs
   // found" message row in an empty table still reads as an empty board.
   if (jobs.length === 0 && (linkCount > 0 || /\/job\/\d/.test(body))) {
-    return { valid: false, reason: 'no-jobs-parsed', linkCount, hasMore: false, jobs: [] };
+    return { valid: false, reason: 'no-jobs-parsed', linkCount, links, hasMore: false, jobs: [] };
   }
 
   // The "More Jobs" link sits after the table.
@@ -201,7 +194,7 @@ export function parsePageupListing(html, cfg, companyName) {
       if (hasClass(tag[0], 'more-link')) { hasMore = true; break; }
     }
   }
-  return { valid: true, linkCount, hasMore, jobs };
+  return { valid: true, linkCount, links, hasMore, jobs };
 }
 
 /** @type {Provider} */
@@ -217,18 +210,11 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`pageup: cannot derive a careers.pageuppeople.com tenant URL for ${entry.name}`);
 
-    const maxPages = resolveMaxPages(entry);
-    // ctx.maxPages is verify-portals' liveness-probe hint, not a scan cap.
+    // ctx.maxPages is verify-portals' liveness-probe hint, bounded silently by paginate().
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
 
-    const jobs = [];
-    const seen = new Set();
-    // Why pagination stopped. Only 'cap' earns the "raise max_pages" warning;
-    // a fetch error or an unrecognised page warns on its own terms.
-    let stopReason = 'cap';
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       let html;
       try {
         // No retry while probing: a probe-budget rejection has no status, so
@@ -236,7 +222,8 @@ export default {
         // probe's remaining requests on it.
         html = await fetchTextWithRetry(ctx, listingUrl(cfg, page), { redirect: 'error' }, probing ? { retries: 0 } : {});
       } catch (err) {
-        // A probe needs the rejection unwrapped (ProbePageBudgetReached identity).
+        // A probe needs the rejection as is (ProbePageBudgetReached identity):
+        // rethrown untouched, and paginate() rethrows a probe's failure unchanged.
         if (probing) throw err;
         // Some tenants have moved to a newer front end on their own domain and
         // redirect the vendor-host listing there. The bare "fetch failed" that
@@ -248,52 +235,38 @@ export default {
             { cause: err },
           );
         }
-        // The first page failing means there is no board to report on.
-        if (page === 1) throw err;
-        const why = isRefusedRedirectError(err) ? `redirected away from ${ORIGIN}` : err?.message;
-        console.error(`⚠️  pageup: ${entry.name} stopped at page ${page} (${jobs.length} jobs kept): ${why}`);
-        stopReason = 'fetch-error';
-        break;
+        if (page > 1) {
+          const why = isRefusedRedirectError(err) ? `redirected away from ${ORIGIN}` : err?.message;
+          console.error(`⚠️  pageup: ${entry.name} stopped at page ${page}: ${why}`);
+        }
+        throw err;
       }
       const parsed = parsePageupListing(html, cfg, entry.name);
       if (!parsed.valid) {
         const what = parsed.reason === 'no-table'
           ? 'no search-results table — likely a login, error or challenge page, not zero postings'
           : 'posting links but none could be read — markup changed';
-        // On the first page there is nothing to salvage; later, keep the
-        // pages already collected, as for a fetch error.
-        if (page === 1) throw new Error(`pageup: ${entry.name} returned a listing page with ${what}`);
-        console.error(`⚠️  pageup: ${entry.name} page ${page} had ${what} (${jobs.length} jobs kept)`);
-        stopReason = 'unrecognised-page';
-        break;
+        // On the first page there is nothing to salvage (paginate rethrows a
+        // first-page error); later, the pages already read are kept and the
+        // walk is reported partial, as for a fetch error.
+        if (page > 1) console.error(`⚠️  pageup: ${entry.name} page ${page} had ${what}`);
+        throw new Error(`pageup: ${entry.name} returned a listing page with ${what}`);
       }
-
-      let fresh = 0;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        fresh++;
-        jobs.push(job);
-      }
-      // Nothing new: past the last page, or a tenant repeating its last page
-      // for an out-of-range `page`, which would otherwise loop to the ceiling.
-      if (fresh === 0) { stopReason = 'complete'; break; }
       // A short page with no "More Jobs" link is the last one. Both signals
       // are required, so a tenant that clamps `page-items` below PAGE_SIZE
-      // keeps paginating instead of being cut off after its first page.
-      if (!parsed.hasMore && parsed.linkCount < PAGE_SIZE) { stopReason = 'complete'; break; }
-    }
+      // keeps paginating instead of being cut off after its first page. A
+      // tenant repeating its last page for an out-of-range `page` ends the
+      // walk on that page of already-seen postings.
+      const last = !parsed.hasMore && parsed.linkCount < PAGE_SIZE;
+      return { rows: parsed.links, items: parsed.jobs, next: last ? null : page + 1 };
+    };
 
-    // Still 'cap' here means the loop ran out of page budget on a full page.
-    // Under a probe that budget is the probe's, not max_pages — stay quiet.
-    if (stopReason === 'cap' && !probing) {
-      console.error(`⚠️  pageup: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
-    }
-    // Every non-complete stop leaves the board partial (a probe's own cap does not count); tag it
-    // (the workdayTruncated convention) so a caller can tell without reading stderr.
-    if ((stopReason === 'cap' && !probing) || stopReason === 'fetch-error' || stopReason === 'unrecognised-page') {
-      /** @type {any} */ (jobs).pageupTruncated = true;
-    }
-    return jobs;
+    // Progress is every posting anchor the page served, keyed by its job id.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {string} */ tag) => attr(tag, 'href')?.match(/\/job\/(\d+)/)?.[1],
+      delayMs: INTER_PAGE_DELAY_MS,
+    });
+    return reportWalks(walk.items, 'pageup', entry.name, [walk.truncated]);
   },
 };

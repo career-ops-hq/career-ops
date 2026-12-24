@@ -9,6 +9,7 @@ const mod = await import(pathToFileURL(join(ROOT, 'providers/polymer.mjs')).href
 const polymer = mod.default;
 const { parsePolymerPage, jobLocation } = mod;
 const { loadProviders, resolveProvider } = await import(pathToFileURL(join(ROOT, 'providers/_registry.mjs')).href);
+const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
 const SLUG = 'acme';
 const BOARD = `https://jobs.polymer.co/${SLUG}`;
@@ -180,9 +181,9 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
     if (calls === 1) return page([row(1), row(2)], { is_last: false, next_page: 2, count: 1, total: 1 });
     return { items: [], meta: { is_last: false, next_page: 3, count: 1, total: 1, page: 2 } };
   }));
-  if (jobs.length === 2 && calls === 2 && !jobs.polymerTruncated) {
+  if (jobs.length === 2 && calls === 2 && !boardTruncation(jobs)) {
     pass('polymer.fetch() stops on an empty page even when is_last is false and next_page is set');
-  } else fail(`polymer.fetch() empty over-page: ${jobs.length} jobs, ${calls} calls, truncated=${jobs.polymerTruncated}`);
+  } else fail(`polymer.fetch() empty over-page: ${jobs.length} jobs, ${calls} calls, truncated=${JSON.stringify(boardTruncation(jobs))}`);
 }
 
 {
@@ -191,7 +192,7 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
     calls++;
     return page([row(1), row(2)], { is_last: false, count: 1, total: 1 });
   }));
-  if (jobs.length === 2 && calls === 2 && !jobs.polymerTruncated) {
+  if (jobs.length === 2 && calls === 2 && !boardTruncation(jobs)) {
     pass('polymer.fetch() stops when a page repeats and does not trust an understated count');
   } else fail(`polymer.fetch() repeated page: ${jobs.length} jobs, ${calls} calls`);
 }
@@ -202,8 +203,10 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
     calls++;
     return page([row(1), row(2), row(3)], { is_last: false, count: 3, total: 1 });
   }));
-  if (jobs.length === 3 && calls === 1) pass('polymer.fetch() stops when meta.count covers this page');
-  else fail(`polymer.fetch() count stop: ${jobs.length} jobs, ${calls} calls`);
+  // meta.count is a reported total, never proof of the end: the walk reads on
+  // until the board proves it (here: page 2 repeats page 1).
+  if (jobs.length === 3 && calls === 2 && !boardTruncation(jobs)) pass('polymer.fetch() does not end on meta.count; it ends on the repeated page');
+  else fail(`polymer.fetch() count is not an end: ${jobs.length} jobs, ${calls} calls`);
 }
 
 {
@@ -222,16 +225,39 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
 }
 
 {
+  // No page cap (old: 20 default, 100 hard ceiling): a 300-page board is read
+  // whole and ends on its is_last page, silently.
   let calls = 0;
-  const { result: jobs, errors } = await captureConsoleErrors(() => polymer.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async () => {
+  const { result: jobs, errors } = await captureConsoleErrors(() => polymer.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async (url) => {
     calls++;
-    return page([row(calls)], { is_last: false, count: 100000, total: 1, next_page: calls + 1 });
+    const p = Number(new URL(url).searchParams.get('page'));
+    return page(Array.from({ length: 20 }, (_, i) => row((p - 1) * 20 + i + 1)), { is_last: p === 300, count: 1, total: 1, next_page: p + 1 });
   })));
-  if (calls === 20 && jobs.length === 20) pass('polymer.fetch() caps pagination at DEFAULT_MAX_PAGES');
-  else fail(`polymer.fetch() cap: ${calls} requests, ${jobs.length} jobs`);
-  if (errors.some((w) => /truncated at max_pages=20/.test(w)) && errors.some((w) => /Raise max_pages/.test(w)) && jobs.polymerTruncated === true) {
-    pass('polymer.fetch() warns and tags the board when the cap truncates it');
-  } else fail(`polymer.fetch() cap warning: ${JSON.stringify(errors)}`);
+  if (calls === 300 && jobs.length === 6000 && new Set(jobs.map((j) => j.url)).size === 6000 && errors.length === 0 && !boardTruncation(jobs)) pass('polymer.fetch() reads a 300-page / 6,000-job board whole (3x the old 100-page ceiling), no warning');
+  else fail(`polymer.fetch() big board: ${calls} requests, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
+}
+
+{
+  // The demo's empty over-page also ends a big board with is_last never set.
+  let calls = 0;
+  const jobs = await polymer.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async (url) => {
+    calls++;
+    const p = Number(new URL(url).searchParams.get('page'));
+    return p <= 250 ? page([row(p)], { is_last: false, count: 100000, total: 1 }) : page([], { is_last: false });
+  }));
+  if (calls === 251 && jobs.length === 250 && !boardTruncation(jobs)) pass('polymer.fetch() reads past the old cap until the empty over-page');
+  else fail(`polymer.fetch() empty end: ${calls} requests, ${jobs.length} jobs`);
+}
+
+{
+  let calls = 0;
+  const { result: jobs, errors } = await captureConsoleErrors(() => polymer.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 3 }, ctxOf(async () => {
+    calls++;
+    return page([row(calls)], { is_last: false, count: 100000, total: 1 });
+  })));
+  const t = boardTruncation(jobs);
+  if (calls === 3 && jobs.length === 3 && t?.reason === 'entry-limit' && errors.length === 1 && /Acme partly read \(entry-limit/.test(errors[0])) pass('polymer.fetch() entry max_pages is a reported partial read (entry-limit)');
+  else fail(`polymer.fetch() entry limit: ${calls} calls, ${jobs.length} jobs, t=${JSON.stringify(t)}, ${JSON.stringify(errors)}`);
 }
 
 {
@@ -240,19 +266,9 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
     calls++;
     return page([row(calls)], { is_last: calls === 2, count: 2, total: 1 });
   })));
-  if (calls === 2 && jobs.length === 2 && errors.length === 0 && !jobs.polymerTruncated) {
-    pass('polymer.fetch() treats is_last on the cap page as complete');
-  } else fail(`polymer.fetch() cap is_last: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
-}
-
-{
-  let calls = 0;
-  await captureConsoleErrors(() => polymer.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 10_000 }, ctxOf(async () => {
-    calls++;
-    return page([row(calls)], { is_last: false, count: 100000, total: 1 });
-  })));
-  if (calls === 100) pass('polymer.fetch() caps an oversized max_pages at MAX_PAGES_CAP');
-  else fail(`polymer.fetch() MAX_PAGES_CAP: ${calls} requests`);
+  if (calls === 2 && jobs.length === 2 && errors.length === 0 && !boardTruncation(jobs)) {
+    pass('polymer.fetch() treats is_last on the entry-limit page as complete');
+  } else fail(`polymer.fetch() limit is_last: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
 }
 
 {
@@ -265,7 +281,7 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
       return page([row(1), row(2)], { is_last: false, count: 50, total: 1 });
     },
   }));
-  if (calls === 1 && jobs.length === 2 && errors.length === 0 && !jobs.polymerTruncated) {
+  if (calls === 1 && jobs.length === 2 && errors.length === 0 && !boardTruncation(jobs)) {
     pass('polymer.fetch() honours ctx.maxPages: one request, no truncation warning');
   } else fail(`polymer.fetch() probe: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
 }
@@ -291,9 +307,11 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
   })));
   if (jobs.length === 2 && calls === 4) pass('polymer.fetch() keeps page 1 when page 2 exhausts retries (1 + 3 attempts)');
   else fail(`polymer.fetch() partial: ${jobs.length} jobs, ${calls} calls`);
-  if (errors.some((w) => /truncated at page 2 \(2 jobs\): upstream 503/.test(w)) && !errors.some((w) => /Raise max_pages/.test(w)) && jobs.polymerTruncated === true) {
+  // A failed page request is not cured by a bigger max_pages: no such advice
+  // may appear (PRRT_kwDOR50T8s7FbWLH).
+  if (errors.some((w) => /truncated at page 2 \(2 jobs\): upstream 503/.test(w)) && boardTruncation(jobs)?.reason === 'fetch-error' && !errors.some((w) => /raise\b.*max_pages|max_pages.*raise/i.test(w))) {
     pass('polymer.fetch() warns on a fetch-error stop without the max_pages hint');
-  } else fail(`polymer.fetch() fetch-error warnings: ${JSON.stringify(errors)} tag=${jobs.polymerTruncated}`);
+  } else fail(`polymer.fetch() fetch-error warnings: ${JSON.stringify(errors)} tag=${JSON.stringify(boardTruncation(jobs))}`);
 }
 
 {
@@ -301,7 +319,7 @@ const ctxOf = (fetchJson) => ({ sleep: async () => {}, fetchJson });
   const { result: jobs, errors } = await captureConsoleErrors(() => polymer.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async () => (
     ++calls === 1 ? page([row(1)], { is_last: false, count: 4, total: 1 }) : { error: 'maintenance' }
   ))));
-  if (jobs.length === 1 && calls === 2 && jobs.polymerTruncated === true && errors.some((w) => /truncated at page 2/.test(w)) && errors.some((w) => /items\[\]/.test(w))) {
+  if (jobs.length === 1 && calls === 2 && boardTruncation(jobs)?.reason === 'fetch-error' && errors.some((w) => /truncated at page 2/.test(w)) && errors.some((w) => /items\[\]/.test(w))) {
     pass('polymer.fetch() keeps page 1 when page 2 has a malformed envelope');
   } else fail(`polymer.fetch() malformed later page: ${jobs.length} jobs, ${calls} calls, ${JSON.stringify(errors)}`);
   let threw = false;

@@ -14,7 +14,10 @@
 //            brand: { name, slug }, locations: [{ city, state, country }],
 //            publishTime }] } }
 //
-// The POST is what the career page itself sends to read its list. Postings
+// The POST is what the career page itself sends to read its list. The walk
+// goes until the board proves its end (providers/_paginate.mjs): a short or
+// empty page, or a page of ids already seen. There is no page cap; `hits` is
+// not trusted as the end. Postings
 // live at `https://harri.com/<slug>/job/<id>`. The list carries no job text,
 // so no `description` is set.
 //
@@ -25,13 +28,11 @@
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const GATEWAY = 'https://gateway.harri.com/core/api/v1';
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
 const RESERVED = /^(?:job|jobs|search|login|signup|about|careers|api|static|app|www|employee-records)$/i;
@@ -106,7 +107,9 @@ export function parseHarriPage(json, slug, company) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
   }
-  return { jobs, rawCount: data.results.length, hits: Number(data.hits) };
+  // `rows`: every row the source returned, kept or not, so a dropped row still
+  // counts as progress for the walk's "page of only seen ids" rule.
+  return { jobs, rows: data.results, rawCount: data.results.length, hits: Number(data.hits) };
 }
 
 /** @type {Provider} */
@@ -123,9 +126,6 @@ export default {
   async fetch(entry, ctx) {
     const slug = resolveSlug(entry);
     if (!slug) throw new Error(`harri: cannot derive brand slug for ${entry?.name} — use https://harri.com/<slug>`);
-    const entryMax = Number.isInteger(entry?.max_pages) && entry.max_pages > 0 ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(entryMax, probeMax);
     const company = entry.name || slug;
 
     const profile = /** @type {any} */ (await fetchJsonWithRetry(ctx, `${GATEWAY}/profile/slug/${encodeURIComponent(slug)}`, { redirect: 'error' }));
@@ -134,39 +134,34 @@ export default {
       throw new Error(`harri: "${slug}" is not a live brand page for ${company}`);
     }
 
-    const jobs = [];
-    const seen = new Set();
-    let stop = 'complete';
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const start = page * PAGE_SIZE;
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, `${GATEWAY}/harri_search/search_jobs`, {
+    // A first-page failure (and any failure under a health probe, which reads
+    // one page) propagates unwrapped: there is no partial board to keep.
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      // A row with no usable id is keyed by the walker's full-row fingerprint,
+      // never a truncated prefix: two rows that differ anywhere are distinct.
+      rowId: (/** @type {any} */ row) => coerceId(row?.id),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (start) => {
+        const json = await fetchJsonWithRetry(ctx, `${GATEWAY}/harri_search/search_jobs`, {
           redirect: 'error',
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ start, size: PAGE_SIZE, source: 'web', brand_level_ids: [brand.id], sort: ['publish_date'], sort_type: 'desc', flow: 'CAREER_PORTAL' }),
         });
-      } catch (err) {
-        if (page === 0 || Number.isInteger(ctx?.maxPages)) throw err;
-        console.warn(`harri: ${company}: page ${page + 1} failed (${err?.message}); keeping ${jobs.length} postings`);
-        stop = 'fetch-error';
-        break;
-      }
-      const parsed = parseHarriPage(json, slug, company);
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // A short page ends the walk (counted on rows the source returned); the reported total only bounds it further.
-      const more = parsed.rawCount >= PAGE_SIZE && (!Number.isFinite(parsed.hits) || start + parsed.rawCount < parsed.hits);
-      if (!more) break;
-      if (page === maxPages - 1 && entryMax <= probeMax) stop = 'cap';
-    }
-    if (stop === 'cap') console.warn(`harri: ${company}: stopped at ${maxPages} pages; raise max_pages on this entry`);
-    if (stop !== 'complete') markTruncated(jobs, stop === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length });
-    return jobs;
+        const parsed = parseHarriPage(json, slug, company);
+        // A short page ends the walk, counted on rows the source returned (a
+        // malformed row it returned still counts as progress via `rows`).
+        return {
+          rows: parsed.rows,
+          items: parsed.jobs,
+          next: parsed.rawCount < PAGE_SIZE ? null : start + parsed.rawCount,
+          ...(Number.isFinite(parsed.hits) ? { total: parsed.hits } : {}),
+        };
+      },
+    });
+    if (walk.error && walk.truncated?.reason === 'fetch-error') console.warn(`harri: ${company}: a page failed (${/** @type {any} */ (walk.error)?.message}); keeping ${walk.items.length} postings`);
+    return reportWalks(walk.items, 'harri', entry.name, [walk.truncated]);
   },
 };

@@ -1,5 +1,5 @@
 // tests/providers/remotli.test.mjs
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -296,30 +296,98 @@ try {
   if (capped.length === 1) pass('fetch() honors ctx.maxPages (health probe reads one page only)');
   else fail(`fetch() with maxPages:1 requested ${capped.length} pages`);
 
-  // entry.max_pages is the per-target override used when ctx.maxPages is absent
-  // (the DEFAULT_MAX_PAGES fallback sits behind it). Previously unexercised.
+  // entry.max_pages is an explicit sample, reported as a partial read.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const distinct = (url) => { const page = Number(new URL(url).searchParams.get('page')); return { jobs: Array.from({ length: 50 }, (_, i) => mk(page * 1000 + i)), pagination: { page, limit: 50, total: 500, totalPages: 10 } }; };
   const entryCapped = [];
-  await remotli.fetch({ name: 'Remotli', max_pages: 2 }, {
-    fetchJson: async (url) => {
-      entryCapped.push(url);
-      return { jobs: Array.from({ length: 50 }, (_, i) => mk(i)), pagination: { page: 1, limit: 50, total: 500, totalPages: 10 } };
-    },
-  });
-  if (entryCapped.length === 2) pass('fetch() honors entry.max_pages when ctx.maxPages is absent');
-  else fail(`fetch() with entry.max_pages:2 requested ${entryCapped.length} pages`);
+  const { result: ecJobs, errors: ecErr } = await captureConsoleErrors(() => remotli.fetch({ name: 'Remotli', max_pages: 2 }, {
+    fetchJson: async (url) => { entryCapped.push(url); return distinct(url); },
+  }));
+  if (entryCapped.length === 2 && ecJobs.length === 100 && boardTruncation(ecJobs)?.reason === 'entry-limit' && ecErr.some((m) => /partly read/.test(String(m)))) pass('fetch() honors entry.max_pages, reported entry-limit');
+  else fail(`fetch() with entry.max_pages:2 requested ${entryCapped.length} pages, t=${JSON.stringify(boardTruncation(ecJobs))}`);
 
   // ctx.maxPages must win over entry.max_pages — the health probe has to be able
-  // to force a single page regardless of how the target is configured.
+  // to force a single page regardless of how the target is configured — silently.
   const bothSet = [];
-  await remotli.fetch({ name: 'Remotli', max_pages: 5 }, {
+  const { result: bsJobs, errors: bsErr } = await captureConsoleErrors(() => remotli.fetch({ name: 'Remotli', max_pages: 5 }, {
     maxPages: 1,
-    fetchJson: async (url) => {
-      bothSet.push(url);
-      return { jobs: Array.from({ length: 50 }, (_, i) => mk(i)), pagination: { page: 1, limit: 50, total: 500, totalPages: 10 } };
-    },
-  });
-  if (bothSet.length === 1) pass('fetch() lets ctx.maxPages override entry.max_pages');
+    fetchJson: async (url) => { bothSet.push(url); return distinct(url); },
+  }));
+  if (bothSet.length === 1 && !boardTruncation(bsJobs) && bsErr.length === 0) pass('fetch() lets ctx.maxPages override entry.max_pages, silently');
   else fail(`fetch() with ctx.maxPages:1 + entry.max_pages:5 requested ${bothSet.length} pages`);
+
+  // No page cap (old: 20 pages) and totalPages is not the end: a 3,030-posting
+  // board (61 pages, 3x the old cap) whose totalPages understates is read whole.
+  {
+    const BIG = 3030;
+    let calls = 0;
+    const { result: big, errors } = await captureConsoleErrors(() => remotli.fetch({ name: 'Remotli' }, {
+      fetchJson: async (url) => {
+        calls++;
+        const page = Number(new URL(url).searchParams.get('page'));
+        const from = (page - 1) * 50;
+        return { jobs: Array.from({ length: Math.max(0, Math.min(50, BIG - from)) }, (_, i) => mk(from + i)), pagination: { page, limit: 50, total: 1000, totalPages: 20 } };
+      },
+    }));
+    if (big.length === BIG && new Set(big.map((j) => j.url)).size === BIG && calls === 61 && errors.length === 0 && !boardTruncation(big)) pass('fetch() reads a 3,030-posting board whole in 61 requests (no page cap, totalPages not trusted)');
+    else fail(`remotli big board: ${big.length} jobs, ${calls} calls, t=${JSON.stringify(boardTruncation(big))}`);
+  }
+
+  // A page of only closed/draft rows is progress, not the end.
+  {
+    let calls = 0;
+    const closed = (i) => ({ jobs: { id: `c${i}`, title: `Closed ${i}`, slug: `closed-${i}`, status: 'closed' } });
+    const r = await remotli.fetch({ name: 'Remotli' }, {
+      fetchJson: async (url) => { calls++; const page = Number(new URL(url).searchParams.get('page')); return { jobs: page === 1 ? Array.from({ length: 50 }, (_, i) => closed(i)) : [mk(1), mk(2)] }; },
+    });
+    if (r.length === 2 && calls === 2) pass('fetch() walks past a page whose rows were all dropped (closed)');
+    else fail(`remotli closed page: ${r.length} jobs, ${calls} calls`);
+  }
+
+  // A server ignoring ?page ends on the repeated page.
+  {
+    let calls = 0;
+    const r = await remotli.fetch({ name: 'Remotli' }, { fetchJson: async () => { calls++; return { jobs: Array.from({ length: 50 }, (_, i) => mk(i)) }; } });
+    if (r.length === 50 && calls === 2 && !boardTruncation(r)) pass('fetch() ends on a page of rows already seen');
+    else fail(`remotli loop: ${r.length} jobs, ${calls} calls`);
+  }
+
+  // Two postings that share an application URL stay two postings: walk dedup
+  // is by the source posting id, not the employer URL.
+  {
+    const shared = (i) => ({ jobs: { id: `s${i}`, title: `Shared ${i}`, applyUrl: 'https://employer.example/apply', status: 'active' } });
+    const r = await remotli.fetch({ name: 'Remotli' }, { fetchJson: async () => ({ jobs: [shared(1), shared(2)] }) });
+    if (r.length === 2 && r.every((j) => j.url === 'https://employer.example/apply')) pass('fetch() keeps distinct postings that share an application URL');
+    else fail(`remotli shared url: ${r.length} jobs ${JSON.stringify(r.map((j) => j.url))}`);
+  }
+
+  // Rows with neither id nor slug are keyed by the WHOLE row, so two pages
+  // whose rows only differ past a long common prefix are still progress.
+  {
+    let calls = 0;
+    const pad = 'x'.repeat(400);
+    const noId = (p, i) => ({ jobs: { title: `Role ${p}-${i}`, description: pad, applyUrl: `https://employer.example/${pad}/${p}/${i}`, status: 'active' } });
+    const r = await remotli.fetch({ name: 'Remotli' }, {
+      fetchJson: async (url) => { calls++; const page = Number(new URL(url).searchParams.get('page')); return { jobs: page <= 2 ? Array.from({ length: 50 }, (_, i) => noId(page, i)) : [] }; },
+    });
+    if (r.length === 100 && calls === 3 && !boardTruncation(r)) pass('fetch() walks past id-less rows that share a long prefix (full-row fingerprint, not a truncated prefix)');
+    else fail(`remotli id-less prefix: ${r.length} jobs, ${calls} calls`);
+  }
+
+  // A transient 503 on a later page is retried, not turned into a partial board.
+  {
+    let failed = false;
+    const r = await remotli.fetch({ name: 'Remotli' }, {
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        const page = Number(new URL(url).searchParams.get('page'));
+        if (page === 2 && !failed) { failed = true; throw Object.assign(new Error('HTTP 503'), { status: 503 }); }
+        return { jobs: page === 1 ? Array.from({ length: 50 }, (_, i) => mk(i)) : [mk(50)] };
+      },
+    });
+    if (r.length === 51 && failed && !boardTruncation(r)) pass('fetch() retries a transient later-page 503 and reads the board whole');
+    else fail(`remotli retry: ${r.length} jobs, t=${JSON.stringify(boardTruncation(r))}`);
+  }
 
   // Unexpected shape → throws rather than silently returning nothing.
   let threw = false;
@@ -365,38 +433,39 @@ try {
   // rows already collected instead of discarding the whole target.
   let partial = null;
   let partialThrew = null;
+  let partialErr = [];
   try {
-    partial = await remotli.fetch({ name: 'X' }, {
+    ({ result: partial, errors: partialErr } = await captureConsoleErrors(() => remotli.fetch({ name: 'X' }, {
       fetchJson: async (url) => {
         const page = Number(new URL(url).searchParams.get('page'));
         if (page >= 3) throw new Error('ETIMEDOUT on page 3');
         return { jobs: Array.from({ length: 50 }, (_, i) => mk(page * 100 + i)), pagination: { page, limit: 50, total: 400, totalPages: 8 } };
       },
-    });
+    })));
   } catch (e) {
     partialThrew = e;
   }
-  if (!partialThrew && partial && partial.length === 100) {
-    pass('fetch() keeps pages 1-2 when page 3 fails mid-scan (partial-keep, not total loss)');
+  if (!partialThrew && partial && partial.length === 100 && boardTruncation(partial)?.reason === 'fetch-error' && partialErr.some((m) => /partly read/.test(String(m)))) {
+    pass('fetch() keeps pages 1-2 when page 3 fails mid-scan, reported fetch-error (not returned as whole)');
   } else {
-    fail(`fetch() mid-scan failure: threw=${partialThrew && partialThrew.message} length=${partial && partial.length}`);
+    fail(`fetch() mid-scan failure: threw=${partialThrew && partialThrew.message} length=${partial && partial.length} t=${JSON.stringify(partial && boardTruncation(partial))}`);
   }
 
   // Same idiom, malformed body rather than a thrown request.
   let partialShape = null;
   try {
-    partialShape = await remotli.fetch({ name: 'X' }, {
+    ({ result: partialShape } = await captureConsoleErrors(() => remotli.fetch({ name: 'X' }, {
       fetchJson: async (url) => {
         const page = Number(new URL(url).searchParams.get('page'));
         if (page >= 2) return { garbage: true };
         return { jobs: Array.from({ length: 50 }, (_, i) => mk(i)), pagination: { page: 1, limit: 50, total: 400, totalPages: 8 } };
       },
-    });
+    })));
   } catch {
     partialShape = null;
   }
-  if (partialShape && partialShape.length === 50) {
-    pass('fetch() keeps page 1 when a later page returns a malformed body');
+  if (partialShape && partialShape.length === 50 && boardTruncation(partialShape)?.reason === 'fetch-error') {
+    pass('fetch() keeps page 1 when a later page returns a malformed body, reported fetch-error');
   } else {
     fail(`fetch() malformed later page returned ${partialShape && partialShape.length}`);
   }

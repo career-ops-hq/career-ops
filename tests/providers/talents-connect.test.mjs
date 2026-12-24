@@ -10,6 +10,7 @@
 // Run:  node --test tests/providers/talents-connect.test.mjs
 
 import { test } from 'node:test';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import assert from 'node:assert/strict';
 import { join as joinPath } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -115,9 +116,11 @@ const searchCalls = (calls) => calls.filter((c) => c.url === API);
 function quietWarn(fn) {
   return async () => {
     const orig = console.warn;
+    const origErr = console.error;
     const warnings = [];
     console.warn = (...a) => warnings.push(a.join(' '));
-    try { await fn(warnings); } finally { console.warn = orig; }
+    console.error = (...a) => warnings.push(a.join(' '));
+    try { await fn(warnings); } finally { console.warn = orig; console.error = origErr; }
   };
 }
 
@@ -292,38 +295,44 @@ test('parseSearchResponse() reports the raw row count and the source total', () 
   assert.equal(parsed.jobs.length, 1);
 });
 
-test('pagination: a short page ends the walk, and `found` ends it on a full page', async () => {
+test('pagination: a short or empty page ends the walk; `found` is never an end rule', async () => {
   const short = makeCtx({ pages: [result(docs(1, 250), 1000), result(docs(251, 3), 1000)] });
   assert.equal((await provider.fetch(entry(), short.ctx)).length, 253);
   assert.equal(searchCalls(short.calls).length, 2);
 
-  const exact = makeCtx({ pages: [result(docs(1, 250), 500), result(docs(251, 250), 500), result(docs(501, 250), 500)] });
+  // An exact multiple of PAGE_SIZE costs one empty request past the end.
+  const exact = makeCtx({ pages: [result(docs(1, 250), 500), result(docs(251, 250), 500), result([], 500)] });
   const jobs = await provider.fetch(entry(), exact.ctx);
   assert.equal(jobs.length, 500);
-  assert.equal(searchCalls(exact.calls).length, 2);
+  assert.equal(searchCalls(exact.calls).length, 3);
   assert.equal(jobs.truncated, undefined);
 
-  const grown = makeCtx({ pages: [result(docs(1, 250), 500), result(docs(251, 250), 501), result(docs(501, 1), 501)] });
-  assert.equal((await provider.fetch(entry(), grown.ctx)).length, 501, 'the `found` of the latest page decides the stop');
+  // `found` understated (500) while the board keeps serving: the board's own end decides.
+  const grown = makeCtx({ pages: [result(docs(1, 250), 500), result(docs(251, 250), 500), result(docs(501, 1), 500)] });
+  assert.equal((await provider.fetch(entry(), grown.ctx)).length, 501);
   assert.equal(searchCalls(grown.calls).length, 3);
 });
 
-test('pagination: DEFAULT_MAX_PAGES stops the walk even when the source reports more, and says so', quietWarn(async (warnings) => {
-  let n = 0;
-  const pages = Array.from({ length: 25 }, () => result(docs((n++) * 250 + 1, 250), 100_000));
+// No page cap: the old walk stopped at 20 pages (5,000) by default, 200 at most.
+test('pagination: a 60,000-posting board (240 pages, past the old 200-page ceiling) is read whole, unreported', quietWarn(async (warnings) => {
+  const TOTAL = 60_000;
+  const pages = Array.from({ length: TOTAL / 250 + 1 }, (_, k) => result(docs(k * 250 + 1, Math.max(0, Math.min(250, TOTAL - k * 250))), TOTAL));
   const { ctx, calls } = makeCtx({ pages });
   const jobs = await provider.fetch(entry(), ctx);
-  assert.equal(searchCalls(calls).length, 20);
-  assert.equal(jobs.length, 5000);
-  assert.equal(jobs.truncated?.reason, 'page-cap');
-  assert.ok(warnings.some((w) => /raise max_pages/.test(w)), warnings.join('\n'));
+  assert.equal(jobs.length, TOTAL);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, TOTAL);
+  assert.equal(searchCalls(calls).length, TOTAL / 250 + 1);
+  assert.equal(boardTruncation(jobs), null);
+  assert.equal(warnings.length, 0, warnings.join('\n'));
 }));
 
-test('pagination: max_pages lowers the cap, and a short last page at the cap is complete', quietWarn(async (warnings) => {
+test('pagination: entry max_pages is an explicit sample, reported as a partial read (entry-limit)', quietWarn(async (warnings) => {
   const { ctx, calls } = makeCtx({ pages: [result(docs(1, 250), 1000), result(docs(251, 250), 1000), result(docs(501, 250), 1000)] });
   const capped = await provider.fetch(entry({ max_pages: 2 }), ctx);
   assert.equal(searchCalls(calls).length, 2);
-  assert.equal(capped.truncated?.reason, 'page-cap');
+  assert.equal(capped.length, 500);
+  assert.equal(capped.truncated?.reason, 'entry-limit');
+  assert.ok(warnings.some((w) => /talents-connect: Acme partly read \(entry-limit/.test(w)), warnings.join('\n'));
 
   const atCap = makeCtx({ pages: [result(docs(1, 250), 1000), result(docs(251, 40), 1000)] });
   warnings.length = 0;
@@ -344,13 +353,13 @@ test('probe: ctx.maxPages 1 sends exactly one search request and propagates its 
   await assert.rejects(provider.fetch(entry(), probe.ctx), (err) => err === budget);
 });
 
-test('a failed page 2 keeps page 1, warns without blaming max_pages, and marks the board partial', quietWarn(async (warnings) => {
+test('a failed page 2 keeps page 1, warns, and marks the board partial (fetch-error)', quietWarn(async (warnings) => {
   const { ctx } = makeCtx({ pages: [result(docs(1, 250), 600), httpError(400)] });
   const jobs = await provider.fetch(entry(), ctx);
   assert.equal(jobs.length, 250);
   assert.equal(jobs.truncated?.reason, 'fetch-error');
   assert.ok(warnings.some((w) => /page 2 failed/.test(w)));
-  assert.ok(!warnings.some((w) => /raise max_pages/.test(w)));
+  assert.ok(warnings.some((w) => /partly read \(fetch-error/.test(w)));
 }));
 
 test('a failed first search page fails the target', async () => {
@@ -365,4 +374,14 @@ test('listingIdentity: the same posting at a second URL is already seen; another
   const elsewhere = { ...row, url: `${SITE}/offer-redirect/?offerApiId=UjE=&showApplicationForm=false` };
   assert.equal(isOfferSeen(elsewhere, seen), true);
   assert.equal(isOfferSeen(other, seen), false);
+});
+
+test('a re-served full page holding a hit with neither url nor uuid stops the walk, as a partial read (stable fallback key, not a page-position key)', async () => {
+  const full = [...docs(1, 249), doc(9999, { url: undefined, offer_uuid: undefined })];
+  const { ctx, calls } = makeCtx({ pages: [result(full, 250)] });
+  const jobs = await provider.fetch(entry(), ctx);
+  const searches = calls.filter((c) => c.opts?.method === 'POST').length;
+  assert.equal(searches, 2, 'the second, identical page stops the walk');
+  assert.equal(jobs.length, 249);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page');
 });

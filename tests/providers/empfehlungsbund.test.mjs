@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — Empfehlungsbund (public SSR search)');
 
@@ -183,7 +184,7 @@ try {
       fail(`fetch() ctx.maxPages=1 urls=${JSON.stringify(probeUrls)}, jobs=${probeJobs.length}, truncated=${JSON.stringify(probeJobs.truncated)}, errors=${JSON.stringify(errors)}`);
     }
 
-    // entry.max_pages ceiling warns and marks jobs.truncated when it stops fresh pages.
+    // entry.max_pages is an explicit sample: honoured, and reported as a partial read (entry-limit).
     errors.length = 0;
     let cappedCalls = 0;
     const cappedJobs = await provider.fetch(
@@ -198,9 +199,9 @@ try {
       },
     );
     if (cappedCalls === 2 && cappedJobs.length === 2
-        && cappedJobs.truncated?.reason === 'page-cap' && cappedJobs.truncated?.fetched === 2
-        && errors.some(line => line.includes('raise max_pages on this entry'))) {
-      pass('fetch() warns and marks truncated when entry.max_pages stops pagination');
+        && cappedJobs.truncated?.reason === 'entry-limit' && cappedJobs.truncated?.fetched === 2
+        && errors.some(line => /empfehlungsbund: Empfehlungsbund partly read \(entry-limit/.test(line))) {
+      pass('fetch() reports entry.max_pages as a partial read (entry-limit) when it stops fresh pages');
     } else {
       fail(`fetch() capped calls=${cappedCalls}, truncated=${JSON.stringify(cappedJobs.truncated)}, errors=${JSON.stringify(errors)}`);
     }
@@ -362,31 +363,39 @@ try {
     fail(`fetch() pageEvents = ${JSON.stringify(pageEvents)}`);
   }
 
-  // Hard-cap warning wording when maxPages >= MAX_PAGES_CAP (100).
-  const origErrHard = console.error;
-  const hardErrors = [];
-  console.error = (...args) => hardErrors.push(args.join(' '));
+  // No page cap (the old walk stopped at 100 pages): a 5,000-posting search over
+  // 500 pages is read whole and ends on the empty page past it, unreported.
+  const origErrBig = console.error;
+  const bigErrors = [];
+  console.error = (...args) => bigErrors.push(args.join(' '));
   try {
-    let hardPage = 0;
-    const hardJobs = await provider.fetch(
-      { name: 'Empfehlungsbund', max_pages: 100 },
+    const TOTAL = 5000, PER = 10;
+    let listCalls = 0;
+    const bigJobs = await provider.fetch(
+      { name: 'Empfehlungsbund' },
       {
         sleep: async () => {},
         fetchText: async (url) => {
           if (!url.includes('/jobs/search')) return '<html></html>';
-          hardPage++;
-          return card(String(800000 + hardPage), 'Hard Co', `Role ${hardPage}`, 'Berlin');
+          listCalls++;
+          const p = Number(new URL(url).searchParams.get('page'));
+          let html = '<html><button id="search_btn"></button>';
+          for (let k = 0; k < PER; k++) {
+            const n = (p - 1) * PER + k;
+            if (n < TOTAL) html += card(String(900000 + n), 'Big Co', `Role ${n}`, 'Berlin');
+          }
+          return `${html}</html>`;
         },
       },
     );
-    if (hardPage === 100 && hardJobs.truncated?.reason === 'page-cap'
-        && hardErrors.some(line => line.includes('hard page limit reached') && !line.includes('raise max_pages'))) {
-      pass('fetch() logs hard-limit warning without "raise max_pages" when maxPages reaches MAX_PAGES_CAP');
+    if (bigJobs.length === TOTAL && new Set(bigJobs.map((j) => j.url)).size === TOTAL && listCalls === TOTAL / PER + 1
+        && !boardTruncation(bigJobs) && bigErrors.length === 0) {
+      pass('fetch() reads a 5,000-posting search (500 pages, past the old 100-page ceiling) whole, unreported');
     } else {
-      fail(`fetch() hard-cap hardPage=${hardPage}, truncated=${JSON.stringify(hardJobs.truncated)}, errors=${JSON.stringify(hardErrors)}`);
+      fail(`fetch() big search: ${bigJobs.length} jobs, ${listCalls} list calls, truncated=${JSON.stringify(bigJobs.truncated)}, errors=${JSON.stringify(bigErrors.slice(0, 3))}`);
     }
   } finally {
-    console.error = origErrHard;
+    console.error = origErrBig;
   }
 
   // Linear-time clean() with many unclosed "<".

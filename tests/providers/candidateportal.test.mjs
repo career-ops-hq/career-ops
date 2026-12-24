@@ -152,36 +152,78 @@ test('pagination starts at page 1; a short page ends the walk', async () => {
   assert.equal(jobs.truncated, undefined);
 });
 
-test('DEFAULT_MAX_PAGES and MAX_PAGES_CAP bound the walk however large the reported total', async () => {
-  const warn = console.warn;
-  console.warn = () => {};
+// Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+// the old walk stopped at 20 pages (2,000) by default and 100 pages at most.
+test('a 25,000-posting board (250 pages, past the old 100-page ceiling) is read whole', async () => {
+  const TOTAL = 25_000;
+  const ctx = makeCtx({ pages: (p) => ({ data: Array.from({ length: Math.max(0, Math.min(PAGE_SIZE, TOTAL - (p - 1) * PAGE_SIZE)) }, (_, i) => vacancy((p - 1) * PAGE_SIZE + i)), total: TOTAL }) });
+  const errs = [];
+  const err = console.error;
+  console.error = (m) => errs.push(String(m));
+  let jobs;
   try {
-    const dflt = makeCtx({ pages: (p) => full(p) });
-    const jobs = await candidateportal.fetch(entry, /** @type {any} */ (dflt));
-    assert.equal(dflt.calls.length - 1, 20);
-    assert.equal(boardTruncation(jobs)?.reason, 'page-cap');
-    const huge = makeCtx({ pages: (p) => full(p) });
-    await candidateportal.fetch({ ...entry, max_pages: 99999 }, /** @type {any} */ (huge));
-    assert.equal(huge.calls.length - 1, 100);
+    jobs = await candidateportal.fetch(entry, /** @type {any} */ (ctx));
+  } finally {
+    console.error = err;
+  }
+  assert.equal(jobs.length, TOTAL);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, TOTAL);
+  // 250 full pages, then the empty page 251 proves the end (an exact multiple costs one request).
+  assert.equal(ctx.calls.length - 1, 251);
+  assert.equal(boardTruncation(jobs), null);
+  assert.equal(errs.length, 0);
+});
+
+test('a reported total is never an end rule: a board that overstates it still ends on its short page', async () => {
+  const ctx = makeCtx({ pages: (p) => (p <= 3 ? full(p - 1) : { data: [vacancy(9999)], total: 10 ** 6 }) });
+  const jobs = await candidateportal.fetch(entry, /** @type {any} */ (ctx));
+  assert.equal(jobs.length, 3 * PAGE_SIZE + 1);
+  assert.equal(ctx.calls.length - 1, 4);
+  assert.equal(boardTruncation(jobs), null);
+});
+
+test('entry max_pages is an explicit sample, reported as a partial read (entry-limit)', async () => {
+  const errs = [];
+  const err = console.error;
+  console.error = (m) => errs.push(String(m));
+  try {
+    const ctx = makeCtx({ pages: (p) => full(p - 1) });
+    const jobs = await candidateportal.fetch({ ...entry, max_pages: 3 }, /** @type {any} */ (ctx));
+    assert.equal(ctx.calls.length - 1, 3);
+    assert.equal(jobs.length, 3 * PAGE_SIZE);
+    assert.equal(boardTruncation(jobs)?.reason, 'entry-limit');
+    assert.ok(errs.some((m) => /candidateportal: Acme partly read \(entry-limit/.test(m)));
     const exact = makeCtx({ pages: [full(0), { data: [vacancy(1000)], total: 101 }] });
     const done = await candidateportal.fetch({ ...entry, max_pages: 2 }, /** @type {any} */ (exact));
-    assert.equal(done.truncated, undefined);
+    assert.equal(boardTruncation(done), null);
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
 });
 
-test('a failed second page fails loud without the raise-max_pages warning', async () => {
-  const warned = [];
-  const warn = console.warn;
-  console.warn = (m) => warned.push(m);
+test('a failed second page keeps page one, reported fetch-error, without the raise-max_pages warning', async () => {
+  const lines = [];
+  const err = console.error;
+  console.error = (m) => lines.push(String(m));
+  let jobs;
   try {
     const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-    await assert.rejects(candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ pages: (p) => (p === 1 ? full(0) : boom) }))), (err) => err.status === 503);
+    jobs = await candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ pages: (p) => (p === 1 ? full(0) : boom) })));
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
-  assert.equal(warned.length, 0);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.ok(!lines.some((l) => /max_pages/.test(l) && /remove|raise/.test(l)));
+});
+
+test('a re-served page whose dropped row has no guid ends the walk (stable progress key), PRRT_kwDOR50T8s7FbQDg', async () => {
+  const page = full(0);
+  page.data[PAGE_SIZE - 1] = { ...page.data[PAGE_SIZE - 1], guid: null };
+  let calls = 0;
+  const jobs = await candidateportal.fetch(entry, /** @type {any} */ (makeCtx({ pages: () => { calls++; return page; } })));
+  assert.equal(calls, 2);
+  assert.equal(jobs.length, PAGE_SIZE - 1);
 });
 
 test('probe: ctx.maxPages 1 reads one vacancy page, and a rejection propagates unwrapped', async () => {

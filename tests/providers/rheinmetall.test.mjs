@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — rheinmetall (SSR vacancy-list parser)');
 try {
@@ -64,6 +65,91 @@ try {
   else fail(`rheinmetall.fetch() returned ${rhmJobs.length} jobs after ${rhmCalls} calls`);
   if (rhmSeen[0]?.endsWith('?page=1') && rhmSeen[1]?.endsWith('?page=2')) pass('rheinmetall.fetch() pages via ?page=N (1-based)');
   else fail(`rheinmetall.fetch() paged wrong: ${JSON.stringify(rhmSeen)}`);
+
+  // Pagination ends only on proof of the list's end (providers/_paginate.mjs).
+  // The old code stopped silently at MAX_PAGES = 150 pages / MAX_JOBS = 1,500.
+  {
+    const warns = [];
+    const origErr = console.error;
+    console.error = (...a) => warns.push(a.join(' '));
+    // TOTAL postings, 10 per page; past the end either empty or clamped to the last page.
+    const board = (TOTAL, calls, { clamp = false } = {}) => ({
+      sleep: async () => {},
+      fetchText: async (url) => {
+        calls.n++;
+        let p = Number(new URL(url).searchParams.get('page'));
+        const last = Math.ceil(TOTAL / 10);
+        if (p > last) { if (!clamp) return '<html></html>'; p = last; }
+        let html = '<html>';
+        for (let i = (p - 1) * 10; i < Math.min(p * 10, TOTAL); i++) html += card(String(100000 + i), `Role ${i}`, 'Rheinmetall AG | Kassel');
+        return html + '</html>';
+      },
+    });
+    const e = (extra = {}) => ({ name: 'Rheinmetall', api: 'https://www.rheinmetall.com/en/career/vacancies', ...extra });
+    try {
+      let calls = { n: 0 };
+      let jobs = await rheinmetall.fetch(e(), board(5000, calls));
+      if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && calls.n === 501 && warns.length === 0 && !boardTruncation(jobs) && !('id' in jobs[0])) pass('rheinmetall reads a 5,000-posting list whole (old caps: 150 pages / 1,500 jobs), ending on the empty page');
+      else fail(`rheinmetall big list wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+
+      warns.length = 0; calls = { n: 0 };
+      jobs = await rheinmetall.fetch(e(), board(4995, calls, { clamp: true }));
+      if (jobs.length === 4995 && calls.n === 501 && !boardTruncation(jobs)) pass('rheinmetall ends on a clamped past-the-end page of already-seen ids');
+      else fail(`rheinmetall clamp wrong: ${jobs.length} jobs, ${calls.n} calls`);
+
+      warns.length = 0; calls = { n: 0 };
+      jobs = await rheinmetall.fetch(e(), { ...board(5000, calls), maxPages: 1 });
+      if (jobs.length === 10 && calls.n === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('rheinmetall health probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`rheinmetall probe wrong: ${jobs.length} jobs, ${calls.n} calls, warns=${JSON.stringify(warns)}`);
+
+      warns.length = 0; calls = { n: 0 };
+      jobs = await rheinmetall.fetch(e({ max_pages: 3 }), board(5000, calls));
+      const t = boardTruncation(jobs);
+      if (jobs.length === 30 && calls.n === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /Rheinmetall partly read \(entry-limit/.test(warns[0])) pass('rheinmetall entry max_pages is a reported partial read (entry-limit)');
+      else fail(`rheinmetall entry limit wrong: ${jobs.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+      // A transient 503 on a later page is retried (providers/_paginate.mjs
+      // retries every page request), not turned into a lost or partial board.
+      warns.length = 0; calls = { n: 0 };
+      const flaky = board(50, calls);
+      let failedOnce = false;
+      const fetchFlaky = flaky.fetchText;
+      flaky.fetchText = async (url) => {
+        if (!failedOnce && url.endsWith('?page=3')) { failedOnce = true; calls.n++; throw Object.assign(new Error('HTTP 503'), { status: 503 }); }
+        return fetchFlaky(url);
+      };
+      jobs = await rheinmetall.fetch(e(), flaky);
+      if (jobs.length === 50 && failedOnce && !boardTruncation(jobs) && warns.length === 0) pass('rheinmetall retries a transient later-page 503 and reads the list whole');
+      else fail(`rheinmetall transient retry wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, warns=${JSON.stringify(warns)}`);
+
+      // A later page that keeps failing keeps what was read, reported partial.
+      warns.length = 0; calls = { n: 0 };
+      const broken = board(50, calls);
+      const fetchBroken = broken.fetchText;
+      broken.fetchText = async (url) => {
+        if (url.endsWith('?page=3')) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return fetchBroken(url);
+      };
+      jobs = await rheinmetall.fetch(e(), broken);
+      if (jobs.length === 20 && boardTruncation(jobs)?.reason === 'fetch-error' && warns.length === 1) pass('rheinmetall keeps the pages read before a failing later page, reported partial (fetch-error)');
+      else fail(`rheinmetall later-page failure wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}`);
+
+      // A page of cards the parser drops (no job link) is still progress: the
+      // walk goes on to the next page instead of ending as a repeated page.
+      warns.length = 0; calls = { n: 0 };
+      const dropped = board(30, calls);
+      const fetchDropped = dropped.fetchText;
+      dropped.fetchText = async (url) => {
+        if (url.endsWith('?page=2')) { calls.n++; return '<html>' + Array.from({ length: 10 }, (_, i) => `<div class="flex gap-0.5 group"><div>no link ${i}</div></div>`).join('') + '</html>'; }
+        return fetchDropped(url);
+      };
+      jobs = await rheinmetall.fetch(e(), dropped);
+      if (jobs.length === 20 && !boardTruncation(jobs)) pass('rheinmetall walks past a page of link-less cards (progress is judged on raw cards)');
+      else fail(`rheinmetall link-less page wrong: ${jobs.length} jobs`);
+    } finally {
+      console.error = origErr;
+    }
+  }
 
   // Regression (#1639 lineage) — a numeric entity above U+10FFFF must not throw
   // RangeError out of the whole parse. The local decodeEntities copy guarded

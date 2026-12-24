@@ -18,18 +18,16 @@
 // so the walk follows `next` only as a "there is more" flag: it points at
 // another host (core.api.manatal.com) and is never fetched.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 const BOARD_HOSTS = new Set(['careers-page.com', 'www.careers-page.com']);
 const API_BASE = 'https://api.manatal.com/open/v3/career-page';
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 50;
-const MAX_PAGES_CAP = 500;
 const INTER_PAGE_DELAY_MS = 200;
 
 // Same word edges as scan.mjs compileLocationKeyword.
@@ -59,13 +57,6 @@ function resolveSlug(entry) {
 /** @param {string} slug @param {number} page */
 function pageUrl(slug, page) {
   return `${API_BASE}/${slug}/jobs/?page=${page}&page_size=${PAGE_SIZE}`;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -130,43 +121,23 @@ export default {
       throw new Error(`manatal: cannot derive the board for ${entry?.name} — set careers_url to https://www.careers-page.com/<slug>`);
     }
 
-    const probeCap = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
-    const entryCap = resolveMaxPages(entry);
-    const pages = Math.min(entryCap, probeCap);
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 1; page <= pages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
-      let json;
-      let rows;
-      try {
-        json = await fetchJsonWithRetry(ctx, pageUrl(slug, page), { redirect: 'error' });
-        rows = parseManatalResponse(json, entry.name, slug);
-      } catch (err) {
-        // A first-page failure is the board failing; a probe needs the error as is.
-        if (page === 1 || probeCap !== Infinity) throw err;
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn(`⚠️  manatal: ${entry.name}: page ${page} failed (${message}); keeping ${jobs.length} postings`);
-        return markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-      }
-
-      // A posting published mid-walk shifts rows onto the next page.
-      for (const job of rows) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-
-      if (!json.next || json.results.length === 0) return jobs;
-    }
-
-    if (entryCap <= probeCap) {
-      console.warn(`⚠️  manatal: ${entry.name}: stopped at ${pages} pages with more postings left; raise max_pages on this entry`);
-      return markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    // The walk ends only on proof the board is done (providers/_paginate.mjs):
+    // no `next` link, an empty page, or a page of postings already seen. An entry
+    // `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      // Progress is every raw row's id (hash, else numeric id), so a dropped
+      // (title-less) row is not "nothing new".
+      rowId: (/** @type {any} */ r) => fieldId(r, 'hash', 'id'),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const json = await fetchJsonWithRetry(ctx, pageUrl(slug, page), { redirect: 'error' });
+        const items = parseManatalResponse(json, entry.name, slug);
+        // A posting published mid-walk shifts rows onto the next page; dedup is by url.
+        return { rows: json.results, items, next: json.next ? page + 1 : null };
+      },
+    });
+    return reportWalks(walk.items, 'manatal', entry.name, [walk.truncated]);
   },
 };

@@ -22,7 +22,11 @@
 //
 //   - name: Example employer
 //     careers_url: https://nya.yobber.se/example-ab-12345/jobs
-//     max_pages: 10   # optional (100 postings per page, default 10, max 50)
+//
+// The listing walk (100 postings per page) ends only on proof the board is done
+// (providers/_paginate.mjs): a short or empty page, or a page of postings already
+// seen. An entry `max_pages` is an explicit, reported sample; ctx.maxPages a
+// silent probe bound.
 //
 // A slug the API does not know throws (404); a company with no open postings
 // is an empty board. The posting URL is the company page's own
@@ -32,7 +36,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const BOARD_HOST = 'nya.yobber.se';
 const ORIGIN = `https://${BOARD_HOST}`;
@@ -47,8 +51,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const COLUMNS = 'id,title,description,location,municipality,city,profession,created_at';
 
 export const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 10;
-const MAX_PAGES_CAP = 50;
 const INTER_PAGE_DELAY_MS = 250;
 const BUNDLE_DELAY_MS = 1000;
 const MAX_BUNDLES = 3;
@@ -76,13 +78,6 @@ export function resolveSlug(entry) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hostname.toLowerCase() !== BOARD_HOST) return null;
   const slug = parsed.pathname.split('/')[1]?.toLowerCase() ?? '';
   return SLUG_RE.test(slug) && !RESERVED.has(slug) ? slug : null;
-}
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** @param {unknown} value */
@@ -167,9 +162,6 @@ export default {
   async fetch(entry, ctx) {
     const slug = resolveSlug(entry);
     if (!slug) throw new Error(`yobber: no nya.yobber.se/<company-slug> board in careers_url/api for ${entry?.name}`);
-    const probing = Number(ctx?.maxPages) > 0;
-    const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);
-
     const config = await loadClientConfig(ctx);
     const headers = { apikey: config.key, Authorization: `Bearer ${config.key}`, Accept: 'application/json' };
     const rest = (/** @type {string} */ query) => `${config.url}/rest/v1/${query}`;
@@ -181,30 +173,28 @@ export default {
     if (typeof company.id !== 'string' || !UUID_RE.test(company.id)) throw new Error('yobber: companies_public row has no usable id');
     const name = text(company.name) || text(entry?.name);
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let stoppedAtCap = false;
-    for (let page = 0; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const query = `job_listings?select=${COLUMNS}&company_id=eq.${company.id}&is_active=eq.true&status=eq.active&is_unlisted=eq.false`
-        + `&order=created_at.desc&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`;
-      const rows = await fetchJsonWithRetry(ctx, rest(query), { redirect: 'error', headers });
-      if (!Array.isArray(rows)) throw new Error(`yobber: unexpected job_listings response — expected an array, got ${rows && typeof rows === 'object' ? `[${Object.keys(rows).join(', ')}]` : typeof rows}`);
-      for (const row of rows) {
-        const job = parseListing(row, slug, name);
-        if (job && !seen.has(job.url)) {
-          seen.add(job.url);
-          jobs.push(job);
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      // Every raw row counts as progress (a dropped row is not "nothing new"):
+      // by its id, else (in the helper) by its content.
+      rowId: (r) => r?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
+        const query = `job_listings?select=${COLUMNS}&company_id=eq.${company.id}&is_active=eq.true&status=eq.active&is_unlisted=eq.false`
+          + `&order=created_at.desc&limit=${PAGE_SIZE}&offset=${offset}`;
+        const rows = await fetchJsonWithRetry(ctx, rest(query), { redirect: 'error', headers });
+        if (!Array.isArray(rows)) throw new Error(`yobber: unexpected job_listings response — expected an array, got ${rows && typeof rows === 'object' ? `[${Object.keys(rows).join(', ')}]` : typeof rows}`);
+        /** @type {import('./_types.js').Job[]} */
+        const items = [];
+        for (const row of rows) {
+          const job = parseListing(row, slug, name);
+          if (job) items.push(job);
         }
-      }
-      if (rows.length < PAGE_SIZE) break;
-      if (page === pagesToFetch - 1 && !probing) stoppedAtCap = true;
-    }
-    if (stoppedAtCap) {
-      console.warn(`yobber: ${entry.name} has more than ${pagesToFetch * PAGE_SIZE} postings; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+        // A short page is the last one.
+        return { rows, items, next: rows.length < PAGE_SIZE ? null : offset + PAGE_SIZE };
+      },
+    });
+    return reportWalks(walk.items, 'yobber', entry.name, [walk.truncated]);
   },
 };

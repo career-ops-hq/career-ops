@@ -16,21 +16,22 @@
 //      &limit=100&page=<n>` (pages start at 1; page 0 is a server error), which
 //      carries each vacancy's full text.
 //
-// The walk ends on a short page and never past `max_pages` (DEFAULT_MAX_PAGES
-// when unset, MAX_PAGES_CAP at most); the source's `total` only informs the
-// truncation marker. `applicationDate` is the application deadline, not a
-// publication date, so no `postedAt` is set. Employers on their own domain
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a
+// short or empty page, or a page of vacancies already seen; never on a fixed
+// page count. The source's `total` is reported, never an end rule. An entry
+// `max_pages` / `max_jobs` is an explicit sample, reported as a partial read.
+// `applicationDate` is the application deadline, not a publication date, so no
+// `postedAt` is set. Employers on their own domain
 // (not `*.uhigher.com`) are not detected.
 //
 //   - name: Example employer
 //     careers_url: https://exampleco.uhigher.com/en/jobs
-//     max_pages: 20   # optional (100 postings per page, default 20, max 100)
 
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 
 const API = 'https://api.uhigher.com/api/v1';
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.uhigher\.com$/;
@@ -38,8 +39,6 @@ const VENDOR_LABELS = new Set(['www', 'api', 'docs', 'wcs', 'higherjobs', 'globa
 const LANGS = new Set(['sv', 'en', 'no', 'fi', 'da', 'de']);
 
 export const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 400;
 
 /** @param {unknown} value */
@@ -64,13 +63,6 @@ export function resolveTenant(entry) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
   const label = parsed.hostname.toLowerCase().match(HOST_RE)?.[1];
   return label && !VENDOR_LABELS.has(label) ? label : null;
-}
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** A localized `{ name: { sv, en, ... } }` object read in the company's language. @param {any} obj @param {string} lang */
@@ -118,8 +110,6 @@ export default {
   async fetch(entry, ctx) {
     const tenant = resolveTenant(entry);
     if (!tenant) throw new Error(`candidateportal: no <tenant>.uhigher.com board in careers_url/api for ${entry?.name}`);
-    const probing = Number(ctx?.maxPages) > 0;
-    const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);
     const opts = { redirect: 'error', headers: { Accept: 'application/json' } };
 
     let landing;
@@ -139,31 +129,32 @@ export default {
     if (!Number.isSafeInteger(companyId) || companyId <= 0) throw new Error(`candidateportal: no company id for tenant ${tenant}`);
     const name = text(rows0[0]?.name) || text(entry?.name);
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let stoppedAtCap = false;
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const json = await fetchJsonWithRetry(ctx, `${API}/jobs_and_alternative_jobs?company=${companyId}&publishOnHigher=1&status=active&limit=${PAGE_SIZE}&page=${page}`, opts);
-      const rows = json && typeof json === 'object' && Array.isArray(json.data) ? json.data : null;
-      if (!rows) {
-        throw new Error(`candidateportal: unexpected jobs response — expected data[], got: [${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}]`);
-      }
-      for (const row of rows) {
-        const job = parseVacancy(row, tenant, name);
-        if (job && !seen.has(job.url)) {
-          seen.add(job.url);
-          jobs.push(job);
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      // Progress is judged on every raw row (by guid; a row without one by its
+      // content), so rows the parser drops neither end the walk early nor read
+      // as an empty page, and a re-served page is still a repeat.
+      rowId: (/** @type {any} */ row) => row?.guid,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const json = await fetchJsonWithRetry(ctx, `${API}/jobs_and_alternative_jobs?company=${companyId}&publishOnHigher=1&status=active&limit=${PAGE_SIZE}&page=${page}`, opts);
+        const rows = json && typeof json === 'object' && Array.isArray(json.data) ? json.data : null;
+        if (!rows) {
+          throw malformedPage(`candidateportal: unexpected jobs response — expected data[], got: [${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}]`);
         }
-      }
-      if (rows.length < PAGE_SIZE) break;
-      if (page === pagesToFetch && !probing) stoppedAtCap = true;
-    }
-    if (stoppedAtCap) {
-      console.warn(`candidateportal: ${entry.name} has more than ${pagesToFetch * PAGE_SIZE} postings; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+        /** @type {import('./_types.js').Job[]} */
+        const items = [];
+        for (const row of rows) {
+          const job = parseVacancy(row, tenant, name);
+          if (job) items.push(job);
+        }
+        const total = Number.isSafeInteger(json?.total) && json.total >= 0 ? json.total : null;
+        return { rows, items, total, next: rows.length < PAGE_SIZE ? null : page + 1 };
+      },
+    });
+    return reportWalks(walk.items, 'candidateportal', entry.name, [walk.truncated]);
   },
 };

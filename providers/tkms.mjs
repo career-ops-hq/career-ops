@@ -28,10 +28,12 @@
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { sleep } from './_http.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
-const MAX_PAGES = 60; // safety cap on request count (60*20 = 1200 postings)
-const MAX_JOBS = 1000; // cap total postings pulled
+// The walk ends only on proof the board is done (providers/_paginate.mjs):
+// `nextPage: null`, an empty page, or a page of ids already seen. No page or
+// job cap; an entry `max_pages` / `max_jobs` is an explicit sample, reported
+// as a partial read.
 const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
 /** @param {import('./_types.js').PortalEntry} entry */
@@ -122,7 +124,7 @@ export function parseQuery(json, cfg) {
   for (const item of list) {
     const d = item?.data;
     if (!d) continue;
-    const id = d.id != null ? String(d.id) : '';
+    const id = scalarId(d.id) ?? '';
     const title = decodeEntities(String(d.title || '').replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
     if (!id || !title) continue;
     // A lone surrogate in id throws URIError out of encodeURIComponent and
@@ -140,13 +142,6 @@ export function parseQuery(json, cfg) {
   return { total, nextPage, rows };
 }
 
-/** Resolve the page cap: positive integer `max_pages`, else default. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
-  return MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'tkms',
@@ -162,36 +157,30 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`tkms: cannot resolve jobs host for ${entry?.name || 'tkms'}`);
 
-    const probeMax = Number(ctx?.maxPages) > 0 ? Math.max(1, Math.floor(Number(ctx.maxPages))) : MAX_PAGES;
-    const maxPages = Math.min(resolveMaxPages(entry), probeMax);
-    const jobs = [];
-    const seen = new Set();
-
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const json = await ctx.fetchJson(cfg.queryApi, {
         method: 'POST',
         redirect: 'error',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ searchQuery: '', filter: {}, subclient: cfg.subclient, locale: cfg.locale, page }),
       });
-      const { nextPage, rows } = parseQuery(json, cfg);
-      if (rows.length === 0) break;
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+      const { total, nextPage, rows } = parseQuery(json, cfg);
+      const items = rows.map((row) => {
+        const job = { id: row.id, title: row.title, url: row.url, company: entry.name, location: row.location };
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
-        jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
-      }
-      if (fresh === 0) break; // server looped / ignored page
-      if (jobs.length >= MAX_JOBS) break;
-      if (nextPage === null) break; // last page
-    }
-    return jobs;
+        return job;
+      });
+      // Progress counts every record returned, including id/title-less ones
+      // parseQuery skips, so a page of skipped records is not the end. No
+      // `jobs` array is a page that could not be read, not an empty one.
+      return { rows: Array.isArray(json?.jobs) ? json.jobs : null, items, next: nextPage === null ? null : page + 1, total };
+    };
+
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.id, rowId: (item) => item?.data?.id, delayMs: PAGE_DELAY_MS,
+    });
+    const jobs = walk.items.map(({ id: _id, ...job }) => job);
+    return reportWalks(jobs, 'tkms', entry.name, [walk.truncated]);
   },
 };

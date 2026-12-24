@@ -1,8 +1,9 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 // Polymer Hire provider (→ tracked_companies:). A tenant's public board is
 // https://jobs.polymer.co/<slug>, and the board reads a public no-auth JSON
@@ -17,11 +18,11 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 // Measured on the vendor demo tenant: `per_page` is ignored, `meta.total`
 // stays at 1 on a multi-job board, and `?page=2` returns `items: []` while
 // `meta.is_last` is false and `meta.next_page` is 3. Trusting `is_last`,
-// `next_page`, or `total` walks until the page cap. The walk stops on an
-// empty page, a repeated page, `is_last: true` on a page that has rows, or a
-// `meta.count` that is at least this page's length and already covered by the
-// rows seen. A count smaller than the page (the demo's `total` shape) is
-// ignored. An unknown slug is HTTP 422, not an empty `items` array.
+// `next_page`, or `total` would walk forever. The walk ends only on proof the
+// board is done (providers/_paginate.mjs): an empty page, a page of only
+// already-seen rows, or `is_last: true` on a page that has rows. `meta.count`
+// and `meta.total` are not an end (the demo's `total` stays at 1); no page
+// count ends the walk either. An unknown slug is HTTP 422, not an empty `items` array.
 //
 // The list payload has no description. `salary_pretty` is free text, not a
 // structured salary, so it is left off the job. The request URL is rebuilt
@@ -31,8 +32,6 @@ const API_HOST = 'api.polymer.co';
 const BOARD_HOST = 'jobs.polymer.co';
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
 const PAGE_DELAY_MS = 200;
 
 /**
@@ -72,13 +71,6 @@ export function extractSlug(raw) {
  */
 export function resolveSlug(entry) {
   return extractSlug(entry?.api) || extractSlug(entry?.careers_url);
-}
-
-/** @param {import('./_types.js').PortalEntry} entry */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** @param {unknown} value @returns {string} */
@@ -168,8 +160,8 @@ export function parsePolymerPage(json, company, slug) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
   }
-  const rawKey = JSON.stringify(rows.map((r) => (r && typeof r === 'object' ? r.id ?? r.job_id ?? null : null)));
-  return { rawCount: rows.length, rawKey, isLast: meta.is_last === true, count, jobs };
+  // `rows`: every row the source returned, kept or not, for walk progress.
+  return { rawCount: rows.length, rows, isLast: meta.is_last === true, count, jobs };
 }
 
 /** @type {Provider} */
@@ -186,56 +178,24 @@ export default {
     if (!slug) {
       throw new Error(`polymer: cannot derive the organization slug for ${entry?.name}. Set careers_url to https://${BOARD_HOST}/<slug>`);
     }
-    const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMaxPages) && ctxMaxPages > 0;
-    const pagesToFetch = Math.min(maxPages, probing ? ctxMaxPages : Infinity);
 
-    const jobs = [];
-    const seen = new Set();
-    let stopReason = 'complete';
-    let endedNaturally = false;
-    let lastRawCount = 0;
-    let lastRawKey = null;
-    let seenRaw = 0;
-    let page = 1;
-    for (; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const apiUrl = `https://${API_HOST}/v1/hire/organizations/${slug}/jobs?page=${page}`;
-      let parsed;
-      try {
-        parsed = parsePolymerPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, slug);
-      } catch (err) {
-        if (page === 1 || probing) throw err;
-        console.error(`⚠️  polymer: ${entry.name} truncated at page ${page} (${jobs.length} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      lastRawCount = parsed.rawCount;
-      const repeated = lastRawKey !== null && parsed.rawKey === lastRawKey;
-      seenRaw += parsed.rawCount;
-      lastRawKey = parsed.rawKey;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      const countCovers = parsed.count !== null && parsed.count >= parsed.rawCount && seenRaw >= parsed.count;
-      if (parsed.rawCount === 0 || repeated || parsed.isLast === true || countCovers) {
-        endedNaturally = true;
-        break;
-      }
+      const parsed = parsePolymerPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, slug);
+      // `is_last` is trusted only on a page that has rows; an empty page ends the walk on its own.
+      return { rows: parsed.rows, items: parsed.jobs, total: parsed.count, next: parsed.isLast ? null : page + 1 };
+    };
+    // Page one failing, or any failure under a probe, propagates unwrapped; a
+    // later page failing on a scan keeps what was read (a reported partial).
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ r) => fieldId(r, 'id', 'job_id'),
+      delayMs: PAGE_DELAY_MS,
+    });
+    if (walk.error) {
+      console.error(`⚠️  polymer: ${entry.name} truncated at page ${walk.pages + 1} (${walk.items.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     }
-    if (
-      stopReason === 'complete' && !endedNaturally && !probing &&
-      pagesToFetch === maxPages && page > pagesToFetch && lastRawCount > 0
-    ) {
-      stopReason = 'cap';
-    }
-    if (stopReason === 'cap') {
-      console.error(`⚠️  polymer: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs). Raise max_pages on this entry for more`);
-    }
-    if (stopReason !== 'complete') /** @type {any} */ (jobs).polymerTruncated = true;
-    return jobs;
+    return reportWalks(walk.items, 'polymer', entry.name, [walk.truncated]);
   },
 };

@@ -13,6 +13,7 @@ import hirehive, {
   parseSalary,
   PAGE_SIZE,
 } from '../../providers/hirehive.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 const ORIGIN = 'https://acme.hirehive.com';
 const API = `${ORIGIN}/api/v2/jobs`;
@@ -67,7 +68,7 @@ function makeCtx(pages, extra = {}) {
 }
 
 const fullPage = (prefix, n = PAGE_SIZE) =>
-  Array.from({ length: n }, (_, i) => item({ title: `${prefix} ${i}`, hosted_url: `${ORIGIN}/${prefix}-${i}-x${i}` }));
+  Array.from({ length: n }, (_, i) => item({ id: `job_${prefix}${i}`, title: `${prefix} ${i}`, hosted_url: `${ORIGIN}/${prefix}-${i}-x${i}` }));
 
 test('id is "hirehive"', () => {
   assert.equal(hirehive.id, 'hirehive');
@@ -233,22 +234,47 @@ test('the same posting on two pages is returned once', async () => {
   assert.equal(jobs.length, PAGE_SIZE + 1);
 });
 
-test('max_pages stops the walk and warns; the source cannot extend it', async () => {
-  const ctx = makeCtx((page) => envelope(fullPage(`p${page}`), { hasNext: true, page }));
-  const warnings = [];
-  const orig = console.warn;
-  console.warn = (m) => warnings.push(String(m));
-  try {
-    const jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN, max_pages: 2 }, /** @type {any} */ (ctx));
-    assert.equal(jobs.length, PAGE_SIZE * 2);
-    // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-    assert.deepEqual(jobs.truncated, { fetched: PAGE_SIZE * 2, reason: 'page-cap' });
-  } finally {
-    console.warn = orig;
-  }
+// Pagination ends only on proof (providers/_paginate.mjs). The old walk
+// stopped at 20 pages by default (100 at most) and called the rest 'page-cap'.
+async function quietErrors(fn) {
+  const errs = [];
+  const orig = console.error;
+  console.error = (m) => errs.push(String(m));
+  try { return [await fn(), errs]; } finally { console.error = orig; }
+}
+const bigBoard = (n, extra) => makeCtx((page) => {
+  const from = (page - 1) * PAGE_SIZE;
+  const rows = Array.from({ length: Math.max(0, Math.min(PAGE_SIZE, n - from)) }, (_, i) => item({ id: `job_${from + i}`, title: `Role ${from + i}`, hosted_url: `${ORIGIN}/role-${from + i}` }));
+  return { ...envelope(rows, { hasNext: from + PAGE_SIZE < n, page }), meta: { page_size: PAGE_SIZE, page, total_items: n, has_next_page: from + PAGE_SIZE < n } };
+}, extra);
+
+test('a 30,000-posting board (300 pages, 3x the old 100-page clamp) is read whole, ending on has_next_page: false', async () => {
+  const ctx = bigBoard(30_000);
+  const [jobs, errs] = await quietErrors(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx)));
+  assert.equal(jobs.length, 30_000);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, 30_000);
+  assert.equal(ctx.calls.length, 300);
+  assert.equal(boardTruncation(jobs), null);
+  assert.deepEqual(errs, []);
+});
+
+test('an entry max_pages is a reported partial read (entry-limit)', async () => {
+  const ctx = bigBoard(30_000);
+  const [jobs, errs] = await quietErrors(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN, max_pages: 2 }, /** @type {any} */ (ctx)));
   assert.equal(ctx.calls.length, 2);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /raise max_pages/);
+  assert.equal(jobs.length, PAGE_SIZE * 2);
+  assert.equal(boardTruncation(jobs)?.reason, 'entry-limit');
+  assert.equal(errs.length, 1);
+  assert.match(errs[0], /Acme partly read \(entry-limit, 200 of 30000\)/);
+});
+
+test('a source that ignores page (repeats page 1) ends on the page of already-seen ids', async () => {
+  const first = fullPage('a');
+  const ctx = makeCtx(() => envelope(first, { hasNext: true }));
+  const jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
+  assert.equal(ctx.calls.length, 2);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs), null);
 });
 
 test('a full last page at the max_pages boundary does not warn', async () => {
@@ -274,29 +300,16 @@ test('a full page with no has_next_page flag does not end the walk', async () =>
   assert.equal(jobs.length, PAGE_SIZE + 1);
 });
 
-test('the provider page ceiling stops an endless board, with or without max_pages', async () => {
-  const orig = console.warn;
-  console.warn = () => {};
-  try {
-    const unset = makeCtx((page) => envelope(fullPage(`p${page}`), { hasNext: true, page }));
-    await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (unset));
-    assert.equal(unset.calls.length, 20);
-    const huge = makeCtx((page) => envelope(fullPage(`p${page}`), { hasNext: true, page }));
-    await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN, max_pages: 100000 }, /** @type {any} */ (huge));
-    assert.equal(huge.calls.length, 100);
-  } finally {
-    console.warn = orig;
-  }
-});
-
 test('ctx.maxPages: 1 issues exactly one list request and does not warn', async () => {
   const ctx = makeCtx((page) => envelope(fullPage(`p${page}`), { hasNext: true, page }), { maxPages: 1 });
   const warnings = [];
   const orig = console.warn;
   console.warn = (m) => warnings.push(String(m));
   try {
-    const jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
+    const [jobs, errs] = await quietErrors(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx)));
     assert.equal(jobs.length, PAGE_SIZE);
+    assert.equal(boardTruncation(jobs), null);
+    assert.deepEqual(errs, []);
   } finally {
     console.warn = orig;
   }
@@ -311,24 +324,46 @@ test('a fetch rejection while probing propagates unchanged', async () => {
   await assert.rejects(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx)), (err) => err === boom);
 });
 
-test('a failed later page fails the fetch instead of returning a partial board', async () => {
+test('a failed later page keeps the pages already read, reported partial (fetch-error)', async () => {
   const err = Object.assign(new Error('HTTP 503'), { status: 503 });
   const ctx = makeCtx((page) => (page === 1 ? envelope(fullPage('a'), { hasNext: true }) : err));
   const warnings = [];
-  const orig = console.warn;
-  console.warn = (m) => warnings.push(String(m));
+  const orig = console.error;
+  console.error = (m) => warnings.push(String(m));
+  let jobs;
   try {
-    await assert.rejects(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN, max_pages: 2 }, /** @type {any} */ (ctx)), (e) => e === err);
+    jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
   } finally {
-    console.warn = orig;
+    console.error = orig;
   }
-  assert.deepEqual(warnings, [], 'the max_pages warning does not fire on a fetch error');
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Acme partly read \(fetch-error/);
 });
 
-test('a 404 on a later page is not reported as a missing tenant', async () => {
+test('a 404 on a later page is a partial read, not a missing tenant', async () => {
   const err = Object.assign(new Error('HTTP 404'), { status: 404 });
   const ctx = makeCtx((page) => (page === 1 ? envelope(fullPage('a'), { hasNext: true }) : err));
-  await assert.rejects(() => hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx)), (e) => e === err);
+  const orig = console.error;
+  console.error = () => {};
+  let jobs;
+  try {
+    jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+});
+
+test('progress keys on the row id: a page of blank hosted_urls with new ids does not end the walk', async () => {
+  const blank = (prefix) => Array.from({ length: PAGE_SIZE }, (_, i) => item({ id: `job_${prefix}${i}`, hosted_url: '' }));
+  const ctx = makeCtx([envelope(blank('a'), { hasNext: true }), envelope(blank('b'), { hasNext: true, page: 2 }), envelope([item()], { page: 3 })]);
+  const jobs = await hirehive.fetch({ name: 'Acme', careers_url: ORIGIN }, /** @type {any} */ (ctx));
+  assert.equal(ctx.calls.length, 3, 'every page of new row ids is requested');
+  assert.equal(jobs.length, 1);
+  assert.equal(boardTruncation(jobs), null);
 });
 
 test('an unknown tenant (404) is reported as a missing tenant with status 404', async () => {

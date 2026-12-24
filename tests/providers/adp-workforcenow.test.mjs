@@ -1,6 +1,7 @@
 // tests/providers/adp-workforcenow.test.mjs
 import assert from 'node:assert/strict';
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -448,25 +449,34 @@ try {
   }
 
   {
-    // The provider's own page ceiling must apply even when the feed never
-    // becomes empty and reports more rows than the ceiling can cover.
+    // No page cap (providers/_paginate.mjs): the old walk stopped at 100 pages
+    // (2,000 postings) by default and 1,500 pages at most. A 31,010-posting
+    // tenant (1,551 pages, past the old hard cap) is read whole and ends on
+    // its short last page; $skip advances by the rows each page returned.
+    const TOTAL = 31_010;
     let calls = 0;
+    const skips = [];
     const mockCtx = {
       sleep: async () => {},
-      fetchJson: async () => {
+      fetchJson: async (url) => {
         calls++;
-        return { jobRequisitions: fullPage(calls * 20 + 1), meta: { totalNumber: 999999 } };
+        const skip = Number(new URL(url).searchParams.get('$skip'));
+        skips.push(skip);
+        const n = Math.max(0, Math.min(20, TOTAL - (skip - 1)));
+        return { jobRequisitions: fullPage(skip).slice(0, n), meta: { totalNumber: TOTAL } };
       },
     };
-    await adp.fetch({ name: 'X', careers_url: CAREERS_URL, max_pages: 1501 }, mockCtx);
-    if (calls === 1500) pass('adp-workforcenow.fetch() caps max_pages at MAX_PAGES_CAP');
-    else fail(`adp-workforcenow.fetch() made ${calls} calls above MAX_PAGES_CAP, expected 1500`);
+    const { result: jobs, errors } = await captureConsoleErrors(() => adp.fetch({ name: 'Big', careers_url: CAREERS_URL }, mockCtx));
+    if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && calls === 1551 && skips[1] === 21 && errors.length === 0 && !boardTruncation(jobs)) {
+      pass('adp-workforcenow.fetch() reads a 31,010-posting tenant whole (1,551 pages, past the old 1,500-page hard cap), unreported');
+    } else {
+      fail(`adp-workforcenow.fetch() big tenant: ${jobs.length} jobs, ${calls} calls, skips[1]=${skips[1]}, errors=${JSON.stringify(errors)}`);
+    }
   }
 
-  // Hitting the page-count ceiling before meta.totalNumber is reached must
-  // mark the result incomplete (a console warning + the adpTruncated tag),
-  // not silently "done" — a 2000-posting sweep of a 3000-posting tenant is
-  // otherwise indistinguishable from a complete one.
+  // An entry max_pages is an explicit sample: it must mark the result
+  // incomplete (a console warning + the entry-limit truncation), not silently
+  // "done".
   {
     let calls = 0;
     const mockCtx = {
@@ -488,16 +498,15 @@ try {
     } finally {
       console.error = origError;
     }
-    if (calls === 3 && jobs.adpTruncated === true && warnings.some((w) => /truncated/i.test(w) && /raise max_pages/.test(w))) {
-      pass('adp-workforcenow.fetch() warns and tags adpTruncated when the page cap is hit before meta.totalNumber is reached');
+    if (calls === 3 && boardTruncation(jobs)?.reason === 'entry-limit' && warnings.some((w) => /ExampleCo partly read \(entry-limit, 60 of 999999\)/.test(w))) {
+      pass('adp-workforcenow.fetch() warns and marks entry-limit when an entry max_pages stops the walk before the board ends');
     } else {
-      fail(`adp-workforcenow.fetch() cap-incomplete handling wrong: calls=${calls}, adpTruncated=${jobs.adpTruncated}, warnings=${JSON.stringify(warnings)}`);
+      fail(`adp-workforcenow.fetch() entry-limit handling wrong: calls=${calls}, truncated=${JSON.stringify(boardTruncation(jobs))}, warnings=${JSON.stringify(warnings)}`);
     }
   }
 
-  // Same cap-exhaustion case, but the tenant never exposes meta.totalNumber
-  // at all — the `total !== null` gate on the old completion check must not
-  // silently swallow this signal too.
+  // Same entry-limit case, but the tenant never exposes meta.totalNumber at
+  // all — the signal does not depend on a total.
   {
     let calls = 0;
     const mockCtx = {
@@ -516,29 +525,30 @@ try {
     } finally {
       console.error = origError;
     }
-    if (calls === 2 && jobs.adpTruncated === true && warnings.some((w) => /truncated/i.test(w))) {
-      pass('adp-workforcenow.fetch() warns and tags adpTruncated on a cap-exhausting run even when meta.totalNumber is never present');
+    if (calls === 2 && boardTruncation(jobs)?.reason === 'entry-limit' && warnings.some((w) => /partly read \(entry-limit, 40 read\)/.test(w))) {
+      pass('adp-workforcenow.fetch() warns and marks entry-limit even when meta.totalNumber is never present');
     } else {
-      fail(`adp-workforcenow.fetch() no-total cap handling wrong: calls=${calls}, adpTruncated=${jobs.adpTruncated}, warnings=${JSON.stringify(warnings)}`);
+      fail(`adp-workforcenow.fetch() no-total entry-limit handling wrong: calls=${calls}, truncated=${JSON.stringify(boardTruncation(jobs))}, warnings=${JSON.stringify(warnings)}`);
     }
   }
 
-  // A full page at the cap is incomplete even if a source-reported total says
-  // it is complete; only a short or empty page proves that the board ended.
+  // A full page at an entry max_pages is incomplete even if a source-reported
+  // total says it is complete; only a short or empty page proves that the
+  // board ended.
   {
     const mockCtx = {
       sleep: async () => {},
       fetchJson: async () => ({ jobRequisitions: fullPage(1), meta: { totalNumber: 20 } }),
     };
-    const jobs = await adp.fetch({ name: 'ExampleCo', careers_url: CAREERS_URL, max_pages: 1 }, mockCtx);
-    if (jobs.adpTruncated === true) pass('adp-workforcenow.fetch() tags a full page at the cap as potentially truncated');
-    else fail('adp-workforcenow.fetch() should tag a full page at the cap as potentially truncated');
+    const { result: jobs } = await captureConsoleErrors(() => adp.fetch({ name: 'ExampleCo', careers_url: CAREERS_URL, max_pages: 1 }, mockCtx));
+    if (boardTruncation(jobs)?.reason === 'entry-limit') pass('adp-workforcenow.fetch() reports a full page at an entry max_pages as entry-limit');
+    else fail('adp-workforcenow.fetch() should report a full page at an entry max_pages as entry-limit');
   }
 
   // A short final page (fewer rows than PAGE_SIZE) landing exactly on the
   // last allowed iteration is itself evidence the board ended naturally —
   // even with no meta.totalNumber to compare against, it must NOT be tagged
-  // adpTruncated (CodeRabbit finding on PR #3729, comment 3931965648).
+  // partial (CodeRabbit finding on PR #3729, comment 3931965648).
   {
     let calls = 0;
     const mockCtx = {
@@ -562,10 +572,10 @@ try {
     } finally {
       console.error = origError;
     }
-    if (calls === 2 && jobs.adpTruncated === undefined && jobs.length === 25 && warnings.length === 0) {
-      pass('adp-workforcenow.fetch() does not tag adpTruncated when the last allowed page is short (board ended naturally, cap did not cut it off)');
+    if (calls === 2 && !boardTruncation(jobs) && jobs.length === 25 && warnings.length === 0) {
+      pass('adp-workforcenow.fetch() does not mark the board partial when the last allowed page is short (board ended naturally, the limit did not cut it off)');
     } else {
-      fail(`adp-workforcenow.fetch() short-final-page handling wrong: calls=${calls}, adpTruncated=${jobs.adpTruncated}, jobs=${jobs.length}, warnings=${JSON.stringify(warnings)}`);
+      fail(`adp-workforcenow.fetch() short-final-page handling wrong: calls=${calls}, truncated=${JSON.stringify(boardTruncation(jobs))}, jobs=${jobs.length}, warnings=${JSON.stringify(warnings)}`);
     }
   }
 
@@ -711,8 +721,8 @@ try {
         return { jobRequisitions: fullPage(1), meta: { totalNumber: 200 } };
       },
     };
-    await adp.fetch({ name: 'X', careers_url: CAREERS_URL }, mockCtx);
-    if (calls === 1) pass('adp-workforcenow.fetch() honors ctx.maxPages, stopping after one page during a health probe');
+    const { result: probed, errors: probeErrors } = await captureConsoleErrors(() => adp.fetch({ name: 'X', careers_url: CAREERS_URL }, mockCtx));
+    if (calls === 1 && probed.length === 20 && probeErrors.length === 0 && !boardTruncation(probed)) pass('adp-workforcenow.fetch() honors ctx.maxPages, stopping after one page during a health probe, silent and unmarked');
     else fail(`adp-workforcenow.fetch() made ${calls} calls under ctx.maxPages: 1, expected 1`);
   }
 

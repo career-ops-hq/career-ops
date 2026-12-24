@@ -37,8 +37,11 @@ try {
     sleep: async () => { sleepCalls++; },
   };
   const fetched = await provider.fetch({ name: 'Example', careers_url: url, fetchDetails: true }, ctx);
-  if (fetched.length === 2 && fetched.every((job) => job.description === 'Build R&D systems.') && calls.length === 4 && calls[0][1] === url && calls[0][2].redirect === 'error' && calls[1][2].redirect === 'error' && calls.slice(2).every((call) => call[2].redirect === 'error') && JSON.parse(calls[1][2].body).pageNo === 1) pass('fetches shell + search + bounded public details with redirect:error'); else fail(`fetch contract failed ${JSON.stringify(calls)}`);
-  if (sleepCalls === 1) pass('paces detail requests through the shared clock'); else fail(`unexpected detail pacing calls: ${sleepCalls}`);
+  // This fake serves the same page for every pageNo: the walk ends on page 2,
+  // a page of requisitions already seen. Shell + 2 list pages + 2 details.
+  if (fetched.length === 2 && fetched.every((job) => job.description === 'Build R&D systems.') && calls.length === 5 && calls[0][1] === url && calls[0][2].redirect === 'error' && calls[1][2].redirect === 'error' && calls.slice(2).every((call) => call[2].redirect === 'error') && JSON.parse(calls[1][2].body).pageNo === 1 && JSON.parse(calls[2][2].body).pageNo === 2) pass('fetches shell + search + bounded public details with redirect:error'); else fail(`fetch contract failed ${JSON.stringify(calls)}`);
+  // One pause before list page 2, one between the two detail requests.
+  if (sleepCalls === 2) pass('paces list pages and detail requests through the shared clock'); else fail(`unexpected detail pacing calls: ${sleepCalls}`);
   let noDetailCalls = 0;
   const noDetails = await provider.fetch({ name: 'NoOptIn', careers_url: url }, {
     fetchText: async (u) => { if (u !== url) noDetailCalls++; return u === url ? shell : detailHtml; },
@@ -61,17 +64,18 @@ try {
   try { await provider.fetch({ name: 'PrivateCo', careers_url: url }, { fetchText: async () => '<html><title>Sign in</title></html>', fetchJson: async () => response }); } catch (e) { unavailable = /portal id|private|unavailable/i.test(e.message); }
   if (unavailable) pass('private/unavailable shell without portal id throws descriptively'); else fail('private shell should not look like zero jobs');
 
-  // Pagination is bounded independently from the source total and cooperates
-  // with verify-portals probes through ctx.maxPages.
+  // Pagination ends on proof of the board's end and cooperates with
+  // verify-portals probes through ctx.maxPages.
   const pageOne = { requisitionList: [{ jobId: '1', column: ['One', 'Toronto', '2026-09-01'] }], pagingData: { totalCount: 2, pageSize: 1 } };
   const pageTwo = { requisitionList: [{ jobId: '2', column: ['Two', 'London', '2026-09-02'] }], pagingData: { totalCount: 2, pageSize: 1 } };
   const pageCalls = [];
   const pagedCtx = { fetchText: async () => shell, fetchJson: async (u, o) => { const p = JSON.parse(o.body).pageNo; pageCalls.push(p); return p === 1 ? pageOne : pageTwo; }, sleep: async () => {} };
   const paged = await provider.fetch({ name: 'PagedCo', careers_url: url }, pagedCtx);
-  if (paged.length === 2 && pageCalls.join(',') === '1,2') pass('fetches a second JSON page when pagingData reports more rows'); else fail(`pagination failed: ${pageCalls.join(',')} / ${paged.length}`);
+  // A reported total is not an end (providers/_paginate.mjs): page 3 repeats page 2's requisition, which ends the walk.
+  if (paged.length === 2 && pageCalls.join(',') === '1,2,3') pass('fetches a second JSON page and ends on a page of already-seen requisitions'); else fail(`pagination failed: ${pageCalls.join(',')} / ${paged.length}`);
   const noClockPages = [];
   const noClock = await provider.fetch({ name: 'NoClockCo', careers_url: url }, { fetchText: async () => shell, fetchJson: async (u, o) => { const p = JSON.parse(o.body).pageNo; noClockPages.push(p); return p === 1 ? pageOne : pageTwo; } });
-  if (noClock.length === 2 && noClockPages.join(',') === '1,2') pass('pagination uses shared sleep fallback when ctx.sleep is absent'); else fail(`sleep fallback failed: ${noClockPages} / ${noClock.length}`);
+  if (noClock.length === 2 && noClockPages.join(',') === '1,2,3') pass('pagination uses shared sleep fallback when ctx.sleep is absent'); else fail(`sleep fallback failed: ${noClockPages} / ${noClock.length}`);
   pageCalls.length = 0;
   let probeDetailCalls = 0;
   const probed = await provider.fetch({ name: 'PagedCo', careers_url: url, max_pages: 100, fetchDetails: true }, {
@@ -124,7 +128,8 @@ try {
     fetchJson: async () => { attempts++; if (attempts === 1) { const e = new Error('temporary'); e.status = 503; throw e; } return response; },
     sleep: async () => {},
   });
-  if (retried.length === 2 && attempts === 2) pass('retries transient 503 once and returns parsed jobs'); else fail(`retry path failed: attempts=${attempts}`);
+  // 503 then page 1, then page 2 (same rows: already seen, the end).
+  if (retried.length === 2 && attempts === 3) pass('retries transient 503 once and returns parsed jobs'); else fail(`retry path failed: attempts=${attempts}`);
   const probeError = new Error('ProbePageBudgetReached');
   let sameError = false;
   try { await provider.fetch({ name: 'ProbeErrorCo', careers_url: url }, { maxPages: 1, fetchText: async () => shell, fetchJson: async () => { throw probeError; } }); } catch (e) { sameError = e === probeError; }
@@ -133,8 +138,8 @@ try {
   // A page can under-report relative to the board's own advertised pageSize
   // (e.g. Taleo reports pageSize: 25 but returns only 14 rows on page 1).
   // That must not be mistaken for end-of-results while totalCount says
-  // there's more — pagination should keep going until the accumulated row
-  // count reaches totalCount (or the maxPages ceiling).
+  // there's more. The walk ends on proof (an empty page, or here page 3
+  // repeating page 2), never on a page size or on the reported total.
   const shortFirstPage = {
     requisitionList: Array.from({ length: 14 }, (_, i) => ({ jobId: `f${i}`, column: [`First ${i}`, 'Calgary', '2026-09-01'] })),
     pagingData: { totalCount: 30, pageSize: 25 },
@@ -149,7 +154,7 @@ try {
     fetchJson: async (u, o) => { const p = JSON.parse(o.body).pageNo; underReportCalls.push(p); return p === 1 ? shortFirstPage : fullerSecondPage; },
     sleep: async () => {},
   });
-  if (underReport.length === 30 && underReportCalls.join(',') === '1,2') pass('keeps paginating when a page under-reports vs. its own pageSize but totalCount is not yet reached'); else fail(`under-reported page size terminated pagination early: ${underReportCalls.join(',')} / ${underReport.length}`);
+  if (underReport.length === 30 && underReportCalls.join(',') === '1,2,3') pass('keeps paginating when a page under-reports vs. its own pageSize but totalCount is not yet reached'); else fail(`under-reported page size terminated pagination early: ${underReportCalls.join(',')} / ${underReport.length}`);
 
   // Taleo's location column sometimes carries the raw JSON-encoded array the
   // UI groups multi-location postings from, instead of plain text.
@@ -178,4 +183,52 @@ try {
     sleep: async () => {},
   });
   if (nullTotal.length === 2 && nullTotalCalls.join(',') === '1,2,3') pass('null and empty totals paginate until an empty page'); else fail(`null-total pagination stopped early: ${nullTotalCalls.join(',')} / ${nullTotal.length}`);
+
+  // Pagination ends only on proof (providers/_paginate.mjs). The old default
+  // stopped every board at 100 pages, silently. A 5,000-requisition board of
+  // 25-row pages (200 pages, twice the old default) is read whole.
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const warns = [];
+    const origErr = console.error;
+    console.error = (...a) => warns.push(a.join(' '));
+    const bigBoard = (TOTAL, calls) => ({
+      fetchText: async () => shell,
+      sleep: async () => {},
+      fetchJson: async (u, o) => {
+        const p = JSON.parse(o.body).pageNo;
+        calls.push(p);
+        const from = (p - 1) * 25;
+        const n = Math.max(0, Math.min(25, TOTAL - from));
+        return { requisitionList: Array.from({ length: n }, (_, i) => ({ jobId: `b${from + i}`, column: [`Role ${from + i}`, 'Toronto', '2026-09-01'] })), pagingData: { totalCount: TOTAL, pageSize: 25 } };
+      },
+    });
+    try {
+      let calls = [];
+      let jobs = await provider.fetch({ name: 'BigCo', careers_url: url }, bigBoard(5000, calls));
+      // 200 full pages + 1 empty page (a reported total is not an end).
+      if (jobs.length === 5000 && new Set(jobs.map((j) => j.url)).size === 5000 && calls.length === 201 && warns.length === 0 && !boardTruncation(jobs)) pass('taleo reads a 5,000-requisition board (200 pages, 2x the old 100-page default) whole, no warning');
+      else fail(`taleo big board wrong: ${jobs.length} jobs, ${calls.length} calls, warns=${JSON.stringify(warns)}`);
+
+      calls = []; warns.length = 0;
+      jobs = await provider.fetch({ name: 'ProbeCo', careers_url: url }, { ...bigBoard(5000, calls), maxPages: 1 });
+      if (jobs.length === 25 && calls.length === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('taleo probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`taleo probe wrong: ${jobs.length} jobs, ${calls.length} calls, warns=${JSON.stringify(warns)}`);
+
+      calls = []; warns.length = 0;
+      jobs = await provider.fetch({ name: 'SampleCo', careers_url: url, max_pages: 3 }, bigBoard(5000, calls));
+      const t = boardTruncation(jobs);
+      if (jobs.length === 75 && calls.length === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /SampleCo partly read \(entry-limit/.test(warns[0])) pass('taleo entry max_pages is a reported partial read (entry-limit), never a silent one');
+      else fail(`taleo entry limit wrong: ${jobs.length} jobs, ${calls.length} calls, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+      // A later page that exhausts its retries keeps the listings already read,
+      // reported partly read (fetch-error), instead of discarding them.
+      calls = []; warns.length = 0;
+      const board = bigBoard(5000, calls);
+      const failing = { ...board, fetchJson: async (u, o) => { if (JSON.parse(o.body).pageNo === 3) throw Object.assign(new Error('HTTP 503'), { status: 503 }); return board.fetchJson(u, o); } };
+      jobs = await provider.fetch({ name: 'FlakyCo', careers_url: url }, failing);
+      if (jobs.length === 50 && boardTruncation(jobs)?.reason === 'fetch-error' && warns.some((w) => /FlakyCo partly read \(fetch-error/.test(w))) pass('taleo keeps the listings read before a later page that exhausts its retries, reported partial');
+      else fail(`taleo later-page failure wrong: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, warns=${JSON.stringify(warns)}`);
+    } finally { console.error = origErr; }
+  }
 } catch (e) { fail(`taleo provider tests crashed: ${e.message}`); }

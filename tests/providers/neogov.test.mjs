@@ -130,76 +130,57 @@ try {
     if (out.truncated === undefined) pass('neogov.fetch() leaves a board that stopped on a repeated page unmarked');
     else fail(`neogov.fetch() repeating page was marked: ${JSON.stringify(out.truncated)}`);
 
-    // every page brings new postings forever → the provider's OWN ceiling (30) stops it and warns
-    calls = [];
-    warnings.length = 0;
-    ctx = { fetchText: async (url) => { calls.push(url); return pageOf(pageNo(url) * 10, 10); }, sleep: noSleep };
-    out = await neogov.fetch(entry, ctx);
-    if (calls.length === 30 && out.length === 300) pass('neogov.fetch() stops at its own DEFAULT_MAX_PAGES (30) even though every page has new postings');
-    else fail(`neogov.fetch() ceiling: ${calls.length} calls, ${out.length} jobs`);
-    if (warnings.some((w) => /raise max_pages/.test(w))) pass('neogov.fetch() warns "raise max_pages" when its ceiling truncated the board');
-    else fail(`neogov.fetch() ceiling warning missing: ${JSON.stringify(warnings)}`);
-    // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-    if (out.truncated?.reason === 'page-cap' && out.truncated.fetched === 300) pass('neogov.fetch() marks the board page-cap when its ceiling truncated it');
-    else fail(`neogov.fetch() ceiling cut: truncated = ${JSON.stringify(out.truncated)}`);
-    calls = [];
-    await neogov.fetch({ ...entry, max_pages: 2 }, ctx);
-    if (calls.length === 2) pass('neogov.fetch() honours entry.max_pages');
-    else fail(`neogov.fetch() max_pages:2 made ${calls.length} calls`);
-    // a short page at the ceiling is the board's end, not a cap: no warning, no mark
-    calls = [];
-    warnings.length = 0;
-    const shortAtCeiling = await neogov.fetch({ ...entry, max_pages: 2 }, { fetchText: async (url) => { calls.push(url); return pageNo(url) === 1 ? pageOf(10, 10) : pageOf(20, 3); }, sleep: noSleep });
-    if (calls.length === 2 && shortAtCeiling.length === 13 && !warnings.some((w) => /raise max_pages/.test(w)) && shortAtCeiling.truncated === undefined) {
-      pass('neogov.fetch() treats a short page at the ceiling as the end of the board: no warning, no mark');
-    } else {
-      fail(`neogov.fetch() short page at the ceiling: ${calls.length} calls, ${shortAtCeiling.length} jobs, warnings ${JSON.stringify(warnings)}, truncated = ${JSON.stringify(shortAtCeiling.truncated)}`);
-    }
-    // fullness counts the cards the source sent: one untitled card on a full
-    // ten-card page does not make it short, so the cut is still warned and marked
-    calls = [];
-    warnings.length = 0;
-    const withBadCard = (start) => `<ul class="search-results-listing-container">${Array.from({ length: 9 }, (_, i) => item(start + i, `job-${start + i}`, `Job ${start + i}`, 'Vancouver, WA')).join('')}${item(start + 9, `job-${start + 9}`, '', 'Vancouver, WA')}</ul>`;
-    const malformedFull = await neogov.fetch({ ...entry, max_pages: 2 }, { fetchText: async (url) => { calls.push(url); return pageNo(url) === 1 ? pageOf(10, 10) : withBadCard(20); }, sleep: noSleep });
-    if (calls.length === 2 && malformedFull.length === 19 && warnings.some((w) => /raise max_pages/.test(w)) && malformedFull.truncated?.reason === 'page-cap' && malformedFull.truncated.fetched === 19) {
-      pass('neogov.fetch() still treats a full page with one malformed card as a cut: warned and marked');
-    } else {
-      fail(`neogov.fetch() full page with a malformed card: ${calls.length} calls, ${malformedFull.length} jobs, warnings ${JSON.stringify(warnings)}, truncated = ${JSON.stringify(malformedFull.truncated)}`);
-    }
-    calls = [];
-    await neogov.fetch({ ...entry, max_pages: 1_000_000 }, ctx);
-    if (calls.length === 200) pass('neogov.fetch() caps a user max_pages at MAX_PAGES_CAP (200)');
-    else fail(`neogov.fetch() max_pages:1e6 made ${calls.length} calls`);
+    // Pagination ends only on proof (providers/_paginate.mjs). The old walk
+    // stopped at 30 pages by default (200 at most) and called the rest 'page-cap'.
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const errors = [];
+    const realError = console.error;
+    console.error = (...a) => errors.push(a.join(' '));
+    try {
+      const N = 6_003; // 601 pages: 3x the old MAX_PAGES_CAP (200), 20x the old default (30)
+      const bigCtx = () => ({ fetchText: async (url) => { calls.push(url); const from = (pageNo(url) - 1) * 10; return pageOf(from, Math.max(0, Math.min(10, N - from))); }, sleep: noSleep });
+      calls = [];
+      out = await neogov.fetch(entry, bigCtx());
+      if (out.length === N && new Set(out.map((j) => j.url)).size === N && calls.length === 601 && !boardTruncation(out) && errors.length === 0) {
+        pass('neogov.fetch() reads a 6,003-posting board (601 pages, 3x the old 200-page clamp) whole, ending on the short last page');
+      } else fail(`neogov.fetch() big board: ${out.length} jobs, ${calls.length} calls, t=${JSON.stringify(boardTruncation(out))}, errors=${JSON.stringify(errors)}`);
 
-    // ctx.maxPages (health probe): one list request, and no max_pages blame
-    calls = [];
-    warnings.length = 0;
-    const probed = await neogov.fetch(entry, { ...ctx, maxPages: 1 });
-    if (calls.length === 1) pass('neogov.fetch() stops after ctx.maxPages (1) list request');
-    else fail(`neogov.fetch() ctx.maxPages:1 made ${calls.length} calls`);
-    if (!warnings.some((w) => /raise max_pages/.test(w))) pass('neogov.fetch() does not blame max_pages for a ctx.maxPages probe cap');
-    else fail('neogov.fetch() warned about max_pages during a probe');
-    if (probed.truncated === undefined) pass('neogov.fetch() leaves the ctx.maxPages probe unmarked');
-    else fail(`neogov.fetch() probe was marked: ${JSON.stringify(probed.truncated)}`);
+      calls = [];
+      out = await neogov.fetch({ ...entry, max_pages: 2 }, bigCtx());
+      const t = boardTruncation(out);
+      if (calls.length === 2 && out.length === 20 && t?.reason === 'entry-limit' && errors.length === 1 && /partly read \(entry-limit/.test(errors[0])) {
+        pass('neogov.fetch() treats an entry max_pages as a reported partial read (entry-limit)');
+      } else fail(`neogov.fetch() entry max_pages: ${calls.length} calls, ${out.length} jobs, t=${JSON.stringify(t)}, errors=${JSON.stringify(errors)}`);
+      errors.length = 0;
 
-    // max_pages: 1 on the entry: the probe's one page is also the entry's last.
-    // It is still a probe, so nothing warns and nothing is marked (#7180).
-    calls = [];
-    warnings.length = 0;
-    const probedAtCap = await neogov.fetch({ ...entry, max_pages: 1 }, { ...ctx, maxPages: 1 });
-    if (calls.length === 1 && !warnings.some((w) => /raise max_pages/.test(w)) && probedAtCap.truncated === undefined) {
-      pass('neogov.fetch() warns nothing and marks nothing for a probe on a max_pages: 1 entry');
-    } else {
-      fail(`neogov.fetch() probe at max_pages: 1 made ${calls.length} calls, truncated=${JSON.stringify(probedAtCap.truncated)}, warnings ${JSON.stringify(warnings)}`);
-    }
-    // The same entry in a real scan is still cut by its own ceiling.
-    calls = [];
-    warnings.length = 0;
-    const scannedAtCap = await neogov.fetch({ ...entry, max_pages: 1 }, ctx);
-    if (calls.length === 1 && warnings.some((w) => /raise max_pages/.test(w)) && scannedAtCap.truncated?.reason === 'page-cap') {
-      pass('neogov.fetch() still warns and marks page-cap for a real scan of a max_pages: 1 entry');
-    } else {
-      fail(`neogov.fetch() scan at max_pages: 1 made ${calls.length} calls, truncated=${JSON.stringify(scannedAtCap.truncated)}, warnings ${JSON.stringify(warnings)}`);
+      // a short page inside the entry limit is the board's end: no mark
+      calls = [];
+      const shortAtLimit = await neogov.fetch({ ...entry, max_pages: 2 }, { fetchText: async (url) => { calls.push(url); return pageNo(url) === 1 ? pageOf(10, 10) : pageOf(20, 3); }, sleep: noSleep });
+      if (calls.length === 2 && shortAtLimit.length === 13 && !boardTruncation(shortAtLimit) && errors.length === 0) pass('neogov.fetch() treats a short page at the entry limit as the end of the board: no mark');
+      else fail(`neogov.fetch() short page at the limit: ${calls.length} calls, ${shortAtLimit.length} jobs, t=${JSON.stringify(boardTruncation(shortAtLimit))}`);
+
+      // fullness counts the cards the source sent: one untitled card on a full
+      // ten-card page does not make it short, so the walk goes on
+      calls = [];
+      const withBadCard = (start) => `<ul class="search-results-listing-container">${Array.from({ length: 9 }, (_, i) => item(start + i, `job-${start + i}`, `Job ${start + i}`, 'Vancouver, WA')).join('')}${item(start + 9, `job-${start + 9}`, '', 'Vancouver, WA')}</ul>`;
+      const malformedFull = await neogov.fetch(entry, { fetchText: async (url) => { calls.push(url); const p = pageNo(url); return p === 1 ? pageOf(10, 10) : p === 2 ? withBadCard(20) : pageOf(30, 4); }, sleep: noSleep });
+      if (calls.length === 3 && malformedFull.length === 23 && !boardTruncation(malformedFull)) pass('neogov.fetch() reads past a full page with one malformed card (it is not a short page)');
+      else fail(`neogov.fetch() full page with a malformed card: ${calls.length} calls, ${malformedFull.length} jobs`);
+
+      // ctx.maxPages (health probe): one list request, silent and unmarked
+      calls = [];
+      const probed = await neogov.fetch(entry, { ...bigCtx(), maxPages: 1 });
+      if (calls.length === 1 && probed.truncated === undefined && errors.length === 0) pass('neogov.fetch() stops after ctx.maxPages (1) list request, silent and unmarked');
+      else fail(`neogov.fetch() ctx.maxPages:1 made ${calls.length} calls, truncated=${JSON.stringify(probed.truncated)}`);
+
+      // max_pages: 1 on the entry: the probe's one page is also the entry's last.
+      // It is still a probe, so nothing warns and nothing is marked (#7180).
+      calls = [];
+      const probedAtCap = await neogov.fetch({ ...entry, max_pages: 1 }, { ...bigCtx(), maxPages: 1 });
+      if (calls.length === 1 && probedAtCap.truncated === undefined && errors.length === 0) pass('neogov.fetch() warns nothing and marks nothing for a probe on a max_pages: 1 entry');
+      else fail(`neogov.fetch() probe at max_pages: 1 made ${calls.length} calls, truncated=${JSON.stringify(probedAtCap.truncated)}, errors ${JSON.stringify(errors)}`);
+    } finally {
+      console.error = realError;
     }
 
     // unwrapped rejection while probing
@@ -213,9 +194,9 @@ try {
       else fail(`neogov.fetch() wrapped the rejection: ${e?.constructor?.name}: ${e?.message}`);
     }
 
-    // transient failure on page 2 that retry cannot clear → fail loud, no max_pages warning
+    // transient failure on page 2 that retry cannot clear → page 1 is kept and
+    // the board is reported partly read (fetch-error), never returned as whole
     calls = [];
-    warnings.length = 0;
     ctx = {
       fetchText: async (url) => {
         calls.push(url);
@@ -224,10 +205,15 @@ try {
       },
       sleep: noSleep,
     };
-    try { await neogov.fetch(entry, ctx); fail('neogov.fetch() should fail loudly when page 2 keeps failing'); }
-    catch (e) { if (e.status === 503 && calls.length === 4) pass('neogov.fetch() retries the failing page then fails loud (no silent partial board)'); else fail(`neogov.fetch() page-2 failure: status ${e.status}, ${calls.length} calls`); }
-    if (!warnings.some((w) => /raise max_pages/.test(w))) pass('neogov.fetch() does not print "raise max_pages" when it stopped on a fetch error');
-    else fail('neogov.fetch() misfired the max_pages warning on a fetch error');
+    {
+      const realError = console.error; const errs = []; console.error = (...a) => errs.push(a.join(' '));
+      try {
+        const jobs = await neogov.fetch(entry, ctx);
+        if (jobs.length === 10 && jobs.truncated?.reason === 'fetch-error' && calls.length === 4 && errs.some((l) => /partly read \(fetch-error/.test(l))) pass('neogov.fetch() retries the failing page, then keeps page 1 reported partly read (fetch-error)');
+        else fail(`neogov.fetch() page-2 failure: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, ${calls.length} calls`);
+      } catch (e) { fail(`neogov.fetch() page-2 failure threw: ${e.message}`); }
+      finally { console.error = realError; }
+    }
 
     // a wrong agency slug is answered with a redirect, which redirect:'error' turns into a failure
     try {

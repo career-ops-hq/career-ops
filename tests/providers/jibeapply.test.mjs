@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — jibeapply');
 
@@ -138,6 +139,39 @@ try {
     fail(`parseJibeapplyResponse should not throw on null/undefined entries: ${e3.message}`);
   }
 
+  // A later page without its `jobs` array is a page that could not be read:
+  // page 1 is kept and the walk is reported partial, never a complete board.
+  {
+    const origErr = console.error;
+    console.error = () => {};
+    let broken;
+    try {
+      broken = await jibeapply.fetch(entry, {
+        transport: 'http', sleep: async () => {},
+        fetchJson: async (url) => (new URL(url).searchParams.get('page')
+          ? { error: 'temporarily unavailable' }
+          : { totalCount: 15, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) }),
+      });
+    } finally { console.error = origErr; }
+    if (broken.length === 10 && broken.truncated?.reason === 'malformed-page') pass('jibeapply.fetch() reports a later page without jobs[] as a partial read, not the end');
+    else fail(`jibeapply missing jobs[]: ${broken.length} jobs, truncated=${JSON.stringify(broken.truncated)}`);
+  }
+
+  // A transient 503 on a later page is retried before the walk gives up on it.
+  {
+    let p2 = 0;
+    const retried = await jibeapply.fetch(entry, {
+      transport: 'http', sleep: async () => {},
+      fetchJson: async (url) => {
+        if (!new URL(url).searchParams.get('page')) return { totalCount: 15, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) };
+        if (++p2 === 1) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return { totalCount: 15, count: 10, jobs: [{ title: 'Late', slug: 'late' }] };
+      },
+    });
+    if (retried.length === 11 && p2 === 2 && !retried.truncated) pass('jibeapply.fetch() retries a transient later-page 503');
+    else fail(`jibeapply transient 503: ${retried.length} jobs, ${p2} page-2 requests, truncated=${JSON.stringify(retried.truncated)}`);
+  }
+
   // fetch() pagination — 2 pages
   let pageRequests = 0;
   const fetchedJibe = await jibeapply.fetch(entry, {
@@ -159,95 +193,80 @@ try {
     fail(`jibeapply fetch pagination: requests=${pageRequests}, total=${fetchedJibe.length} (expected 2/15)`);
   }
 
-  // fetch() pagination cap — an inflated totalCount must not trigger unbounded
-  // concurrent requests (MAX_PAGES = 50 in providers/jibeapply.mjs), and
-  // hitting the cap must be visible (console.error), not silent.
-  let hugeRequests = 0;
-  const jibeCapWarnings = [];
+  // Pagination ends only on proof of the board's end, never on a count. The old
+  // provider stopped at a 50-page default (500 postings) and a 500-page ceiling.
   const originalConsoleError = console.error;
-  console.error = (msg) => jibeCapWarnings.push(msg);
-  let fetchedHuge;
-  try {
-    fetchedHuge = await jibeapply.fetch(entry, {
-      transport: 'http',
-      fetchText: async () => { throw new Error('fetchText not expected'); },
-      fetchJson: async () => {
-        hugeRequests++;
-        return { totalCount: 1_000_000, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) };
+  const bigBoard = (n, perPage) => {
+    const calls = [];
+    return {
+      calls,
+      ctx: {
+        transport: 'http',
+        fetchText: async () => { throw new Error('fetchText not expected'); },
+        fetchJson: async (url) => {
+          const page = parseInt(new URL(url).searchParams.get('page') || '1', 10);
+          calls.push(page);
+          const start = (page - 1) * perPage;
+          const len = Math.max(0, Math.min(perPage, n - start));
+          return { totalCount: n, count: perPage, jobs: Array.from({ length: len }, (_, i) => ({ title: `Job ${start + i}`, slug: `job-${start + i}` })) };
+        },
       },
-    });
-  } finally {
-    console.error = originalConsoleError;
-  }
-  if (hugeRequests === 50 && fetchedHuge.length === 500) {
-    pass('jibeapply.fetch() caps pagination at MAX_PAGES despite an inflated totalCount');
+    };
+  };
+  // (a) 5,005 postings over 501 pages (10x the old default, past the old 500-page ceiling): read whole.
+  const whole = bigBoard(5005, 10);
+  const bigWarnings = [];
+  console.error = (msg) => bigWarnings.push(msg);
+  let fetchedWhole;
+  try { fetchedWhole = await jibeapply.fetch(entry, whole.ctx); } finally { console.error = originalConsoleError; }
+  if (fetchedWhole.length === 5005 && whole.calls.length === 501 && !boardTruncation(fetchedWhole) && bigWarnings.length === 0) {
+    pass('jibeapply.fetch() reads a 5,005-posting board whole (501 requests, ends on the short last page, not reported partial)');
   } else {
-    fail(`jibeapply fetch pagination cap: requests=${hugeRequests}, total=${fetchedHuge.length} (expected 50/500)`);
+    fail(`jibeapply big board: jobs=${fetchedWhole.length}, requests=${whole.calls.length}, truncation=${JSON.stringify(boardTruncation(fetchedWhole))}, warnings=${JSON.stringify(bigWarnings)}`);
   }
-  if (jibeCapWarnings.some(w => /has more postings than max_pages allows/.test(w))) {
-    pass('jibeapply.fetch() warns (console.error) when the cap truncates real results');
+  // An exact multiple of the page size ends on the empty page after it (one extra request).
+  const exact = bigBoard(5000, 10);
+  const fetchedExact = await jibeapply.fetch(entry, exact.ctx);
+  if (fetchedExact.length === 5000 && exact.calls.length === 501 && !boardTruncation(fetchedExact)) {
+    pass('jibeapply.fetch() ends an exact-multiple board on the empty page after it');
   } else {
-    fail(`jibeapply fetch cap: expected a truncation warning, got ${JSON.stringify(jibeCapWarnings)}`);
+    fail(`jibeapply exact-multiple board: jobs=${fetchedExact.length}, requests=${exact.calls.length}`);
   }
-  if (fetchedHuge.jibeapplyTruncated === true) {
-    pass('jibeapply.fetch() tags a cap-truncated board jibeapplyTruncated');
+  // An inflated totalCount does not keep the walk going: the board's own short page ends it.
+  const inflated = bigBoard(25, 10);
+  inflated.ctx.fetchJson = ((orig) => async (url) => ({ ...(await orig(url)), totalCount: 1_000_000 }))(inflated.ctx.fetchJson);
+  const fetchedInflated = await jibeapply.fetch(entry, inflated.ctx);
+  if (fetchedInflated.length === 25 && inflated.calls.join(',') === '1,2,3' && !boardTruncation(fetchedInflated)) {
+    pass('jibeapply.fetch() ignores an inflated totalCount and ends on the short page');
   } else {
-    fail(`jibeapply cap-truncated board should carry jibeapplyTruncated, got ${fetchedHuge.jibeapplyTruncated}`);
+    fail(`jibeapply inflated total: jobs=${fetchedInflated.length}, calls=${inflated.calls}`);
   }
-
-  // fetch() pagination cap — entry.max_pages raises the cap for a genuinely
-  // large tenant (e.g. a Workday-scale Deutsche Bank equivalent on JibeApply)
-  let overriddenRequests = 0;
-  const bigEntry = { name: 'BigCo', careers_url: 'https://bigco.jibeapply.com/jobs', max_pages: 80 };
-  const fetchedOverridden = await jibeapply.fetch(bigEntry, {
+  // A server that ignores ?page= (same rows every time) ends on the repeated page.
+  let loopCalls = 0;
+  const fetchedLoop = await jibeapply.fetch(entry, {
     transport: 'http',
     fetchText: async () => { throw new Error('fetchText not expected'); },
-    fetchJson: async () => {
-      overriddenRequests++;
-      return { totalCount: 1_000_000, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) };
-    },
+    fetchJson: async () => { loopCalls++; return { totalCount: 1_000_000, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) }; },
   });
-  if (overriddenRequests === 80 && fetchedOverridden.length === 800) {
-    pass('jibeapply.fetch() honors entry.max_pages to raise the cap above the default');
+  // The walk stops there; with totalCount still claiming more than was read,
+  // the stop is reported partial (repeated-page), never a whole board.
+  if (loopCalls === 2 && fetchedLoop.length === 10 && boardTruncation(fetchedLoop)?.reason === 'repeated-page') {
+    pass('jibeapply.fetch() ends when a page repeats ids already seen, reported partial while the total claims more');
   } else {
-    fail(`jibeapply fetch max_pages override: requests=${overriddenRequests}, total=${fetchedOverridden.length} (expected 80/800)`);
+    fail(`jibeapply page-ignoring server: requests=${loopCalls}, jobs=${fetchedLoop.length}`);
   }
-
-  // entry.max_pages is itself capped (MAX_PAGES_CAP = 500) — an absurd override
-  // can't turn this into an unbounded scan either
-  let cappedOverrideRequests = 0;
-  const absurdEntry = { name: 'AbsurdCo', careers_url: 'https://absurdco.jibeapply.com/jobs', max_pages: 100_000 };
-  const fetchedAbsurd = await jibeapply.fetch(absurdEntry, {
-    transport: 'http',
-    fetchText: async () => { throw new Error('fetchText not expected'); },
-    fetchJson: async () => {
-      cappedOverrideRequests++;
-      return { totalCount: 10_000_000, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) };
-    },
-  });
-  if (cappedOverrideRequests === 500 && fetchedAbsurd.length === 5000) {
-    pass('jibeapply.fetch() caps an absurd entry.max_pages at MAX_PAGES_CAP');
+  // (c) entry max_pages is an explicit sample, reported as a partial read.
+  const limited = bigBoard(5005, 10);
+  const limitWarnings = [];
+  console.error = (msg) => limitWarnings.push(msg);
+  let fetchedLimited;
+  try { fetchedLimited = await jibeapply.fetch({ ...entry, max_pages: 3 }, limited.ctx); } finally { console.error = originalConsoleError; }
+  const limitT = boardTruncation(fetchedLimited);
+  if (fetchedLimited.length === 30 && limited.calls.length === 3 && limitT?.reason === 'entry-limit' && limitT.total === 5005
+      && limitWarnings.some(w => /partly read \(entry-limit/.test(w))) {
+    pass('jibeapply.fetch() honours entry max_pages as a reported entry-limit');
   } else {
-    fail(`jibeapply fetch max_pages hard cap: requests=${cappedOverrideRequests}, total=${fetchedAbsurd.length} (expected 500/5000)`);
-  }
-
-  // At MAX_PAGES_CAP the warning must say the ceiling, not the entry setting, is the limit.
-  const capWarnings = [];
-  console.error = (msg) => capWarnings.push(msg);
-  try {
-    await jibeapply.fetch(absurdEntry, {
-      transport: 'http',
-      fetchText: async () => { throw new Error('fetchText not expected'); },
-      fetchJson: async () => ({ totalCount: 10_000_000, count: 10, jobs: Array.from({ length: 10 }, (_, i) => ({ title: `Job ${i}`, slug: `job-${i}` })) }),
-    });
-  } finally {
-    console.error = originalConsoleError;
-  }
-  if (capWarnings.some(w => /provider ceiling/.test(w) && /5000 of 10000000/.test(w) && /page_size/.test(w))
-      && !capWarnings.some(w => /to raise the cap/.test(w))) {
-    pass('jibeapply.fetch() at MAX_PAGES_CAP warns about the provider ceiling, not max_pages');
-  } else {
-    fail(`jibeapply at-cap warning wrong: ${JSON.stringify(capWarnings)}`);
+    fail(`jibeapply entry max_pages: jobs=${fetchedLimited.length}, requests=${limited.calls.length}, truncation=${JSON.stringify(limitT)}, warnings=${JSON.stringify(limitWarnings)}`);
   }
 
   // page_size is opt-in: sends limit=N (capped at 100), reaches more postings per request.
@@ -311,31 +330,10 @@ try {
   } else {
     fail(`jibeapply fetch page failure: expected a fetch-failed warning, got ${JSON.stringify(jibeFlakyWarnings)}`);
   }
-  if (fetchedFlaky.jibeapplyTruncated === true) {
-    pass('jibeapply.fetch() tags a failed-page board jibeapplyTruncated');
+  if (boardTruncation(fetchedFlaky)?.reason === 'fetch-error') {
+    pass('jibeapply.fetch() reports a failed-page board as a partial read (fetch-error)');
   } else {
-    fail(`jibeapply failed-page board should carry jibeapplyTruncated, got ${fetchedFlaky.jibeapplyTruncated}`);
-  }
-
-  // A page failure on a board past the ceiling reports the fetch error, not the ceiling.
-  const failCeil = [];
-  console.error = (msg) => failCeil.push(msg);
-  try {
-    await jibeapply.fetch(absurdEntry, {
-      transport: 'http',
-      fetchText: async () => { throw new Error('fetchText not expected'); },
-      fetchJson: async (url) => {
-        if (new URL(url).searchParams.get('page') === '2') throw new Error('HTTP 503');
-        return { totalCount: 10_000_000, count: 10, jobs: [{ title: 'A', slug: 'a' }] };
-      },
-    });
-  } finally {
-    console.error = originalConsoleError;
-  }
-  if (failCeil.some(w => /page 2 fetch failed/.test(w)) && !failCeil.some(w => /provider ceiling|raise the cap/.test(w))) {
-    pass('jibeapply.fetch() does not print ceiling guidance when pagination stopped on a fetch error');
-  } else {
-    fail(`jibeapply fail-vs-ceiling warnings wrong: ${JSON.stringify(failCeil)}`);
+    fail(`jibeapply failed-page board should be reported fetch-error, got ${JSON.stringify(boardTruncation(fetchedFlaky))}`);
   }
 
   // A health probe caps the walk at ctx.maxPages; with maxPages 1 only page 1 is requested.
@@ -355,7 +353,7 @@ try {
   console.error = () => {};
   let probeOne;
   try { probeOne = await probeFetch(1); } finally { console.error = originalConsoleError; }
-  if (probePages.join(',') === '1' && probeOne.length === 10) pass('jibeapply.fetch() probe with maxPages 1 requests only page 1');
+  if (probePages.join(',') === '1' && probeOne.length === 10 && !boardTruncation(probeOne)) pass('jibeapply.fetch() probe with maxPages 1 requests only page 1, silently');
   else fail(`jibeapply probe maxPages 1: pages=${probePages}`);
 
   // A probe allowed more pages still propagates a later-page failure.

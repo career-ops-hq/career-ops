@@ -2,7 +2,8 @@
 // Covers the id/detect/fetch contract scan.mjs calls, and the pure parse
 // helpers (parseSalaryText, parseCard, parseJobsPayload, parseJobPostingLd)
 // on inline fixtures, so no network is needed for the unit path.
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -218,6 +219,64 @@ try {
     pass('fetch() paces 1000 ms between the populated pages');
   } else {
     fail(`fetch() sleep calls ${JSON.stringify(sleepCalls)}`);
+  }
+
+  // fetch() — pagination ends only on proof of the board's end
+  // (providers/_paginate.mjs). The old walk stopped at 200 pages; a 650-page
+  // board (3.25x the old cap, 5 cards a page) is read whole and ends on the
+  // empty page past it.
+  const cardN = (n) => cardHtml.replaceAll('uniacco1795436472', `uniacco${1000000000 + n}`).replaceAll('3339731', String(n));
+  const PAGES = 650;
+  const bigCtx = (calls, extra = {}) => ({
+    fetchText: async (url) => {
+      calls.n++;
+      const page = Number(url.match(/page-(\d+)/)[1]);
+      const html = page > PAGES ? '' : Array.from({ length: 5 }, (_, i) => cardN((page - 1) * 5 + i)).join('');
+      return JSON.stringify({ internship_list_html: html });
+    },
+    sleep: async () => {},
+    ...extra,
+  });
+  {
+    let calls = { n: 0 };
+    const big = await captureConsoleErrors(() => internshala.fetch({ name: 'Big' }, bigCtx(calls)));
+    if (big.result.length === PAGES * 5 && new Set(big.result.map((j) => j.url)).size === PAGES * 5 && calls.n === PAGES + 1 && big.errors.length === 0 && !boardTruncation(big.result)) {
+      pass('fetch() reads a 650-page board (past the old 200-page cap) whole, ending on the empty page');
+    } else {
+      fail(`fetch() big board: ${big.result.length} rows, ${calls.n} requests, errors=${JSON.stringify(big.errors)}`);
+    }
+
+    calls = { n: 0 };
+    const probe = await captureConsoleErrors(() => internshala.fetch({ name: 'Probe' }, bigCtx(calls, { maxPages: 1 })));
+    if (probe.result.length === 5 && calls.n === 1 && probe.errors.length === 0 && !boardTruncation(probe.result)) {
+      pass('fetch() probe (ctx.maxPages: 1) reads one page, unreported');
+    } else {
+      fail(`fetch() probe: ${probe.result.length} rows, ${calls.n} requests, errors=${JSON.stringify(probe.errors)}`);
+    }
+
+    calls = { n: 0 };
+    const sample = await captureConsoleErrors(() => internshala.fetch({ name: 'Sampled', max_pages: 3 }, bigCtx(calls)));
+    const t = boardTruncation(sample.result);
+    if (sample.result.length === 15 && calls.n === 3 && t?.reason === 'entry-limit' && sample.errors.some((e) => /Sampled partly read \(entry-limit/.test(String(e)))) {
+      pass('fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    } else {
+      fail(`fetch() entry max_pages: ${sample.result.length} rows, ${calls.n} requests, t=${JSON.stringify(t)}, errors=${JSON.stringify(sample.errors)}`);
+    }
+
+    // A server that ignores the page number (same cards forever) ends on the repeated page.
+    calls = { n: 0 };
+    const loop = await internshala.fetch({ name: 'Loop' }, { fetchText: async () => { calls.n++; return JSON.stringify({ internship_list_html: cardN(1) + cardN(2) }); }, sleep: async () => {} });
+    if (loop.length === 2 && calls.n === 2) pass('fetch() stops on a page of already-seen cards');
+    else fail(`fetch() looping server: ${loop.length} rows, ${calls.n} requests`);
+
+    // The same, with a card that has no detail link: its key is a stable
+    // fingerprint of the card, so the re-served page still reads as repeated
+    // (a per-request position key would look new forever, to the safety ceiling).
+    calls = { n: 0 };
+    const linkless = '<div class="container-fluid individual_internship">no link</div>';
+    const loop2 = await internshala.fetch({ name: 'Loop' }, { fetchText: async () => { calls.n++; return JSON.stringify({ internship_list_html: cardN(1) + linkless }); }, sleep: async () => {} });
+    if (loop2.length === 1 && calls.n === 2 && loop2.truncated?.reason === 'repeated-page') pass('fetch() stops on a re-served page holding a card with no detail link, as a partial read');
+    else fail(`fetch() looping server with a linkless card: ${loop2.length} rows, ${calls.n} requests`);
   }
 
   // fetch() — malformed envelope must reject, not silently return zero jobs.

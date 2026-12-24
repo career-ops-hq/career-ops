@@ -4,6 +4,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — tes');
 
@@ -156,7 +157,7 @@ try {
   // ── empty vs broken ────────────────────────────────────────────────────────
   const empty = pagedCtx([batch([], 0)]);
   const emptyJobs = await tes.fetch(entry, empty.ctx);
-  if (Array.isArray(emptyJobs) && emptyJobs.length === 0 && emptyJobs.tesTruncated === undefined) pass('fetch() returns [] for a present-and-empty jobs array');
+  if (Array.isArray(emptyJobs) && emptyJobs.length === 0 && !emptyJobs.truncated) pass('fetch() returns [] for a present-and-empty jobs array');
   else fail(`empty board: ${JSON.stringify(emptyJobs)}`);
   let broken = 0;
   for (const body of [{}, [], 'html', null, [{}], [{ result: { data: { json: { jobs: null } } } }], [{ result: { data: { json: { results: [] } } } }]]) {
@@ -192,42 +193,61 @@ try {
   else fail(`redirect opts: ${JSON.stringify(walk.calls.map((c) => c.opts))}`);
   if (walk.ctx.sleeps === 2) pass('fetch() paces pages past the first');
   else fail(`sleeps=${walk.ctx.sleeps}`);
-  if (walkWarnings.length === 0 && walked.tesTruncated === undefined) pass('fetch() a complete walk warns nothing and is not tagged truncated');
+  if (walkWarnings.length === 0 && !boardTruncation(walked)) pass('fetch() a complete walk warns nothing and is not tagged truncated');
   else fail(`complete walk: warnings=${JSON.stringify(walkWarnings)} truncated=${walked.tesTruncated}`);
 
-  const exact = pagedCtx([fullPage(1, 2), fullPage(51, 2)]);
-  const { result: exactJobs, errors: exactWarnings } = await captureConsoleErrors(() => tes.fetch({ ...entry, max_pages: 2 }, exact.ctx));
-  if (exactJobs.length === 100 && exact.calls.length === 2 && exactWarnings.length === 0 && exactJobs.tesTruncated === undefined) {
-    pass('fetch() a board whose reported last page is full ends there: complete, not capped');
-  } else fail(`exact fit: ${exactJobs.length} jobs, warnings=${JSON.stringify(exactWarnings)}, truncated=${exactJobs.tesTruncated}`);
+  // Pagination ends only on proof (providers/_paginate.mjs). The old walk
+  // stopped at 150 pages by default (400 at most), and ended on the reported
+  // totalPages, which is never an end.
+  const sizedCtx = (n, extra) => {
+    const calls = [];
+    const ctx = {
+      sleeps: 0,
+      sleep: async () => { ctx.sleeps++; },
+      fetchJson: async (url, opts) => {
+        calls.push({ url, opts });
+        const p = inputOf(url).filters.page;
+        const from = (p - 1) * PAGE_SIZE;
+        return batch(Array.from({ length: Math.max(0, Math.min(PAGE_SIZE, n - from)) }, (_, i) => row(from + i + 1)), Math.ceil(n / PAGE_SIZE));
+      },
+      ...extra,
+    };
+    return { calls, ctx };
+  };
+  const big = sizedCtx(60_025);
+  const { result: bigJobs, errors: bigWarnings } = await captureConsoleErrors(() => tes.fetch(entry, big.ctx));
+  if (bigJobs.length === 60_025 && new Set(bigJobs.map((j) => j.url)).size === 60_025 && big.calls.length === 1201 && bigWarnings.length === 0 && !boardTruncation(bigJobs)) {
+    pass('fetch() reads a 60,025-posting board (1,201 pages, 3x the old 400-page clamp) whole, ending on the short last page');
+  } else fail(`big board: ${bigJobs.length} jobs, ${big.calls.length} requests, warnings=${JSON.stringify(bigWarnings)}, t=${JSON.stringify(boardTruncation(bigJobs))}`);
 
-  const endless = pagedCtx(Array.from({ length: 3 }, (_, i) => fullPage(1 + i * PAGE_SIZE, 999)));
-  const { result: capped, errors: capWarnings } = await captureConsoleErrors(() => tes.fetch({ ...entry, max_pages: 3 }, endless.ctx));
-  if (endless.calls.length === 3 && capped.tesTruncated === true && capWarnings.some((w) => /truncated at max_pages=3 \(150 jobs\) — raise max_pages on this entry, or narrow it with keywords/.test(w))) {
-    pass('fetch() stops at max_pages even when the board reports more, warns "raise max_pages", and tags tesTruncated');
-  } else fail(`cap: ${endless.calls.length} requests, warnings=${JSON.stringify(capWarnings)}`);
-  if (mod.resolveMaxPages({}) === 150 && mod.resolveMaxPages({ max_pages: 10 }) === 10 && mod.resolveMaxPages({ max_pages: 100000 }) === 400
-      && mod.resolveMaxPages({ max_pages: -1 }) === 150 && mod.resolveMaxPages({ max_pages: '9' }) === 150) {
-    pass('resolveMaxPages() defaults to 150, honours a positive integer, and caps at 400 whatever the board reports');
-  } else fail('resolveMaxPages()');
+  const understated = pagedCtx([fullPage(1, 1), fullPage(51, 1), batch([row(101)], 1)]);
+  const { result: underJobs } = await captureConsoleErrors(() => tes.fetch(entry, understated.ctx));
+  if (underJobs.length === 101 && understated.calls.length === 3 && !boardTruncation(underJobs)) pass('fetch() reads past a reported totalPages while the board keeps serving postings');
+  else fail(`understated totalPages: ${underJobs.length} jobs, ${understated.calls.length} requests`);
+
+  const limited = sizedCtx(60_025);
+  const { result: capped, errors: capWarnings } = await captureConsoleErrors(() => tes.fetch({ ...entry, max_pages: 3 }, limited.ctx));
+  if (limited.calls.length === 3 && capped.length === 150 && boardTruncation(capped)?.reason === 'entry-limit' && capWarnings.length === 1 && /Tes partly read \(entry-limit/.test(capWarnings[0])) {
+    pass('fetch() treats an entry max_pages as a reported partial read (entry-limit)');
+  } else fail(`entry limit: ${limited.calls.length} requests, ${capped.length} jobs, warnings=${JSON.stringify(capWarnings)}`);
 
   const midError = Object.assign(new Error('HTTP 503'), { status: 503 });
   const failing = pagedCtx([fullPage(1, 5), midError]);
   const { result: partial, errors: partialWarnings } = await captureConsoleErrors(() => tes.fetch(entry, failing.ctx));
-  if (partial.length === 50 && partial.tesTruncated === true && partialWarnings.some((w) => /truncated at page 2 \(50 jobs kept\): HTTP 503/.test(w))
-      && !partialWarnings.some((w) => /raise max_pages/.test(w))) {
-    pass('fetch() keeps page 1 when page 2 fails, warns and tags truncated, and does not blame max_pages');
+  if (partial.length === 50 && boardTruncation(partial)?.reason === 'fetch-error' && partialWarnings.some((w) => /truncated at page 2 \(50 jobs kept\): HTTP 503/.test(w))
+      && !partialWarnings.some((w) => /entry-limit/.test(w))) {
+    pass('fetch() keeps page 1 when page 2 fails, warns and reports fetch-error, and does not blame an entry limit');
   } else fail(`page-2 failure: ${partial.length} jobs, warnings=${JSON.stringify(partialWarnings)}`);
   const odd = pagedCtx([fullPage(1, 5), { unexpected: true }]);
   const { result: oddJobs, errors: oddWarnings } = await captureConsoleErrors(() => tes.fetch(entry, odd.ctx));
-  if (oddJobs.length === 50 && oddJobs.tesTruncated === true && oddWarnings.some((w) => /truncated at page 2 .*unexpected search response/.test(w))) {
+  if (oddJobs.length === 50 && boardTruncation(oddJobs)?.reason === 'fetch-error' && oddWarnings.some((w) => /truncated at page 2 .*unexpected search response/.test(w))) {
     pass('fetch() keeps the pages read when a later page is not the documented envelope');
   } else fail(`unrecognised page 2: ${oddJobs.length} jobs, warnings=${JSON.stringify(oddWarnings)}`);
 
   // ── the health probe (verify-portals, ctx.maxPages: 1) ─────────────────────
   const probe = pagedCtx([fullPage(1, 114), fullPage(51, 114)], { maxPages: 1 });
   const { result: probed, errors: probeWarnings } = await captureConsoleErrors(() => tes.fetch(entry, probe.ctx));
-  if (probe.calls.length === 1 && probed.length === 50 && probe.ctx.sleeps === 0 && probeWarnings.length === 0 && probed.tesTruncated === undefined) {
+  if (probe.calls.length === 1 && probed.length === 50 && probe.ctx.sleeps === 0 && probeWarnings.length === 0 && !boardTruncation(probed)) {
     pass('fetch() makes exactly one list request under ctx.maxPages: 1, with no cap warning');
   } else fail(`probe: ${probe.calls.length} requests, ${probed.length} jobs, warnings=${JSON.stringify(probeWarnings)}`);
   class BudgetReached extends Error {}

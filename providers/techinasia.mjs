@@ -31,7 +31,7 @@
 // supported — this is a job board aggregator, not a company ATS.
 //
 // Portal entry fields (all optional except `provider`):
-//   maxPages            — page cap (default 5, 1000 rows per page)
+//   max_pages           — optional explicit sample (1000 rows per page), reported as partial
 //   techinasia.appId    — override the discovered Algolia app id
 //   techinasia.apiKey   — override the discovered Algolia client search key
 //
@@ -61,9 +61,9 @@
 // so the posting day does not shift with the scanning machine's timezone.
 
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { aliasLimits, paginate, reportWalks, contentlessPage } from './_paginate.mjs';
 
 const SITE_ORIGIN = 'https://www.techinasia.com';
 const SEARCH_PAGE_URL = `${SITE_ORIGIN}/jobs/search`;
@@ -72,8 +72,13 @@ const INDEX = 'job_postings';
 // Algolia's per-request ceiling. The whole board (300 rows live) arrives in one
 // request at this size, so pagination only matters if it grows past 1000.
 const HITS_PER_PAGE = 1000;
-const DEFAULT_MAX_PAGES = 5;
-const MAX_PAGES_CAP = 50;
+// The walk ends only on proof the index is done (providers/_paginate.mjs): an
+// empty page, a page of hits already seen, or a short page that nbPages agrees
+// is the last. nbPages alone never ends it (Algolia clamps it to the index's
+// paginationLimitedTo window), and a short page alone does not either (an index
+// may serve fewer than HITS_PER_PAGE). An empty page while nbHits reports more
+// than was read is Algolia refusing to page past its window: reported as a
+// 'source-window' partial read, never returned as a whole board.
 // Applied to pages past the first only. Today the whole board fits in one
 // request, so this exists for the day it has grown past HITS_PER_PAGE rather
 // than for the 300 postings measured live.
@@ -292,19 +297,6 @@ function resolveCredentialOverride(entry, key) {
   return typeof v === 'string' && v.trim() ? v.trim() : '';
 }
 
-/**
- * Resolve the page cap. `max_pages` is the canonical portals.yml key; `maxPages`
- * is accepted so a camelCase entry is not silently ignored.
- */
-function resolveMaxPages(entry) {
-  const raw = Number.isInteger(entry?.max_pages) && entry.max_pages > 0
-    ? entry.max_pages
-    : Number.isInteger(entry?.maxPages) && entry.maxPages > 0
-      ? entry.maxPages
-      : DEFAULT_MAX_PAGES;
-  return Math.min(raw, MAX_PAGES_CAP);
-}
-
 /** @type {Provider} */
 export default {
   id: 'techinasia',
@@ -341,36 +333,27 @@ export default {
     }
     const endpoint = algoliaEndpoint(appId, apiKey);
 
-    // `max_pages` on the entry is the user's setting; `ctx.maxPages` is a
-    // caller-side bound (verify-portals' health probe passes 1). Reading only the
-    // latter would ignore the configuration entirely; reading only the former
-    // would walk a liveness probe across the whole board.
-    const entryMaxPages = resolveMaxPages(entry);
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const maxPages = Math.min(entryMaxPages, probing ? ctx.maxPages : Infinity);
+    // ctx.maxPages (verify-portals' health probe) and an entry max_pages are read
+    // by paginate(); the legacy entry key maxPages stays an alias of max_pages.
     const fallbackCompany = typeof entry?.name === 'string' ? entry.name : '';
 
     const out = [];
     const seen = new Set();
     // Every hit is collected before any is normalized: deciding whether a link
     // belongs to one posting or to a batch of them needs the whole board in hand.
-    const hits = [];
-    // Set only when the entry/DEFAULT cap stopped the walk while Algolia still
-    // reported more pages. Never set by a ctx.maxPages cap nor by a fetch error,
-    // so the advice to raise `max_pages` cannot misfire.
-    let truncated = false;
-    // Set when a later page failed and the walk kept what it had.
-    let fetchFailed = false;
+    let read = 0;
+    const hitId = (/** @type {any} */ hit) => (typeof hit?.id === 'string' && hit.id ? `id:${hit.id}` : typeof hit?.objectID === 'string' && hit.objectID ? `id:${hit.objectID}` : null);
+    const walk = await paginate(ctx, aliasLimits(entry, { pages: entry?.maxPages }), {
+      start: 0,
+      idOf: (/** @type {any} */ hit) => hitId(hit) ?? `#${JSON.stringify(hit)}`,
+      rowId: hitId,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page, index) => {
 
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
-      const body = JSON.stringify({
-        requests: [{ indexName: INDEX, params: `query=&hitsPerPage=${HITS_PER_PAGE}&page=${page}` }],
-      });
-      let json;
-      try {
-        json = /** @type {any} */ (
+        const body = JSON.stringify({
+          requests: [{ indexName: INDEX, params: `query=&hitsPerPage=${HITS_PER_PAGE}&page=${page}` }],
+        });
+        const json = /** @type {any} */ (
           await fetchJsonWithRetry(ctx, endpoint, {
             method: 'POST',
             // The site sends this content-type with a JSON body; matching it keeps
@@ -384,51 +367,42 @@ export default {
             redirect: 'error',
           })
         );
-      } catch (err) {
-        // A probe must see a ctx.fetch* rejection unwrapped, or verify-portals
-        // reads its own request-budget cut-off as a broken board. In a real scan
-        // the recall-first call is to keep the pages already collected.
-        if (probing) throw err;
-        // A first-page failure means the board itself is unreachable or has
-        // changed shape: fail loud rather than report a quiet empty board, which
-        // is indistinguishable from a healthy quiet one. A later page keeps what
-        // was already collected.
-        if (page === 0) throw err;
-        console.warn(`techinasia: page ${page} failed after retries — ${err.message}`);
-        fetchFailed = true;
-        break;
-      }
 
-      // The guide's empty-body branch: a contentless answer is an empty board,
-      // while an envelope carrying unexpected keys is a shape change.
-      if (json == null) break;
-      if (Object.keys(json).length === 0) break;
-      if (!Object.hasOwn(json, 'results')) {
-        throw new Error(
-          `techinasia: unexpected Algolia response on page ${page} — got keys: [${Object.keys(json).join(', ')}]`,
-        );
-      }
-      const result = Array.isArray(json.results) ? json.results[0] : null;
-      if (!result) break; // `results: []` means the index answered with nothing
-      if (!Array.isArray(result.hits)) {
-        throw new Error(
-          `techinasia: unexpected Algolia response on page ${page} — expected results[0].hits, got keys: [${Object.keys(result).join(', ')}]`,
-        );
-      }
-
-      hits.push(...result.hits);
-
-      const nbPages = Number.isFinite(result.nbPages) ? result.nbPages : 1;
-      if (result.hits.length === 0 || page + 1 >= nbPages) break;
-      // Reached the last permitted page with more pages still reported.
-      if (page === maxPages - 1) truncated = true;
+        // The guide's empty-body branch: a contentless answer is an empty board,
+        // while an envelope carrying unexpected keys is a shape change.
+        // Only as the first answer: after a page of hits it is a failed page.
+        if (json == null || Object.keys(json).length === 0) return contentlessPage(index);
+        if (!Object.hasOwn(json, 'results')) {
+          throw new Error(
+            `techinasia: unexpected Algolia response on page ${page} — got keys: [${Object.keys(json).join(', ')}]`,
+          );
+        }
+        const result = Array.isArray(json.results) ? json.results[0] : null;
+        if (!result) return contentlessPage(index); // `results: []` means the index answered with nothing
+        if (!Array.isArray(result.hits)) {
+          throw new Error(
+            `techinasia: unexpected Algolia response on page ${page} — expected results[0].hits, got keys: [${Object.keys(result).join(', ')}]`,
+          );
+        }
+        const nbHits = Number.isFinite(result.nbHits) ? result.nbHits : null;
+        if (result.hits.length === 0 && page > 0 && nbHits !== null && nbHits > read) {
+          throw Object.assign(
+            new Error(`techinasia: Algolia served no hits on page ${page} while nbHits reports ${nbHits} (${read} read)`),
+            { walkReason: 'source-window' },
+          );
+        }
+        read += result.hits.length;
+        const perPage = Number.isInteger(result.hitsPerPage) && result.hitsPerPage > 0 ? result.hitsPerPage : HITS_PER_PAGE;
+        const nbPages = Number.isFinite(result.nbPages) ? result.nbPages : 0;
+        const last = result.hits.length < perPage && page + 1 >= nbPages;
+        return { items: result.hits, rows: result.hits, total: nbHits, next: last ? null : page + 1 };
+      },
+    });
+    if (walk.error && !(/** @type {any} */ (walk.error)?.walkReason)) {
+      const message = walk.error instanceof Error ? walk.error.message : String(walk.error);
+      console.warn(`techinasia: page ${walk.pages} failed after retries — ${message}`);
     }
-
-    if (truncated && !probing) {
-      console.warn(
-        `techinasia: stopped at max_pages=${entryMaxPages} with more pages on the board — raise max_pages to walk further`,
-      );
-    }
+    const hits = walk.items;
 
     // Links appearing on more than one posting are not a single posting's path.
     const linkCounts = new Map();
@@ -445,11 +419,8 @@ export default {
       out.push(normalized);
     }
 
-    // Both cuts mark the result too, so scan.mjs logs the board partial instead
-    // of reachable (lib/board-truncation.mjs). Never while probing, like the
-    // warning.
-    if (truncated && !probing) markTruncated(out, 'page-cap', { fetched: out.length });
-    if (fetchFailed) markTruncated(out, 'fetch-error', { fetched: out.length });
-    return out;
+    // A partial walk marks the result too, so scan.mjs logs the board partial
+    // instead of reachable (lib/board-truncation.mjs).
+    return reportWalks(out, 'techinasia', entry?.name, [walk.truncated]);
   },
 };

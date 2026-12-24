@@ -127,29 +127,57 @@ await check('pagination walks full pages until a short one, pacing between pages
   assert.ok(ctx.sleeps > 0);
 });
 
-await check('the provider ceiling stops the walk and marks it truncated even when the source claims more', async () => {
-  const ctx = stubCtx((url) => page(full(Number(new URL(url).searchParams.get('offset'))), 999999));
-  const warn = console.warn;
+await check('a board far past the old 20/100-page caps is read whole and ends on its short last page', async () => {
+  const TOTAL = 5050;
+  const ctx = stubCtx((url) => {
+    const off = Number(new URL(url).searchParams.get('offset'));
+    return page(Array.from({ length: Math.max(0, Math.min(100, TOTAL - off)) }, (_, i) => advert(off + i)), TOTAL);
+  });
+  const err = console.error;
   const warned = [];
-  console.warn = (m) => warned.push(String(m));
+  console.error = (m) => warned.push(String(m));
+  let jobs;
+  try {
+    jobs = await traffit.fetch(entry, ctx);
+  } finally {
+    console.error = err;
+  }
+  assert.equal(jobs.length, TOTAL);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, TOTAL);
+  assert.equal(ctx.calls.length, 51);
+  assert.equal(jobs.truncated, undefined);
+  assert.equal(warned.length, 0);
+});
+
+await check('an exact-multiple board ends on the empty page past it; a server ignoring offset ends on no new adverts', async () => {
+  const exact = stubCtx((url) => {
+    const off = Number(new URL(url).searchParams.get('offset'));
+    return page(off < 300 ? full(off) : []);
+  });
+  assert.equal((await traffit.fetch(entry, exact)).length, 300);
+  assert.equal(exact.calls.length, 4);
+  const loop = stubCtx(() => page(full(0)));
+  const jobs = await traffit.fetch(entry, loop);
+  assert.equal(jobs.length, 100);
+  assert.equal(loop.calls.length, 2);
+  assert.equal(jobs.truncated, undefined);
+});
+
+await check('entry max_pages is an explicit sample, reported as a partial read (entry-limit)', async () => {
+  const ctx = stubCtx((url) => page(full(Number(new URL(url).searchParams.get('offset'))), 999999));
+  const err = console.error;
+  const warned = [];
+  console.error = (m) => warned.push(String(m));
   let jobs;
   try {
     jobs = await traffit.fetch({ ...entry, max_pages: 3 }, ctx);
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
   assert.equal(ctx.calls.length, 3);
   assert.equal(jobs.length, 300);
-  assert.equal(jobs.truncated.reason, 'page-cap');
-  assert.ok(warned.some((m) => /raise max_pages/.test(m)));
-  const big = stubCtx((url) => page(full(Number(new URL(url).searchParams.get('offset')))));
-  console.warn = () => {};
-  try {
-    await traffit.fetch({ ...entry, max_pages: 100000 }, big);
-  } finally {
-    console.warn = warn;
-  }
-  assert.equal(big.calls.length, 100, 'MAX_PAGES_CAP');
+  assert.equal(jobs.truncated.reason, 'entry-limit');
+  assert.ok(warned.some((m) => /Acme partly read \(entry-limit/.test(m)));
 });
 
 await check('probe: ctx.maxPages stops at one request, unmarked, and a rejection propagates unwrapped', async () => {
@@ -168,17 +196,37 @@ await check('a failure on page two keeps page one, marks fetch-error and does no
   const boom = Object.assign(new Error('gone'), { status: 404 });
   const ctx = stubCtx((url) => { if (url.endsWith('offset=0')) return page(full(0)); throw boom; });
   const warn = console.warn;
+  const err = console.error;
   const warned = [];
   console.warn = (m) => warned.push(String(m));
+  console.error = (m) => warned.push(String(m));
   let jobs;
   try {
     jobs = await traffit.fetch(entry, ctx);
   } finally {
     console.warn = warn;
+    console.error = err;
   }
   assert.equal(jobs.length, 100);
   assert.equal(jobs.truncated.reason, 'fetch-error');
   assert.equal(warned.some((m) => /raise max_pages/.test(m)), false);
+});
+
+await check('a row with no advert id or url cannot collide with a real advert id (PRRT_kwDOR50T8s7FbUoA)', async () => {
+  // Page 1 carries advert 1100 among others; page 2 repeats 99 adverts and
+  // adds one unidentifiable row. The old position fallback keyed that row as
+  // "100", the same key as advertId 100, and the walk ended as no-new-ids.
+  const p1 = Array.from({ length: 100 }, (_, i) => advert(i, { advertId: i === 0 ? 100 : 1000 + i }));
+  const p2 = [{ title: 'no id, no url' }, ...p1.slice(1)];
+  const ctx = stubCtx((url) => {
+    const offset = Number(new URL(url).searchParams.get('offset'));
+    if (offset === 0) return page(p1);
+    if (offset === 100) return page(p2);
+    return page([advert(500)]);
+  });
+  const jobs = await traffit.fetch(entry, ctx);
+  assert.equal(ctx.calls.length, 3, 'offset 200 must be requested');
+  assert.ok(jobs.some((j) => /hash500/.test(j.url)));
 });
 
 await check('a failure on page one is thrown', async () => {

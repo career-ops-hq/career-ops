@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — thehub');
 
@@ -161,57 +162,65 @@ try {
     fail(`thehub.fetch() externalId = ${JSON.stringify({ first: paged[0]?.externalId, last: paged[16]?.externalId })}`);
   }
 
-  // Stops at the reported total pages even when every page is full.
+  // A reported `pages` count is not proof of the end: a full page keeps the
+  // walk going, and only a short page ends it (PRRT_kwDOR50T8s7FbUn4).
   const fullReq = [];
-  const fullPage = (page) => ({ jobs: { docs: Array.from({ length: 15 }, (_, i) => mk(page * 100 + i)), page, pages: 2, limit: 15 } });
-  await thehub.fetch(
-    { name: 'The Hub', max_pages: 10 },
+  const fullPage = (page) => ({ jobs: { docs: Array.from({ length: page <= 3 ? 15 : 4 }, (_, i) => mk(page * 100 + i)), page, pages: 1, limit: 15 } });
+  const pastPages = await thehub.fetch(
+    { name: 'The Hub' },
     { fetchJson: async (url) => { const p = Number(new URL(url).searchParams.get('page')); fullReq.push(p); return fullPage(p); } },
   );
-  if (fullReq.length === 2 && fullReq[0] === 1 && fullReq[1] === 2) {
-    pass('thehub.fetch() stops at the reported total pages (pages:2) even with a higher max_pages');
+  if (fullReq.join(',') === '1,2,3,4' && pastPages.length === 49) {
+    pass('thehub.fetch() keeps walking past a reported pages:1 while pages are full, ending on the short page');
   } else {
     fail(`thehub.fetch() pages-stop requested ${JSON.stringify(fullReq)}`);
   }
 
-  // max_pages cap: only the first page is requested.
+  // entry max_pages: an explicit sample, reported as a partial read (entry-limit).
   const capReq = [];
-  await thehub.fetch(
+  const capErrs = [];
+  const origCapErr = console.error;
+  console.error = (...a) => capErrs.push(a.join(' '));
+  const capJobs = await thehub.fetch(
     { name: 'The Hub', max_pages: 1 },
     { fetchJson: async (url) => { capReq.push(url); return { jobs: { docs: Array.from({ length: 15 }, (_, i) => mk(i)), page: 1, pages: 67, limit: 15 } }; } },
   );
-  if (capReq.length === 1 && capReq[0] === 'https://thehub.io/api/v2/jobsandfeatured?page=1&countryCode=EU') {
-    pass('thehub.fetch() honors max_pages (stops at the cap even on a full page)');
+  console.error = origCapErr;
+  if (capReq.length === 1 && capReq[0] === 'https://thehub.io/api/v2/jobsandfeatured?page=1&countryCode=EU'
+    && boardTruncation(capJobs)?.reason === 'entry-limit' && capErrs.some((m) => /thehub: The Hub partly read \(entry-limit/.test(m))) {
+    pass('thehub.fetch() honors entry max_pages as a reported partial read (entry-limit)');
   } else {
     fail(`thehub.fetch() max_pages:1 requested ${JSON.stringify(capReq)}`);
   }
 
-  // A full page with a large `pages` (so neither short-stop nor pages-stop fires)
-  // lets us assert the implicit default cap and the hard cap purely on page count.
-  const fullDeepPage = (page) => ({ jobs: { docs: Array.from({ length: 15 }, (_, i) => mk(page * 100 + i)), page, pages: 999, limit: 15 } });
-
-  // Default max_pages (no override) → exactly 3 pages.
-  const defReq = [];
-  await thehub.fetch(
-    { name: 'The Hub' },
-    { fetchJson: async (url) => { defReq.push(Number(new URL(url).searchParams.get('page'))); return fullDeepPage(defReq.length); } },
-  );
-  if (defReq.length === 3 && defReq[0] === 1 && defReq[2] === 3) {
-    pass('thehub.fetch() defaults to 3 pages when max_pages is not set');
-  } else {
-    fail(`thehub.fetch() default-cap requested ${JSON.stringify(defReq)} (expected pages 1..3)`);
-  }
-
-  // max_pages above the hard cap → clamped to 67 pages.
-  const cap67Req = [];
-  await thehub.fetch(
-    { name: 'The Hub', max_pages: 1000 },
-    { fetchJson: async (url) => { cap67Req.push(Number(new URL(url).searchParams.get('page'))); return fullDeepPage(cap67Req.length); } },
-  );
-  if (cap67Req.length === 67 && cap67Req[0] === 1 && cap67Req[66] === 67) {
-    pass('thehub.fetch() clamps max_pages to the hard cap of 67');
-  } else {
-    fail(`thehub.fetch() hard-cap requested ${cap67Req.length} pages (expected 67)`);
+  // No page cap (the old default read 3 pages = 45 jobs, 67 pages at most): a
+  // 5,000-job feed (334 pages) is read whole, ending on its reported `pages`.
+  {
+    const TOTAL = 5000, PAGES = Math.ceil(TOTAL / 15);
+    const reqs = [];
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    const big = (url) => {
+      const p = Number(new URL(url).searchParams.get('page'));
+      const n = Math.max(0, Math.min(15, TOTAL - (p - 1) * 15));
+      return { jobs: { docs: Array.from({ length: n }, (_, i) => mk((p - 1) * 15 + i)), page: p, pages: PAGES, total: TOTAL, limit: 15 } };
+    };
+    try {
+      const all = await thehub.fetch({ name: 'The Hub' }, { fetchJson: async (url) => { reqs.push(url); return big(url); } });
+      if (all.length === TOTAL && new Set(all.map((j) => j.url)).size === TOTAL && reqs.length === PAGES && !boardTruncation(all) && errs.length === 0) {
+        pass('thehub.fetch() reads a 5,000-job feed (334 pages, past the old 67-page ceiling) whole, unreported');
+      } else {
+        fail(`thehub.fetch() big feed: ${all.length} jobs, ${reqs.length} requests, errs ${JSON.stringify(errs)}`);
+      }
+      // A probe (ctx.maxPages: 1) reads one page, silently.
+      reqs.length = 0;
+      const probe = await thehub.fetch({ name: 'The Hub' }, { maxPages: 1, fetchJson: async (url) => { reqs.push(url); return big(url); } });
+      if (reqs.length === 1 && probe.length === 15 && !boardTruncation(probe) && errs.length === 0) pass('thehub.fetch() probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`thehub.fetch() probe: ${reqs.length} requests, ${probe.length} jobs, errs ${JSON.stringify(errs)}`);
+    } finally {
+      console.error = origErr;
+    }
   }
 
   // unexpected API response → throws.

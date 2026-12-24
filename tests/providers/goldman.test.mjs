@@ -166,18 +166,29 @@ try {
   const exact = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, boardCtx(300, exactCalls)));
   if (exact.result.length === 300 && exactCalls.length === 4 && !exact.result.truncated) pass('goldman.fetch() ends an exact-multiple board on its empty page');
   else fail(`exact board: ${exact.result.length} in ${exactCalls.length} calls`);
-  const capCalls = [];
-  const capped = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, boardCtx(50000, capCalls)));
-  if (capCalls.length === 20 && capped.result.length === 2000 && capped.result.truncated?.reason === 'page-cap'
-      && capped.result.truncated?.total === 50000 && capped.lines.length === 1 && capped.lines[0].includes('raise max_pages')) {
-    pass('goldman.fetch() stops at DEFAULT_MAX_PAGES even when totalCount reports more, and marks the board page-cap');
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs).
+  // The old default stopped every board at 20 pages (2,000 roles), marked page-cap.
+  // (a) A 6,000-role board (3x the old cap) is read whole, unmarked.
+  const bigCalls = [];
+  const big = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, boardCtx(6000, bigCalls)));
+  if (bigCalls.length === 61 && big.result.length === 6000 && new Set(big.result.map((j) => j.url)).size === 6000
+      && !big.result.truncated && big.lines.length === 0) {
+    pass('goldman.fetch() reads a 6,000-role board whole (61 requests, ends on the empty page), no cap, unmarked');
   } else {
-    fail(`cap: ${capCalls.length} calls, ${capped.result.length} roles, ${JSON.stringify(capped.result.truncated)}, ${JSON.stringify(capped.lines)}`);
+    fail(`big board: ${bigCalls.length} calls, ${big.result.length} roles, ${JSON.stringify(big.result.truncated)}, ${JSON.stringify(big.lines)}`);
   }
+  if (provider.resolveMaxPages === undefined && (await import(pathToFileURL(join(ROOT, 'providers/goldman.mjs')).href)).resolveMaxPages === undefined) {
+    pass('goldman exports no page-cap resolver (resolveMaxPages is gone)');
+  } else fail('goldman still exports resolveMaxPages');
+  // (c) An entry's max_pages is an explicit sample: honoured and reported (entry-limit).
   const optCalls = [];
-  await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE, max_pages: 5000 }, boardCtx(50000, optCalls)));
-  if (optCalls.length === 100) pass('goldman max_pages is clamped to the hard ceiling');
-  else fail(`max_pages ceiling: ${optCalls.length} calls`);
+  const opt = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE, max_pages: 3 }, boardCtx(50000, optCalls)));
+  if (optCalls.length === 3 && opt.result.length === 300 && opt.result.truncated?.reason === 'entry-limit'
+      && opt.result.truncated?.total === 50000 && opt.lines.length === 1 && /Acme partly read \(entry-limit, 300 of 50000\)/.test(opt.lines[0])) {
+    pass('goldman entry max_pages is a reported entry-limit partial read, never a silent one');
+  } else {
+    fail(`entry max_pages: ${optCalls.length} calls, ${opt.result.length} roles, ${JSON.stringify(opt.result.truncated)}, ${JSON.stringify(opt.lines)}`);
+  }
   // totalCount understating the board never ends the walk early.
   const underCalls = [];
   const underCtx = boardCtx(450, underCalls);
@@ -211,7 +222,7 @@ try {
   if (stop instanceof ProbeStop) pass('goldman.fetch() propagates a ctx.fetchJson rejection unwrapped during a probe');
   else fail(`probe rejection = ${stop}`);
 
-  // ── transient failure mid-walk: retried, then loud ──
+  // ── transient failure mid-walk: retried, then kept partial ──
   let attempts = 0;
   const flaky = boardCtx(936, []);
   const okFetch = flaky.fetchJson;
@@ -224,8 +235,8 @@ try {
   const flakyRun = await quiet(async () => {
     try { return await provider.fetch({ name: 'Acme', careers_url: SITE }, flaky); } catch (e) { flakyErr = e; return null; }
   });
-  if (flakyErr && attempts > 1 && !flakyRun.lines.some((l) => l.includes('raise max_pages'))) {
-    pass('goldman.fetch() retries a 503 mid-walk, then fails loud without the "raise max_pages" warning');
+  if (!flakyErr && attempts > 1 && flakyRun.result?.length > 0 && flakyRun.result?.truncated?.reason === 'fetch-error' && !flakyRun.lines.some((l) => l.includes('max_pages'))) {
+    pass('goldman.fetch() retries a 503 mid-walk, then keeps the pages read, reported partial (fetch-error), without the "raise max_pages" warning');
   } else {
     fail(`mid-walk 503: err=${flakyErr}, attempts=${attempts}, lines=${JSON.stringify(flakyRun.lines)}`);
   }

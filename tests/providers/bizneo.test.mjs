@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — bizneo');
 
@@ -41,6 +42,8 @@ check(bizneo.id === 'bizneo', 'id is "bizneo"');
 check(bizneo.detect === undefined, 'no detect(): custom domains are reached with an explicit provider');
 
 // ── parser ──
+const quiet = async (fn) => { const o = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = o; } };
+
 {
   const { jobs, cards } = parseListingPage(PAGE1, 'empleo.acme.example.com', 'Acme');
   check(cards === 4 && jobs.length === 4, 'parses every card');
@@ -109,35 +112,43 @@ const U = 'https://empleo.acme.example.com/jobs';
 }
 
 {
-  // The walk is bounded by the provider's own ceiling, whatever the source serves.
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs): the
+  // old code stopped silently at 30 pages (max_pages clamped to 100).
   const log = [];
-  const endless = { fetchText: async (url) => { log.push(url); const n = Number(new URL(url).searchParams.get('page') || 1); return page([card(`job-${n}`, `Job ${n}`, ['Madrid'])]); }, sleep: async () => {} };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let jobs, huge;
+  // PAGES pages of 10 cards each, then a page with no cards.
+  const board = (PAGES) => ({
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      if (n > PAGES) return page([]);
+      return page(Array.from({ length: 10 }, (_, i) => card(`job-${n}-${i}`, `Job ${n}-${i}`, ['Madrid'])));
+    },
+    sleep: async () => {},
+  });
+  const errs = []; const err0 = console.error; console.error = (...a) => errs.push(a.join(' '));
   try {
-    jobs = await bizneo.fetch({ ...entry, max_pages: 3 }, endless);
-    var logAfterFirst = log.length;
+    const big = await bizneo.fetch(entry, board(300));
+    check(big.length === 3000 && new Set(big.map((j) => j.url)).size === 3000 && log.length === 301 && !boardTruncation(big) && errs.length === 0, 'a 300-page board (3x the old 100-page ceiling) is read whole, ending on the empty page past it');
     log.length = 0;
-    huge = await bizneo.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally {
-    console.warn = warn;
-  }
-  check(logAfterFirst === 3 && jobs.length === 3, 'entry max_pages stops the walk');
-  check(jobs.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 100 && huge.length === 100, 'max_pages is clamped to the hard ceiling (100)');
-  log.length = 0;
-  const probe = await bizneo.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+    const three = await bizneo.fetch({ ...entry, max_pages: 3 }, board(300));
+    const t = boardTruncation(three);
+    check(log.length === 3 && three.length === 30 && t?.reason === 'entry-limit' && errs.length === 1 && /partly read \(entry-limit/.test(errs[0]), 'entry max_pages is a reported partial read (entry-limit), never a silent one');
+    log.length = 0; errs.length = 0;
+    const probe = await bizneo.fetch(entry, { ...board(300), maxPages: 1 });
+    check(log.length === 1 && probe.length === 10 && !boardTruncation(probe) && errs.length === 0, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+  } finally { console.error = err0; }
 }
 
 {
-  // A failure on page 2 propagates unwrapped (also what the health probe needs).
-  const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
+  // A failure on page 2 keeps page 1, reported partial (the probe's own error
+  // still propagates unwrapped: providers/_paginate.mjs).
+  const boom = Object.assign(new Error('HTTP 400'), { status: 400 });
   let err;
+  let got;
   try {
-    await bizneo.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return PAGE1; }, sleep: async () => {} });
+    got = await quiet(() => bizneo.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return PAGE1; }, sleep: async () => {} }));
   } catch (e) { err = e; }
-  check(err === boom, 'a failing later page fails loud, unwrapped');
+  check(err === undefined && got?.truncated?.reason === 'fetch-error' && got.length > 0, 'a failing later page keeps page 1, reported partial (fetch-error)');
 }
 
 // ── guards ──
@@ -180,8 +191,8 @@ const U = 'https://empleo.acme.example.com/jobs';
 
   // The same break on a later page fails too, not only on the first.
   err = undefined;
-  try { await bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, broken]]))); } catch (e) { err = e; }
-  check(err && /markup changed/.test(err.message) && /page=2/.test(err.message), 'cards present but none parsed on a later page throws');
+  let part = await quiet(() => bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, broken]]))));
+  check(part.length > 0 && part.truncated?.reason === 'malformed-page', 'cards present but none parsed on a later page: page 1 kept, reported malformed-page');
 
   // Posting links with no card at all: markup changed, not an empty board.
   const noCards = '<html><body class="career-site"><ul><li><a href="/jobs/some-role">Some role</a></li></ul></body></html>';
@@ -189,8 +200,8 @@ const U = 'https://empleo.acme.example.com/jobs';
   try { await bizneo.fetch(entry, makeCtx(new Map([[U, noCards]]))); } catch (e) { err = e; }
   check(err && /no job cards/.test(err.message), 'posting links with no cards throws');
   err = undefined;
-  try { await bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, noCards]]))); } catch (e) { err = e; }
-  check(err && /no job cards/.test(err.message), 'posting links with no cards on a later page throws');
+  part = await quiet(() => bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, noCards]]))));
+  check(part.length > 0 && part.truncated?.reason === 'malformed-page', 'posting links with no cards on a later page: reported malformed-page');
 
   err = undefined;
   try { await bizneo.fetch(entry, makeCtx(new Map([[U, '<html><body><h1>Maintenance</h1></body></html>']]))); } catch (e) { err = e; }
@@ -198,6 +209,6 @@ const U = 'https://empleo.acme.example.com/jobs';
 
   // A later page that is not a career site (200 error or maintenance page) is a broken read, not the end.
   err = undefined;
-  try { await bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, '<html><body><h1>Service unavailable</h1></body></html>']]))); } catch (e) { err = e; }
-  check(err && /does not look like a Bizneo career site/.test(err.message) && /page=2/.test(err.message), 'a later page that is not a career site throws');
+  part = await quiet(() => bizneo.fetch(entry, makeCtx(new Map([[U, PAGE1], [`${U}?page=2`, '<html><body><h1>Service unavailable</h1></body></html>']]))));
+  check(part.length > 0 && part.truncated?.reason === 'malformed-page', 'a later page that is not a career site: reported malformed-page, never the end');
 }

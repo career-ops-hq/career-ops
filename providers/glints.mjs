@@ -15,20 +15,22 @@
 //   api             — GraphQL endpoint URL (default: https://glints.com/api/v2-alc/graphql)
 //   searchKeywords  — Search keywords string (default: '')
 //   countryCode     — Two-letter country code (default: "ID" for Indonesia)
-//   pageSize        — Results per page (default: 30)
-//   maxPages        — Maximum pages (default: 3)
+//   pageSize        — Results per page (default: 30, at most 100)
+//   max_pages       — An explicit, reported sample of that many pages. Without
+//                     it the walk ends only on proof the search is done
+//                     (providers/_paginate.mjs): hasMore false, a short or
+//                     empty page, or a page of ids already seen.
 //   graphqlQuery    — Custom GraphQL query string. If not provided, the
 //                     built-in default query is used.
 
-import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { boundedPositiveInt } from './_config-utils.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { aliasLimits, paginate, reportWalks } from './_paginate.mjs';
 
 const DEFAULT_API = 'https://glints.com/api/v2-alc/graphql';
 const DEFAULT_COUNTRY = 'ID';
 const DEFAULT_PAGE_SIZE = 30;
-const DEFAULT_MAX_PAGES = 3;
 
 const ALLOWED_GLINTS_HOSTS = new Set([
   'glints.com',
@@ -219,17 +221,10 @@ export default {
     const keywords = entry.searchKeywords || '';
     const country = entry.countryCode || DEFAULT_COUNTRY;
     const pageSize = boundedPositiveInt(entry.pageSize, DEFAULT_PAGE_SIZE, 100);
-    const entryMaxPages = boundedPositiveInt(entry.max_pages ?? entry.maxPages, DEFAULT_MAX_PAGES, 500);
-    const probeLimit = Number(ctx?.maxPages);
-    const probeMaxPages = Number.isInteger(probeLimit) && probeLimit > 0 ? probeLimit : Infinity;
-    const maxPages = Math.min(entryMaxPages, probeMaxPages);
     const fallbackCompany = entry.name || '';
 
-    const allJobs = [];
-    // Why the walk stopped before the board's end, if it did; null otherwise.
-    let partialReason = null;
-
-    for (let page = 1; page <= maxPages; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const variables = {
         data: {
           SearchTerm: keywords,
@@ -244,45 +239,33 @@ export default {
       try {
         json = /** @type {any} */ (await graphqlPage(apiUrl, query, variables, ctx));
       } catch (err) {
-        if (page === 1) throw err;
-        console.error(`glints: page ${page} fetch failed — ${err.message}`);
-        partialReason = 'fetch-error';
-        break;
+        if (page > 1) console.error(`glints: page ${page} fetch failed — ${err.message}`);
+        throw err;
       }
 
       const jobsInPage = json?.data?.searchJobsV3?.jobsInPage;
       if (!Array.isArray(jobsInPage)) {
         if (page === 1) throw new Error(`glints: unexpected API response — ${JSON.stringify(json).slice(0, 200)}`);
-        console.error(`glints: page ${page} returned an unexpected response — keeping the ${allJobs.length} jobs read so far`);
-        partialReason = 'unrecognised-page';
-        break;
+        throw Object.assign(new Error(`glints: page ${page} returned an unexpected response`), {
+          walkReason: 'unrecognised-page',
+          walkDetail: `page ${page} returned an unexpected response; the jobs read before it are kept`,
+        });
       }
 
-      if (jobsInPage.length === 0) break;
-
+      const items = [];
       for (const item of jobsInPage) {
         const job = parseGlintsItem(item, baseUrl, fallbackCompany);
-        if (job) allJobs.push(job);
+        if (job) items.push(job);
       }
+      const last = json?.data?.searchJobsV3?.hasMore === false || jobsInPage.length < pageSize;
+      // Progress covers every row the API returned, kept or not.
+      return { rows: jobsInPage, items, next: last ? null : page + 1 };
+    };
 
-      // Stop if no more pages
-      if (json?.data?.searchJobsV3?.hasMore === false) break;
-      if (jobsInPage.length < pageSize) break;
-      if (page === maxPages) {
-        if (probeMaxPages > entryMaxPages) {
-          console.error(`  ⚠ glints: truncated at ${page * pageSize} postings — raise max_pages on this entry for complete coverage`);
-          partialReason ??= 'page-cap';
-        }
-        break;
-      }
-
-      // Rate-limit courtesy delay
-      await sleep(300, ctx);
-    }
-
-    // A partly read board says so in the return value, so scan.mjs logs it
-    // `partial` instead of `reachable` (lib/board-truncation.mjs).
-    if (partialReason) markTruncated(allJobs, partialReason, { fetched: allJobs.length });
-    return allJobs;
+    // A later page that fails keeps the pages read; the board is reported partial.
+    // `maxPages`, this provider's older spelling of `max_pages`, stays an explicit,
+    // reported sample (entry-limit); ctx.maxPages, the probe bound, is separate.
+    const walk = await paginate(ctx, aliasLimits(entry, { pages: entry.maxPages }), { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ item) => normalizeId(item?.id), delayMs: 300 });
+    return reportWalks(walk.items, 'glints', entry.name, [walk.truncated]);
   },
 };

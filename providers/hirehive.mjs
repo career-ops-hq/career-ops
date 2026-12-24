@@ -16,11 +16,11 @@
 // request.
 //
 // Pagination: the API pages with `page` / `page_size` (`page_size` accepts at
-// most 100). The walk stops when `meta.has_next_page` is false or a page holds
-// fewer items than `page_size`, and never goes past `max_pages` on the entry
-// (DEFAULT_MAX_PAGES when unset, MAX_PAGES_CAP at most) or `ctx.maxPages`.
-// A failed page fails the whole fetch, so a partial board never reads as a
-// complete one.
+// most 100). The walk ends only on proof the board is done
+// (providers/_paginate.mjs): `meta.has_next_page` false, a page holding fewer
+// items than `page_size`, an empty page, or a page of ids already seen. An
+// entry max_pages is an explicit, reported sample. A failed page fails the
+// whole fetch, so a partial board never reads as a complete one.
 //
 // Group boards: one tenant can list postings that live on other tenants of
 // the same group; `hosted_url` then names that other `*.hirehive.com` host,
@@ -38,10 +38,10 @@
 // array, which is an empty board. The vendor's own service hosts (see
 // VENDOR_LABELS) are not boards and are never claimed.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { hasWholeWord as containsWholeWord } from './_country.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 export const HIREHIVE_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.hirehive\.com$/;
 
@@ -51,8 +51,6 @@ export const HIREHIVE_HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.hirehive\.c
 const VENDOR_LABELS = new Set(['www', 'app', 'accounts', 'apply']);
 
 export const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 200;
 
 /**
@@ -86,13 +84,6 @@ export function resolveOrigin(entry) {
   if (parsed.protocol !== 'https:') return null;
   const tenant = hireHiveTenantOf(parsed.hostname);
   return tenant ? `https://${tenant}.hirehive.com` : null;
-}
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** @param {unknown} value */
@@ -230,22 +221,14 @@ export default {
     if (!origin) {
       throw new Error(`hirehive: no <tenant>.hirehive.com board in careers_url/api for ${entry?.name}`);
     }
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
-    const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), ctxMaxPages) : resolveMaxPages(entry);
-
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let stoppedAtCap = false;
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = `${origin}/api/v2/jobs?page=${page}&page_size=${PAGE_SIZE}`;
       let json;
       try {
         json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
       } catch (err) {
-        if (page === 1 && err?.status === 404) {
+        if (page === 1 && /** @type {any} */ (err)?.status === 404) {
           const gone = new Error(`hirehive: ${origin} answered 404 — no such HireHive tenant`);
           /** @type {any} */ (gone).status = 404;
           throw gone;
@@ -253,20 +236,18 @@ export default {
         throw err;
       }
       const parsed = parseHireHivePage(json, entry.name);
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (!parsed.hasNext || parsed.rawCount < PAGE_SIZE) break;
-      if (page === pagesToFetch && !probing) stoppedAtCap = true;
-    }
-    if (stoppedAtCap) {
-      console.warn(`hirehive: ${entry.name} has more than ${pagesToFetch * PAGE_SIZE} postings; raise max_pages on this entry`);
-      // The same stop marks the result, so scan.mjs logs the board partial
-      // instead of reachable (lib/board-truncation.mjs).
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      const total = Number.isFinite(json.meta?.total_items) ? json.meta.total_items : null;
+      // Progress covers every row the API returned, kept or not.
+      return { rows: json.items, items: parsed.jobs, next: !parsed.hasNext || parsed.rawCount < PAGE_SIZE ? null : page + 1, total };
+    };
+
+    // A failed later page keeps the pages already read, reported partial
+    // (fetch-error); a first page (the 404 tenant check) or a probe rethrows.
+    // Progress keys on the row's own id first: a blank hosted_url is not an id.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (r) => scalarId(r?.id) ?? scalarId(r?.hosted_url),
+    });
+    return reportWalks(walk.items, 'hirehive', entry.name, [walk.truncated]);
   },
 };

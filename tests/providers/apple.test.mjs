@@ -191,8 +191,8 @@ try {
       return hydration([row('9', 'Kept Role')], 1);
     });
     const jobs = await provider.fetch({ ...ENTRY, apple: { queries: ['alpha', 'beta'], teams: [] } }, ctx);
-    jobs.length === 1 && jobs[0].title === 'Kept Role' && calls.length >= 2
-      ? pass('apple.fetch() keeps other axes when one search fails during a scan')
+    jobs.length === 1 && jobs[0].title === 'Kept Role' && calls.length >= 2 && jobs.truncated?.reason === 'fetch-error'
+      ? pass('apple.fetch() keeps other axes when one search fails during a scan, and reports the board partly read')
       : fail(`apple scan recall: ${JSON.stringify(jobs)} in ${calls.length} requests`);
   }
 
@@ -207,30 +207,83 @@ try {
       : fail(`apple missing-blob error was ${JSON.stringify(msg)}`);
   }
 
-  // max_pages belongs on the ENTRY and is clamped, so one portals.yml line
-  // cannot start an unbounded walk against an endless board.
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // no page cap. The old default read 2 pages (40 postings) per search and
+  // clamped max_pages at 50; these boards are far bigger.
   {
-    const { ctx, calls } = recordingCtx(() => hydration(Array.from({ length: 20 }, (_, i) => row(String(i), `R${i}`)), 100000));
-    const capped = await provider.fetch({ ...ENTRY, max_pages: 3 }, ctx);
-    calls.length === 3
-      ? pass('apple.fetch() honours entry.max_pages against an endless board')
-      : fail(`apple max_pages=3 made ${calls.length} requests`);
-    capped.truncated?.reason === 'page-cap' && capped.truncated?.fetched === capped.length
-      ? pass('apple.fetch() marks a page-capped board with the canonical jobs.truncated flag')
-      : fail(`apple page-cap truncated flag: ${JSON.stringify(capped.truncated)}`);
-
-    const { ctx: cappedCtx, calls: cappedCalls } = recordingCtx(() => hydration(Array.from({ length: 20 }, (_, i) => row(String(i), `R${i}`)), 100000));
-    await provider.fetch({ ...ENTRY, max_pages: 9999 }, cappedCtx);
-    cappedCalls.length === 50
-      ? pass('apple.fetch() clamps an oversized max_pages to the hard ceiling (50)')
-      : fail(`apple max_pages=9999 made ${cappedCalls.length} requests, expected the 50-page cap`);
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const board = (TOTAL) => (call) => {
+      const page = Number(new URL(call.url).searchParams.get('page'));
+      const n = Math.max(0, Math.min(20, TOTAL - (page - 1) * 20));
+      return hydration(Array.from({ length: n }, (_, i) => row(String((page - 1) * 20 + i), `R${(page - 1) * 20 + i}`)), TOTAL);
+    };
+    const quiet = async (fn) => {
+      const logged = [];
+      const orig = console.error;
+      console.error = (...a) => logged.push(a.join(' '));
+      try { return { result: await fn(), logged }; } finally { console.error = orig; }
+    };
+    // 5,010 postings = 251 pages (125x the old default, 5x the old 50-page clamp), read whole.
+    let { ctx, calls } = recordingCtx(board(5010));
+    let { result: jobs, logged } = await quiet(() => provider.fetch(ENTRY, ctx));
+    jobs.length === 5010 && new Set(jobs.map((j) => j.url)).size === 5010 && calls.length === 251 && logged.length === 0 && !boardTruncation(jobs)
+      ? pass('apple.fetch() reads a 5,010-posting search whole (251 pages) and ends on the short page, silently')
+      : fail(`apple big board: ${jobs.length} jobs, ${calls.length} requests, logged ${JSON.stringify(logged)}, t=${JSON.stringify(boardTruncation(jobs))}`);
+    // An exact page multiple ends on the following empty page (one extra request).
+    ({ ctx, calls } = recordingCtx(board(5000)));
+    ({ result: jobs } = await quiet(() => provider.fetch(ENTRY, ctx)));
+    jobs.length === 5000 && calls.length === 251 && !boardTruncation(jobs)
+      ? pass('apple.fetch() reads an exact-page-multiple board whole, ending on the empty page')
+      : fail(`apple exact multiple: ${jobs.length} jobs, ${calls.length} requests`);
+    // A board that re-serves the same page forever ends on the page of seen postings,
+    // and is partial while Apple still reports more.
+    ({ ctx, calls } = recordingCtx(() => hydration(Array.from({ length: 20 }, (_, i) => row(String(i), `R${i}`)), 100000)));
+    ({ result: jobs } = await quiet(() => provider.fetch(ENTRY, ctx)));
+    jobs.length === 20 && calls.length === 2 && boardTruncation(jobs)?.reason === 'repeated-page'
+      ? pass('apple.fetch() ends a walk on a page of already-seen postings (an endless re-served page), reported partial')
+      : fail(`apple re-served page: ${jobs.length} jobs, ${calls.length} requests`);
+    // max_pages on the entry is an explicit sample: honoured and reported (entry-limit).
+    ({ ctx, calls } = recordingCtx(board(5010)));
+    ({ result: jobs, logged } = await quiet(() => provider.fetch({ ...ENTRY, max_pages: 3 }, ctx)));
+    const t = boardTruncation(jobs);
+    calls.length === 3 && jobs.length === 60 && t?.reason === 'entry-limit' && logged.some((l) => /Apple partly read \(entry-limit/.test(l))
+      ? pass('apple.fetch() entry max_pages is a reported partial read (entry-limit), never silent')
+      : fail(`apple entry max_pages: ${calls.length} requests, ${jobs.length} jobs, t=${JSON.stringify(t)}, logged ${JSON.stringify(logged)}`);
+    // A health probe (ctx.maxPages: 1) reads one page, silently.
+    ({ ctx, calls } = recordingCtx(board(5010)));
+    ({ result: jobs, logged } = await quiet(() => provider.fetch(ENTRY, { ...ctx, maxPages: 1 })));
+    calls.length === 1 && jobs.length === 20 && logged.length === 0 && !boardTruncation(jobs)
+      ? pass('apple.fetch() probe (ctx.maxPages: 1) is one request, silent, untagged')
+      : fail(`apple probe: ${calls.length} requests, ${jobs.length} jobs, logged ${JSON.stringify(logged)}`);
+    // A later page that fails keeps what was read and reports fetch-error.
+    ({ ctx, calls } = recordingCtx((call) => { if (new URL(call.url).searchParams.get('page') === '3') throw new Error('HTTP 500'); return board(5010)(call); }));
+    ({ result: jobs, logged } = await quiet(() => provider.fetch(ENTRY, ctx)));
+    jobs.length === 40 && boardTruncation(jobs)?.reason === 'fetch-error' && logged.some((l) => /stopped "corporate strategy" at page 3/.test(l))
+      ? pass('apple.fetch() keeps the pages read before a later-page failure and reports fetch-error')
+      : fail(`apple later-page failure: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, logged ${JSON.stringify(logged)}`);
+    // A changed page shape on a later page keeps what was read, named for what it is.
+    ({ ctx } = recordingCtx((call) => (call.n === 1 ? '<!doctype html><p>no blob</p>' : board(5010)(call))));
+    ({ result: jobs, logged } = await quiet(() => provider.fetch(ENTRY, ctx)));
+    jobs.length === 20 && boardTruncation(jobs)?.reason === 'malformed-page' && logged.some((l) => /hydration blob/.test(l))
+      ? pass('apple.fetch() keeps the pages read before a changed page shape and reports malformed-page')
+      : fail(`apple later-page shape change: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, logged ${JSON.stringify(logged)}`);
+    // Every axis failing on its first page is an outage, not an empty board.
+    ({ ctx } = recordingCtx(() => { throw new Error('HTTP 503'); }));
+    let msg = '';
+    await quiet(() => provider.fetch({ ...ENTRY, apple: { queries: ['a', 'b'], teams: [] } }, ctx).catch((e) => { msg = e.message; }));
+    msg === 'HTTP 503'
+      ? pass('apple.fetch() throws when every search fails on its first page')
+      : fail(`apple total outage: ${JSON.stringify(msg)}`);
   }
 
   // Pages after the first are paced through ctx.sleep.
   {
     let slept = 0;
-    const { ctx } = recordingCtx(() => hydration(Array.from({ length: 20 }, (_, i) => row(String(i), `R${i}`)), 100000), { sleep: async () => { slept++; } });
-    await provider.fetch({ ...ENTRY, max_pages: 3 }, ctx);
+    const { ctx } = recordingCtx((call) => {
+      const page = Number(new URL(call.url).searchParams.get('page'));
+      return hydration(Array.from({ length: page < 3 ? 20 : 5 }, (_, i) => row(`${page}-${i}`, `R${page}-${i}`)), 45);
+    }, { sleep: async () => { slept++; } });
+    await provider.fetch(ENTRY, ctx);
     slept === 2
       ? pass('apple.fetch() paces pages after the first (2 sleeps across 3 pages)')
       : fail(`apple paced ${slept} times across 3 pages`);
@@ -242,6 +295,17 @@ try {
   {
     const page = (search) => `<script>window.__staticRouterHydrationData = JSON.parse(${JSON.stringify(JSON.stringify({ loaderData: { search } }))});</script>`;
     const U = 'https://jobs.apple.com/en-us/search?page=1';
+    // A malformed id (an object) drops that row only; it never throws the page.
+    let odd;
+    try {
+      odd = mod.parseSearchPage(page({ searchResults: [
+        { id: { toString: null }, postingTitle: 'Bad id' },
+        { id: '200555', postingTitle: 'Analyst', locations: [] },
+      ], totalRecords: 2 }), U, 'Apple');
+    } catch (e) { odd = e; }
+    !(odd instanceof Error) && odd.jobs.length === 1 && odd.rows.length === 2
+      ? pass('apple.parseSearchPage() skips a row with a malformed id instead of throwing the page')
+      : fail(`apple malformed id: ${odd instanceof Error ? odd.message : JSON.stringify(odd)}`);
     const empty = mod.parseSearchPage(page({ searchResults: [], totalRecords: 0 }), U, 'Apple');
     empty.jobs.length === 0 && empty.rowCount === 0
       ? pass('apple.parseSearchPage() returns no jobs for a present-and-empty searchResults')

@@ -157,7 +157,8 @@ test('a first page of only "30+ Days Ago" rows still paginates under a wide --si
   const { ctx, offsets } = pagedCtx(pages, {});
   ctx.sinceMs = WIDE();
   await workday.fetch(entry, ctx);
-  assert.deepEqual(offsets, [0, 20]);
+  // Offset 40 is the empty page that proves the end: the total is not trusted.
+  assert.deepEqual(offsets, [0, 20, 40]);
 });
 
 test('inverse: a first page of only "30+ Days Ago" rows stops after page 0 when the --since window sits inside the bucket', async () => {
@@ -196,7 +197,8 @@ test('a first page made only of multi-location placeholders still paginates unde
   const { ctx, offsets } = pagedCtx(pages, {});
   ctx.sinceMs = WIDE();
   await workday.fetch(entry, ctx);
-  assert.deepEqual(offsets, [0, 20]);
+  // Offset 40 is the empty page that proves the end: the total is not trusted.
+  assert.deepEqual(offsets, [0, 20, 40]);
 });
 
 test('a date-only 404 is not reported as a removed placeholder', async () => {

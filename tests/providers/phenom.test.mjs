@@ -2,6 +2,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — phenom (Phenom People CareerConnect widgets API)');
 try {
@@ -102,13 +103,29 @@ try {
   } else {
     fail(`phenom fetch-error stop should not also warn about max_pages: ${JSON.stringify(partialWarnings)}`);
   }
-  if (partialWarnings.some(w => /truncated at page 2 of \d+ \(100 of 150 jobs\): network blip on page 2/.test(w))) {
+  if (partialWarnings.some(w => /page 2 failed \(100 of 150 jobs read\): network blip on page 2/.test(w))) {
     pass('phenom.fetch() warns (console.error) when a page fetch fails mid-pagination, instead of failing silently');
   } else {
     fail(`phenom fetch-error stop should log a truncation warning: ${JSON.stringify(partialWarnings)}`);
   }
-  if (partialJobs.phenomTruncated === true) pass('phenom.fetch() tags a fetch-error-truncated board phenomTruncated');
-  else fail(`phenom fetch-error board should carry phenomTruncated, got ${partialJobs.phenomTruncated}`);
+  const partialT = boardTruncation(partialJobs);
+  if (partialT?.reason === 'fetch-error' && partialT.fetched === 100 && partialT.total === 150) pass('phenom.fetch() reports a fetch-error board as a partial read (100 of 150)');
+  else fail(`phenom fetch-error board should be reported fetch-error, got ${JSON.stringify(partialT)}`);
+
+  // A later page answered with HTTP 200 and `{}` is a failed page, not the
+  // board's end; on page 1 the same answer fails the board (PRRT_kwDOR50T8s7FbTES).
+  {
+    let n = 0;
+    const malformedCtx = { sleep: async () => {}, fetchJson: async () => (n++ === 0 ? phPage(Array.from({ length: 100 }, (_, i) => `m${i}`)) : {}) };
+    const { result: mJobs } = await captureConsoleErrors(() => phenom.fetch({ name: 'ExampleCo', api: 'https://careers.exampleco.com' }, malformedCtx));
+    const mT = boardTruncation(mJobs);
+    if (mJobs.length === 100 && mT?.reason === 'malformed-page') pass('phenom.fetch() reads a later `{}` widget response as a failed page (partial), not the end');
+    else fail(`phenom later {} response: ${mJobs.length} jobs, t=${JSON.stringify(mT)}`);
+    let firstThrew = false;
+    try { await phenom.fetch({ name: 'ExampleCo', api: 'https://careers.exampleco.com' }, { sleep: async () => {}, fetchJson: async () => ({}) }); } catch { firstThrew = true; }
+    if (firstThrew) pass('phenom.fetch() fails a board whose first widget response is `{}` instead of reading it as empty');
+    else fail('phenom.fetch() read a first-page `{}` response as an empty board');
+  }
 
   // fetch — a page that fails once (transient) then succeeds is recovered by
   // fetchJsonWithRetry: no truncation, no warning, full board returned.
@@ -160,92 +177,88 @@ try {
     fail(`phenom fetch non-retryable error wrong: threw=${nonRetryableThrew} after ${nonRetryableCalls} calls`);
   }
 
-  // fetch() pagination cap — an inflated `totalHits` must not trigger
-  // unbounded requests (DEFAULT_MAX_PAGES = 20 in providers/phenom.mjs, i.e.
-  // 2,000 postings), and hitting the cap must be visible (console.error), not
-  // silent — real tenants (Allianz: ~1,900) sit close to this default, and a
-  // bigger one would previously have been silently truncated by the old
-  // fixed MAX_JOBS = 1000 cap.
-  let hugeCalls = 0;
-  const { result: hugeJobs, errors: hugeWarnings } = await captureConsoleErrors(() =>
-    phenom.fetch({ name: 'HugeCo', api: 'https://careers.hugeco.com' }, {
-      sleep: async () => {},
-      fetchJson: async () => { hugeCalls++; return { refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`${hugeCalls}-${i}`)) } } }; },
-    }));
-  if (hugeCalls === 20 && hugeJobs.length === 2000) {
-    pass('phenom.fetch() caps pagination at DEFAULT_MAX_PAGES despite an inflated totalHits');
+  // Pagination ends only on proof of the board's end, never on a count. The old
+  // provider stopped at 20 pages (2,000 postings) by default, 300 at most.
+  const board = (n, { totalHits = n } = {}) => {
+    const froms = [];
+    return {
+      froms,
+      ctx: {
+        sleep: async () => {},
+        fetchJson: async (_url, opts) => {
+          const from = JSON.parse(opts.body).from;
+          froms.push(from);
+          const len = Math.max(0, Math.min(100, n - from));
+          return { refineSearch: { status: 200, totalHits, data: { jobs: Array.from({ length: len }, (_, i) => mkJob(`b${from + i}`)) } } };
+        },
+      },
+    };
+  };
+  // (a) 6,050 postings over 61 pages (3x the old default): read whole, ends on the short page.
+  const big = board(6050);
+  const { result: bigJobs, errors: bigWarnings } = await captureConsoleErrors(() => phenom.fetch({ name: 'BigCo', api: 'https://careers.bigco.com' }, big.ctx));
+  if (bigJobs.length === 6050 && big.froms.length === 61 && new Set(bigJobs.map((j) => j.url)).size === 6050 && !boardTruncation(bigJobs) && bigWarnings.length === 0) {
+    pass('phenom.fetch() reads a 6,050-posting board whole (61 requests, not reported partial)');
   } else {
-    fail(`phenom fetch pagination cap: requests=${hugeCalls}, total=${hugeJobs.length} (expected 20/2000)`);
+    fail(`phenom big board: jobs=${bigJobs.length}, requests=${big.froms.length}, truncation=${JSON.stringify(boardTruncation(bigJobs))}, warnings=${JSON.stringify(bigWarnings)}`);
   }
-  if (hugeWarnings.some(w => /truncated at max_pages=\d+/.test(w))) {
-    pass('phenom.fetch() warns (console.error) when the cap truncates real results');
+  // A board that is an exact multiple of the page size ends on the empty page after it.
+  const exact = board(6000);
+  const { result: exactJobs } = await captureConsoleErrors(() => phenom.fetch({ name: 'ExactCo', api: 'https://careers.exactco.com' }, exact.ctx));
+  if (exactJobs.length === 6000 && exact.froms.length === 61 && !boardTruncation(exactJobs)) {
+    pass('phenom.fetch() ends an exact-multiple board on the empty page after it');
   } else {
-    fail(`phenom fetch cap: expected a truncation warning, got ${JSON.stringify(hugeWarnings)}`);
+    fail(`phenom exact-multiple board: jobs=${exactJobs.length}, requests=${exact.froms.length}`);
   }
-
-  // max_pages: 1 on the entry: a probe's one page is also the entry's last. It
-  // is still a probe, so nothing warns and the board is not tagged (#7180). A
-  // real scan of the same entry is still cut by its own cap.
-  const fullPhenomPage = async () => ({ refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`p-${i}`)) } } });
-  const oneEntry = { name: 'OneCo', api: 'https://careers.oneco.com', max_pages: 1 };
-  const { result: probedAtCap, errors: probeAtCapWarnings } = await captureConsoleErrors(() =>
-    phenom.fetch(oneEntry, { maxPages: 1, sleep: async () => {}, fetchJson: fullPhenomPage }));
-  if (!probeAtCapWarnings.some(w => /raise max_pages/.test(w)) && probedAtCap.phenomTruncated === undefined) {
-    pass('phenom.fetch() warns nothing and tags nothing for a probe on a max_pages: 1 entry');
+  // An inflated totalHits does not keep the walk going past the board's own end.
+  const inflated = board(250, { totalHits: 1_000_000 });
+  const { result: inflatedJobs } = await captureConsoleErrors(() => phenom.fetch({ name: 'InflCo', api: 'https://careers.inflco.com' }, inflated.ctx));
+  if (inflatedJobs.length === 250 && inflated.froms.join(',') === '0,100,200' && !boardTruncation(inflatedJobs)) {
+    pass('phenom.fetch() ignores an inflated totalHits and ends on the short page');
   } else {
-    fail(`phenom probe at max_pages: 1: phenomTruncated=${probedAtCap.phenomTruncated}, warnings ${JSON.stringify(probeAtCapWarnings)}`);
+    fail(`phenom inflated total: jobs=${inflatedJobs.length}, froms=${inflated.froms}`);
   }
-  const { result: scannedAtCap, errors: scanAtCapWarnings } = await captureConsoleErrors(() =>
-    phenom.fetch(oneEntry, { sleep: async () => {}, fetchJson: fullPhenomPage }));
-  if (scanAtCapWarnings.some(w => /raise max_pages/.test(w)) && scannedAtCap.phenomTruncated === true) {
-    pass('phenom.fetch() still warns and tags a real scan of a max_pages: 1 entry');
-  } else {
-    fail(`phenom scan at max_pages: 1: phenomTruncated=${scannedAtCap.phenomTruncated}, warnings ${JSON.stringify(scanAtCapWarnings)}`);
-  }
-
-  // fetch() pagination cap — entry.max_pages raises the cap for a genuinely
-  // large tenant.
-  let overriddenCalls = 0;
-  const bigEntry = { name: 'BigCo', api: 'https://careers.bigco.com', max_pages: 50 };
-  const { result: overriddenJobs } = await captureConsoleErrors(() => phenom.fetch(bigEntry, {
+  // A server that ignores `from` (same rows every time) ends on the repeated page.
+  let loopCalls = 0;
+  const { result: loopJobs } = await captureConsoleErrors(() => phenom.fetch({ name: 'LoopCo', api: 'https://careers.loopco.com' }, {
     sleep: async () => {},
-    fetchJson: async () => { overriddenCalls++; return { refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`o${overriddenCalls}-${i}`)) } } }; },
+    fetchJson: async () => { loopCalls++; return { refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`l-${i}`)) } } }; },
   }));
-  if (overriddenCalls === 50 && overriddenJobs.length === 5000) {
-    pass('phenom.fetch() honors entry.max_pages to raise the cap above the default');
+  if (loopCalls === 2 && loopJobs.length === 100 && boardTruncation(loopJobs)?.reason === 'repeated-page') {
+    pass('phenom.fetch() ends when a page repeats ids already seen, reported partial while totalHits says more');
   } else {
-    fail(`phenom fetch max_pages override: requests=${overriddenCalls}, total=${overriddenJobs.length} (expected 50/5000)`);
+    fail(`phenom from-ignoring server: requests=${loopCalls}, jobs=${loopJobs.length}`);
   }
 
-  // entry.max_pages is itself capped (MAX_PAGES_CAP = 300) — an absurd
-  // override can't turn this into an unbounded scan either.
-  let absurdCalls = 0;
-  const absurdEntry = { name: 'AbsurdCo', api: 'https://careers.absurdco.com', max_pages: 100_000 };
-  const { result: absurdJobs } = await captureConsoleErrors(() => phenom.fetch(absurdEntry, {
-    sleep: async () => {},
-    fetchJson: async () => { absurdCalls++; return { refineSearch: { status: 200, totalHits: 10_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`a${absurdCalls}-${i}`)) } } }; },
-  }));
-  if (absurdCalls === 300 && absurdJobs.length === 30_000) {
-    pass('phenom.fetch() caps an absurd entry.max_pages at MAX_PAGES_CAP');
+  // (c) entry max_pages is an explicit sample, reported as a partial read.
+  const limited = board(6050);
+  const { result: limitedJobs, errors: limitedWarnings } = await captureConsoleErrors(() =>
+    phenom.fetch({ name: 'OneCo', api: 'https://careers.oneco.com', max_pages: 3 }, limited.ctx));
+  const limitedT = boardTruncation(limitedJobs);
+  if (limitedJobs.length === 300 && limited.froms.length === 3 && limitedT?.reason === 'entry-limit' && limitedT.total === 6050
+      && limitedWarnings.some(w => /partly read \(entry-limit/.test(w))) {
+    pass('phenom.fetch() honours entry max_pages as a reported entry-limit');
   } else {
-    fail(`phenom fetch max_pages hard cap: requests=${absurdCalls}, total=${absurdJobs.length} (expected 300/30000)`);
+    fail(`phenom entry max_pages: jobs=${limitedJobs.length}, requests=${limited.froms.length}, truncation=${JSON.stringify(limitedT)}, warnings=${JSON.stringify(limitedWarnings)}`);
   }
-
-  // Invalid max_pages values (negative, zero, non-numeric) fall back to
-  // DEFAULT_MAX_PAGES, same as omitting max_pages entirely.
+  // Invalid max_pages values (negative, zero, non-numeric) are no limit at all.
   for (const invalidMaxPages of [-5, 0, 'abc', NaN, null]) {
-    let invalidCalls = 0;
-    const invalidEntry = { name: 'InvalidCo', api: 'https://careers.invalidco.com', max_pages: invalidMaxPages };
-    const { result: invalidJobs } = await captureConsoleErrors(() => phenom.fetch(invalidEntry, {
-      sleep: async () => {},
-      fetchJson: async () => { invalidCalls++; return { refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`i${invalidCalls}-${i}`)) } } }; },
-    }));
+    const inv = board(450);
+    const { result: invalidJobs } = await captureConsoleErrors(() => phenom.fetch({ name: 'InvalidCo', api: 'https://careers.invalidco.com', max_pages: invalidMaxPages }, inv.ctx));
     const label = Number.isNaN(invalidMaxPages) ? 'NaN' : JSON.stringify(invalidMaxPages);
-    if (invalidCalls === 20 && invalidJobs.length === 2000) {
-      pass(`phenom.fetch() falls back to DEFAULT_MAX_PAGES for invalid max_pages=${label}`);
+    if (inv.froms.length === 5 && invalidJobs.length === 450 && !boardTruncation(invalidJobs)) {
+      pass(`phenom.fetch() ignores invalid max_pages=${label} and reads the whole board`);
     } else {
-      fail(`phenom fetch invalid max_pages=${label}: requests=${invalidCalls}, total=${invalidJobs.length} (expected 20/2000)`);
+      fail(`phenom fetch invalid max_pages=${label}: requests=${inv.froms.length}, total=${invalidJobs.length} (expected 5/450)`);
     }
+  }
+  // max_pages: 1 on the entry under a probe: the probe's bound wins, silently (#7180).
+  const { result: probedAtCap, errors: probeAtCapWarnings } = await captureConsoleErrors(() =>
+    phenom.fetch({ name: 'OneCo', api: 'https://careers.oneco.com', max_pages: 1 }, { ...board(6050).ctx, maxPages: 1 }));
+  if (probeAtCapWarnings.length === 0 && !boardTruncation(probedAtCap) && probedAtCap.length === 100) {
+    pass('phenom.fetch() warns nothing and reports nothing for a probe on a max_pages: 1 entry');
+  } else {
+    fail(`phenom probe at max_pages: 1: truncation=${JSON.stringify(boardTruncation(probedAtCap))}, warnings ${JSON.stringify(probeAtCapWarnings)}`);
   }
 
   // fetch() honors ctx.maxPages (verify-portals' liveness probe passes 1) so
@@ -259,12 +272,12 @@ try {
       sleep: async () => {},
       fetchJson: async () => { ctxCapCalls++; return { refineSearch: { status: 200, totalHits: 1_000_000, data: { jobs: Array.from({ length: 100 }, (_, i) => mkJob(`p${ctxCapCalls}-${i}`)) } } }; },
     }));
-  if (ctxCapCalls === 1 && ctxCapJobs.length === 100) {
+  if (ctxCapCalls === 1 && ctxCapJobs.length === 100 && !boardTruncation(ctxCapJobs)) {
     pass('phenom.fetch() honors ctx.maxPages and stops after the first page');
   } else {
     fail(`phenom fetch ctx.maxPages: requests=${ctxCapCalls}, total=${ctxCapJobs.length} (expected 1/100)`);
   }
-  if (!ctxCapWarnings.some(w => /raise max_pages/.test(w))) {
+  if (ctxCapWarnings.length === 0) {
     pass('phenom.fetch() does NOT fire the "raise max_pages" warning when ctx.maxPages (not the entry cap) stopped pagination');
   } else {
     fail(`phenom ctx.maxPages stop should not warn about raising max_pages: ${JSON.stringify(ctxCapWarnings)}`);

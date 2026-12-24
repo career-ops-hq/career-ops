@@ -15,22 +15,27 @@
 //       categories: ["Software Engineering", "Data & Analytics"]  # field_keyword_08
 //     enabled: true
 //
-// Omit `country` / `categories` to widen the search. Paginates via `from` until
-// a short page, or until `max_pages` (default DEFAULT_MAX_PAGES) is reached.
+// Omit `country` / `categories` to widen the search. Paginates via `from` with
+// providers/_paginate.mjs: the walk ends only on the board's own end (a short
+// or empty page, or a page of already-seen ids), never on a page count. An
+// entry's `max_pages` / `max_jobs` is an explicit sample, reported as partial.
+//
+// Sort. The UI's order (_score, then pageviews) is not a total order: with an
+// empty query every _score ties and many postings share a pageviews count, so
+// pages overlapped and others were never served (2026-12-15, United States:
+// 20 pages gave 600 rows but 506 distinct postings of 1,363). `_id` is unique,
+// so sorting on it alone serves each posting exactly once.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { hasWholeWord as containsWholeWord } from './_country.mjs';
 import { parseDate } from '../lib/parse-date.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const API_URL = 'https://www-api.ibm.com/search/api/v2';
 const PAGE_SIZE = 30;
-// IBM's `total` is unreliable (often capped at the page size), so the walk is
-// bounded by these, never by the response. 20 pages is the 600-record cap this
-// provider always had; an entry can raise it with `max_pages`.
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 300;
 const PAGE_DELAY_MS = 200;
+/** A total order (every _id is unique), so `from` paging neither repeats nor skips. */
+export const SORT = [{ _id: 'asc' }];
 
 /**
  * Builds the Elasticsearch post_filter from the entry's `ibm:` config.
@@ -105,13 +110,6 @@ export function parseIbmResponse(json) {
   return out;
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'ibm',
@@ -124,23 +122,9 @@ export default {
    */
   async fetch(entry, ctx) {
     const postFilter = buildPostFilter(entry.ibm || {});
-    /** @type {Array<{title: string, url: string, company: string, location: string}>} */
-    const out = [];
 
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets `ctx.maxPages: 1`. Kept apart from
-    // maxPages so the probe's cap never reads as a truncated board.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-
-    // Why the walk stopped: 'complete' (a short page), 'cap' (max_pages ran out
-    // on a full page) or 'fetch-error' (a later page failed after retries).
-    let stopReason = 'complete';
-    let page = 0;
-    let lastPageFull = false;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
-      const from = page * PAGE_SIZE;
+    /** @param {number} from */
+    const fetchPage = async (from) => {
       const body = {
         appId: 'careers',
         scopes: ['careers2'],
@@ -148,7 +132,7 @@ export default {
         post_filter: postFilter,
         size: PAGE_SIZE,
         from,
-        sort: [{ _score: 'desc' }, { pageviews: 'desc' }],
+        sort: SORT,
         lang: 'zz',
         localeSelector: {},
         sm: { query: '', lang: 'zz' },
@@ -156,45 +140,29 @@ export default {
           'field_keyword_05', 'field_keyword_08', 'field_keyword_17',
           'field_keyword_18', 'field_keyword_19'],
       };
+      // redirect:'error' prevents SSRF via server-side redirects
+      const json = await fetchJsonWithRetry(ctx, API_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(body),
+        redirect: 'error',
+      });
+      const items = parseIbmResponse(json);
+      const hits = json.hits.hits;
+      const t = json.hits.total;
+      const total = Number.isInteger(t) ? t : Number.isInteger(t?.value) && t.relation === 'eq' ? t.value : null;
+      // Progress is judged on every row served (rows), not only the kept ones.
+      return { rows: hits, items, total, next: hits.length < PAGE_SIZE ? null : from + hits.length };
+    };
 
-      let json;
-      try {
-        // redirect:'error' prevents SSRF via server-side redirects
-        json = await fetchJsonWithRetry(ctx, API_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify(body),
-          redirect: 'error',
-        });
-      } catch (err) {
-        // A failed first page is a broken board, not an empty one, and a probe
-        // needs the rejection unwrapped (ProbePageBudgetReached). Past page one
-        // in a real scan, keep what was collected and say so.
-        if (page === 0 || ctxCap !== Infinity) throw err;
-        console.error(`⚠️  ibm: ${entry.name} truncated at page ${page + 1} of ${maxPages} (${out.length} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-
-      out.push(...parseIbmResponse(json));
-
-      // Stop on the first short page; IBM's `total` is not trusted.
-      lastPageFull = json.hits.hits.length >= PAGE_SIZE;
-      if (!lastPageFull) break;
-    }
-    // Only a full page at the entry's own cap is a truncation. A short last
-    // page ended the board on its own, and a probe never reports a cap: with
-    // max_pages: 1 on the entry, the probe's one page is also the entry's last,
-    // so the page count alone cannot tell the two apart (#7180).
-    if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity) stopReason = 'cap';
-    if (stopReason === 'cap') {
-      console.error(`⚠️  ibm: ${entry.name} truncated at max_pages=${maxPages} (${out.length} jobs) — raise max_pages on this entry for more`);
-    }
-    // The stop reason that drives the warnings marks the result too, so scan.mjs
-    // logs a partly read board `partial` instead of `reachable`
-    // (lib/board-truncation.mjs). 'cap' is named page-cap, as in themuse.mjs.
-    if (stopReason !== 'complete') markTruncated(out, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: out.length });
-
-    return out;
+    // A failed first page is a broken board, not an empty one, and a probe needs
+    // the rejection unwrapped (ProbePageBudgetReached). Past page one in a real
+    // scan, keep what was collected and report the board partial (fetch-error).
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: PAGE_DELAY_MS,
+      rowId: (h) => scalarId(h?._id) ?? scalarId(h?._source?.url),
+    });
+    if (walk.error !== undefined) console.error(`⚠️  ibm: ${entry.name} page ${walk.pages + 1} failed: ${/** @type {any} */ (walk.error)?.message ?? walk.error}`);
+    return reportWalks(walk.items, 'ibm', entry.name, [walk.truncated]);
   },
 };

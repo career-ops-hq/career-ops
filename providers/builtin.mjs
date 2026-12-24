@@ -70,8 +70,16 @@
 //     scope: remote                  # optional path segment -> /jobs/remote/...
 //     queries: ["platform engineer"]
 //     categories: [dev-engineering]
-//     max_pages: 3
-// Legacy-flat `queries` / `categories` / `max_pages` keys still work.
+// Legacy-flat `queries` / `categories` keys still work.
+//
+// ── Pagination ───────────────────────────────────────────────────────────
+// Each query / category is walked `&page=1, 2, ...` until it proves it is done
+// (providers/_paginate.mjs): an empty page, or a page of jobs already seen;
+// never a fixed page count. The old default of 3 pages (25 at most) silently
+// read 75 rows of a query with thousands. An entry `max_pages` / `max_jobs`
+// (nested under `builtin:` or flat) is an explicit sample per walk, reported
+// as a partial read; a page that fails after retries keeps what was read and
+// is reported partial too, never ended silently.
 //
 // There is NO built-in default query set: builtin has no company scope, so a
 // default would be one user's personal search criteria baked into shared code.
@@ -79,11 +87,13 @@
 // nothing to scan and fetch() returns [].
 
 import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry } from './_http.mjs';
+import { paginate, reportWalks, aliasLimits, failedWalk } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 
 const DEFAULT_HOST = 'builtin.com';
-const DEFAULT_MAX_PAGES = 3;  // builtin orders newest-first; a few pages = recent roles
-const HARD_MAX_PAGES = 25;    // backstop against a misconfigured entry
+// Pages of one walk after the first pay it: a whole-query walk is now many
+// requests to one host, not three.
+const INTER_PAGE_DELAY_MS = 250;
 const RETRY_POLICY = { retries: 2, baseDelayMs: 500, maxDelayMs: 8_000 };
 
 // SSRF allowlist. Keys are the accepted spellings, values the CANONICAL host to
@@ -121,6 +131,7 @@ const GUARD_MIN_LOCATION = 0.5; // fraction of cards that must yield a location
 // name, url, description); description is occasionally absent. Capture the three
 // JSON-string fields and JSON.parse them so escaping is handled correctly.
 const ITEM = /\{"@type":"ListItem","position":\d+,"name":("(?:[^"\\]|\\.)*"),"url":("(?:[^"\\]|\\.)*")(?:,"description":("(?:[^"\\]|\\.)*"))?\}/g;
+const ITEM_ONE = new RegExp(ITEM.source);
 
 // Card anchors. CARD_ANCHOR marks the start of each rendered job card; the id
 // attribute on the same anchor is the join key back to the ItemList url.
@@ -389,6 +400,22 @@ function jobIdFromUrl(url) {
  * @param {string} html
  * @returns {Array<{title: string, url: string, company: string, location: string, description: string, salary?: object, postedAt?: number, minAgeDays?: number}>}
  */
+/**
+ * Every listing item the page carries, as its raw markup, parsed or not: the
+ * walk's progress is judged on these (providers/_paginate.mjs).
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function listPageRows(html) {
+  return typeof html === 'string' ? [...html.matchAll(ITEM)].map((m) => m[0]) : [];
+}
+
+/** A raw listing item's posting url (its progress key), or null. @param {string} row */
+const listRowUrl = (row) => {
+  const m = ITEM_ONE.exec(row);
+  try { return m ? JSON.parse(m[2]) : null; } catch { return null; }
+};
+
 export function parseListPage(html, now = Date.now()) {
   const jobs = [];
   if (typeof html !== 'string') return jobs;
@@ -419,8 +446,11 @@ export function parseListPage(html, now = Date.now()) {
 
 /**
  * Read the scan config. The nested `builtin: {...}` block is canonical (matches
- * phenom's `entry.phenom`); flat `queries` / `categories` / `max_pages` keys are
- * honoured so a pre-existing portals.yml keeps working. Nested wins over flat.
+ * phenom's `entry.phenom`); flat `queries` / `categories` keys are honoured so
+ * a pre-existing portals.yml keeps working. Nested wins over flat. `limits` is
+ * the nested block with the flat limits filling any it does not set: the helper
+ * reads an explicit page/job sample from it (providers/_paginate.mjs), a usable
+ * nested value winning over the flat one, and a nested null never erasing it.
  *
  * NO default queries: an empty result means "nothing to scan", which fetch()
  * handles by returning []. This is the neutralization of the old hardcoded
@@ -436,7 +466,7 @@ export function parseListPage(html, now = Date.now()) {
  * so it can never inject a path traversal or a query string.
  *
  * @param {any} entry
- * @returns {{queries: string[], categories: string[], maxPages: number, host: string|null, scope: string}}
+ * @returns {{queries: string[], categories: string[], limits: Record<string, unknown>, host: string|null, scope: string}}
  */
 export function readConfig(entry) {
   const nested = entry && typeof entry.builtin === 'object' && entry.builtin ? entry.builtin : {};
@@ -447,31 +477,14 @@ export function readConfig(entry) {
     if (Array.isArray(fv) && fv.length) return fv.map(String);
     return [];
   };
-  const rawMax = nested.max_pages ?? entry?.max_pages;
-  const maxPages = Math.min(
-    HARD_MAX_PAGES,
-    Math.max(1, Number.isFinite(rawMax) ? Math.floor(rawMax) : DEFAULT_MAX_PAGES),
-  );
+  const limits = aliasLimits(nested, { pages: entry?.max_pages, jobs: entry?.max_jobs });
   const host = resolveHost(nested.host ?? entry?.host);
   const rawScope = String(nested.scope ?? entry?.scope ?? '').trim();
   const scope = /^[a-z0-9-]+$/i.test(rawScope) ? rawScope.toLowerCase() : '';
   if (rawScope && !scope) {
     console.error(`⚠️  builtin: ignoring invalid scope ${JSON.stringify(rawScope)} — must be a plain slug like "remote"`);
   }
-  return { queries: arr('queries'), categories: arr('categories'), maxPages, host, scope };
-}
-
-/**
- * Narrow the per-base page cap by ctx.maxPages when the caller is only probing
- * (verify-portals.mjs's health check passes 1).
- *
- * @param {number} entryMax
- * @param {any} ctx
- * @returns {number}
- */
-function effectiveMaxPages(entryMax, ctx) {
-  const hint = Number(ctx?.maxPages);
-  return Number.isFinite(hint) && hint > 0 ? Math.min(entryMax, Math.floor(hint)) : entryMax;
+  return { queries: arr('queries'), categories: arr('categories'), limits, host, scope };
 }
 
 /** @type {Provider} */
@@ -479,8 +492,7 @@ export default {
   id: 'builtin',
 
   async fetch(entry, ctx) {
-    const { queries, categories, maxPages: entryMax, host, scope } = readConfig(entry);
-    const maxPages = effectiveMaxPages(entryMax, ctx);
+    const { queries, categories, limits, host, scope } = readConfig(entry);
     // ctx.maxPages is set only by verify-portals.mjs's bounded health probe.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     const label = entry?.name ?? 'entry';
@@ -512,44 +524,57 @@ export default {
     // odd page can't trip the warning on its own.
     let guardRows = 0, guardCards = 0, guardLocated = 0;
 
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
     for (const base of bases) {
       const sep = base.includes('?') ? '&' : '?';
-      for (let page = 1; page <= maxPages; page++) {
-        const url = `https://${host}${base}${sep}page=${page}`;
-        assertHost(url); // SSRF guard before every fetch
-        let html;
-        try {
-          html = /** @type {string} */ (await fetchTextWithRetry(
-            /** @type {any} */ (ctx),
-            url,
-            { redirect: 'error', headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT } },
-            RETRY_POLICY,
-          ));
-        } catch (err) {
-          // A probe must see the rejection itself (#3096's rule, and
-          // vdab.mjs's probing branch): verify-portals names a live-but-capped
-          // board by its budget-cutoff error, and a broken one by the error
-          // itself. Swallowed here, either reads as a board with no postings.
-          // A real scan (no ctx.maxPages) keeps recall-first tolerance.
-          if (probing) throw err;
-          break; // network/HTTP error (e.g. past the last page) — stop this base
-        }
-        const jobs = parseListPage(html);
-        guardRows += jobs.length;
-        for (const j of jobs) {
-          if (j.company || j.location) guardCards++;
-          if (j.location) guardLocated++;
-        }
-        let added = 0;
-        for (const j of jobs) {
-          if (seen.has(j.url)) continue; // a job can surface across queries/pages
-          seen.add(j.url);
-          added++;
-          out.push(j);
-        }
-        // No items at all → format changed or past the last page. Items but none
-        // NEW → fully-overlapping tail. Either way, stop paginating this base.
-        if (jobs.length === 0 || added === 0) break;
+      // One walk per base to its proven end. A health probe (ctx.maxPages) is a
+      // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+      let walk;
+      try {
+        walk = await paginate(ctx, limits, {
+          start: 1,
+          idOf: (j) => j.url,
+          // A probe sees the rejection itself (#3096's rule); in a real scan a
+          // later page that fails keeps what was read (providers/_paginate.mjs).
+          rowId: listRowUrl,
+          delayMs: INTER_PAGE_DELAY_MS,
+          fetchPage: async (page) => {
+            const url = `https://${host}${base}${sep}page=${page}`;
+            assertHost(url); // SSRF guard before every fetch
+            const html = /** @type {string} */ (await fetchTextWithRetry(
+              /** @type {any} */ (ctx),
+              url,
+              { redirect: 'error', headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT } },
+              RETRY_POLICY,
+            ));
+            const jobs = parseListPage(html);
+            guardRows += jobs.length;
+            for (const j of jobs) {
+              if (j.company || j.location) guardCards++;
+              if (j.location) guardLocated++;
+            }
+            // No items at all (past the last page) or no NEW items (a fully
+            // overlapping tail) ends this base: the helper's empty / no-new-ids rules.
+            return { rows: listPageRows(html), items: jobs, next: page + 1 };
+          },
+        });
+      } catch (err) {
+        if (probing) throw err;
+        // The base's first page failed after retries. Recall-first: the other
+        // bases still run, but this one is unread, so the result says so.
+        console.error(`⚠️  builtin: ${label} ${base} failed (${/** @type {any} */ (err)?.message}) — keeping the other queries`);
+        walks.push(failedWalk(err, 0));
+        continue;
+      }
+      if (walk.error) {
+        console.error(`⚠️  builtin: ${label} ${base} page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}) — keeping ${walk.items.length} rows read`);
+      }
+      walks.push(walk.truncated);
+      for (const j of walk.items) {
+        if (seen.has(j.url)) continue; // a job can surface across queries
+        seen.add(j.url);
+        out.push(j);
       }
     }
 
@@ -566,6 +591,8 @@ export default {
       }
     }
 
-    return out;
+    // A sampled or failed walk marks the result, so scan.mjs logs the entry
+    // partial instead of reachable (lib/board-truncation.mjs).
+    return reportWalks(out, 'builtin', label, walks);
   },
 };

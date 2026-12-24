@@ -1,5 +1,6 @@
 // tests/providers/mycareersfuture.test.mjs
-import { pass, fail, ROOT, rmSync } from '../helpers.mjs';
+import { pass, fail, ROOT, rmSync, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
@@ -54,16 +55,10 @@ try {
     fail(`parseConfig({}).size = ${parseConfig({}).size} (expected 100)`);
   }
 
-  if (parseConfig({ max_pages: 100 }).maxPages === 20) {
-    pass('parseConfig clamps max_pages down to MAX_PAGES_CAP (20)');
+  if (!('maxPages' in parseConfig({ max_pages: 100 }))) {
+    pass('parseConfig carries no page cap (pagination ends on the board, providers/_paginate.mjs)');
   } else {
-    fail(`parseConfig({ max_pages: 100 }).maxPages = ${parseConfig({ max_pages: 100 }).maxPages} (expected 20)`);
-  }
-
-  if (parseConfig({}).maxPages === 5) {
-    pass('parseConfig defaults max_pages to 5 when unset');
-  } else {
-    fail(`parseConfig({}).maxPages = ${parseConfig({}).maxPages} (expected 5)`);
+    fail(`parseConfig still resolves a page cap: ${JSON.stringify(parseConfig({ max_pages: 100 }))}`);
   }
 
   // ── cleanUrl ──
@@ -318,26 +313,60 @@ try {
     else fail(`mycareersfuture.fetch() made ${requestCount} requests under ctx.maxPages=1 (expected 1)`);
   }
 
-  // ── fetch(): max_pages is clamped to MAX_PAGES_CAP (20) ──
+  // ── fetch(): no page cap — each keyword walk ends only on proof of its end ──
+  // The old walk stopped at 5 pages (500 postings) per keyword, 20 at most.
   {
-    const fullPage = (n) => Array.from({ length: 100 }, (_, i) => ({
-      metadata: { jobPostId: `${n}-${i}`, newPostingDate: '2026-08-20', jobDetailsUrl: `https://www.mycareersfuture.gov.sg/job/x/r-${n}-${i}` },
+    const rec = (n) => ({
+      metadata: { jobPostId: `big-${n}`, newPostingDate: '2026-08-20', jobDetailsUrl: `https://www.mycareersfuture.gov.sg/job/x/big-${n}` },
       address: { districts: [{ location: 'X' }] },
       postedCompany: { name: 'Co' },
-      title: `r${n}`,
-    }));
+      title: `Role ${n}`,
+    });
+    const TOTAL = 6000; // 60 pages: 12x the old default, 3x the old cap
     let requestCount = 0;
-    await mycareersfuture.fetch(
-      // Every page returns a FULL (100-entry) page, so pagination would run
-      // forever without the cap — this isolates the cap as the only thing
-      // that can stop it.
-      { provider: 'mycareersfuture', name: 'Cap test', mycareersfuture: { keywords: ['x'] }, max_pages: 100 },
-      { fetchJson: async () => ({ results: fullPage(requestCount++) }) },
-    );
-    if (requestCount === 20) {
-      pass('mycareersfuture.fetch() clamps entry.max_pages (100) down to MAX_PAGES_CAP (20)');
+    const board = async (url) => {
+      requestCount++;
+      const page = Number(new URL(url).searchParams.get('page'));
+      return { results: Array.from({ length: Math.max(0, Math.min(100, TOTAL - page * 100)) }, (_, i) => rec(page * 100 + i)) };
+    };
+    const { result: big, errors } = await captureConsoleErrors(() => mycareersfuture.fetch(
+      { provider: 'mycareersfuture', name: 'Big', mycareersfuture: { keywords: ['x'] } }, { fetchJson: board }));
+    if (big.length === TOTAL && new Set(big.map((j) => j.url)).size === TOTAL && requestCount === 61 && errors.length === 0 && !boardTruncation(big)) {
+      pass('mycareersfuture.fetch() reads a 6,000-posting keyword (3x the old 20-page cap) whole, ending on the empty page past it');
     } else {
-      fail(`mycareersfuture.fetch() made ${requestCount} requests with max_pages:100 (expected 20, the cap)`);
+      fail(`mycareersfuture.fetch() big keyword: ${big.length} jobs, ${requestCount} requests, errors=${JSON.stringify(errors)}`);
+    }
+
+    // An entry max_pages is an explicit sample: honoured, and reported partial (entry-limit).
+    requestCount = 0;
+    const sample = await captureConsoleErrors(() => mycareersfuture.fetch(
+      { provider: 'mycareersfuture', name: 'Sampled', mycareersfuture: { keywords: ['x'] }, max_pages: 3 }, { fetchJson: board }));
+    const t = boardTruncation(sample.result);
+    if (sample.result.length === 300 && requestCount === 3 && t?.reason === 'entry-limit' && sample.errors.some((e) => /Sampled partly read \(entry-limit/.test(String(e)))) {
+      pass('mycareersfuture.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    } else {
+      fail(`mycareersfuture.fetch() entry max_pages: ${sample.result.length} jobs, ${requestCount} requests, t=${JSON.stringify(t)}, errors=${JSON.stringify(sample.errors)}`);
+    }
+
+    // A probe reads one page, silently.
+    requestCount = 0;
+    const probe = await captureConsoleErrors(() => mycareersfuture.fetch(
+      { provider: 'mycareersfuture', name: 'Probe', mycareersfuture: { keywords: ['x'] } }, { fetchJson: board, maxPages: 1 }));
+    if (probe.result.length === 100 && requestCount === 1 && probe.errors.length === 0 && !boardTruncation(probe.result)) {
+      pass('mycareersfuture.fetch() probe (ctx.maxPages: 1) reads one page, unreported');
+    } else {
+      fail(`mycareersfuture.fetch() probe: ${probe.result.length} jobs, ${requestCount} requests, errors=${JSON.stringify(probe.errors)}`);
+    }
+
+    // A failure mid-walk keeps the pages already read and reports the board partial.
+    requestCount = 0;
+    const mid = await captureConsoleErrors(() => mycareersfuture.fetch(
+      { provider: 'mycareersfuture', name: 'Mid', mycareersfuture: { keywords: ['x'] } },
+      { sleep: async () => {}, fetchJson: async (url) => { if (new URL(url).searchParams.get('page') === '2') { const e = new Error('HTTP 400'); e.status = 400; throw e; } return board(url); } }));
+    if (mid.result.length === 200 && boardTruncation(mid.result)?.reason === 'fetch-error') {
+      pass('mycareersfuture.fetch() a mid-walk failure keeps the pages already read, reported partial (fetch-error)');
+    } else {
+      fail(`mycareersfuture.fetch() mid-walk failure: ${mid.result.length} jobs, t=${JSON.stringify(boardTruncation(mid.result))}`);
     }
   }
 
@@ -456,29 +485,33 @@ try {
     }
   }
 
-  // ── fetch(): tolerates a malformed/missing `results` field instead of
-  // crashing — a transport bug or an unannounced API shape change should
-  // surface as zero jobs from that page, not an unhandled exception. ──
+  // ── fetch(): a malformed/missing `results` field is a failed page, never an
+  // empty search: read as zero jobs it would hide an unannounced API shape
+  // change as "no openings". With every keyword failing, the board fails;
+  // a later page with no results array keeps what was read, marked partial. ──
   {
-    const malformed = await mycareersfuture.fetch(
-      { provider: 'mycareersfuture', name: 'Malformed', mycareersfuture: { keywords: ['x'] } },
-      { fetchJson: async () => ({ results: null }) },
-    );
-    if (Array.isArray(malformed) && malformed.length === 0) {
-      pass('mycareersfuture.fetch() tolerates a non-array results field, returning no jobs');
-    } else {
-      fail(`mycareersfuture.fetch() with results:null returned ${JSON.stringify(malformed)}`);
+    for (const [label, body] of [['results:null', { results: null }], ['{}', {}]]) {
+      let threw = null;
+      try {
+        await mycareersfuture.fetch(
+          { provider: 'mycareersfuture', name: 'Malformed', mycareersfuture: { keywords: ['x'] } },
+          { fetchJson: async () => body },
+        );
+      } catch (e) { threw = e; }
+      if (threw && /could not be read/.test(threw.message)) pass(`mycareersfuture.fetch() fails on a ${label} response instead of reading it as an empty search`);
+      else fail(`mycareersfuture.fetch() with ${label} response: ${threw ? threw.message : 'did not throw'}`);
     }
-
-    const emptyBody = await mycareersfuture.fetch(
-      { provider: 'mycareersfuture', name: 'Empty body', mycareersfuture: { keywords: ['x'] } },
-      { fetchJson: async () => ({}) },
-    );
-    if (Array.isArray(emptyBody) && emptyBody.length === 0) {
-      pass('mycareersfuture.fetch() tolerates a response with no results key at all');
-    } else {
-      fail(`mycareersfuture.fetch() with {} response returned ${JSON.stringify(emptyBody)}`);
-    }
+    const full = Array.from({ length: 100 }, (_, i) => ({ uuid: `u${i}`, title: `Role ${i}`, metadata: { jobPostId: `MCF-${i}`, jobDetailsUrl: `https://www.mycareersfuture.gov.sg/job/x/role-u${i}` }, postedCompany: { name: 'Acme' } }));
+    const origErr = console.error; console.error = () => {};
+    let later;
+    try {
+      later = await mycareersfuture.fetch(
+        { provider: 'mycareersfuture', name: 'Later malformed', mycareersfuture: { keywords: ['x'] } },
+        { fetchJson: async (url) => (new URL(url).searchParams.get('page') === '0' ? { results: full } : {}) },
+      );
+    } finally { console.error = origErr; }
+    if (later.truncated?.reason === 'malformed-page' && later.length > 0) pass('mycareersfuture.fetch() keeps page 1 and marks partial when a later page has no results array');
+    else fail(`mycareersfuture.fetch() later malformed page: ${later.length} jobs, truncated=${JSON.stringify(later.truncated)}`);
   }
 
   // ── fetch(): a non-ASCII keyword (Mandarin/Malay/Tamil are all official

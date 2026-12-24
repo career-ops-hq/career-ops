@@ -2,11 +2,12 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchResponseWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchResponseWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, rowKey, scalarId } from './_paginate.mjs';
 import { cookieHeaderFrom } from './csod.mjs';
 
 // SAP SuccessFactors "classic" career sites, for `tracked_companies:` — the
@@ -36,7 +37,7 @@ import { cookieHeaderFrom } from './csod.mjs';
 //                                    session (here: every language, no filter)
 //        search                    → the postings, 50 per call
 // The bootstrap GET and the first two DWR calls carry no listings and are
-// outside `max_pages`; the first `search` call is page one.
+// outside the page walk; the first `search` call is page one.
 //
 // DWR replies are JavaScript ("var s0={};s0.title="x";…"). They are read with a
 // tokenizer, never evaluated.
@@ -51,10 +52,12 @@ import { cookieHeaderFrom } from './csod.mjs';
 //   the posting's own default locale.
 // That locale (es_ES) is also each job's `language`, as the source names it.
 //
-// The walk ends on a short or empty page, never on the postingCount the replies carry (it can
-// be stale). A page past the end answers with the board's rows again, not an empty list
-// (checked live), so a repeated page is the end once the rows read reach that count, and a
-// page-ignored partial read otherwise.
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a short or empty
+// page, never on the postingCount the replies carry (it can be stale), and never on a fixed
+// page count (an entry `max_pages` is an explicit sample, reported as a partial read). A page
+// past the end answers with the board's rows again, not an empty list (checked live), so a
+// repeated page is the end once the rows read reach that count, and a page-ignored partial
+// read otherwise.
 //
 // `robots.txt` on these hosts disallows any path with a company query. Per the Source Indexing
 // Policy it is not a gate (the read is one anonymous visitor's, five requests
@@ -62,8 +65,6 @@ import { cookieHeaderFrom } from './csod.mjs';
 // challenge is a named failure, never worked around.
 
 const PAGE_SIZE = 50; // the largest size the site's own selector offers
-const DEFAULT_MAX_PAGES = 20; // 20 x 50 = 1000 postings
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 const CONTROLLER = 'careerJobSearchControllerProxy';
 const FALLBACK_VIEW_ID = '/ui/rcmcareer/pages/careersite/career.jsp.xhtml';
@@ -266,15 +267,21 @@ export function parseSearchReply(objects, cfg, companyName, lang) {
       listingIdentity: { ats_provider: 'successfactors-classic', board_slug: cfg.company, posting_id: String(coerceId(p.id)) },
     });
   }
-  const keys = rows.map((p) => `${typeof p.id === 'string' || typeof p.id === 'number' ? p.id : ''}|${typeof p.title === 'string' ? p.title : ''}`);
-  return { jobs, rawCount: results.postings.length, total, keys };
+  const keys = rows.map((p) => rowKey(postingKey(p), p));
+  // `postings`: every slot the source sent, null ones included, for the walk's
+  // progress (a full page of null slots is not an empty page).
+  return { jobs, rawCount: results.postings.length, total, keys, postings: results.postings };
 }
 
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+/**
+ * A raw posting slot's identity as the source sent it; null for a slot that is
+ * not a posting object (the walk then keys it by a fingerprint).
+ * @param {any} p
+ */
+export function postingKey(p) {
+  if (!p || typeof p !== 'object') return null;
+  const id = scalarId(p.id);
+  return id === null ? null : `${id}|${typeof p.title === 'string' ? p.title : ''}`;
 }
 
 /** @type {Provider} */
@@ -292,12 +299,11 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`successfactors-classic: cannot resolve a career?company= URL on a successfactors host for ${entry.name}`);
 
-    // Bootstrap: cookies + CSRF key + view id. One anonymous GET, outside max_pages.
+    // Bootstrap: cookies + CSRF key + view id. One anonymous GET, outside the page walk.
     const searchUrl = `${cfg.origin}${cfg.searchPage}`;
     // A health probe (ctx.maxPages) spends a small request budget: no retries there, so a failing
     // board surfaces its own HTTP error instead of exhausting the budget and reading as live.
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
+    const probing = Number(ctx?.maxPages) > 0;
     const retryPolicy = probing ? { retries: 0 } : {};
     const boot = await fetchResponseWithRetry(ctx, searchUrl, { redirect: 'error', headers: { accept: 'text/html' } }, retryPolicy);
     const html = await boot.text();
@@ -367,71 +373,52 @@ export default {
     ]);
 
     const summaryPage = `/career?company=${encodeURIComponent(cfg.company)}&career%5fns=job%5flisting%5fsummary&navBarLevel=JOB%5fSEARCH&_s.crb=${encodeURIComponent(key)}`;
-    const maxPages = resolveMaxPages(entry);
-    const pagesToFetch = Math.min(maxPages, probing ? ctxMaxPages : Infinity);
-
-    /** @type {any[]} */
-    const jobs = [];
-    const seen = new Set();
-    const seenKeys = new Set(); // raw rows of earlier pages, as the source returned them
+    /** @type {number | null} */
     let total = null;
-    let stopReason = 'complete';
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let parsed;
-      try {
-        const reply = await dwr('search', summaryPage, [
-          {
-            pagination: {
-              currentPage: page, endRow: page * PAGE_SIZE, increaseCandSummaryPagination: false,
-              pageSize: String(PAGE_SIZE), startRow: (page - 1) * PAGE_SIZE + 1, totalCount: total ?? 0,
-            },
-            sortByColumn: 'JOB_POSTING_DATE', sortOrder: 'DESC',
+    const seenKeys = new Set(); // raw rows of earlier pages, as the source returned them
+    /** @param {number} page */
+    const fetchPage = async (page) => {
+      const reply = await dwr('search', summaryPage, [
+        {
+          pagination: {
+            currentPage: page, endRow: page * PAGE_SIZE, increaseCandSummaryPagination: false,
+            pageSize: String(PAGE_SIZE), startRow: (page - 1) * PAGE_SIZE + 1, totalCount: total ?? 0,
           },
-        ]);
-        parsed = parseSearchReply(reply, cfg, entry.name, lang);
-      } catch (err) {
-        // The first page, and any page of a health probe, fails loud and unwrapped.
-        if (page === 1 || probing) throw err;
-        console.error(`⚠️  successfactors-classic: ${entry.name} stopped at page ${page} (${/** @type {Error} */ (err).message}), keeping ${jobs.length} postings`);
-        stopReason = 'fetch-error';
-        break;
-      }
+          sortByColumn: 'JOB_POSTING_DATE', sortOrder: 'DESC',
+        },
+      ]);
+      const parsed = parseSearchReply(reply, cfg, entry.name, lang);
       total = parsed.total ?? total;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.listingIdentity.posting_id)) continue;
-        seen.add(job.listingIdentity.posting_id);
-        jobs.push(job);
-      }
       // A later page made only of rows an earlier page already returned. The source answers a
       // page past its end with the board's rows again (checked live), so a board of an exact
-      // multiple of PAGE_SIZE ends this way: complete when the counted total says every row was
-      // already read. Otherwise the server ignored the page number, the rest of the board is out
-      // of reach and the read is partial. Judged on the rows as the source sent them, before
-      // any is dropped. This stop and the cap below are the only ones that read the count, and
-      // only for the label: a stale count can mislabel the stop, never cut a walk short.
+      // multiple of PAGE_SIZE ends this way (paginate's 'no-new-ids'): complete when the counted
+      // total says every row was already read. Otherwise the server ignored the page number, the
+      // rest of the board is out of reach and the read is partial. Judged on the rows as the
+      // source sent them, before any is dropped. The count only labels this stop: a stale count
+      // can mislabel it, never cut a walk short.
       const repeated = page > 1 && parsed.keys.length > 0 && parsed.keys.every((k) => seenKeys.has(k));
-      if (repeated) {
-        if (total !== null && seenKeys.size >= total) break;
-        console.error(`⚠️  successfactors-classic: ${entry.name} ignored the page number (page ${page} repeated earlier postings), keeping ${jobs.length} postings`);
-        stopReason = 'page-ignored';
-        break;
+      if (repeated && !(total !== null && seenKeys.size >= total)) {
+        throw Object.assign(new Error(`page ${page} repeated earlier postings`), { pageIgnored: true });
       }
       for (const k of parsed.keys) seenKeys.add(k);
       // Rows the source returned, before malformed ones were dropped: a short or empty page is
       // the board's own end. A full page whose rows all failed normalization is not: the next
-      // page may hold valid ones. The counted total can be stale, so it never ends the walk
-      // early; it only settles a full page at the cap, where no further request is allowed.
-      if (parsed.rawCount < PAGE_SIZE) break;
-      if (page === pagesToFetch && !probing && !(total !== null && seenKeys.size >= total)) stopReason = 'cap';
-    }
+      // page may hold valid ones (its raw keys are still progress).
+      return { items: parsed.jobs, rows: parsed.postings, next: parsed.rawCount < PAGE_SIZE ? null : page + 1, total: parsed.total };
+    };
+
+    // The first page, and any page of a health probe, fails loud and unwrapped.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.listingIdentity.posting_id, rowId: postingKey, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    const jobs = walk.items;
     if (total !== null && total > 0 && jobs.length === 0) {
       throw new Error('successfactors-classic: postings counted but none read (protocol changed?)');
     }
-    if (stopReason === 'cap') {
-      console.error(`⚠️  successfactors-classic: ${entry.name} stopped at max_pages=${maxPages} with ${jobs.length} postings, more were available — raise max_pages on this entry`);
+    if (/** @type {any} */ (walk.error)?.pageIgnored) {
+      console.error(`⚠️  successfactors-classic: ${entry.name} ignored the page number (${/** @type {Error} */ (walk.error).message}), keeping ${jobs.length} postings`);
+      return markTruncated(jobs, 'page-ignored', { fetched: jobs.length, ...(total !== null ? { total } : {}) });
     }
-    if (stopReason !== 'complete') markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: jobs.length, ...(total !== null ? { total } : {}) });
-    return jobs;
+    return reportWalks(jobs, 'successfactors-classic', entry.name, [walk.truncated]);
   },
 };

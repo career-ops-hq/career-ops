@@ -1,9 +1,10 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // Trakstar Hire provider (→ tracked_companies:). The product was Recruiterbox.
 // A tenant board is https://<client>.hire.trakstar.com (legacy host
@@ -14,7 +15,10 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 //       objects: [{ id, title, description, location: { city, state, country },
 //         allows_remote, hosted_url, close_date, ... }] }
 //
-// limit is honoured (max 250). A short page is the end. An unknown client is
+// limit is honoured (max 250). The walk ends only on proof the board is done
+// (providers/_paginate.mjs): a short or empty page, or a page of openings already
+// seen. meta.total is not an end (a reported total can be stale or clamped). An
+// entry `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound. An unknown client is
 // HTTP 400, not an empty objects array. close_date is when the opening
 // closes, and created_on is not in the list payload, so jobs have no
 // postedAt. The request URL is rebuilt from the fixed API host plus a
@@ -27,8 +31,6 @@ const RESERVED = new Set(['www', 'jsapi', 'api', 'app', 'mail', 'support', 'help
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 50;
 const PAGE_DELAY_MS = 200;
 
 /**
@@ -69,13 +71,6 @@ export function resolveClient(entry) {
   return extractClient(entry?.api) || extractClient(entry?.careers_url);
 }
 
-/** @param {import('./_types.js').PortalEntry} entry */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @param {unknown} value @returns {string} */
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -110,8 +105,9 @@ function postingUrl(row, client) {
       // Fall through and rebuild from the id.
     }
   }
-  const id = row?.id;
-  if (id === undefined || id === null || id === '') return null;
+  // Only a scalar id builds a URL; an object id is no id (never String()-ed).
+  const id = scalarId(row?.id);
+  if (id === null) return null;
   const encoded = safeEncodeURIComponent(id);
   if (!encoded) return null;
   return `https://${hireHost}/jobs/${encoded}/`;
@@ -145,8 +141,8 @@ export function parseTrakstarPage(json, company, client) {
     }
     jobs.push(job);
   }
-  const rawKey = JSON.stringify(rows.map((r) => (r && typeof r === 'object' ? r.id ?? null : null)));
-  return { rawCount: rows.length, rawKey, total, jobs };
+  // `rows`: every raw row, for walk progress (a dropped row is not "nothing new").
+  return { rawCount: rows.length, rows, total, jobs };
 }
 
 /** @type {Provider} */
@@ -163,73 +159,29 @@ export default {
     if (!client) {
       throw new Error(`trakstar: cannot derive the client name for ${entry?.name}. Set careers_url to https://<client>.hire.trakstar.com`);
     }
-    const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMaxPages) && ctxMaxPages > 0;
-    const pagesToFetch = Math.min(maxPages, probing ? ctxMaxPages : Infinity);
-
-    const jobs = [];
-    const seen = new Set();
-    let stopReason = 'complete';
-    let endedNaturally = false;
-    let lastRawCount = 0;
-    let lastRawKey = null;
-    let seenRaw = 0;
-    let total = null;
-    let offset = 0;
-    let pages = 0;
-    for (; pages < pagesToFetch; pages++) {
-      if (pages > 0) await sleep(PAGE_DELAY_MS, ctx);
-      const apiUrl = `https://${API_HOST}/v1/openings?client_name=${client}&limit=${PAGE_SIZE}&offset=${offset}`;
-      let parsed;
-      try {
-        parsed = parseTrakstarPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, client);
-      } catch (err) {
-        if (pages === 0 || probing) throw err;
-        console.error(`⚠️  trakstar: ${entry.name} truncated at page ${pages + 1} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      if (total === null) total = parsed.total;
-      lastRawCount = parsed.rawCount;
-      const repeated = lastRawKey !== null && parsed.rawKey === lastRawKey && parsed.rawCount > 0;
-      seenRaw += parsed.rawCount;
-      lastRawKey = parsed.rawKey;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      const counted = total !== null && seenRaw >= total;
-      const fullPage = parsed.rawCount >= PAGE_SIZE;
-      // A short or empty page is the walk's own end. meta.total and a repeated
-      // page can both stop early on a full page, and neither is that end.
-      if (parsed.rawCount === 0 || parsed.rawCount < PAGE_SIZE || repeated || counted) {
-        if ((repeated || counted) && fullPage) stopReason = repeated ? 'repeated' : 'counted';
-        else endedNaturally = true;
-        break;
-      }
-      offset += parsed.rawCount;
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      // A scalar id keys the row; any other value is no id, and the helper
+      // keys that row by its content (never String() on an object).
+      rowId: (r) => r?.id,
+      delayMs: PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
+        const apiUrl = `https://${API_HOST}/v1/openings?client_name=${client}&limit=${PAGE_SIZE}&offset=${offset}`;
+        const parsed = parseTrakstarPage(await fetchJsonWithRetry(ctx, apiUrl, { redirect: 'error' }), entry.name, client);
+        return {
+          rows: parsed.rows,
+          items: parsed.jobs,
+          total: parsed.total,
+          // A short page is the walk's own end.
+          next: parsed.rawCount < PAGE_SIZE ? null : offset + parsed.rawCount,
+        };
+      },
+    });
+    if (walk.error) {
+      const message = walk.error instanceof Error ? walk.error.message : String(walk.error);
+      console.error(`⚠️  trakstar: ${entry.name} page ${walk.pages + 1} failed: ${message}`);
     }
-    if (
-      stopReason === 'complete' && !endedNaturally && !probing &&
-      pagesToFetch === maxPages && pages === pagesToFetch && lastRawCount >= PAGE_SIZE
-    ) {
-      stopReason = 'cap';
-    }
-    if (stopReason === 'cap') {
-      console.error(`⚠️  trakstar: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs). Raise max_pages on this entry for more`);
-    }
-    // A probe only checks that the board answers. A full page that matches the
-    // reported total is still a counted stop on a scan, and stays quiet here.
-    if (!probing && (stopReason === 'counted' || stopReason === 'repeated')) {
-      const why = stopReason === 'counted'
-        ? 'the reported total was reached on a full page'
-        : 'the same page came back twice';
-      console.error(`⚠️  trakstar: ${entry.name} may be incomplete (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs): ${why}`);
-    }
-    // The value is the stop reason, so a caller can tell a page cap from a broken page.
-    if (!probing && stopReason !== 'complete') /** @type {any} */ (jobs).trakstarTruncated = stopReason;
-    return jobs;
+    return reportWalks(walk.items, 'trakstar', entry.name, [walk.truncated]);
   },
 };

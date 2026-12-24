@@ -10,7 +10,9 @@ import {
   MACOS_BROWSER_LIKE_USER_AGENT,
 } from '../user-agent.mjs';
 import { providerFetchContext, isBlockedAddress, blockedAddressError } from './_ip-guard.mjs';
-import { currentConnectionScope, currentAbortSignal } from './_connection-scope.mjs';
+import {
+  currentConnectionScope, currentAbortSignal, currentReadLimit, onReadTimeUp, readTimeIsUp, readTimeUpError,
+} from './_connection-scope.mjs';
 import { directConnect, BROWSER_LIKE_TLS, isBrowserLikeTlsHost } from './_tls-connect.mjs';
 import { cachedText } from './_http-cache.mjs';
 import { isFamilyRateLimitStatus, paceHost } from './_host-pacing.mjs';
@@ -179,7 +181,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
   // armed, so queueing never counts as a timeout. Only real network requests
   // get here: an http-cache hit never reaches fetchWithTimeout, so it costs no
   // slot. The outcome feeds the family's adaptive interval.
+  //
+  // A board out of reading time sends nothing more (currentReadLimit). Checked
+  // before the queue, so no slot is taken, and after it, since the wait is long.
+  if (readTimeIsUp()) throw readTimeUpError();
   const pacer = await paceHost(targetHost);
+  if (readTimeIsUp()) throw readTimeUpError();
   try {
     const result = await providerFetchContext.run({ url: String(url), targetHost, proxyHost },
       () => fetchInContext(url, opts, consume, dispatcher, allowManualRedirectResponse, fetchImpl));
@@ -213,6 +220,10 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
 async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process.env.CAREER_OPS_HTTP_TIMEOUT_MS), headers = {}, method = 'GET', body = null, redirect = 'error', onResponse, acceptNotModified = false } = {}, consume, dispatcher, allowManualRedirectResponse = false, fetchImpl = fetch) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Cut off when the board's reading time ends, so a stalled request cannot
+  // hold back what the provider already read.
+  const readTime = new AbortController();
+  const stopReadTimer = onReadTimeUp(() => readTime.abort());
   try {
     // Defaults go through Headers so a caller's override wins whatever its
     // capitalization. An object spread only replaces an identical key: a caller's
@@ -248,9 +259,7 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
     // from the store so it also applies on the trusted-proxy path, where the
     // pool `scope` is left undefined.
     const boardSignal = currentAbortSignal();
-    const requestSignal = boardSignal
-      ? AbortSignal.any([controller.signal, boardSignal])
-      : controller.signal;
+    const requestSignal = AbortSignal.any([controller.signal, readTime.signal, ...(boardSignal ? [boardSignal] : [])]);
     let res;
     try {
       res = await requestFetch(url, {
@@ -322,6 +331,7 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
     // stalled reads with the abort timer already cleared).
     return await consume(res);
   } catch (err) {
+    if (readTime.signal.aborted && !controller.signal.aborted && !currentAbortSignal()?.aborted) throw readTimeUpError();
     // The per-request timer already fired. A retry spends that same budget
     // again on a board that is still hung (measured: one Ashby board, 30s
     // timeout, 2 retries, about 94s). A board-watchdog abort is a different
@@ -334,6 +344,7 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
     throw err;
   } finally {
     clearTimeout(timer);
+    stopReadTimer();
   }
 }
 
@@ -753,6 +764,9 @@ const JITTER_MS = 250;
  */
 const RETRY_DEFAULTS = { retries: 2, baseDelayMs: 500, maxDelayMs: 8_000 };
 
+/** Default pause between pages of one paginated walk (the most common value providers used). */
+export const DEFAULT_PAGE_DELAY_MS = 250;
+
 /**
  * undici's `err.cause.message` for a `fetch(url, { redirect: 'error' })` that
  * met a 3xx — the shape every provider's mandatory SSRF guard (#1440) produces
@@ -774,14 +788,24 @@ const CF_CHALLENGE_RE = /\bchallenge\b/i;
  * wait. `ctx` is the SECOND argument — a swapped `sleep(ctx, ms)` hands an
  * object to `setTimeout` and resolves on the next tick instead of pacing.
  *
+ * It also ends when the board being read is out of reading time: the request it
+ * was pacing is then refused, so a cut pause never sends one early.
+ *
  * @param {number} ms - Delay in milliseconds.
  * @param {{ sleep?: (ms: number) => Promise<void> }} [ctx] - Transport context; a
  *   `sleep` clock on it (tests supply one) is awaited instead of `setTimeout`.
  * @returns {Promise<void>}
  */
 export function sleep(ms, ctx) {
-  if (typeof ctx?.sleep === 'function') return ctx.sleep(ms);
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  const clock = typeof ctx?.sleep === 'function' ? () => /** @type {any} */ (ctx).sleep(ms) : null;
+  if (currentReadLimit() === null) return clock ? clock() : new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve, reject) => {
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const stopReadTimer = onReadTimeUp(() => { clearTimeout(timer); resolve(); });
+    if (clock) Promise.resolve(clock()).then(() => resolve(), reject).finally(stopReadTimer);
+    else timer = setTimeout(() => { stopReadTimer(); resolve(); }, readTimeIsUp() ? 0 : ms);
+  });
 }
 
 /**
@@ -914,6 +938,8 @@ export function isCloudflareChallenge(err) {
 export function isRetryableError(err) {
   const status = err?.status;
   if (isCloudflareChallenge(err)) return false;
+  // The board is out of reading time: a retry would be refused the same way.
+  if (err?.deadlineExceeded === true) return false;
   if (status === 429) return true;
   if (typeof status === 'number' && status >= 500) return true;
   if (isRefusedRedirectError(err)) return false;
@@ -979,7 +1005,7 @@ export function isRetryableError(err) {
  *   isRetryable?: (err: any) => boolean, rateLimit?: { retries?: number, baseDelayMs?: number, maxDelayMs?: number } }} [policy]
  * @returns {Promise<any>} Whatever `request` resolves to on its first success.
  */
-async function withRetry(request, ctx, policy = {}) {
+export async function withRetry(request, ctx, policy = {}) {
   const { isRetryable = isRetryableError } = policy;
   const base = { ...RETRY_DEFAULTS, ...policy };
   const limited = policy.rateLimit ? { ...base, ...policy.rateLimit } : null;
@@ -987,6 +1013,8 @@ async function withRetry(request, ctx, policy = {}) {
   let attempt = 0;
   let transientRetries = 0;
   let rateLimitRetries = 0;
+  // The caller's own deadline or the board's reading time, whichever ends first.
+  const lastStart = () => Math.min(Number.isFinite(policy.deadlineAt) ? Number(policy.deadlineAt) : Infinity, currentReadLimit() ?? Infinity);
   for (;;) {
     try {
       return await request();
@@ -1024,7 +1052,7 @@ async function withRetry(request, ctx, policy = {}) {
       // A caller's own deadline (epoch ms): a retry whose backoff would end past
       // it is not scheduled, so the caller gets the failure back in time to
       // keep what it already has instead of losing it to an outer watchdog.
-      if (Number.isFinite(policy.deadlineAt) && Date.now() + delayMs >= policy.deadlineAt) {
+      if (Date.now() + delayMs >= lastStart()) {
         if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
         throw err;
       }
@@ -1042,7 +1070,7 @@ async function withRetry(request, ctx, policy = {}) {
       await abortableSleep(delayMs, ctx, currentAbortSignal());
       if (currentAbortSignal()?.aborted) throw err;
       // A sleep can overrun its delay; never start an attempt past the deadline.
-      if (Number.isFinite(policy.deadlineAt) && Date.now() >= policy.deadlineAt) {
+      if (Date.now() >= lastStart()) {
         if (err !== null && (typeof err === 'object' || typeof err === 'function')) err.deadlineExceeded = true;
         throw err;
       }
@@ -1184,6 +1212,11 @@ export function makeHttpCtx(observer) {
     // provider that reads LinkedIn or Indeed links gets the extractor the
     // tracker's merge uses, not a regex of its own that drifts from it.
     aggregatorPostingId,
+    // The pause before every page after the first in a providers/_paginate.mjs
+    // walk. Pacing lives here, in the production transport, so every paginated
+    // provider is polite by default without each one remembering to sleep; a
+    // test builds its own ctx and is not paced unless it asks.
+    pageDelayMs: DEFAULT_PAGE_DELAY_MS,
   };
   if (!observer) return ctx;
   for (const method of ['fetchJson', 'fetchText', 'fetchResponse']) {

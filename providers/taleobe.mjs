@@ -10,21 +10,23 @@
 // `https://<host>.tbe.taleo.net/<instance>/ats/careers/v2/searchResults?org=<ORG>&cws=<N>`
 // (any viewRequisition / searchResults link naming `org` and `cws` works).
 // The first answer sets a session cookie; further pages are
-// `searchResults?next&rowFrom=<10, 20, ...>` in that session, ten rows a page,
-// until a page adds nothing. The list has no description or date.
+// `searchResults?next&rowFrom=<10, 20, ...>` in that session, ten rows a page.
+// The list has no description or date.
+//
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a
+// short page, or the source repeating its last page twice past the end. An
+// entry max_pages is an explicit, reported sample.
 
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, parsePage, pageRepeats } from './_paginate.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { fetchResponseWithRetry, sleep } from './_http.mjs';
+import { fetchResponseWithRetry } from './_http.mjs';
 
 const HOST_RE = /^(?!static)[a-z0-9][a-z0-9-]*\.tbe\.taleo\.net$/;
 const INSTANCE_RE = /^\/([\w-]+)\/ats\/careers\/v2\//;
 const ORG_RE = /^[\w-]{1,40}$/;
 const CWS_RE = /^\d{1,4}$/;
 const PAGE_SIZE = 10;
-const DEFAULT_MAX_PAGES = 30;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 500;
 
 /**
@@ -55,12 +57,6 @@ function resolveBoard(entry) {
   return null;
 }
 
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-}
-
 /**
  * Parse one search page. `rawCount` is how many requisition rows the page held.
  * Throws when requisition links are present but no row could be built.
@@ -68,14 +64,18 @@ function resolveMaxPages(entry) {
  * @param {string} html
  * @param {{ base: string, org: string, cws: string }} board
  * @param {string} company
- * @returns {{ jobs: any[], rawCount: number }}
+ * `rids` is every requisition id the page linked, in order, kept or not.
+ * @returns {{ jobs: any[], rawCount: number, rids: string[] }}
  */
 export function parseTaleoBePage(html, board, company) {
   const jobs = [];
+  /** @type {string[]} */
+  const rids = [];
   let rawCount = 0;
   const re = /<a\b[^>]*\bhref=["'][^"']*viewRequisition\?[^"']*\brid=(\d+)[^"']*["'][^>]*\bclass=["'][^"']*\bviewJobLink\b[^"']*["'][^>]*>([\s\S]*?)<\/a>(?=([\s\S]{0,600}))/gi;
   for (const m of String(html).matchAll(re)) {
     rawCount++;
+    rids.push(m[1]);
     const title = visibleText(m[2]);
     if (!title) continue;
     // After the title the head block lists a department div, then the place, as plain divs.
@@ -91,7 +91,7 @@ export function parseTaleoBePage(html, board, company) {
   if (rawCount === 0 && /viewRequisition\?[^"']*rid=\d+/i.test(html)) {
     throw new Error(`taleobe: ${company} has requisition links but no row could be parsed — the page markup changed`);
   }
-  return { jobs, rawCount };
+  return { jobs, rawCount, rids };
 }
 
 /** @param {Response} res */
@@ -112,67 +112,55 @@ export default {
   async fetch(entry, ctx) {
     const board = resolveBoard(entry);
     if (!board) throw new Error(`taleobe: careers_url must be a *.tbe.taleo.net career center link with org and cws for ${entry?.name}`);
-    const ctxMax = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMax) && ctxMax > 0;
-    const entryPages = resolveMaxPages(entry);
-    const pages = Math.min(entryPages, probing ? ctxMax : Infinity);
 
-    const jobs = [];
-    const seen = new Set();
     let cookie = '';
-    let dupPages = 0; // consecutive full pages with nothing new that repeat the page before them
-    let lastSig = '';
-    /** @type {'complete' | 'cap' | 'fetch-error'} */
-    let stop = 'complete';
-    for (let page = 0; page < pages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const repeats = pageRepeats();
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = page === 0
         ? `${board.base}/searchResults?org=${board.org}&cws=${board.cws}`
         : `${board.base}/searchResults?next&rowFrom=${page * PAGE_SIZE}&act=null&sortColumn=null&sortOrder=null`;
-      let html;
-      try {
-        const res = await fetchResponseWithRetry(ctx, url, {
-          redirect: 'error',
-          headers: { accept: 'text/html', ...(cookie ? { cookie } : {}) },
-        });
-        if (page === 0) cookie = sessionCookie(res);
-        html = await res.text();
-      } catch (err) {
-        if (page === 0 || probing) throw err;
-        console.warn(`taleobe: ${entry.name} stopped at page ${page + 1}: ${/** @type {any} */ (err)?.message}`);
-        stop = 'fetch-error';
-        break;
-      }
-      if (/<title>[^<]*Come Back Soon/i.test(html) && !/viewJobLink/.test(html)) {
-        throw new Error(`taleobe: ${board.org} answered the maintenance page`);
-      }
-      if (page === 0 && !/\/ats\/careers\/v2\//.test(html)) {
-        throw new Error(`taleobe: ${board.org} did not answer a Taleo career center page`);
-      }
-      const { jobs: rows, rawCount } = parseTaleoBePage(html, board, entry.name);
-      let fresh = 0;
-      for (const job of rows) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-        fresh++;
-      }
+      const res = await fetchResponseWithRetry(ctx, url, {
+        redirect: 'error',
+        headers: { accept: 'text/html', ...(cookie ? { cookie } : {}) },
+      });
+      if (page === 0) cookie = sessionCookie(res);
+      const html = await res.text();
+      // A wrong answer (maintenance page, changed markup) fails the board on
+      // page one and is a reported 'malformed-page' partial read later.
+      const parsed = parsePage(() => {
+        if (/<title>[^<]*Come Back Soon/i.test(html) && !/viewJobLink/.test(html)) {
+          throw new Error(`taleobe: ${board.org} answered the maintenance page`);
+        }
+        if (page === 0 && !/\/ats\/careers\/v2\//.test(html)) {
+          throw new Error(`taleobe: ${board.org} did not answer a Taleo career center page`);
+        }
+        return parseTaleoBePage(html, board, entry.name);
+      });
+      const { jobs: rows, rawCount, rids } = parsed;
+      // The repeat test reads the requisitions the source linked, kept or not: a
+      // page of title-less rows is a copy only of a page with the same requisition ids.
       // The end is a short page (by the rows the source returned, not the rows kept). Offset paging
       // can also overlap while listings change, so one full page of already-seen rows does not end
-      // the walk; the source repeats its last page past the end, so two repeats of the same page in a row
-      // do. A page of already-seen rows that is NOT a copy of the page before it is overlap from a
-      // changing list, not the end, so it neither ends the walk nor counts toward it.
-      const sig = rows.map((j) => j.url).join('\n');
-      dupPages = fresh === 0 ? (sig === lastSig ? dupPages + 1 : 0) : 0;
-      lastSig = sig;
-      if (rawCount < PAGE_SIZE || dupPages >= 2) break;
-      if (page === pages - 1 && entryPages <= (probing ? ctxMax : Infinity)) stop = 'cap';
-    }
-    if (stop === 'cap') {
-      console.warn(`taleobe: ${entry.name} stopped at the page ceiling (${entryPages}); raise max_pages on this entry`);
-      return markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    if (stop === 'fetch-error') return markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    return jobs;
+      // the walk; the source repeats its last page past the end, so two repeats of served pages in a row
+      // do. A page of already-seen rows that is NOT a copy of a page already served is overlap from a
+      // changing list, not the end, so it neither ends the walk nor counts toward it. That is why
+      // progress ids are row positions, not posting ids: the helper's "page of only seen ids" end would
+      // stop at the first overlap page; the repeat rule below is this source's proof of its end, and an
+      // endless source still meets the helper's safety ceiling.
+      const dupPages = repeats(rids);
+      return {
+        items: rows,
+        rows: rids.map((rid, i) => ({ position: page * PAGE_SIZE + i, rid })),
+        next: rawCount < PAGE_SIZE ? null : page + 1,
+        ...(dupPages >= 2 ? { end: 'repeats-last-page' } : {}),
+      };
+    };
+
+    // Progress is a row's position, by design (see above): the repeat rule is
+    // this source's proof of its end.
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (row) => `row:${row.position}`, delayMs: INTER_PAGE_DELAY_MS });
+    if (walk.error) console.warn(`taleobe: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
+    return reportWalks(walk.items, 'taleobe', entry?.name, [walk.truncated]);
   },
 };

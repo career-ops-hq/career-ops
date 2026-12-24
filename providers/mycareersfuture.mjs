@@ -46,17 +46,19 @@
 import { intInRange } from './_config-utils.mjs';
 import { resolveProfileKeywords } from './_profile-keywords.mjs';
 import { fetchJsonWithRetry } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
+// Per-request page size sent as `limit`, not a pagination end: the server
+// rejects a larger one. Each keyword walk ends only on proof the search is
+// done (providers/_paginate.mjs): a short or empty page, or a page of ids
+// already seen. No page cap: an entry `max_pages` is an explicit sample per
+// keyword, reported as a partial read.
 const MAX_PAGE_SIZE = 100; // server-enforced ceiling, confirmed by execution
-const DEFAULT_MAX_PAGES = 5; // 5 x 100 = 500 postings/keyword before over-fetch stops paying off
-const MAX_PAGES_CAP = 20; // hard ceiling regardless of entry.max_pages / ctx.maxPages misconfiguration
 
 /**
- * Reads and sanitizes the entry's `mycareersfuture:` config block, plus the
- * shared `max_pages` field (same key jobbankca.mjs/workday.mjs use).
- * @param {{ mycareersfuture?: any, max_pages?: unknown }} entry
- * @returns {{ keywords: string[], size: number, maxPages: number }}
+ * Reads and sanitizes the entry's `mycareersfuture:` config block.
+ * @param {{ mycareersfuture?: any }} entry
+ * @returns {{ keywords: string[], size: number }}
  */
 export function parseConfig(entry) {
   const cfg = (entry && entry.mycareersfuture) || {};
@@ -68,9 +70,6 @@ export function parseConfig(entry) {
   return {
     keywords,
     size: intInRange(cfg.size, MAX_PAGE_SIZE, 1, MAX_PAGE_SIZE),
-    // intInRange's own `max` argument already enforces MAX_PAGES_CAP — no
-    // separate Math.min needed on top of it.
-    maxPages: intInRange(entry && entry.max_pages, DEFAULT_MAX_PAGES, 1, MAX_PAGES_CAP),
   };
 }
 
@@ -151,12 +150,12 @@ export default {
 
   /**
    * Fetches and normalizes postings from MyCareersFuture's public search API.
-   * @param {{ name?: string, mycareersfuture?: any, max_pages?: unknown }} entry
+   * @param {{ name?: string, mycareersfuture?: any }} entry
    * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, maxPages?: number }} ctx
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
   async fetch(entry, ctx) {
-    const { size, maxPages: configuredMaxPages, keywords: ownKeywords } = parseConfig(entry);
+    const { size, keywords: ownKeywords } = parseConfig(entry);
     let keywords = ownKeywords;
     // Fall back to config/profile.yml's target_roles when this entry has no
     // mycareersfuture.keywords[] of its own — same convention vdab.mjs and
@@ -169,15 +168,14 @@ export default {
     }
 
     // Same probe-vs-real-scan split as vdab.mjs/jobbankca.mjs: verify-portals.mjs's
-    // bounded health probe passes ctx.maxPages so a liveness check can't walk
-    // the whole board; a real scan (ctx.maxPages unset) uses the configured cap.
+    // bounded health probe passes ctx.maxPages (paginate() reads it) so a
+    // liveness check can't walk the whole board, and any failure surfaces.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pageLimit = probing ? Math.min(ctx.maxPages, configuredMaxPages) : configuredMaxPages;
 
     /** @param {string} keyword */
-    const fetchKeyword = async (keyword) => {
-      const out = [];
-      for (let page = 0; page < pageLimit; page++) {
+    const walkKeyword = (keyword) => paginate(ctx, entry, {
+      start: 0,
+      fetchPage: async (page) => {
         const json = await fetchJsonWithRetry(ctx, `${API_URL}?limit=${size}&page=${page}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -185,30 +183,39 @@ export default {
           redirect: 'error',
           timeoutMs: 12_000,
         });
-        const results = Array.isArray(json && json.results) ? json.results : [];
-        out.push(...results);
-        if (results.length < size) break; // short page → done
-      }
-      return out;
-    };
+        // No results array is a changed envelope: a failed page, never an empty search.
+        const results = Array.isArray(json && json.results) ? json.results : null;
+        if (!results) return { rows: null, items: [] };
+        const items = results.map(normalizeJob).filter(Boolean);
+        return { rows: results, items, next: results.length < size ? null : page + 1 }; // short page → done
+      },
+      idOf: (job) => job.id,
+      // Progress counts every record returned, kept or not; one with a blank
+      // or missing jobPostId is keyed by its row fingerprint.
+      rowId: (/** @type {any} */ r) => r?.metadata?.jobPostId,
+    });
 
     const byId = new Map();
     const errors = [];
-    let succeeded = 0; // keywords whose request completed (i.e. the source answered)
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
+    let succeeded = 0; // keywords whose first request completed (i.e. the source answered)
     for (const keyword of keywords) {
-      let raw;
+      let walk;
       try {
-        raw = await fetchKeyword(keyword);
+        walk = await walkKeyword(keyword);
         succeeded++;
       } catch (err) {
         if (probing) throw err;
         // Recall-first: tolerate a single failed keyword and keep going.
         errors.push(`"${keyword}": ${(err && err.message) || err}`);
+        walks.push(failedWalk(err, 0));
         continue;
       }
-      for (const r of raw) {
-        const job = normalizeJob(r);
-        if (job && !byId.has(job.id)) byId.set(job.id, job);
+      if (walk.error) errors.push(`"${keyword}": ${(/** @type {any} */ (walk.error)?.message) || walk.error}`);
+      walks.push(walk.truncated);
+      for (const job of walk.items) {
+        if (!byId.has(job.id)) byId.set(job.id, job);
       }
     }
 
@@ -220,10 +227,10 @@ export default {
     }
 
     const jobs = [...byId.values()].map(({ id, ...job }) => job);
-    // A keyword that failed was never read, so the board is only partly read.
+    // A keyword that failed (or failed mid-walk) was not read whole, so the
+    // board is only partly read; an entry max_pages is reported the same way.
     // scan.mjs takes a board's health from the returned array: unmarked, it
     // logs the board reachable as if every keyword had answered.
-    if (errors.length) markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    return jobs;
+    return reportWalks(jobs, 'mycareersfuture', entry?.name, walks);
   },
 };

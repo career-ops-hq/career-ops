@@ -51,9 +51,10 @@
 // User-Agent is sent to reduce (not eliminate) WAF friction.
 
 import { decodeEntities } from './_html-entities.mjs';
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 // `oraclecloud(?:[1-9][0-9]?)?` = oraclecloud.com plus oraclecloud1.com …
 // oraclecloud99.com. No leading zero, at most two digits — a bounded family,
@@ -61,12 +62,6 @@ import { isWorkModelOnly } from './greenhouse.mjs';
 const ORACLE_HOST_RE = /^[a-z0-9-]+\.fa\.(?:[a-z0-9-]+\.)?(?:ocs\.)?oraclecloud(?:[1-9][0-9]?)?\.com$/i;
 
 const PAGE_SIZE = 200;
-const MAX_PAGES = 25;             // default cap (~5000 jobs) when the entry sets no max_pages and the tenant reports no total
-// Upper bound an entry may opt in to with `max_pages` (~20000 jobs, 100 requests
-// of 200 rows at 250ms spacing). JPMorgan Chase alone has 7000+ postings, which
-// the default cannot cover; the bound stays finite so a typo can't walk a board
-// forever.
-export const HARD_MAX_PAGES = 100;
 const RETRY_POLICY = { retries: 3 };
 const INTER_PAGE_DELAY_MS = 250;  // WAF-aware spacing between same-host pages
 
@@ -301,18 +296,6 @@ export function parseOracleResponse(json, site, companyName) {
   return out;
 }
 
-/**
- * Page cap for an entry: a positive integer `max_pages` up to HARD_MAX_PAGES,
- * else the default. Exported for unit tests.
- * @param {{max_pages?: unknown}} entry
- */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && /** @type {number} */ (v) > 0
-    ? Math.min(/** @type {number} */ (v), HARD_MAX_PAGES)
-    : MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'oraclecloud',
@@ -330,78 +313,68 @@ export default {
     const site = resolveSite(entry);
     if (!site) throw new Error(`oraclecloud: cannot derive API URL for ${entry?.name}`);
 
-    let entryMaxPages = resolveMaxPages(entry);
-    // An entry's own max_pages is the user's choice and is kept as set. Without
-    // one, a tenant that reports TotalJobsCount already bounds the walk, so the
-    // default rises to cover that total, up to HARD_MAX_PAGES: a fixed 25 pages
-    // read 5000 of JPMorgan's 7118 postings. MAX_PAGES stays the cap only for a
-    // tenant that reports no total, where nothing else ends the walk.
-    const autoRaise = !(Number.isInteger(entry?.max_pages) && entry.max_pages > 0);
-    // Health probes / audits pass ctx.maxPages (1) to ask for a single page;
-    // honour it as the upper bound, and don't call that deliberate stop a truncation.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    let maxPages = Math.min(entryMaxPages, ctxCap);
+    // One walk to the board's proven end (providers/_paginate.mjs). There is
+    // no page cap: a fixed 25 pages read 5000 of JPMorgan's 7118 postings, and
+    // the 100-page ceiling that replaced it only moved the cliff. A health
+    // probe (ctx.maxPages) is a silent bound the helper applies; an entry's
+    // max_pages / max_jobs is an explicit sample, reported as a partial read.
+    // Whether any page of this walk has reported a total: once one has, a
+    // short page is never the end (see below), even on a page that omits it.
+    let countsReported = false;
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      // Progress is judged on the raw rows, so a row the parser drops (no
+      // URL) neither ends the walk nor reads as "no new ids".
+      rowId: (/** @type {any} */ req) => fieldId(req, 'Id', 'RequisitionNumber'),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset) => {
+        const apiUrl = buildApiUrl(site, offset, PAGE_SIZE);
+        assertOracleUrl(apiUrl, brandedOracleHost(entry)); // SSRF guard before every fetch
 
-    const all = [];
-    let total = null;
-    let capped = true; // flips to false whenever a stop condition ends the walk
-    for (let page = 0; page < maxPages; page++) {
-      const offset = page * PAGE_SIZE;
-      const apiUrl = buildApiUrl(site, offset, PAGE_SIZE);
-      assertOracleUrl(apiUrl, brandedOracleHost(entry)); // SSRF guard before every fetch
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+        const json = await fetchJsonWithRetry(ctx, apiUrl, {
+          redirect: 'error',
+          headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json' },
+        }, RETRY_POLICY);
 
-      const json = await fetchJsonWithRetry(ctx, apiUrl, {
-        redirect: 'error',
-        headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json' },
-      }, RETRY_POLICY);
+        // The envelope: `items: []` is the documented empty result; an
+        // `items[0]` without a `requisitionList` array, or no `items` array at
+        // all, is a changed or broken response — a failed page, never the end.
+        if (!Array.isArray(json?.items)) return { rows: null, items: [] };
+        const item = json.items[0];
+        if (item === undefined) return { rows: [], items: [] };
+        if (!item || typeof item !== 'object' || !Array.isArray(item.requisitionList)) return { rows: null, items: [] };
+        const list = item.requisitionList;
+        const items = parseOracleResponse(json, site, entry?.name);
+        const total = Number.isFinite(item.TotalJobsCount) && item.TotalJobsCount >= 0 ? item.TotalJobsCount : null;
+        if (total !== null) countsReported = true;
 
-      const parsed = parseOracleResponse(json, site, entry?.name);
-      all.push(...parsed);
-
-      const item = Array.isArray(json?.items) ? json.items[0] : null;
-      if (total === null && item && Number.isFinite(item.TotalJobsCount) && item.TotalJobsCount >= 0) {
-        total = item.TotalJobsCount;
-        if (autoRaise) {
-          entryMaxPages = Math.max(entryMaxPages, Math.min(Math.ceil(total / PAGE_SIZE), HARD_MAX_PAGES));
-          maxPages = Math.min(entryMaxPages, ctxCap);
-        }
-      }
-      const listLen = item && Array.isArray(item.requisitionList) ? item.requisitionList.length : 0;
-
-      // Stop conditions. NOTE: `hasMore` is unreliable on some tenants (e.g.
-      // JPMC returns hasMore:false on EVERY page even with 7000+ jobs), so it's
-      // NOT used to stop — trusting it caps the scan at one page.
-      //
-      // An empty page is always the end. A SHORT page is not: ORC serves fewer
-      // rows than the limit mid-list (American Express reports TotalJobsCount
-      // 454 and serves 200, 199, 54 — one row is filtered server-side), and
-      // treating that 199 as the end dropped the last 54 postings, 12% of the
-      // board. Matching the wider convention: "the API may return fewer results
-      // than the number requested … even if not at the end of the collection"
-      // (Google AIP-158). So a short page only ends the walk when the tenant
-      // reports no total to check it against.
-      if (listLen === 0) { capped = false; break; }
-      if (total !== null) {
-        if (offset + PAGE_SIZE >= total) { capped = false; break; }
-      } else if (listLen < PAGE_SIZE) { capped = false; break; }
-    }
-
-    // The page cap ended the walk with rows still unread (or, when the tenant
-    // reports no total, with no sign the board ended). Say so: a silently
-    // short board reads as a complete one.
-    if (capped && entryMaxPages < ctxCap) {
-      const counts = total === null ? `${all.length} jobs fetched, total unknown` : `${all.length} of ${total} jobs`;
-      const advice = maxPages < HARD_MAX_PAGES
-        ? `raise max_pages on this entry for more (up to ${HARD_MAX_PAGES})`
-        : `max_pages is already at the ${HARD_MAX_PAGES}-page ceiling`;
-      console.error(`⚠️  oraclecloud: ${entry.name} truncated at max_pages=${maxPages} (${counts}) — ${advice}`);
-      // Same tag workday.mjs / eightfold.mjs put on a cut-short board, so a
-      // caller that cannot see stderr can still tell.
-      /** @type {any} */ (all).oraclecloudTruncated = true;
-      // Canonical shape read by lib/board-truncation.mjs (scan.mjs).
-      /** @type {any} */ (all).truncated = { reason: 'page-cap', fetched: all.length, ...(total === null ? {} : { total }) };
-    }
+        // End of the board. NOTE: `hasMore` is unreliable on some tenants (e.g.
+        // JPMC returns hasMore:false on EVERY page even with 7000+ jobs), so it
+        // is NOT used — trusting it ended the scan after one page.
+        //
+        // An empty page is always the end (the helper's 'empty' rule). A SHORT
+        // page is not, on a tenant that reports a total: ORC serves fewer rows
+        // than the limit mid-list (American Express reports TotalJobsCount 454
+        // and serves 200, 199, 54 — one row is filtered server-side), and
+        // treating that 199 as the end dropped the last 54 postings, 12% of the
+        // board. "The API may return fewer results than the number requested …
+        // even if not at the end of the collection" (Google AIP-158). So such a
+        // walk reads on until the empty page past the end; the total is never
+        // an end rule (a stale or clamped count must not decide the board's
+        // size). A short page ends the walk only when no page of this walk has
+        // reported a total, where it is the only signal the source gives.
+        //
+        // The next offset steps by PAGE_SIZE, the window asked for, not by the
+        // rows served: a server-filtered row still occupies its slot.
+        const lastPage = !countsReported && list.length < PAGE_SIZE;
+        return { rows: list, items, total, next: lastPage ? null : offset + PAGE_SIZE };
+      },
+    });
+    const all = reportWalks(walk.items, 'oraclecloud', entry?.name, [walk.truncated]);
+    // Same tag workday.mjs / eightfold.mjs put on a cut-short board, so a
+    // caller that reads the legacy tag can still tell.
+    if (walk.truncated) /** @type {any} */ (all).oraclecloudTruncated = true;
     return all;
   },
 };

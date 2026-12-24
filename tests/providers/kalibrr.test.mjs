@@ -6,6 +6,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — kalibrr');
 
@@ -145,6 +146,25 @@ try {
   if (fetched.length === 2) pass('kalibrr.fetch() returns both rows and stops at count');
   else fail(`kalibrr.fetch() returned ${fetched.length} jobs (expected 2)`);
 
+  // A row whose id is an object is no id: it is not coerced (String() would
+  // throw or collapse to "[object Object]"), and its page still counts as progress.
+  {
+    let calls = 0;
+    const row = (id) => ({ id, name: `Role ${id}`, slug: `r-${id}`, company: { code: 'acme', name: 'Acme' } });
+    const objIdJobs = await kalibrr.fetch(
+      { name: 'Obj', provider: 'kalibrr', pageSize: 2 },
+      { sleep: async () => {}, fetchJson: async (url) => {
+        calls++;
+        const offset = Number(new URL(url).searchParams.get('offset'));
+        if (offset === 0) return { count: 5, jobs: [row(1), { id: { toString: null }, name: 'Broken' }] };
+        if (offset === 2) return { count: 5, jobs: [{ id: { toString: null }, name: 'Broken 2', x: 1 }, { id: { v: 2 }, name: 'Broken 3' }] };
+        return { count: 5, jobs: [row(5)] };
+      } },
+    );
+    if (calls === 3 && objIdJobs.length === 2 && !objIdJobs.truncated) pass('kalibrr.fetch() does not coerce object ids and keeps walking past a page of them');
+    else fail(`kalibrr.fetch() object ids: ${calls} calls, ${objIdJobs.length} jobs, truncated=${JSON.stringify(objIdJobs.truncated)}`);
+  }
+
   // searchKeywords maps to the API's own `text` param.
   let kwUrl = null;
   await kalibrr.fetch(
@@ -160,7 +180,7 @@ try {
   // Pagination: count (not the page size) drives the stop.
   const pages = [];
   const paged = await kalibrr.fetch(
-    { name: 'Kalibrr', provider: 'kalibrr', pageSize: 2, maxPages: 5 },
+    { name: 'Kalibrr', provider: 'kalibrr', pageSize: 2 },
     {
       fetchJson: async (url) => {
         pages.push(new URL(url).searchParams.get('offset'));
@@ -169,7 +189,7 @@ try {
     },
   );
   if (pages.join(',') === '0,2' && paged.length === 3) {
-    pass('kalibrr.fetch() walks pages until it has counted past `count`');
+    pass('kalibrr.fetch() walks pages until the short last page');
   } else {
     fail(`kalibrr.fetch() pagination = offsets [${pages.join(',')}] rows ${paged.length} (expected offsets 0,2 and 3 rows)`);
   }
@@ -182,88 +202,54 @@ try {
   if (Array.isArray(emptyBoard) && emptyBoard.length === 0) pass('kalibrr.fetch() returns [] for an empty board');
   else fail(`kalibrr.fetch() empty board = ${JSON.stringify(emptyBoard)}`);
 
-  // The provider's own page cap stops a source that reports endless results.
-  // ctx.sleep is injected so the suite never wall-clock waits, and console.warn
-  // is captured so the "raise max_pages" advice can be asserted rather than
-  // assumed (it must fire here, and must NOT fire during a probe or after a
-  // fetch error).
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // the old code stopped silently at 20 pages (max_pages clamped to 200).
+  // ctx.sleep is injected so the suite never wall-clock waits.
   const realWarn = console.warn;
-  const warnings = [];
-  console.warn = (msg) => warnings.push(String(msg));
-  let capCalls = 0;
-  const capSleeps = [];
-  let capped;
+  const realError = console.error;
+  const TOTAL = 60000; // 600 pages of 100: 3x the old 200-page ceiling
+  const bigBoard = (calls, sleeps = []) => ({
+    fetchJson: async (url) => {
+      calls.n += 1;
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      const limit = Number(new URL(url).searchParams.get('limit'));
+      const n = Math.max(0, Math.min(limit, TOTAL - offset));
+      return {
+        count: TOTAL,
+        jobs: Array.from({ length: n }, (_, i) => ({ id: offset + i, name: `Role ${offset + i}`, slug: `r-${offset + i}`, company: { code: 'c', name: 'C' } })),
+      };
+    },
+    sleep: async (ms) => { sleeps.push(ms); },
+  });
+  const bigErrors = [];
+  console.error = (...a) => bigErrors.push(a.join(' '));
+  console.warn = (...a) => bigErrors.push(a.join(' '));
   try {
-    capped = await kalibrr.fetch(
-      { name: 'Kalibrr', provider: 'kalibrr' },
-      {
-        fetchJson: async () => {
-          capCalls += 1;
-          return {
-            count: 999999,
-            jobs: Array.from({ length: 100 }, (_, i) => ({
-              id: `${capCalls}-${i}`,
-              name: `Role ${i}`,
-              slug: `r-${capCalls}-${i}`,
-              company: { code: 'c', name: 'C' },
-            })),
-          };
-        },
-        sleep: async (ms) => { capSleeps.push(ms); },
-      },
-    );
+    const calls = { n: 0 };
+    const sleeps = [];
+    const big = await kalibrr.fetch({ name: 'Kalibrr', provider: 'kalibrr' }, bigBoard(calls, sleeps));
+    // 600 full pages, then one empty request past an exact-multiple total.
+    if (big.length === TOTAL && new Set(big.map((j) => j.url)).size === TOTAL && calls.n === 601 && !boardTruncation(big) && bigErrors.length === 0) {
+      pass('kalibrr.fetch() reads a 60,000-match board whole (3x the old 200-page ceiling), no warning');
+    } else {
+      fail(`kalibrr.fetch() big board = ${big.length} job(s), ${calls.n} call(s), warnings ${JSON.stringify(bigErrors)}`);
+    }
+    if (sleeps.length === calls.n - 1 && sleeps.every((ms) => ms > 0)) pass('kalibrr.fetch() paces via ctx.sleep between pages only');
+    else fail(`kalibrr.fetch() ctx.sleep calls = ${sleeps.length} for ${calls.n} pages`);
+
+    bigErrors.length = 0;
+    const sampleCalls = { n: 0 };
+    const sampled = await kalibrr.fetch({ name: 'Kalibrr', provider: 'kalibrr', max_pages: 2 }, bigBoard(sampleCalls));
+    const t = boardTruncation(sampled);
+    if (sampleCalls.n === 2 && sampled.length === 200 && t?.reason === 'entry-limit' && t.total === TOTAL && bigErrors.length === 1 && /partly read \(entry-limit/.test(bigErrors[0])) {
+      pass('kalibrr.fetch() treats entry max_pages as a reported partial read (entry-limit, with the board total)');
+    } else {
+      fail(`kalibrr.fetch() entry max_pages = ${sampleCalls.n} call(s), t=${JSON.stringify(t)}, warnings ${JSON.stringify(bigErrors)}`);
+    }
   } finally {
     console.warn = realWarn;
+    console.error = realError;
   }
-  if (capCalls === 20) pass('kalibrr.fetch() stops at its own DEFAULT_MAX_PAGES (20) when the board never runs out');
-  else fail(`kalibrr.fetch() page cap = ${capCalls} call(s) (expected 20)`);
-
-  if (capSleeps.length === 19 && capSleeps.every((ms) => ms > 0)) {
-    pass('kalibrr.fetch() paces via ctx.sleep between pages only (19 gaps for 20 pages)');
-  } else {
-    fail(`kalibrr.fetch() ctx.sleep calls = ${capSleeps.length} (expected 19, none before page 1)`);
-  }
-
-  if (warnings.length === 1 && /raise max_pages/.test(warnings[0])) {
-    pass('kalibrr.fetch() warns that the cap cut a healthy board short');
-  } else {
-    fail(`kalibrr.fetch() truncation warnings = ${JSON.stringify(warnings)}`);
-  }
-
-  // scan.mjs reads the canonical mark (lib/board-truncation.mjs) to log the
-  // board partial instead of reachable.
-  const capMark = capped.truncated;
-  if (capMark?.reason === 'page-cap' && capMark.fetched === 2000 && capMark.total === 999999) {
-    pass('kalibrr.fetch() marks a page-cap stop truncated with fetched and total');
-  } else {
-    fail(`kalibrr.fetch() page-cap mark = ${JSON.stringify(capMark)}`);
-  }
-
-  // ── entry.max_pages is the canonical key; ctx.maxPages caps the walk ───
-  let keyCalls = 0;
-  console.warn = () => {}; // the truncation warning is asserted above; keep output clean
-  try {
-    await kalibrr.fetch(
-      { name: 'Kalibrr', provider: 'kalibrr', max_pages: 2, pageSize: 2 },
-      {
-        fetchJson: async () => {
-          keyCalls += 1;
-          return {
-            count: 999,
-            jobs: [
-              { id: `k${keyCalls}a`, name: 'A', slug: 'a', company: { code: 'c', name: 'C' } },
-              { id: `k${keyCalls}b`, name: 'B', slug: 'b', company: { code: 'c', name: 'C' } },
-            ],
-          };
-        },
-        sleep: async () => {},
-      },
-    );
-  } finally {
-    console.warn = realWarn;
-  }
-  if (keyCalls === 2) pass('kalibrr.fetch() reads the canonical entry.max_pages');
-  else fail(`kalibrr.fetch() entry.max_pages run made ${keyCalls} request(s) (expected 2)`);
 
   // A probe asks whether the board is live, not what it contains. The mock
   // returns a FULL page (pageSize defaults to 100) so the short-page stop cannot

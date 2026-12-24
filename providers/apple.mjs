@@ -2,9 +2,10 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks, scalarId, malformedPage, failedWalk } from './_paginate.mjs';
 
 // Apple provider — jobs.apple.com is a React Router SSR app with NO usable JSON API.
 //
@@ -32,15 +33,14 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 //       location: united-states-USA            # optional, this is the default
 //       queries: ["business operations"]
 //       teams: ["business-process-management-OPMFG-BPM"]
-//     max_pages: 2
 //
 //   queries: text search with `sort=relevance`. Apple's text match is loose (it hits
-//            job descriptions too, so "business operations" reports 2000+ records), but
-//            relevance ranking puts the real title matches on page 1-2 — hence max_pages.
+//            job descriptions too, so "business operations" reports 2000+ records).
+//            Every search is read to its end: relevance ranking puts most title
+//            matches on the first pages, but not all of them, and a silent cut
+//            would hide the rest. A deliberate sample is an entry `max_pages`,
+//            which is honoured and reported as a partial read.
 //   sort:    optional, "relevance" (default) or "newest"; applies to `queries` only.
-//            Relevance order mixes old postings into the first pages. A recurring
-//            scan wants what is new: with "newest", max_pages bounds how far back
-//            one run reads. A window shorter than the gap between runs misses postings.
 //   teams:   team-slug filter (e.g. business-process-management-OPMFG-BPM). Precise and
 //            small. This is how Apple's non-obvious orgs are reachable at all: Apple has
 //            no "Corporate Strategy" title — that work lives in Operations under
@@ -61,23 +61,14 @@ const PAGE_SIZE = 20;
 // should be able to name (RFC 9110 §10.1.5, RFC 9309 §2.2.1).
 
 const DEFAULT_LOCATION = 'united-states-USA';
-// `max_pages` on the ENTRY (not inside the `apple:` block), with a hard ceiling
-// so one portals.yml line cannot turn into an unbounded walk, and a warning when
-// the ceiling actually truncated a board — the convention in
-// providers/ADDING_A_PROVIDER.md, reference implementation workday.mjs.
-const DEFAULT_MAX_PAGES = 2;
-const MAX_PAGES_CAP = 50; // 50 pages x 20 rows x (queries + teams) is already generous
+// PAGINATION. Each search axis is walked until Apple proves its end
+// (providers/_paginate.mjs): a short page, an empty page, or a page of postings
+// already seen. There is no page cap; `totalRecords` is not an end rule.
+// `max_pages` / `max_jobs` on the ENTRY are an explicit, reported sample.
 
 // Pages after the first are paced, and every page fetch is retried through the
 // shared helper (429/5xx/transport only, backoff + jitter, capped Retry-After).
 const INTER_PAGE_DELAY_MS = 200;
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = /** @type {any} */ (entry)?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 // Matches the escaped JSON string argument, honouring backslash escapes so an
 // embedded \" inside the blob can't terminate the capture early.
@@ -189,8 +180,9 @@ function toJob(r, company) {
  * @param {string} html
  * @param {string} url  the page fetched, named in the error
  * @param {string} company
- * @returns {{ jobs: Job[], rowCount: number, total: number }}
+ * @returns {{ jobs: Job[], rows: unknown[], rowCount: number, total: number }}
  */
+
 export function parseSearchPage(html, url, company) {
   const search = parseHydration(html);
   if (!search) {
@@ -203,11 +195,14 @@ export function parseSearchPage(html, url, company) {
   /** @type {Job[]} */
   const jobs = [];
   for (const r of rows) {
-    if (!r?.postingTitle || !r?.id) continue;
+    if (!r?.postingTitle || scalarId(r?.id) === null) continue;
     const job = toJob(r, company);
     if (job) jobs.push(job);
   }
-  return { jobs, rowCount: rows.length, total: Number(search.totalRecords) || 0 };
+  // rows: every row Apple returned, kept or not, so the walk's progress is read
+  // from the page itself and a dropped row never ends a walk. A malformed id
+  // (not a string or number) is a dropped row, never a thrown page.
+  return { jobs, rows, rowCount: rows.length, total: Number(search.totalRecords) || 0 };
 }
 
 /** @param {Record<string, string>} params */
@@ -244,13 +239,10 @@ export default {
       throw new Error(`apple: entry "${entry.name || 'Apple'}" needs a non-empty apple.queries or apple.teams list `
         + '(e.g. apple: { queries: ["business operations"] }) — there is no default search');
     }
-    const entryMaxPages = resolveMaxPages(entry);
-    // `ctx.maxPages` means verify-portals is probing, not scanning: walk one page
-    // and one axis, so a liveness check costs one request instead of
-    // queries x teams (providers/ADDING_A_PROVIDER.md).
-    const ctxMaxPages = Number(/** @type {any} */ (ctx)?.maxPages);
-    const probing = ctxMaxPages > 0;
-    const maxPages = probing ? Math.min(entryMaxPages, ctxMaxPages) : entryMaxPages;
+    // `ctx.maxPages` means verify-portals is probing, not scanning: walk one
+    // axis (paginate() reads one page of it), so a liveness check costs one
+    // request instead of queries x teams (providers/ADDING_A_PROVIDER.md).
+    const probing = Number(ctx?.maxPages) > 0;
     /** @type {Record<string,string>[]} */
     const axes = [
       ...queries.map((q) => ({ search: q, location, sort })),
@@ -260,45 +252,64 @@ export default {
 
     /** @type {Map<string, Job>} */
     const byUrl = new Map();
-    let truncated = false;
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
+    /** @type {unknown} */
+    let firstPageError;
+    let firstPageFailures = 0;
+    /** @type {unknown} a changed page shape: thrown when it is a search's first page, a 'malformed-page' partial read later */
+    let shapeError;
 
-    /** Page through one search axis, stopping early on the last page. */
-    const harvest = async (/** @type {Record<string,string>} */ base) => {
-      for (let page = 1; page <= maxPages; page++) {
+    for (const base of axes) {
+      /** @param {number} page */
+      const fetchPage = async (page) => {
         const url = searchUrl({ ...base, page: String(page) });
         assertAppleUrl(url);
-        if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-        let html;
-        try {
-          html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-        } catch (err) {
-          // Recall-first during a scan: keep the axes already collected rather
-          // than losing the whole board to one bad search. While PROBING the
-          // rejection must propagate unwrapped, or verify-portals reads its own
-          // request-budget sentinel as a broken board.
-          if (probing) throw err;
-          return;
-        }
+        const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
         // Throws on a changed page shape rather than returning what we have: a
         // silent 0 reads as "no matching roles" forever, where a descriptive
         // error names the page that stopped parsing (parseIbmResponse in
         // providers/ibm.mjs is the precedent).
-        const { jobs, rowCount, total } = parseSearchPage(html, url, entry.name);
-        for (const job of jobs) if (!byUrl.has(job.url)) byUrl.set(job.url, job);
-        if (rowCount < PAGE_SIZE || page * PAGE_SIZE >= total) return;
-        if (page === maxPages && !probing) truncated = true;
+        let parsed;
+        try {
+          parsed = parseSearchPage(html, url, entry.name);
+        } catch (err) {
+          shapeError = err;
+          throw malformedPage(err);
+        }
+        const { jobs, rows, rowCount, total } = parsed;
+        // The total is never an end rule; it tells a re-served page (Apple still
+        // reports more) from the end of the results.
+        return { rows, items: jobs, total: total > 0 ? total : null, next: rowCount < PAGE_SIZE ? null : page + 1 };
+      };
+      let walk;
+      try {
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ r) => r?.id, delayMs: INTER_PAGE_DELAY_MS });
+      } catch (err) {
+        // While PROBING the rejection propagates unwrapped, or verify-portals
+        // reads its own request-budget sentinel as a broken board; a changed
+        // page shape is loud in a scan too.
+        if (probing || err === shapeError) throw err;
+        // Recall-first during a scan: one failing search keeps the axes
+        // already collected, and the board is reported partly read.
+        if (firstPageFailures === 0) firstPageError = err;
+        firstPageFailures++;
+        console.error(`⚠️  apple: ${entry.name} could not read ${base.team ? `team ${base.team}` : `"${base.search}"`}: ${err instanceof Error ? err.message : String(err)}`);
+        walks.push(failedWalk(err, byUrl.size));
+        continue;
       }
-    };
-
-    for (const axis of axes) await harvest(axis);
-    if (truncated) {
-      console.error(`⚠️  apple: ${entry.name} hit the ${maxPages}-page cap on at least one search — raise max_pages on this entry for more`);
+      if (walk.error !== undefined) {
+        const e = walk.error;
+        console.error(`⚠️  apple: ${entry.name} stopped ${base.team ? `team ${base.team}` : `"${base.search}"`} at page ${walk.pages + 1}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      for (const job of walk.items) if (!byUrl.has(job.url)) byUrl.set(job.url, job);
+      walks.push(walk.truncated);
     }
+    // Every axis failed on its first page: a total outage, not an empty board.
+    if (firstPageFailures === axes.length && firstPageError) throw firstPageError;
 
-    const result = [...byUrl.values()];
     // Canonical partial-read signal (lib/board-truncation.mjs): scan.mjs logs
     // this board `partial` instead of `reachable`.
-    if (truncated) /** @type {any} */ (result).truncated = { reason: 'page-cap', fetched: result.length };
-    return result;
+    return reportWalks([...byUrl.values()], 'apple', entry.name, walks);
   },
 };

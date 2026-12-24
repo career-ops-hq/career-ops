@@ -1,5 +1,6 @@
 // tests/providers/arbeitnow.test.mjs — moved verbatim from test-all.mjs (#1440).
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -141,16 +142,55 @@ try {
     fail(`arbeitnow.fetch() externalId = ${JSON.stringify({ first: paged[0]?.externalId, last: paged[101]?.externalId })}`);
   }
 
-  // max_pages cap: only the first page is requested even though it is full.
-  const capRequested = [];
-  await arbeitnow.fetch(
-    { name: 'Arbeitnow', max_pages: 1 },
-    { fetchJson: async (url, opts) => { capRequested.push(url); return { data: Array.from({ length: 100 }, (_, i) => mk(i)) }; } },
-  );
-  if (capRequested.length === 1 && capRequested[0] === 'https://www.arbeitnow.com/api/job-board-api?page=1') {
-    pass('arbeitnow.fetch() honors max_pages (stops at the cap even on a full page)');
-  } else {
-    fail(`arbeitnow.fetch() max_pages:1 requested ${JSON.stringify(capRequested)}`);
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // no page cap. The old default read 3 pages (300 postings) and capped an
+  // entry max_pages at 50; a 6,000-posting board (60 pages) is read whole.
+  const bigBoard = (TOTAL, calls) => async (url) => {
+    calls.n++;
+    const page = Number(new URL(url).searchParams.get('page'));
+    const from = (page - 1) * 100;
+    const n = Math.max(0, Math.min(100, TOTAL - from));
+    return { data: Array.from({ length: n }, (_, i) => mk(from + i)) };
+  };
+  {
+    let calls = { n: 0 };
+    const { result: big, errors } = await captureConsoleErrors(() => arbeitnow.fetch({ name: 'Big' }, { fetchJson: bigBoard(6000, calls) }));
+    if (big.length === 6000 && new Set(big.map((j) => j.url)).size === 6000 && calls.n === 61 && errors.length === 0 && !boardTruncation(big)) {
+      pass('arbeitnow.fetch() reads a 6,000-posting board (20x the old 3-page default) whole, ending on the empty page past it');
+    } else fail(`arbeitnow big board: ${big.length} jobs, ${calls.n} calls, errors=${JSON.stringify(errors)}, t=${JSON.stringify(boardTruncation(big))}`);
+
+    // A server that ignores ?page= (returns page 1 forever) ends on the page of seen ids.
+    calls = { n: 0 };
+    const loop = await arbeitnow.fetch({ name: 'Loop' }, { fetchJson: async () => { calls.n++; return { data: Array.from({ length: 100 }, (_, i) => mk(i)) }; } });
+    if (loop.length === 100 && calls.n === 2 && !boardTruncation(loop)) pass('arbeitnow.fetch() stops on a page of already-seen ids when the server ignores ?page=');
+    else fail(`arbeitnow loop: ${loop.length} jobs, ${calls.n} calls`);
+
+    // A health probe (ctx.maxPages: 1) reads one page, silently.
+    calls = { n: 0 };
+    const probe = await captureConsoleErrors(() => arbeitnow.fetch({ name: 'Probe' }, { fetchJson: bigBoard(6000, calls), maxPages: 1 }));
+    if (probe.result.length === 100 && calls.n === 1 && probe.errors.length === 0 && !boardTruncation(probe.result)) pass('arbeitnow.fetch() probe (ctx.maxPages: 1) reads one page, unreported');
+    else fail(`arbeitnow probe: ${probe.result.length} jobs, ${calls.n} calls, errors=${JSON.stringify(probe.errors)}`);
+
+    // An entry max_pages is an explicit sample: honoured, and reported partial (entry-limit).
+    calls = { n: 0 };
+    const capRequested = [];
+    const sample = await captureConsoleErrors(() => arbeitnow.fetch({ name: 'Sampled', max_pages: 1 }, { fetchJson: async (url) => { capRequested.push(url); return bigBoard(6000, calls)(url); } }));
+    const t = boardTruncation(sample.result);
+    if (sample.result.length === 100 && capRequested.length === 1 && capRequested[0] === 'https://www.arbeitnow.com/api/job-board-api?page=1'
+        && t?.reason === 'entry-limit' && sample.errors.length === 1 && /Sampled partly read \(entry-limit/.test(sample.errors[0])) {
+      pass('arbeitnow.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    } else fail(`arbeitnow entry max_pages: ${sample.result.length} jobs, requested=${JSON.stringify(capRequested)}, t=${JSON.stringify(t)}, errors=${JSON.stringify(sample.errors)}`);
+
+    // A page of only dropped rows (no title) still counts as progress: the walk goes on.
+    const dropRows = (from) => Array.from({ length: 100 }, (_, i) => ({ slug: `drop-${from + i}`, title: '', url: `https://www.arbeitnow.com/jobs/d${from + i}` }));
+    const dropped = await arbeitnow.fetch({ name: 'Drops' }, { fetchJson: async (url) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page === 1) return { data: dropRows(0) };
+      if (page === 2) return { data: [mk(5000), mk(5001)] };
+      return { data: [] };
+    } });
+    if (dropped.length === 2) pass('arbeitnow.fetch() a page of only dropped rows is progress, not the end of the board');
+    else fail(`arbeitnow dropped-row page ended the walk: ${dropped.length} jobs`);
   }
 
   // unexpected API response → throws.
@@ -163,6 +203,25 @@ try {
   if (badThrew) pass('arbeitnow.fetch() throws on unexpected API response shape');
   else fail('arbeitnow.fetch() should throw when the data array is absent');
 
+  // A transient 503 on a later page is retried once by the shared walk, paced by
+  // ctx.pageDelayMs, and the board is read whole (PRRT_kwDOR50T8s7FbQC7).
+  {
+    const mod = await import(pathToFileURL(join(ROOT, 'providers/arbeitnow.mjs')).href);
+    const full = Array.from({ length: 100 }, (_, i) => ({ slug: `s-${i}`, title: `T${i}`, company_name: 'C', url: `https://www.arbeitnow.com/jobs/companies/c/s-${i}` }));
+    let p2 = 0;
+    const sleeps = [];
+    const got = await mod.default.fetch({ name: 'A' }, {
+      pageDelayMs: 7,
+      sleep: async (ms) => { sleeps.push(ms); },
+      fetchJson: async (url) => {
+        if (url.endsWith('page=1')) return { data: full };
+        if (p2++ === 0) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return { data: [] };
+      },
+    });
+    if (got.length === 100 && !got.truncated && p2 === 2 && sleeps.includes(7)) pass('arbeitnow: a transient later-page 503 is retried and pages are paced (ctx.pageDelayMs)');
+    else fail(`arbeitnow retry/pace: ${got.length} p2=${p2} sleeps=${JSON.stringify(sleeps)} ${JSON.stringify(got.truncated)}`);
+  }
 } catch (e) {
   fail(`arbeitnow provider tests crashed: ${e.message}`);
 }

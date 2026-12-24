@@ -241,28 +241,33 @@ try {
     else fail(`120-posting walk: ${out.length} jobs, ${ctx.searchCalls.n} searches`);
   }
   {
+    // An entry max_pages is an explicit sample: honoured, and reported partial (entry-limit).
     const ctx = makeCtx({ replies: { search: paged(120) } });
     const { result: out, errors } = await captureConsoleErrors(() => sfc.fetch({ ...entry, max_pages: 2 }, ctx));
-    if (out.length === 100 && ctx.searchCalls.n === 2 && out.truncated?.reason === 'page-cap' && out.truncated.total === 120 && errors.some((e) => /raise max_pages/.test(e))) pass('the entry max_pages cap stops the walk, warns "raise max_pages" and marks the board truncated');
-    else fail(`cap: ${out.length} jobs, ${ctx.searchCalls.n} searches, truncated=${JSON.stringify(out.truncated)}, warns=${JSON.stringify(errors)}`);
+    if (out.length === 100 && ctx.searchCalls.n === 2 && out.truncated?.reason === 'entry-limit' && out.truncated.total === 120 && errors.some((e) => /Acme partly read \(entry-limit/.test(e))) pass('an entry max_pages stops the walk and is reported partial (entry-limit), never silent');
+    else fail(`entry limit: ${out.length} jobs, ${ctx.searchCalls.n} searches, truncated=${JSON.stringify(out.truncated)}, warns=${JSON.stringify(errors)}`);
   }
   {
-    // A board whose last full page ends exactly at the cap is not truncated.
+    // A board that exactly fills the entry max_pages: one more request would be
+    // needed to tell "exactly full" from "more", so the limit is reported.
     const ctx = makeCtx({ replies: { search: paged(100) } });
-    const { result: out, errors } = await captureConsoleErrors(() => sfc.fetch({ ...entry, max_pages: 2 }, ctx));
-    if (out.length === 100 && !out.truncated && errors.length === 0) pass('a board that ends on its own at the cap is neither truncated nor warned about');
-    else fail(`exact fit: ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}, warns=${JSON.stringify(errors)}`);
+    const { result: out } = await captureConsoleErrors(() => sfc.fetch({ ...entry, max_pages: 2 }, ctx));
+    if (out.length === 100 && ctx.searchCalls.n === 2 && out.truncated?.reason === 'entry-limit') pass('a board that exactly fills an entry max_pages is still reported entry-limit');
+    else fail(`exact fit: ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}`);
   }
   {
-    // A source that reports ever more postings is still stopped by DEFAULT_MAX_PAGES (20).
-    const ctx = makeCtx({ replies: { search: (n) => searchReply(many((n - 1) * 50, 50), 999999) } });
-    const { result: out } = await captureConsoleErrors(() => sfc.fetch(entry, ctx));
-    if (ctx.searchCalls.n === 20 && out.length === 1000) pass('the provider\'s own page ceiling (20) stops a source that claims an endless board');
-    else fail(`ceiling: ${ctx.searchCalls.n} searches, ${out.length} jobs`);
-    const huge = makeCtx({ replies: { search: (n) => searchReply(many((n - 1) * 50, 50), 999999) } });
-    await captureConsoleErrors(() => sfc.fetch({ ...entry, max_pages: 100000 }, huge));
-    if (huge.searchCalls.n === 100) pass('a user max_pages is clamped to the hard cap (100)');
-    else fail(`hard cap: ${huge.searchCalls.n} searches`);
+    // No page cap (the old walk stopped at 20 pages by default, 100 at most):
+    // a 16,020-posting board (321 searches, 3x the old hard cap) is read whole
+    // and ends on its short last page.
+    const ctx = makeCtx({ replies: { search: paged(16_020) } });
+    const { result: out, errors } = await captureConsoleErrors(() => sfc.fetch(entry, ctx));
+    if (ctx.searchCalls.n === 321 && out.length === 16_020 && new Set(out.map((j) => j.url)).size === 16_020 && errors.length === 0 && !out.truncated) pass('a 16,020-posting board is read whole (321 searches), unreported');
+    else fail(`big board: ${ctx.searchCalls.n} searches, ${out.length} jobs, truncated=${JSON.stringify(out.truncated)}, warns=${JSON.stringify(errors)}`);
+    // An exact multiple of 50 ends on the repeated page past the end, complete by the count.
+    const exact = makeCtx({ replies: { search: (n) => searchReply(many(((n - 1) % 4) * 50, 50), 200) } });
+    const { result: ex, errors: exErrors } = await captureConsoleErrors(() => sfc.fetch(entry, exact));
+    if (ex.length === 200 && exact.searchCalls.n === 5 && !ex.truncated && exErrors.length === 0) pass('a board of an exact multiple of 50 ends on the page that repeats it, complete');
+    else fail(`exact multiple: ${ex.length} jobs, ${exact.searchCalls.n} searches, truncated=${JSON.stringify(ex.truncated)}, warns=${JSON.stringify(exErrors)}`);
   }
   {
     // A page that repeats (the server ignored the page number) ends the walk,
@@ -384,6 +389,17 @@ try {
     const out = await sfc.fetch(entry, ctx);
     if (out.length === 3 && ctx.searchCalls.n === 2 && !out.truncated) pass('a full page of unusable rows does not end the walk: the next page is read');
     else fail(`unusable page: ${out.length} jobs, ${ctx.searchCalls.n} searches, truncated=${JSON.stringify(out.truncated)}`);
+  }
+
+  // A full page of null posting slots is not an empty page: its slots are
+  // progress, and the next page (which holds real postings) is read.
+  {
+    const noTotal = (r) => r.split(';').filter((x) => !x.includes('postingCount')).join(';');
+    const nullSlots = `${DWR_HEAD}var s0=[];var s1={};\n${Array.from({ length: 50 }, (_, i) => `s0[${i}]=null;`).join('')}\ns1.detailURLPrefix="${PREFIX}";s1.postings=s0;\ndwr.engine._remoteHandleCallback('2','0',s1);\n`;
+    const ctx = makeCtx({ replies: { search: (n) => (n === 1 ? nullSlots : noTotal(searchReply(many(0, 3)))) } });
+    const out = await sfc.fetch(entry, ctx);
+    if (out.length === 3 && ctx.searchCalls.n === 2 && !out.truncated) pass('a full page of null posting slots does not end the walk: the next page is read');
+    else fail(`null-slot page: ${out.length} jobs, ${ctx.searchCalls.n} searches, truncated=${JSON.stringify(out.truncated)}`);
   }
 
   // parseSearchReply on its own: pagination count is the source's, not the filtered one.

@@ -2,7 +2,7 @@
 // ApplicantStack provider. Fictional board `acme-example` and postings only.
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 
 console.log('\nProvider — applicantstack');
 
@@ -77,13 +77,14 @@ try {
 
   const one = makeCtx([full(1, 3, 3)]);
   const r1 = await provider.fetch(entry, one);
-  if (r1.length === 3 && one.calls.length === 1 && one.calls[0].url === `https://${HOST}/x/openings` && !r1.truncated) pass('one page whose pager total is reached ends the walk');
+  // The pager total is not an end rule: page 2 (clamped back to page 1 by the board) proves the end.
+  if (r1.length === 3 && one.calls.length === 2 && one.calls[0].url === `https://${HOST}/x/openings` && !r1.truncated) pass('a one-page board ends on the clamped repeat of its only page');
   else fail(`calls=${JSON.stringify(one.calls.map((c) => c.url))}`);
 
   const two = makeCtx([full(1, 3, 5), full(4, 2, 5)]);
   const r2 = await provider.fetch(entry, two);
-  if (r2.length === 5 && two.calls.length === 2 && two.calls[1].url === `https://${HOST}/x/openings?pge=2`) pass('walks ?pge=N until the pager total is reached'); else fail(`calls=${JSON.stringify(two.calls.map((c) => c.url))}`);
-  if (two.delays.length === 1 && two.delays[0] === 5000) pass('honours the 5 s Crawl-delay between pages and none before page 1'); else fail(`delays=${JSON.stringify(two.delays)}`);
+  if (r2.length === 5 && two.calls.length === 3 && two.calls[1].url === `https://${HOST}/x/openings?pge=2`) pass('walks ?pge=N until a page brings nothing new'); else fail(`calls=${JSON.stringify(two.calls.map((c) => c.url))}`);
+  if (two.delays.length === 2 && two.delays.every((d) => d === 5000)) pass('honours the 5 s Crawl-delay between pages and none before page 1'); else fail(`delays=${JSON.stringify(two.delays)}`);
   if (two.calls.every((c) => c.opts?.redirect === 'error')) pass('every request passes redirect:"error"'); else fail('redirect not error');
 
   const clampPage = page([row('p1', 'Role 1'), row('p2', 'Role 2')]); // no pager: every page returns the same rows
@@ -91,33 +92,39 @@ try {
   const rc = await provider.fetch(entry, clamp);
   if (rc.length === 2 && clamp.calls.length === 2) pass('with no pager total, a page with nothing new ends the walk'); else fail(`clamp calls=${clamp.calls.length}`);
 
-  // a repeated intermediate page must not end the walk while the pager total is not reached
+  // A page of only already-seen postings ends the walk (more requests would
+  // re-serve it); while the pager total says more remain it is a partial read
+  // ('repeated-page', providers/_paginate.mjs), not the board's end.
   const rep = makeCtx([full(1, 2, 4), full(1, 2, 4), full(3, 2, 4)]);
   const rr = await provider.fetch(entry, rep);
-  if (rr.length === 4 && rep.calls.length === 3 && !rr.truncated) pass('a repeated page followed by new postings is still read until the pager total'); else fail(`rep calls=${rep.calls.length} n=${rr.length}`);
+  if (rr.length === 2 && rep.calls.length === 2 && rr.truncated?.reason === 'repeated-page') pass('a repeated page ends the walk, reported partial (repeated-page) while the pager total says more'); else fail(`rep calls=${rep.calls.length} n=${rr.length}`);
 
   // detail links but the data-table id changed: markup change, not an empty board
   try { mod.parseOpeningsPage(`<html><link href="https://${HOST}/x.css"><body><table id="renamed"><tr><td><a href="/x/detail/a1">A</a></td></tr></table></body></html>`, HOST, 'A'); fail('renamed table should throw'); } catch (e) {
     if (/^applicantstack:.*markup changed/.test(e.message)) pass('detail links without the data-table throw'); else fail(e.message);
   }
 
-  // page cap: DEFAULT_MAX_PAGES and max_pages, source keeps claiming more
+  // No page cap: a board 3x past the old 100-page MAX_PAGES_CAP is read whole,
+  // ending on the clamped repeat of its last page.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const PER = 25; const PAGES = 300;
+  const bigPages = Array.from({ length: PAGES }, (_, i) => full(i * PER + 1, PER, PER * PAGES));
+  const big = makeCtx(bigPages);
+  const { result: rbig, errors: bigErr } = await captureConsoleErrors(() => provider.fetch(entry, big));
+  if (rbig.length === PER * PAGES && new Set(rbig.map((j) => j.url)).size === PER * PAGES && big.calls.length === PAGES + 1 && bigErr.length === 0 && !boardTruncation(rbig)) pass(`a ${PER * PAGES}-posting, ${PAGES}-page board is read whole in ${PAGES + 1} requests`);
+  else fail(`big board: ${rbig.length} jobs, ${big.calls.length} calls, t=${JSON.stringify(boardTruncation(rbig))}`);
+
+  // An entry max_pages is an explicit sample, reported as a partial read.
   const endless = () => Array.from({ length: 130 }, (_, i) => full(i * 2 + 1, 2, 9999));
   const cap = makeCtx(endless());
-  const rcap = await provider.fetch({ ...entry, max_pages: 3 }, cap);
-  if (cap.calls.length === 3 && rcap.length === 6 && rcap.truncated?.reason === 'page-cap') pass('max_pages stops the walk and marks the board truncated (page-cap)'); else fail(`cap calls=${cap.calls.length} t=${JSON.stringify(rcap.truncated)}`);
-  const dflt = makeCtx(endless());
-  const warn = []; const realErr = console.error; console.error = (...a) => warn.push(a.join(' '));
-  try { await provider.fetch(entry, dflt); } finally { console.error = realErr; }
-  if (dflt.calls.length === 20 && warn.some((w) => /raise max_pages/.test(w))) pass('the module ceiling (20 pages) stops an endless source and warns'); else fail(`default calls=${dflt.calls.length}`);
-  const huge = makeCtx(endless());
-  await provider.fetch({ ...entry, max_pages: 100000 }, huge);
-  if (huge.calls.length === 100) pass('a huge max_pages is clamped by MAX_PAGES_CAP (100)'); else fail(`huge calls=${huge.calls.length}`);
+  const { result: rcap, errors: capErr } = await captureConsoleErrors(() => provider.fetch({ ...entry, max_pages: 3 }, cap));
+  if (cap.calls.length === 3 && rcap.length === 6 && boardTruncation(rcap)?.reason === 'entry-limit' && capErr.some((w) => /partly read/.test(String(w)))) pass('an entry max_pages stops the walk, reported entry-limit'); else fail(`cap calls=${cap.calls.length} t=${JSON.stringify(rcap.truncated)}`);
+  const realErr = console.error;
 
   // probe
   const probe = makeCtx(endless(), { maxPages: 1 });
-  await provider.fetch(entry, probe);
-  if (probe.calls.length === 1) pass('probe: exactly one list request'); else fail(`probe calls=${probe.calls.length}`);
+  const { result: rprobe, errors: probeErr } = await captureConsoleErrors(() => provider.fetch(entry, probe));
+  if (probe.calls.length === 1 && !boardTruncation(rprobe) && probeErr.length === 0) pass('probe: exactly one list request, silent'); else fail(`probe calls=${probe.calls.length}`);
   class Sentinel extends Error {}
   const pb = makeCtx([full(1, 3, 9)], { maxPages: 2, fetchText: async (url) => { if (url.includes('pge=2')) throw new Sentinel('budget'); return full(1, 3, 9); } });
   try { await provider.fetch(entry, pb); fail('probe rejection swallowed'); } catch (e) { if (e instanceof Sentinel) pass('probe: a rejection propagates unwrapped'); else fail(`rewrapped: ${e.message}`); }
@@ -126,7 +133,14 @@ try {
   const w2 = []; console.error = (...a) => w2.push(a.join(' '));
   let rf;
   try { rf = await provider.fetch(entry, makeCtx([full(1, 3, 9), Object.assign(new Error('HTTP 503'), { status: 503 })], { fetchText: async (url) => { if (url.includes('pge=2')) throw Object.assign(new Error('HTTP 503'), { status: 503 }); return full(1, 3, 9); } })); } finally { console.error = realErr; }
-  if (rf.length === 3 && rf.truncated?.reason === 'fetch-error' && !w2.some((w) => /raise max_pages/.test(w))) pass('a failing page 2 keeps page 1, marks fetch-error and does not blame max_pages'); else fail(`rf=${rf.length} ${JSON.stringify(rf.truncated)} ${JSON.stringify(w2)}`);
+  if (rf.length === 3 && boardTruncation(rf)?.reason === 'fetch-error' && !w2.some((w) => /max_pages/.test(w))) pass('a failing page 2 keeps page 1, marks fetch-error and does not blame max_pages'); else fail(`rf=${rf.length} ${JSON.stringify(rf.truncated)} ${JSON.stringify(w2)}`);
+  // markup change on page 2: kept apart from a request failure (PRRT_kwDOR50T8s7FbQC1)
+  {
+    let rm;
+    const w3 = []; console.error = (...a) => w3.push(a.join(' '));
+    try { rm = await provider.fetch(entry, makeCtx([], { fetchText: async (url) => (url.includes('pge=2') ? `<html><a href="https://${HOST}/x/detail/p9">x</a> applicantstack.com</html>` : full(1, 3, 9)) })); } finally { console.error = realErr; }
+    if (rm.length === 3 && boardTruncation(rm)?.reason === 'malformed-page') pass('a page-2 markup change keeps page 1 and is reported malformed-page, not fetch-error'); else fail(`rm=${rm?.length} ${JSON.stringify(boardTruncation(rm))}`);
+  }
   try { await provider.fetch(entry, makeCtx([], { fetchText: async () => { throw Object.assign(new Error('HTTP 500'), { status: 500 }); } })); fail('page 1 failure should throw'); } catch { pass('a failing page 1 throws'); }
 
   // empty vs broken

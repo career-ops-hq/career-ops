@@ -4,7 +4,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Empfehlungsbund provider — public, server-rendered search pages at
 // https://en.empfehlungsbund.de/jobs/search. The site has no documented
@@ -13,13 +13,16 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // host rate-limits Node's TLS client (429) while the official EN locale serves
 // the same public listings to it, so every accepted portal URL is canonicalized
 // to that source host.
+//
+// The search is walked `?page=1, 2, ...` until it proves it is done
+// (providers/_paginate.mjs): an empty page, or a page of postings already seen;
+// never a fixed page count. An entry `max_pages` / `max_jobs` is an explicit
+// sample, reported as a partial read.
 
 const SOURCE_HOST = 'en.empfehlungsbund.de';
 const TRUSTED_HOSTS = new Set(['www.empfehlungsbund.de', SOURCE_HOST]);
 const SEARCH_PATH = '/jobs/search';
 const DEFAULT_SEARCH_URL = `https://${SOURCE_HOST}${SEARCH_PATH}`;
-const DEFAULT_MAX_PAGES = 100;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 150;
 const DETAIL_PACE_MS = 150;
 
@@ -81,6 +84,17 @@ function extractCardFragments(html) {
 /** @param {string} html */
 function isRecognizedSearchPage(html) {
   return typeof html === 'string' && SEARCH_SHELL_RE.test(html);
+}
+
+/**
+ * The posting id a raw card links to (`/jobs/<id>`), parsed or not: the walk's
+ * progress key for that card.
+ * @param {string} card
+ * @returns {string | undefined}
+ */
+export function cardJobId(card) {
+  const link = /<a\b[^>]*\sclass=(?:"[^"]*\bstretched-link\b[^"]*"|'[^']*\bstretched-link\b[^']*')[^>]*>/i.exec(card);
+  return link ? attribute(link[0], 'href').match(/\/jobs\/(\d+)(?:[/?#]|$)/)?.[1] : undefined;
 }
 
 /**
@@ -183,13 +197,6 @@ async function resolveEmployerUrls(jobs, ctx) {
   }
 }
 
-/** @param {object} entry */
-function resolveMaxPages(entry) {
-  const value = entry?.max_pages;
-  if (Number.isInteger(value) && value > 0) return Math.min(value, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'empfehlungsbund',
@@ -202,65 +209,50 @@ export default {
   async fetch(entry, ctx) {
     const resolved = resolveSearchUrl(entry);
     if (!resolved) throw new Error(`empfehlungsbund: cannot resolve public search URL for ${entry.name}`);
-    const maxPages = resolveMaxPages(entry);
-    const ctxCap = Number(ctx?.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-    const seen = new Set();
-    const jobs = [];
-    let hitCeiling = true;
+    const probing = Number(ctx?.maxPages) > 0;
 
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = new URL(resolved);
-      url.searchParams.set('page', String(page));
-      const html = await fetchTextWithRetry(ctx, url.href, {
-        headers: { accept: 'text/html' },
-        redirect: 'error',
-      });
-      const rows = parseJobCards(html, url.origin);
-      if (rows.length === 0) {
-        const isBlank = typeof html !== 'string' || !html.trim();
-        if (!isBlank) {
-          if (!isRecognizedSearchPage(html)) {
-            throw new Error(`empfehlungsbund: unrecognized search page response on page ${page} for ${entry.name}`);
-          }
-          if (POSTING_LINK_RE.test(html)) {
-            throw new Error(`empfehlungsbund: page ${page} for ${entry.name} has posting links but 0 parsed cards — markup may have changed`);
+    // One walk to the search's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (row) => row.id,
+      // Progress on every card the page carried, parsed or dropped.
+      rowId: cardJobId,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const url = new URL(resolved);
+        url.searchParams.set('page', String(page));
+        const html = await fetchTextWithRetry(ctx, url.href, {
+          headers: { accept: 'text/html' },
+          redirect: 'error',
+        });
+        const rows = parseJobCards(html, url.origin);
+        if (rows.length === 0) {
+          const isBlank = typeof html !== 'string' || !html.trim();
+          if (!isBlank) {
+            if (!isRecognizedSearchPage(html)) {
+              throw new Error(`empfehlungsbund: unrecognized search page response on page ${page} for ${entry.name}`);
+            }
+            if (POSTING_LINK_RE.test(html)) {
+              throw new Error(`empfehlungsbund: page ${page} for ${entry.name} has posting links but 0 parsed cards — markup may have changed`);
+            }
           }
         }
-        hitCeiling = false;
-        break;
-      }
+        // The page size is not fixed, so only an empty page or a page of seen ids ends the walk.
+        return { rows: typeof html === 'string' ? extractCardFragments(html) : [], items: rows, next: page + 1 };
+      },
+    });
+    const jobs = walk.items.map((row) => ({
+      title: row.title,
+      url: row.url,
+      company: row.company,
+      location: row.location,
+    }));
 
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        jobs.push({
-          title: row.title,
-          url: row.url,
-          company: row.company,
-          location: row.location,
-        });
-      }
-      if (fresh === 0) {
-        hitCeiling = false;
-        break;
-      }
-    }
-
-    if (!Number.isFinite(ctxCap)) {
+    if (!probing) {
       await resolveEmployerUrls(jobs, ctx);
     }
 
-    if (hitCeiling && !(ctxCap <= maxPages)) {
-      const advice = maxPages >= MAX_PAGES_CAP
-        ? 'hard page limit reached'
-        : 'raise max_pages on this entry for more';
-      console.error(`⚠️  empfehlungsbund: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — ${advice}`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    return reportWalks(jobs, 'empfehlungsbund', entry.name, [walk.truncated]);
   },
 };

@@ -3,6 +3,7 @@ import { pass, fail, ROOT } from '../helpers.mjs';
 import { fetchJsonWithRetry } from '../../providers/_http.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — a16z-speedrun-talent');
 
@@ -141,13 +142,8 @@ try {
     fail(`fetch() externalId = ${JSON.stringify({ first: jobs[0]?.externalId, last: jobs[51]?.externalId })}`);
   }
 
-  // fetch(): max_pages caps ahead of total_pages.
-  const capCalls = [];
-  const capCtx = { fetchJson: async (url) => { capCalls.push(url); return { jobs: Array.from({ length: 50 }, (_, i) => mk(i)), total_pages: 50 }; } };
-  const capped = await provider.fetch({ max_pages: 2 }, capCtx);
-  if (capCalls.length === 2 && capped.length === 100) pass('fetch() honors max_pages ahead of total_pages');
-  else fail(`fetch() cap = ${JSON.stringify({ calls: capCalls.length, jobs: capped.length })}`);
-
+  // An entry max_pages is an explicit sample: honoured ahead of total_pages,
+  // and reported as a partial read (entry-limit), never a silent cut.
   // Regression: the live feed serves exactly 50 jobs/page. A full 50-row page
   // must NOT be mistaken for a short page — the old hardcoded PER_PAGE=100
   // made 50 < 100 true, broke after page 0, and silently truncated a
@@ -156,7 +152,8 @@ try {
   const liveShapeCtx = {
     fetchJson: async (url) => {
       liveShapeCalls.push(url);
-      return { jobs: Array.from({ length: 50 }, (_, i) => mk(i)), total: 16830, page: liveShapeCalls.length - 1, page_size: 50, total_pages: 337 };
+      const p = Number(new URL(url).searchParams.get('page'));
+      return { jobs: Array.from({ length: 50 }, (_, i) => mk(p * 50 + i)), total: 16830, page: p, page_size: 50, total_pages: 337 };
     },
   };
   const liveWarnings = [];
@@ -171,12 +168,12 @@ try {
   const livePagesOk = liveShapeCalls.length === 2
     && new URL(liveShapeCalls[0]).searchParams.get('page') === '0'
     && new URL(liveShapeCalls[1]).searchParams.get('page') === '1';
-  if (livePagesOk && liveShape.length === 100) pass('fetch() keeps paginating past a full 50-row page (live feed shape)');
+  if (livePagesOk && liveShape.length === 100) pass('fetch() keeps paginating past a full 50-row page and honours entry max_pages ahead of total_pages');
   else fail(`live-shape pagination = ${JSON.stringify({ calls: liveShapeCalls, jobs: liveShape?.length })}`);
-  if (liveWarnings.some((w) => w.includes('truncated at max_pages=2'))) pass('fetch() warns when max_pages truncates the live-shape feed');
-  else fail(`live-shape truncation warning missing; captured = ${JSON.stringify(liveWarnings)}`);
-  // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-  if (liveShape.truncated?.reason === 'page-cap' && liveShape.truncated.fetched === 100) pass('fetch() marks the board page-cap when max_pages truncates the feed');
+  if (liveWarnings.length === 1 && liveWarnings[0].includes('partly read (entry-limit, 100 of 16830)')) pass('fetch() warns that entry max_pages sampled the feed (entry-limit)');
+  else fail(`live-shape entry-limit warning missing; captured = ${JSON.stringify(liveWarnings)}`);
+  // The sample is also marked, so scan.mjs logs the board partial, not reachable.
+  if (boardTruncation(liveShape)?.reason === 'entry-limit' && liveShape.truncated.fetched === 100) pass('fetch() marks the board entry-limit when max_pages samples the feed');
   else fail(`live-shape cut: truncated = ${JSON.stringify(liveShape.truncated)}`);
 
   // The health probe (ctx.maxPages: 1) reads one page of a long feed, and is
@@ -212,7 +209,7 @@ try {
     fetchJson: async (url) => {
       const page = Number(new URL(url).searchParams.get('page'));
       rotCalls.push(page);
-      const rows = page === 2 ? 49 : 50;
+      const rows = page >= 6 ? 0 : page === 2 ? 49 : 50;
       return { jobs: Array.from({ length: rows }, (_, i) => mk(page * 50 + i)), total: 300, page, page_size: 50, total_pages: 6 };
     },
   };
@@ -221,20 +218,20 @@ try {
   let rotated;
   try {
     console.error = (...args) => rotWarnings.push(args.join(' '));
-    rotated = await provider.fetch({ max_pages: 6 }, rotCtx);
+    rotated = await provider.fetch({}, rotCtx);
   } finally {
     console.error = rotRealConsoleError;
   }
-  if (rotCalls.join(',') === '0,1,2,3,4,5' && rotated.length === 299) {
+  // A full last page (page 5) is followed by one request for the empty page past it.
+  if (rotCalls.join(',') === '0,1,2,3,4,5,6' && rotated.length === 299) {
     pass('fetch() keeps paginating past a short-but-nonempty page while total_pages says there is more (#2547)');
   } else {
     fail(`#2547 mid-sweep short page = ${JSON.stringify({ pages: rotCalls, jobs: rotated?.length })}`);
   }
-  // A sweep that lands exactly on max_pages === total_pages is complete, not
-  // truncated: no false "raise max_pages" warning on a board read in full.
-  if (rotWarnings.length === 0) pass('fetch() does not warn when max_pages exactly covers total_pages');
+  // A sweep that reads to the empty page is complete: no warning, no mark.
+  if (rotWarnings.length === 0) pass('fetch() does not warn on a sweep read to its end');
   else fail(`unexpected warning on a complete sweep = ${JSON.stringify(rotWarnings)}`);
-  if (rotated.truncated === undefined) pass('fetch() leaves a sweep that exactly covers total_pages unmarked');
+  if (rotated.truncated === undefined) pass('fetch() leaves a sweep read to its end unmarked');
   else fail(`complete sweep was marked: ${JSON.stringify(rotated.truncated)}`);
 
   // Trusting total_pages is only safe because an empty page ends iteration
@@ -253,20 +250,22 @@ try {
   if (overCalls.length === 4 && over.length === 150) pass('fetch() stops at the first empty page when total_pages over-reports (#2547)');
   else fail(`over-reported total_pages = ${JSON.stringify({ calls: overCalls.length, jobs: over.length })}`);
 
-  // The other direction, pinned as deliberate: an UNDER-reporting total_pages
-  // truncates, and that is the accepted trade-off — the feed's own count is
-  // the best available statement of board size, and ignoring it is the bug
-  // above. Do not "fix" this back into a short-page race.
+  // The other direction: an UNDER-reporting total_pages does not truncate. The
+  // count is only ever a reason to go on past a short page, never a reason to
+  // stop (providers/_paginate.mjs): a full page is always followed, so a feed
+  // whose total_pages says 2 while it serves 10 full pages is read whole, to
+  // its empty page. (Before the pagination-helper migration this was pinned
+  // as a deliberate truncation; a board-reported total is not an end.)
   const underCalls = [];
   const underCtx = {
     fetchJson: async (url) => {
       const page = Number(new URL(url).searchParams.get('page'));
       underCalls.push(page);
-      return { jobs: Array.from({ length: 50 }, (_, i) => mk(page * 50 + i)), total_pages: 2 };
+      return { jobs: page < 10 ? Array.from({ length: 50 }, (_, i) => mk(page * 50 + i)) : [], total_pages: 2 };
     },
   };
-  const under = await provider.fetch({ max_pages: 10 }, underCtx);
-  if (underCalls.length === 2 && under.length === 100) pass('fetch() honours total_pages as the terminator even when the feed under-reports (#2547, deliberate)');
+  const under = await provider.fetch({}, underCtx);
+  if (underCalls.length === 11 && under.length === 500 && !boardTruncation(under)) pass('fetch() reads past an under-reported total_pages to the empty page, unmarked');
   else fail(`under-reported total_pages = ${JSON.stringify({ calls: underCalls.length, jobs: under.length })}`);
 
   // A non-positive total_pages counts as ABSENT, not as "one page". A feed
@@ -310,7 +309,8 @@ try {
   const bareCtx = {
     fetchJson: async (url) => {
       bareCalls.push(url);
-      return { jobs: Array.from({ length: bareCalls.length === 1 ? 50 : 49 }, (_, i) => mk(i)) };
+      const p = bareCalls.length - 1;
+      return { jobs: Array.from({ length: p === 0 ? 50 : 49 }, (_, i) => mk(p * 50 + i)) };
     },
   };
   const bare = await provider.fetch({ max_pages: 5 }, bareCtx);
@@ -331,97 +331,48 @@ try {
   if (new URL(kwCalls[0]).searchParams.get('q') === 'machine learning') pass('fetch() falls back to joined keywords[] when q: is absent');
   else fail(`keywords fallback q = ${JSON.stringify(new URL(kwCalls[0]).searchParams.get('q'))}`);
 
-  // DEFAULT_MAX_PAGES: with no max_pages on the entry, the default budget
-  // covers 6 pages × 50 = 300 jobs — the same 300-job default scan the
-  // pre-#2419 constants encoded as 3 × 100. Pages derive from the requested
-  // `page` param with page-distinct ids, so duplicated or skipped requests
-  // cannot pass.
-  const defCalls = [];
-  const defCtx = {
+  // Pagination ends only on proof of the feed's end (providers/_paginate.mjs).
+  // The old code read DEFAULT_MAX_PAGES = 6 pages (300 jobs) of a ~17k-job
+  // feed and clamped max_pages to MAX_PAGES_CAP = 1000. A 1,100-page feed
+  // (55,000 jobs, past both) is now read whole, with no warning. Pages derive
+  // from the requested `page` param with page-distinct ids, so duplicated or
+  // skipped requests cannot pass.
+  const BIG_PAGES = 1100;
+  const mkBigCtx = (calls) => ({
     fetchJson: async (url) => {
       const p = Number(new URL(url).searchParams.get('page'));
-      defCalls.push(p);
-      return { jobs: Array.from({ length: 50 }, (_, i) => mk(p * 50 + i)), total: 16830, page: p, page_size: 50, total_pages: 337 };
+      calls.push(p);
+      const rows = p < BIG_PAGES ? 50 : 0;
+      return { jobs: Array.from({ length: rows }, (_, i) => mk(p * 50 + i)), total: BIG_PAGES * 50, page: p, page_size: 50, total_pages: BIG_PAGES };
     },
-  };
+  });
+  const defCalls = [];
   const defWarnings = [];
   const defRealConsoleError = console.error;
   let defJobs;
   try {
     console.error = (...args) => defWarnings.push(args.join(' '));
-    defJobs = await provider.fetch({ name: 'a16z speedrun talent network' }, defCtx);
+    defJobs = await provider.fetch({ name: 'a16z speedrun talent network' }, mkBigCtx(defCalls));
   } finally {
     console.error = defRealConsoleError;
   }
-  const defPagesOk = defCalls.length === 6 && defCalls.every((p, i) => p === i);
-  const defDistinct = defJobs && new Set(defJobs.map((j) => j.url)).size === 300;
-  if (defPagesOk && defJobs.length === 300 && defDistinct) pass('fetch() default budget covers pages 0..5 → 300 distinct jobs');
-  else fail(`default budget = ${JSON.stringify({ calls: defCalls, jobs: defJobs?.length })}`);
-  if (defWarnings.some((w) => w.includes('truncated at max_pages=6'))) pass('fetch() warns when the default budget truncates the feed');
-  else fail(`default-budget truncation warning missing; captured = ${JSON.stringify(defWarnings)}`);
+  const defPagesOk = defCalls.length === BIG_PAGES + 1 && defCalls.every((p, i) => p === i);
+  const defDistinct = defJobs && new Set(defJobs.map((j) => j.url)).size === BIG_PAGES * 50;
+  if (defPagesOk && defJobs.length === BIG_PAGES * 50 && defDistinct && !boardTruncation(defJobs) && defWarnings.length === 0) pass('fetch() reads a 1,100-page feed whole (old caps: 6-page default, 1000-page ceiling), ending on the empty page');
+  else fail(`big feed = ${JSON.stringify({ calls: defCalls.length, jobs: defJobs?.length, warnings: defWarnings })}`);
 
-  // MAX_PAGES_CAP: an oversized max_pages is clamped to 1000 and the
-  // truncation warning fires (spied via console.error, restored in finally).
-  // Pages derive from the requested `page` param with page-distinct ids —
-  // 1000 identical re-fetches of page 0 would fail the sequence assertion.
-  const mkCapCtx = (calls) => ({
-    fetchJson: async (url) => {
-      const p = Number(new URL(url).searchParams.get('page'));
-      calls.push(p);
-      return { jobs: Array.from({ length: 50 }, (_, i) => mk(p * 50 + i)), total_pages: 1500 };
-    },
-  });
-  const bigCalls = [];
-  const warnings = [];
-  const realConsoleError = console.error;
-  let bigJobs;
-  try {
-    console.error = (...args) => warnings.push(args.join(' '));
-    bigJobs = await provider.fetch({ max_pages: 9999 }, mkCapCtx(bigCalls));
-  } finally {
-    console.error = realConsoleError;
-  }
-  const bigPagesOk = bigCalls.length === 1000 && bigCalls.every((p, i) => p === i);
-  if (bigPagesOk && new Set(bigJobs.map((j) => j.url)).size === 1000 * 50) pass('fetch() clamps max_pages to the 1000-page cap (pages 0..999, distinct jobs)');
-  else fail(`cap clamp = ${JSON.stringify({ calls: bigCalls.length, jobs: bigJobs?.length })}`);
-  if (warnings.some((w) => w.includes('truncated at max_pages=1000'))) pass('fetch() warns when the cap truncates the feed');
-  else fail(`cap warning missing; captured = ${JSON.stringify(warnings)}`);
-
-  // Cap boundary from both directions: max_pages=1000 is NOT clamped
-  // (exactly 1000 calls), max_pages=1001 IS (also 1000) — pins the cap at
-  // exactly 1000 against off-by-one regressions in resolveMaxPages.
-  const atCapCalls = [];
-  const atCapReal = console.error;
-  try {
-    console.error = () => {};
-    await provider.fetch({ max_pages: 1000 }, mkCapCtx(atCapCalls));
-  } finally {
-    console.error = atCapReal;
-  }
-  const overCapCalls = [];
-  const overCapReal = console.error;
-  try {
-    console.error = () => {};
-    await provider.fetch({ max_pages: 1001 }, mkCapCtx(overCapCalls));
-  } finally {
-    console.error = overCapReal;
-  }
-  if (atCapCalls.length === 1000 && overCapCalls.length === 1000) pass('fetch() cap boundary: max_pages=1000 runs unclamped, 1001 clamps to 1000');
-  else fail(`cap boundary = ${JSON.stringify({ at: atCapCalls.length, over: overCapCalls.length })}`);
-
-  // Invalid max_pages values (0, non-integer string) fall back to the
-  // 6-page default — pins resolveMaxPages' guard to the new default.
-  for (const [label, bad] of [['0', 0], ['"350" (string)', '350']]) {
+  // Invalid max_pages values (0, junk) are no limit; a digit string is read as its number.
+  for (const [label, bad, want] of [['0', 0, BIG_PAGES + 1], ['"many"', 'many', BIG_PAGES + 1], ['"350" (string)', '350', 350]]) {
     const badCalls = [];
     const badReal = console.error;
     try {
       console.error = () => {};
-      await provider.fetch({ max_pages: bad }, mkCapCtx(badCalls));
+      await provider.fetch({ max_pages: bad }, mkBigCtx(badCalls));
     } finally {
       console.error = badReal;
     }
-    if (badCalls.length === 6) pass(`fetch() falls back to the 6-page default for invalid max_pages=${label}`);
-    else fail(`invalid max_pages=${label} fetched ${badCalls.length} pages`);
+    if (badCalls.length === want) pass(`fetch() reads ${want} pages for max_pages=${label}`);
+    else fail(`max_pages=${label} fetched ${badCalls.length} pages (expected ${want})`);
   }
 
   // fetch(): malformed payload throws with a useful message.
@@ -704,9 +655,15 @@ try {
   const limitCalls = [];
   await provider.fetch({ name: 'sr', a16z_speedrun_talent: { fetchDetails: true, detailLimit: 5000 } }, {
     sleep: async () => {},
-    fetchJson: async (url) => { limitCalls.push(url); return new URL(url).pathname === '/api/v1/jobs' ? { jobs: manyJobs, total_pages: 1 } : { job: { status: 'open' } }; },
+    fetchJson: async (url) => {
+      limitCalls.push(url);
+      const u = new URL(url);
+      if (u.pathname !== '/api/v1/jobs') return { job: { status: 'open' } };
+      return u.searchParams.get('page') === '0' ? { jobs: manyJobs, total_pages: 1 } : { jobs: [], total_pages: 1 };
+    },
   });
-  if (limitCalls.length === 1 + 100) pass('fetch() caps detailLimit at 100');
+  // Two list requests (a full first page is followed to the empty page), then 100 details.
+  if (limitCalls.length === 2 + 100) pass('fetch() caps detailLimit at 100');
   else fail(`detailLimit cap = ${limitCalls.length - 1} detail calls`);
 
   const oddIdCalls = [];
@@ -739,6 +696,19 @@ try {
   const viaFetch = await provider.fetch({ name: 'sr' }, recordCtx([], { jobs: [oneJob({ comp_min: 120000, comp_max: 160000, comp_currency: 'USD', comp_period: null })], total_pages: 1 }));
   if (viaFetch[0]?.salary?.min === 120000 && viaFetch[0].salary.max === 160000) pass('fetch() carries the feed comp band through as salary');
   else fail(`fetch() salary = ${JSON.stringify(viaFetch[0]?.salary)}`);
+  // A full page of listings with no id is still progress: kept, and the next
+  // page is read (PRRT_kwDOR50T8s7FbOuc). A repeated id-less page
+  // still stops the walk, partial: without ids nothing proves a repeat.
+  {
+    const calls = [];
+    const page0 = Array.from({ length: 50 }, (_, i) => ({ title: `T${i}`, url: srUrl(1000 + i) }));
+    const page1 = [{ title: 'Last', url: srUrl(2000) }];
+    const got = await provider.fetch({ name: 'sr' }, { fetchJson: async (url) => { calls.push(url); return { jobs: /page=0/.test(url) ? page0 : page1 }; } });
+    const repeatCalls = [];
+    const rep = await provider.fetch({ name: 'sr' }, { fetchJson: async (url) => { repeatCalls.push(url); return { jobs: page0 }; } });
+    if (got.length === 51 && calls.length === 2 && rep.length === 50 && repeatCalls.length === 2 && rep.truncated?.reason === 'repeated-page') pass('fetch() keeps id-less listings and walks on; a repeated id-less page stops the walk as a partial read');
+    else fail(`id-less pages: got=${got.length} calls=${calls.length} rep=${rep.length} repeatCalls=${repeatCalls.length}`);
+  }
 } catch (e) {
   fail(`a16z-speedrun-talent provider test crashed: ${e?.stack || e}`);
 }

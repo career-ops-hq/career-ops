@@ -20,9 +20,11 @@
  *     description) — see parseJobPostingLd; not fetched on the default
  *     single-pass path.
  *
- * The default scan runs to the documented end of the board (the fetch loop
- * stops at the first empty page), satisfying the complete-inventory rule for
- * this source. `max_pages` on the entry is the independent hard ceiling.
+ * The scan runs to the end of the board, satisfying the complete-inventory
+ * rule for this source: the walk ends only on proof the board is done
+ * (providers/_paginate.mjs): the first empty page, or a page of cards already
+ * seen. No page cap: an entry `max_pages` is an explicit sample, reported as a
+ * partial read.
  *
  * Wire in via a `job_boards:` entry with `provider: internshala`.
  */
@@ -30,19 +32,13 @@
 import { coerceId } from './_ids.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const ORIGIN = 'https://internshala.com';
 const TRUSTED_HOST = 'internshala.com';
 const INVENTORY_ROUTE = '/internships_ajax/'; // separate source, out of scope
 
-// The full inventory is ~139 pages. The loop stops at the first empty page, so
-// a default at the cap walks to the true end of the board without extra
-// requests beyond it. max_pages on an entry still lowers (or can't raise above
-// this) the ceiling.
-const DEFAULT_MAX_PAGES = 200;
-const MAX_PAGES_CAP = 200; // hard ceiling even for an explicit max_pages
 // Pacing honors the site's robots.txt Crawl-delay (1s and 5s entries, observed
 // 2026-11-26); 1s keeps a default scan polite.
 const PAGE_DELAY_MS = 1000;
@@ -72,15 +68,6 @@ function assertInternshalaUrl(url) {
     throw new Error(`internshala: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
   }
   return url;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped.
- * @param {PortalEntry} [entry]
- */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (typeof v === 'number' && Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /** @param {number} page 1-based */
@@ -241,7 +228,7 @@ export function parseJobPostingLd(html) {
  *
  * @param {string} json
  * @param {string} pageUrl
- * @returns {{rows: Array<NonNullable<ReturnType<typeof parseCard>>>, rawCount: number}}
+ * @returns {{rows: Array<NonNullable<ReturnType<typeof parseCard>>>, rawCount: number, cards: string[]}}
  */
 export function parseJobsPayload(json, pageUrl) {
   let data;
@@ -265,8 +252,17 @@ export function parseJobsPayload(json, pageUrl) {
     const row = parseCard(card, pageUrl);
     if (row) rows.push(row);
   }
-  return { rows, rawCount: cards.length };
+  // Every card the page served, parsed or not, so the walk can tell a page of
+  // new cards from a repeated one (cardId keys them).
+  return { rows, rawCount: cards.length, cards };
 }
+
+/**
+ * A served card's source id: its detail link. A card without one is keyed by
+ * the walk's stable fingerprint of the card, so a re-served page repeats.
+ * @param {string} card
+ */
+export const cardId = (card) => card.match(/href="(\/job\/detail\/[^"]+)"/)?.[1];
 
 /**
  * @type {Provider}
@@ -297,34 +293,17 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const entryMax = resolveMaxPages(entry);
-    // A positive ctx.maxPages (probe budget) also caps the walk.
-    const ctxMax = typeof ctx?.maxPages === 'number' && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pages = Math.min(entryMax, ctxMax);
-    const jobs = [];
-    let stoppedAtEmpty = false;
-
-    for (let page = 1; page <= pages; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = filteredListingUrl(page, entry);
       const json = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      const { rows, rawCount } = parseJobsPayload(json, url);
-      if (rawCount === 0) {
-        stoppedAtEmpty = true; // natural end of the board
-        break;
-      }
-      jobs.push(...rows);
-      if (page < pages) await sleep(PAGE_DELAY_MS, ctx);
-    }
+      const { rows, cards } = parseJobsPayload(json, url);
+      // The source's end is its first empty page (no reliable last-page flag).
+      return { rows: cards, items: rows, next: page + 1 };
+    };
 
-    // Truncation is only real when the page ceiling stopped us with more board
-    // available; a scan that reached the empty tail is complete.
-    if (!stoppedAtEmpty && pages === entryMax && pages >= MAX_PAGES_CAP) {
-      console.warn(
-        `⚠️  internshala: ${entry?.name ?? ''} truncated at max_pages=${pages} (${jobs.length} jobs) — raise max_pages or narrow with searchKeywords/searchLocation`,
-      );
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (row) => row.url, rowId: cardId, delayMs: PAGE_DELAY_MS });
+    const jobs = reportWalks(walk.items, 'internshala', entry?.name, [walk.truncated]);
     return /** @type {import('./_types.js').Job[]} */ (jobs);
   },
 };

@@ -1,8 +1,8 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { markTruncated } from '../lib/board-truncation.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 
 // Instahyre provider — India tech job board (job_boards: entry):
 // https://www.instahyre.com
@@ -19,8 +19,12 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 // - The API enforces a hard result window: offset + limit must be <= 10000
 //   (a request past it answers HTTP 400 "Result window is too large"), so
 //   only the first 10,000 postings are reachable — the walk stops there and
-//   marks the result truncated ('result-window'), since postings beyond
-//   10,000 were never read.
+//   reports the result partial ('source-window'), since postings beyond
+//   10,000 were never read. That window is the source's refusal, not a cap
+//   of ours: the walk otherwise ends only on proof the board is done
+//   (providers/_paginate.mjs: a short or empty page, a page of ids already
+//   seen, or a null meta.next), never on a fixed page count. An entry
+//   `max_pages` / `max_jobs` is an explicit sample, reported as partial.
 // - The list payload carries no publish date and no description, so neither
 //   is set (no per-posting detail fetch; the scanner is zero-token).
 //
@@ -31,21 +35,17 @@ const ALLOWED_HOSTS = new Set(['www.instahyre.com', 'instahyre.com']);
 const PAGE_SIZE = 35; // the API ignores limit and always serves 35 rows
 const RESULT_WINDOW = 10000; // offset + limit must stay <= this (server rule)
 const INTER_PAGE_DELAY_MS = 250;
-const DEFAULT_MAX_PAGES = 100;
-const MAX_PAGES_CAP = 285; // 285 pages x 35 = 9,975 — the full result window
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+/** The source's result-window refusal, reported as a 'source-window' partial read. */
+function sourceWindowError() {
+  return Object.assign(new Error(`instahyre: the API serves no rows past offset ${RESULT_WINDOW}`), { walkReason: 'source-window' });
 }
 
 /**
  * Is this the API's result-window refusal? The server answers HTTP 400 with
  * "Result window is too large" once offset + limit would pass 10,000. That
  * is the source's own ceiling, not a broken board: the walk ends there with
- * the pages it already has.
+ * the pages it already has, reported as partial.
  * @param {any} err
  */
 function isResultWindowError(err) {
@@ -178,103 +178,58 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-    const jobs = [];
-    let stopReason = 'complete';
-    let stoppedEarly = false;
-    let lastPageFull = false;
-    let failedAfterFirstPage = false;
+    const probing = Number(ctx?.maxPages) > 0;
+    const name = entry?.name ?? 'Instahyre';
 
-    for (let page = 0; page < pagesToFetch; page++) {
-      const offset = page * PAGE_SIZE;
-      // The next offset would pass the server's 10,000-row result window:
-      // the board ends here, as a natural stop, not a truncation.
-      if (offset + PAGE_SIZE > RESULT_WINDOW) {
-        stoppedEarly = true;
-        break;
-      }
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      // redirect:'error' prevents SSRF via server-side redirects. The API
-      // ignores the requested limit (always 35 rows), but it is sent anyway
-      // so the walk's page size is explicit.
-      const url = `${FEED_BASE}?limit=${PAGE_SIZE}&offset=${offset}`;
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
-      } catch (err) {
-        // A probe rejection propagates unwrapped so verify-portals reads the
-        // budget cut-off as "endpoint live", not a broken board.
-        if (ctx?.maxPages) throw err;
-        if (isResultWindowError(err)) {
-          stoppedEarly = true;
-          break;
+    // One walk to the board's proven end. A probe (ctx.maxPages) is a silent
+    // bound the helper applies, and its rejection propagates unwrapped so
+    // verify-portals reads the budget cut-off as "endpoint live". In a scan a
+    // later page that fails keeps the pages already read, reported partial.
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      rowId: (j) => j?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (offset, index) => {
+        // The page would pass the server's 10,000-row result window: the
+        // source refuses it, so the walk ends there, reported partial.
+        if (offset + PAGE_SIZE > RESULT_WINDOW) throw sourceWindowError();
+        // redirect:'error' prevents SSRF via server-side redirects. The API
+        // ignores the requested limit (always 35 rows), but it is sent anyway
+        // so the walk's page size is explicit.
+        const url = `${FEED_BASE}?limit=${PAGE_SIZE}&offset=${offset}`;
+        let json;
+        try {
+          json = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
+        } catch (err) {
+          if (!probing && isResultWindowError(err)) throw Object.assign(sourceWindowError(), { cause: err });
+          throw err;
         }
-        console.error(
-          `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} stopped at page ${page + 1} of ${pagesToFetch} after ${err?.attempts ?? 1} attempt(s): ${err?.message}`,
-        );
-        stopReason = 'fetch-error';
-        if (page > 0) failedAfterFirstPage = true;
-        stoppedEarly = true;
-        break;
-      }
-      const rows = json && Array.isArray(json.objects) ? json.objects : null;
-      if (!rows) {
-        throw new Error(
-          `instahyre: unexpected API response on page ${page + 1} — expected { objects: [...] }, got keys: [${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}]`,
-        );
-      }
-      // The short-page stop keys off the row count the SOURCE returned, never
-      // the count left after malformed rows are dropped.
-      const rawCount = rows.length;
-      lastPageFull = rawCount >= PAGE_SIZE;
-      for (const j of rows) {
-        const normalized = normalizeInstahyreJob(j);
-        if (normalized) jobs.push(normalized);
-      }
-      if (rawCount < PAGE_SIZE) {
-        stoppedEarly = true;
-        break; // short page → last page reached
-      }
-      if (!json.meta || json.meta.next == null) {
-        stoppedEarly = true;
-        break; // the server says there is no next page
-      }
+        const rows = json && Array.isArray(json.objects) ? json.objects : null;
+        if (!rows) {
+          throw new Error(
+            `instahyre: unexpected API response on page ${index + 1} — expected { objects: [...] }, got keys: [${json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json}]`,
+          );
+        }
+        const items = [];
+        for (const j of rows) {
+          const normalized = normalizeInstahyreJob(j);
+          if (normalized) items.push(normalized);
+        }
+        // Progress and the short-page stop key off the rows the SOURCE
+        // returned, never the count left after malformed rows are dropped.
+        const total = Number.isSafeInteger(json?.meta?.total_count) && json.meta.total_count >= 0 ? json.meta.total_count : null;
+        // A short page, or a null meta.next (the server says there is no next page), ends the board.
+        const last = rows.length < PAGE_SIZE || !json.meta || json.meta.next == null;
+        return { rows, items, total, next: last ? null : offset + rows.length };
+      },
+    });
+    if (walk.error && walk.end === 'fetch-error') {
+      const err = /** @type {any} */ (walk.error);
+      console.error(`⚠️  instahyre: ${name} stopped at page ${walk.pages + 1} after ${err?.attempts ?? 1} attempt(s): ${err?.message}`);
     }
-
-    // A full page at the cap boundary means the ceiling truncated a healthy
-    // board — unless the next page would pass the source's 10,000-row result
-    // window (then the window, not the cap, ended the walk) or the ceiling
-    // is a probe's ctx.maxPages rather than the entry's max_pages. A short
-    // final page or no next page is a natural end and warns nothing. A capped
-    // result, a result-window result, and a result cut short by a fetch
-    // error after the first page are all marked truncated so scan.mjs counts
-    // them as partly read, not complete.
-    const windowExhausted = pagesToFetch * PAGE_SIZE + PAGE_SIZE > RESULT_WINDOW;
-    const cappedByConfig = pagesToFetch === maxPages;
-    if (!stoppedEarly && lastPageFull && !windowExhausted && cappedByConfig) stopReason = 'cap';
-    if (stopReason === 'cap') {
-      console.error(
-        `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`,
-      );
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    // The window is the source's ceiling, not a full read: postings beyond
-    // 10,000 were never fetched, so the walk ends partial, like a cap.
-    if (!stoppedEarly && lastPageFull && windowExhausted) {
-      console.error(
-        `⚠️  instahyre: ${entry?.name ?? 'Instahyre'} stopped at the source's 10,000-row result window (${jobs.length} jobs) — postings beyond 10,000 are unreachable`,
-      );
-      markTruncated(jobs, 'result-window', { fetched: jobs.length });
-    }
-    // A fetch error after the first page leaves the pages already read in
-    // hand but the rest of the board unread: the same partial signal as the
-    // computrabajo walk, which marks any non-'complete' stopReason.
-    if (failedAfterFirstPage) {
-      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    }
-    return jobs;
+    // A sampled, windowed or failed walk is marked so scan.mjs counts it as
+    // partly read, not complete (lib/board-truncation.mjs).
+    return reportWalks(walk.items, 'instahyre', name, [walk.truncated]);
   },
 };

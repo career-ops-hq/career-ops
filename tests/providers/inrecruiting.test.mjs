@@ -17,6 +17,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — inrecruiting');
 
@@ -205,8 +206,8 @@ else fail(`provider id: ${provider.id}`);
   } else {
     fail(`first job: ${JSON.stringify(first)}`);
   }
-  if (jobs.length === 4 && !jobs.inrecruitingTruncated) pass('a complete walk is not tagged truncated');
-  else fail(`complete walk: ${jobs.length} jobs, truncated=${jobs.inrecruitingTruncated}`);
+  if (jobs.length === 4 && !boardTruncation(jobs)) pass('a complete walk is not tagged truncated');
+  else fail(`complete walk: ${jobs.length} jobs, truncated=${JSON.stringify(boardTruncation(jobs))}`);
 
   if (calls.length === 3 && calls.every((c) => c.opts.redirect === 'error')) {
     pass('every request (career page and each POST page) passes redirect: "error"');
@@ -287,11 +288,11 @@ else fail(`provider id: ${provider.id}`);
   const { ctx } = mockCtx(page1, () => JSON.stringify({ success: false }));
   const { result: jobs, lines } = await captureErrors(() =>
     provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, ctx));
-  if (jobs.length === 1 && jobs.inrecruitingTruncated === true
-    && lines.some((l) => /truncated at page 2/.test(l)) && !lines.some((l) => /raise max_pages/.test(l))) {
+  if (jobs.length === 1 && boardTruncation(jobs)?.reason === 'fetch-error'
+    && lines.some((l) => /truncated after page 1/.test(l)) && !lines.some((l) => /raise max_pages/.test(l))) {
     pass('a broken page 2 keeps page 1, tags the board truncated and warns without blaming max_pages');
   } else {
-    fail(`page-2 failure: jobs=${jobs.length} truncated=${jobs.inrecruitingTruncated} lines=${JSON.stringify(lines)}`);
+    fail(`page-2 failure: jobs=${jobs.length} truncated=${JSON.stringify(boardTruncation(jobs))} lines=${JSON.stringify(lines)}`);
   }
 }
 
@@ -302,11 +303,11 @@ else fail(`provider id: ${provider.id}`);
   const { ctx } = mockCtx(page1, () => restyled);
   const { result: jobs, lines } = await captureErrors(() =>
     provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, ctx));
-  if (jobs.length === 1 && jobs[0].title === 'Data Analyst' && jobs.inrecruitingTruncated === true
-    && lines.some((l) => /truncated at page 2/.test(l)) && !lines.some((l) => /raise max_pages/.test(l))) {
+  if (jobs.length === 1 && jobs[0].title === 'Data Analyst' && boardTruncation(jobs)?.reason === 'fetch-error'
+    && lines.some((l) => /truncated after page 1/.test(l)) && !lines.some((l) => /raise max_pages/.test(l))) {
     pass('a page 2 that links postings but parses none keeps page 1, tagged truncated');
   } else {
-    fail(`restyled page 2: jobs=${JSON.stringify(jobs)} truncated=${jobs.inrecruitingTruncated} lines=${JSON.stringify(lines)}`);
+    fail(`restyled page 2: jobs=${JSON.stringify(jobs)} truncated=${JSON.stringify(boardTruncation(jobs))} lines=${JSON.stringify(lines)}`);
   }
 
   const probe = mockCtx(page1, () => restyled, { maxPages: 2 });
@@ -320,7 +321,8 @@ else fail(`provider id: ${provider.id}`);
   else fail(`probe on restyled page 2: ${err ? err.message : 'no throw'}`);
 }
 
-// ── a page holding only already-seen postings does not end the walk ──
+// ── a page holding only already-seen postings, with a pager that advances, is not the end ──
+// The site overlaps pages; the strictly-forward pager is the proof of progress.
 {
   const page1 = careerPage(card('data-analyst-601', 'Data Analyst', 'Bologna Italia'), 2);
   const { ctx, calls } = mockCtx(page1, (page) => {
@@ -329,43 +331,56 @@ else fail(`provider id: ${provider.id}`);
     throw new Error(`unexpected page ${page}`);
   });
   const jobs = await provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, ctx);
-  if (calls.length === 3 && JSON.stringify(jobs.map((j) => j.title)) === JSON.stringify(['Data Analyst', 'Stage BI'])) {
-    pass('a duplicate-only page 2 still leads on to page 3 and its new posting');
+  if (calls.length === 3 && jobs.map((j) => j.title).join() === 'Data Analyst,Stage BI' && !boardTruncation(jobs)) {
+    pass('a duplicate-only page 2 whose pager advances is followed to page 3, output deduplicated');
   } else {
     fail(`duplicate-only page: calls=${calls.length} titles=${JSON.stringify(jobs.map((j) => j.title))}`);
   }
 }
 
-// ── page ceilings ──
+// ── no page cap; an entry max_pages is a reported sample ──
 {
-  // Every page links a next one and adds a new posting, so only a cap stops it.
-  const endless = (page) => pageResponse(card(`job-${page}-${9000 + page}`, `Job ${page}`, 'Bologna Italia'), page + 1);
-  const page1 = careerPage(card('job-1-9001', 'Job 1', 'Bologna Italia'), 2);
-
-  const capped = mockCtx(page1, endless);
-  const { result: jobs, lines } = await captureErrors(() =>
-    provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career', max_pages: 2 }, capped.ctx));
-  if (capped.calls.length === 2 && jobs.length === 2 && jobs.inrecruitingTruncated === true
-    && lines.some((l) => /raise max_pages/.test(l))) {
-    pass('entry.max_pages stops the walk while a next page is still linked, and says so');
+  // A 600-page board (3x the old 200-page MAX_PAGES_CAP, 15x the old 40-page
+  // default), 15 cards a page, read whole to the page with no next link.
+  const LAST = 600;
+  const cards = (page) => Array.from({ length: 15 }, (_, i) => card(`job-${page}-${100000 + page * 100 + i}`, `Job ${page}.${i}`, 'Bologna Italia')).join('');
+  const page1 = careerPage(cards(1), 2);
+  const big = mockCtx(page1, (page) => pageResponse(cards(page), page < LAST ? page + 1 : null));
+  const { result: jobs, lines } = await captureErrors(() => provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, big.ctx));
+  if (big.calls.length === LAST && jobs.length === LAST * 15 && new Set(jobs.map((j) => j.url)).size === LAST * 15 && lines.length === 0 && !boardTruncation(jobs)) {
+    pass(`a ${LAST}-page, ${LAST * 15}-posting board is read whole in ${LAST} requests (no page cap)`);
   } else {
-    fail(`max_pages 2: calls=${capped.calls.length} jobs=${jobs.length} lines=${JSON.stringify(lines)}`);
+    fail(`big board: calls=${big.calls.length} jobs=${jobs.length} lines=${JSON.stringify(lines.slice(0, 3))}`);
   }
 
-  const dflt = mockCtx(page1, endless);
-  await captureErrors(() => provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, dflt.ctx));
-  if (dflt.calls.length === 40) pass('DEFAULT_MAX_PAGES (40) bounds a board that keeps linking a next page');
-  else fail(`default cap: ${dflt.calls.length} requests`);
+  // Every page links a next one and adds a new posting: an entry max_pages stops it, reported.
+  const endless = (page) => pageResponse(card(`job-${page}-${9000 + page}`, `Job ${page}`, 'Bologna Italia'), page + 1);
+  const first = careerPage(card('job-1-9001', 'Job 1', 'Bologna Italia'), 2);
+  const capped = mockCtx(first, endless);
+  const { result: cj, lines: cl } = await captureErrors(() =>
+    provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career', max_pages: 2 }, capped.ctx));
+  if (capped.calls.length === 2 && cj.length === 2 && boardTruncation(cj)?.reason === 'entry-limit' && cl.some((l) => /partly read \(entry-limit/.test(l))) {
+    pass('entry.max_pages stops the walk while a next page is still linked, reported entry-limit');
+  } else {
+    fail(`max_pages 2: calls=${capped.calls.length} jobs=${cj.length} lines=${JSON.stringify(cl)}`);
+  }
 
-  const huge = mockCtx(page1, endless);
-  await captureErrors(() => provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career', max_pages: 9999 }, huge.ctx));
-  if (huge.calls.length === 200) pass('an over-large max_pages is clamped to the 200-page ceiling');
-  else fail(`MAX_PAGES_CAP: ${huge.calls.length} requests`);
-
-  const backwards = mockCtx(page1, (page) => pageResponse(card(`job-${page}-${8000 + page}`, `Job ${page}`, 'Bologna Italia'), 2));
-  await provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, backwards.ctx);
-  if (backwards.calls.length === 2) pass('a pager that points back at the same page ends the walk');
+  const backwards = mockCtx(first, (page) => pageResponse(card(`job-${page}-${8000 + page}`, `Job ${page}`, 'Bologna Italia'), 2));
+  const bj = await provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, backwards.ctx);
+  if (backwards.calls.length === 2 && !boardTruncation(bj)) pass('a pager that points back at the same page ends the walk');
   else fail(`self-referencing pager: ${backwards.calls.length} requests`);
+}
+
+// ── page 1 links more pages but carries no paging config: kept, reported ──
+{
+  const page1 = careerPage(card('job-1-6001', 'Job 1', 'Bologna Italia'), 2).replace(/url-for-announces/g, 'renamed-input');
+  const { ctx, calls } = mockCtx(page1, () => { throw new Error('should not be requested'); });
+  const { result: jobs, lines } = await captureErrors(() => provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, ctx));
+  if (calls.length === 1 && jobs.length === 1 && boardTruncation(jobs)?.reason === 'fetch-error' && lines.some((l) => /paging config was not found/.test(l))) {
+    pass('a missing paging config keeps page 1, reported fetch-error');
+  } else {
+    fail(`missing paging config: calls=${calls.length} jobs=${jobs.length} t=${JSON.stringify(boardTruncation(jobs))} lines=${JSON.stringify(lines)}`);
+  }
 }
 
 // ── health probe ──
@@ -374,7 +389,7 @@ else fail(`provider id: ${provider.id}`);
   const probe = mockCtx(page1, () => pageResponse(card('job-2-7002', 'Job 2', 'Bologna Italia'), 3), { maxPages: 1 });
   const { result: jobs, lines } = await captureErrors(() =>
     provider.fetch({ name: 'Acme', careers_url: 'https://acme.intervieweb.it/it/career' }, probe.ctx));
-  if (probe.calls.length === 1 && jobs.length === 1 && !jobs.inrecruitingTruncated && lines.length === 0) {
+  if (probe.calls.length === 1 && jobs.length === 1 && !boardTruncation(jobs) && lines.length === 0) {
     pass('ctx.maxPages: 1 issues exactly one list request, with no truncation warning');
   } else {
     fail(`probe: calls=${probe.calls.length} jobs=${jobs.length} lines=${JSON.stringify(lines)}`);

@@ -20,6 +20,12 @@
 //      → {data: {totalCount, requisitions: [{requisitionId, displayJobTitle,
 //                postingEffectiveDate: "M/D/YYYY", locations: [{city,state,country}]}]}}
 //
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a
+// short or empty page, or a page of requisitions already seen (the server
+// ignoring pageNumber); never on a fixed page or job count. `totalCount` is
+// reported, never an end rule. An entry `max_pages` / `max_jobs` is an explicit
+// sample, reported as a partial read.
+//
 // Job detail URL (verified live): {origin}/ux/ats/careersite/{siteId}/home/
 // requisition/{requisitionId}?c={corpName}.
 //
@@ -33,13 +39,10 @@
 // vetoes "Sales &amp; Marketing Lead". Shared decoder, same as softgarden and
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
-import { sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const PAGE_SIZE = 25; // server default; verified OHB serves exactly 25/page
-const MAX_PAGES = 40; // safety cap on request count (40*25 = 1000 postings)
-const MAX_JOBS = 1000; // cap total postings pulled per site
 const PAGE_DELAY_MS = 120; // polite pacing between search requests
 
 /**
@@ -165,13 +168,6 @@ export function parseRequisitions(json, cfg) {
   return out;
 }
 
-/** Resolve the page cap: positive integer `max_pages`, else default. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
-  return MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'csod',
@@ -215,80 +211,58 @@ export default {
     const token = extractToken(html);
     if (!token) throw new Error(`csod: no anonymous token on ${cfg.homeUrl}`);
 
-    const entryMaxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(entryMaxPages, ctxCap);
-    const jobs = [];
-    const seen = new Set();
-    let total = null;
-    let stopReason = 'complete';
-    let page = 1;
-
-    for (; page <= maxPages; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
-      const json = await ctx.fetchJson(cfg.searchApi, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-          authorization: `Bearer ${token}`,
-          ...(cookie ? { cookie } : {}),
-        },
-        body: JSON.stringify({
-          careerSiteId: cfg.siteId,
-          careerSitePageId: cfg.siteId,
-          pageNumber: page,
-          pageSize: PAGE_SIZE,
-          cultureId: 1,
-          cultureName: 'en-US',
-          searchText: '',
-          states: [],
-          countryCodes: [],
-          cities: [],
-          placeID: '',
-          radius: null,
-          postingsWithinDays: null,
-          customFieldCheckboxKeys: [],
-          customFieldDropdowns: [],
-          customFieldRadios: [],
-        }),
-      });
-      if (total === null && Number.isFinite(json?.data?.totalCount) && json.data.totalCount >= 0) {
-        total = json.data.totalCount;
-      }
-      const rows = parseRequisitions(json, cfg);
-      // Rows the source returned, before parseRequisitions() dropped any. The
-      // short-page stop below must use this: a full page with one untitled
-      // requisition would otherwise read as the last page.
-      const rawCount = Array.isArray(json?.data?.requisitions) ? json.data.requisitions.length : 0;
-      if (rawCount === 0) break;
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
-        if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
-        jobs.push(job);
-        if (jobs.length >= MAX_JOBS) {
-          if (total === null || jobs.length < total) stopReason = 'job-cap';
-          break;
-        }
-      }
-      if (stopReason !== 'complete') break;
-      // No new ids on a page that yielded rows → server ignored the page number (or we've looped). Stop.
-      if (rows.length > 0 && fresh === 0) break;
-      if (total !== null && page * PAGE_SIZE >= total) break;
-      if (rawCount < PAGE_SIZE) break;
-      if (page === maxPages && entryMaxPages < ctxCap && (total === null || page * PAGE_SIZE < total)) {
-        stopReason = 'page-cap';
-      }
-    }
-    if (stopReason !== 'complete') {
-      markTruncated(jobs, stopReason, { fetched: jobs.length, ...(total === null ? {} : { total }) });
-    }
-    return jobs;
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (row) => row.id,
+      rowId: (r) => (r && typeof r === 'object' ? r.requisitionId : null),
+      delayMs: PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const json = await ctx.fetchJson(cfg.searchApi, {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+            authorization: `Bearer ${token}`,
+            ...(cookie ? { cookie } : {}),
+          },
+          body: JSON.stringify({
+            careerSiteId: cfg.siteId,
+            careerSitePageId: cfg.siteId,
+            pageNumber: page,
+            pageSize: PAGE_SIZE,
+            cultureId: 1,
+            cultureName: 'en-US',
+            searchText: '',
+            states: [],
+            countryCodes: [],
+            cities: [],
+            placeID: '',
+            radius: null,
+            postingsWithinDays: null,
+            customFieldCheckboxKeys: [],
+            customFieldDropdowns: [],
+            customFieldRadios: [],
+          }),
+        });
+        const total = Number.isFinite(json?.data?.totalCount) && json.data.totalCount >= 0 ? json.data.totalCount : null;
+        // Rows the source returned, before parseRequisitions() dropped any. Progress
+        // and the short-page stop use these: a full page with one untitled
+        // requisition would otherwise read as the last page. A response with no
+        // requisitions array is a failed page, never an empty board.
+        const raw = Array.isArray(json?.data?.requisitions) ? json.data.requisitions : null;
+        if (!raw) return { rows: null, items: [], next: null };
+        return { rows: raw, items: parseRequisitions(json, cfg), total, next: raw.length < PAGE_SIZE ? null : page + 1 };
+      },
+    });
+    const jobs = walk.items.map((row) => {
+      /** @type {import('./_types.js').Job} */
+      const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+      if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
+      return job;
+    });
+    return reportWalks(jobs, 'csod', entry.name, [walk.truncated]);
   },
 };

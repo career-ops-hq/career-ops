@@ -2,11 +2,11 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { identityId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // TikTok careers provider. A single-company `tracked_companies:` adapter, like
 // goldman.mjs and epam.mjs. TikTok's careers site (lifeattiktok.com; the old
@@ -34,7 +34,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // portals.yml entry (tracked_companies:):
 //   - name: TikTok
 //     careers_url: https://lifeattiktok.com/   # auto-detected (lifeattiktok.com, careers.tiktok.com)
-//     max_pages: 60          # optional page cap (100 postings/page, default 60, max 200)
+//     # The walk ends only on proof the board is done (providers/_paginate.mjs): a short or
+//     # empty page, or a page of only seen ids. `max_pages` is an optional, reported sample.
 //     enabled: true
 
 const ENDPOINT = 'https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts';
@@ -44,15 +45,7 @@ const POSTING_BASE = 'https://lifeattiktok.com/search/';
 // The `website-path` the API keys the board on; also the listingIdentity board.
 const WEBSITE_PATH = 'tiktok';
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 60; // 6,000 postings: well above the whole board (3,444 on 2026-12-05)
-const MAX_PAGES_CAP = 200; // hard ceiling even for a max_pages override
 const INTER_PAGE_DELAY_MS = 250;
-
-/** @param {any} entry */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-}
 
 /** @param {number} offset */
 export function buildBody(offset) {
@@ -89,7 +82,7 @@ export function formatPlace(city) {
  * Exported for tests.
  * @param {any} json
  * @param {string} [entryName]
- * @returns {{ jobs: Job[], rawCount: number, total: number | undefined }}
+ * @returns {{ jobs: Job[], rows: unknown[], rawCount: number, total: number | undefined }}
  */
 export function parseTikTokResponse(json, entryName) {
   if (!json || typeof json !== 'object' || Array.isArray(json)) {
@@ -144,7 +137,8 @@ export function parseTikTokResponse(json, entryName) {
     };
     jobs.push(job);
   }
-  return { jobs, rawCount: rows.length, total };
+  // `rows`: every row the source returned, kept or not, for walk progress.
+  return { jobs, rows, rawCount: rows.length, total };
 }
 
 /** @type {Provider} */
@@ -165,66 +159,34 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets `ctx.maxPages: 1`. Kept apart from maxPages so the
-    // probe's cap never reads as a truncated board.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-
-    /** @type {Map<string, Job>} */
-    const out = new Map();
-    // Why the walk stopped: 'complete' (an empty or short page), 'cap' (max_pages ran out on a
-    // full page) or 'fetch-error' (a later page failed after retries).
-    let stopReason = 'complete';
-    let page = 0;
-    let lastPageFull = false;
-    let rawRows = 0;
-    /** @type {number | undefined} */
-    let total;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, ENDPOINT, {
-          method: 'POST',
-          redirect: 'error',
-          body: buildBody(page * PAGE_SIZE),
-          headers: { 'content-type': 'application/json', accept: 'application/json', 'website-path': WEBSITE_PATH },
-        });
-      } catch (err) {
-        // A failed first page is a broken board, not an empty one, and a probe needs the
-        // rejection unwrapped (ProbePageBudgetReached). Past page one in a real scan, keep what
-        // was collected and say so.
-        if (page === 0 || ctxCap !== Infinity) throw err;
-        console.error(`⚠️  tiktok: ${entry?.name} truncated at page ${page + 1} of ${maxPages} (${out.size} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-
-      const parsed = parseTikTokResponse(json, entry?.name);
-      for (const job of parsed.jobs) {
-        if (!out.has(job.url)) out.set(job.url, job);
-      }
-      // The source's own row count decides the stop; `count` never ends or extends the walk.
-      rawRows += parsed.rawCount;
-      lastPageFull = parsed.rawCount >= PAGE_SIZE;
-      if (parsed.total !== undefined) total = parsed.total;
-      if (!lastPageFull) break;
-    }
-    const jobs = [...out.values()];
-    // Only a full page at the entry's own cap is a truncation, unless a valid `count` equal to
-    // the rows read shows the board ended on that page; a probe never reports one.
-    const endedAtCap = total !== undefined && rawRows === total;
-    if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity && !endedAtCap) stopReason = 'cap';
-    if (stopReason === 'cap') {
-      console.error(`⚠️  tiktok: ${entry?.name} truncated at max_pages=${maxPages} (${jobs.length}${total === undefined ? '' : ` of ${total}`} jobs); raise max_pages on this entry for more (up to ${MAX_PAGES_CAP})`);
-    }
-    if (stopReason !== 'complete') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : stopReason, {
-        fetched: jobs.length,
-        ...(total === undefined ? {} : { total }),
+    // verify-portals' liveness probe sets `ctx.maxPages: 1`; paginate() bounds it silently.
+    /** @param {number} offset */
+    const fetchPage = async (offset) => {
+      const json = await fetchJsonWithRetry(ctx, ENDPOINT, {
+        method: 'POST',
+        redirect: 'error',
+        body: buildBody(offset),
+        headers: { 'content-type': 'application/json', accept: 'application/json', 'website-path': WEBSITE_PATH },
       });
+      const parsed = parseTikTokResponse(json, entry?.name);
+      // The source's own row count decides the last page; `count` never ends the walk.
+      return {
+        rows: parsed.rows,
+        items: parsed.jobs,
+        next: parsed.rawCount < PAGE_SIZE ? null : offset + parsed.rawCount,
+        total: parsed.total ?? null,
+      };
+    };
+    // A failed first page is a broken board, not an empty one, and a probe needs the rejection
+    // unwrapped (ProbePageBudgetReached). Past page one in a real scan, keep what was collected
+    // and report it as a partial read.
+    // A blank or non-scalar row id is no id: the helper keys that row by its content.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (r) => r?.id, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    if (walk.error) {
+      console.error(`⚠️  tiktok: ${entry?.name} truncated at page ${walk.pages + 1} (${walk.items.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     }
-    return jobs;
+    return reportWalks(walk.items, 'tiktok', entry?.name, [walk.truncated]);
   },
 };

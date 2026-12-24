@@ -11,12 +11,14 @@
 // holds at most pageSize (500) offers. Later pages are read with
 // `&pageSize=<n>&pageIndex=<k>`; pageIndex is ignored unless pageSize is sent too.
 
-import { sleep, fetchJsonWithRetry } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
+
+// The walk ends only on proof the board is done (providers/_paginate.mjs): an
+// empty or short page, or a page of offers already seen. An entry `max_pages`
+// is an explicit, reported sample; ctx.maxPages (health probe) a silent bound.
 
 const ALLOWED_HOSTS = new Set(['solid.jobs']);
-const DEFAULT_MAX_PAGES = 10;
-const MAX_PAGES_CAP = 50;
 const INTER_PAGE_DELAY_MS = 200;
 
 /**
@@ -71,59 +73,51 @@ export default {
     const url = entry.careers_url;
     if (!url) throw new Error('solidjobs: careers_url required');
     assertUrl(url);
-    const maxPages = Number.isInteger(entry.max_pages) && entry.max_pages > 0
-      ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeCap = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pageLimit = Math.min(maxPages, probeCap);
+    const probing = Number.isInteger(ctx.maxPages) && ctx.maxPages > 0;
 
-    /** @type {Array<{ title?: string, url?: string, company?: string, locations?: string | string[] }>} */
-    const jobs = [];
-    const seen = new Set();
+    /** @type {number | null} */
     let pageSize = null;
-    let truncated = false;
-    for (let page = 0; page < pageLimit; page++) {
-      let pageUrl = url;
-      if (page > 0) {
-        await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (j) => j.url.trim(),
+      // A url-less row counts by its content (a fingerprint), not its position:
+      // a server that repeats a page must read as "nothing new".
+      rowId: (j) => (j && typeof j === 'object' && typeof j.url === 'string' ? j.url.trim() : null),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        // Every request names its own page, from 0: a configured URL that
+        // already carries `pageIndex` (e.g. a copied page-2 link) must not
+        // make the first request read that page and the second read it again.
+        // Other query parameters (campaign, filters) are kept as configured.
         const next = new URL(url);
-        next.searchParams.set('pageSize', String(pageSize));
+        if (page > 0) next.searchParams.set('pageSize', String(pageSize));
         next.searchParams.set('pageIndex', String(page));
-        pageUrl = assertUrl(next.href);
-      }
-      // redirect:'error' prevents SSRF via server-side redirects
-      // a capped probe makes exactly one list request, so it is not retried
-      const json = probeCap === Infinity
-        ? await fetchJsonWithRetry(ctx, pageUrl, { redirect: 'error' })
-        : await ctx.fetchJson(pageUrl, { redirect: 'error' });
-      if (!json || !Array.isArray(json.jobs)) {
-        throw new Error(`solidjobs: unexpected API response — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
-      }
-      for (const j of json.jobs) {
-        const key = j && typeof j === 'object' && typeof j.url === 'string' ? j.url.trim() : '';
-        if (key && seen.has(key)) continue;
-        if (key) seen.add(key);
-        jobs.push(j);
-      }
-      if (page === 0) pageSize = Number.isInteger(json.pageSize) && json.pageSize > 0 ? json.pageSize : json.jobs.length;
-      // stop on the offers that actually arrive: an empty or short page is the
-      // end. The reported totals are not trusted, and pageLimit bounds the loop.
-      const done = json.jobs.length === 0 || json.jobs.length < pageSize;
-      if (done) break;
-      if (page + 1 >= pageLimit) truncated = true;
-    }
-    if (truncated && probeCap === Infinity) {
-      console.error(`⚠️  solidjobs: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} offers)`);
-    }
+        const pageUrl = assertUrl(next.href);
+        // redirect:'error' prevents SSRF via server-side redirects
+        // a capped probe makes exactly one list request, so it is not retried
+        const json = probing
+          ? await ctx.fetchJson(pageUrl, { redirect: 'error' })
+          : await fetchJsonWithRetry(ctx, pageUrl, { redirect: 'error' });
+        if (!json || !Array.isArray(json.jobs)) {
+          throw new Error(`solidjobs: unexpected API response — expected { jobs: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`);
+        }
+        if (page === 0) pageSize = Number.isInteger(json.pageSize) && json.pageSize > 0 ? json.pageSize : json.jobs.length;
+        /** @type {any[]} */
+        const rows = json.jobs;
+        const items = rows.filter((j) => j && typeof j === 'object' && typeof j.url === 'string' && j.url.trim() !== '');
+        // a short page is the last one; the reported totals are not trusted
+        return { items, rows, next: rows.length < /** @type {number} */ (pageSize) ? null : page + 1 };
+      },
+    });
+    const jobs = walk.items;
 
     const result = jobs
-      .filter(j => j && typeof j === 'object' && typeof j.url === 'string' && j.url.trim() !== '')
       .map(j => ({
         title: j.title || '',
         url: /** @type {string} */ (j.url || '').trim(),
         company: j.company || entry.name,
         location: Array.isArray(j.locations) ? j.locations.join(', ') : (typeof j.locations === 'string' ? j.locations : ''),
       }));
-    if (truncated && probeCap === Infinity) markTruncated(result, 'page-cap', { fetched: result.length });
-    return result;
+    return reportWalks(result, 'solidjobs', entry.name, [walk.truncated]);
   },
 };

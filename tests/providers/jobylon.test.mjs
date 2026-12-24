@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import jobylon, { boardFromUrl, parseJobylonDate, parseJobylonEmbed } from '../../providers/jobylon.mjs';
 
 const WIDGET = 'https://cdn.jobylon.com/jobs/companies/4242/embed/v2/';
-const FETCHED = `${WIDGET}?target=jobylon-jobs-widget&page_size=1000`;
+const FETCHED = `${WIDGET}?target=jobylon-jobs-widget`;
 const entry = { name: 'ExampleCo', api: WIDGET };
 
 /** One job object as the widget page writes it (JavaScript literal, \u escapes, blank lines). */
@@ -151,17 +151,42 @@ test('the board is checked before any request', async () => {
   assert.equal(ctx.calls.length, 0);
 });
 
-test('the widget page size is a ceiling: a full list is marked truncated and warned about', async () => {
-  const many = Array.from({ length: 1000 }, (_, i) => jobLiteral({ id: String(i + 1), url: `/jobs/${i + 1}-j/`, title: `Job ${i + 1}` }));
+// The widget server has no paging parameter (measured 2026-12-16: page_size and
+// page are ignored), so the one page is the whole board, however long it is.
+test('a 3,000-posting widget page is read whole in one request, never marked partial', async () => {
+  const { boardTruncation } = await import('../../lib/board-truncation.mjs');
+  const many = Array.from({ length: 3000 }, (_, i) => jobLiteral({ id: String(i + 1), url: `/jobs/${i + 1}-j/`, title: `Job ${i + 1}` }));
+  const ctx = makeCtx(page(...many));
+  const err = console.error;
   const warn = console.warn;
-  const warnings = [];
-  console.warn = (m) => warnings.push(m);
+  const said = [];
+  console.error = (m) => said.push(m);
+  console.warn = (m) => said.push(m);
   try {
-    const jobs = await jobylon.fetch(entry, makeCtx(page(...many)));
-    assert.equal(jobs.length, 1000);
-    assert.equal(jobs.truncated?.reason, 'page-cap');
-  } finally { console.warn = warn; }
-  assert.equal(warnings.length, 1);
+    const jobs = await jobylon.fetch(entry, ctx);
+    assert.equal(jobs.length, 3000);
+    assert.equal(new Set(jobs.map((j) => j.url)).size, 3000);
+    assert.equal(boardTruncation(jobs), null);
+  } finally { console.error = err; console.warn = warn; }
+  assert.equal(ctx.calls.length, 1);
+  assert.equal(ctx.calls[0].url, FETCHED);
+  assert.deepEqual(said, []);
+});
+
+test('a probe (ctx.maxPages: 1) and an entry max_pages make the same single request, unmarked', async () => {
+  const { boardTruncation } = await import('../../lib/board-truncation.mjs');
+  const many = Array.from({ length: 1200 }, (_, i) => jobLiteral({ id: String(i + 1), url: `/jobs/${i + 1}-j/`, title: `Job ${i + 1}` }));
+  const probe = makeCtx(page(...many), { maxPages: 1 });
+  const probed = await jobylon.fetch(entry, probe);
+  assert.equal(probe.calls.length, 1);
+  assert.equal(probed.length, 1200);
+  assert.equal(boardTruncation(probed), null);
+  // One request is the whole board: there is no second page for max_pages to withhold.
+  const limited = makeCtx(page(...many));
+  const jobs = await jobylon.fetch({ ...entry, max_pages: 1 }, limited);
+  assert.equal(limited.calls.length, 1);
+  assert.equal(jobs.length, 1200);
+  assert.equal(boardTruncation(jobs), null);
 });
 
 test('parseJobylonDate(): English, Swedish and German month names; junk is undefined', () => {

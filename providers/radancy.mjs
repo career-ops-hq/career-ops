@@ -2,8 +2,9 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 import { randomUUID } from 'node:crypto';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 import { postedAtFromJsonLd } from './_jsonld-posted.mjs';
 
 // Radancy (TalentBrew) provider — the career sites Radancy hosts for large
@@ -73,25 +74,21 @@ import { postedAtFromJsonLd } from './_jsonld-posted.mjs';
 // data-total-results data-total-pages …>, so pagination is bounded by the
 // server's own page count instead of probing until an empty page.
 //
-// Neither number is trusted as proof of completeness, for two independent,
-// live-verified reasons:
+// Neither number is used to end the walk (providers/_paginate.mjs: a reported
+// count is never an end), for two independent, live-verified reasons:
 //
 // 1. `data-total-results` can simply be wrong. Checked end-to-end against 9
 //    live tenants: 5 collected exactly as many unique postings as they
 //    claimed, but 4 (a small one and a huge one both included) fell short by
 //    10-56% with no duplicate rows anywhere — the banner overstates what the
 //    tenant's own search index actually serves, on both the JSON and the
-//    HTML transport equally. `data-total-pages`, by contrast, matched the
-//    walk's own natural end (a short or empty final page) in every one of
-//    these 9 cases — but not universally: a separate, much larger tenant
-//    claims 229 pages while its backend silently refuses anything past 100
-//    (see the empty-page comment in the fetch loop below). So the page count
-//    is used only to bound the walk, never as proof it's complete — the
-//    walk's own natural end (an empty or short page) is what actually
-//    decides that, with our own caps still applied via Math.min on top. The
-//    results count is display-only and never drives a stop/warn decision —
-//    comparing accumulated postings against it would false-positive on a
-//    majority of tenants.
+//    HTML transport equally. `data-total-pages` matched the walk's own
+//    natural end in those 9 cases, but not universally: a separate, much
+//    larger tenant claims 229 pages while its backend silently refuses
+//    anything past 100 (see the empty-page note in fetch() below). The walk's
+//    own natural end (an empty page, a page of ids already seen, or a page
+//    shorter than page 1) is what decides it. Comparing accumulated postings
+//    against the results count would false-positive on a majority of tenants.
 // 2. On one tenant (careers.munichre.com), some `CurrentPage` values behind
 //    the JSON fragment endpoint intermittently replayed a stale response —
 //    the same posting would show up again several pages later while another
@@ -106,31 +103,21 @@ import { postedAtFromJsonLd } from './_jsonld-posted.mjs';
 //    matching page-1 output with/without it in every case that didn't
 //    already fail on its own, e.g. AT&T's oversized security headers).
 
-// Safety cap on page count, shared by both transports below — but they walk
-// pages of different sizes: ~3,000 postings via the HTML `?p=N` fallback
-// (15/page, hard-coded by the site), ~20,000 via the preferred JSON fragment
-// transport (100/page — see MAX_JOBS_CAP, the more generous of the two).
-const MAX_PAGES = 200;
-const DEFAULT_MAX_JOBS = 2000; // default cap on total postings pulled
+// Pagination ends only on proof the board is done (providers/_paginate.mjs).
+// There is no page or job cap: a silent 2,000-posting default cut every bigger
+// tenant short (UHG alone lists ~5,900), and 200 pages capped both transports.
 const PAGE_DELAY_MS = 150; // polite pacing — full walks are >100 sequential requests
 
 // Page size for the JSON fragment transport. 100 is honored live by both known
 // legacy tenants (UHG, Kaiser); the HTML page hard-codes 15.
 const FRAGMENT_RECORDS_PER_PAGE = 100;
-// The HTML ?p=N page size the site hard-codes (see the transport notes above).
-// A page with fewer rows is the board's natural end, even at the max_pages
-// boundary.
-const HTML_RECORDS_PER_PAGE = 15;
 
-// A user-supplied `max_jobs` is not otherwise bounded by anything but
-// `max_pages` (itself capped at MAX_PAGES): a garbage value here doesn't risk
-// an unbounded walk, but it also isn't caught the way an equally garbage
-// `max_pages` already is (`resolveMaxPages` clamps via Math.min). Cap it
-// explicitly for the same reason `MAX_PAGES` exists — defense against an
-// absurd config value, not a known real-world ceiling. Set at the JSON
-// transport's own true ceiling (see the MAX_PAGES comment above).
-const MAX_JOBS_CAP = MAX_PAGES * FRAGMENT_RECORDS_PER_PAGE;
-
+// The result window observed live on a very large tenant: its search index
+// serves nothing past offset 10,000 (100 pages of 100, the default
+// Elasticsearch/Solr `max_result_window`) while it claims more. An empty page
+// exactly at that boundary, on a board that claims more results, is that
+// refusal, reported as 'source-window'; any other empty page is a natural end.
+const RESULT_WINDOW = 10_000;
 /** @param {string} s */
 function clean(s) {
   return decodeEntities(s.replace(/<[^>]*(>?)/g, (tag, close) => (close ? ' ' : tag))).replace(/\s+/g, ' ').trim();
@@ -336,6 +323,9 @@ export function parseLegacyResults(html, origin) {
   return out;
 }
 
+/** A modern card's posting link: its href and its content. */
+const MODERN_LINK_RE = /search-results-list__job-link[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/;
+
 /**
  * How many result cards a results page carries as the source sent it, before
  * parseResults drops malformed or repeated ones: the modern list items, or the
@@ -345,10 +335,31 @@ export function parseLegacyResults(html, origin) {
  * @returns {number}
  */
 export function countResultCards(html) {
-  if (typeof html !== 'string') return 0;
-  const modern = html.split(/<li class="search-results-list__item/).length - 1;
-  const ids = new Set([...html.matchAll(/data-job-id="([^"]+)"/gi)].map((m) => m[1]));
-  return Math.max(modern, ids.size);
+  return resultCards(html).length;
+}
+
+/**
+ * The result cards a page carries as the source sent it, kept or not, each with
+ * the job id it names when it names one: the modern list items, or the distinct
+ * job ids the legacy layouts put on their links (whichever layout shows more).
+ * The walk judges progress on these, so a card the parsers drop is still progress.
+ * @param {string} html
+ * @returns {{ id: string | null, html: string }[]}
+ */
+export function resultCards(html) {
+  if (typeof html !== 'string') return [];
+  const modern = html.split(/<li class="search-results-list__item/).slice(1)
+    .map((raw) => {
+      // The item's own markup only: the split leaves everything after it in its block.
+      const open = raw.indexOf('>') + 1;
+      const card = raw.slice(0, open) + elementContent(raw, 'li', open);
+      // Never "the first href": a link every card carries (saved jobs, share)
+      // would give all of them one id. No posting link = no id, and the walk
+      // keys the card by its content.
+      return { id: card.match(/data-job-id="([^"]+)"/i)?.[1] ?? card.match(MODERN_LINK_RE)?.[1] ?? null, html: card };
+    });
+  const legacy = [...new Set([...html.matchAll(/data-job-id="([^"]+)"/gi)].map((m) => m[1]))].map((id) => ({ id, html: '' }));
+  return modern.length >= legacy.length ? modern : legacy;
 }
 
 /**
@@ -376,7 +387,7 @@ export function parseModernResults(html, origin) {
     // The split leaves everything after this item in its block, so cut it at the
     // item's own </li>: the location fallback below must not read the next markup.
     const block = elementContent(raw, 'li', raw.indexOf('>') + 1);
-    const link = block.match(/search-results-list__job-link[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    const link = block.match(MODERN_LINK_RE);
     if (!link) continue;
     const href = decodeEntities(link[1]);
     const dataIdM = block.match(/data-job-id="([^"]+)"/);
@@ -397,20 +408,6 @@ export function parseModernResults(html, origin) {
     out.push({ id, title, url, location: locM ? clean(locM[1]) : '' });
   }
   return out;
-}
-
-/** Resolve the page cap: positive integer `max_pages`, else default. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES);
-  return MAX_PAGES;
-}
-
-/** Resolve the total-postings cap: positive integer `max_jobs`, else default. */
-export function resolveMaxJobs(entry) {
-  const v = entry?.max_jobs;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_JOBS_CAP);
-  return DEFAULT_MAX_JOBS;
 }
 
 /** @type {Provider} */
@@ -438,178 +435,110 @@ export default {
     if (!listUrl) throw new Error(`radancy: cannot resolve search-jobs URL for ${entry.name}`);
     const origin = new URL(listUrl).origin;
 
-    const maxPages = resolveMaxPages(entry);
-    const maxJobs = resolveMaxJobs(entry);
     // ctx.maxPages is set only by verify-portals.mjs's bounded liveness probe
-    // (never during a real scan). While probing: cap the walk to that budget
-    // (SHOULD — reference providers/workday.mjs) so a healthy large board
-    // doesn't burn the probe's whole request allotment on one tenant, and
-    // propagate any ctx.fetch* rejection unwrapped instead of absorbing it
-    // into the normal partial-result handling (MUST). verify-portals
-    // identifies its own budget-exhaustion sentinel, ProbePageBudgetReached,
-    // by `instanceof`, and reads it as "endpoint live, count unknown"; a
-    // per-page catch that swallows it into a normal stopReason/break instead
-    // misreports a healthy board as broken. Reference: providers/vdab.mjs.
+    // (never during a real scan); paginate() bounds the walk by it, silently.
+    // While probing, any ctx.fetch* rejection must propagate unwrapped instead
+    // of being absorbed into the normal partial-result handling (MUST):
+    // verify-portals identifies its own budget-exhaustion sentinel,
+    // ProbePageBudgetReached, by `instanceof`, and reads it as "endpoint live,
+    // count unknown". Reference: providers/vdab.mjs.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const effectiveMaxPages = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
-    const jobs = [];
-    const seen = new Set();
     // Proof of life across BOTH transports: any resolved request — including a
     // fragment 200 that parses to zero rows — proves the tenant is reachable,
     // so a later HTML page-1 failure must not read as "unreachable".
     let succeededOnce = false;
+    /** @param {any[]} rows */
+    const toJobs = (rows) => rows.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));
+    /**
+     * A page shorter than page 1 is the board's last. Fullness counts the
+     * cards the source sent (countResultCards), so one malformed card does
+     * not make a full page look short. Page 1 sets the size and cannot itself
+     * be judged short (a tenant may clamp RecordsPerPage), so it always asks
+     * for page 2; an empty or repeated page then ends the walk.
+     * @param {number} page @param {number} cards @param {{size: number}} learned
+     */
+    const nextAfter = (page, cards, learned) => {
+      if (page === 1) learned.size = cards;
+      return page > 1 && cards < learned.size ? null : page + 1;
+    };
+    /**
+     * One results page as the walk sees it. Cards that are present but none of
+     * which parse is a markup change, never an empty page; an empty page at
+     * the documented result window, on a board claiming more, is the source
+     * refusing to page further.
+     * @param {string} html @param {number} page @param {{size: number}} learned
+     */
+    const toPage = (html, page, learned) => {
+      const cards = resultCards(html);
+      const rows = cards.length ? parseResults(html, origin) : [];
+      if (cards.length > 0 && rows.length === 0) {
+        throw malformedPage(`radancy: page ${page} of ${entry.name} carries ${cards.length} result cards but none could be parsed — the results markup changed`);
+      }
+      if (cards.length === 0 && page > 1 && (page - 1) * learned.size === RESULT_WINDOW) {
+        const claimed = readFragmentTotals(html).totalResults ?? learned.claimed;
+        if (claimed !== null && claimed !== undefined && claimed > RESULT_WINDOW) {
+          throw Object.assign(new Error(`radancy: ${entry.name} serves no results past offset ${RESULT_WINDOW} while claiming ${claimed}`), {
+            walkReason: 'source-window',
+            walkDetail: `the tenant's search serves no results past offset ${RESULT_WINDOW} (it claims ${claimed}); the rest of the board cannot be paged`,
+          });
+        }
+      }
+      if (page === 1) learned.claimed = readFragmentTotals(html).totalResults;
+      return { items: rows, rows: cards, next: nextAfter(page, cards.length, learned) };
+    };
 
     // ── Preferred transport: the JSON results fragment ───────────────────────
     // Tried first because on legacy-markup tenants the ?p=N HTML page carries a
-    // multi-megabyte facet blob per page (see the transport note up top). Any
-    // failure here — non-JSON, no results, endpoint absent — falls through to
-    // the HTML walk below, so tenants without this endpoint are unaffected.
+    // multi-megabyte facet blob per page (see the transport note up top). A
+    // page-1 failure here — non-JSON, no results, endpoint absent — falls
+    // through to the HTML walk below, so tenants without this endpoint are
+    // unaffected.
     if (typeof ctx.fetchJson === 'function') {
+      const learned = { size: 0, claimed: /** @type {number | null} */ (null) };
+      let walk = null;
       try {
-        const first = await fetchJsonWithRetry(ctx, buildFragmentUrl(listUrl, 1), {
-          redirect: 'error',
-          headers: { accept: 'application/json', 'x-requested-with': 'XMLHttpRequest' },
+        walk = await paginate(ctx, entry, {
+          start: 1,
+          idOf: (row) => row.id,
+          rowId: (card) => card.id,
+          delayMs: PAGE_DELAY_MS,
+          fetchPage: async (page) => {
+            const json = await fetchJsonWithRetry(ctx, buildFragmentUrl(listUrl, page), {
+              redirect: 'error',
+              headers: { accept: 'application/json', 'x-requested-with': 'XMLHttpRequest' },
+            });
+            // A STRING `results` — even one that parses to zero rows, which
+            // is what a genuine last page looks like live (Walgreens' own
+            // past-the-end page answers hasJobs:false with a non-empty shell
+            // string that simply contains no job rows) — is the only form the
+            // documented "no more jobs" signal takes. A missing, null, or
+            // wrong-typed `results` is a malformed response, not an empty
+            // page: coercing it to [] would end the walk early exactly like a
+            // real empty page does, with no error raised. On page 1 it also
+            // leaves succeededOnce false, so a failing HTML fallback still
+            // surfaces it instead of returning [].
+            if (typeof json?.results !== 'string') {
+              throw malformedPage(`radancy: unexpected fragment response shape at page ${page} (results is not a string)`);
+            }
+            // A clean, structured empty page is the natural end even when it
+            // lands well short of the reported totals, except at the result
+            // window (RESULT_WINDOW): there it is the source's refusal, and
+            // TalentBrew's fragment API exposes no documented facet split to
+            // route around it, so it is reported as 'source-window'.
+            const read = toPage(json.results, page, learned);
+            succeededOnce = true; // only once the page could be read
+            return read;
+          },
         });
-        const firstIsString = typeof first?.results === 'string';
-        const firstHtml = firstIsString ? first.results : '';
-        const firstRows = firstHtml ? parseResults(firstHtml, origin) : [];
-        // A short last page is the board's natural end and takes precedence over
-        // our caps: fullness counts the cards the source sent (100 requested).
-        let lastFragmentFull = countResultCards(firstHtml) >= FRAGMENT_RECORDS_PER_PAGE;
-        // Proof of life only for a WELL-FORMED fragment response: a string
-        // `results` — even "" (zero rows) — counts, but a missing/non-string
-        // `results` or a response that crashes parsing leaves this false, so
-        // a failing HTML fallback still surfaces the malformed initial
-        // response instead of returning [].
-        if (firstIsString) succeededOnce = true;
-        if (firstRows.length) {
-          const { totalResults, totalPages } = readFragmentTotals(firstHtml);
-          // Bound by the server's own page count when it gives one; the local
-          // caps still apply so a bogus total can't drive an unbounded walk.
-          const lastPage = Math.min(totalPages ?? effectiveMaxPages, effectiveMaxPages);
-          const push = (rows) => {
-            let fresh = 0;
-            for (const row of rows) {
-              if (seen.has(row.id)) continue;
-              seen.add(row.id);
-              fresh++;
-              jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
-            }
-            return fresh;
-          };
-          push(firstRows);
-
-          // Why the walk stopped, driving the warning below — never the
-          // results-count mismatch (see the transport note up top: a source
-          // total falling short of what pagination collected is routine here
-          // and does not mean career-ops left postings behind).
-          let stopReason = 'complete';
-          let page = 2;
-          for (; page <= lastPage && jobs.length < maxJobs; page++) {
-            await sleep(PAGE_DELAY_MS, ctx);
-            let rows;
-            try {
-              const json = await fetchJsonWithRetry(ctx, buildFragmentUrl(listUrl, page), {
-                redirect: 'error',
-                headers: { accept: 'application/json', 'x-requested-with': 'XMLHttpRequest' },
-              });
-              // A STRING `results` — even one that parses to zero rows, which
-              // is what a genuine last page looks like live (Walgreens' own
-              // past-the-end page answers hasJobs:false with a non-empty
-              // shell string that simply contains no job rows) — is the only
-              // form the documented "no more jobs" signal takes. A missing,
-              // null, or wrong-typed `results` has never been observed as
-              // that signal, so it's a malformed response, not an empty
-              // page: silently coercing it to [] would end the walk early
-              // exactly like a real empty page does, with no error raised.
-              if (typeof json?.results !== 'string') {
-                throw new Error(`radancy: unexpected fragment response shape at page ${page} (results is not a string)`);
-              }
-              lastFragmentFull = countResultCards(json.results) >= FRAGMENT_RECORDS_PER_PAGE;
-              rows = json.results ? parseResults(json.results, origin) : [];
-            } catch (err) {
-              if (probing) throw err; // propagate ProbePageBudgetReached (or any rejection) unwrapped
-              console.error(
-                `⚠️  radancy: ${entry.name} truncated at page ${page} of ${lastPage}`
-                + ` (${jobs.length} jobs): ${err.message}`,
-              );
-              stopReason = 'error';
-              break; // keep what we have; a mid-walk blip shouldn't discard earlier pages
-            }
-            // A clean, structured empty page (`rows.length === 0`, not a
-            // thrown error) is a legitimate natural stop even when it lands
-            // well short of `totalResults`/`totalPages` — no different from
-            // any other tenant undercounting. Observed live on one very
-            // large tenant landing exactly at offset 10,000 (100 pages of
-            // 100 — the default Elasticsearch/Solr `max_result_window`);
-            // unlike `workday.mjs`'s analogous, multi-tenant-confirmed
-            // `WORKDAY_OFFSET_CEILING`, this has one confirmed instance and
-            // TalentBrew's JSON fragment API exposes no documented
-            // facet-style split to route around it, so there is nothing to
-            // detect-and-recover here — the empty page already handles it.
-            if (rows.length === 0) break; // source ran out on its own — complete
-            if (push(rows) === 0) break; // fully-duplicate page — source ran out — complete
-          }
-          // The loop only reaches here without an early break when it walked
-          // every page up to `lastPage`. That is only OUR cap, not the
-          // source's own end, when `lastPage` is our effective ceiling
-          // (`max_pages`, or `ctx.maxPages` while probing) and the source
-          // either gave no page count or claimed more pages than that.
-          if (stopReason === 'complete' && page > lastPage && lastPage === effectiveMaxPages
-            && (totalPages == null || totalPages > effectiveMaxPages) && lastFragmentFull) {
-            stopReason = 'cap';
-          }
-          // `jobs.length >= maxJobs` alone isn't enough: a tenant whose real
-          // total happens to exactly fill the pages already walked (natural
-          // end reached, `page > lastPage`) would false-positive into 'cap'
-          // here even though nothing was left unfetched. Only the overshoot
-          // case (a page pushed the buffer strictly past maxJobs in one
-          // jump — real fetched rows that the final slice below still has to
-          // drop) is unconditionally a cap; an exact match only counts when
-          // the loop stopped WITH page budget still available (`page <=
-          // lastPage`) — i.e. max_jobs itself is what kept a further page
-          // from being tried, not a coincidence of how many rows fit.
-          if (stopReason === 'complete'
-            && (jobs.length > maxJobs || (jobs.length === maxJobs && page <= lastPage && lastFragmentFull))) {
-            stopReason = 'cap';
-          }
-
-          // Never truncate silently on OUR OWN limit (AGENTS.md) — report the
-          // count actually RETURNED. `jobs.length` is the pre-slice buffer:
-          // the page loop only checks `jobs.length < maxJobs` before
-          // fetching, so the final page can push the buffer past the cap (100
-          // rows landing on a buffer of 1,950 with max_jobs 2,000). Logging
-          // the pre-slice length would overstate delivery in the one message
-          // whose entire job is to be accurate about what the caller did not
-          // get. `totalResults`, when present, is context only here — the
-          // decision to warn never depends on it (see the transport note).
-          // Never while probing (SHOULD): the probe's own ctx.maxPages is
-          // what bounded this, not the tenant's real config, and "raise
-          // max_pages" is not advice a liveness check has any use for.
-          if (!probing && stopReason === 'cap') {
-            const returned = Math.min(jobs.length, maxJobs);
-            console.error(
-              `⚠️  radancy: ${entry.name} truncated at ${returned}${totalResults ? ` of ${totalResults}` : ''} jobs`
-              + ` (max_pages/max_jobs reached) — raise max_jobs/max_pages on this entry for more`,
-            );
-          }
-          const result = jobs.slice(0, maxJobs);
-          // A partly read board says so in the return value, so scan.mjs logs it
-          // `partial` instead of `reachable` (lib/board-truncation.mjs). The stop
-          // reason above drives it, as it drives the warnings; never while probing.
-          if (!probing && stopReason !== 'complete') {
-            markTruncated(result, stopReason === 'cap' ? 'page-cap' : 'fetch-error', { fetched: result.length });
-          }
-          return result;
-        }
       } catch (err) {
-        // succeededOnce can only still be false here (the one JSON request
-        // attempted above is what just threw), so this is already covered
-        // by the HTML loop's own !succeededOnce check below — propagated
-        // explicitly anyway so a probe's budget sentinel doesn't depend on
-        // that chain of reasoning to be read correctly.
-        if (probing) throw err;
+        if (probing) throw err; // propagate ProbePageBudgetReached (or any rejection) unwrapped
         // fall through to the HTML transport
+      }
+      if (walk && walk.items.length) {
+        if (walk.error) {
+          console.error(`⚠️  radancy: ${entry.name} page ${walk.pages + 1} failed (${walk.items.length} jobs read): ${/** @type {any} */ (walk.error)?.message}`);
+        }
+        return reportWalks(toJobs(walk.items), 'radancy', entry.name, [walk.truncated]);
       }
     }
 
@@ -618,57 +547,28 @@ export default {
     // THROW so scan/portal-health record a failure instead of "live but empty"
     // (meituan/tencent idiom). A resolved fragment request above, or a mid-scan
     // failure here, keeps partials instead.
-    let stoppedOnError = false;
-    let lastPageFull = false;
-    let pageCards = 0;
-    let page = 1;
-    for (; page <= effectiveMaxPages; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
-      let rows;
-      try {
-        const html = await fetchTextWithRetry(ctx, `${listUrl}?p=${page}`, { redirect: 'error', headers: { accept: 'text/html' } });
-        pageCards = countResultCards(html);
-        rows = parseResults(html, origin);
-      } catch (err) {
-        if (probing) throw err; // propagate ProbePageBudgetReached (or any rejection) unwrapped
-        if (!succeededOnce) throw err;
-        stoppedOnError = true;
-        break; // keep jobs collected so far — a transient mid-scan failure shouldn't discard earlier pages
-      }
-      succeededOnce = true;
-      if (rows.length === 0) break; // past the last page
-      // The cards the source sent, before parseResults drops any: a short page
-      // is the board's natural end.
-      lastPageFull = pageCards >= HTML_RECORDS_PER_PAGE;
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
-      }
-      // No new ids → the server clamped ?p= to the last page (or looped). Stop.
-      if (fresh === 0) break;
-      if (jobs.length >= maxJobs) break;
+    const learned = { size: 0, claimed: /** @type {number | null} */ (null) };
+    let walk;
+    try {
+      walk = await paginate(ctx, entry, {
+        start: 1,
+        idOf: (row) => row.id,
+        rowId: (card) => card.id,
+        delayMs: PAGE_DELAY_MS,
+        fetchPage: async (page) => {
+          const html = await fetchTextWithRetry(ctx, `${listUrl}?p=${page}`, { redirect: 'error', headers: { accept: 'text/html' } });
+          // Past the last page the site returns no rows; a server that clamps
+          // ?p= to the last page repeats ids already seen. Both end the walk.
+          const read = toPage(html, page, learned);
+          succeededOnce = true;
+          return read;
+        },
+      });
+    } catch (err) {
+      if (probing || !succeededOnce) throw err; // propagate ProbePageBudgetReached (or any rejection) unwrapped
+      // The fragment answered but the HTML page 1 failed: reachable, nothing read.
+      return markTruncated([], 'fetch-error', { fetched: 0 });
     }
-    const result = jobs.slice(0, maxJobs);
-    if (stoppedOnError) {
-      // The pages after the failure were never read: marked, as on the fragment path.
-      markTruncated(result, 'fetch-error', { fetched: result.length });
-    } else if (!probing && (jobs.length > maxJobs || (page > effectiveMaxPages && lastPageFull))) {
-      // Our own limit ended the walk with pages possibly left: a page pushed the
-      // buffer past max_jobs (the slice drops the overshoot), or max_pages ran
-      // out on a full page. A cap stop, warned and marked as on the fragment
-      // path. A short last page at the max_pages boundary is the board's natural
-      // end, and an exact max_jobs match cannot be told from one (this path has
-      // no reported total), so neither is a cap.
-      console.error(
-        `⚠️  radancy: ${entry.name} truncated at ${result.length} jobs`
-        + ' (max_pages/max_jobs reached) — raise max_jobs/max_pages on this entry for more',
-      );
-      markTruncated(result, 'page-cap', { fetched: result.length });
-    }
-    return result;
+    return reportWalks(toJobs(walk.items), 'radancy', entry.name, [walk.truncated]);
   },
 };

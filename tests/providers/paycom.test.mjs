@@ -136,21 +136,112 @@ else fail(`paycom.id is ${JSON.stringify(paycom.id)}`);
   }
 }
 
-// fetch(): a tenant reporting more postings than were returned is marked truncated
+// fetch(): pagination ends only on the board's own end (providers/_paginate.mjs)
 {
-  const origWarn = console.warn;
-  const warnings = [];
-  console.warn = (m) => warnings.push(String(m));
-  try {
-    const capped = await paycom.fetch(entry, makeCtx({ jobPostingPreviews: [row(1, 'A'), row(2, 'B')], jobPostingPreviewsCount: 5 }));
-    if (capped.length === 2 && capped.truncated?.reason === 'page-cap' && capped.truncated.fetched === 2 && capped.truncated.total === 5 && warnings.length === 1) pass('a reported total above the rows read marks the list truncated and warns');
-    else fail(`capped: ${JSON.stringify(capped.truncated)} warnings=${warnings.length}`);
-    const whole = await paycom.fetch(entry, makeCtx({ jobPostingPreviews: [row(1, 'A'), row(2, 'B')], jobPostingPreviewsCount: 2 }));
-    if (!('truncated' in whole)) pass('a complete board is not marked truncated');
-    else fail(`complete board marked: ${JSON.stringify(whole.truncated)}`);
-  } finally {
-    console.warn = origWarn;
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  /** A fake tenant of `size` postings answering skip/take like the live search. */
+  function boardCtx(size, { reportTotal = size, failAtSkip = -1, failTimes = Infinity } = {}) {
+    const bodies = [];
+    let failed = 0;
+    return {
+      bodies,
+      sleep: async () => {},
+      async fetchText() { return pageHtml(); },
+      async fetchJson(_url, opts) {
+        const body = JSON.parse(opts.body);
+        bodies.push(body);
+        if (body.skip === failAtSkip && failed < failTimes) { failed++; throw Object.assign(new Error('HTTP 502'), { status: 502 }); }
+        const rows = [];
+        for (let i = body.skip; i < Math.min(size, body.skip + body.take); i++) rows.push(row(1000 + i, `Role ${i}`));
+        return { jobPostingPreviews: rows, jobPostingPreviewsCount: reportTotal };
+      },
+    };
   }
+  const quiet = async (fn) => {
+    const orig = console.error;
+    const errors = [];
+    console.error = (m) => errors.push(String(m));
+    try { return { result: await fn(), errors }; } finally { console.error = orig; }
+  };
+
+  // (a) 5,000 postings = 25 full pages of 200 (the old single request read 200).
+  const big = boardCtx(5000);
+  const { result: whole, errors: wholeErrors } = await quiet(() => paycom.fetch(entry, big));
+  const skips = big.bodies.map((b) => b.skip);
+  if (whole.length === 5000 && new Set(whole.map((j) => j.url)).size === 5000 && big.bodies.length === 26 && skips[1] === 200 && skips[25] === 5000 && !boardTruncation(whole) && wholeErrors.length === 0) {
+    pass('a 5,000-posting tenant is read whole: 26 searches (skip += 200, the 26th empty), no truncation mark');
+  } else fail(`big board: ${whole.length} jobs, ${big.bodies.length} searches, skips ${JSON.stringify(skips.slice(0, 3))}, t=${JSON.stringify(boardTruncation(whole))}`);
+
+  // One transient 502 on a later search is retried and the board read whole
+  // (PRRT_kwDOR50T8s7FbTEB, PRRT_kwDOR50T8s7FbWI2).
+  const blip = boardCtx(900, { failAtSkip: 400, failTimes: 1 });
+  const blipJobs = await paycom.fetch(entry, blip);
+  if (blipJobs.length === 900 && blip.bodies.filter((b) => b.skip === 400).length === 2 && !boardTruncation(blipJobs)) pass('a single transient 502 on a later search is retried, the board read whole');
+  else fail(`transient 502: ${blipJobs.length} jobs, ${blip.bodies.length} searches, t=${JSON.stringify(boardTruncation(blipJobs))}`);
+
+  // A short last page ends the walk without an extra request.
+  const odd = boardCtx(4321);
+  const oddJobs = await paycom.fetch(entry, odd);
+  if (oddJobs.length === 4321 && odd.bodies.length === 22 && !boardTruncation(oddJobs)) pass('a short last page ends the walk (4,321 postings in 22 searches)');
+  else fail(`odd board: ${oddJobs.length} jobs, ${odd.bodies.length} searches`);
+
+  // The reported total is not an end: a tenant that under-reports is still read to its end.
+  const under = boardCtx(900, { reportTotal: 200 });
+  const underJobs = await paycom.fetch(entry, under);
+  if (underJobs.length === 900 && under.bodies.length === 5 && !boardTruncation(underJobs)) pass('jobPostingPreviewsCount is not an end rule (reports 200, 900 read)');
+  else fail(`under-reporting tenant: ${underJobs.length} jobs, ${under.bodies.length} searches`);
+
+  // A server that ignores skip repeats page one: the walk ends there, partial
+  // ('repeated-page') while the count says more remain.
+  let stuckCalls = 0;
+  const stuck = await paycom.fetch(entry, {
+    async fetchText() { return pageHtml(); },
+    async fetchJson() { stuckCalls++; return { jobPostingPreviews: Array.from({ length: 200 }, (_, i) => row(i + 1, `R${i}`)), jobPostingPreviewsCount: 5000 }; },
+  });
+  if (stuck.length === 200 && stuckCalls === 2 && boardTruncation(stuck)?.reason === 'repeated-page') pass('a server ignoring skip ends on a page of already-seen ids, reported partial while the count says more');
+  else fail(`stuck: ${stuck.length} jobs, ${stuckCalls} calls`);
+
+  // (b) A health probe (ctx.maxPages: 1) reads one page and stays silent.
+  const probe = boardCtx(5000);
+  const { result: probed, errors: probeErrors } = await quiet(() => paycom.fetch(entry, { ...probe, maxPages: 1, fetchText: probe.fetchText, fetchJson: probe.fetchJson }));
+  if (probed.length === 200 && probe.bodies.length === 1 && !boardTruncation(probed) && probeErrors.length === 0) pass('a ctx.maxPages: 1 probe makes one search and is not marked partial');
+  else fail(`probe: ${probed.length} jobs, ${probe.bodies.length} searches, t=${JSON.stringify(boardTruncation(probed))}`);
+
+  // (c) An entry max_pages is an explicit sample: honoured and reported.
+  const lim = boardCtx(5000);
+  const { result: limited, errors: limErrors } = await quiet(() => paycom.fetch({ ...entry, max_pages: 3 }, lim));
+  if (limited.length === 600 && lim.bodies.length === 3 && boardTruncation(limited)?.reason === 'entry-limit' && limErrors.some((e) => /paycom: Acme partly read \(entry-limit/.test(e))) {
+    pass('entry max_pages: 3 reads 600 and is reported partial (entry-limit)');
+  } else fail(`entry limit: ${limited.length} jobs, ${lim.bodies.length} searches, t=${JSON.stringify(boardTruncation(limited))}`);
+
+  // A mid-walk failure keeps the pages read and is reported fetch-error.
+  const flaky = boardCtx(1000, { failAtSkip: 400 });
+  const { result: part, errors: partErrors } = await quiet(() => paycom.fetch(entry, flaky));
+  if (part.length === 400 && boardTruncation(part)?.reason === 'fetch-error' && partErrors.some((e) => /stopped at page 3/.test(e))) pass('a failed search mid-walk keeps 400 rows and reports fetch-error');
+  else fail(`mid-walk error: ${part.length} jobs, t=${JSON.stringify(boardTruncation(part))}`);
+
+  // A reshaped response on a later page keeps what was read, reported malformed-page.
+  let n = 0;
+  const { result: reshaped } = await quiet(() => paycom.fetch(entry, {
+      async fetchText() { return pageHtml(); },
+      async fetchJson() { n++; return n === 1 ? { jobPostingPreviews: Array.from({ length: 200 }, (_, i) => row(i + 1, `R${i}`)) } : { oops: true }; },
+    }));
+  if (reshaped.length === 200 && boardTruncation(reshaped)?.reason === 'malformed-page') pass('a reshaped response on page 2 keeps page 1 and is reported malformed-page');
+  else fail(`reshaped page 2: ${reshaped.length} jobs, t=${JSON.stringify(boardTruncation(reshaped))}`);
+
+  // A page whose rows were all dropped (no title) is not the end.
+  let dn = 0;
+  const dropped = await paycom.fetch(entry, {
+    async fetchText() { return pageHtml(); },
+    async fetchJson(_u, opts) {
+      dn++;
+      const { skip } = JSON.parse(opts.body);
+      if (skip === 0) return { jobPostingPreviews: Array.from({ length: 200 }, (_, i) => row(i + 1, '')) };
+      return { jobPostingPreviews: [row(9001, 'Kept')] };
+    },
+  });
+  if (dropped.length === 1 && dn === 2) pass('a full page of title-less rows does not end the walk');
+  else fail(`dropped rows: ${dropped.length} jobs, ${dn} calls`);
 }
 
 // parsePaycom(): one malformed row never aborts the board

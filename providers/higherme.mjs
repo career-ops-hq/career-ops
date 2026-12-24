@@ -18,19 +18,23 @@
 // `description` is set. A posting marked `hide_job_from_search_engines` is
 // skipped, as is anything whose `status` is not `published`.
 //
+// The walk ends only on proof the brand's board is done (providers/_paginate.mjs):
+// a short or empty page, or a page of ids already seen. `meta.total` only sizes
+// nothing here (no parallel fetch); `meta.last_page` is not an end rule either,
+// since a reported count can understate the board. An entry `max_pages` is an
+// explicit sample, reported as a partial read.
+//
 // Detection: `https://app.higherme.com/careers/<brand>`. The host is a fixed
 // literal, so no allowlist is needed beyond parsing the brand out of the URL.
 
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const API = 'https://api.higherme.com/classic/jobs';
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const BRAND_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 
@@ -111,42 +115,33 @@ export default {
   async fetch(entry, ctx) {
     const brand = resolveBrand(entry);
     if (!brand) throw new Error(`higherme: cannot derive brand id for ${entry?.name} — use https://app.higherme.com/careers/<brand>`);
-    const entryMax = Number.isInteger(entry?.max_pages) && entry.max_pages > 0 ? Math.min(entry.max_pages, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-    const probeMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(entryMax, probeMax);
     const company = entry.name || brand;
 
-    const jobs = [];
-    const seen = new Set();
-    let stop = 'complete';
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const q = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), includes: 'location,location.brand' });
       q.set('filters[brand.id]', brand);
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, `${API}?${q}`, { redirect: 'error' });
-      } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
-        console.warn(`higherme: ${company}: page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
-        stop = 'fetch-error';
-        break;
-      }
+      const json = await fetchJsonWithRetry(ctx, `${API}?${q}`, { redirect: 'error' });
       const parsed = parseHigherMePage(json, brand, company);
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // A short page ends the walk; the source's own page count only bounds it further.
-      const more = parsed.rawCount >= PAGE_SIZE && (!Number.isFinite(parsed.lastPage) || page < parsed.lastPage);
-      if (!more) break;
-      if (page === maxPages && entryMax <= probeMax) stop = 'cap';
-    }
-    if (stop === 'cap') {
-      console.warn(`higherme: ${company}: stopped at ${maxPages} pages; raise max_pages on this entry`);
-    }
-    if (stop !== 'complete') markTruncated(jobs, stop === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length });
-    return jobs;
+      const total = Number(json.meta.total);
+      return {
+        // Progress counts every row the API returned, including unpublished or
+        // hidden ones the parser skips, so a page of skipped rows is not the end.
+        rows: json.data,
+        items: parsed.jobs,
+        // The pager's own end: a short page, or this page is `meta.last_page`.
+        // The API refuses a page past last_page (HTTP 403), so asking for it
+        // after a full last page would turn a complete read into a failed one.
+        next: parsed.rawCount < PAGE_SIZE || (Number.isInteger(parsed.lastPage) && page >= parsed.lastPage) ? null : page + 1,
+        ...(Number.isFinite(total) ? { total } : {}),
+      };
+    };
+
+    // A failed later page keeps the pages already read, reported partial
+    // (fetch-error); a health probe or a first page rethrows (_paginate.mjs).
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url, rowId: (row) => row?.id, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    return reportWalks(walk.items, 'higherme', company, [walk.truncated]);
   },
 };

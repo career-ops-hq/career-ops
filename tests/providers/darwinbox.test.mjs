@@ -1,5 +1,6 @@
 // tests/providers/darwinbox.test.mjs — Darwinbox careers (alljobs API) provider.
 import { pass, fail, ROOT } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -7,7 +8,7 @@ console.log('\nProvider — darwinbox (Darwinbox careers alljobs API)');
 
 const mod = await import(pathToFileURL(join(ROOT, 'providers/darwinbox.mjs')).href);
 const darwinbox = mod.default;
-const { parseDarwinboxResponse, jobLocation, resolveBoard, resolveMaxPages } = mod;
+const { parseDarwinboxResponse, jobLocation, resolveBoard } = mod;
 const { loadProviders, resolveProvider } = await import(pathToFileURL(join(ROOT, 'providers/_registry.mjs')).href);
 
 const ORIGIN = 'https://acme.darwinbox.in';
@@ -222,12 +223,8 @@ for (const [body, label] of [
   else fail(`error does not name the keys: ${msg}`);
 }
 
-// resolveMaxPages()
-if (
-  resolveMaxPages({}) === 20 && resolveMaxPages({ max_pages: 3 }) === 3 && resolveMaxPages({ max_pages: 99999 }) === 200 &&
-  resolveMaxPages({ max_pages: 0 }) === 20 && resolveMaxPages({ max_pages: 'many' }) === 20
-) pass('resolveMaxPages() honours a positive integer up to the hard ceiling');
-else fail('resolveMaxPages() wrong');
+if (!('resolveMaxPages' in mod)) pass('darwinbox no longer exports a page-cap resolver (no page cap)');
+else fail('darwinbox still exports resolveMaxPages');
 
 // fetch() — the host guard runs before any request.
 {
@@ -343,50 +340,39 @@ const fullPage = (prefix, jobCounts) => envelope(Array.from({ length: PAGE_SIZE 
   else fail(`darwinbox.fetch() dedup: ${jobs.length} jobs`);
 }
 
-// fetch() — the provider's own page ceiling, whatever the source reports.
+// fetch() — no page cap (old: 20 pages default, 200 max): a 60-page board
+// (3x the old default, past the old max on rows: 3,000 postings) whose
+// job_counts understates is read whole, ending on its short last page.
 {
-  const pages = Array.from({ length: 30 }, (_, i) => fullPage(`p${i}x`, 5000));
+  const pages = [...Array.from({ length: 60 }, (_, i) => fullPage(`p${i}x`, 1000)), envelope([row('last1'), row('last2')], 1000)];
   const ctx = pagedCtx(pages);
   let jobs;
   const logged = await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); });
-  if (ctx.calls.length === 20 && jobs.length === 20 * PAGE_SIZE) pass('darwinbox.fetch() stops at DEFAULT_MAX_PAGES even when the source reports more');
-  else fail(`darwinbox.fetch() cap: ${ctx.calls.length} calls, ${jobs?.length} jobs`);
-  if (logged.some((l) => /truncated at max_pages=20 \(1000 of 5000 jobs\) — raise max_pages/.test(l))) pass('darwinbox.fetch() warns when the ceiling truncated the board');
-  else fail(`darwinbox.fetch() cap warning: ${JSON.stringify(logged)}`);
-  const t = jobs?.truncated;
-  if (t?.reason === 'page-cap' && t.fetched === 1000 && t.total === 5000) pass('a page-cap stop marks the result truncated, with the counts');
-  else fail(`darwinbox.fetch() page-cap marker: ${JSON.stringify(t)}`);
+  if (ctx.calls.length === 61 && jobs.length === 60 * PAGE_SIZE + 2 && new Set(jobs.map((j) => j.url)).size === jobs.length && logged.length === 0 && !boardTruncation(jobs)) pass('darwinbox.fetch() reads a 3,002-posting board whole in 61 requests (no page cap, job_counts not trusted)');
+  else fail(`darwinbox.fetch() big board: ${ctx.calls.length} calls, ${jobs?.length} jobs, ${JSON.stringify(logged)}`);
 }
+// A server ignoring `page` ends on the repeated page.
 {
-  const ctx = pagedCtx([fullPage('a'), fullPage('b'), fullPage('c')]);
-  await captureErrors(() => darwinbox.fetch({ name: 'Acme', careers_url: CAREERS, max_pages: 2 }, ctx));
-  if (ctx.calls.length === 2) pass('darwinbox.fetch() honours max_pages on the entry');
-  else fail(`darwinbox.fetch() max_pages: ${ctx.calls.length} calls`);
+  const ctx = pagedCtx([fullPage('a', 5000), fullPage('a', 5000), fullPage('b', 5000)]);
+  let jobs;
+  await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); });
+  if (ctx.calls.length === 2 && jobs.length === PAGE_SIZE && boardTruncation(jobs)?.reason === 'repeated-page') pass('darwinbox.fetch() ends on a page of ids already seen, reported partial while job_counts says more');
+  else fail(`darwinbox.fetch() repeated page: ${ctx.calls.length} calls, ${jobs.length} jobs`);
 }
-// Only a short page proves the board ended: a full page at the cap is a page-cap stop,
-// whatever total the source reports.
+// An entry max_pages is an explicit sample, reported entry-limit.
 {
-  const ctx = pagedCtx([fullPage('a', 100), fullPage('b', 100)]);
+  const ctx = pagedCtx([fullPage('a', 5000), fullPage('b', 5000), fullPage('c', 5000)]);
   let jobs;
   const logged = await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS, max_pages: 2 }, ctx); });
-  if (jobs?.truncated?.reason === 'page-cap' && logged.some((l) => /truncated at max_pages=2 \(100 jobs\) — raise max_pages/.test(l))) pass('a full page at the cap stays a page-cap stop even when the reported total matches what was read');
-  else fail(`darwinbox.fetch() matching total: ${JSON.stringify(logged)} ${JSON.stringify(jobs?.truncated)}`);
-}
-{
-  // The source reports 72 postings but serves 102: an under-reported total must not hide the cap.
-  const ctx = pagedCtx([fullPage('a', 72), fullPage('b', 72), envelope([row('c1'), row('c2')], 72)]);
-  let jobs;
-  const logged = await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS, max_pages: 2 }, ctx); });
-  const t = jobs?.truncated;
-  if (ctx.calls.length === 2 && jobs?.length === 2 * PAGE_SIZE && t?.reason === 'page-cap' && t.fetched === 2 * PAGE_SIZE && !('total' in t)) pass('an under-reported total does not hide a page-cap stop, and is left out of the marker');
-  else fail(`darwinbox.fetch() under-reported total: ${ctx.calls.length} calls, ${jobs?.length} jobs, ${JSON.stringify(t)}`);
-  if (logged.some((l) => /truncated at max_pages=2 \(100 jobs\) — raise max_pages/.test(l))) pass('the cap warning does not quote a total below what was read');
-  else fail(`darwinbox.fetch() under-reported total warning: ${JSON.stringify(logged)}`);
+  const t = boardTruncation(jobs);
+  if (ctx.calls.length === 2 && jobs.length === 2 * PAGE_SIZE && t?.reason === 'entry-limit' && t.fetched === 100 && t.total === 5000 && logged.some((l) => /partly read \(entry-limit/.test(l))) pass('darwinbox.fetch() honours max_pages on the entry, reported entry-limit with the counts');
+  else fail(`darwinbox.fetch() max_pages: ${ctx.calls.length} calls, ${JSON.stringify(t)} ${JSON.stringify(logged)}`);
 }
 {
   const ctx = pagedCtx([fullPage('a', 60), envelope([row('b1')], 60)]);
-  const logged = await captureErrors(() => darwinbox.fetch({ name: 'Acme', careers_url: CAREERS, max_pages: 2 }, ctx));
-  if (logged.length === 0) pass('no truncation warning when the last page allowed is a short one');
+  let jobs;
+  const logged = await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS, max_pages: 2 }, ctx); });
+  if (logged.length === 0 && !boardTruncation(jobs)) pass('no truncation when the last page allowed is a short one');
   else fail(`darwinbox.fetch() false cap warning on a short page: ${JSON.stringify(logged)}`);
 }
 
@@ -397,7 +383,7 @@ const fullPage = (prefix, jobCounts) => envelope(Array.from({ length: PAGE_SIZE 
   const logged = await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); });
   if (ctx.calls.length === 1) pass('darwinbox.fetch() issues exactly one list request under ctx.maxPages: 1');
   else fail(`darwinbox.fetch() probe: ${ctx.calls.length} calls`);
-  if (logged.length === 0) pass('the probe cap does not fire the raise-max_pages warning');
+  if (logged.length === 0) pass('the probe cap logs nothing');
   else fail(`darwinbox.fetch() probe warned: ${JSON.stringify(logged)}`);
   if (jobs?.truncated === undefined) pass('the probe cap does not mark the result truncated');
   else fail(`darwinbox.fetch() probe marked: ${JSON.stringify(jobs?.truncated)}`);
@@ -441,7 +427,7 @@ const fullPage = (prefix, jobCounts) => envelope(Array.from({ length: PAGE_SIZE 
   const logged = await captureErrors(async () => { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); });
   if (jobs?.length === PAGE_SIZE) pass('darwinbox.fetch() keeps the pages collected when a later page exhausts its retries');
   else fail(`darwinbox.fetch() partial: ${jobs?.length} jobs`);
-  if (logged.some((l) => /stopped at page 2/.test(l)) && !logged.some((l) => /raise max_pages/.test(l))) pass('a fetch-error stop warns without blaming max_pages');
+  if (logged.some((l) => /stopped at page 2/.test(l)) && !logged.some((l) => /max_pages/.test(l))) pass('a fetch-error stop warns without blaming max_pages');
   else fail(`darwinbox.fetch() fetch-error warning: ${JSON.stringify(logged)}`);
   const t = jobs?.truncated;
   if (t?.reason === 'fetch-error' && t.fetched === PAGE_SIZE && t.total === 120) pass('a later-page failure marks the result truncated, with the counts');
@@ -464,4 +450,15 @@ const fullPage = (prefix, jobCounts) => envelope(Array.from({ length: PAGE_SIZE 
   const empty = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, pagedCtx([envelope([])]));
   if (Array.isArray(empty) && empty.length === 0) pass('darwinbox.fetch() returns [] for a live empty board');
   else fail(`darwinbox.fetch() empty: ${JSON.stringify(empty)}`);
+}
+{
+  // An id-less row too deeply nested to serialize must not reject the board:
+  // the walker keys it with a bounded fingerprint, and the page's valid rows are kept.
+  let deep = {};
+  for (let i = 0; i < 12000; i++) deep = { n: deep };
+  const ctx = pagedCtx([envelope([row('d1'), { title: 'x', nested: deep }])]);
+  let jobs; let err;
+  try { jobs = await darwinbox.fetch({ name: 'Acme', careers_url: CAREERS }, ctx); } catch (e) { err = e; }
+  if (!err && jobs.length === 1) pass('darwinbox.fetch() keeps a page with an unserializable id-less row');
+  else fail(`darwinbox.fetch() deep id-less row: ${err?.message ?? jobs?.length}`);
 }

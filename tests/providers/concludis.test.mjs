@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — concludis');
 
@@ -33,7 +34,7 @@ check(concludis.detect === undefined, 'no detect(): branded hosts are reached wi
     row(1, 'Duplicate row is kept by the parser'),
     '<div onclick="cJobboard.openJob(\'http://careers.exampleco.example.com/prj/shw/x/4/J.htm\');"><span class="stellenlink">Plain http</span></div>',
   ], 3), HOST, 'ExampleCo');
-  check(rows === 5 && pages === 3, 'counts the rows and reads the page count from the pager select');
+  check(rows === 5 && pages === 3 && mod.parseListPage(page([row(1, 'A')]), HOST, 'X').links.length === 1, 'counts the rows and reads the page count from the pager select');
   check(jobs.length === 2 && jobs[0].title === 'R&D Engineer (m/w/d)', 'title entity decoded; off-host, blank-title and non-https rows are dropped');
   check(jobs[0].url === `https://${HOST}/prj/shw/h1_0/1/Job_1.htm?b=8&lang=de_DE` && jobs[0].company === 'ExampleCo' && jobs[0].location === '', 'absolute url on the board host, company, no place invented');
   check(jobs.every((j) => !('postedAt' in j)), 'no date invented');
@@ -94,7 +95,7 @@ const makeCtx = (pages, log = []) => ({
   const log = [];
   const pages = new Map([[U, page([row(1, 'One')], 3)], [`${U}?page=2`, page([row(1, 'One')], 3)], [`${U}?page=3`, page([row(3, 'Three')], 3)]]);
   const jobs = await concludis.fetch(entry, makeCtx(pages, log));
-  check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'a page repeating page 1 does not end the walk while the pager advertises more pages');
+  check(jobs.length === 2 && log.length === 3 && !jobs.truncated, 'an overlapping page that re-lists only seen postings does not end the walk: the pager advertises page 3, and it is read');
 }
 // A refused redirect, as undici reports `redirect: 'error'` meeting a 3xx.
 const refusedRedirect = () => Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
@@ -117,10 +118,9 @@ const E = `${U}?v=1&jsinclude=1`;
 }
 {
   const log = [];
-  let err;
   const ctx = { fetchText: async (url) => { log.push(url); if (url.includes('page=2')) throw refusedRedirect(); return page([row(1, 'One')], 2); }, sleep: async () => {} };
-  try { await concludis.fetch(entry, ctx); } catch (e) { err = e; }
-  check(err?.cause?.message === 'unexpected redirect' && log.join(' ') === `${U} ${U}?page=2`, 'a redirect on a later page is not retried in the embed form');
+  const jobs = await concludis.fetch(entry, ctx);
+  check(jobs.length === 1 && jobs.truncated?.reason === 'fetch-error' && log.join(' ') === `${U} ${U}?page=2`, 'a redirect on a later page is not retried in the embed form: page 1 is kept, marked partial');
 }
 check(parseListPage(`<script>cJobboard.init();</script><select NAME="page">${Array.from({ length: 200000 }, (_, i) => `<option value="${i + 1}">`).join('')}</select>`, HOST, 'X').pages === 200000, 'a pager with 200000 options is read without spreading');
 {
@@ -128,39 +128,53 @@ check(parseListPage(`<script>cJobboard.init();</script><select NAME="page">${Arr
   const jobs = await concludis.fetch(entry, makeCtx(new Map([[U, page([row(1, 'One')])]]), log));
   check(jobs.length === 1 && log.length === 1 && !jobs.truncated, 'a board with no pager is read in one request');
 }
+// ── Pagination ends only on proof (providers/_paginate.mjs): no page cap ──
 {
+  // A 5,000-posting board over 200 pages (the old default stopped at 20 pages = 500,
+  // the hard ceiling at 100 pages = 2,500) is read whole and ends on the pager's last page.
+  const TOTAL = 5000, PER = 25, PAGES = TOTAL / PER;
   const log = [];
-  const endless = {
-    fetchText: async (url) => { log.push(url); const n = Number(new URL(url).searchParams.get('page') || 1); return page([row(n, `Job ${n}`)], 100000); },
+  const big = {
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      return page(Array.from({ length: PER }, (_, i) => row((n - 1) * PER + i + 1, `Job ${(n - 1) * PER + i + 1}`)), PAGES);
+    },
     sleep: async () => {},
   };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let three, huge, afterThree;
+  const err = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let whole, sampled, probe;
   try {
-    three = await concludis.fetch({ ...entry, max_pages: 3 }, endless);
-    afterThree = log.length;
+    whole = await concludis.fetch(entry, big);
+    const wholeCalls = log.length;
+    check(whole.length === TOTAL && new Set(whole.map((j) => j.url)).size === TOTAL && wholeCalls === PAGES && !boardTruncation(whole) && warned.length === 0,
+      `a 5,000-posting board (200 pages) is read whole in 200 requests, unreported (got ${whole.length} jobs, ${wholeCalls} requests)`);
     log.length = 0;
-    huge = await concludis.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally { console.warn = warn; }
-  check(afterThree === 3 && three.length === 3, 'entry max_pages stops the walk although the pager claims 100000 pages');
-  check(three.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 100 && huge.length === 100, 'max_pages is clamped to the hard ceiling (100)');
-  log.length = 0;
-  const probe = await concludis.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
-  log.length = 0;
-  const dflt = await concludis.fetch(entry, endless);
-  check(log.length === 20 && dflt.length === 20, 'the default ceiling is 20 pages');
+    probe = await concludis.fetch(entry, { ...big, maxPages: 1 });
+    check(log.length === 1 && probe.length === PER && !boardTruncation(probe) && warned.length === 0, 'ctx.maxPages: 1 issues exactly one list request, silently');
+    log.length = 0;
+    sampled = await concludis.fetch({ ...entry, max_pages: 3 }, big);
+    check(log.length === 3 && sampled.length === 3 * PER && boardTruncation(sampled)?.reason === 'entry-limit' && warned.some((m) => /concludis: ExampleCo partly read \(entry-limit/.test(m)),
+      'entry max_pages is an explicit sample, reported as a partial read (entry-limit)');
+  } finally { console.error = err; }
+}
+{
+  // A server that ignores ?page= re-serves page 1 on every page; the pager is
+  // the source's own end, so the walk reads its advertised pages and stops on
+  // the last one: bounded by the source, not by a count.
+  const log = [];
+  const jobs = await concludis.fetch(entry, { fetchText: async (url) => { log.push(url); return page([row(1, 'One')], 5); }, sleep: async () => {} });
+  check(jobs.length === 1 && log.length === 5 && !jobs.truncated, 'a server ignoring ?page= ends on the pager\'s last page');
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let err;
+  const error = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let jobs;
   try {
-    await concludis.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return page([row(1, 'One')], 3); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
-  err = undefined;
+    jobs = await concludis.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return page([row(1, 'One')], 3); }, sleep: async () => {} });
+  } finally { console.error = error; }
+  check(jobs.length === 1 && boardTruncation(jobs)?.reason === 'fetch-error' && warned.some((m) => /partly read \(fetch-error/.test(m)), 'a failing later page keeps page 1 and is reported partial (fetch-error)');
+  let err;
   try { await concludis.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');
 }

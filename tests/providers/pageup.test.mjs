@@ -6,6 +6,7 @@ import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 console.log('\nProvider — pageup');
 
 const mod = await import(pathToFileURL(join(ROOT, 'providers/pageup.mjs')).href);
+const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 const pageup = mod.default;
 const { parsePageupListing } = mod;
 
@@ -231,7 +232,7 @@ const recorder = (respond) => {
   };
 };
 const pageNum = url => Number(new URL(url).searchParams.get('page'));
-// Every page full with a more-link, so only a page ceiling can stop the walk.
+// Every page full with a more-link: only an entry limit or a probe can stop the walk.
 const endless = () => recorder(url => pageOfRows(pageNum(url) * 1000, 100, { more: true }));
 
 {
@@ -309,28 +310,23 @@ const endless = () => recorder(url => pageOfRows(pageNum(url) * 1000, 100, { mor
   else fail(`first-page error: ${err && err.message}`);
 }
 
-// ── the page ceiling ───────────────────────────────────────────────────────
+// ── no page ceiling: the walk ends only on proof of the board's end ────────
 {
-  const dflt = endless();
-  const { result: capped, errors } = await captureConsoleErrors(() => pageup.fetch(entry, dflt));
-  if (capped.pageupTruncated === true) pass('a ceiling-truncated board is tagged pageupTruncated');
-  else fail(`ceiling-truncated board should carry pageupTruncated, got ${capped.pageupTruncated}`);
-  if (dflt.calls.length === 20) pass('fetch() stops at the default 20-page ceiling');
-  else fail(`default ceiling: ${dflt.calls.length} requests`);
-  if (errors.some(w => /raise max_pages/.test(w))) pass('hitting the ceiling warns to raise max_pages');
-  else fail(`no ceiling warning: ${JSON.stringify(errors)}`);
+  // 6,000 postings over 60 full pages (3x the old 20-page default), then a short last page.
+  const big = recorder(url => (pageNum(url) <= 60 ? pageOfRows(pageNum(url) * 1000, 100, { more: true }) : pageOfRows(999000, 7)));
+  const { result: jobs, errors } = await captureConsoleErrors(() => pageup.fetch(entry, big));
+  if (jobs.length === 6007 && new Set(jobs.map(j => j.url)).size === 6007 && big.calls.length === 61 && !boardTruncation(jobs) && errors.length === 0) {
+    pass('fetch() reads a 6,007-posting board whole (old ceiling 20 pages / max 200) and ends on its short last page');
+  } else fail(`big board: ${jobs.length} jobs in ${big.calls.length} requests, ${JSON.stringify(errors)}`);
 }
 
 {
   const small = endless();
-  const { result: jobs } = await captureConsoleErrors(() => pageup.fetch({ ...entry, max_pages: 3 }, small));
-  if (small.calls.length === 3 && jobs.length === 300) pass('entry.max_pages lowers the ceiling');
-  else fail(`max_pages: 3 → ${small.calls.length} requests, ${jobs.length} jobs`);
-
-  const huge = endless();
-  await captureConsoleErrors(() => pageup.fetch({ ...entry, max_pages: 100000 }, huge));
-  if (huge.calls.length === 200) pass('entry.max_pages is clamped to the hard cap');
-  else fail(`max_pages: 100000 → ${huge.calls.length} requests`);
+  const { result: jobs, errors } = await captureConsoleErrors(() => pageup.fetch({ ...entry, max_pages: 3 }, small));
+  const t = boardTruncation(jobs);
+  if (small.calls.length === 3 && jobs.length === 300 && t?.reason === 'entry-limit' && errors.length === 1 && /HKU partly read \(entry-limit/.test(errors[0])) {
+    pass('entry.max_pages is an explicit sample, reported partial (entry-limit)');
+  } else fail(`max_pages: 3 → ${small.calls.length} requests, ${jobs.length} jobs, t=${JSON.stringify(t)}, ${JSON.stringify(errors)}`);
 }
 
 // A later page going wrong keeps the pages already collected, and is not
@@ -344,9 +340,9 @@ for (const [label, laterPage] of [
   const { result: jobs, errors } = await captureConsoleErrors(() => pageup.fetch(entry, ctx));
   if (jobs.length === 100) pass(`${label} keeps the earlier pages`);
   else fail(`${label}: ${jobs.length} jobs`);
-  if (jobs.pageupTruncated === true) pass(`${label} tags the partial result pageupTruncated`);
-  else fail(`${label}: missing pageupTruncated`);
-  if (errors.length === 1 && !/raise max_pages/.test(errors[0])) pass(`${label} warns once, not about max_pages`);
+  if (boardTruncation(jobs)?.reason === 'fetch-error') pass(`${label} marks the partial result fetch-error`);
+  else fail(`${label}: truncation = ${JSON.stringify(boardTruncation(jobs))}`);
+  if (errors.length === 2 && /page 2/.test(errors[0]) && /HKU partly read \(fetch-error/.test(errors[1]) && !errors.some(w => /max_pages/.test(w))) pass(`${label} says what failed and reports the partial read, not about max_pages`);
   else fail(`${label} warnings: ${JSON.stringify(errors)}`);
 }
 
@@ -370,4 +366,11 @@ for (const [label, laterPage] of [
   else fail(`probe sentinel = ${sentinel && sentinel.constructor.name}`);
   if (attempts === 1) pass('fetch() does not retry while probing');
   else fail(`probe sentinel took ${attempts} requests`);
+  // The rejection is propagated as is: a primitive is not boxed, an Error is
+  // not tagged (PRRT_kwDOR50T8s7FbTD-).
+  const offline = await rejection(pageup.fetch(entry, { async sleep() {}, maxPages: 1, async fetchText() { throw 'offline'; } }));
+  if (offline === 'offline') pass('fetch() propagates a primitive probe rejection unchanged');
+  else fail(`probe primitive rejection = ${typeof offline} ${String(offline)}`);
+  if (!Object.prototype.hasOwnProperty.call(sentinel, 'pageupProbe')) pass('fetch() leaves no tag on a probe rejection');
+  else fail('probe rejection was tagged with pageupProbe');
 }

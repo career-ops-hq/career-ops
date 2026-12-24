@@ -4,7 +4,8 @@
 import { closesAtIso } from '../lib/posting-close.mjs';
 import { hasControlChar } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Tes provider — UK and international teaching jobs (https://www.tes.com/jobs),
 // for a `job_boards:` entry with `provider: tes` (#6685).
@@ -26,6 +27,9 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 //   - `sort: "date"` gives a stable order to walk: 5,682 postings came back as
 //     114 pages of 50, the last one short, and page 115 empty. A posting added
 //     mid-walk can only push rows down a page, and the id dedup absorbs that.
+//     The walk ends only on proof the board is done (providers/_paginate.mjs):
+//     a short or empty page, or a page of ids already seen. The reported
+//     `totalPages` is not an end (a reported total never is).
 //   - `keywords` narrows the board server-side ("maths": 601 of 5,682).
 //     `locations` is ignored by the endpoint (the page's own location search
 //     sends it and still gets the whole board), so location is left to the
@@ -42,14 +46,12 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 //
 // Optional entry keys:
 //   keywords: maths   # Tes's own keyword search, applied server-side
-//   max_pages: 40     # pages of 50 per scan (default 150, capped at 400)
+//   max_pages: 40     # an explicit, reported sample: pages of 50 per scan
 
 const ORIGIN = 'https://www.tes.com';
 const SEARCH_URL = `${ORIGIN}/jobs/api/trpc/jobs.search`;
 const BOARD_URL = `${ORIGIN}/jobs/`;
 const PAGE_SIZE = 50; // the largest limit that returns rows (see above)
-const DEFAULT_MAX_PAGES = 150; // 7,500 postings; the whole board was 114 pages on 2026-11-09
-const MAX_PAGES_CAP = 400;
 const PAGE_DELAY_MS = 250;
 const MAX_KEYWORDS_LENGTH = 100;
 const VACANCY_PATH_RE = /^\/jobs\/vacancy\/[a-z0-9][a-z0-9-]*-\d+$/;
@@ -103,19 +105,6 @@ export function buildTesSearchUrl(keywords, page) {
     },
   };
   return `${SEARCH_URL}?${new URLSearchParams({ batch: '1', input: JSON.stringify(input) })}`;
-}
-
-/**
- * Resolve the page cap: a positive integer `max_pages` on the entry, capped.
- * Exported for unit tests.
- *
- * @param {any} entry
- * @returns {number}
- */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -270,7 +259,7 @@ export default {
   },
 
   /**
-   * Walks the board in date order, PAGE_SIZE rows a page, to its natural end.
+   * Walks the board in date order, PAGE_SIZE rows a page, to its proven end.
    * @param {any} entry - The job_boards entry being processed.
    * @param {any} ctx - HTTP context.
    * @returns {Promise<Array<Record<string, any>>>}
@@ -278,22 +267,13 @@ export default {
   async fetch(entry, ctx) {
     const name = entry?.name || 'Tes';
     const keywords = tesKeywords(entry);
-    const maxPages = resolveMaxPages(entry);
     // verify-portals' liveness probe sets ctx.maxPages: 1. It needs to know the
-    // board answers, not how big it is, and the cap warning must not fire for it.
+    // board answers, not how big it is; the helper stops it silently.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
 
-    /** @type {Array<Record<string, any>>} */
-    const jobs = [];
-    const seen = new Set();
-    // Why the walk stopped: 'complete' (a short or empty page, or the last
-    // page the board reports), 'cap' (max_pages ran out on a full page),
-    // 'fetch-error' or 'unrecognised-page'.
-    let stopReason = 'complete';
-    let lastPageFull = false;
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
+    let kept = 0;
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       let body;
       try {
         // redirect:'error' prevents SSRF via server-side redirects; retries
@@ -306,46 +286,29 @@ export default {
         // Nothing read yet: the endpoint, or its schema, changed. An empty
         // result would read as "no postings", so fail loud.
         if (page === 1) throw rejection ? new Error(`${rejection} (${name})`, { cause: err }) : err;
-        console.error(`⚠️  tes: ${name} truncated at page ${page} (${jobs.length} jobs kept): ${rejection || /** @type {any} */ (err)?.message}`);
-        stopReason = 'fetch-error';
-        break;
+        console.error(`⚠️  tes: ${name} truncated at page ${page} (${kept} jobs kept): ${rejection || /** @type {any} */ (err)?.message}`);
+        throw err;
       }
-
       let payload;
       try {
         payload = tesPayload(body);
       } catch (err) {
-        if (page === 1) throw err;
-        console.error(`⚠️  tes: ${name} truncated at page ${page} (${jobs.length} jobs kept): ${/** @type {Error} */ (err).message}`);
-        stopReason = 'unrecognised-page';
-        break;
+        if (page > 1) console.error(`⚠️  tes: ${name} truncated at page ${page} (${kept} jobs kept): ${/** @type {Error} */ (err).message}`);
+        throw err;
       }
+      const items = parseTesJobs(payload.jobs, name);
+      kept += items.length;
+      // Progress and the end are judged on the rows the source returned for
+      // this page, not on how many survived parsing or dedup.
+      return { rows: payload.jobs, items, next: payload.jobs.length < PAGE_SIZE ? null : page + 1 };
+    };
 
-      for (const job of parseTesJobs(payload.jobs, name)) {
-        const key = job.externalId || job.url;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        jobs.push(job);
-      }
-
-      // The walk's own end, judged on the rows the source returned for this
-      // page, not on how many survived parsing or dedup.
-      lastPageFull = payload.jobs.length >= PAGE_SIZE;
-      const reported = Number(payload.totalPages);
-      if (!lastPageFull || (Number.isInteger(reported) && reported > 0 && page >= reported)) {
-        lastPageFull = false;
-        break;
-      }
-    }
-
-    // Out of pages on a full page: our own cap truncated the board.
-    if (stopReason === 'complete' && lastPageFull && !probing) {
-      stopReason = 'cap';
-      console.error(`⚠️  tes: ${name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry, or narrow it with keywords`);
-    }
-    // A cap or a broken page leaves the board partial; tag it (the
-    // workdayTruncated convention) so a caller can tell without reading stderr.
-    if (stopReason !== 'complete') /** @type {any} */ (jobs).tesTruncated = true;
-    return jobs;
+    // A page that fails after page 1 keeps the pages read and is reported
+    // partial (fetch-error); a probe and page 1 fail loud.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.externalId || job.url,
+      rowId: (r) => (Number.isSafeInteger(r?.id) && r.id > 0 ? r.id : null), delayMs: PAGE_DELAY_MS,
+    });
+    return reportWalks(walk.items, 'tes', name, [walk.truncated]);
   },
 };

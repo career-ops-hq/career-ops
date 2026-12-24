@@ -20,8 +20,7 @@
 // `.stellenlink` title; the list carries no place or date (the place only exists as
 // a filter), so `location` is empty and no date is invented. The posting URL must be
 // on the board's own host. The number of pages is read from the pager's `page`
-// select (a board with no pager is one page) and always bounded by the provider's
-// own page ceiling.
+// select (a board with no pager is one page).
 //
 // A board embedded in the employer's own site answers its list page with a redirect
 // to that site. The embed form of the same page (`?v=1&jsinclude=1`, the query the
@@ -33,13 +32,11 @@
 // A page without the `cJobboard` script marker throws; a marked page with no postings
 // is an empty board; postings that cannot be parsed throw (markup change).
 
-import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
+import { fetchTextWithRetry, isRefusedRedirectError } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 const LIST_PATH_RE = /^\/prj\/lst\/[0-9a-f]{32}\/[\w.-]{1,120}\.htm$/i;
 const EMBED_QUERY = 'v=1&jsinclude=1';
@@ -72,18 +69,12 @@ function resolveBoard(entry) {
   return { host: u.hostname, path: u.pathname };
 }
 
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-}
-
 /**
  * Parse one list page. Exported for unit tests.
  * @param {string} html
  * @param {string} host
  * @param {string} company
- * @returns {{ jobs: import('./_types.js').Job[], rows: number, pages: number }}
+ * @returns {{ jobs: import('./_types.js').Job[], rows: number, links: string[], pages: number }}
  */
 export function parseListPage(html, host, company) {
   const source = String(html ?? '');
@@ -110,7 +101,7 @@ export function parseListPage(html, host, company) {
   // Loop, not Math.max(...nums): a large pager must not exceed the argument limit.
   let pages = 1;
   for (const m of select.matchAll(/<option\b[^>]*\bvalue="(\d+)"/gi)) pages = Math.max(pages, Number(m[1]));
-  return { jobs, rows: parts.length, pages };
+  return { jobs, rows: parts.length, links: parts.map((part) => part.split("'", 1)[0]), pages };
 }
 
 /** @type {Provider} */
@@ -120,50 +111,45 @@ export default {
   async fetch(entry, ctx) {
     const { host, path } = resolveBoard(entry);
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let capped = false;
+    // Set when the first page is a refused redirect (see the header): every page
+    // is then read in the embed form.
     let embed = false;
     /** @param {number} page */
     const pageUrl = (page) => {
       const query = [embed ? EMBED_QUERY : '', page > 1 ? `page=${page}` : ''].filter(Boolean).join('&');
       return `https://${host}${path}${query ? `?${query}` : ''}`;
     };
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let url = pageUrl(page);
-      let html;
-      try {
-        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      } catch (err) {
-        if (page > 1 || !isRefusedRedirectError(err)) throw err;
-        embed = true;
-        url = pageUrl(page);
-        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      }
-      const { jobs: parsed, rows, pages } = parseListPage(html, host, company);
-      if (rows > 0 && parsed.length === 0) {
-        throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);
-      }
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // The pager decides, not the count left after de-duplication: a page that repeats earlier
-      // postings may still be followed by new ones. The page ceiling bounds a source that lies.
-      if (rows === 0 || page >= pages) break;
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-    if (capped) {
-      console.warn(`concludis: ${entry?.name || host}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      // The pager is this source's proof of progress: each advertised page is a
+      // page of its own even when it re-lists a posting an earlier page showed
+      // (concludis pages overlap), and a ?page= the server ignored still ends on
+      // the pager's last option. So a raw row is keyed by its page and link.
+      rowId: (row) => row.key,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        let url = pageUrl(page);
+        let html;
+        try {
+          html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        } catch (err) {
+          if (page > 1 || embed || !isRefusedRedirectError(err)) throw err;
+          embed = true;
+          url = pageUrl(page);
+          html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        }
+        const { jobs: parsed, rows, links, pages } = parseListPage(html, host, company);
+        if (rows > 0 && parsed.length === 0) {
+          throw new Error(`concludis: ${url} has postings but none could be parsed — the listing markup changed`);
+        }
+        // The pager is the source's own end: no page after its last option.
+        return { rows: links.map((link) => ({ key: `${page}#${link}` })), items: parsed, next: page < pages ? page + 1 : null };
+      },
+    });
+    return reportWalks(walk.items, 'concludis', entry?.name || host, [walk.truncated]);
   },
 };

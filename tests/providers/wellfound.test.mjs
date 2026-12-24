@@ -407,19 +407,19 @@ try {
       'an entry with neither a company URL nor a wellfound: block throws before any request', `${err?.message} calls=${ctx.calls.length}`);
   }
   {
-    // A tall company: every page full, the source reports more pages than the cap.
-    const full = (n) => Array.from({ length: 20 }, (_, i) => listing(n * 100 + i));
-    const route = (url) => companyPage({ totalPageCount: 500, live: 10000, jobs: full(Number(new URL(url).searchParams.get('page') || 1)) });
+    // A tall company: 5,010 jobs over 251 pages (past the old 25-page default and
+    // 100-page hard cap), read whole; the walk ends on its short last page, and a
+    // totalPageCount that understates the list does not end it.
+    const full = (n) => Array.from({ length: n === 251 ? 10 : 20 }, (_, i) => listing(n * 100 + i));
+    const route = (url) => companyPage({ totalPageCount: 5, live: 5010, jobs: full(Number(new URL(url).searchParams.get('page') || 1)) });
     const ctx = makeCtx(route);
     const { value: out, lines } = await captureErrors(() => wf.fetch(companyEntry, ctx));
     const ctx2 = makeCtx(route);
-    const { value: out2 } = await captureErrors(() => wf.fetch({ ...companyEntry, max_pages: 2 }, ctx2));
-    const ctx3 = makeCtx(route);
-    await captureErrors(() => wf.fetch({ ...companyEntry, max_pages: 100000 }, ctx3));
-    check(ctx.calls.length === 25 && out.truncated?.reason === 'page-cap' && lines.some((l) => /raise max_pages/.test(l))
-      && ctx2.calls.length === 2 && out2.length === 40 && ctx3.calls.length === 100,
-      'company pages: the provider\'s own cap (25, max_pages, hard cap 100) bounds the walk whatever totalPageCount says, and warns',
-      `default=${ctx.calls.length} trunc=${JSON.stringify(out.truncated)} max2=${ctx2.calls.length} huge=${ctx3.calls.length}`);
+    const { value: out2, lines: lines2 } = await captureErrors(() => wf.fetch({ ...companyEntry, max_pages: 2 }, ctx2));
+    check(ctx.calls.length === 251 && out.length === 5010 && new Set(out.map((j) => j.url)).size === 5010 && out.truncated === undefined && lines.length === 0
+      && ctx2.calls.length === 2 && out2.length === 40 && out2.truncated?.reason === 'entry-limit' && lines2.length === 1 && /Acme partly read \(entry-limit/.test(lines2[0]),
+      'company pages: a 251-page company is read whole (no page cap); an entry max_pages is a reported partial read (entry-limit)',
+      `calls=${ctx.calls.length} n=${out.length} trunc=${JSON.stringify(out.truncated)} lines=${lines} max2=${ctx2.calls.length} ${JSON.stringify(out2.truncated)} ${lines2}`);
   }
   {
     // A short last page at the cap boundary is complete, not truncated.
@@ -498,9 +498,9 @@ try {
     check(
       a === '/role/l/qa-engineer/germany /role/l/software-engineer/germany /role/r/qa-engineer /role/r/software-engineer'
       && b === '/role/qa-engineer' && c === '/location/berlin'
-      && resolveBoardConfig(boardEntry({ roles: ['x'] })).maxCompanies === 25
-      && resolveBoardConfig(boardEntry({ roles: ['x'], max_companies: 500 })).maxCompanies === 100,
-      'board config: roles x locations, roles alone, locations alone, remote per role; max_companies defaults to 25, capped at 100',
+      && resolveBoardConfig(boardEntry({ roles: ['x'] })).maxCompanies === null
+      && resolveBoardConfig(boardEntry({ roles: ['x'], max_companies: 500 })).maxCompanies === 500,
+      'board config: roles x locations, roles alone, locations alone, remote per role; no default company bound, an explicit max_companies is kept as set',
       JSON.stringify({ a, b, c }),
     );
   }
@@ -536,15 +536,27 @@ try {
       'board: a job listed on two filter URLs is returned once; requests are 250 ms apart', `calls=${ctx.calls.length} n=${out.length} sleeps=${ctx.sleeps}`);
   }
   {
-    // Pages 1..pageCount, stopping there; a page past the end is never asked for.
+    // Two searches: the second's first page fails after the first search read
+    // jobs. Those jobs are kept and the board is reported partial
+    // (PRRT_kwDOR50T8s7FbUoG); a bad-slug answer on the first search still throws.
+    const companies = [{ slug: 'acme', name: 'Acme', jobs: [result(11)] }];
+    const ctx = makeCtx((url) => (url.endsWith('/berlin') ? httpError(503) : boardPage({ companies })));
+    const { value: out, error } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'], locations: ['germany', 'berlin'] }), ctx));
+    check(!error && out?.length === 1 && out.truncated?.reason === 'fetch-error',
+      'board: a later search failing on its first page keeps the earlier search and marks fetch-error',
+      `error=${error?.message} n=${out?.length} trunc=${JSON.stringify(out?.truncated)}`);
+  }
+  {
+    // Pages 1, 2, ... until the board's own end: past pageCount Wellfound answers
+    // 303 back to page 1, which ends the walk as complete (pageCount itself is not an end).
     const ctx = makeCtx((url) => {
       const n = Number(new URL(url).searchParams.get('page') || 1);
-      return boardPage({ total: 60, pageCount: 3, companies: fullBoardCompanies(n * 100) });
+      return n > 3 ? manualRedirect(303, 'https://wellfound.com/role/qa-engineer') : boardPage({ total: 60, pageCount: 3, companies: fullBoardCompanies(n * 100) });
     });
     const out = await wf.fetch(boardEntry({ roles: ['qa-engineer'] }), ctx);
-    check(ctx.calls.length === 3 && ctx.calls[2].url === 'https://wellfound.com/role/qa-engineer?page=3' && out.length === 60
-      && ctx.calls.map((c) => c.opts?.redirect).join(',') === 'error,manual,manual',
-      'board pages: ?page=2…pageCount, never past it; pages after the first inspect a redirect instead of refusing it',
+    check(ctx.calls.length === 4 && ctx.calls[3].url === 'https://wellfound.com/role/qa-engineer?page=4' && out.length === 60 && out.truncated === undefined
+      && ctx.calls.map((c) => c.opts?.redirect).join(',') === 'error,manual,manual,manual',
+      'board pages: ?page=2… until the 303 past the end; pages after the first inspect a redirect instead of refusing it',
       `calls=${ctx.calls.map((c) => `${c.url} ${c.opts?.redirect}`)} n=${out.length}`);
   }
   {
@@ -610,13 +622,20 @@ try {
     check(errs.length === 0, 'board: a 303 or 404 on page 1 is a configuration error naming the path, never an empty or broader result', errs.join('; '));
   }
   {
-    const ctx = makeCtx((url) => boardPage({ total: 2000, pageCount: 100, companies: fullBoardCompanies(Number(new URL(url).searchParams.get('page') || 1) * 100) }));
+    // 300 board pages (past the old 10-page default and 250-page hard cap) are
+    // read whole; an entry max_pages is a reported partial read.
+    const route = (url) => {
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      return n > 300 ? manualRedirect(303, 'https://wellfound.com/role/qa-engineer') : boardPage({ total: 6000, pageCount: 300, companies: fullBoardCompanies(n * 100) });
+    };
+    const ctx = makeCtx(route);
     const { value: out, lines } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'] }), ctx));
-    const ctx2 = makeCtx((url) => boardPage({ total: 2000, pageCount: 100, companies: fullBoardCompanies(Number(new URL(url).searchParams.get('page') || 1) * 100) }));
-    await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'] }, { max_pages: 3 }), ctx2));
-    check(ctx.calls.length === 10 && out.truncated?.reason === 'page-cap' && lines.some((l) => /raise max_pages/.test(l)) && ctx2.calls.length === 3,
-      'board pages: the provider\'s own cap (10, or max_pages) bounds the walk whatever pageCount says, and warns',
-      `calls=${ctx.calls.length} trunc=${JSON.stringify(out.truncated)} max3=${ctx2.calls.length}`);
+    const ctx2 = makeCtx(route);
+    const { value: out2, lines: lines2 } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'] }, { max_pages: 3 }), ctx2));
+    check(ctx.calls.length === 301 && out.length === 6000 && out.truncated === undefined && lines.length === 0
+      && ctx2.calls.length === 3 && out2.truncated?.reason === 'entry-limit' && lines2.some((l) => /partly read \(entry-limit/.test(l)),
+      'board pages: a 300-page board is read whole (no page cap); an entry max_pages is a reported partial read (entry-limit)',
+      `calls=${ctx.calls.length} n=${out.length} trunc=${JSON.stringify(out.truncated)} max3=${ctx2.calls.length} ${JSON.stringify(out2.truncated)}`);
   }
 
   // ── board completeness ──
@@ -653,9 +672,33 @@ try {
     const ctx = makeCtx((url) => (url.includes('/company/') ? companyPage({ slug: url.match(/company\/([^/]+)/)[1], jobs: [] }) : boardPage({ total: 100, companies })));
     const { value: out, lines } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'], max_companies: 2 }), ctx));
     check(ctx.calls.filter((c) => c.url.includes('/company/')).length === 2 && out.truncated?.reason === 'company-cap'
-      && lines.some((l) => /raise wellfound\.max_companies/.test(l)),
-      'board completeness: max_companies bounds the company reads, marks the result company-cap and warns',
+      && lines.some((l) => /partly read \(company-cap\).*remove wellfound\.max_companies/.test(l)),
+      'board completeness: an explicit max_companies bounds the company reads, marks the result company-cap and warns',
       `companyCalls=${ctx.calls.filter((c) => c.url.includes('/company/')).length} trunc=${JSON.stringify(out.truncated)}`);
+  }
+  {
+    // No default company bound (old: 25, at most 100): 120 companies at the limit are all read.
+    const companies = Array.from({ length: 120 }, (_, i) => ({ slug: `co-${i}`, name: `Co ${i}`, jobs: [result(i * 10 + 1), result(i * 10 + 2), result(i * 10 + 3)] }));
+    const route = (url) => {
+      if (url.includes('/company/')) return companyPage({ slug: url.match(/company\/([^/]+)/)[1], jobs: [] });
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      return n > 6 ? manualRedirect(303, 'https://wellfound.com/role/qa-engineer') : boardPage({ total: 1000, companies: companies.slice((n - 1) * 20, n * 20) });
+    };
+    const ctx = makeCtx(route);
+    const { value: out, lines } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'] }), ctx));
+    check(ctx.calls.filter((c) => c.url.includes('/company/')).length === 120 && out.length === 360 && out.truncated === undefined && lines.length === 0,
+      'board completeness: every company at the limit is read, with no default bound',
+      `companyCalls=${ctx.calls.filter((c) => c.url.includes('/company/')).length} n=${out.length} trunc=${JSON.stringify(out.truncated)} lines=${lines}`);
+  }
+  {
+    // A failure anywhere outranks a sample anywhere, whichever came first.
+    const route = (url) => {
+      if (url.includes('/company/')) return httpError(500);
+      return boardPage({ total: 1000, pageCount: 9, companies: [{ slug: 'acme', name: 'Acme', jobs: [result(1), result(2), result(3)] }, ...fullBoardCompanies(100).slice(1)] });
+    };
+    const { value: out } = await captureErrors(() => wf.fetch(boardEntry({ roles: ['qa-engineer'] }, { max_pages: 1 }), makeCtx(route)));
+    check(out?.length > 3 && out.truncated?.reason === 'fetch-error',
+      'board: a failed company read is reported before the max_pages sample that came first', `n=${out?.length} trunc=${JSON.stringify(out?.truncated)}`);
   }
   {
     // A company read that fails keeps the board rows and marks the result partial.

@@ -87,24 +87,34 @@ try {
   const single = mod.parseJobsPage(`<html id="cp-html"><body><a class="x" href='/jobs/7'><span class="name">Q</span></a></body></html>`, HOST, 'A');
   if (single.jobs.length === 1 && single.jobs[0].url === `https://${HOST}/jobs/7`) pass('single-quoted href on a card is read'); else fail('single quote');
 
+  // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const realErr = console.error;
+  // (a) 600 pages of 10 = 6,000 postings: 12x the old 50-page default, 3x the old 200-page hard cap.
+  const big = makeCtx(pages(600, 10));
+  let bigJobs; const bigWarn = [];
+  console.error = (...a) => bigWarn.push(a.join(' '));
+  try { bigJobs = await provider.fetch(entry, big); } finally { console.error = realErr; }
+  if (bigJobs.length === 6000 && new Set(bigJobs.map((j) => j.url)).size === 6000 && big.calls.length === 601 && bigWarn.length === 0 && !boardTruncation(bigJobs)) {
+    pass('reads a 6,000-posting board (600 pages, 3x the old 200-page cap) whole, ending on the empty page, silently');
+  } else {
+    fail(`big board: ${bigJobs?.length} jobs, ${big.calls.length} calls, warn=${JSON.stringify(bigWarn)}, t=${JSON.stringify(boardTruncation(bigJobs ?? []))}`);
+  }
+  if (big.delays.length === 600 && big.delays.every((d) => d === 500)) pass('keeps the 500 ms pause between pages'); else fail(`delays=${big.delays.length}`);
+
+  // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
   const endless = makeCtx(pages(300));
-  const warn = []; const realErr = console.error; console.error = (...a) => warn.push(a.join(' '));
+  const warn = []; console.error = (...a) => warn.push(a.join(' '));
   let capped;
   try { capped = await provider.fetch({ ...entry, max_pages: 3 }, endless); } finally { console.error = realErr; }
-  if (endless.calls.length === 3 && capped.truncated?.reason === 'page-cap' && warn.some((w) => /raise max_pages/.test(w))) pass('max_pages stops the walk, marks page-cap and warns'); else fail(`calls=${endless.calls.length} t=${JSON.stringify(capped.truncated)}`);
-  const dflt = makeCtx(pages(300));
-  console.error = () => {};
-  try { await provider.fetch(entry, dflt); } finally { console.error = realErr; }
-  if (dflt.calls.length === 50) pass('the module ceiling (50 pages) stops an endless source'); else fail(`default calls=${dflt.calls.length}`);
-  const huge = makeCtx(pages(300));
-  console.error = () => {};
-  try { await provider.fetch({ ...entry, max_pages: 100000 }, huge); } finally { console.error = realErr; }
-  if (huge.calls.length === 200) pass('a huge max_pages is clamped by MAX_PAGES_CAP (200)'); else fail(`huge calls=${huge.calls.length}`);
+  if (endless.calls.length === 3 && capped.length === 6 && boardTruncation(capped)?.reason === 'entry-limit' && warn.some((w) => /Acme Example partly read \(entry-limit/.test(w))) pass('entry max_pages stops the walk and is reported partial (entry-limit)'); else fail(`calls=${endless.calls.length} t=${JSON.stringify(boardTruncation(capped))}`);
 
   // probe
   const probe = makeCtx(pages(5), { maxPages: 1 });
-  await provider.fetch(entry, probe);
-  if (probe.calls.length === 1) pass('probe: exactly one list request'); else fail(`probe calls=${probe.calls.length}`);
+  const pw = []; console.error = (...a) => pw.push(a.join(' '));
+  let pr;
+  try { pr = await provider.fetch(entry, probe); } finally { console.error = realErr; }
+  if (probe.calls.length === 1 && pr.length === 2 && pw.length === 0 && !boardTruncation(pr)) pass('(b) probe: exactly one list request, silent, untagged'); else fail(`probe calls=${probe.calls.length} warn=${JSON.stringify(pw)}`);
   class Sentinel extends Error {}
   try { await provider.fetch(entry, makeCtx(pages(5), { maxPages: 2, fetchText: async (url) => { if (url.includes('page=2')) throw new Sentinel('budget'); return pages(1)[0]; } })); fail('probe rejection swallowed'); } catch (e) { if (e instanceof Sentinel) pass('probe: a rejection propagates unwrapped'); else fail(`rewrapped: ${e.message}`); }
 
@@ -117,6 +127,13 @@ try {
 
   // empty vs broken
   if ((await provider.fetch(entry, makeCtx([EMPTY]))).length === 0) pass('fetch returns [] for an empty board'); else fail('empty board');
+  {
+    const realErr2 = console.error; console.error = () => {};
+    let rp;
+    try { rp = await provider.fetch(entry, makeCtx([pages(1)[0], '<html>reshaped</html>'])); } catch (e) { rp = e; } finally { console.error = realErr2; }
+    if (Array.isArray(rp) && rp.length > 0 && boardTruncation(rp)?.reason === 'malformed-page') pass('a later page that is not CareerPlug markup keeps page 1 and is reported malformed-page, never the end');
+    else fail(`foreign page 2: ${rp instanceof Error ? rp.message : JSON.stringify(boardTruncation(rp))}`);
+  }
   try { await provider.fetch(entry, makeCtx(['<html>reshaped</html>'])); fail('foreign page should throw'); } catch (e) { if (/careerplug:/.test(e.message)) pass('fetch throws on a page that is not CareerPlug markup'); else fail(e.message); }
 
   for (const bad of ['https://evil.example/jobs', `http://${HOST}/jobs`, 'https://www.careerplug.com/']) {

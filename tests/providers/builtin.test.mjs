@@ -7,6 +7,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — builtin');
 
@@ -57,32 +58,24 @@ try {
 
   // ── readConfig ──────────────────────────────────────────────────────
   const dflt = readConfig({ name: 'B' });
-  if (dflt.queries.length === 0 && dflt.categories.length === 0 && dflt.maxPages === 3) {
-    pass('readConfig() ships NO default queries (neutralized) and defaults max_pages to 3');
+  if (dflt.queries.length === 0 && dflt.categories.length === 0 && !('max_pages' in dflt.limits)) {
+    pass('readConfig() ships NO default queries (neutralized) and no default page count');
   } else {
     fail(`readConfig(default) = ${JSON.stringify(dflt)}`);
   }
 
   const flat = readConfig({ queries: ['platform engineer'], categories: ['dev-engineering'], max_pages: 2 });
-  if (flat.queries.join() === 'platform engineer' && flat.categories.join() === 'dev-engineering' && flat.maxPages === 2) {
-    pass('readConfig() honours legacy-flat queries/categories/max_pages');
+  if (flat.queries.join() === 'platform engineer' && flat.categories.join() === 'dev-engineering' && flat.limits.max_pages === 2) {
+    pass('readConfig() honours legacy-flat queries/categories and passes a flat max_pages on as an explicit sample');
   } else {
     fail(`readConfig(flat) = ${JSON.stringify(flat)}`);
   }
 
-  const nested = readConfig({ queries: ['flat-loses'], builtin: { queries: ['nested-wins'], max_pages: 4 } });
-  if (nested.queries.join() === 'nested-wins' && nested.maxPages === 4) {
-    pass('readConfig() lets the nested builtin:{} block win over flat keys');
+  const nested = readConfig({ queries: ['flat-loses'], max_pages: 9, builtin: { queries: ['nested-wins'], max_pages: 4 } });
+  if (nested.queries.join() === 'nested-wins' && nested.limits.max_pages === 4) {
+    pass('readConfig() lets the nested builtin:{} block win over flat keys (max_pages too)');
   } else {
     fail(`readConfig(nested) = ${JSON.stringify(nested)}`);
-  }
-
-  const clampHi = readConfig({ queries: ['x'], max_pages: 999 });
-  const clampLo = readConfig({ queries: ['x'], max_pages: 0 });
-  if (clampHi.maxPages === 25 && clampLo.maxPages === 1) {
-    pass('readConfig() clamps max_pages to [1, 25]');
-  } else {
-    fail(`clamp: hi=${clampHi.maxPages} lo=${clampLo.maxPages} (expected 25 / 1)`);
   }
 
   // ── parseListPage (pure) ────────────────────────────────────────────
@@ -417,7 +410,7 @@ try {
   const realError2 = console.error;
   console.error = (...a) => quiet.push(a.join(' '));
   try {
-    await bi.fetch({ name: 'Q', queries: ['a'], max_pages: 1 }, quietCtx.ctx);
+    await bi.fetch({ name: 'Q', queries: ['a'] }, quietCtx.ctx);
   } finally {
     console.error = realError2;
   }
@@ -425,6 +418,76 @@ try {
     pass('the drift guard stays quiet below the row threshold (a stub page is not a signal)');
   } else {
     fail(`guard fired on a tiny page: ${JSON.stringify(quiet)}`);
+  }
+
+  // ── Pagination ends only on proof (providers/_paginate.mjs): no page cap ──
+  // The old walk read 3 pages per base by default and 25 at most. A 5,000-row
+  // query (200 pages of 25) is read whole and ends on the empty page past it.
+  {
+    const TOTAL = 5000, PER = 25;
+    const bigCtx = (extra = {}) => {
+      const calls = [];
+      return {
+        calls,
+        ctx: {
+          transport: 'http',
+          sleep: async () => {},
+          fetchText: async (url) => {
+            calls.push(url);
+            const p = Number(new URL(url).searchParams.get('page'));
+            const n = Math.max(0, Math.min(PER, TOTAL - (p - 1) * PER));
+            return pageHtml(Array.from({ length: n }, (_, i) => item(`Role ${(p - 1) * PER + i}`, `https://builtin.com/job/role/${(p - 1) * PER + i + 1}`, 'd')));
+          },
+          ...extra,
+        },
+      };
+    };
+    const errs = [];
+    const realErr = console.error;
+    console.error = (...a) => errs.push(a.join(' '));
+    try {
+      let b = bigCtx();
+      let jobs = await bi.fetch({ name: 'Big', queries: ['a'] }, b.ctx);
+      const nonGuard = () => errs.filter((w) => !/job cards|location markup/.test(w));
+      if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && b.calls.length === TOTAL / PER + 1 && !boardTruncation(jobs) && nonGuard().length === 0) {
+        pass('builtin.fetch() reads a 5,000-row query (200 pages, past the old 25-page ceiling) whole, unreported');
+      } else {
+        fail(`builtin big query: ${jobs.length} jobs, ${b.calls.length} requests, errs ${JSON.stringify(nonGuard())}`);
+      }
+      errs.length = 0;
+      b = bigCtx({ maxPages: 1 });
+      jobs = await bi.fetch({ name: 'Big', queries: ['a'] }, b.ctx);
+      if (jobs.length === PER && b.calls.length === 1 && !boardTruncation(jobs) && nonGuard().length === 0) pass('builtin.fetch() probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`builtin probe: ${jobs.length} jobs, ${b.calls.length} requests, errs ${JSON.stringify(nonGuard())}`);
+      errs.length = 0;
+      b = bigCtx();
+      jobs = await bi.fetch({ name: 'Big', builtin: { queries: ['a'], max_pages: 3 } }, b.ctx);
+      if (jobs.length === 3 * PER && b.calls.length === 3 && boardTruncation(jobs)?.reason === 'entry-limit' && errs.some((w) => /builtin: Big partly read \(entry-limit/.test(w))) {
+        pass('builtin.fetch() a nested builtin.max_pages is an explicit sample, reported as a partial read (entry-limit)');
+      } else {
+        fail(`builtin entry limit: ${jobs.length} jobs, ${b.calls.length} requests, truncated=${JSON.stringify(jobs.truncated)}`);
+      }
+      // A failing page mid-walk keeps what was read and is reported, not silent.
+      errs.length = 0;
+      b = bigCtx();
+      const failing = { ...b.ctx, fetchText: async (url) => { if (/page=3$/.test(url)) throw new Error('HTTP 503'); return b.ctx.fetchText(url); } };
+      jobs = await bi.fetch({ name: 'Big', queries: ['a'] }, failing);
+      if (jobs.length === 2 * PER && boardTruncation(jobs)?.reason === 'fetch-error' && errs.some((w) => /partly read \(fetch-error/.test(w))) {
+        pass('builtin.fetch() a page failing mid-walk keeps the pages read and reports the entry partial (fetch-error)');
+      } else {
+        fail(`builtin mid-walk failure: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}, errs ${JSON.stringify(errs)}`);
+      }
+    } finally {
+      console.error = realErr;
+    }
+  }
+  // A nested limit of null never erases the flat one; a usable nested value
+  // still wins (PRRT_kwDOR50T8s7FbQDZ).
+  {
+    const keep = readConfig({ queries: ['x'], max_pages: 2, builtin: { max_pages: null } });
+    const win = readConfig({ queries: ['x'], max_pages: 2, builtin: { max_pages: 5 } });
+    if (keep.limits.max_pages === 2 && win.limits.max_pages === 5) pass('readConfig() keeps the flat max_pages when the nested one is null; a nested value wins');
+    else fail(`readConfig limits: keep=${keep.limits.max_pages} win=${win.limits.max_pages}`);
   }
 } catch (e) {
   fail(`builtin provider tests crashed: ${e.message}`);

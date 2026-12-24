@@ -256,8 +256,29 @@ try {
       fetchJson: async () => { calls += 1; return { results: [{ hits: [{ id: `p${calls}`, title: `Role ${calls}` }], nbPages: 2 }] }; },
     },
   );
-  if (calls === 2 && paged.length === 2) pass('techinasia.fetch() follows nbPages and stops at the last page');
+  if (calls === 2 && paged.length === 2) pass('techinasia.fetch() reads past a short page that nbPages says is not the last, and ends on the one it agrees is');
   else fail(`techinasia.fetch() pagination = ${calls} call(s), ${paged.length} job(s)`);
+
+  // The legacy entry key maxPages stays an alias of max_pages: a one-page
+  // sample of a full board stops after one page, reported entry-limit.
+  {
+    let aliasCalls = 0;
+    const realErr = console.error;
+    const errs = [];
+    console.error = (...a) => errs.push(a.join(' '));
+    let sampled;
+    try {
+      sampled = await techinasia.fetch(
+        { name: 'Tech in Asia', provider: 'techinasia', maxPages: 1 },
+        {
+          fetchText: async (url) => (url.includes('/jobs/search') ? sampleHtml : appJs),
+          fetchJson: async () => { aliasCalls += 1; return { results: [{ hits: Array.from({ length: 1000 }, (_, i) => ({ id: `a${aliasCalls}-${i}`, title: `Role ${i}` })), nbPages: 5, hitsPerPage: 1000 }] }; },
+        },
+      );
+    } finally { console.error = realErr; }
+    if (aliasCalls === 1 && sampled.truncated?.reason === 'entry-limit') pass('techinasia.fetch() keeps the legacy entry maxPages as an alias of max_pages (one page, reported entry-limit)');
+    else fail(`techinasia.fetch() legacy maxPages alias: ${aliasCalls} call(s), truncated=${JSON.stringify(sampled?.truncated)}`);
+  }
 
   // An empty index is an empty result, not an error.
   const emptyIndex = await techinasia.fetch(
@@ -270,42 +291,89 @@ try {
   if (Array.isArray(emptyIndex) && emptyIndex.length === 0) pass('techinasia.fetch() returns [] for an empty index');
   else fail(`techinasia.fetch() empty index = ${JSON.stringify(emptyIndex)}`);
 
-  // The provider's own page cap stops a source that reports endless results.
-  // console.warn is captured so the "raise max_pages" advice is asserted rather
-  // than assumed: it must fire here, and must NOT fire for a ctx.maxPages cap or
-  // after a fetch error.
+  // No page cap (the old default was 5 pages, hard cap 50): a 60,042-hit index at
+  // 1000 per page (61 pages) is read whole, ending on its short last page.
   const realWarn = console.warn;
-  const capWarnings = [];
-  console.warn = (msg) => capWarnings.push(String(msg));
-  let capCalls = 0;
-  let capped = [];
-  try {
-    capped = await techinasia.fetch(
-      { name: 'X', provider: 'techinasia' },
-      {
-        fetchText: async (url) => (url.includes('/jobs/search') ? sampleHtml : appJs),
-        fetchJson: async () => {
-          capCalls += 1;
-          return { results: [{ hits: [{ id: `h${capCalls}`, title: `Role ${capCalls}` }], nbPages: 999 }] };
+  const realError = console.error;
+  {
+    const N = 60042;
+    let bigCalls = 0;
+    const noise = [];
+    console.warn = (m) => noise.push(String(m));
+    console.error = (m) => noise.push(String(m));
+    let big = [];
+    try {
+      big = await techinasia.fetch(
+        { name: 'X', provider: 'techinasia' },
+        {
+          fetchText: async (url) => (url.includes('/jobs/search') ? sampleHtml : appJs),
+          fetchJson: async (_url, opts) => {
+            bigCalls += 1;
+            const page = Number(/page=(\d+)/.exec(JSON.parse(opts.body).requests[0].params)[1]);
+            const hits = [];
+            for (let i = page * 1000; i < Math.min(page * 1000 + 1000, N); i++) hits.push({ id: `b${i}`, title: `Role ${i}` });
+            return { results: [{ hits, nbHits: N, nbPages: 61, hitsPerPage: 1000 }] };
+          },
+          sleep: async () => {},
         },
-        sleep: async () => {},
-      },
-    );
-  } finally {
-    console.warn = realWarn;
+      );
+    } finally {
+      console.warn = realWarn;
+      console.error = realError;
+    }
+    if (bigCalls === 61 && big.length === N && new Set(big.map((j) => j.url)).size === N && big.truncated === undefined && noise.length === 0) {
+      pass(`techinasia.fetch() reads a ${N}-hit index whole in 61 requests, no truncation`);
+    } else fail(`techinasia.fetch() big index = ${bigCalls} call(s), ${big.length} job(s), truncated ${JSON.stringify(big.truncated)}, noise ${JSON.stringify(noise)}`);
   }
-  if (capCalls === 5) pass('techinasia.fetch() stops at its own DEFAULT_MAX_PAGES (5) when the source reports more pages');
-  else fail(`techinasia.fetch() page cap = ${capCalls} call(s) (expected 5)`);
-  if (capWarnings.length === 1 && /raise max_pages/.test(capWarnings[0])) {
-    pass('techinasia.fetch() warns that the cap cut a healthy board short');
-  } else {
-    fail(`techinasia.fetch() truncation warnings = ${JSON.stringify(capWarnings)}`);
+
+  // Algolia refuses to page past its window (paginationLimitedTo): page 1 comes back
+  // empty while nbHits reports more. Reported as source-window, never as a whole board.
+  {
+    let calls = 0;
+    const noise = [];
+    console.error = (m) => noise.push(String(m));
+    let windowed = [];
+    try {
+      windowed = await techinasia.fetch(
+        { name: 'X', provider: 'techinasia' },
+        {
+          fetchText: async (url) => (url.includes('/jobs/search') ? sampleHtml : appJs),
+          fetchJson: async () => {
+            calls += 1;
+            const hits = calls === 1 ? Array.from({ length: 1000 }, (_, i) => ({ id: `w${i}`, title: `Role ${i}` })) : [];
+            return { results: [{ hits, nbHits: 1500, nbPages: 1, hitsPerPage: 1000 }] };
+          },
+          sleep: async () => {},
+        },
+      );
+    } finally { console.error = realError; }
+    if (calls === 2 && windowed.length === 1000 && windowed.truncated?.reason === 'source-window' && noise.some((m) => /source-window/.test(m))) {
+      pass('techinasia.fetch() reports an Algolia pagination window as a source-window partial read');
+    } else fail(`techinasia.fetch() window = ${calls} call(s), ${windowed.length} job(s), truncated ${JSON.stringify(windowed.truncated)}`);
   }
-  // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-  if (capped.truncated?.reason === 'page-cap' && capped.truncated.fetched === capped.length && capped.length === 5) {
-    pass('techinasia.fetch() marks the board page-cap when the cap cut it short');
-  } else {
-    fail(`techinasia.fetch() cap cut: ${capped.length} jobs, truncated = ${JSON.stringify(capped.truncated)}`);
+
+  // An entry max_pages is an explicit sample, reported as entry-limit.
+  {
+    let capCalls = 0;
+    const noise = [];
+    console.error = (m) => noise.push(String(m));
+    let capped = [];
+    try {
+      capped = await techinasia.fetch(
+        { name: 'X', provider: 'techinasia', max_pages: 3 },
+        {
+          fetchText: async (url) => (url.includes('/jobs/search') ? sampleHtml : appJs),
+          fetchJson: async () => {
+            capCalls += 1;
+            return { results: [{ hits: [{ id: `h${capCalls}`, title: `Role ${capCalls}` }], nbPages: 999 }] };
+          },
+          sleep: async () => {},
+        },
+      );
+    } finally { console.error = realError; }
+    if (capCalls === 3 && capped.length === 3 && capped.truncated?.reason === 'entry-limit' && noise.some((m) => /max_pages/.test(m))) {
+      pass('techinasia.fetch() honours an entry max_pages as a reported entry-limit sample');
+    } else fail(`techinasia.fetch() entry max_pages = ${capCalls} call(s), truncated ${JSON.stringify(capped.truncated)}`);
   }
 
   // A probe asks whether the board is live, not what it contains.

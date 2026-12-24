@@ -98,6 +98,16 @@ try {
   } else {
     fail(`softgarden.fetch() wrong: ${JSON.stringify(sgJobs)}`);
   }
+
+  // The widget lists every posting in one page, so every posting is kept: a
+  // 3,000-posting widget (3x the old 1,000 first-N cap) is read whole in one request.
+  {
+    let calls = 0;
+    const big = '<html>' + Array.from({ length: 3000 }, (_, i) => sgCard(String(100000 + i), `Role ${i}`, ['Berlin'])).join('') + '</html>';
+    const bigJobs = await softgarden.fetch({ name: 'Big', api: 'https://big.softgarden.io/de/widgets/jobs' }, { fetchText: async () => { calls++; return big; } });
+    if (bigJobs.length === 3000 && new Set(bigJobs.map((j) => j.url)).size === 3000 && calls === 1 && !bigJobs.truncated) pass('softgarden.fetch() keeps every posting of a 3,000-posting widget (no first-N cap)');
+    else fail(`softgarden big widget wrong: ${bigJobs.length} jobs, ${calls} calls`);
+  }
 } catch (e) {
   fail(`softgarden provider tests crashed: ${e.message}`);
 }

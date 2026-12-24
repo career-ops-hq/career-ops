@@ -234,15 +234,24 @@ try {
     if (got.length === 1310) pass('solidjobs.fetch() reads every page of the API');
     else fail(`solidjobs.fetch() returned ${got.length} of 1310 offers`);
     const idx = requested.map((u) => new URL(u).searchParams.get('pageIndex'));
-    if (JSON.stringify(idx) === JSON.stringify([null, '1', '2'])) pass('solidjobs.fetch() stops on a short last page and keeps the campaign parameter');
+    if (JSON.stringify(idx) === JSON.stringify(['0', '1', '2'])) pass('solidjobs.fetch() stops on a short last page, every request naming its page from 0');
     else fail(`solidjobs.fetch() requested pageIndex ${JSON.stringify(idx)}`);
+  }
+  {
+    // A configured URL that already carries pageSize/pageIndex (a copied page-2
+    // link) still reads the board from page 0, each page once, keeping campaign.
+    const requested = [];
+    const got = await sj.fetch({ name: 'SolidJobs IT', careers_url: 'https://solid.jobs/public-api/offers/it?campaign=career-ops&pageSize=500&pageIndex=1' }, { fetchJson: pagedStub(requested) });
+    const idx = requested.map((u) => new URL(u).searchParams.get('pageIndex'));
+    if (got.length === 1310 && JSON.stringify(idx) === JSON.stringify(['0', '1', '2']) && requested.every((u) => new URL(u).searchParams.get('campaign') === 'career-ops')) pass('solidjobs.fetch() starts at page 0 even when the configured URL names another page');
+    else fail(`solidjobs configured pageIndex: ${got.length} offers, pageIndex ${JSON.stringify(idx)}`);
     if (requested.every((u) => new URL(u).searchParams.get('campaign') === 'career-ops')) pass('solidjobs.fetch() sends campaign on every page');
     else fail('solidjobs.fetch() dropped the campaign parameter on a later page');
   }
   {
     const requested = [];
     const got = await sj.fetch(pagedEntry, { fetchJson: pagedStub(requested), maxPages: 1 });
-    if (got.length === 500 && requested.length === 1) pass('solidjobs.fetch() respects a one-page probe');
+    if (got.length === 500 && requested.length === 1 && !boardTruncation(got)) pass('solidjobs.fetch() respects a one-page probe, silently');
     else fail(`solidjobs one-page probe: ${got.length} offers, ${requested.length} requests`);
   }
   {
@@ -260,14 +269,47 @@ try {
     else fail(`solidjobs probe retry: threw=${threw}, ${calls} requests`);
   }
   {
-    // a page with nothing new is not the end: only an empty or short page is
+    // a page of offers already seen is proof the server ignored pageIndex: the walk ends there
     let calls = 0;
     const same = { jobs: all.slice(0, 3), pageSize: 3, totalCount: 99, totalPages: 33 };
     const got = await sj.fetch(pagedEntry, {
-      fetchJson: async () => { calls += 1; return calls <= 2 ? same : { jobs: [], pageSize: 3 }; },
+      fetchJson: async () => { calls += 1; return same; },
     });
-    if (got.length === 3 && calls === 3) pass('solidjobs.fetch() keeps walking past a page of repeated offers until an empty page');
+    if (got.length === 3 && calls === 2 && !boardTruncation(got)) pass('solidjobs.fetch() ends on a page of offers already seen');
     else fail(`solidjobs repeat page: ${got.length} offers, ${calls} requests`);
+  }
+  {
+    // a repeated page of url-less offers also ends the walk (content ids, not positions)
+    let calls = 0;
+    const page = { jobs: [{ title: 'A', url: 'https://solid.jobs/o/1/x' }, { title: 'No URL' }] };
+    const got = await sj.fetch(pagedEntry, { fetchJson: async () => { calls += 1; return page; } });
+    if (got.length === 1 && calls === 2) pass('solidjobs.fetch() ends on a repeated page that holds url-less offers');
+    else fail(`solidjobs url-less repeat: ${got.length} offers, ${calls} requests`);
+  }
+  {
+    // no page cap: a 5,000-offer board at 100 per page (5x the old 10-page default,
+    // over the old 50-page hard cap) is read whole, ending on the empty page past it
+    const big = Array.from({ length: 5000 }, (_, i) => ({ title: `R${i}`, url: `https://solid.jobs/o/b${i}/career-ops` }));
+    let calls = 0;
+    const warns = [];
+    const origError = console.error;
+    console.error = (m) => warns.push(String(m));
+    let got;
+    try {
+      got = await sj.fetch(pagedEntry, {
+        sleep: async () => {},
+        fetchJson: async (u) => {
+          calls += 1;
+          const q = new URL(u).searchParams;
+          const size = q.has('pageSize') ? Number(q.get('pageSize')) : 100;
+          const index = q.has('pageSize') ? Number(q.get('pageIndex') || 0) : 0;
+          return { jobs: big.slice(index * size, (index + 1) * size), pageSize: size, totalCount: 5000, totalPages: 50 };
+        },
+      });
+    } finally { console.error = origError; }
+    if (got.length === 5000 && new Set(got.map((j) => j.url)).size === 5000 && calls === 51 && warns.length === 0 && !boardTruncation(got)) {
+      pass('solidjobs.fetch() reads a 5,000-offer board whole (51 requests), no truncation');
+    } else fail(`solidjobs big board: ${got.length} offers, ${calls} requests, warns=${JSON.stringify(warns)}, truncation ${JSON.stringify(boardTruncation(got))}`);
   }
   {
     // the reported totalPages does not end the walk early
@@ -294,13 +336,13 @@ try {
     else fail(`solidjobs retry: ${got.length} offers, ${calls} requests`);
   }
   {
-    // max_pages set on the entry bounds the walk and marks the cut
+    // max_pages set on the entry is an explicit sample, reported as entry-limit
     const requested = [];
     const origError = console.error;
     console.error = () => {};
     let got;
     try { got = await sj.fetch({ ...pagedEntry, max_pages: 2 }, { fetchJson: pagedStub(requested) }); } finally { console.error = origError; }
-    if (got.length === 1000 && requested.length === 2 && boardTruncation(got)) pass('solidjobs.fetch() honours max_pages on the entry and marks the board truncated');
+    if (got.length === 1000 && requested.length === 2 && boardTruncation(got)?.reason === 'entry-limit') pass('solidjobs.fetch() honours max_pages on the entry and marks the board truncated');
     else fail(`solidjobs entry max_pages: ${got.length} offers, ${requested.length} requests, truncation ${JSON.stringify(boardTruncation(got))}`);
   }
 } catch (e) {

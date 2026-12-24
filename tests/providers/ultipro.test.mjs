@@ -1,5 +1,6 @@
 // tests/providers/ultipro.test.mjs
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -338,38 +339,77 @@ try {
     else fail(`ultipro.fetch() dedup failed: got ${jobs.length} jobs, expected 54`);
   }
 
-  // Hitting the page-count safety cap before totalCount is reached marks the
-  // result incomplete (a console warning + the ultiproTruncated tag), not
-  // silently "done".
+  // Two id-less rows that share a long common prefix are still different
+  // rows: the second full page, otherwise a repeat, is progress, and the walk
+  // reads on (PRRT_kwDOR50T8s7FbWJO; the old key kept only 200 characters).
+  {
+    const pad = 'x'.repeat(300);
+    const idless = (tail) => ({ ...mkOpp('ignored', 'No id'), Id: undefined, Description: `${pad}${tail}` });
+    const pages = [
+      { opportunities: [idless('a'), ...mkPageOpps(1, 49)], totalCount: 120 },
+      { opportunities: [idless('b'), ...mkPageOpps(1, 49)], totalCount: 120 },
+      { opportunities: mkPageOpps(200, 3), totalCount: 120 },
+    ];
+    let call = 0;
+    const mockCtx = { sleep: async () => {}, fetchJson: async () => pages[call++] ?? { opportunities: [], totalCount: 120 } };
+    const jobs = await ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/` }, mockCtx);
+    if (call === 3 && jobs.length === 52) pass('ultipro.fetch() tells id-less rows apart by the whole row, not a 200-char prefix');
+    else fail(`ultipro.fetch() id-less prefix: ${call} calls, ${jobs.length} jobs`);
+  }
+
+  // No page cap (old: 100 pages default, 1,500 max): a board of 15,010
+  // postings (301 pages, 3x the old default) whose totalCount understates is
+  // read whole, ending on its short last page.
+  {
+    const BIG = 15_010;
+    let calls = 0;
+    const mockCtx = {
+      sleep: async () => {},
+      fetchJson: async (url, opts) => {
+        calls++;
+        const skip = JSON.parse(opts.body)?.opportunitySearch?.Skip ?? JSON.parse(opts.body)?.Skip;
+        const n = Math.max(0, Math.min(50, BIG - skip));
+        return { opportunities: mkPageOpps(skip + 1, n), totalCount: 5000 };
+      },
+    };
+    const { result: jobs, errors } = await captureConsoleErrors(() => ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/` }, mockCtx));
+    if (jobs.length === BIG && new Set(jobs.map((j) => j.url)).size === BIG && calls === 301 && errors.length === 0 && !boardTruncation(jobs)) pass('ultipro.fetch() reads a 15,010-posting board whole in 301 requests (no page cap, totalCount not trusted)');
+    else fail(`ultipro.fetch() big board: ${jobs.length} jobs, ${calls} calls, t=${JSON.stringify(boardTruncation(jobs))}`);
+  }
+
+  // An entry max_pages is an explicit sample: reported entry-limit, never silently "done".
   {
     let calls = 0;
     const mockCtx = {
       sleep: async () => {},
-      fetchJson: async () => {
-        calls++;
-        // Every page is a full 50-row page and totalCount is far beyond what
-        // max_pages will ever reach — pagination can only stop by hitting the cap.
-        return { opportunities: mkPageOpps((calls - 1) * 50 + 1, 50), totalCount: 999999 };
-      },
+      fetchJson: async () => { calls++; return { opportunities: mkPageOpps((calls - 1) * 50 + 1, 50), totalCount: 999999 }; },
     };
-    const jobs = await ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/`, max_pages: 3 }, mockCtx);
-    if (calls === 3 && jobs.ultiproTruncated === true) {
-      pass('ultipro.fetch() tags the result ultiproTruncated when the page cap is hit before totalCount is reached');
+    const { result: jobs, errors } = await captureConsoleErrors(() => ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/`, max_pages: 3 }, mockCtx));
+    if (calls === 3 && jobs.length === 150 && boardTruncation(jobs)?.reason === 'entry-limit' && errors.some((e) => /partly read \(entry-limit/.test(String(e)))) {
+      pass('ultipro.fetch() reports an entry max_pages that stopped the walk (entry-limit)');
     } else {
-      fail(`ultipro.fetch() cap-incomplete handling wrong: calls=${calls}, ultiproTruncated=${jobs.ultiproTruncated}`);
+      fail(`ultipro.fetch() entry-limit handling wrong: calls=${calls}, t=${JSON.stringify(boardTruncation(jobs))}`);
     }
   }
 
-  // A full page at the cap is potentially incomplete even when a source
-  // reported total claims it is complete; only a short page proves the end.
+  // A full page at the entry limit is reported even when totalCount claims it is complete.
   {
     const mockCtx = {
       sleep: async () => {},
       fetchJson: async () => ({ opportunities: mkPageOpps(1, 50), totalCount: 50 }),
     };
-    const jobs = await ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/`, max_pages: 1 }, mockCtx);
-    if (jobs.ultiproTruncated === true) pass('ultipro.fetch() tags a full page at the cap as potentially truncated');
-    else fail('ultipro.fetch() should tag a full page at the cap as potentially truncated');
+    const { result: jobs } = await captureConsoleErrors(() => ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/`, max_pages: 1 }, mockCtx));
+    if (boardTruncation(jobs)?.reason === 'entry-limit') pass('ultipro.fetch() reports a full page at the entry limit as partial');
+    else fail('ultipro.fetch() should report a full page at the entry limit as partial');
+  }
+
+  // A server ignoring Skip ends on the repeated full page (no new ids).
+  {
+    let calls = 0;
+    const mockCtx = { sleep: async () => {}, fetchJson: async () => { calls++; return { opportunities: mkPageOpps(1, 50), totalCount: 999 }; } };
+    const jobs = await ultipro.fetch({ name: 'ExampleCo', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/` }, mockCtx);
+    if (jobs.length === 50 && calls === 2 && boardTruncation(jobs)?.reason === 'repeated-page') pass('ultipro.fetch() ends on a full page of ids already seen, reported partial while totalCount says more remain');
+    else fail(`ultipro.fetch() no-progress page: ${jobs.length} jobs, ${calls} calls`);
   }
 
   // ── malformed / error responses are NOT silently treated as zero jobs ──
@@ -499,7 +539,7 @@ try {
     const jobs = await ultipro.fetch({ name: 'X', careers_url: `https://recruiting.ultipro.ca/${TENANT}/JobBoard/${BOARD_ID}/` }, mockCtx);
     if (calls === 1) pass('ultipro.fetch() honors ctx.maxPages, stopping after one page during a health probe');
     else fail(`ultipro.fetch() made ${calls} calls under ctx.maxPages: 1, expected 1`);
-    if (jobs.ultiproTruncated === undefined) pass('ultipro.fetch() does not tag truncated when stopped by a probe cap (ctx.maxPages)');
+    if (!boardTruncation(jobs)) pass('ultipro.fetch() does not tag truncated when stopped by a probe cap (ctx.maxPages)');
     else fail('ultipro.fetch() should not tag truncated for a probe-driven stop');
   }
 

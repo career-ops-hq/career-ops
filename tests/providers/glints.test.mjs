@@ -211,6 +211,53 @@ try {
     fail(`glints.fetch() later-page unknown shape: ${oddLater.length} jobs, truncated = ${JSON.stringify(oddLater.truncated)}`);
   }
 
+  // Pagination ends only on proof (providers/_paginate.mjs). The old walk read
+  // 3 pages by default (500 at most): every search past that was cut.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const sized = (n, extra = {}) => {
+    const calls = [];
+    const ctx = {
+      transport: 'http',
+      sleep: async () => {},
+      fetchJson: async (_url, opts) => {
+        const { variables } = JSON.parse(opts.body);
+        calls.push(variables.data.page);
+        const from = (variables.data.page - 1) * variables.data.pageSize;
+        const rows = Array.from({ length: Math.max(0, Math.min(variables.data.pageSize, n - from)) }, (_, i) => ({ id: `j${from + i}`, title: `Role ${from + i}` }));
+        return { data: { searchJobsV3: { jobsInPage: rows, hasMore: from + rows.length < n } } };
+      },
+      fetchText: async () => { throw new Error('should not be called'); },
+      ...extra,
+    };
+    return { calls, ctx };
+  };
+  const quiet = async (fn) => {
+    const origError = console.error;
+    const errs = [];
+    console.error = (...a) => errs.push(a.join(' '));
+    try { return [await fn(), errs]; } finally { console.error = origError; }
+  };
+  {
+    const b = sized(45_100); // 1,504 pages of 30: 3x the old 500-page clamp
+    const [jobs, errs] = await quiet(() => glints.fetch({ name: 'Glints ID', provider: 'glints' }, b.ctx));
+    if (jobs.length === 45_100 && new Set(jobs.map((j) => j.url)).size === 45_100 && b.calls.length === 1504 && !boardTruncation(jobs) && errs.length === 0) {
+      pass('glints.fetch() reads a 45,100-posting search (1,504 pages, 3x the old 500-page clamp) whole, ending on hasMore: false');
+    } else fail(`glints big search: ${jobs.length} jobs, ${b.calls.length} requests, t=${JSON.stringify(boardTruncation(jobs))}, errs=${JSON.stringify(errs)}`);
+  }
+  {
+    const b = sized(45_100, { maxPages: 1 });
+    const [jobs, errs] = await quiet(() => glints.fetch({ name: 'Glints ID', provider: 'glints' }, b.ctx));
+    if (jobs.length === 30 && b.calls.length === 1 && !boardTruncation(jobs) && errs.length === 0) pass('glints probe (ctx.maxPages: 1) reads one page, silently');
+    else fail(`glints probe: ${jobs.length} jobs, ${b.calls.length} requests, errs=${JSON.stringify(errs)}`);
+  }
+  {
+    const b = sized(45_100);
+    const [jobs, errs] = await quiet(() => glints.fetch({ name: 'Glints ID', provider: 'glints', max_pages: 3 }, b.ctx));
+    const t = boardTruncation(jobs);
+    if (jobs.length === 90 && b.calls.length === 3 && t?.reason === 'entry-limit' && errs.length === 1 && /Glints ID partly read \(entry-limit/.test(errs[0])) pass('glints entry max_pages is a reported partial read (entry-limit)');
+    else fail(`glints entry limit: ${jobs.length} jobs, ${b.calls.length} requests, t=${JSON.stringify(t)}, errs=${JSON.stringify(errs)}`);
+  }
+
   // fetch() — rejects invalid hostname
   let hostRejected = false;
   try {
@@ -243,6 +290,21 @@ try {
   if (missingThrew) pass('glints.fetch() throws on unexpected API response shape');
   else fail('glints.fetch() should throw when searchJobsV3 is missing');
 
+  {
+    // The `maxPages` entry alias is still an explicit, reported sample.
+    let pagesAsked = 0;
+    const origError = console.error; console.error = () => {};
+    let sampled;
+    try {
+      sampled = await glints.fetch(
+        { name: 'Glints ID', provider: 'glints', searchKeywords: 'dev', pageSize: 2, maxPages: 1 },
+        { transport: 'http', sleep: async () => {}, fetchText: async () => { throw new Error('no'); },
+          fetchJson: async (_u, opts) => { pagesAsked++; const p = JSON.parse(opts.body).variables.data.page; return { data: { searchJobsV3: { jobsInPage: [{ id: `a${p}`, title: 'Dev A' }, { id: `b${p}`, title: 'Dev B' }], hasMore: true } } }; } },
+      );
+    } finally { console.error = origError; }
+    if (pagesAsked === 1 && sampled.length === 2 && sampled.truncated?.reason === 'entry-limit') pass('glints.fetch() honors the maxPages entry alias as a reported entry-limit sample');
+    else fail(`glints.fetch() maxPages alias: ${pagesAsked} pages, ${sampled?.length} jobs, ${JSON.stringify(sampled?.truncated)}`);
+  }
 } catch (e) {
   fail(`glints provider tests crashed: ${e.message}`);
 }

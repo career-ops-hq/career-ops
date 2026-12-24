@@ -13,25 +13,19 @@
 // /attachments/, /manage/, /admin/, /jobs.js and /account.js; `/jobs` and
 // `/jobs/<id>` are not listed. The page size is not stated anywhere, so the
 // walk ends on its own: an empty page, or a page with no posting not already
-// seen. No detail pages are fetched.
+// seen. No detail pages are fetched. There is no page cap: the walk runs
+// through providers/_paginate.mjs, and a `max_pages` / `max_jobs` on the entry
+// is an explicit sample reported as a partial read.
 
 import { cellText } from './_cell-text.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.careerplug\.com$/;
 const NON_BOARD_LABELS = new Set(['www', 'app', 'api', 'static', 'cdn', 'help', 'support', 'assets']);
 const INTER_PAGE_DELAY_MS = 500;
-const DEFAULT_MAX_PAGES = 50;
-const MAX_PAGES_CAP = 200;
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * @param {any} entry
@@ -57,7 +51,7 @@ function resolveHost(entry) {
  * @param {string} html
  * @param {string} host
  * @param {string} companyName
- * @returns {{ jobs: any[], rawLinks: number }}
+ * @returns {{ jobs: any[], rawLinks: number, ids: string[] }}
  */
 export function parseJobsPage(html, host, companyName) {
   if (typeof html !== 'string' || !/id=["']cp-html["']|careerplug\.com/i.test(html)) {
@@ -98,7 +92,7 @@ export function parseJobsPage(html, host, companyName) {
   if (anchors.length > 0 && jobs.length === 0) {
     throw new Error(`careerplug: ${companyName} listed ${anchors.length} posting links but no card could be read — markup changed?`);
   }
-  return { jobs, rawLinks: anchors.length };
+  return { jobs, rawLinks: anchors.length, ids: anchors.map((a) => String(a[2])) };
 }
 
 /** @type {Provider} */
@@ -114,44 +108,32 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`careerplug: cannot derive a <board>.careerplug.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
-    const ctxMax = Number(ctx?.maxPages);
-    const maxPages = Math.min(resolveMaxPages(entry), ctxMax > 0 ? ctxMax : Infinity);
-    const jobs = [];
-    const seen = new Set();
-    let stop = 'complete';
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const probing = Number.isInteger(ctx?.maxPages);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = `https://${host}/jobs${page > 1 ? `?page=${page}` : ''}`;
-      let html;
+      const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+      let parsed;
       try {
-        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        parsed = parseJobsPage(html, host, name);
       } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
-        console.error(`⚠️  careerplug: ${name} page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
-        stop = 'fetch-error';
-        break;
+        // A page that is not CareerPlug markup (a reshaped board): page 1 fails
+        // the scan, a later page is a reported 'malformed-page' partial read.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
       }
-      const parsed = parseJobsPage(html, host, name);
-      let added = 0;
-      for (const j of parsed.jobs) {
-        if (seen.has(j.url)) continue;
-        seen.add(j.url);
-        jobs.push(j);
-        added += 1;
-      }
-      if (parsed.rawLinks === 0) { stop = 'complete'; break; }
-      // The board ends on an empty page. A page of postings we already hold is a source that
-      // clamps or overlaps pages and gives no pager to tell which: stop requesting, but say the
-      // read may be incomplete instead of reporting a finished board.
-      if (added === 0) { stop = 'repeat'; break; }
-      if (page === maxPages) stop = 'cap';
-    }
-    if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
-      console.error(`⚠️  careerplug: ${name} hit the ${maxPages}-page cap with ${jobs.length} postings; raise max_pages on this entry`);
-    }
-    if (stop === 'cap' || stop === 'fetch-error' || stop === 'repeat') {
-      markTruncated(jobs, stop === 'cap' ? 'page-cap' : stop === 'repeat' ? 'repeated-page' : 'fetch-error', { fetched: jobs.length });
-    }
+      // No pager on the page: the board ends on an empty page (or a repeated one, below).
+      // rows: every posting link on the page (its id), parsed or not.
+      return { rows: parsed.ids, items: parsed.jobs, next: page + 1 };
+    };
+    // A probe gets a failure back at once, unwrapped; a scan keeps the pages it read.
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (j) => j.url, rowId: (id) => id, delayMs: INTER_PAGE_DELAY_MS });
+    const jobs = walk.items;
+    if (walk.error) console.error(`⚠️  careerplug: ${name} page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${jobs.length} postings`);
+    // The board ends on an empty page. A page of postings we already hold is a source that
+    // clamps or overlaps pages and gives no pager to tell which: stop requesting, but say the
+    // read may be incomplete instead of reporting a finished board.
+    if (walk.end === 'no-new-ids' && !probing) markTruncated(jobs, 'repeated-page', { fetched: jobs.length });
+    reportWalks(jobs, 'careerplug', name, [walk.truncated]);
     return jobs;
   },
 };

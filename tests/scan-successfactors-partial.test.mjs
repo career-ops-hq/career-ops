@@ -53,7 +53,7 @@ test('a failed SuccessFactors CSB page does not discard a successful sibling or 
     const ledger = readFileSync(join(root, 'data', 'portal-health.tsv'), 'utf8').trim().split('\n').at(-1);
     assert.deepEqual({ found, partial, errors, health: ledger.split('\t').at(-1) }, {
       found: 20,
-      partial: [{ company: 'Example Careers', reason: 'fetch-error', fetched: 20 }],
+      partial: [{ company: 'Example Careers', reason: 'fetch-error', fetched: 20, total: 30 }],
       errors: [],
       health: 'partial',
     });
@@ -62,25 +62,6 @@ test('a failed SuccessFactors CSB page does not discard a successful sibling or 
   }
 });
 
-for (const outcome of ['failed', 'missing-probe', 'complete']) {
-  test(`raised-limit fallback reports only real full-read failures (${outcome})`, async () => {
-    const { default: provider } = await import('../providers/successfactors.mjs');
-    const { boardTruncation } = await import('../lib/board-truncation.mjs');
-    const posting = (id) => ({ response: { id, unifiedStandardTitle: 'Engineer ' + id, unifiedUrlTitle: 'Engineer-' + id } });
-    let calls = 0;
-    const jobs = await provider.fetch({ name: 'Example Careers', careers_url: 'https://careers.example.com', max_pages: 200 }, {
-      sleep: async () => {},
-      fetchText: async (url) => /tile-search/.test(url) ? '<!DOCTYPE html>' : '<a href="/search/?locale=en_US">en</a>',
-      fetchJson: async () => {
-        calls++;
-        if (calls === 1) return { totalJobs: 1, jobSearchResult: [posting('1')] };
-        if (outcome === 'failed') throw new Error('full read unavailable');
-        return { totalJobs: 1, jobSearchResult: [posting(outcome === 'complete' ? '1' : '2')] };
-      },
-    });
-    assert.equal(jobs.length, outcome === 'missing-probe' ? 2 : 1);
-    const partial = boardTruncation(jobs);
-    if (outcome === 'failed') assert.deepEqual(partial, { reason: 'fetch-error', fetched: 1, source: 'truncated' });
-    else assert.equal(partial, null, 'a successful full read must not acquire a fetch-error marker');
-  });
-}
+// The raised-limit probe-then-reread fallback is gone: with no cap, the CSB
+// read after an empty RMK board is already the full read, in one pass
+// (tests/providers/successfactors.test.mjs, "unflagged CSB entry").

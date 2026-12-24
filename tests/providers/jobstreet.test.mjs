@@ -157,6 +157,26 @@ try {
     fail(`jobstreet.fetch() legacy AU host gave url=${auLegacyHostUrl} redirect=${auLegacyHostRedirect} jobs=${JSON.stringify(auLegacyHostJobs)}`);
   }
 
+  // fetch() — a row whose id is an object is no id: it neither throws out of
+  // the page nor fakes a repeat; the valid rows on that page stand.
+  {
+    let objIdJobs;
+    try {
+      objIdJobs = await jobstreet.fetch(
+        { name: 'Obj id', provider: 'jobstreet', api: 'https://au.seek.com/api/jobsearch/v5/search', siteKey: 'AU-Main', searchKeywords: 'x' },
+        {
+          transport: 'http',
+          fetchJson: async () => ({ data: [{ id: { toString: null }, title: 'Broken' }, { id: '95650205', title: 'Technical Business Analyst' }], totalCount: 2 }),
+          fetchText: async () => { throw new Error('should not be called'); },
+        },
+      );
+    } catch (e) {
+      objIdJobs = e;
+    }
+    if (Array.isArray(objIdJobs) && objIdJobs.some((j) => j.url === 'https://www.seek.com.au/job/95650205')) pass('jobstreet.fetch() a malformed (object) row id does not abort the page');
+    else fail(`jobstreet.fetch() object id: ${objIdJobs instanceof Error ? objIdJobs.message : JSON.stringify(objIdJobs)}`);
+  }
+
   // parseJobstreetItem — uses companyName fallback when advertiser.description is absent
   const noAdvertiserItem = {
     id: '2',
@@ -359,188 +379,134 @@ try {
       },
     },
   );
-  if (walkedPages === 47 && fullWalk.length === 1397 && !fullWalk.jobstreetTruncated) {
+  if (walkedPages === 47 && fullWalk.length === 1397 && !fullWalk.truncated) {
     pass('jobstreet.fetch() walks 1397 synthetic matches to the natural short last page');
   } else {
     fail(`jobstreet default pagination lost rows: pages=${walkedPages}, jobs=${fullWalk.length}`);
   }
 
-  // Preserve legacy maxPages for existing portals.yml configurations.
-  // Without this guard, reading only max_pages would silently widen older scans.
-  const legacyPages = [];
-  const legacyWarnings = [];
-  const originalLegacyWarn = console.warn;
-  let legacyJobs;
-  try {
-    console.warn = (...args) => legacyWarnings.push(args.join(' '));
-    legacyJobs = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, maxPages: 2 },
-      {
-        transport: 'http', sleep: async () => {},
-        fetchJson: async (url, opts) => {
-          if (opts?.redirect !== 'error') throw new Error('redirect guard missing');
-          const page = Number(new URL(url).searchParams.get('page'));
-          legacyPages.push(page);
-          return {
-            data: [
-              { id: String(page * 2 - 1), title: 'Example role' },
-              { id: String(page * 2), title: 'Example role' },
-            ],
-            totalCount: 8,
-          };
-        },
-      },
-    );
-  } finally {
-    console.warn = originalLegacyWarn;
-  }
-  if (legacyPages.join(',') === '1,2' && legacyJobs.length === 4
-      && legacyJobs.jobstreetTruncated?.reason === 'cap'
-      && legacyWarnings.some(w => w.includes('max_pages=2'))) {
-    pass('jobstreet.fetch() keeps the legacy maxPages cap when max_pages is absent');
-  } else {
-    fail(`jobstreet legacy maxPages ignored: ${JSON.stringify({ legacyPages, legacyWarnings })}`);
-  }
-
-  // The canonical max_pages key overrides the legacy maxPages spelling.
-  const cappedPages = [];
-  const capWarnings = [];
+  // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   const originalWarn = console.warn;
-  let cappedJobs;
-  try {
-    console.warn = (...args) => capWarnings.push(args.join(' '));
-    cappedJobs = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2, maxPages: 1 },
-      {
-        transport: 'http', sleep: async () => {},
-        fetchJson: async (url, opts) => {
-          if (opts?.redirect !== 'error') throw new Error('redirect guard missing');
-          const page = Number(new URL(url).searchParams.get('page'));
-          cappedPages.push(page);
-          return { data: [{ id: String(page * 2), title: 'Example role' },
-            { id: String(page * 2 + 1), title: 'Example role' }], totalCount: 5 };
-        },
-      },
-    );
-  } finally {
-    console.warn = originalWarn;
-  }
-  if (cappedPages.join(',') === '1,2' && cappedJobs.length === 4
-      && cappedJobs.jobstreetTruncated?.reason === 'cap'
-      && capWarnings.some(w => w.includes('max_pages=2'))) {
-    pass('jobstreet.fetch() honours max_pages and warns/tags when the page cap truncates results');
-  } else {
-    fail(`jobstreet max_pages cap not respected or unreported: ${JSON.stringify({ cappedPages, capWarnings })}`);
+  const originalError = console.error;
+  /** Run one fetch with console.warn / console.error captured. */
+  const runCaptured = async (entry, ctx) => {
+    const lines = [];
+    console.warn = (...args) => lines.push(args.join(' '));
+    console.error = (...args) => lines.push(args.join(' '));
+    try {
+      return { jobs: await jobstreet.fetch(entry, { transport: 'http', sleep: async () => {}, ...ctx }), lines };
+    } finally {
+      console.warn = originalWarn;
+      console.error = originalError;
+    }
+  };
+  /** A search of `size` matches served `pageSize` per page, with a short last page. */
+  const board = (size, pages) => async (url, opts) => {
+    if (opts?.redirect !== 'error') throw new Error('redirect guard missing');
+    const u = new URL(url);
+    const page = Number(u.searchParams.get('page'));
+    const per = Number(u.searchParams.get('pageSize'));
+    pages.push(page);
+    const offset = (page - 1) * per;
+    return {
+      data: Array.from({ length: Math.max(0, Math.min(per, size - offset)) }, (_, i) => ({ id: String(offset + i + 1), title: 'Example role' })),
+      totalCount: size,
+    };
+  };
+
+  // (a) 60,010 matches at 100 a page = 601 pages: past the old 100-page default and the old 500-page hard cap.
+  {
+    const pages = [];
+    const { jobs, lines } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 100 }, { fetchJson: board(60_010, pages) });
+    if (pages.length === 601 && jobs.length === 60_010 && new Set(jobs.map((j) => j.url)).size === 60_010 && !boardTruncation(jobs) && lines.length === 0) {
+      pass('jobstreet.fetch() reads 60,010 matches (601 pages, past the old 500-page cap) whole, silently');
+    } else {
+      fail(`jobstreet big search: ${pages.length} pages, ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}, lines=${lines.join('; ')}`);
+    }
   }
 
-  // A health probe only makes one listing request, even when the page is full;
-  // it must not be falsely tagged as a regular capped scan.
-  let probeCalls = 0;
-  const probeWarnings = [];
-  let probeJobs;
-  try {
-    console.warn = (...args) => probeWarnings.push(args.join(' '));
-    probeJobs = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 10 },
-      {
-        transport: 'http', maxPages: 1, sleep: async () => {},
-        fetchJson: async (_url, opts) => {
-          probeCalls++;
-          if (opts?.redirect !== 'error') throw new Error('redirect guard missing');
-          return { data: [{ id: '1', title: 'A' }, { id: '2', title: 'B' }], totalCount: 10 };
-        },
-      },
-    );
-  } finally {
-    console.warn = originalWarn;
-  }
-  if (probeCalls === 1 && probeJobs.length === 2
-      && !probeJobs.jobstreetTruncated && probeWarnings.length === 0) {
-    pass('jobstreet.fetch() honours ctx.maxPages=1 without a false truncation warning');
-  } else {
-    fail(`jobstreet health probe: calls=${probeCalls}, warnings=${probeWarnings.join('; ')}`);
+  // The legacy camelCase key is no longer a limit (it silently cut scans): the search is read whole.
+  {
+    const pages = [];
+    const { jobs } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2, maxPages: 2 }, { fetchJson: board(8, pages) });
+    if (pages.join(',') === '1,2,3,4,5' && jobs.length === 8 && !boardTruncation(jobs)) pass('jobstreet.fetch() reads the whole search past a legacy maxPages key');
+    else fail(`jobstreet legacy key: pages=${pages.join(',')}, jobs=${jobs.length}`);
   }
 
-  // A short final page wins even when it coincides with max_pages.
-  const shortWarnings = [];
-  let shortJobs;
-  try {
-    console.warn = (...args) => shortWarnings.push(args.join(' '));
-    shortJobs = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2 },
-      {
-        transport: 'http', sleep: async () => {},
-        fetchJson: async (url) => {
-          const page = Number(new URL(url).searchParams.get('page'));
-          return { data: page === 1
-            ? [{ id: '1', title: 'A' }, { id: '2', title: 'B' }]
-            : [{ id: '3', title: 'C' }], totalCount: 10 };
-        },
-      },
-    );
-  } finally {
-    console.warn = originalWarn;
-  }
-  if (shortJobs.length === 3 && !shortJobs.jobstreetTruncated && shortWarnings.length === 0) {
-    pass('jobstreet.fetch() treats a short last page as completion, not truncation');
-  } else {
-    fail(`jobstreet short-page completion misidentified: ${shortWarnings.join('; ')}`);
+  // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
+  {
+    const pages = [];
+    const { jobs, lines } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2 }, { fetchJson: board(5, pages) });
+    if (pages.join(',') === '1,2' && jobs.length === 4 && boardTruncation(jobs)?.reason === 'entry-limit'
+        && lines.some((w) => /Example Board partly read \(entry-limit/.test(w))) {
+      pass('jobstreet.fetch() honours an entry max_pages and reports it partial (entry-limit)');
+    } else {
+      fail(`jobstreet entry max_pages: ${JSON.stringify({ pages, lines, t: boardTruncation(jobs) })}`);
+    }
   }
 
-  // A full final page is also complete when totalCount equals the number read.
-  let exactlyFull;
-  const fullWarnings = [];
-  try {
-    console.warn = (...args) => fullWarnings.push(args.join(' '));
-    exactlyFull = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2 },
-      {
-        transport: 'http', sleep: async () => {},
-        fetchJson: async (url) => {
-          const page = Number(new URL(url).searchParams.get('page'));
-          return { data: [{ id: String(page * 2 - 1), title: 'A' },
-            { id: String(page * 2), title: 'B' }], totalCount: 4 };
-        },
-      },
-    );
-  } finally {
-    console.warn = originalWarn;
+  // (b) A health probe only makes one listing request, even when the page is full,
+  // and is never tagged partial.
+  {
+    const pages = [];
+    const { jobs, lines } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 10 }, { maxPages: 1, fetchJson: board(10, pages) });
+    if (pages.length === 1 && jobs.length === 2 && !boardTruncation(jobs) && lines.length === 0) {
+      pass('jobstreet.fetch() honours ctx.maxPages=1 without a false truncation warning');
+    } else {
+      fail(`jobstreet health probe: pages=${pages.join(',')}, lines=${lines.join('; ')}`);
+    }
   }
-  if (exactlyFull.length === 4 && !exactlyFull.jobstreetTruncated && fullWarnings.length === 0) {
-    pass('jobstreet.fetch() does not warn on a full boundary page matching totalCount');
-  } else {
-    fail(`jobstreet totalCount boundary was misidentified: ${fullWarnings.join('; ')}`);
+
+  // A short final page wins even when the source still reports more, and even at max_pages.
+  {
+    const { jobs, lines } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2 }, {
+      fetchJson: async (url) => {
+        const page = Number(new URL(url).searchParams.get('page'));
+        return { data: page === 1 ? [{ id: '1', title: 'A' }, { id: '2', title: 'B' }] : [{ id: '3', title: 'C' }], totalCount: 10 };
+      },
+    });
+    if (jobs.length === 3 && !boardTruncation(jobs) && lines.length === 0) pass('jobstreet.fetch() treats a short last page as completion, not truncation');
+    else fail(`jobstreet short-page completion misidentified: ${lines.join('; ')}`);
+  }
+
+  // totalCount is never proof of the end: a search that fills its last page exactly
+  // costs one more (empty) request and is complete.
+  {
+    const pages = [];
+    const { jobs, lines } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2 }, { fetchJson: board(4, pages) });
+    if (pages.join(',') === '1,2,3' && jobs.length === 4 && !boardTruncation(jobs) && lines.length === 0) pass('jobstreet.fetch() ends a full last page on the next empty page, complete');
+    else fail(`jobstreet exact multiple: pages=${pages.join(',')}, lines=${lines.join('; ')}`);
+  }
+
+  // A source ignoring `page` ends on the repeated page, not a cap.
+  {
+    let calls = 0;
+    const { jobs } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2 }, {
+      fetchJson: async () => { calls++; return { data: [{ id: '1', title: 'A' }, { id: '2', title: 'B' }] }; },
+    });
+    if (calls === 2 && jobs.length === 2 && !boardTruncation(jobs)) pass('jobstreet.fetch() ends on a page of already-seen ids');
+    else fail(`jobstreet repeated page: ${calls} calls, ${jobs.length} jobs`);
   }
 
   // On a real scan, a failed second page retains page 1 and tags the partial
   // result as a fetch failure, not a max_pages limit.
-  const fetchWarnings = [];
-  let partialJobs;
-  let failureCalls = 0;
-  try {
-    console.warn = (...args) => fetchWarnings.push(args.join(' '));
-    partialJobs = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2 },
-      {
-        transport: 'http', sleep: async () => {},
-        fetchJson: async () => {
-          failureCalls++;
-          if (failureCalls === 1) {
-            return { data: [{ id: '1', title: 'A' }, { id: '2', title: 'B' }], totalCount: 10 };
-          }
-          throw Object.assign(new Error('fixture page failure'), { status: 400 });
-        },
+  {
+    let failureCalls = 0;
+    const { jobs: partialJobs, lines: fetchWarnings } = await runCaptured({ name: 'Example Board', provider: 'jobstreet', pageSize: 2 }, {
+      fetchJson: async () => {
+        failureCalls++;
+        if (failureCalls === 1) return { data: [{ id: '1', title: 'A' }, { id: '2', title: 'B' }], totalCount: 10 };
+        throw Object.assign(new Error('fixture page failure'), { status: 400 });
       },
-    );
-  } finally {
-    console.warn = originalWarn;
-  }
-  if (partialJobs.length === 2 && partialJobs.jobstreetTruncated?.reason === 'fetch-error'
-      && fetchWarnings.some(w => w.includes('page 2 failed'))
-      && !fetchWarnings.some(w => w.includes('raise max_pages'))) {
-    pass('jobstreet.fetch() preserves partial results and identifies a failed later page');
-  } else {
-    fail(`jobstreet page failure incorrectly treated as complete or capped: ${fetchWarnings.join('; ')}`);
+    });
+    if (partialJobs.length === 2 && boardTruncation(partialJobs)?.reason === 'fetch-error'
+        && fetchWarnings.some(w => w.includes('page 2 failed'))
+        && !fetchWarnings.some(w => w.includes('entry-limit'))) {
+      pass('jobstreet.fetch() preserves partial results and identifies a failed later page');
+    } else {
+      fail(`jobstreet page failure incorrectly treated as complete or capped: ${fetchWarnings.join('; ')}`);
+    }
   }
 
   // Health probes must propagate a fetch-budget rejection by identity, not
@@ -567,33 +533,6 @@ try {
     pass('jobstreet.fetch() preserves the original health-probe request failure');
   } else {
     fail('jobstreet.fetch() swallowed or replaced a health-probe failure');
-  }
-
-  // A full page with no totalCount still needs a bounded cap and warning.
-  let unknownPages = 0;
-  let unknownJobs;
-  const unknownWarnings = [];
-  try {
-    console.warn = (...args) => unknownWarnings.push(args.join(' '));
-    unknownJobs = await jobstreet.fetch(
-      { name: 'Example Board', provider: 'jobstreet', pageSize: 2, max_pages: 2 },
-      {
-        transport: 'http', sleep: async () => {},
-        fetchJson: async () => {
-          unknownPages++;
-          return { data: [{ id: String(unknownPages), title: 'A' },
-            { id: String(unknownPages + 10), title: 'B' }] };
-        },
-      },
-    );
-  } finally {
-    console.warn = originalWarn;
-  }
-  if (unknownPages === 2 && unknownJobs.jobstreetTruncated?.reason === 'cap'
-      && unknownWarnings.some(w => w.includes('max_pages=2'))) {
-    pass('jobstreet.fetch() warns when full capped pages carry no reported total');
-  } else {
-    fail('jobstreet.fetch() missed page-cap truncation without totalCount');
   }
 
   // A response without a data array is a changed or failing API, not an
@@ -642,7 +581,7 @@ try {
   } finally {
     console.warn = originalWarn;
   }
-  if (envelopeJobs.length === 2 && envelopeJobs.jobstreetTruncated?.reason === 'fetch-error'
+  if (envelopeJobs.length === 2 && boardTruncation(envelopeJobs)?.reason === 'fetch-error'
       && envelopeWarnings.some(w => w.includes('page 2 failed') && w.includes('[error]'))) {
     pass('jobstreet.fetch() tags a later page without data[] as a fetch-error truncation');
   } else {

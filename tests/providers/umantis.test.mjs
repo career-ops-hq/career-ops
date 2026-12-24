@@ -117,29 +117,47 @@ const makeCtx = (pages, log = []) => ({
     fetchText: async (url) => { log.push(url); const n = Number(/tc66856=p(\d+)/.exec(url)?.[1] ?? 1); return page([row(n, `Job ${n}`)], `?tc66856=p${n + 1}&_search_token66856=1`); },
     sleep: async () => {},
   };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let three, huge, afterThree;
+  const err = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let three;
   try {
     three = await umantis.fetch({ ...entry, max_pages: 3 }, endless);
-    afterThree = log.length;
-    log.length = 0;
-    huge = await umantis.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally { console.warn = warn; }
-  check(afterThree === 3 && three.length === 3, 'entry max_pages stops the walk');
-  check(three.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 200 && huge.length === 200, 'max_pages is clamped to the hard ceiling (200)');
+  } finally { console.error = err; }
+  check(log.length === 3 && three.length === 3, 'entry max_pages stops the walk');
+  check(three.truncated?.reason === 'entry-limit' && warned.length === 1 && /ExampleCo partly read \(entry-limit/.test(warned[0]), 'entry max_pages is a reported partial read (entry-limit), never a silent one');
   log.length = 0;
   const probe = await umantis.fetch(entry, { ...endless, maxPages: 1 });
   check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
 }
 {
+  // No page cap (old: 50 default, 200 hard ceiling): a 600-page / 6,000-vacancy board is read whole.
+  const log = [];
+  const LAST = 600;
+  const board = {
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(/tc66856=p(\d+)/.exec(url)?.[1] ?? 1);
+      return page(Array.from({ length: 10 }, (_, i) => row((n - 1) * 10 + i + 1, `Job ${n}-${i}`)), n < LAST ? `?tc66856=p${n + 1}&_search_token66856=1` : null);
+    },
+    sleep: async () => {},
+  };
+  const err = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let jobs;
+  try { jobs = await umantis.fetch(entry, board); } finally { console.error = err; }
+  check(jobs.length === 6000 && new Set(jobs.map((j) => j.url)).size === 6000 && log.length === LAST && !jobs.truncated && warned.length === 0, 'a 600-page board (3x the old 200-page ceiling) is read whole, ending on the inactive NextLink');
+  // A pager that links back to a page already read ends the walk as a loop, not partial.
+  log.length = 0;
+  const loop = new Map([[U, page([row(1, 'One')], N2)], [`${U}${N2}`, page([row(2, 'Two')], N2)]]);
+  const looped = await umantis.fetch(entry, makeCtx(loop, log));
+  check(looped.length === 2 && log.length === 3 && !looped.truncated, 'a pager that links back to an already-read page ends the walk');
+}
+{
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let err;
+  const errLog = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let err; let got;
   try {
-    await umantis.fetch(entry, { fetchText: async (url) => { if (url.includes('tc66856=p2')) throw boom; return page([row(1, 'One')], N2); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
+    got = await umantis.fetch(entry, { fetchText: async (url) => { if (url.includes('tc66856=p2')) throw boom; return page([row(1, 'One')], N2); }, sleep: async () => {} });
+  } catch (e) { err = e; } finally { console.error = errLog; }
+  check(!err && got?.length === 1 && got.truncated?.reason === 'fetch-error' && warned.some((w) => /partly read \(fetch-error/.test(w)), 'a failing later page keeps page 1 and is reported partly read (fetch-error)');
   err = undefined;
   try { await umantis.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');

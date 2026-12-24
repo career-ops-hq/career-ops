@@ -45,7 +45,8 @@ function pagedCtx(pages, extra = {}) {
 try {
   const jobicyModule = await import(pathToFileURL(join(ROOT, 'providers/jobicy.mjs')).href);
   const jobicy = jobicyModule.default;
-  const { parseJobicyResponse, jobicyFilters, buildJobicyUrl, resolveMaxPages } = jobicyModule;
+  const { parseJobicyResponse, jobicyFilters, buildJobicyUrl } = jobicyModule;
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
   if (jobicy.id === 'jobicy') pass('jobicy.id is "jobicy"');
   else fail(`jobicy.id is ${JSON.stringify(jobicy.id)}`);
@@ -130,10 +131,6 @@ try {
     fail(`buildJobicyUrl() = ${pageUrl.href}`);
   }
 
-  const capCases = [[undefined, 25], [3, 3], [100, 100], [1000, 100], [0, 25], [-2, 25], ['5', 25], [1.5, 25]];
-  const capWrong = capCases.filter(([v, want]) => resolveMaxPages({ max_pages: v }) !== want);
-  if (capWrong.length === 0) pass('resolveMaxPages(): default 25, positive integers honored, capped at 100');
-  else fail(`resolveMaxPages() wrong for ${JSON.stringify(capWrong)}`);
 
   // ── parser (unchanged) ────────────────────────────────────────────────────
 
@@ -286,8 +283,8 @@ try {
   else fail(`jobicy.fetch() page options: ${JSON.stringify(walk.calls.map((c) => c.opts))}`);
   if (walk.ctx.sleeps === 2) pass('jobicy.fetch() paces pages past the first through the shared sleep (2 sleeps for 3 pages)');
   else fail(`jobicy.fetch() slept ${walk.ctx.sleeps} times for 3 pages`);
-  if (walkWarnings.length === 0 && walked.jobicyTruncated === undefined) pass('jobicy.fetch() a complete walk warns nothing and is not tagged truncated');
-  else fail(`jobicy.fetch() complete walk: warnings=${JSON.stringify(walkWarnings)} truncated=${walked.jobicyTruncated}`);
+  if (walkWarnings.length === 0 && !boardTruncation(walked)) pass('jobicy.fetch() a complete walk warns nothing and is not tagged truncated');
+  else fail(`jobicy.fetch() complete walk: warnings=${JSON.stringify(walkWarnings)} truncated=${JSON.stringify(boardTruncation(walked))}`);
 
   const dup = pagedCtx([feedPage([1, 2], 'c1'), feedPage([2, 3])]);
   const deduped = await jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, dup.ctx);
@@ -310,32 +307,39 @@ try {
 
   // ── fetch(): page ceilings ────────────────────────────────────────────────
 
-  let endlessCalls = 0;
-  const endlessCtx = {
+  // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
+  // (a) 120 pages of 100 = 12,000 postings: 4.8x the old 25-page default, past the old 100-page hard cap.
+  let bigCalls = 0;
+  const bigCtx = {
     sleep: async () => {},
-    fetchJson: async () => { endlessCalls++; return feedPage([endlessCalls], `cursor-${endlessCalls}`); },
+    fetchJson: async () => {
+      bigCalls++;
+      const ids = Array.from({ length: 100 }, (_, i) => (bigCalls - 1) * 100 + i);
+      return feedPage(ids, bigCalls < 120 ? `cursor-${bigCalls}` : null);
+    },
   };
-  const { result: endless, errors: endlessWarnings } = await captureConsoleErrors(() =>
-    jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, endlessCtx));
-  if (endlessCalls === 25 && endless.length === 25) pass('jobicy.fetch() stops at DEFAULT_MAX_PAGES (25) however many pages the feed offers');
-  else fail(`jobicy.fetch() endless feed: ${endlessCalls} requests, ${endless.length} jobs`);
-  if (endlessWarnings.some((w) => /truncated at max_pages=25 \(25 jobs\) — raise max_pages on this entry/.test(w)) && endless.jobicyTruncated === true) {
-    pass('jobicy.fetch() warns "raise max_pages" and tags jobicyTruncated when its own cap cut the feed');
+  const { result: big, errors: bigWarnings } = await captureConsoleErrors(() => jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, bigCtx));
+  if (bigCalls === 120 && big.length === 12000 && new Set(big.map((j) => j.url)).size === 12000 && bigWarnings.length === 0 && !boardTruncation(big)) {
+    pass('jobicy.fetch() reads a 12,000-posting feed (120 pages, past the old 25-page default and 100-page cap) whole, silently');
   } else {
-    fail(`jobicy.fetch() cap stop: warnings=${JSON.stringify(endlessWarnings)} truncated=${endless.jobicyTruncated}`);
+    fail(`jobicy.fetch() big feed: ${bigCalls} requests, ${big.length} jobs, warnings ${JSON.stringify(bigWarnings)}, t=${JSON.stringify(boardTruncation(big))}`);
   }
 
+  // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
   const entryCap = pagedCtx([feedPage([1], 'c1'), feedPage([2], 'c2'), feedPage([3], 'c3')]);
-  const { errors: entryCapWarnings } = await captureConsoleErrors(() =>
+  const { result: entryCapJobs, errors: entryCapWarnings } = await captureConsoleErrors(() =>
     jobicy.fetch({ name: 'Jobicy', provider: 'jobicy', max_pages: 2 }, entryCap.ctx));
-  if (entryCap.calls.length === 2 && entryCapWarnings.some((w) => /max_pages=2/.test(w))) pass('jobicy.fetch() honors an entry max_pages and warns when it truncates');
-  else fail(`jobicy.fetch() entry max_pages: ${entryCap.calls.length} requests, warnings ${JSON.stringify(entryCapWarnings)}`);
+  if (entryCap.calls.length === 2 && entryCapJobs.length === 2 && boardTruncation(entryCapJobs)?.reason === 'entry-limit' && entryCapWarnings.some((w) => /Jobicy partly read \(entry-limit/.test(w))) {
+    pass('jobicy.fetch() honors an entry max_pages and reports it partial (entry-limit)');
+  } else {
+    fail(`jobicy.fetch() entry max_pages: ${entryCap.calls.length} requests, t=${JSON.stringify(boardTruncation(entryCapJobs))}, warnings ${JSON.stringify(entryCapWarnings)}`);
+  }
 
   const exactFit = pagedCtx([feedPage([1], 'c1'), feedPage([2])]);
   const { result: exactJobs, errors: exactWarnings } = await captureConsoleErrors(() =>
     jobicy.fetch({ name: 'Jobicy', provider: 'jobicy', max_pages: 2 }, exactFit.ctx));
-  if (exactWarnings.length === 0 && exactJobs.jobicyTruncated === undefined) pass('jobicy.fetch() a feed that ends on the last allowed page is complete, not capped');
-  else fail(`jobicy.fetch() exact fit: warnings=${JSON.stringify(exactWarnings)} truncated=${exactJobs.jobicyTruncated}`);
+  if (exactWarnings.length === 0 && !boardTruncation(exactJobs)) pass('jobicy.fetch() a feed that ends on the last allowed page is complete, not partial');
+  else fail(`jobicy.fetch() exact fit: warnings=${JSON.stringify(exactWarnings)} truncated=${JSON.stringify(boardTruncation(exactJobs))}`);
 
   // ── fetch(): the health probe (verify-portals, ctx.maxPages: 1) ───────────
 
@@ -344,7 +348,7 @@ try {
     jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, probe.ctx));
   if (probe.calls.length === 1 && probed.length === 2 && probe.ctx.sleeps === 0) pass('jobicy.fetch() makes exactly one list request under ctx.maxPages: 1');
   else fail(`jobicy.fetch() probe: ${probe.calls.length} requests, ${probed.length} jobs, ${probe.ctx.sleeps} sleeps`);
-  if (probeWarnings.length === 0) pass('jobicy.fetch() does NOT fire the "raise max_pages" warning when the probe, not the entry cap, stopped it');
+  if (probeWarnings.length === 0 && !boardTruncation(probed)) pass('jobicy.fetch() (b) a probe is silent and untagged');
   else fail(`jobicy.fetch() probe warned: ${JSON.stringify(probeWarnings)}`);
 
   class BudgetReached extends Error {}
@@ -373,8 +377,8 @@ try {
   } else {
     fail(`jobicy.fetch() fetch-error warnings: ${JSON.stringify(partialWarnings)}`);
   }
-  if (partialJobs.jobicyTruncated === true) pass('jobicy.fetch() tags a fetch-error-truncated board jobicyTruncated');
-  else fail(`jobicy.fetch() fetch-error board should carry jobicyTruncated, got ${partialJobs.jobicyTruncated}`);
+  if (boardTruncation(partialJobs)?.reason === 'fetch-error') pass('jobicy.fetch() marks a fetch-error-truncated board partial (fetch-error)');
+  else fail(`jobicy.fetch() fetch-error board should be marked partial, got ${JSON.stringify(boardTruncation(partialJobs))}`);
 
   const recovered = pagedCtx([feedPage([1], 'c1'), flaky, feedPage([2])]);
   const { result: recoveredJobs, errors: recoveredWarnings } = await captureConsoleErrors(() =>
@@ -438,7 +442,7 @@ try {
   const laterBroken = pagedCtx([feedPage([1], 'c1'), { error: 'maintenance' }]);
   const { result: laterJobs, errors: laterWarnings } = await captureConsoleErrors(() =>
     jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, laterBroken.ctx));
-  if (laterJobs.length === 1 && laterJobs.jobicyTruncated === true && laterWarnings.some((w) => /truncated at page 2 .*got keys: \[error\]/.test(w))) {
+  if (laterJobs.length === 1 && boardTruncation(laterJobs)?.reason === 'unrecognised-page' && laterWarnings.some((w) => /truncated at page 2 .*got keys: \[error\]/.test(w))) {
     pass('jobicy.fetch() an undocumented later page keeps the earlier pages, warns and tags the board truncated');
   } else {
     fail(`jobicy.fetch() later broken page: ${laterJobs.length} jobs, warnings ${JSON.stringify(laterWarnings)}`);
@@ -447,11 +451,29 @@ try {
   const looping = pagedCtx([feedPage([1], 'same'), feedPage([2], 'same'), feedPage([3], 'same')]);
   const { result: loopJobs, errors: loopWarnings } = await captureConsoleErrors(() =>
     jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, looping.ctx));
-  if (looping.calls.length === 2 && loopJobs.jobicyTruncated === true && loopWarnings.some((w) => /a cursor it had already returned/.test(w))) {
+  if (looping.calls.length === 2 && boardTruncation(loopJobs)?.reason === 'unrecognised-page' && loopWarnings.some((w) => /a cursor it had already returned/.test(w))) {
     pass('jobicy.fetch() a repeated cursor stops the walk instead of looping');
   } else {
     fail(`jobicy.fetch() repeated cursor: ${looping.calls.length} requests, warnings ${JSON.stringify(loopWarnings)}`);
   }
+
+  // The same repeated cursor on a page of ids already seen: the walk ends on
+  // no-new-ids first, and the bad cursor must still be reported, not hidden.
+  const loopingSeen = pagedCtx([feedPage([1], 'same'), feedPage([1], 'same'), feedPage([3], 'same')]);
+  const { result: loopSeenJobs, errors: loopSeenWarnings } = await captureConsoleErrors(() =>
+    jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, loopingSeen.ctx));
+  if (loopingSeen.calls.length === 2 && loopSeenJobs.length === 1 && boardTruncation(loopSeenJobs)?.reason === 'unrecognised-page' && loopSeenWarnings.some((w) => /a cursor it had already returned/.test(w))) {
+    pass('jobicy.fetch() reports a repeated cursor even when its page has no new ids');
+  } else {
+    fail(`jobicy.fetch() repeated cursor on a seen page: ${loopingSeen.calls.length} requests, t=${JSON.stringify(boardTruncation(loopSeenJobs))}, warnings ${JSON.stringify(loopSeenWarnings)}`);
+  }
+
+  // A row whose id is an object is no id: it neither aborts the page nor
+  // fakes a repeat; the rest of the page stands.
+  const objId = pagedCtx([{ ...feedPage([1, 2]), jobs: [...feedPage([1, 2]).jobs, { ...feedPage([3]).jobs[0], id: { toString: null } }] }]);
+  const { result: objJobs } = await captureConsoleErrors(() => jobicy.fetch({ name: 'Jobicy', provider: 'jobicy' }, objId.ctx));
+  if (objJobs.length >= 2 && !boardTruncation(objJobs)) pass('jobicy.fetch() a malformed (object) id does not abort the page');
+  else fail(`jobicy.fetch() object id: ${objJobs.length} jobs, t=${JSON.stringify(boardTruncation(objJobs))}`);
 
 } catch (e) {
   fail(`jobicy provider tests crashed: ${e.message}`);

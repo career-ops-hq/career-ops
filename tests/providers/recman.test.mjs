@@ -185,40 +185,47 @@ test('postings 404/410 are skipped, other failures are counted, all-failed throw
   assert.deepEqual(boardTruncation(mixed), { reason: 'fetch-error', source: 'truncated', fetched: 1, total: 2 });
 });
 
-test('max_pages caps the posting pages read, newest first, and marks the board truncated', async () => {
+test('entry max_pages is an explicit sample: newest first, reported as a partial read (entry-limit)', async () => {
   const ids = Array.from({ length: 8 }, (_, i) => String(100 + i));
   const pages = Object.fromEntries(ids.map((id) => [id, posting(id)]));
   const ctx = makeCtx({ map: sitemap(ids), pages });
-  const warn = console.warn;
-  console.warn = () => {};
+  const err = console.error;
+  const warns = [];
+  console.error = (...a) => warns.push(a.join(' '));
   let jobs;
   try {
     jobs = await recman.fetch({ ...entry, max_pages: 3 }, /** @type {any} */ (ctx));
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
   assert.deepEqual(jobs.map((j) => j.url.split('/').pop()), ['107', '106', '105']);
-  assert.deepEqual(boardTruncation(jobs), { reason: 'page-cap', source: 'truncated', fetched: 3, total: 8 });
+  assert.deepEqual(boardTruncation(jobs), { reason: 'entry-limit', source: 'truncated', fetched: 3, total: 8 });
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /partly read \(entry-limit/);
   assert.equal(ctx.calls.length, 4);
 });
 
-test('DEFAULT_MAX_PAGES and MAX_PAGES_CAP bound the walk however many postings the sitemap lists', async () => {
-  const ids = Array.from({ length: 600 }, (_, i) => String(1000 + i));
+test('a sitemap of 1,500 postings (3x the old 500 ceiling) is read whole, with no count bound and no warning', async () => {
+  // The old code read DEFAULT_MAX_PAGES = 50 (MAX_PAGES_CAP = 500) posting pages
+  // and dropped the rest; the walk now ends only when the sitemap is exhausted.
+  const ids = Array.from({ length: 1500 }, (_, i) => String(10000 + i));
   const pages = Object.fromEntries(ids.map((id) => [id, posting(id)]));
-  const warn = console.warn;
-  console.warn = () => {};
+  const err = console.error;
+  const warns = [];
+  console.error = (...a) => warns.push(a.join(' '));
   try {
-    const dflt = makeCtx({ map: sitemap(ids), pages });
-    await recman.fetch(entry, /** @type {any} */ (dflt));
-    assert.equal(dflt.calls.length - 1, 50);
-    const huge = makeCtx({ map: sitemap(ids), pages });
-    await recman.fetch({ ...entry, max_pages: 100000 }, /** @type {any} */ (huge));
-    assert.equal(huge.calls.length - 1, 500);
-    const junk = makeCtx({ map: sitemap(ids), pages });
-    await recman.fetch({ ...entry, max_pages: 'many' }, /** @type {any} */ (junk));
-    assert.equal(junk.calls.length - 1, 50);
+    const ctx = makeCtx({ map: sitemap(ids), pages });
+    const jobs = await recman.fetch(entry, /** @type {any} */ (ctx));
+    assert.equal(jobs.length, 1500);
+    assert.equal(new Set(jobs.map((j) => j.url)).size, 1500);
+    assert.equal(ctx.calls.length, 1501);
+    assert.equal(boardTruncation(jobs), null);
+    assert.equal(warns.length, 0);
+    const junk = makeCtx({ map: sitemap(ids.slice(0, 120)), pages });
+    const all = await recman.fetch({ ...entry, max_pages: 'many' }, /** @type {any} */ (junk));
+    assert.equal(all.length, 120, 'a non-numeric max_pages is no limit');
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
 });
 
@@ -239,4 +246,24 @@ test('probe: ctx.maxPages 1 reads the sitemap and one posting page, and a reject
 test('a posting page entity in the title is decoded', () => {
   const job = parsePosting(posting(5, { title: 'Test &amp; Quality &#252;ber' }), ORIGIN, '5', 'Acme', HOST);
   assert.equal(job?.title, 'Test & Quality über');
+});
+
+test('a failed posting inside a max_jobs sample is reported as fetch-error, not hidden behind the sample', async () => {
+  const ids = Array.from({ length: 6 }, (_, i) => String(200 + i));
+  const pages = Object.fromEntries(ids.map((id) => [id, posting(id)]));
+  // Newest first: 205 fails with a 500 (no 404/410), 204 fills the one-posting sample.
+  pages['205'] = Object.assign(new Error('HTTP 500'), { status: 500 });
+  const ctx = makeCtx({ map: sitemap(ids), pages });
+  const err = console.error;
+  const warns = [];
+  console.error = (...a) => warns.push(a.join(' '));
+  let jobs;
+  try {
+    jobs = await recman.fetch({ ...entry, max_jobs: 1 }, /** @type {any} */ (ctx));
+  } finally {
+    console.error = err;
+  }
+  assert.deepEqual(jobs.map((j) => j.url.split('/').pop()), ['204']);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.match(warns.join('\n'), /partly read \(fetch-error/);
 });

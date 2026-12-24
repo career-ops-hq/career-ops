@@ -1,5 +1,5 @@
 // tests/providers/landingjobs.test.mjs — moved verbatim from test-all.mjs (#1440).
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { boardTruncation } from '../../lib/board-truncation.mjs';
@@ -195,14 +195,36 @@ try {
     else fail(`landingjobs one-page probe: ${jobs.length} jobs, ${requested.length} requests`);
   }
   {
-    // a page with nothing new is not the end: only an empty page is
+    // Output is keyed by the posting's source id: two rows with one id are one
+    // posting, even under different URLs. An invalid row with that id does not
+    // reserve it, so a later valid row still counts.
+    const rows = [
+      { id: 7, title: '', url: 'https://landing.jobs/at/acme/job-7-broken' },
+      { id: 7, title: 'Engineer 7', url: 'https://landing.jobs/at/acme/job-7' },
+      { id: 7, title: 'Engineer 7 (moved)', url: 'https://landing.jobs/at/acme/job-7-moved' },
+      { id: 8, title: 'Engineer 8', url: 'https://landing.jobs/at/acme/job-8' },
+    ];
+    const jobs = await landingjobs.fetch({ name: 'LJ' }, { fetchJson: async () => rows });
+    if (jobs.length === 2 && jobs[0].url === 'https://landing.jobs/at/acme/job-7' && jobs[1].url.endsWith('job-8')) pass('landingjobs.fetch dedups by the source posting id, reserved only by a valid row');
+    else fail(`landingjobs id dedup: ${JSON.stringify(jobs.map((j) => j.url))}`);
+  }
+  {
+    // A page of only postings already seen is the feed's proof it ignored the
+    // offset (providers/_paginate.mjs 'no-new-ids'); a page that merely
+    // overlaps (some repeats, some new) keeps the walk going.
     const full = mk(1, 50);
     let calls = 0;
     const jobs = await landingjobs.fetch({ name: 'LJ' }, {
       fetchJson: async () => { calls += 1; return calls <= 2 ? full : calls === 3 ? mk(51, 50) : []; },
     });
-    if (jobs.length === 100 && calls === 4) pass('landingjobs.fetch keeps walking past a page of repeated postings until an empty page');
+    if (jobs.length === 50 && calls === 2 && !boardTruncation(jobs)) pass('landingjobs.fetch ends on a page of only repeated postings');
     else fail(`landingjobs repeat page: ${jobs.length} jobs, ${calls} requests`);
+    calls = 0;
+    const overlap = await landingjobs.fetch({ name: 'LJ' }, {
+      fetchJson: async () => { calls += 1; return calls === 1 ? mk(1, 50) : calls === 2 ? mk(41, 50) : calls === 3 ? mk(91, 20) : []; },
+    });
+    if (overlap.length === 110 && calls === 3) pass('landingjobs.fetch keeps walking past a page that only partly overlaps');
+    else fail(`landingjobs overlap: ${overlap.length} jobs, ${calls} requests`);
   }
   {
     // a transient error on a later page is retried, not fatal
@@ -226,13 +248,28 @@ try {
     else fail(`landingjobs short last page: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}`);
   }
   {
-    // a full page when the budget runs out is a real cut
-    const origError = console.error;
-    console.error = () => {};
-    let jobs;
-    try { jobs = await landingjobs.fetch({ name: 'LJ', max_pages: 1 }, { fetchJson: stub([]) }); } finally { console.error = origError; }
-    if (jobs.length === 50 && boardTruncation(jobs)) pass('landingjobs.fetch marks a board truncated when a full page hits max_pages');
-    else fail(`landingjobs page cap: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}`);
+    // an entry max_pages is an explicit sample, reported entry-limit
+    const { result: jobs, errors } = await captureConsoleErrors(() => landingjobs.fetch({ name: 'LJ', max_pages: 1 }, { fetchJson: stub([]) }));
+    if (jobs.length === 50 && boardTruncation(jobs)?.reason === 'entry-limit' && errors.some((m) => /partly read/.test(String(m)))) pass('landingjobs.fetch reports an entry max_pages that cut a full page (entry-limit)');
+    else fail(`landingjobs entry limit: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}`);
+  }
+  {
+    // No page cap (old: 10 pages default, 50 max): a 5,020-posting feed (101 pages) is read whole.
+    const big = mk(1, 5020);
+    const requested = [];
+    const { result: jobs, errors } = await captureConsoleErrors(() => landingjobs.fetch({ name: 'LJ' }, {
+      sleep: async () => {},
+      fetchJson: async (url) => { requested.push(url); const offset = Number(new URL(url).searchParams.get('offset') || 0); return big.slice(offset, offset + 50); },
+    }));
+    if (jobs.length === 5020 && new Set(jobs.map((j) => j.url)).size === 5020 && requested.length === 101 && errors.length === 0 && !boardTruncation(jobs)) pass('landingjobs.fetch reads a 5,020-posting feed whole in 101 requests');
+    else fail(`landingjobs big feed: ${jobs.length} jobs, ${requested.length} requests, t=${JSON.stringify(boardTruncation(jobs))}`);
+  }
+  {
+    // a probe is one page, silent
+    const requested = [];
+    const { result: jobs, errors } = await captureConsoleErrors(() => landingjobs.fetch({ name: 'LJ', max_pages: 1 }, { fetchJson: stub(requested), maxPages: 1 }));
+    if (jobs.length === 50 && requested.length === 1 && !boardTruncation(jobs) && errors.length === 0) pass('landingjobs.fetch under a probe reads one page, silent');
+    else fail(`landingjobs probe: ${jobs.length}, ${requested.length}, t=${JSON.stringify(boardTruncation(jobs))}`);
   }
 
 } catch (e) {

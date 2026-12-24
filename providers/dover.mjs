@@ -31,8 +31,9 @@
 // re-listing turned it into "International Falls, MN, USA". This provider
 // renders it the way Dover's page does, "Remote (International)".
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const HOST = 'app.dover.com';
 // The public host of the same slug boards (https://jobs.dover.com/<slug>). Only the
@@ -50,19 +51,12 @@ const SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9])?$/;
 // The page size Dover's own careers page requests.
 const PAGE_SIZE = 300;
 
-// Page ceiling, independent of what `count` / `next` report. 5 * 300 = 1,500
-// postings is already far beyond any Dover customer seen (startups, 1-10 roles).
-const DEFAULT_MAX_PAGES = 5;
-const MAX_PAGES_CAP = 20;
+// No page ceiling: the walk (providers/_paginate.mjs) ends only on the board's
+// own proof — a short page, no `next`, an empty page, or a page of ids already
+// seen. A `max_pages` / `max_jobs` on the entry is an explicit, reported sample.
 
 const INTER_PAGE_DELAY_MS = 200;
 const RETRY_POLICY = { retries: 2 };
-
-const STOP_REASON = {
-  COMPLETE: 'complete',
-  CAP: 'cap',
-  FETCH_ERROR: 'fetch-error',
-};
 
 /**
  * Resolve the board a careers_url names. Three forms:
@@ -125,13 +119,6 @@ function apiUrlFor(board, page) {
   return url.href;
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /**
  * Render one Dover location the way Dover's careers page does:
  * REMOTE → "Remote (<place>)", HYBRID → "<place> (Hybrid)", otherwise "<place>".
@@ -163,7 +150,7 @@ function formatLocation(loc) {
  *
  * @param {any} json
  * @param {{ companyName: string, companySegment: string }} opts
- * @returns {{ jobs: Array<{title: string, url: string, company: string, location: string}>, rawCount: number, hasNext: boolean }}
+ * @returns {{ jobs: Array<{title: string, url: string, company: string, location: string}>, rawCount: number, hasNext: boolean, count: number | null }}
  */
 export function parseDoverPage(json, { companyName, companySegment }) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.results)) {
@@ -171,6 +158,8 @@ export function parseDoverPage(json, { companyName, companySegment }) {
     throw new Error(`dover: unexpected response — expected results[], got: [${got}]`);
   }
   const rawCount = json.results.length;
+  // One id per row served, kept or dropped (unpublished / sample / untitled), so
+  // a page of dropped rows still counts as progress for the pagination walk.
   const jobs = [];
   for (const j of json.results) {
     if (!j || typeof j !== 'object') continue;
@@ -194,7 +183,8 @@ export function parseDoverPage(json, { companyName, companySegment }) {
       location,
     });
   }
-  return { jobs, rawCount, hasNext: typeof json.next === 'string' && json.next !== '' };
+  const count = Number.isInteger(json.count) && json.count >= 0 ? json.count : null;
+  return { jobs, rawCount, hasNext: typeof json.next === 'string' && json.next !== '', count };
 }
 
 /** @type {Provider} */
@@ -208,18 +198,14 @@ export default {
   },
 
   /**
-   * @param {{ name?: string, careers_url?: string, max_pages?: number }} entry
+   * @param {{ name?: string, careers_url?: string, max_pages?: number, max_jobs?: number }} entry
    * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, maxPages?: number, sleep?: (ms: number) => Promise<void> }} ctx
    */
   async fetch(entry, ctx) {
     const board = resolveBoard(entry);
     if (!board) throw new Error(`dover: cannot derive API URL for ${entry.name}`);
 
-    const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-    const probing = ctxCap !== Infinity;
+    const probing = Number(ctx?.maxPages) > 0;
 
     // A /jobs/<slug> URL names the board by slug; resolve it to the board uuid
     // and the company name first. Any failure here (404 for an unknown slug, a
@@ -250,51 +236,49 @@ export default {
     const companySegment = encodedCompany ?? safeEncodeURIComponent(board.slug || 'company') ?? 'company';
     const companyName = entry.name || company;
 
-    const jobs = [];
-    let stopReason = STOP_REASON.COMPLETE;
-    let page = 0;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let json;
+    /** @param {number} page */
+    const fetchPage = async (page) => {
+      // A status-less failure is retryable. verify-portals probes with
+      // ctx.maxPages set and wants that failure back at once, so a probe
+      // gets no retries. A normal scan keeps RETRY_POLICY (two retries).
+      const json = await fetchJsonWithRetry(
+        ctx,
+        apiUrlFor(boardId, page),
+        { redirect: 'error' },
+        probing ? { retries: 0 } : RETRY_POLICY,
+      );
+      let parsed;
       try {
-        // A status-less failure is retryable. verify-portals probes with
-        // ctx.maxPages set and wants that failure back at once, so a probe
-        // gets no retries. A normal scan keeps RETRY_POLICY (two retries).
-        json = await fetchJsonWithRetry(
-          ctx,
-          apiUrlFor(boardId, page),
-          { redirect: 'error' },
-          probing ? { retries: 0 } : RETRY_POLICY,
-        );
+        parsed = parseDoverPage(json, { companyName, companySegment });
       } catch (err) {
-        if (probing || page === 0) throw err;
-        const attempts = err?.attempts ?? RETRY_POLICY.retries + 1;
-        console.error(`⚠️  dover: ${entry.name} truncated at page ${page + 1} of ${pagesToFetch} after ${attempts} attempts (${jobs.length} jobs): ${err.message}`);
-        stopReason = STOP_REASON.FETCH_ERROR;
-        break;
+        // A reshaped response is a failed page: page 1 throws it as it is, a
+        // later page keeps what was read and is reported malformed-page.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page' });
       }
-      const { jobs: pageJobs, rawCount, hasNext } = parseDoverPage(json, { companyName, companySegment });
-      jobs.push(...pageJobs);
       // Natural end: a short page (raw count, before row filtering) or no `next`.
-      // Break WITHOUT incrementing page so a short last-allowed page is not
-      // mistaken for a ceiling stop below.
-      if (rawCount < PAGE_SIZE || !hasNext) break;
-    }
+      return {
+        rows: json.results,
+        items: parsed.jobs,
+        next: parsed.rawCount < PAGE_SIZE || !parsed.hasNext ? null : page + 1,
+        total: parsed.count,
+      };
+    };
 
-    // Never during a probe: on a max_pages: 1 entry the probe's one page is also
-    // the entry's last, so pagesToFetch === maxPages alone cannot tell them
-    // apart (#7180).
-    if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages && !probing) {
-      stopReason = STOP_REASON.CAP;
-      console.error(`⚠️  dover: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
+    // A probe wants a failure back at once, unwrapped; a scan keeps the pages
+    // it read and reports the board partial (lib/board-truncation.mjs).
+    // Progress is judged on every raw result; one without a string id is keyed
+    // by the walker's bounded fingerprint, never serialized here.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (j) => j.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ j) => (j && typeof j === 'object' ? j.id : null),
+    });
+    const jobs = walk.items;
+    if (walk.error && walk.truncated?.reason === 'fetch-error') {
+      const err = /** @type {any} */ (walk.error);
+      const attempts = err?.attempts ?? RETRY_POLICY.retries + 1;
+      console.error(`⚠️  dover: ${entry.name} stopped at page ${walk.pages + 1} after ${attempts} attempts (${jobs.length} jobs): ${err?.message}`);
     }
-    // Canonical partial-read signal (lib/board-truncation.mjs): scan.mjs logs
-    // the board `partial`, not `reachable`. A probe never gets here with
-    // either reason (it throws on a failure and stops below the cap).
-    if (!probing && (stopReason === STOP_REASON.CAP || stopReason === STOP_REASON.FETCH_ERROR)) {
-      /** @type {any} */ (jobs).truncated = { reason: stopReason === STOP_REASON.CAP ? 'page-cap' : 'fetch-error', fetched: jobs.length };
-    }
-
+    reportWalks(jobs, 'dover', entry.name, [walk.truncated]);
     return jobs;
   },
 };

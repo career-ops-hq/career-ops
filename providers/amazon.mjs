@@ -13,15 +13,27 @@
 //       base_query: machine learning  # optional keyword filter
 //       category: software-development # optional facet (repeatable via array)
 //
-// The board is enormous (100k+ postings), so a location and/or keyword filter
-// is effectively required — without one the MAX_PAGES cap just returns the most
-// recent slice. result_limit is fixed at 100 (the API's hard per-page max;
-// larger values return an empty `jobs`), and we page via `offset`.
+// result_limit is fixed at 100 (the API's hard per-page max; larger values
+// return an empty `jobs`), and we page via `offset` with providers/_paginate.mjs:
+// the walk ends only on the board's own end (an empty or short page, or a page
+// of already-seen postings), never on a page count. An entry's `max_pages` /
+// `max_jobs` is an explicit sample, reported as a partial read.
+//
+// Result window. amazon.jobs serves at most 10,000 results per query: past
+// offset 9,900 it answers in-band "Cannot return more than 10000 results at
+// once" (measured 2026-12-15; the unfiltered board also reports hits: 10000).
+// A query bigger than that cannot be read whole by offset, so the walk keeps
+// the 10,000 it got and reports the board partial; narrow the entry with
+// facets (normalized_state_name, category, ...) until each query fits.
 
 const PAGE_SIZE = 100; // amazon.jobs caps result_limit at 100
-const MAX_PAGES = 20; // cap while the total is unknown — 2000 postings
-const HARD_MAX_PAGES = 100; // absolute ceiling for a hits-bounded walk — 10,000 postings
 const ORIGIN = 'https://www.amazon.jobs';
+const RESULT_WINDOW_RE = /cannot return more than (\d+) results/i;
+
+/** The in-band refusal of an offset past the API's result window. */
+export class ResultWindowError extends Error {
+  walkReason = 'source-window';
+}
 
 /** @param {import('./_types.js').PortalEntry & {amazon?: Record<string, unknown>}} entry */
 function buildQuery(entry, offset) {
@@ -88,6 +100,8 @@ function formatLocation(job) {
   return cities.join(' · ');
 }
 
+import { paginate, reportWalks } from './_paginate.mjs';
+
 /** @type {Provider} */
 export default {
   id: 'amazon',
@@ -112,92 +126,88 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    /** @type {Awaited<ReturnType<Provider['fetch']>>} */
-    const jobs = [];
     const keyword = new URL(buildQuery(entry, 0)).searchParams.get('base_query')?.trim();
-    if (keyword) jobs.queryScope = { config: 'amazon.base_query', queries: [keyword] };
-    const seen = new Set();
-    // MAX_PAGES caps a walk only while the total is unknown. The API reports
-    // `hits` for the filtered query, and once page 0 answers, that total sizes
-    // the page budget (one page past it, up to HARD_MAX_PAGES). It never proves
-    // the walk complete (ADDING_A_PROVIDER.md): only an empty page, a short page
-    // or a page with no new ids ends the board, so a `hits` that understates the
-    // result set leaves a full last page, which is reported partial. A whole-region board such as CA+NY
-    // (3,171 postings, 2026-11-07) is then read in full instead of being sliced
-    // by keyword queries that miss titles (a "business operations" query found
-    // 1,239 CA+NY postings the six keyword slices never returned).
-    const probeRaw = Number(ctx?.maxPages);
-    const probe = Number.isInteger(probeRaw) && probeRaw > 0 ? probeRaw : 0;
-    let maxPages = probe > 0 ? Math.min(MAX_PAGES, probe) : MAX_PAGES;
-    let total = null;
-    let ended = false; // set only by a natural end of the board
-    for (let page = 0; page < maxPages; page++) {
-      const url = buildQuery(entry, page * PAGE_SIZE);
-      const json = /** @type {any} */ (await ctx.fetchJson(url, { redirect: 'error' }));
+
+    /** @param {number} offset */
+    const fetchPage = async (offset) => {
+      const json = /** @type {any} */ (await ctx.fetchJson(buildQuery(entry, offset), { redirect: 'error' }));
       // amazon.jobs refuses a request in-band: HTTP 200 with an `error` string and
       // `jobs: null` ("Result limit cannot be greater than 100, ..."). Read as an
       // empty page, that ended the walk as if the board had run out. A page is
       // only a page when `jobs` is a list; an empty board answers `jobs: []`.
       if (!Array.isArray(json?.jobs)) {
         const inBand = typeof json?.error === 'string' && json.error.trim() ? json.error.trim().slice(0, 160) : '';
+        // The refusal is the result window only when this request reaches past it.
+        const windowSize = Number(RESULT_WINDOW_RE.exec(inBand)?.[1]);
+        if (offset > 0 && windowSize > 0 && offset + PAGE_SIZE > windowSize) {
+          throw new ResultWindowError(`amazon: ${entry.name} has more postings than the API's result window serves (refused offset ${offset}: "${inBand}")`);
+        }
         const keys = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
         throw new Error(`amazon: unexpected response for ${entry.name} — expected jobs[], got: ${inBand ? `error "${inBand}"` : `[${keys}]`}`);
       }
-      if (total === null && Number.isInteger(json?.hits)) {
-        total = json.hits;
-        if (!(probe > 0)) maxPages = Math.max(maxPages, Math.min(Math.ceil(total / PAGE_SIZE) + 1, HARD_MAX_PAGES));
-      }
       const postings = json.jobs;
-      if (postings.length === 0) { ended = true; break; }
-
-      let fresh = 0;
-      let usable = 0;
+      /** @type {Awaited<ReturnType<Provider['fetch']>>} */
+      const items = [];
       for (const j of postings) {
-        if (!j || typeof j !== 'object') continue;
-        const path = typeof j.job_path === 'string' ? j.job_path.trim() : '';
-        if (!path) continue;
-        // A title is required and must be a non-empty string; skip the row before
-        // its URL enters `seen`, so a later valid duplicate is not shadowed.
-        const title = typeof j.title === 'string' ? j.title.trim() : '';
-        if (!title) continue;
-        let url2 = '';
-        if (/^https?:\/\//i.test(path)) {
-          try {
-            const parsed = new URL(path);
-            const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
-            if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password && (host === 'amazon.jobs' || host.endsWith('.amazon.jobs'))) {
-              url2 = parsed.href;
-            }
-          } catch {
-            continue;
-          }
-        } else if (!path.startsWith('//')) {
-          url2 = ORIGIN + (path.startsWith('/') ? path : '/' + path);
-        }
-        if (!url2) continue;
-        usable++;
-        if (seen.has(url2)) continue;
-        seen.add(url2);
-        fresh++;
-        jobs.push({
-          title,
-          url: url2,
-          company: (typeof j.company_name === 'string' && j.company_name.trim()) ? j.company_name.trim() : (typeof entry.name === 'string' ? entry.name.trim() : ''),
-          location: formatLocation(j),
-          postedAt: toEpochMs(j),
-        });
+        const job = toJob(j, entry);
+        if (job) items.push(job);
       }
-      // API ignored offset / looped: every row on this page is usable and was already
-      // seen. A page with any skipped row is not shown to be a repeat (its skipped
-      // rows may differ from page to page), and a full page of skipped rows is not a
-      // loop either; later pages may hold valid postings.
-      if (usable === postings.length && fresh === 0) { ended = true; break; }
-      if (postings.length < PAGE_SIZE) { ended = true; break; } // last page
-    }
-    if (!(probe > 0) && !ended) {
-      console.error(`⚠️  amazon: ${entry.name} stopped at ${maxPages} pages (${jobs.length}${total === null ? '' : ` of ${total}`} jobs) — the board is partial`);
-      /** @type {any} */ (jobs).truncated = { reason: 'page-cap', fetched: jobs.length, ...(total === null ? {} : { total }) };
-    }
-    return jobs;
+      return {
+        // Progress counts every row served (rows), skipped ones included: a
+        // page of skipped rows is not a repeat unless the same rows come back.
+        rows: postings,
+        items,
+        total: Number.isInteger(json.hits) ? json.hits : null,
+        next: postings.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
+      };
+    };
+
+    // A later page that fails is a reported partial read (paginate); a refused
+    // offset past the result window is named as what it is (source-window).
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ j) => j?.job_path,
+    });
+    if (walk.error instanceof ResultWindowError) console.error(`⚠️  ${/** @type {Error} */ (walk.error).message}; narrow this entry with facets so each query fits`);
+    const jobs = walk.items;
+    if (keyword) jobs.queryScope = { config: 'amazon.base_query', queries: [keyword] };
+    return reportWalks(jobs, 'amazon', entry.name, [walk.truncated]);
   },
 };
+
+/**
+ * Normalize one search.json row, or null when it lacks a usable job_path or a
+ * title. Exported for tests.
+ * @param {any} j
+ * @param {any} entry
+ */
+export function toJob(j, entry) {
+  if (!j || typeof j !== 'object') return null;
+  const path = typeof j.job_path === 'string' ? j.job_path.trim() : '';
+  if (!path) return null;
+  // A title is required and must be a non-empty string.
+  const title = typeof j.title === 'string' ? j.title.trim() : '';
+  if (!title) return null;
+  let url = '';
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      const parsed = new URL(path);
+      const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password && (host === 'amazon.jobs' || host.endsWith('.amazon.jobs'))) {
+        url = parsed.href;
+      }
+    } catch {
+      return null;
+    }
+  } else if (!path.startsWith('//')) {
+    url = ORIGIN + (path.startsWith('/') ? path : '/' + path);
+  }
+  if (!url) return null;
+  return {
+    title,
+    url,
+    company: (typeof j.company_name === 'string' && j.company_name.trim()) ? j.company_name.trim() : (typeof entry.name === 'string' ? entry.name.trim() : ''),
+    location: formatLocation(j),
+    postedAt: toEpochMs(j),
+  };
+}

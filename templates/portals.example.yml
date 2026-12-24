@@ -31,6 +31,20 @@
 # scan_history:
 #   recheck_after_days: 30
 
+# -- Incremental board reads (Workday) --
+# Workday boards list postings newest-first. By default a scan reads each such
+# board only down to the first page made entirely of postings an earlier full
+# read covered, so an unchanged board costs one request instead of every page.
+# A board is read in full when it never was, when the last read was cut short,
+# when a setting that decides which postings are kept changed, and when a
+# posting it covers is due again (recheck_after_days, a cooldown that ended).
+# Every board is also read in full at least once every full_read_every_days days (each
+# board on its own day of the cycle), and `node scan.mjs --full-read` reads all
+# of them in full now. Set it to 1 to read every board in full on every run.
+#
+# scan_history:
+#   full_read_every_days: 7
+
 # -- Location-aware duplicate roles (optional, opt-in) --
 # By default two postings that share a company and a title are ONE role, however
 # many cities they name: an employer that opens one req per city would otherwise
@@ -1547,7 +1561,7 @@ search_queries:
 #   bite            cs-assets.b-ite.com/<customer>/jobs-api/<listing>.min.js  (BITE jobs-api listing definition; or provider: bite + bite: { customer, listing })
 #   eightfold       <tenant>.eightfold.ai  (Eightfold AI talent-acquisition boards; a branded host like
 #                   careers.<company>.com is NOT matched unless the entry names it in eightfold_host:. Optional domain:
-#                   for multi-brand tenants. Page size is server-capped at 10, so bound big boards with max_pages)
+#                   for multi-brand tenants. Page size is server-capped at 10; the walk reads to the board's end)
 #   gem             jobs.gem.com/<boardId>; or explicit api:
 #                   https://api.gem.com/job_board/v0/<vanity_path>/job_posts/
 #                   (copy the vanity path from the employer's public Gem URL;
@@ -1687,13 +1701,13 @@ search_queries:
 # - name: Example Bizneo Co
 #   careers_url: https://empleo.exampleco.com/jobs        # Bizneo HR career site on the employer's own domain
 #   provider: bizneo       # required — branded domains cannot auto-detect
-#   max_pages: 30          # optional page cap (default 30, max 100)
+#   # max_pages: 30        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example Concludis Co
 #   careers_url: https://careers.exampleco.com/prj/lst/0123456789abcdef0123456789abcdef/List.htm   # the board's list page
 #   provider: concludis    # required — branded hosts cannot auto-detect
-#   max_pages: 20          # optional page cap (25 postings/page, default 20, max 100)
+#   # max_pages: 20        # optional sample (25 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example CVWarehouse Co
@@ -1712,23 +1726,23 @@ search_queries:
 # - name: Example Odoo Co
 #   careers_url: https://exampleco.odoo.com/jobs          # any <tenant>.odoo.com host
 #   # Odoo website on its own domain: careers_url: https://careers.exampleco.com/jobs + provider: odoo
-#   max_pages: 30          # optional page cap (default 30, max 100)
+#   # max_pages: 30        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example Onlyfy Co
 #   careers_url: https://exampleco.onlyfy.jobs/en         # any <tenant>.onlyfy.jobs host
-#   max_pages: 50          # optional page cap (default 50, max 200)
+#   # max_pages: 50        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example Prospective Co
 #   careers_url: https://exampleco.prospective.ch/        # any <tenant>.prospective.ch host
-#   max_pages: 30          # optional page cap (default 30, max 100)
+#   # max_pages: 30        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example Umantis Co
 #   careers_url: https://recruitingapp-1234.de.umantis.com/Jobs/All   # hosted tenant
 #   # Branded host: careers_url: https://jobs.exampleco.com/Jobs/All + provider: umantis
-#   max_pages: 50          # optional page cap (10 rows/page, default 50, max 200)
+#   # max_pages: 50        # optional sample (10 rows/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Homerun Co
@@ -1742,7 +1756,7 @@ search_queries:
 #
 # - name: Example InRecruiting Co
 #   careers_url: https://exampleco.intervieweb.it/it/career   # any <tenant>.intervieweb.it host
-#   max_pages: 40          # optional page cap (15 jobs/page, default 40, max 200)
+#   # max_pages: 40        # optional sample (15 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Keka Co
@@ -1759,12 +1773,12 @@ search_queries:
 #
 # - name: Example Manatal Co
 #   careers_url: https://www.careers-page.com/exampleco   # any careers-page.com/<slug> page
-#   max_pages: 50          # optional page cap (100 jobs/page, default 50, max 500)
+#   # max_pages: 50        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Darwinbox Co
 #   careers_url: https://exampleco.darwinbox.in/ms/candidatev2/main/careers/allJobs   # keep the id after /candidatev2/ as your link has it
-#   max_pages: 20          # optional page cap (50 jobs/page, default 20, max 200)
+#   # max_pages: 20        # optional sample (50 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example TurboHire Co
@@ -1820,17 +1834,17 @@ search_queries:
 #
 # - name: Example HireHive Co
 #   careers_url: https://exampleco.hirehive.com/   # any <tenant>.hirehive.com host
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 100)
+#   # max_pages: 20        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Recman Co
 #   careers_url: https://exampleco.recman.io/jobs   # any <tenant>.recman.io, .recman.no or .recman.page host
-#   max_pages: 50          # optional cap on posting pages read, one request each, newest first (default 50, max 500)
+#   # max_pages: 50        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example Yobber Co
 #   careers_url: https://nya.yobber.se/example-ab-12345/jobs   # the company slug is the first path segment
-#   max_pages: 10          # optional page cap (100 jobs/page, default 10, max 50)
+#   # max_pages: 10        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Verismo Co
@@ -1839,17 +1853,17 @@ search_queries:
 #
 # - name: Example Ripplehire Co
 #   careers_url: https://exampleco.ripplehire.com/candidate/?token=AbCdEf0123456789&source=CAREERSITE   # the career-site link, token included
-#   max_pages: 40          # optional page cap (50 jobs/page, default 40, max 200)
+#   # max_pages: 40        # optional sample (50 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example CandidatePortal Co
 #   careers_url: https://exampleco.uhigher.com/en/jobs   # any <tenant>.uhigher.com host
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 100)
+#   # max_pages: 20        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example TalentLink Co
 #   careers_url: https://exampleco.recruitmentplatform.com/   # keep the site path your link has, e.g. /internal/ or /FO/<code>/components/
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 200)
+#   # max_pages: 20        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example TalentLink Branded Co
@@ -1860,7 +1874,7 @@ search_queries:
 # - name: Example Talents Connect Co
 #   careers_url: https://karriere.exampleco.example/   # the "powered by Talents Connect" career site; keep a language path such as /en/
 #   provider: talents-connect   # every tenant is on its own domain, never auto-detected
-#   max_pages: 20          # optional page cap (250 jobs/page, default 20, max 200)
+#   # max_pages: 20        # optional sample (250 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Collage HR Co
@@ -1890,7 +1904,7 @@ search_queries:
 #
 # - name: Example Traffit Co
 #   careers_url: https://exampleco.traffit.com/career/          # any <board>.traffit.com host
-#   max_pages: 20          # optional page cap (100 adverts/page, default 20, max 100)
+#   # max_pages: 20        # optional sample (100 adverts/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example WeRecruit Co
@@ -1899,14 +1913,14 @@ search_queries:
 #
 # - name: Example Taleo Business Edition Co
 #   careers_url: https://example.tbe.taleo.net/example01/ats/careers/v2/searchResults?org=EXAMPLE&cws=1   # org and cws required
-#   max_pages: 30          # optional page cap (10 rows/page, default 30, max 200)
+#   # max_pages: 30        # optional sample (10 rows/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example BITE Co
 #   careers_url: https://exampleco.example/jobs/   # the employer's own career page (not read)
 #   provider: bite         # required with bite: when the listing definition URL is not given as api:
 #   bite: { customer: exampleco, listing: main }   # the data-bite-jobs-api-listing="<customer>:<listing>" value on the career page
-#   max_pages: 10          # optional page cap (100 postings/page, default 10, max 50)
+#   # max_pages: 10        # optional sample (100 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Deel Board Co
@@ -1930,7 +1944,7 @@ search_queries:
 #   careers_url: https://careers-api.clearcompany.com/v1/00000000-0000-4000-8000-000000000000
 #                          # the siteId GUID from the careers page's embed script
 #                          # (career-site.js?siteId=...); that script URL works too
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 300)
+#   # max_pages: 20        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Pinpoint Co
@@ -1939,7 +1953,7 @@ search_queries:
 #
 # - name: Example Polymer Co
 #   careers_url: https://jobs.polymer.co/exampleco       # any jobs.polymer.co/<slug> board
-#   max_pages: 20          # optional page cap (server page size, default 20, max 100)
+#   # max_pages: 20        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example PrevueAPS Co
@@ -1948,9 +1962,7 @@ search_queries:
 #
 # - name: Example Rippling Co
 #   careers_url: https://ats.rippling.com/exampleco/jobs  # any ats.rippling.com/<slug>
-#   max_pages: 10          # optional page cap (up to 1000 jobs/page, default 10, max 50) —
-#                          # raise it for a tenant with 10,000+ open postings (a warning
-#                          # is logged if the cap truncates real results)
+#   # max_pages: 10        # optional sample (up to 1000 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Notion Co
@@ -1962,19 +1974,17 @@ search_queries:
 # - name: Example Dover Co
 #   careers_url: https://app.dover.com/ExampleCo/careers/00000000-0000-4000-8000-000000000000
 #                          # the careers-page link; the board uuid is the last segment
-#   max_pages: 5           # optional page cap (300 jobs/page, default 5, max 20)
+#   # max_pages: 5         # optional sample (300 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example JibeApply Co
 #   careers_url: https://exampleco.jibeapply.com/jobs     # any *.jibeapply.com/jobs host
-#   max_pages: 50          # optional page cap (10 jobs/page, default 50, max 500) —
-#                          # raise it for a tenant with 500+ open postings (a warning
-#                          # is logged if the cap truncates real results)
+#   # max_pages: 50        # optional sample (10 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Trakstar Hire Co
 #   careers_url: https://exampleco.hire.trakstar.com   # any <client>.hire.trakstar.com board
-#   max_pages: 20          # optional page cap (100 openings/page, default 20, max 50)
+#   # max_pages: 20        # optional sample (100 openings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Jobvite Co
@@ -2029,7 +2039,7 @@ search_queries:
 #
 # - name: Example ADP Myjobs Co
 #   careers_url: https://myjobs.adp.com/examplesite/cx/job-listing   # <site> = first path segment of the career site
-#   max_pages: 100          # optional page cap (200 jobs/page, default 100, max 1500)
+#   # max_pages: 100        # optional sample (200 jobs/page), reported as a partial read
 #   adpMyjobs:
 #     orgoid: ABCDEFGH12345678   # optional: skip the site-slug -> orgoid lookup (GET /public/staffing/v1/career-site/<site> returns it)
 #     fetchDetails: true    # optional: fetch each posting's detail for a description + posted date (off by default — the list carries neither)
@@ -2038,7 +2048,7 @@ search_queries:
 #
 # - name: Example ADP Workforce Now Co
 #   careers_url: https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=00000000-0000-0000-0000-000000000000&ccId=19000101_000001
-#   max_pages: 100          # optional page cap (20 jobs/page, default 100, max 1500)
+#   # max_pages: 100        # optional sample (20 jobs/page), reported as a partial read
 #   adpWorkforcenow:
 #     fetchDetails: true    # optional: fetch each posting's detail JSON for a description (off by default — the list payload carries no JD text)
 #     detailLimit: 25       # optional: max detail calls per sweep when fetchDetails is true
@@ -2056,9 +2066,9 @@ search_queries:
 #   careers_url: https://exampleco.wd5.myworkdayjobs.com/en-US/exampleco-careers  # any <tenant>.wd<N>.myworkdayjobs.com
 #   keywords: ["Engineer", "Data"]  # optional: each keyword is a server-side CXS searchText
 #                                   # query, results deduped; omit to walk the whole tenant
-#   max_pages: 100         # optional page cap (20 jobs/page, default 100, max 1500) —
-#                          # raise it for a tenant with 2000+ open postings (a warning
-#                          # is logged if the cap truncates real results)
+#   # max_pages: 100       # optional sample (20 jobs/page), reported as a partial read;
+#                          # without it the walk reads to the board's end and splits
+#                          # past Workday's 2,000-offset window by facet
 #   enabled: true
 #
 # - name: Example Oracle Recruiting Cloud Co
@@ -2067,7 +2077,7 @@ search_queries:
 #   # e.g. oraclecloud26.com, is what newer tenants get) and derives siteNumber
 #   # from the /sites/<siteNumber>/ path segment (default CX_1).
 #   careers_url: https://exampleco.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs
-#   max_pages: 25          # optional page cap (200 jobs/page, default 25 ≈ 5000 jobs, max 25)
+#   # max_pages: 25        # optional sample (200 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: JPMorgan Chase                    # worked override example
@@ -2077,7 +2087,6 @@ search_queries:
 #   provider: oraclecloud
 #   siteNumber: CX_1002    # the site number after /sites/ (JPMC's external site)
 #   # locationId: 300000000123456   # optional — some tenants (BNY, Amex) need it to scope results
-#   max_pages: 25
 #   enabled: true
 #
 # - name: Example Branded ORC Co
@@ -2091,7 +2100,7 @@ search_queries:
 #
 # - name: Example Taleo Co
 #   careers_url: https://example.taleo.net/careersection/demo/jobsearch.ftl
-#   max_pages: 100         # optional page cap (25 jobs/page, default 100, max 1000)
+#   # max_pages: 100       # optional sample (25 jobs/page), reported as a partial read
 #   fetchDetails: false    # optional opt-in for public JobPosting descriptions
 #   detailLimit: 25        # optional detail cap when fetchDetails is true (max 100)
 #   enabled: true
@@ -2109,10 +2118,10 @@ search_queries:
 #   # domain: exampleco.com  # optional — the server infers it from the tenant
 #                            # host; set it only for multi-brand tenants that
 #                            # scope their board by domain.
-#   max_pages: 200         # optional page cap. The API caps a page at 10 rows
-#                          # no matter what, so 200 pages ≈ 2000 postings
-#                          # (default 200, max 1000). Raise it for a huge board.
-#                          # With eightfold.queries it is the cap per query.
+#   # max_pages: 200       # optional sample, reported as a partial read. The API
+#                          # caps a page at 10 rows no matter what, so 200 pages
+#                          # ≈ 2000 postings; without it the walk reads to the
+#                          # board's end. With eightfold.queries it applies per query.
 #   # Optional server-side search, for a board too large to walk in full before
 #   # the host rate-limits it. One walk per query, deduped by posting id; the
 #   # scan reports the board as read through keyword queries only. Without
@@ -2157,9 +2166,7 @@ search_queries:
 #   # explicitly.
 #   careers_url: https://careers.exampleco.com
 #   provider: phenom
-#   max_pages: 20          # optional page cap (100 jobs/page, default 20, max 300) —
-#                          # raise it for a tenant with 2000+ open postings (a warning
-#                          # is logged if the cap truncates real results)
+#   # max_pages: 20        # optional sample (100 jobs/page), reported as a partial read
 #   phenom:                # optional widget config block
 #     lang: en_global        # widget locale (default en_global)
 #     country: global        # widget country scope (default global)
@@ -2175,9 +2182,8 @@ search_queries:
 #   # https://karriere.exampleco.com/stellenmarkt/).
 #   careers_url: https://jobs.exampleco.com/stellenangebote.html
 #   provider: rexx
-#   max_pages: 30          # optional page cap (page size is the portal's own,
-#                          # 10-100 observed; default 30, max 200) — a warning
-#                          # is logged if the cap truncates real results
+#   # max_pages: 30        # optional sample (page size is the portal's own,
+#                          # 10-100 observed), reported as a partial read
 #   enabled: true
 #
 # - name: Example Avature Co
@@ -2189,8 +2195,8 @@ search_queries:
 #   # (provider: avature), the full URL in careers_url (or in api:, which wins over
 #   # careers_url), e.g. https://jobs.exampleco.com/en_US/careers/JobOpeningsSpain;
 #   # a bare origin in api: is requested as /careers/SearchJobs
-#   max_pages: 50          # optional page cap (only 6 jobs/page — Avature's hard
-#                          # limit — so ~300 postings by default, max 200 pages)
+#   # max_pages: 50        # optional sample (only 6 jobs/page — Avature's hard
+#                          # limit), reported as a partial read
 #   # offset_param: offset  # optional — pins the pagination key for a tenant
 #                            # whose SearchJobs page needs ?offset=N instead of
 #                            # the classic ?jobOffset=N (self-heals otherwise)
@@ -2230,7 +2236,7 @@ search_queries:
 #   # server-rendered openings table; the host's robots.txt states Crawl-delay: 5, which is
 #   # the pause between pages.
 #   careers_url: https://exampleco.applicantstack.com/x/openings
-#   max_pages: 20          # optional cap on pages (default 20, max 100)
+#   # max_pages: 20        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example AppOne Co
@@ -2241,7 +2247,7 @@ search_queries:
 # - name: Example CareerPlug Co
 #   # CareerPlug board. Auto-detects any <board>.careerplug.com host. Walks /jobs?page=N until an empty page.
 #   careers_url: https://exampleco.careerplug.com/jobs
-#   max_pages: 50          # optional cap on pages (default 50, max 200)
+#   # max_pages: 50        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example HiringThing Co
@@ -2257,8 +2263,7 @@ search_queries:
 #   # on the Fluid job-search URL PATH instead, so any host works as long as the
 #   # path is exactly this shape.
 #   careers_url: https://careers.exampleu.edu/psc/exu1/EMPLOYEE/HRMS/c/HRS_HRAM_FL.HRS_CG_SEARCH_FL.GBL?Page=HRS_APP_SCHJOB_FL&Action=U&FOCUS=Applicant&SiteId=1
-#   max_pages: 20          # optional cap on "load more" POST replays (default 20, max 100) —
-#                          # PeopleSoft's own anonymous-session cap is ~100 results regardless
+#   # max_pages: 20        # optional sample of "load more" POST replays, reported as a partial read
 #   peoplesoft:
 #     fetchDetails: false  # opt-in per-posting detail fetch for the full JD (off by default,
 #                          # zero-token); sequential and paced, capped by detailLimit (default 25)
@@ -2277,7 +2282,7 @@ search_queries:
 #   # numeric tenant id is in that page's asset URLs (…pageuppeople.com/<tenant>/…).
 #   # Listings carry no location and no posting date.
 #   careers_url: https://careers.pageuppeople.com/123/cw/en/listing/
-#   max_pages: 20          # optional cap on listing pages of 100 (default 20, max 200)
+#   # max_pages: 20        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example SuccessFactors Co
@@ -2299,7 +2304,7 @@ search_queries:
 #   # page makes. The list carries no place, so location is empty: filter these
 #   # rows by title, not by location_filter.
 #   careers_url: https://career5.successfactors.eu/career?company=EXAMPLECO
-#   max_pages: 20          # optional cap on search calls of 50 (default 20, max 100)
+#   # max_pages: 20        # optional sample, reported as a partial read
 #   enabled: true
 #
 # - name: Example UKG Pro Co
@@ -2309,7 +2314,7 @@ search_queries:
 #   # matched by pattern) — whichever host the tenant's own board URL uses is
 #   # preserved as-is.
 #   careers_url: https://recruiting.ultipro.ca/EXA5001EXCO/JobBoard/00000000-0000-0000-0000-000000000000/
-#   max_pages: 100          # optional page cap (50 jobs/page, default 100, max 1500)
+#   # max_pages: 100        # optional sample (50 jobs/page), reported as a partial read
 #   ultipro:
 #     fetchDetails: true    # optional: fetch each posting's detail page for a full description (off by default — the list payload carries only a brief description)
 #     detailLimit: 25       # optional: max detail calls per sweep when fetchDetails is true
@@ -2331,16 +2336,14 @@ search_queries:
 #   # reads the company id from the page and the job list from the public
 #   # GraphQL endpoint the page itself uses (100 postings per page).
 #   careers_url: https://join.com/companies/exampleco
-#   max_pages: 50           # optional page cap (default 50, max 200) — raise it
-#                            # for a tenant with 50+ pages of postings (a warning
-#                            # is logged if the cap truncates real results)
+#   # max_pages: 50         # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Wellfound Co
 #   # A company's jobs on Wellfound. Auto-detects any wellfound.com/company/<slug>
 #   # URL; only the slug is read.
 #   careers_url: https://wellfound.com/company/exampleco
-#   max_pages: 25           # optional page cap (20 jobs/page, default 25, max 100)
+#   # max_pages: 25         # optional sample (20 jobs/page), reported as a partial read
 #   enabled: true
 #
 # Single-employer career sites on their own dedicated provider. Most auto-detect
@@ -2384,7 +2387,7 @@ search_queries:
 #   provider: epam                        # required
 #   epam:
 #     countries: []                       # optional ISO country codes, e.g. [DE]; [] = the worldwide board
-#   max_pages: 100                        # optional page cap (50 postings/page, default 100, max 200)
+#   # max_pages: 100                      # optional sample (50 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Garena                          # single-company; public zero-auth POST API
@@ -2431,8 +2434,7 @@ search_queries:
 #
 # - name: Example NEOGOV College
 #   careers_url: https://www.schooljobs.com/careers/examplecollege/facultypositions   # /careers/<agency>[/<folder>]; schooljobs.com or governmentjobs.com
-#   max_pages: 30          # optional page cap (10 postings/page, default 30, max 200) —
-#                          # a warning is logged if the cap truncates real results
+#   # max_pages: 30        # optional sample (10 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Example Red Rover District
@@ -2441,19 +2443,19 @@ search_queries:
 #
 # - name: Example SchoolSpring District
 #   careers_url: https://exampledistrict.schoolspring.com/   # any <district>.schoolspring.com host
-#   max_pages: 20          # optional page cap (100 postings/page, default 20, max 100)
+#   # max_pages: 20        # optional sample (100 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Goldman Sachs                   # one company: Goldman's own careers search
 #   careers_url: https://higher.gs.com/results   # auto-detected (higher.gs.com)
 #   goldman:
 #     experiences: [PROFESSIONAL, EARLY_CAREER, CAMPUS]   # optional; the default reads all three public ones
-#   max_pages: 20          # optional page cap (100 roles/page, default 20, max 100)
+#   # max_pages: 20        # optional sample (100 roles/page), reported as a partial read
 #   enabled: true
 #
 # - name: TikTok                          # one company: TikTok's own careers search API
 #   careers_url: https://lifeattiktok.com/   # auto-detected (lifeattiktok.com, careers.tiktok.com)
-#   max_pages: 60          # optional page cap (100 postings/page, default 60, max 200)
+#   # max_pages: 60        # optional sample (100 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Google                          # Google Careers (Alphabet companies included)
@@ -2465,8 +2467,8 @@ search_queries:
 #     #                      # location still applies, queries are unused
 #     # feed: true          # read the public jobs/feed.xml instead: 1 request, full job text and dates;
 #     #                     # location is filtered client-side; wins over full_board and queries
-#   max_pages: 10          # pages per query (20 cards/page, default 10, max 50);
-#                          # full_board: pages for the one walk (default 200, max 300)
+#   # max_pages: 10        # optional sample per query (20 cards/page), or for the one
+#                          # full_board walk, reported as a partial read
 #   enabled: true
 #
 # -- Job boards / aggregators  (→ job_boards:; set provider: explicitly unless the host auto-detects) --
@@ -2482,7 +2484,7 @@ search_queries:
 #
 # - name: 4 Day Week                      # 4-day-week / reduced-hours roles
 #   provider: 4dayweek
-#   max_pages: 3          # optional page cap (25 jobs/page, default 3, max 50)
+#   # max_pages: 3        # optional sample (25 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Generalist World                # curated generalist / operator roles (SSR HTML, one fetch)
@@ -2498,7 +2500,7 @@ search_queries:
 #                                         # default builtin.com. The market host is the
 #                                         # only location scoping this board offers.
 #     scope: remote                       # optional; restricts to /jobs/remote
-#     max_pages: 3                        # optional page cap (25 jobs/page, default 3)
+#     # max_pages: 3                      # optional sample (25 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: OCC Mundial                     # Mexico's dominant general job board
@@ -2530,7 +2532,7 @@ search_queries:
 #
 # - name: Example Bulldogjob              # Polish tech board, many employers
 #   careers_url: https://bulldogjob.pl/companies/jobs/s/role,devops/experienceLevel,medium/city,Remote  # auto-detected; any search URL
-#   max_pages: 5                          # optional page cap (50 jobs/page, default 25, max 100)
+#   # max_pages: 5                        # optional sample (50 jobs/page), reported as a partial read
 #   enabled: true                         # 250ms pacing between pages
 #
 # - name: Example Jobindex                # Danish general board, many employers
@@ -2548,7 +2550,7 @@ search_queries:
 #
 # - name: The Hub                         # Nordic/EU startup board
 #   provider: thehub
-#   max_pages: 3          # optional page cap (15 jobs/page, default 3, max 67; applies to each pass below)
+#   # max_pages: 3        # optional sample (15 jobs/page) per pass below, reported as a partial read
 #   thehub:
 #     countryCode: EU        # optional; any value the API accepts. Default: EU
 #     includeRemote: false   # optional; also runs a separate isRemote=true pass, merged in. Default: false
@@ -2556,7 +2558,7 @@ search_queries:
 #
 # - name: a16z speedrun talent network    # a16z speedrun + wider a16z portfolio (~200 startups)
 #   provider: a16z-speedrun-talent
-#   max_pages: 6          # optional page cap (50 jobs/page, default 6)
+#   # max_pages: 6        # optional sample (50 jobs/page), reported as a partial read
 #   q: machine learning   # optional server-side full-text search (synonyms expand)
 #   a16z_speedrun_talent:
 #     filters:            # optional feed filters (documented parameters only)
@@ -2571,12 +2573,12 @@ search_queries:
 #
 # - name: Arbeitnow                       # EU/DACH-heavy board, newest-first
 #   provider: arbeitnow
-#   max_pages: 3          # optional page cap (100 jobs/page, default 3, max 50)
+#   # max_pages: 3        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Flowxtra                        # board-wide, every company hosted on Flowxtra
 #   provider: flowxtra
-#   max_pages: 3          # optional page cap (100 jobs/page, default 3, max 50)
+#   # max_pages: 3        # optional sample (100 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Gupy                            # board-wide, every Brazilian employer hosted on Gupy
@@ -2644,7 +2646,7 @@ search_queries:
 #     # keywords optional: falls back to config/profile.yml's target_roles
 #     # (primary[] + archetypes[].name) when omitted.
 #     keywords: ["software engineer", "backend developer"]  # explicit override
-#   max_pages: 5          # optional page cap (100 jobs/page, default 5, max 20)
+#   # max_pages: 5        # optional sample (100 jobs/page), reported as a partial read
 #   # No location option: the feed's own locationstring filter is unreliable
 #   # (measured: a city name did not narrow results) — use location_filter
 #   # (above) for precision, same recall-first approach VDAB uses.
@@ -2657,7 +2659,7 @@ search_queries:
 #     # (primary[] + archetypes[].name) when omitted.
 #     keywords: ["software engineer", "backend developer"]  # explicit override
 #     size: 100            # optional results per page (1-100, server-capped at 100)
-#   max_pages: 5           # optional page cap (100 jobs/page, default 5, max 20)
+#   # max_pages: 5         # optional sample (100 jobs/page), reported as a partial read
 #   # No location option: results carry only coarse district names (e.g.
 #   # "D01 Marina, Raffles Place") — use location_filter (above) for
 #   # precision, same recall-first approach VDAB/Job Bank Canada use.
@@ -2702,17 +2704,17 @@ search_queries:
 # - name: Kalibrr — Indonesia            # SEA job board (Indonesia-heavy)
 #   provider: kalibrr
 #   searchKeywords: ""    # optional — the API's own `text` filter (whole board when empty)
-#   max_pages: 20         # optional page cap (100 rows/request, default 20, max 200)
+#   # max_pages: 20       # optional sample (100 rows/request), reported as a partial read
 #   enabled: true
 #
 # - name: Instahyre                       # India tech job board
 #   provider: instahyre                   # or careers_url: https://www.instahyre.com (auto-detected)
-#   max_pages: 100        # optional page cap (35 jobs/page, default 100, max 285 = the API's 10,000-row result window)
+#   # max_pages: 100      # optional sample (35 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: Tech in Asia                   # SEA startup-ecosystem board
 #   provider: techinasia
-#   max_pages: 5          # optional page cap (1000 rows/request, default 5, max 50)
+#   # max_pages: 5        # optional sample (1000 rows/request), reported as a partial read
 #   enabled: true
 #
 # - name: IBM — Germany SWE              # IBM global careers
@@ -2720,7 +2722,7 @@ search_queries:
 #   ibm:
 #     country: Germany                      # optional facet filter
 #     categories: ["Software Engineering"]  # optional facet filter
-#   max_pages: 20         # optional page cap (30 jobs/page, default 20, max 300)
+#   # max_pages: 20       # optional sample (30 jobs/page), reported as a partial read
 #   enabled: true
 #
 # - name: SolidJobs — Engineering        # Polish multi-division job board
@@ -2733,7 +2735,7 @@ search_queries:
 # - name: Example WP Job Manager Board   # any WordPress board on the WP Job Manager plugin
 #   provider: wp-job-manager             # required — WordPress hosts are not auto-detected
 #   careers_url: https://jobs.example.com/   # board address; only the host is used
-#   max_pages: 20         # optional page cap (100 items/request, default 20, max 100)
+#   # max_pages: 20       # optional sample (100 items/request), reported as a partial read
 #   enabled: true
 #
 # -- Remote-job feeds  (→ job_boards:; set provider: plus any provider-specific fields) --
@@ -2743,7 +2745,7 @@ search_queries:
 #   provider: telegram-channel            # no detect() — only reachable via provider:
 #   channel: jobforjunior # handle without the @ (5-32 letters, digits, underscores)
 #   since_days: 30        # optional window; pages are walked back until it (default 30)
-#   max_pages: 10         # optional page cap (20 posts/page, default 10, max 10)
+#   # max_pages: 10       # optional sample (20 posts/page), reported as a partial read
 #   enabled: true
 #
 # - name: Himalayas
@@ -2758,7 +2760,7 @@ search_queries:
 #   # company: linear                # canonical company slug(s)
 #   # timezone: UTC-5                # numeric UTC offset or UTC+/-N
 #   # sort: recent                   # relevant | recent | salaryAsc | salaryDesc | nameAToZ | nameZToA | jobs
-#   # max_pages: 10                  # page cap (20 jobs/page, default 10, max 50)
+#   # max_pages: 10                  # optional sample (20 jobs/page), reported as a partial read
 # - name: Landing.jobs                    # tech board, Europe-focused
 #   provider: landingjobs
 #   enabled: true
@@ -2796,13 +2798,13 @@ search_queries:
 #   # geo: latam            # optional: a geoSlug from https://jobicy.com/api/v2/remote-jobs?get=locations
 #   # industry: engineering # optional: an industrySlug from https://jobicy.com/api/v2/remote-jobs?get=industries
 #   # tag: python           # optional: keyword matched against the job title
-#   # max_pages: 25         # optional page cap (100 postings/page, default 25, max 100)
+#   # max_pages: 25         # optional sample (100 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: Tes                             # UK and international teaching jobs; walks the whole board
 #   provider: tes
 #   # keywords: maths       # optional: Tes's own keyword search, applied server-side
-#   # max_pages: 40         # optional page cap (50 postings/page, default 150, max 400)
+#   # max_pages: 40         # optional sample (50 postings/page), reported as a partial read
 #   enabled: true
 #
 # - name: getManfred                      # Spanish/EU tech roles, salary ranges published
@@ -2901,11 +2903,11 @@ search_queries:
 #     roles: [software-engineer, product-manager]   # /role/<slug>
 #     locations: [berlin]       # /location/<slug>; with roles → /role/l/<role>/<location>
 #     remote: true              # optional: also /role/r/<role> (remote jobs) for each role
-#     max_companies: 25         # optional (default 25, max 100): the board shows at most 3
-#                               # jobs per company; for an incomplete page, all jobs of
-#                               # up to this many such companies are read
-#   max_pages: 10               # optional page cap per search page (20 companies/page,
-#                               # default 10, max 250)
+#     # max_companies: 25       # optional sample, reported as a partial read: the board
+#                               # shows at most 3 jobs per company, so for an incomplete
+#                               # page all jobs of every such company are read unless set
+#   # max_pages: 10             # optional sample per search page (20 companies/page),
+#                               # reported as a partial read
 #   enabled: true
 #
 # - name: Yourator                        # Taiwanese startup/digital-roles board
@@ -2968,7 +2970,8 @@ search_queries:
 #
 # Teamtailor auto-detects from a <slug>.teamtailor.com careers host and reads
 # the public no-auth /jobs.rss feed (100 postings per request, so it is paged
-# with ?offset= up to max_pages, default 20, hard ceiling 100) — e.g.:
+# with ?offset= until a short page; an entry max_pages is an optional sample,
+# reported as a partial read) — e.g.:
 #
 #   - name: Example Co
 #     careers_url: https://example.teamtailor.com
@@ -3820,7 +3823,6 @@ tracked_companies:
   - name: Bosch
     careers_url: https://jobs.bosch.com
     api: https://careers.smartrecruiters.com/BoschGroup
-    max_pages: 60          # about 5,100 postings, past the default 50-page cap
     notes: "Germany/Remote. IoT and automotive. jobs.bosch.com links its country boards to SmartRecruiters (BoschGroup)."
     enabled: true
 
@@ -4570,9 +4572,9 @@ job_boards:
 
   # ── Telegram channels (public) ─────────────────────────────────────
   # Public web preview at https://t.me/s/<channel>: no API key, no login.
-  # 20 posts per page, walked back until since_days (default 30) or max_pages
-  # (cap 10; a cut-short window is warned about). A private channel is
-  # reported, not skipped.
+  # 20 posts per page, walked back until since_days (default 30); an entry
+  # max_pages is an optional sample, reported as a partial read. A private
+  # channel is reported, not skipped.
   #
   # A post is emitted only when it names an employer AND links to a vacancy
   # (Source Indexing Policy, rules 1-2): company = that employer, url = that
@@ -4700,7 +4702,7 @@ job_boards:
     searchKeywords: "data scientist"
     searchLocation: "Jakarta"
     pageSize: 30
-    # max_pages: 100                   # optional (default 100, hard max 500); warns if truncated
+    # max_pages: 100                   # optional sample, reported as a partial read
     enabled: false
     notes: "Indonesia's largest job board (SEEK group). Uses SEEK v5 JobSearch API — zero tokens."
 
@@ -4709,13 +4711,11 @@ job_boards:
     api: https://www.kalibrr.com/kjs/job_board/search
     searchKeywords: "engineer"        # optional: maps to the API's own `text` filter
     pageSize: 100                     # optional (default 100; 500 is accepted)
-    max_pages: 20                     # optional (default 20); `count` in the response bounds the real total
     enabled: false
     notes: "SEA job board, Indonesia-heavy. Public no-auth job-board search JSON — zero tokens."
 
   - name: Tech in Asia
     provider: techinasia
-    max_pages: 5                      # optional (default 5; 1000 rows per page)
     enabled: false
     notes: "SEA startup-ecosystem job board (~300 live postings, mostly Indonesia). Reads the Algolia index the site's own UI queries; the app id + client key are discovered from the live bundle on every run, so nothing is hardcoded."
 
@@ -4725,7 +4725,6 @@ job_boards:
     searchKeywords: "data scientist"
     countryCode: ID
     pageSize: 30
-    maxPages: 3
     enabled: false
     notes: "SEA job platform covering ID/SG/MY/VN. Uses searchJobsV3 GraphQL endpoint (v2-alc). WAF blocks non-browser requests — works best from Playwright context."
 
@@ -4745,9 +4744,10 @@ job_boards:
   # belongs to the portfolio company, not the fund). Required: `provider: getro`
   # (boards live on their own hosts, so there is no auto-detect) and
   # `careers_url`; the board's collection id is read from that page. Optional
-  # knobs: `getro_max_pages` (default 40, hard-capped at 1500),
-  # `getro_max_age_days` (default 90, a pagination bound — newest-first, stops
-  # once postings cross the age), `getro_collection` (the collection id, only
+  # knobs: `getro_max_age_days` (default 90, a pagination bound — newest-first,
+  # stops once postings cross the age; otherwise the walk reads to the board's
+  # end, and an entry `max_pages` is an optional sample, reported as a partial
+  # read), `getro_collection` (the collection id, only
   # when the scan reports that it cannot be read from the page).
 
   - name: b2venture (portfolio)
@@ -4801,7 +4801,6 @@ job_boards:
                                          # 500+ portfolio companies worldwide.
     careers_url: https://jobs.insightpartners.com/jobs
     provider: getro
-    getro_max_pages: 700   # large global board — raise the default page cap to reach deeper pages
     enabled: false
     notes: "VC portfolio board (Getro)"
 
@@ -4845,8 +4844,9 @@ job_boards:
   # (boards live on their own hosts, so there is no auto-detect) and
   # `careers_url`; the board id (not the host: Founderful's is "wingman") is
   # read from that page. Optional knobs: `consider_size` (default 500, maximum 1000,
-  # the jobs one request returns), `max_pages` (default 10, hard cap 100, the
-  # requests per board), `consider_posted_since` (an ISO 8601 duration such as
+  # the jobs one request returns), `max_pages` (an optional sample of the
+  # requests per board, reported as a partial read; without it the board is
+  # read to its end), `consider_posted_since` (an ISO 8601 duration such as
   # "P7D": the board's own "Posted" filter, so only jobs posted in that window
   # are read; off by default), `consider_board` (the board id, only when the
   # scan reports that it cannot be read from the page).

@@ -7,19 +7,17 @@
  *   searchKeywords?: string,
  *   searchLocation?: string,
  *   pageSize?: number,
- *   maxPages?: number,
  *   appendWorkType?: boolean,
  * }} JobstreetEntry
  */
 /**
- * Jobs with optional metadata indicating an incomplete scan.
- * @typedef {import('./_types.js').Job[] & {
- *   jobstreetTruncated?: {reason: 'cap' | 'fetch-error'}
- * }} JobstreetJobs
+ * Jobs, marked `truncated` (lib/board-truncation.mjs) when the scan is partial.
+ * @typedef {import('./_types.js').Job[] & { truncated?: { reason: string, fetched?: number, total?: number } }} JobstreetJobs
  */
 
-import { fetchJsonWithRetry, sleep } from "./_http.mjs";
+import { fetchJsonWithRetry } from "./_http.mjs";
 import { safeEncodeURIComponent } from "./_safe-url.mjs";
+import { paginate, reportWalks } from "./_paginate.mjs";
 
 // Jobstreet / SEEK provider — hits the public SEEK v5 JobSearch REST API.
 //
@@ -37,8 +35,11 @@ import { safeEncodeURIComponent } from "./_safe-url.mjs";
 //   siteKey         — SEEK site key for regional filtering (default: "ID-Main")
 //   searchKeywords  — Search keywords, space-separated (default: "")
 //   searchLocation  — Location filter (default: "")
-//   pageSize        — Results per page (default 30, hard-capped at 100)
-//   max_pages       — Page cap (default 100, hard-capped at 500; legacy maxPages also accepted)
+//   pageSize        — Results per page (default 30, at most 100 per request)
+//   max_pages / max_jobs — Optional explicit sample; reported as a partial read.
+//                     There is no page cap: the walk (providers/_paginate.mjs)
+//                     ends on a short or empty page, or a page of ids already
+//                     seen. totalCount is never an end.
 //   appendWorkType  — Append the listing's work type(s) to the title, e.g.
 //                     "Strategy Consultant [Part time]", so title filters and
 //                     triage can see employment type at scan time (default: false)
@@ -61,13 +62,11 @@ const DEFAULT_API = "https://id.jobstreet.com/api/jobsearch/v5/search";
 const DEFAULT_SITE_KEY = "ID-Main";
 const DEFAULT_PAGE_SIZE = 30;
 const PAGE_SIZE_CAP = 100;
-const DEFAULT_MAX_PAGES = 100;
-const MAX_PAGES_CAP = 500;
 const INTER_PAGE_DELAY_MS = 200;
 
 /**
  * Resolve a positive integer configuration value and clamp it to a safe limit.
- * Invalid values use the fallback; the source-reported total cannot raise the cap.
+ * Invalid values use the fallback. Used for the per-request pageSize only.
  * @param {unknown} value - Raw configuration value.
  * @param {number} fallback - Default for invalid values.
  * @param {number} cap - Independent maximum permitted value.
@@ -324,7 +323,7 @@ export default {
   },
 
   /**
-   * Fetch Jobstreet listings with bounded pagination and partial-result reporting.
+   * Fetch Jobstreet listings to the search's own end, with partial-result reporting.
    * @param {JobstreetEntry} entry - Portal configuration, including legacy options.
    * @param {import('./_types.js').Context} ctx - Provider transport and probe context.
    * @returns {Promise<JobstreetJobs>} Parsed jobs with optional truncation metadata.
@@ -343,33 +342,12 @@ export default {
       DEFAULT_PAGE_SIZE,
       PAGE_SIZE_CAP,
     );
-    // YAML's canonical spelling is max_pages; retain maxPages for existing configs.
-    const entryMaxPages = resolvePositiveInt(
-      entry.max_pages ?? entry.maxPages,
-      DEFAULT_MAX_PAGES,
-      MAX_PAGES_CAP,
-    );
-    const probeCap =
-      typeof ctx.maxPages === "number" &&
-      Number.isSafeInteger(ctx.maxPages) &&
-      ctx.maxPages > 0
-        ? ctx.maxPages
-        : null;
-    const probing = probeCap !== null;
-    const maxPages = Math.min(entryMaxPages, probeCap ?? Infinity);
     const fallbackCompany = entry.name || "";
     const appendWorkType = entry.appendWorkType === true;
+    const jobOrigin = JOB_URL_ORIGIN.get(origin) || origin;
 
-    /** @type {JobstreetJobs} */
-    const allJobs = [];
-    let latestTotal = null;
-    // A scan may keep earlier pages after a later request fails. Record why
-    // results are partial so a fetch error is never confused with a page cap.
-    /** @type {'complete' | 'cap' | 'fetch-error'} */
-    let stopReason = "complete";
-
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const searchUrl = buildSearchUrl(origin, {
         siteKey,
         keywords,
@@ -377,59 +355,50 @@ export default {
         pageSize,
         page,
       });
-
-      let json;
-      try {
-        json = /** @type {any} */ (
-          await fetchJsonWithRetry(ctx, searchUrl, { redirect: "error" })
-        );
-        assertJobstreetEnvelope(json);
-      } catch (err) {
-        // A health probe's budget errors must propagate unchanged. In a real
-        // scan, keep earlier pages but make the partial result conspicuous.
-        if (page === 1 || probing) throw err;
-        console.warn(
-          `jobstreet: page ${page} failed — ${err instanceof Error ? err.message : String(err)}`,
-        );
-        stopReason = "fetch-error";
-        break;
-      }
-
+      const json = /** @type {any} */ (
+        await fetchJsonWithRetry(ctx, searchUrl, { redirect: "error" })
+      );
+      assertJobstreetEnvelope(json);
       const data = json.data;
-      if (data.length === 0) break;
-
-      if (Number.isSafeInteger(json?.totalCount) && json.totalCount >= 0) {
-        latestTotal = json.totalCount;
-      }
+      const items = [];
       for (const item of data) {
-        const job = parseJobstreetItem(item, JOB_URL_ORIGIN.get(origin) || origin, fallbackCompany, {
+        const job = parseJobstreetItem(item, jobOrigin, fallbackCompany, {
           appendWorkType,
         });
-        if (job) allJobs.push(job);
+        if (job) items.push(job);
       }
+      return {
+        // Every raw row counts as progress, kept or not.
+        rows: data,
+        items,
+        // Use raw source rows, not successfully normalized rows. A short final
+        // page is the natural end even if the server's reported total is stale.
+        next: data.length < pageSize ? null : page + 1,
+        ...(Number.isSafeInteger(json?.totalCount) && json.totalCount >= 0
+          ? { total: json.totalCount }
+          : {}),
+      };
+    };
 
-      // Use raw source rows, not successfully normalized rows. A short final
-      // page is a natural stop even if the server's reported total is stale.
-      if (data.length < pageSize) break;
-      // A full boundary page is truncated unless totalCount says all matches
-      // have been served. A total is advisory; it never drives an unbounded loop.
-      if (
-        !probing &&
-        page === maxPages &&
-        (latestTotal === null || page * pageSize < latestTotal)
-      ) {
-        stopReason = "cap";
-      }
-    }
-
-    if (stopReason === "cap" && !probing) {
+    // A health probe's budget errors propagate unchanged (_paginate.mjs). In a
+    // real scan, a failed later page keeps earlier pages, conspicuously partial.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      fetchPage,
+      idOf: (job) => job.url,
+      // A scalar id only: an object id is no id, and the walk fingerprints the row.
+      rowId: (/** @type {any} */ item) => item?.id,
+      delayMs: INTER_PAGE_DELAY_MS,
+    });
+    /** @type {JobstreetJobs} */
+    const allJobs = walk.items;
+    if (walk.error) {
+      const err = walk.error;
       console.warn(
-        `jobstreet: stopped at max_pages=${entryMaxPages} with ${allJobs.length}${latestTotal === null ? "" : ` of ${latestTotal}`} jobs — raise max_pages on this entry for more`,
+        `jobstreet: page ${walk.pages + 1} failed — ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (stopReason !== "complete") {
-      allJobs.jobstreetTruncated = { reason: stopReason };
-    }
+    reportWalks(allJobs, "jobstreet", entry.name, [walk.truncated]);
     return allJobs;
   },
 };

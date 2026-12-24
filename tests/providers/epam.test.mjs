@@ -8,7 +8,7 @@ console.log('\nProvider — epam');
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/epam.mjs')).href);
   const provider = mod.default;
-  const { parseCountries, countryIds, buildSearchUrl, parseSearchPage, resolveMaxPages } = mod;
+  const { parseCountries, countryIds, buildSearchUrl, parseSearchPage } = mod;
 
   const SEARCH = 'https://careers.epam.com/api/jobs/v2/search/careers-i18n';
   const COUNTRIES = 'https://careers.epam.com/api/public/location/v1/countries?expand=full';
@@ -153,12 +153,6 @@ try {
     pass('epam: a missing or wrong-typed data.jobs, or a non-object body, throws naming what it got');
   } else fail('epam: an unexpected search envelope should throw');
 
-  // ── resolveMaxPages() ──
-  if (resolveMaxPages({}) === 100 && resolveMaxPages({ max_pages: 3 }) === 3 && resolveMaxPages({ max_pages: 5000 }) === 200
-    && resolveMaxPages({ max_pages: -1 }) === 100 && resolveMaxPages({ max_pages: '7' }) === 100) {
-    pass('epam.resolveMaxPages: default 100, entry override, 200 ceiling, junk ignored');
-  } else fail(`epam.resolveMaxPages = ${[{}, { max_pages: 3 }, { max_pages: 5000 }, { max_pages: -1 }, { max_pages: '7' }].map(resolveMaxPages).join(',')}`);
-
   // ── fetch() ──
   // `searchPages(from)` returns the rows for one offset; `failOn` maps a 0-based search call to an HTTP status;
   // `total` is the whole-board count every page reports (default: larger than any board walked here).
@@ -249,47 +243,53 @@ try {
     if (s.search.length === 2 && out.length === 50) pass('epam.fetch() keeps paging after a full page with one malformed row');
     else fail(`epam malformed-row page: ${s.search.length} searches, ${out.length} jobs`);
   }
-  // The entry's own cap on a full board: stops there, warns and marks page-cap.
+  // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  // (a) 6,020 postings = 120 full pages + a short one: past the old 100-page default; and
+  // 12,010 postings = 240 full pages + 1 row: past the old 200-page hard cap.
+  for (const size of [6020, 12010]) {
+    const s = makeCtx({ searchPages: (from) => Array.from({ length: Math.max(0, Math.min(50, size - from)) }, (_, i) => row(from + i)), total: size });
+    const run = await captureStderr(() => provider.fetch({ name: 'Acme' }, s.ctx));
+    const pages = Math.ceil(size / 50);
+    if (run.result.length === size && new Set(run.result.map((j) => j.url)).size === size && s.search.length === pages && run.lines.length === 0 && !boardTruncation(run.result)) {
+      pass(`epam: a ${size}-posting board (${pages} pages, past the old 100-page default / 200-page cap) is read whole, silently`);
+    } else fail(`epam big board ${size}: ${run.result.length} jobs, ${s.search.length} searches, t=${JSON.stringify(boardTruncation(run.result))}, stderr ${JSON.stringify(run.lines)}`);
+  }
+  // A board that ends exactly on a full page costs one more (empty) request and is complete.
+  {
+    const s = makeCtx({ searchPages: (from) => (from < 100 ? fullPage(from) : []), total: 100 });
+    const run = await captureStderr(() => provider.fetch({ name: 'Acme' }, s.ctx));
+    if (run.result.length === 100 && s.search.length === 3 && !boardTruncation(run.result) && run.lines.length === 0) pass('epam: a board ending on a full page ends on the next (empty) page, complete');
+    else fail(`epam exact-multiple: ${run.result.length} jobs, ${s.search.length} searches`);
+  }
+  // A server ignoring `from` ends on the repeated page, not a cap.
+  {
+    const s = makeCtx({ searchPages: () => fullPage(0) });
+    const run = await captureStderr(() => provider.fetch({ name: 'Acme' }, s.ctx));
+    if (run.result.length === 50 && s.search.length === 2 && boardTruncation(run.result)?.reason === 'repeated-page') pass('epam: a server ignoring the offset ends on the repeated page, reported partial while total says more');
+    else fail(`epam repeated page: ${run.result.length} jobs, ${s.search.length} searches`);
+  }
+  // (c) The entry's own max_pages on a full board: an explicit sample, reported (entry-limit).
   {
     const s = makeCtx({ searchPages: fullPage });
     const run = await captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 3 }, s.ctx));
-    if (s.search.length === 3 && run.result.length === 150 && run.lines.some((l) => l.includes('raise max_pages')) && run.result.truncated?.reason === 'page-cap' && run.result.truncated.fetched === 150) {
-      pass('epam: a full board stops at max_pages, warns to raise it and is marked page-cap');
-    } else fail(`epam capped run: ${s.search.length} searches, truncated=${JSON.stringify(run.result.truncated)}, stderr ${JSON.stringify(run.lines)}`);
+    if (s.search.length === 3 && run.result.length === 150 && run.lines.some((l) => /Acme partly read \(entry-limit/.test(l)) && run.result.truncated?.reason === 'entry-limit' && run.result.truncated.fetched === 150) {
+      pass('epam: entry max_pages stops a full board there and is reported partial (entry-limit)');
+    } else fail(`epam entry limit: ${s.search.length} searches, truncated=${JSON.stringify(run.result.truncated)}, stderr ${JSON.stringify(run.lines)}`);
   }
-  // The provider's own default cap holds even when the source keeps returning full pages.
-  {
-    const s = makeCtx({ searchPages: fullPage });
-    await captureStderr(() => provider.fetch({ name: 'Acme' }, s.ctx));
-    if (s.search.length === 100) pass('epam: DEFAULT_MAX_PAGES (100) bounds the walk when the entry sets no max_pages');
-    else fail(`epam default cap: ${s.search.length} searches`);
-  }
-  // A short page at the cap is a complete board.
+  // A short page at the entry's limit is a complete board.
   {
     const s = makeCtx({ searchPages: (from) => (from === 0 ? fullPage(0) : [row(50)]) });
     const run = await captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 2 }, s.ctx));
-    if (s.search.length === 2 && run.lines.length === 0 && run.result.truncated === undefined) pass('epam: a short page at the cap is a complete board, not a truncation');
-    else fail(`epam short-at-cap: truncated=${JSON.stringify(run.result.truncated)}, stderr ${JSON.stringify(run.lines)}`);
+    if (s.search.length === 2 && run.lines.length === 0 && run.result.truncated === undefined) pass('epam: a short page at max_pages is a complete board, not a truncation');
+    else fail(`epam short-at-limit: truncated=${JSON.stringify(run.result.truncated)}, stderr ${JSON.stringify(run.lines)}`);
   }
-  // A full page at the cap: a valid whole-board total of exactly the rows read is a complete
-  // board; one more row, or no usable total, is still a truncation.
-  {
-    const atCap = async (total) => {
-      const s = makeCtx({ searchPages: fullPage, total });
-      return captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 1 }, s.ctx));
-    };
-    const exact = await atCap(50);
-    if (exact.result.length === 50 && exact.lines.length === 0 && exact.result.truncated === undefined) pass('epam: total 50 with 50 rows at max_pages 1 is a complete board');
-    else fail(`epam total 50: truncated=${JSON.stringify(exact.result.truncated)}, stderr ${JSON.stringify(exact.lines)}`);
-    const more = await atCap(51);
-    if (more.result.truncated?.reason === 'page-cap' && more.lines.some((l) => l.includes('raise max_pages'))) pass('epam: total 51 with 50 rows at max_pages 1 is marked page-cap');
-    else fail(`epam total 51: truncated=${JSON.stringify(more.result.truncated)}, stderr ${JSON.stringify(more.lines)}`);
-    const smaller = await atCap(49);
-    if (smaller.result.truncated?.reason === 'page-cap' && smaller.lines.some((l) => l.includes('raise max_pages'))) pass('epam: a total below the rows read (49 for 50) is a wrong count and still marks page-cap');
-    else fail(`epam total 49: truncated=${JSON.stringify(smaller.result.truncated)}, stderr ${JSON.stringify(smaller.lines)}`);
-    const unknown = await atCap('50');
-    if (unknown.result.truncated?.reason === 'page-cap') pass('epam: a full page at the cap with no usable total is marked page-cap');
-    else fail(`epam unusable total: truncated=${JSON.stringify(unknown.result.truncated)}`);
+  // A full page at the entry's limit is reported, whatever `total` says: a total is never proof of the end.
+  for (const total of [50, 51, 49, '50']) {
+    const s = makeCtx({ searchPages: fullPage, total });
+    const run = await captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 1 }, s.ctx));
+    if (run.result.length === 50 && run.result.truncated?.reason === 'entry-limit') pass(`epam: a full page at max_pages 1 with total ${JSON.stringify(total)} is reported entry-limit`);
+    else fail(`epam total ${JSON.stringify(total)}: truncated=${JSON.stringify(run.result.truncated)}`);
   }
   // A transient 503 is retried; a later page that keeps failing keeps the earlier pages.
   {
@@ -313,7 +313,7 @@ try {
   {
     const s = makeCtx({ searchPages: fullPage, maxPages: 1 });
     const run = await captureStderr(() => provider.fetch({ name: 'Acme', max_pages: 1 }, s.ctx));
-    if (s.search.length === 1 && run.result.length === 50 && run.lines.length === 0 && run.result.truncated === undefined) pass('epam: ctx.maxPages: 1 makes exactly one list request and warns nothing');
+    if (s.search.length === 1 && run.result.length === 50 && run.lines.length === 0 && run.result.truncated === undefined) pass('epam: (b) ctx.maxPages: 1 makes exactly one list request and warns nothing');
     else fail(`epam probe: ${s.search.length} searches, truncated=${JSON.stringify(run.result.truncated)}, stderr ${JSON.stringify(run.lines)}`);
 
     const sentinel = new Error('budget reached');
@@ -344,6 +344,20 @@ try {
     markOfferSeen(bareFirst, urlOnly);
     if (!isOfferSeen(bareMoved, urlOnly)) pass('epam: the second URL is new to URL dedup alone, so the identity is what matches it');
     else fail('epam: the second URL is already deduped by URL; the identity test proves nothing');
+  }
+  {
+    // Progress keys follow the parser's UID rule (providers/_paginate.mjs rowId):
+    // an object uid with a throwing toString never reaches String(), and blank
+    // uids do not mask distinct postings on consecutive full pages.
+    const evil = { toString: null };
+    const s1 = makeCtx({ searchPages: (from) => (from === 0 ? [row(1, { uid: evil }), ...Array.from({ length: 49 }, (_, i) => row(i + 2))] : []), total: 50 });
+    const r1 = await captureStderr(() => provider.fetch({ name: 'Acme' }, s1.ctx));
+    if (r1.result.length === 50) pass('epam: an object uid does not fail the page (no String() on it)');
+    else fail(`epam object uid: ${r1.result.length} jobs`);
+    const s2 = makeCtx({ searchPages: (from) => (from < 100 ? Array.from({ length: 50 }, (_, i) => row(from + i, { uid: '' })) : []), total: 100 });
+    const r2 = await captureStderr(() => provider.fetch({ name: 'Acme' }, s2.ctx));
+    if (r2.result.length === 100 && s2.search.length === 3) pass('epam: blank uids fall back to the posting path, so distinct full pages are not read as repeats');
+    else fail(`epam blank uid: ${r2.result.length} jobs, ${s2.search.length} searches`);
   }
 } catch (err) {
   fail(`epam test crashed: ${err.stack || err.message}`);

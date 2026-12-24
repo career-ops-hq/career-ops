@@ -1,9 +1,10 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // ClearCompany (ClearCo) provider — a single-company ATS adapter
 // (→ tracked_companies:). A ClearCompany tenant embeds its job list on its
@@ -23,8 +24,10 @@ import { coerceId } from './_ids.mjs';
 // end answers `results: []`. The widget sends its configured `pageSize` (10
 // by default); whether the server honours or clamps a larger one could not be
 // checked live, since the tenant had too few postings to tell. So a short page
-// is never read as the end of the board: without a `totalCount`, the walk
-// stops only on an empty page or a repeat of the previous one.
+// is never read as the end of the board, and neither is `totalCount` (a
+// reported total is not proof: providers/_paginate.mjs). The walk ends only
+// when the board proves it: an empty page, or a page of rows already seen
+// (what a server ignoring pageIndex returns). There is no page cap.
 //
 // The branded careers page is the only "job page" a tenant has, and its URL is
 // not in the payload, so there is nothing to build a posting URL from except
@@ -45,11 +48,6 @@ const EMBED_HOST = 'careers-content.clearcompany.com';
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const PAGE_SIZE = 100;
-// Safety cap on pagination, independent of the source-reported totalCount and
-// of ctx.maxPages. 20 pages = 2,000 postings; override per entry with
-// max_pages, itself capped at MAX_PAGES_CAP.
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 300;
 const PAGE_DELAY_MS = 200;
 
 /**
@@ -91,12 +89,6 @@ export function resolveApiUrl(entry) {
   return siteId ? `https://${API_HOST}/v1/${siteId}` : null;
 }
 
-/** @param {import('./_types.js').PortalEntry} entry */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /** @param {unknown} value @returns {number | undefined} */
 function toEpochMs(value) {
@@ -130,7 +122,7 @@ export function jobLocation(row) {
 }
 
 /**
- * Map one API page to { rawCount, rawKey, total, jobs }. Throws when the envelope is
+ * Map one API page to { rawCount, rows, total, jobs }. Throws when the envelope is
  * not the documented `{ results: [] }` shape; drops a single malformed row.
  * @param {any} json
  * @param {string} company
@@ -158,11 +150,17 @@ export function parseClearCompanyPage(json, company) {
     if (description) job.description = description;
     jobs.push(job);
   }
-  // Identity of the raw page, malformed rows included, so a repeat of the
-  // same page can be told apart from a page whose rows were all dropped.
-  const rawKey = JSON.stringify(rows.map((r) => (r && typeof r === 'object' ? r.id ?? r.applyLink ?? null : null)));
-  return { rawCount: rows.length, rawKey, total, jobs };
+  // rows: every raw row, malformed ones included, so a repeat of a page can be
+  // told apart from a page whose rows were all dropped (keyed by rawRowId).
+  return { rawCount: rows.length, rows, total, jobs };
 }
+
+/**
+ * A raw row's source identity: its id, else its apply link (a string or number
+ * only; anything else falls back to the row's content in the walk).
+ * @param {any} r
+ */
+export const rawRowId = (r) => scalarId(r?.id) ?? scalarId(r?.applyLink);
 
 /** @type {Provider} */
 export default {
@@ -178,68 +176,25 @@ export default {
     if (!apiUrl) {
       throw new Error(`clearcompany: cannot derive the siteId for ${entry?.name} — set careers_url or api to https://${API_HOST}/v1/<siteId>`);
     }
-    const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMaxPages) && ctxMaxPages > 0;
-    const pagesToFetch = Math.min(maxPages, probing ? ctxMaxPages : Infinity);
-
-    const jobs = [];
-    const seen = new Set();
-    let total = null;
-    let seenRaw = 0;
-    // Why the walk stopped: 'complete' (the board ended), 'cap' (max_pages
-    // cut a full board), 'fetch-error' (a later page failed after retries).
-    let stopReason = 'complete';
-    let lastRawCount = 0;
-    let lastRawKey = null;
-    let page = 0;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
-      const url = `${apiUrl}?pageIndex=${page}&pageSize=${PAGE_SIZE}`;
-      let parsed;
-      try {
-        // Parsed inside the try, so a later page that answers 200 with a
-        // broken envelope keeps the pages already read, like a failed request.
-        parsed = parseClearCompanyPage(await fetchJsonWithRetry(ctx, url, { redirect: 'error' }), entry.name);
-      } catch (err) {
-        // First page, or any page during a probe: propagate unwrapped, so a
-        // dead tenant reads as broken and ProbePageBudgetReached survives.
-        if (page === 0 || probing) throw err;
-        console.error(`⚠️  clearcompany: ${entry.name} truncated at page ${page + 1} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      if (total === null) total = parsed.total;
-      lastRawCount = parsed.rawCount;
-      seenRaw += parsed.rawCount;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // Natural end: an empty page, every posting the source counted has been
-      // served, or (with no count) a repeat of the previous page, which is what
-      // a server ignoring pageIndex returns. A short page alone is not an end,
-      // since the server may clamp pageSize below ours.
-      if (parsed.rawCount === 0) break;
-      if (total !== null && seenRaw >= total) break;
-      if (total === null && parsed.rawKey === lastRawKey) break;
-      lastRawKey = parsed.rawKey;
+    // First page, or any page during a probe: a failure propagates unwrapped,
+    // so a dead tenant reads as broken and ProbePageBudgetReached survives. A
+    // later page that fails (or answers 200 with a broken envelope: parsed
+    // inside fetchPage) keeps the pages already read, reported 'fetch-error'.
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => job.url,
+      rowId: rawRowId,
+      delayMs: PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const parsed = parseClearCompanyPage(await fetchJsonWithRetry(ctx, `${apiUrl}?pageIndex=${page}&pageSize=${PAGE_SIZE}`, { redirect: 'error' }), entry.name);
+        // A short page is not an end (the server may clamp pageSize below
+        // ours); the empty page after the last one is.
+        return { rows: parsed.rows, items: parsed.jobs, next: page + 1, ...(parsed.total !== null ? { total: parsed.total } : {}) };
+      },
+    });
+    if (walk.error) {
+      console.error(`⚠️  clearcompany: ${entry.name} truncated at page ${walk.pages + 1} (${walk.items.length}${walk.total !== null ? ` of ${walk.total}` : ''} jobs): ${/** @type {any} */ (walk.error)?.message}`);
     }
-    // Ran out of page budget on a full page with more postings still counted.
-    // Never during a probe: on a max_pages: 1 entry the probe's one page is
-    // also the entry's last, so page === maxPages alone cannot tell them apart
-    // (#7180).
-    if (
-      stopReason === 'complete' && page === maxPages && lastRawCount > 0 &&
-      (total !== null ? seenRaw < total : true) && !probing
-    ) {
-      stopReason = 'cap';
-    }
-    if (stopReason === 'cap') {
-      console.error(`⚠️  clearcompany: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} jobs) — raise max_pages on this entry for more`);
-    }
-    if (stopReason !== 'complete') /** @type {any} */ (jobs).clearcompanyTruncated = true;
-    return jobs;
+    return reportWalks(walk.items, 'clearcompany', entry.name, [walk.truncated]);
   },
 };

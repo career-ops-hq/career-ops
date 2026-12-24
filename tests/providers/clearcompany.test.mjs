@@ -2,6 +2,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — clearcompany (ClearCompany careers API)');
 
@@ -119,7 +120,8 @@ try {
 if (guardErr && /cannot derive the siteId/.test(guardErr.message) && guardCalls === 0) pass('clearcompany.fetch() rejects an unrecognised URL before any request');
 else fail(`clearcompany.fetch() guard: err=${guardErr?.message} calls=${guardCalls}`);
 
-// fetch() — paginates until totalCount, redirect:'error' on every request.
+// fetch() — paginates until the empty page after the last one (totalCount is
+// not an end rule), redirect:'error' on every request.
 const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i));
 {
   const urls = [];
@@ -129,7 +131,7 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
     sleep: async () => {},
     fetchJson: async (url, o) => { urls.push(url); opts.push(o); return pages[urls.length - 1] ?? page([], 150); },
   });
-  if (jobs.length === 150 && urls.length === 2) pass('clearcompany.fetch() walks pages until totalCount is served');
+  if (jobs.length === 150 && urls.length === 3 && !boardTruncation(jobs)) pass('clearcompany.fetch() walks pages until an empty page, past totalCount');
   else fail(`clearcompany.fetch() pagination: ${jobs.length} jobs, ${urls.length} requests`);
   if (urls[0] === `${API}?pageIndex=0&pageSize=100` && urls[1] === `${API}?pageIndex=1&pageSize=100`) pass('clearcompany.fetch() requests 0-based pageIndex with pageSize=100');
   else fail(`clearcompany.fetch() urls: ${JSON.stringify(urls)}`);
@@ -158,7 +160,7 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
     sleep: async () => {},
     fetchJson: async () => { calls++; return { results: fullRows(1, 3) }; },
   });
-  if (jobs.length === 3 && calls === 2 && !jobs.clearcompanyTruncated) pass('clearcompany.fetch() stops when a page repeats without a totalCount');
+  if (jobs.length === 3 && calls === 2 && !boardTruncation(jobs)) pass('clearcompany.fetch() stops when a page repeats without a totalCount');
   else fail(`clearcompany.fetch() repeated page: ${jobs.length} jobs, ${calls} calls`);
 }
 
@@ -176,68 +178,34 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
   else fail(`clearcompany.fetch() dropped-rows page: ${jobs.length} jobs, ${calls} calls`);
 }
 
-// fetch() — DEFAULT_MAX_PAGES caps an inflated totalCount and warns.
+// fetch() — no page cap (old: 20 pages default, 300 max): a 50,000-posting
+// board (500 pages, past the old MAX_PAGES_CAP) is read whole; an understated
+// totalCount does not end the walk.
 {
   let calls = 0;
+  const BIG = 50_000;
   const { result: jobs, errors } = await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API }, {
     sleep: async () => {},
-    fetchJson: async () => { calls++; return page(fullRows(calls * 1000, 100), 1_000_000); },
+    fetchJson: async (url) => { calls++; const idx = Number(new URL(url).searchParams.get('pageIndex')); const from = idx * 100; return page(fullRows(from + 1, Math.max(0, Math.min(100, BIG - from))), 1000); },
   }));
-  if (calls === 20 && jobs.length === 2000) pass('clearcompany.fetch() caps pagination at DEFAULT_MAX_PAGES despite an inflated totalCount');
-  else fail(`clearcompany.fetch() cap: ${calls} requests, ${jobs.length} jobs`);
-  if (errors.some((w) => /truncated at max_pages=20/.test(w)) && jobs.clearcompanyTruncated === true) pass('clearcompany.fetch() warns and tags the board when the cap truncates it');
-  else fail(`clearcompany.fetch() cap warning: ${JSON.stringify(errors)}`);
+  if (calls === 501 && jobs.length === BIG && new Set(jobs.map((j) => j.url)).size === BIG && errors.length === 0 && !boardTruncation(jobs)) pass('clearcompany.fetch() reads a 50,000-posting board whole in 501 requests (no page cap)');
+  else fail(`clearcompany.fetch() big board: ${calls} requests, ${jobs.length} jobs, ${JSON.stringify(boardTruncation(jobs))}`);
 }
 
-// fetch() — max_pages: 1 on the entry: a probe's one page is also the entry's
-// last. It is still a probe, so nothing warns and the board is not tagged
-// (#7180). A real scan of the same entry is still cut by its own cap.
+// fetch() — an entry max_pages is an explicit sample, reported entry-limit; a
+// probe on a max_pages: 1 entry is still a silent probe (#7180).
 {
-  const fullPage = async () => page(fullRows(1, 100), 1_000_000);
+  const fullPage = async (url) => page(fullRows(Number(new URL(url).searchParams.get('pageIndex')) * 100 + 1, 100), 1_000_000);
   const { result: probed, errors: probeErrors } = await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API, max_pages: 1 }, {
     maxPages: 1, sleep: async () => {}, fetchJson: fullPage,
   }));
-  if (!probeErrors.some((w) => /raise max_pages/.test(w)) && probed.clearcompanyTruncated === undefined) pass('clearcompany.fetch() warns nothing and tags nothing for a probe on a max_pages: 1 entry');
-  else fail(`clearcompany.fetch() probe at max_pages: 1: clearcompanyTruncated=${probed.clearcompanyTruncated}, errors ${JSON.stringify(probeErrors)}`);
-  const { result: scanned, errors: scanErrors } = await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API, max_pages: 1 }, {
+  if (probeErrors.length === 0 && !boardTruncation(probed)) pass('clearcompany.fetch() warns nothing and tags nothing for a probe on a max_pages: 1 entry');
+  else fail(`clearcompany.fetch() probe at max_pages: 1: ${JSON.stringify(boardTruncation(probed))}, errors ${JSON.stringify(probeErrors)}`);
+  const { result: scanned, errors: scanErrors } = await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API, max_pages: 2 }, {
     sleep: async () => {}, fetchJson: fullPage,
   }));
-  if (scanErrors.some((w) => /raise max_pages/.test(w)) && scanned.clearcompanyTruncated === true) pass('clearcompany.fetch() still warns and tags a real scan of a max_pages: 1 entry');
-  else fail(`clearcompany.fetch() scan at max_pages: 1: clearcompanyTruncated=${scanned.clearcompanyTruncated}, errors ${JSON.stringify(scanErrors)}`);
-}
-
-// fetch() — a short final page at the cap boundary is a complete board.
-{
-  let calls = 0;
-  const { result: jobs, errors } = await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API, max_pages: 2 }, {
-    sleep: async () => {},
-    fetchJson: async () => { calls++; return page(calls === 1 ? fullRows(1, 100) : fullRows(101, 40), 140); },
-  }));
-  if (calls === 2 && jobs.length === 140 && errors.length === 0 && !jobs.clearcompanyTruncated) pass('clearcompany.fetch() treats a short page at the cap as complete');
-  else fail(`clearcompany.fetch() short boundary page: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
-}
-
-// fetch() — without a totalCount, a short page at the cap cannot prove the end,
-// so the board is reported as truncated rather than silently complete.
-{
-  let calls = 0;
-  const { result: jobs, errors } = await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API, max_pages: 2 }, {
-    sleep: async () => {},
-    fetchJson: async () => { calls++; return { results: calls === 1 ? fullRows(1, 10) : fullRows(11, 10) }; },
-  }));
-  if (calls === 2 && jobs.length === 20 && jobs.clearcompanyTruncated === true && errors.some((w) => /truncated at max_pages=2/.test(w))) pass('clearcompany.fetch() reports the cap as truncation without a totalCount');
-  else fail(`clearcompany.fetch() uncounted cap: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
-}
-
-// fetch() — max_pages raises the cap but is itself capped at MAX_PAGES_CAP.
-{
-  let calls = 0;
-  await captureConsoleErrors(() => cc.fetch({ name: 'Acme', careers_url: API, max_pages: 10_000 }, {
-    sleep: async () => {},
-    fetchJson: async () => { calls++; return page(fullRows(calls * 1000, 100), 1_000_000); },
-  }));
-  if (calls === 300) pass('clearcompany.fetch() caps an oversized max_pages at MAX_PAGES_CAP');
-  else fail(`clearcompany.fetch() MAX_PAGES_CAP: ${calls} requests`);
+  if (scanned.length === 200 && boardTruncation(scanned)?.reason === 'entry-limit' && scanErrors.some((w) => /partly read \(entry-limit/.test(String(w)))) pass('clearcompany.fetch() reports an entry max_pages as a partial read (entry-limit)');
+  else fail(`clearcompany.fetch() scan at max_pages: 2: ${JSON.stringify(boardTruncation(scanned))}, errors ${JSON.stringify(scanErrors)}`);
 }
 
 // fetch() — ctx.maxPages (health probe) issues exactly one list request.
@@ -248,7 +216,7 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
     sleep: async () => {},
     fetchJson: async () => { calls++; return page(fullRows(1, 100), 500); },
   }));
-  if (calls === 1 && jobs.length === 100 && errors.length === 0) pass('clearcompany.fetch() honours ctx.maxPages: one request, no truncation warning');
+  if (calls === 1 && jobs.length === 100 && errors.length === 0 && !boardTruncation(jobs)) pass('clearcompany.fetch() honours ctx.maxPages: one request, silent');
   else fail(`clearcompany.fetch() probe: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
 }
 
@@ -282,7 +250,7 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
   if (errors.some((w) => /truncated at page 2 \(100 of 250 jobs\): upstream 503/.test(w)) && !errors.some((w) => /raise max_pages/.test(w))) {
     pass('clearcompany.fetch() warns on a fetch-error stop without the max_pages hint');
   } else fail(`clearcompany.fetch() fetch-error warnings: ${JSON.stringify(errors)}`);
-  if (jobs.clearcompanyTruncated === true) pass('clearcompany.fetch() tags a fetch-error-truncated board');
+  if (boardTruncation(jobs)?.reason === 'fetch-error') pass('clearcompany.fetch() tags a fetch-error-truncated board');
   else fail('clearcompany.fetch() fetch-error board not tagged');
 }
 
@@ -296,7 +264,7 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
   }));
   if (jobs.length === 100 && calls === 2) pass('clearcompany.fetch() keeps page 1 when page 2 has a malformed envelope');
   else fail(`clearcompany.fetch() malformed later page: ${jobs.length} jobs, ${calls} calls`);
-  if (jobs.clearcompanyTruncated === true && errors.some((w) => /truncated at page 2 \(100 of 250 jobs\): .*expected results\[\]/.test(w))) {
+  if (boardTruncation(jobs)?.reason === 'fetch-error' && errors.some((w) => /truncated at page 2 \(100 of 250 jobs\): .*expected results\[\]/.test(w))) {
     pass('clearcompany.fetch() warns and tags a board cut short by a malformed later page');
   } else fail(`clearcompany.fetch() malformed later page warnings: ${JSON.stringify(errors)}`);
   let threw = false;
@@ -318,4 +286,15 @@ const fullRows = (start, n) => Array.from({ length: n }, (_, i) => row(start + i
   } catch { threw = true; }
   if (threw) pass('clearcompany.fetch() throws when the first page fails');
   else fail('clearcompany.fetch() swallowed a first-page failure');
+}
+
+// A row whose id is not a scalar is dropped or kept on its own merits, never a
+// thrown page; its progress key falls back to the apply link (PRRT_kwDOR50T8s7FbQD0).
+{
+  let out;
+  try {
+    out = parseClearCompanyPage(page([{ ...row(1), id: { toString: null } }, row(2)]), 'Acme');
+  } catch (e) { out = e; }
+  if (!(out instanceof Error) && out.jobs.length === 2 && out.rows.length === 2 && mod.rawRowId(out.rows[0]) === out.rows[0].applyLink) pass('parseClearCompanyPage() keeps a row with a malformed id; its progress key is its apply link');
+  else fail(`clearcompany malformed id: ${out instanceof Error ? out.message : JSON.stringify(out.jobs.length)}`);
 }

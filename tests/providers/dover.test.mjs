@@ -203,18 +203,47 @@ try {
   if (nullNextCalls === 1) pass('dover.fetch() treats `next: null` as the end even on a full page');
   else fail(`dover.fetch() made ${nullNextCalls} calls despite next: null`);
 
-  // DEFAULT_MAX_PAGES (5) bounds an always-full board and warns.
+  // Pagination ends only on proof (providers/_paginate.mjs): no page cap.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  // (a) 30 full pages + a short one = 9,020 postings: 6x the old 5-page default, past the old 20-page hard cap.
   let hugeCalls = 0;
   const { result: huge, errors: hugeErrors } = await captureConsoleErrors(() => dover.fetch(big, {
     sleep: async () => {},
-    fetchJson: async () => { hugeCalls++; if (hugeCalls > 25) throw new Error('unbounded'); return full(hugeCalls, 300); },
+    fetchJson: async () => { hugeCalls++; return hugeCalls <= 30 ? full(hugeCalls, 300) : full(hugeCalls, 20, null); },
   }));
-  if (hugeCalls === 5 && huge.length === 1500) pass('dover.fetch() clamps at its own DEFAULT_MAX_PAGES (5)');
-  else fail(`dover.fetch() made ${hugeCalls} calls, ${huge.length} jobs`);
-  if (hugeErrors.some((e) => /raise max_pages/.test(e))) pass('dover.fetch() warns to raise max_pages on a real cap stop');
-  else fail(`dover.fetch() cap warning missing: ${JSON.stringify(hugeErrors)}`);
-  if (huge.truncated?.reason === 'page-cap' && huge.truncated?.fetched === 1500) pass('dover.fetch() marks a capped board with jobs.truncated');
-  else fail(`dover.fetch() cap flag: ${JSON.stringify(huge.truncated)}`);
+  if (hugeCalls === 31 && huge.length === 9020 && new Set(huge.map((j) => j.url)).size === 9020 && hugeErrors.length === 0 && !boardTruncation(huge)) {
+    pass('dover.fetch() reads a 9,020-posting board (31 pages, past the old 5-page default and 20-page cap) whole, silently');
+  } else {
+    fail(`dover.fetch() big board: ${hugeCalls} calls, ${huge.length} jobs, errors ${JSON.stringify(hugeErrors)}, t=${JSON.stringify(boardTruncation(huge))}`);
+  }
+  // A server that ignores the offset ends on the repeated page, not a cap.
+  let stuckCalls = 0;
+  const stuck = await dover.fetch(big, { sleep: async () => {}, fetchJson: async () => { stuckCalls++; return full(0, 300); } });
+  if (stuckCalls === 2 && stuck.length === 300 && boardTruncation(stuck)?.reason === 'repeated-page') pass('dover.fetch() ends on a page of already-seen ids (server ignoring offset), reported partial while count says more');
+  else fail(`dover.fetch() repeated page: ${stuckCalls} calls, ${stuck.length} jobs`);
+  // A full page of dropped rows (unpublished) is progress, not "no new ids".
+  let dropCalls = 0;
+  const dropped = await dover.fetch(big, {
+    sleep: async () => {},
+    fetchJson: async () => {
+      dropCalls++;
+      if (dropCalls === 1) return { count: 9999, next: 'x', results: Array.from({ length: 300 }, (_, i) => ({ ...row(`u-${i}`, 'Hidden'), is_published: false })) };
+      return full(1, 5, null);
+    },
+  });
+  if (dropCalls === 2 && dropped.length === 5 && !boardTruncation(dropped)) pass('dover.fetch() walks past a full page of unpublished rows');
+  else fail(`dover.fetch() dropped-row page: ${dropCalls} calls, ${dropped.length} jobs`);
+  // (c) An entry max_pages is an explicit sample: honoured and reported (entry-limit).
+  let limitCalls = 0;
+  const { result: limited, errors: limitErrors } = await captureConsoleErrors(() => dover.fetch({ ...big, max_pages: 3 }, {
+    sleep: async () => {},
+    fetchJson: async () => { limitCalls++; return full(limitCalls, 300); },
+  }));
+  if (limitCalls === 3 && limited.length === 900 && boardTruncation(limited)?.reason === 'entry-limit' && limitErrors.some((e) => /BigCo partly read \(entry-limit/.test(e))) {
+    pass('dover.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+  } else {
+    fail(`dover.fetch() entry max_pages: ${limitCalls} calls, ${limited.length} jobs, t=${JSON.stringify(boardTruncation(limited))}, errors ${JSON.stringify(limitErrors)}`);
+  }
 
   // A short page that is also the last allowed page is a natural end, not a cap.
   let lastCalls = 0;
@@ -240,10 +269,10 @@ try {
   // max_pages: 1 on the entry: the probe's one page is also the entry's last.
   // It is still a probe, so nothing warns and nothing is marked (#7180).
   const { result: probedAtCap, errors: probeAtCapErrors } = await captureConsoleErrors(() => dover.fetch({ ...big, max_pages: 1 }, { maxPages: 1, fetchJson: async () => full(0, 300) }));
-  if (!probeAtCapErrors.some((e) => /raise max_pages/.test(e)) && probedAtCap.truncated === undefined) pass('dover.fetch() warns nothing and marks nothing for a probe on a max_pages: 1 entry');
+  if (probeAtCapErrors.length === 0 && probedAtCap.truncated === undefined) pass('dover.fetch() warns nothing and marks nothing for a probe on a max_pages: 1 entry');
   else fail(`dover.fetch() probe at max_pages: 1: truncated=${JSON.stringify(probedAtCap.truncated)}, errors ${JSON.stringify(probeAtCapErrors)}`);
   const { result: scannedAtCap, errors: scanAtCapErrors } = await captureConsoleErrors(() => dover.fetch({ ...big, max_pages: 1 }, { sleep: async () => {}, fetchJson: async () => full(0, 300) }));
-  if (scanAtCapErrors.some((e) => /raise max_pages/.test(e)) && scannedAtCap.truncated?.reason === 'page-cap') pass('dover.fetch() still warns and marks page-cap for a real scan of a max_pages: 1 entry');
+  if (scanAtCapErrors.some((e) => /partly read \(entry-limit/.test(e)) && scannedAtCap.truncated?.reason === 'entry-limit') pass('dover.fetch() still warns and marks entry-limit for a real scan of a max_pages: 1 entry');
   else fail(`dover.fetch() scan at max_pages: 1: truncated=${JSON.stringify(scannedAtCap.truncated)}, errors ${JSON.stringify(scanAtCapErrors)}`);
 
   // A plain Error has no status, so isRetryableError() treats it as retryable.
@@ -457,13 +486,13 @@ try {
     fail(`dover.fetch() slug pagination: ${JSON.stringify(slugUrls)}, ${slugPaged.length} jobs`);
   }
 
-  // The page cap still marks a capped slug board with jobs.truncated.
+  // An entry max_pages still marks a limited slug board with jobs.truncated.
   let slugHugeCalls = 0;
   const { result: slugHuge } = await captureConsoleErrors(() => dover.fetch({ name: 'BigCo', careers_url: SLUG_URL, max_pages: 2 }, {
     sleep: async () => {},
     fetchJson: async (url) => { if (url === SLUG_LOOKUP) return lookupBody; slugHugeCalls++; return full(slugHugeCalls, 300); },
   }));
-  if (slugHugeCalls === 2 && slugHuge.truncated?.reason === 'page-cap') pass('dover.fetch() keeps the page-cap truncated signal on a slug board');
+  if (slugHugeCalls === 2 && slugHuge.truncated?.reason === 'entry-limit') pass('dover.fetch() keeps the entry-limit truncated signal on a slug board');
   else fail(`dover.fetch() slug cap: ${slugHugeCalls} list calls, ${JSON.stringify(slugHuge.truncated)}`);
 
   // Probe on a slug board: one lookup + one list page, no retries, failure rethrown unwrapped.
@@ -501,6 +530,23 @@ try {
   });
   if (retryCalls === 2 && retried.length === 3) pass('dover.fetch() retries a transient slug lookup failure during a normal scan');
   else fail(`dover.fetch() lookup retry: ${retryCalls} lookups, ${retried.length} jobs`);
+  {
+    // A reshaped later page is a failed page kept partial (malformed-page), not a
+    // board failure that discards the pages already read; an id-less row too deep
+    // to serialize is skipped without rejecting its page.
+    let n = 0;
+    const { result: reshaped } = await captureConsoleErrors(() => dover.fetch(big, { sleep: async () => {}, fetchJson: async () => (n++ === 0 ? full(0, 300) : { results: null }) }));
+    if (reshaped.length === 300 && boardTruncation(reshaped)?.reason === 'malformed-page') pass('dover.fetch() keeps earlier pages when a later page is reshaped (malformed-page)');
+    else fail(`dover.fetch() reshaped later page: ${reshaped.length} jobs, ${JSON.stringify(boardTruncation(reshaped))}`);
+    let deep = {};
+    for (let i = 0; i < 12000; i++) deep = { n: deep };
+    const page = full(0, 5, null);
+    page.results.push({ title: 'deep', nested: deep });
+    let deepErr;
+    const deepJobs = await dover.fetch(big, { sleep: async () => {}, fetchJson: async () => page }).catch((e) => { deepErr = e; return []; });
+    if (!deepErr && deepJobs.length === 5) pass('dover.fetch() skips an unserializable id-less row without rejecting the page');
+    else fail(`dover.fetch() deep id-less row: ${deepErr?.message ?? deepJobs.length}`);
+  }
 } catch (e) {
   fail(`dover provider tests crashed: ${e.stack || e.message}`);
 }

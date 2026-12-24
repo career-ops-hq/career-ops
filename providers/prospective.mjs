@@ -15,22 +15,22 @@
 //   - modern: `div.platform-item` with `itemlist_jobtitle` (an `<a href title>` to the
 //     employer's own posting page, which is used as the job URL) and a `#workplace`
 //     line; the boards checked list every posting on the one page.
-// Each page is bounded by the provider's own page ceiling, whatever the pager says.
+// The walk ends only on proof the list is done (providers/_paginate.mjs): a page
+// whose pager has no link to the next one, or a page with no postings. There is
+// no page count: an entry `max_pages`/`max_jobs` is an explicit, reported sample.
 //
 // A tenant on the employer's own domain (a CNAME onto prospective) is not claimed
 // and not read: only `<tenant>.prospective.ch` hosts are. A page without the
 // `itemlist` container throws; a container with no postings is an empty board;
 // posting markers that yield no row throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, pageRepeats } from './_paginate.mjs';
 
 const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.prospective\.ch$/;
 const NOT_TENANTS = new Set(['www', 'direktlink', 'ohws']);
-const DEFAULT_MAX_PAGES = 30;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 
 /** @param {unknown} raw @returns {string | null} */
@@ -53,12 +53,6 @@ function resolveTenant(entry) {
   const fromCareers = tenantOf(entry?.careers_url);
   if (fromApi && fromCareers && fromApi !== fromCareers) return null;
   return fromApi ?? fromCareers;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /** "Stäfa, Switzerland, Switzerland" -> "Stäfa, Switzerland". @param {string} text */
@@ -92,7 +86,7 @@ const PLACE_MODERN_RE = /<div\b[^>]*\bid="workplace"[^>]*>([\s\S]*?)<\/div>/i;
  * Parse one list page. Exported for unit tests.
  * @param {string} html
  * @param {string} company
- * @returns {{ jobs: import('./_types.js').Job[], markers: number, nextPage: (n: number) => boolean }}
+ * @returns {{ jobs: import('./_types.js').Job[], rows: { url: string | null, html: string }[], markers: number, nextPage: (n: number) => boolean }}
  */
 export function parseListPage(html, company) {
   const source = String(html ?? '');
@@ -104,6 +98,8 @@ export function parseListPage(html, company) {
     if (seq) pagerSeqs.add(Number(seq));
   }
   const jobs = [];
+  /** every vacancy row the page carried, kept or not: the walk's progress is judged on these */
+  const rows = [];
   const windows = source.split(/<div\b[^>]*\bclass="platform-item"[^>]*>/i).slice(1);
   let markers = 0;
   for (const win of windows) {
@@ -124,11 +120,13 @@ export function parseListPage(html, company) {
       url = postingUrl(modern[1], false);
       place = visibleText((PLACE_MODERN_RE.exec(win)?.[1] ?? '').replace(/<img\b[^>]*>/gi, ' '));
     }
+    rows.push({ url, html: win });
     if (!title || !url) continue;
     jobs.push({ title, url, company, location: tidyPlace(place) });
   }
   return {
     jobs,
+    rows,
     markers,
     // Only the pager's own links (class `backfor...`) advertise another page: an employer posting
     // URL elsewhere on the page that happens to carry `seq=2` must not.
@@ -149,35 +147,31 @@ export default {
     const tenant = resolveTenant(entry);
     if (!tenant) throw new Error(`prospective: expected an https <tenant>.prospective.ch careers_url for ${entry?.name ?? 'entry'}`);
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
-
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let capped = false;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    const repeats = pageRepeats();
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const html = await fetchTextWithRetry(ctx, `https://${tenant}.prospective.ch/index.cfm?sprCd=en&wlgo=1&seq=${page}`, { redirect: 'error' });
-      const { jobs: parsed, markers, nextPage } = parseListPage(html, company);
+      const { jobs: parsed, rows, markers, nextPage } = parseListPage(html, company);
       if (markers > 0 && parsed.length === 0) {
         throw new Error(`prospective: page ${page} of ${tenant} has vacancy markers but no row could be parsed — the listing markup changed`);
       }
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
+      // The pager decides: a page with no pager link to the next one is the last.
+      // A page that repeats earlier postings may still link onward, so the page's
+      // own pager position is one of its rows next to every vacancy row it
+      // carried (parsed or not); a source whose pager never ends hits the
+      // helper's reported safety ceiling, not a silent count.
+      // A second copy in a row of pages already served, with the pager still leading on, is a
+      // server looping: the rest cannot be paged to (a partial read, not the end).
+      if (markers > 0 && repeats(rows.map((row) => row.url ?? row.html)) >= 2 && nextPage(page + 1)) {
+        throw Object.assign(new Error(`prospective: page ${page} of ${tenant} repeats pages already read`), { walkReason: 'repeated-page' });
       }
-      // The pager decides: a page with no pager link to the next one is the last. A page that
-      // repeats earlier postings may still link onward; the page ceiling bounds a source that lies.
-      if (markers === 0 || !nextPage(page + 1)) break;
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-    if (capped) {
-      console.warn(`prospective: ${entry?.name || tenant}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      return {
+        items: parsed,
+        rows: markers === 0 ? [] : [{ pagerSeq: page }, ...rows],
+        next: nextPage(page + 1) ? page + 1 : null,
+      };
+    };
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (row) => row.url ?? (row.pagerSeq === undefined ? null : `seq:${row.pagerSeq}`), delayMs: INTER_PAGE_DELAY_MS });
+    return reportWalks(walk.items, 'prospective', entry?.name || tenant, [walk.truncated]);
   },
 };

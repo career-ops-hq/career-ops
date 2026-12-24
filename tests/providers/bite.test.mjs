@@ -146,22 +146,60 @@ await check('pagination advances offset by 100 until a short page', async () => 
   assert.equal(jobs.truncated, undefined);
 });
 
-await check('the provider ceiling stops the walk and marks it truncated; max_pages is capped', async () => {
-  const warn = console.warn;
-  const warned = [];
-  console.warn = (m) => warned.push(String(m));
-  try {
-    const ctx = stubCtx((body) => answer(fullRows(body.offset), 999999));
-    const jobs = await bite.fetch({ ...entry, max_pages: 2 }, ctx);
-    assert.equal(ctx.calls.json.length, 2);
-    assert.equal(jobs.truncated.reason, 'page-cap');
-    assert.ok(warned.some((m) => /raise max_pages/.test(m)));
-    const big = stubCtx((body) => answer(fullRows(body.offset)));
-    await bite.fetch({ ...entry, max_pages: 100000 }, big);
-    assert.equal(big.calls.json.length, 50, 'MAX_PAGES_CAP');
-  } finally {
-    console.warn = warn;
-  }
+// Pagination ends only on proof (providers/_paginate.mjs). The old walk stopped
+// at 10 pages by default (50 at most) and called the rest 'page-cap'.
+const { boardTruncation } = await import('../../lib/board-truncation.mjs');
+const quietErrors = async (fn) => {
+  const err = console.error;
+  const errs = [];
+  console.error = (m) => errs.push(String(m));
+  try { return [await fn(), errs]; } finally { console.error = err; }
+};
+const bigBoard = (n) => stubCtx((body) => answer(Array.from({ length: Math.max(0, Math.min(100, n - body.offset)) }, (_, i) => posting(body.offset + i)), n));
+
+await check('a 15,050-posting listing (151 pages, 3x the old 50-page clamp) is read whole, ending on its short last page', async () => {
+  const ctx = bigBoard(15_050);
+  const [jobs, errs] = await quietErrors(() => bite.fetch(entry, ctx));
+  assert.equal(jobs.length, 15_050);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, 15_050);
+  assert.equal(ctx.calls.json.length, 151);
+  assert.equal(boardTruncation(jobs), null);
+  assert.equal(errs.length, 0);
+});
+
+await check('an entry max_pages is a reported partial read (entry-limit)', async () => {
+  const ctx = bigBoard(15_050);
+  const [jobs, errs] = await quietErrors(() => bite.fetch({ ...entry, max_pages: 2 }, ctx));
+  assert.equal(ctx.calls.json.length, 2);
+  assert.equal(jobs.length, 200);
+  assert.equal(boardTruncation(jobs)?.reason, 'entry-limit');
+  assert.equal(errs.length, 1);
+  assert.match(errs[0], /Acme partly read \(entry-limit/);
+});
+
+await check('a search that ignores offset ends on the page of already-seen ids, reported partial while the total says more remain', async () => {
+  const ctx = stubCtx(() => answer(fullRows(0), 999999));
+  const [jobs] = await quietErrors(() => bite.fetch(entry, ctx));
+  assert.equal(ctx.calls.json.length, 2);
+  assert.equal(jobs.length, 100);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page');
+});
+
+await check('a broken envelope on page two keeps page one and is reported malformed-page, never the end', async () => {
+  const ctx = stubCtx((body) => (body.offset === 0 ? answer(fullRows(0)) : { error: 'x' }));
+  const orig = console.error; console.error = () => {};
+  let jobs;
+  try { jobs = await bite.fetch(entry, ctx); } finally { console.error = orig; }
+  assert.equal(jobs.length, 100);
+  assert.equal(jobs.truncated?.reason, 'malformed-page');
+});
+
+await check('a re-served page of id-less postings ends the walk (stable progress keys), PRRT_kwDOR50T8s7FbQDR', async () => {
+  const idless = fullRows(0).map(({ id, ...p }) => p);
+  const ctx = stubCtx(() => answer(idless, 100000));
+  const jobs = await bite.fetch(entry, ctx);
+  assert.equal(ctx.calls.json.length, 2);
+  assert.equal(jobs.length, 100);
 });
 
 await check('probe: ctx.maxPages issues one search, unmarked, and a rejection propagates unwrapped', async () => {
@@ -176,20 +214,23 @@ await check('probe: ctx.maxPages issues one search, unmarked, and a rejection pr
   await assert.rejects(() => bite.fetch(entry, bad), (e) => e === boom);
 });
 
-await check('a failure on page two keeps page one and marks fetch-error without the max_pages warning', async () => {
+await check('a failure on page two keeps page one and marks fetch-error (reported), with no entry-limit warning', async () => {
   const boom = Object.assign(new Error('gone'), { status: 404 });
   const ctx = stubCtx((body) => { if (body.offset === 0) return answer(fullRows(0)); throw boom; });
   const warn = console.warn;
   const warned = [];
   console.warn = (m) => warned.push(String(m));
   let jobs;
+  let errs;
   try {
-    jobs = await bite.fetch(entry, ctx);
+    [jobs, errs] = await quietErrors(() => bite.fetch(entry, ctx));
   } finally {
     console.warn = warn;
   }
   assert.equal(jobs.length, 100);
   assert.equal(jobs.truncated.reason, 'fetch-error');
-  assert.equal(warned.some((m) => /raise max_pages/.test(m)), false);
+  assert.ok(warned.some((m) => /stopped at page 2: gone/.test(m)));
+  assert.ok(errs.some((m) => /Acme partly read \(fetch-error/.test(m)));
+  assert.equal(errs.some((m) => /entry-limit/.test(m)), false);
   await assert.rejects(() => bite.fetch(entry, stubCtx(() => { throw boom; })), (e) => e === boom);
 });

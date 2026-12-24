@@ -71,7 +71,7 @@ import { ignoredSettings, warnIgnoredSettings } from './lib/scan-settings.mjs';
 import { renameSyncWithRetry, writeFileAtomic } from './tracker-utils.mjs';
 
 import { makeHttpCtx, fetchJson, fetchText, fetchTextHead, fetchTextStream } from './providers/_http.mjs';
-import { createPaceMeter, paceMeterWaitedMs, withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
+import { createPaceMeter, paceMeterWaitedMs, readBoard, withConnectionScope, withAbortScope } from './providers/_connection-scope.mjs';
 import { isResolverFailure, dnsPacingStats } from './providers/_dns-cache.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import greenhouse from './providers/greenhouse.mjs';
@@ -1851,7 +1851,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
       }
       const operation = { active: true };
       const operationPromise = (async () => {
-        const jobs = await provider.fetch(entry, withIdCache(ctx, idCaches, provider));
+        const jobs = await readBoard(() => provider.fetch(entry, withIdCache(ctx, idCaches, provider)));
         if (!operation.active) return;
         await processJobs(jobs, `${seed.vendor}-history`, provider, entry.name, () => operation.active);
       })();
@@ -1878,7 +1878,7 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
         // quarantining prevents queued work from replacing it.
         operationPromise.catch(() => {});
       }
-      }, { signal: controller.signal, paceMeter });
+      }, { signal: controller.signal, paceMeter, deadlineAt: Date.now() + timeoutMs });
     });
   }, () => { if (progress) progress.companiesScanned++; });
 
@@ -1927,9 +1927,12 @@ export function boardScope(source, label, timeoutMs, fn) {
   // fallback work (e.g. processing a deferred board's partial page outside the
   // scope, where it would run uncancelled, #5570).
   const run = () => withTimeout(fn(controller.signal), timeoutMs, label, () => controller.abort(), () => paceMeterWaitedMs(paceMeter));
+  // The deadline rides in the scope with the signal, so a paginated walk can
+  // stop and hand back what it has read before the watchdog discards it.
+  const deadlineAt = Date.now() + timeoutMs;
   return source.singleHost
-    ? withAbortScope(controller.signal, run, paceMeter)
-    : withConnectionScope(run, { signal: controller.signal, paceMeter });
+    ? withAbortScope(controller.signal, run, { deadlineAt, paceMeter })
+    : withConnectionScope(run, { signal: controller.signal, deadlineAt, paceMeter });
 }
 
 export function createKeyedLimiter(limit) {
@@ -2842,7 +2845,7 @@ async function main() {
           // wants; where the provider can list a board cheaply, find that out
           // before downloading every posting body.
           if (typeof source.provider.fetchListing === 'function') {
-            const listing = await source.provider.fetchListing(entry, sourceCtx);
+            const listing = await readBoard(() => source.provider.fetchListing(entry, sourceCtx));
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
               if (!opts.includeUndated) {
                 const undated = undatedInListing(listing, cutoff);
@@ -2856,7 +2859,7 @@ async function main() {
               return;
             }
           }
-          const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
+          const jobs = await readBoard(() => source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter)));
           undoDeadBoard();
           recordBoardResult(deadBoards, name, deadBoard, 200);
           if (emptyBoards) {
@@ -3011,7 +3014,7 @@ async function main() {
         try {
           await boardScope(source, `${name}/${entry.name} (retry)`, COMPANY_TIMEOUT_MS, async (signal) => {
             retrySignal = signal;
-            const jobs = await source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter));
+            const jobs = await readBoard(() => source.provider.fetch(entry, entryFetchCtx(sourceCtx, entry, titleFilter)));
             recordBoardResult(deadBoards, name, boardKey(entry), 200);
             // Where a board deferred by the parallel sweep is actually decided.
             // A board the sweep already admitted is never gated here, and one

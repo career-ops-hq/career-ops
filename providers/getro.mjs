@@ -35,9 +35,11 @@
 // posting sits above that order and does not count). This is a PAGINATION
 // BOUND for efficiency (don't page through thousands of stale jobs); each job
 // still carries `postedAt` (epoch ms) for any downstream freshness handling.
-// The bound default (90d) is deliberately wide. `getro_max_pages` (default
-// 40, hard-capped at 1500) is a safety ceiling independent of the age cutoff;
-// a walk that reaches it with postings left warns, naming the entry.
+// The bound default (90d) is deliberately wide. Apart from that documented
+// bound, the walk ends only on proof the board is done (providers/_paginate.mjs):
+// an empty page, a short page (the API serves at most 20 rows a page), or a page
+// of only already-seen postings. No page count ends it; `max_pages` on the
+// entry is an explicit sample, reported as a partial read.
 // Jobs with no created_at are kept ("missing data = pass", same rule as the
 // location filter).
 //
@@ -49,9 +51,9 @@
 // via the shared fetchJsonWithRetry — a large board runs into the hundreds of
 // pages, so one blip mid-sweep shouldn't truncate the whole run (#2506).
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { aliasLimits, paginate, reportWalks } from './_paginate.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 
 // Getro returns `created_at` as Unix seconds, but older boards have been seen
@@ -71,14 +73,6 @@ function toEpochMs(value) {
 
 const API_BASE = 'https://api.getro.com/api/v2/collections';
 const HITS_PER_PAGE = 20;          // API hard-caps page size at 20
-const DEFAULT_MAX_PAGES = 40;      // safety cap: 40 x 20 = 800 newest jobs/board
-// Ceiling on the per-entry `getro_max_pages` override. Without it a typo'd or
-// hostile portals.yml value (getro_max_pages: 10000) turns one board into
-// 10k sequential API calls against a third party.
-// 1500 x 20 = 30,000 newest jobs/board — headroom for the largest known
-// Getro boards (Insight Partners' portfolio alone runs ~11.5k listings,
-// ~577 pages; Accel-scale boards run higher still).
-const HARD_MAX_PAGES = 1500;
 const DEFAULT_MAX_AGE_DAYS = 90;   // pagination bound only; global filter does the real cut
 
 // Delay between successive pages of one tenant's own pagination loop (not
@@ -86,6 +80,17 @@ const DEFAULT_MAX_AGE_DAYS = 90;   // pagination bound only; global filter does 
 // but a large board is still a long burst of same-host requests without some
 // pacing.
 const INTER_PAGE_DELAY_MS = 250;
+
+/**
+ * A listing's identity for walk progress and in-walk dedup: the API's id when
+ * it gives one, else the whole row (the same url can carry several listings).
+ * @param {any} j
+ * @returns {string}
+ */
+function listingKey(j) {
+  const id = j && typeof j === 'object' ? j.id : undefined;
+  return typeof id === 'string' || typeof id === 'number' ? `id:${id}` : `row:${JSON.stringify(j)}`;
+}
 
 /** Manual override: `entry.getro_collection`, a positive integer or all-digit string. */
 function resolveCollectionOverride(entry) {
@@ -231,29 +236,14 @@ export default {
     const collectionId = await resolveCollectionId(entry, ctx, careersUrl);
     const apiUrl = `${API_BASE}/${collectionId}/search/jobs`;
 
-    const requestedMaxPages = Number.isInteger(entry.getro_max_pages) && entry.getro_max_pages > 0
-      ? Math.min(entry.getro_max_pages, HARD_MAX_PAGES) : DEFAULT_MAX_PAGES;
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const maxPages = Math.min(requestedMaxPages, ctxCap);
-
     const maxAgeDays = Number.isFinite(entry.getro_max_age_days) && entry.getro_max_age_days >= 0
       ? entry.getro_max_age_days : DEFAULT_MAX_AGE_DAYS;
     const cutoffMs = maxAgeDays > 0 ? Date.now() - maxAgeDays * 86_400_000 : 0;
 
-    const out = [];
-    let total = Infinity;
-    // Declared outside the loop so the cap check below can tell a walk that
-    // used every page it was allowed from one that ended on its own: every
-    // `break` leaves `page` below `maxPages`.
-    let page = 0;
-    // Rows the API returned on the last page read, before any is dropped: a
-    // short last page means the board ended there, whatever the cap.
-    let lastPageRows = 0;
-    // Why part of the board went unread, first cause first; null while it is whole.
-    let partialReason = null;
-    for (; page < maxPages && page * HITS_PER_PAGE < total; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
+    /** @type {number | null} */
+    let total = null;
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
       let json;
       try {
         // Retried on transient upstream failures (429/5xx/timeout-abort): this
@@ -274,45 +264,31 @@ export default {
           body: JSON.stringify({ hitsPerPage: HITS_PER_PAGE, page, filters: { page }, query: '' }),
         });
       } catch (err) {
-        // `err` is not guaranteed to be an Error — a promise may reject with
-        // anything, and reading .message off null would throw *inside* the
-        // catch, defeating the graceful-truncate guarantee here.
-        const cause = err instanceof Error ? err.message : String(err);
-        if (page === 0) {
+        if (index === 0) {
           // An unknown collection answers 404. Drop a cached id for this board
           // so the next scan reads the board page again, in case the network
           // moved to a new collection.
-          if (err?.status === 404 && !resolveCollectionOverride(entry)) ctx?.idCache?.delete(cacheKey(careersUrl));
+          if (/** @type {any} */ (err)?.status === 404 && !resolveCollectionOverride(entry)) ctx?.idCache?.delete(cacheKey(careersUrl));
           // The FIRST page failing after retries means the board itself is
           // unreachable, not that it has zero listings — returning [] here
-          // would misreport "dead board" as "0 open roles". Every other
-          // paginating provider in this codebase draws the same line (e.g.
-          // radancy.mjs, phenom.mjs, cryptocurrencyjobs.mjs): fail loudly on
-          // page one, truncate-with-warning on a later page.
-          throw err instanceof Error ? err : new Error(cause);
+          // would misreport "dead board" as "0 open roles". `err` is not
+          // guaranteed to be an Error (a promise may reject with anything).
+          throw err instanceof Error ? err : new Error(String(err));
         }
-        // err.attempts is the real request count: a non-retryable error ends the
-        // retry loop after one attempt. A rejection that is not an object cannot
-        // carry the count, so the warning says it is unknown.
-        const attempts = err?.attempts;
-        const attemptsText = attempts === undefined
-          ? 'an unknown number of attempts'
-          : `${attempts} attempt${attempts === 1 ? '' : 's'}`;
-        const pagesToFetch = Math.min(maxPages, Math.ceil(total / HITS_PER_PAGE));
-        console.error(`⚠️  getro: ${entry.name || collectionId} truncated at page ${page + 1} of ${pagesToFetch} after ${attemptsText} (${out.length} jobs): ${cause}`);
-        partialReason ??= 'fetch-error';
-        break;
+        throw err;
       }
 
-      const results = json?.results || {};
-      const jobs = Array.isArray(results.jobs) ? results.jobs : [];
+      // A response without a results.jobs list is a failed page, never the
+      // board's end: the walker throws it on page 1 and keeps a partial after.
+      const results = json?.results;
+      const jobs = Array.isArray(results?.jobs) ? results.jobs : null;
+      if (!jobs) return { rows: null, items: [], next: null };
       if (typeof results.count === 'number') total = results.count;
-      lastPageRows = jobs.length;
-      if (jobs.length === 0) break;
 
+      const items = [];
       let reachedOld = false;
       for (const j of jobs) {
-        const url = j.url || '';
+        const url = (j && typeof j === 'object' && j.url) || '';
         if (!url) continue;
         // Jobs are newest-first; a dated posting older than the cutoff (and
         // everything after it) is stale. Keep undated jobs (missing = pass).
@@ -327,6 +303,9 @@ export default {
           continue;
         }
         const row = {
+          // A listing's own identity: the same role appears once per location
+          // under one url, and folding those is downstream dedup's job.
+          _key: listingKey(j),
           title: j.title || '',
           url,
           // Portfolio jobs belong to the portfolio company, not the fund —
@@ -341,31 +320,40 @@ export default {
         };
         const salary = getroSalary(j);
         if (salary) row.salary = salary;
-        out.push(row);
+        items.push(row);
       }
-      // Once we've crossed the age cutoff, all later pages are older still.
-      if (reachedOld) break;
+      return {
+        // Progress counts every row the API returned, kept or dropped.
+        rows: jobs,
+        items,
+        // A short page is the last one, whatever the count says.
+        next: jobs.length < HITS_PER_PAGE ? null : page + 1,
+        total,
+        // Once we've crossed the age cutoff, all later pages are older still:
+        // the documented newest-first bound, a deliberate end, not a partial read.
+        ...(reachedOld ? { end: 'age-cutoff' } : {}),
+      };
+    };
+
+    // `getro_max_pages`, this provider's older spelling of `max_pages`, stays an
+    // explicit sample the walker reports (entry-limit), never a silent cap.
+    const walk = await paginate(ctx, aliasLimits(entry, { pages: entry.getro_max_pages }), { start: 0, fetchPage, idOf: (row) => row._key, rowId: (/** @type {any} */ j) => j?.id, delayMs: INTER_PAGE_DELAY_MS });
+    if (walk.error) {
+      const err = /** @type {any} */ (walk.error);
+      // err.attempts is the real request count: a non-retryable error ends the
+      // retry loop after one attempt. A rejection that is not an object cannot
+      // carry the count, so the warning says it is unknown.
+      const cause = err instanceof Error ? err.message : String(err);
+      const attempts = err?.attempts;
+      const attemptsText = attempts === undefined
+        ? 'an unknown number of attempts'
+        : `${attempts} attempt${attempts === 1 ? '' : 's'}`;
+      const of = total !== null ? ` of ${Math.ceil(total / HITS_PER_PAGE)}` : '';
+      console.error(`⚠️  getro: ${entry.name || collectionId} truncated at page ${walk.pages + 1}${of} after ${attemptsText} (${walk.items.length} jobs): ${cause}`);
     }
-    // The page cap ended the walk while the board still had postings left, so
-    // the list is partial: every allowed page was read, the last one was full,
-    // and the board's count (when it gives one) says more remain. Only the
-    // entry's own cap warns: when a ctx.maxPages cut (a health probe) is at or
-    // below it, the probe is what stopped the walk, and that is not something
-    // to raise on the entry.
-    if (page >= maxPages && lastPageRows >= HITS_PER_PAGE && page * HITS_PER_PAGE < total
-        && requestedMaxPages < ctxCap) {
-      const of = Number.isFinite(total) ? ` of ${total}` : '';
-      // At the hard ceiling a higher getro_max_pages is clamped back to it, so
-      // raising the entry's value would read nothing more: say so instead.
-      const advice = requestedMaxPages >= HARD_MAX_PAGES
-        ? `the ${HARD_MAX_PAGES}-page hard cap, so raising getro_max_pages reads no more`
-        : 'raise getro_max_pages on this entry for more';
-      console.error(`⚠️  getro: ${entry.name || collectionId} truncated at getro_max_pages=${maxPages} (${out.length}${of} jobs) — ${advice}`);
-      partialReason ??= 'page-cap';
-    }
+    const out = walk.items.map(({ _key, ...row }) => row);
     // A partly read board says so in the return value, so scan.mjs logs it
     // `partial` instead of `reachable` (lib/board-truncation.mjs).
-    if (partialReason) markTruncated(out, partialReason, { fetched: out.length });
-    return out;
+    return reportWalks(out, 'getro', entry.name || String(collectionId), [walk.truncated]);
   },
 };

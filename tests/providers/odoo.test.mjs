@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — odoo');
 
@@ -135,7 +136,9 @@ const makeCtx = (pages, log = []) => ({
   log.length = 0;
   const skip = new Map([[U, page([card('/jobs/a-1', 'A')], 2)], [`${U}/page/2`, page([card('/jobs/a-1', 'A')], 3)], [`${U}/page/3`, page([card('/jobs/c-3', 'C')])]]);
   const three = await odoo.fetch(entry, makeCtx(skip, log));
-  check(three.length === 2 && log.length === 3 && !three.truncated, 'a duplicate-only page that links to the next page does not end the walk');
+  // Odoo's pager is the proof of progress: a page repeating earlier postings
+  // that still links onward is followed (PRRT_kwDOR50T8s7FbTDo).
+  check(three.length === 2 && log.length === 3 && !three.truncated, 'a duplicate-only page that links onward is followed to the next page (the pager is the proof)');
 }
 {
   const log = [];
@@ -143,30 +146,39 @@ const makeCtx = (pages, log = []) => ({
     fetchText: async (url) => { log.push(url); const n = Number(/\/page\/(\d+)/.exec(url)?.[1] ?? 1); return page([card(`/jobs/job-${n}`.replace(/$/, `-${n}`), `Job ${n}`)], n + 1); },
     sleep: async () => {},
   };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let three, huge, afterThree;
+  const err = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let three;
   try {
     three = await odoo.fetch({ ...entry, max_pages: 3 }, endless);
-    afterThree = log.length;
-    log.length = 0;
-    huge = await odoo.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally { console.warn = warn; }
-  check(afterThree === 3 && three.length === 3, 'entry max_pages stops the walk');
-  check(three.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 100 && huge.length === 100, 'max_pages is clamped to the hard ceiling (100)');
+  } finally { console.error = err; }
+  check(log.length === 3 && three.length === 3, 'entry max_pages stops the walk');
+  check(boardTruncation(three)?.reason === 'entry-limit' && warned.some((m) => /max_pages/.test(m)), 'an entry max_pages is reported as an entry-limit partial read');
   log.length = 0;
   const probe = await odoo.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+  check(log.length === 1 && probe.length === 1 && !boardTruncation(probe), 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+}
+{
+  // no page cap: a 450-page board (old default 30, hard cap 100) is read whole to its last page
+  const log = [];
+  const LAST = 450;
+  const ctx = {
+    fetchText: async (url) => { log.push(url); const n = Number(/\/page\/(\d+)/.exec(url)?.[1] ?? 1); return page([card(`/jobs/a-${n}`, `A ${n}`), card(`/jobs/b-${n}`, `B ${n}`)], n < LAST ? n + 1 : undefined); },
+    sleep: async () => {},
+  };
+  const err = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let big;
+  try { big = await odoo.fetch(entry, ctx); } finally { console.error = err; }
+  check(big.length === 900 && new Set(big.map((j) => j.url)).size === 900 && log.length === LAST && warned.length === 0 && !boardTruncation(big), 'a 450-page board (900 postings) is read whole, ending on the page with no link onward');
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let err;
+  const errLog = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let jobs;
   try {
-    await odoo.fetch(entry, { fetchText: async (url) => { if (url.includes('/page/2')) throw boom; return page([card('/jobs/a-1', 'A')], 2); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
-  err = undefined;
+    jobs = await odoo.fetch(entry, { fetchText: async (url) => { if (url.includes('/page/2')) throw boom; return page([card('/jobs/a-1', 'A')], 2); }, sleep: async () => {} });
+  } finally { console.error = errLog; }
+  check(jobs.length === 1 && boardTruncation(jobs)?.reason === 'fetch-error' && warned.some((m) => /partly read \(fetch-error/.test(m)), 'a failing later page keeps page 1, reported partly read (fetch-error)');
+  let err;
   try { await odoo.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');
 }

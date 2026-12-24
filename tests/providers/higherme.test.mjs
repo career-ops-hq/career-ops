@@ -2,6 +2,7 @@
 // Fixtures are small and fictional; the payload shape is what the public
 // `api.higherme.com/classic/jobs` endpoint answers (checked live 2026-12-09).
 import { pass, fail, ROOT } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -15,10 +16,11 @@ const row = (id, over = {}) => ({
 });
 const page = (rows, lastPage = 1) => ({ data: rows, meta: { current_page: 1, last_page: lastPage, total: rows.length } });
 const quiet = async (fn) => {
-  const warn = console.warn;
+  const { warn, error } = console;
   const warnings = [];
   console.warn = (m) => warnings.push(String(m));
-  try { return { value: await fn(), warnings }; } finally { console.warn = warn; }
+  console.error = (m) => warnings.push(String(m));
+  try { return { value: await fn(), warnings }; } finally { console.warn = warn; console.error = error; }
 };
 
 try {
@@ -101,14 +103,39 @@ try {
   try { parseHigherMePage({ nope: 1 }, 'a', 'X'); } catch (e) { bad = e; }
   check(bad && bad.message.includes('got: [nope]'), 'the error names the keys it got');
 
-  // pagination: own cap, ctx.maxPages, short page, transient failure
+  // pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // no page cap (the old default stopped at 20 pages = 2,000 postings).
   {
     const full = (start) => Array.from({ length: 100 }, (_, i) => row(start + i));
     let n = 0;
     const many = { sleep: async () => {}, fetchJson: async () => { n++; return page(full(n * 1000), 9999); } };
+
+    // A 6,000-posting brand (3x the old 20-page default) is read whole and ends
+    // on its meta.last_page, a full page: the live API answers HTTP 403 for a
+    // page past last_page, so asking for it would turn a whole read into a failed one.
+    const big = (TOTAL) => ({ sleep: async () => {}, fetchJson: async (u) => {
+      n++;
+      const pg = Number(new URL(u).searchParams.get('page'));
+      if (pg > TOTAL / 100) throw Object.assign(new Error('HTTP 403'), { status: 403 });
+      const from = (pg - 1) * 100;
+      return { data: Array.from({ length: Math.max(0, Math.min(100, TOTAL - from)) }, (_, i) => row(from + i)), meta: { current_page: pg, last_page: TOTAL / 100, total: TOTAL } };
+    } });
+    n = 0;
+    const whole = await quiet(() => p.fetch({ name: 'Big', careers_url: 'https://app.higherme.com/careers/acme' }, big(6000)));
+    check(whole.value.length === 6000 && new Set(whole.value.map((j) => j.url)).size === 6000 && n === 60 && whole.warnings.length === 0 && !boardTruncation(whole.value),
+      `a 6,000-posting brand is read whole (${whole.value.length} jobs, ${n} requests), unreported`);
+
+    // A page of only unpublished rows is progress, not the end of the board.
+    n = 0;
+    const hidden = { sleep: async () => {}, fetchJson: async () => { n++; return n === 1 ? page(Array.from({ length: 100 }, (_, i) => row(i, { attributes: { status: 'draft' } })), 9) : n === 2 ? page([row(7000)], 9) : page([], 9); } };
+    const h = await p.fetch({ name: 'X', careers_url: 'https://app.higherme.com/careers/acme' }, hidden);
+    check(h.length === 1 && n === 2, 'a page of only skipped (unpublished) rows does not end the walk');
+
+    // An entry max_pages is an explicit sample: honoured, and reported partial (entry-limit).
+    n = 0;
     const { value, warnings } = await quiet(() => p.fetch({ name: 'X', careers_url: 'https://app.higherme.com/careers/acme', max_pages: 3 }, many));
-    check(n === 3 && value.length === 300, 'max_pages stops the walk although the source reports more pages');
-    check(value.truncated?.reason === 'page-cap' && warnings.some((w) => w.includes('raise max_pages')), 'the cap marks the board truncated and warns');
+    check(n === 3 && value.length === 300, 'an entry max_pages stops the walk although the source has more');
+    check(boardTruncation(value)?.reason === 'entry-limit' && warnings.some((w) => /X partly read \(entry-limit/.test(w)), 'the entry limit is reported partial (entry-limit), never silent');
 
     n = 0;
     const probe = await quiet(() => p.fetch({ name: 'X', careers_url: 'https://app.higherme.com/careers/acme' }, { ...many, maxPages: 1 }));
@@ -122,7 +149,7 @@ try {
     n = 0;
     const flaky = { sleep: async () => {}, fetchJson: async () => { n++; if (n === 1) return page(full(0), 5); const e = new Error('HTTP 500'); e.status = 500; throw e; } };
     const f = await quiet(() => p.fetch({ name: 'X', careers_url: 'https://app.higherme.com/careers/acme' }, flaky));
-    check(f.value.length === 100 && f.value.truncated?.reason === 'fetch-error' && !f.warnings.some((w) => w.includes('raise max_pages')), 'a failing page 2 keeps page 1 and does not warn "raise max_pages"');
+    check(f.value.length === 100 && boardTruncation(f.value)?.reason === 'fetch-error' && !f.warnings.some((w) => w.includes('raise max_pages')), 'a failing page 2 keeps page 1, reported partial (fetch-error)');
 
     const boom = new Error('HTTP 503');
     boom.status = 503;

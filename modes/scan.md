@@ -402,15 +402,17 @@ It **filters**, exactly like `--posted-after` does — same semantics as
 The bound is also passed to providers as an **early-stop hint** — whichever
 lower bound ends up in effect, so `--posted-after` unlocks this too. Providers
 that return postings newest-first (currently `providers/workday.mjs`) can stop paginating
-once a page's oldest dated posting is past that bound instead of grinding to
-their `max_pages` cap.
+once a page's oldest dated posting is more than **two days** older than that
+bound, instead of walking on to the board's own end. The two-day margin covers
+the day-to-day jitter in Workday's newest-first order, so a page whose oldest
+posting is only one day past the bound still leads to the next page. The date
+filter itself is exact; only the paging stop has the margin.
 
-How much that saves depends on how far the cap sits beyond the window. One
-measured run against an ~18,000-posting Workday tenant at `max_pages: 300`:
-172s fetching 6,000 postings to the cap, versus 140s fetching 4,880 with
-`--since 3`. The saving grows with the gap — the same entry at its previous
-`max_pages: 700` would have paged nearly three times as deep for the same
-result.
+How much that saves depends on how far the board runs past the window. One
+measured run against an ~18,000-posting Workday tenant, then read to a 300-page
+cap: 172s fetching 6,000 postings, versus 140s fetching 4,880 with `--since 3`.
+The saving grows with the board: a walk to the board's own end pages far
+deeper for the same result.
 
 Bounds combine the way you would expect: `--posted-after`, `--since`, and the
 config-level `max_posting_age_days` all set lower bounds, they AND together, and
@@ -420,8 +422,10 @@ accept is still unfetched. Undated postings are the one exception — see below.
 
 Notes:
 
-- **Off by default.** Pagination depth is otherwise configured per-entry with
-  `max_pages` in `portals.yml`, so a default window would silently shorten every
+- **Off by default.** Without a window no board stops on a date (Workday
+  boards can still stop early on known postings, see below; an
+  entry `max_pages` / `max_jobs` in `portals.yml` is only an explicit sample,
+  reported as a partial read), so a default window would silently shorten every
   existing config. (`scan-ats-full.mjs` *does* default `--since` to 3 days — it
   has no per-entry depth setting to respect.)
 - **`max_posting_age_days` alone does not enable early stopping.** It constrains
@@ -443,6 +447,13 @@ Notes:
 - A window of 30 days or more effectively never triggers the early stop:
   Workday's age labels top out at an unbounded "30+ Days Ago" bucket, which is
   deliberately never read as an unambiguous age.
+
+**Workday boards also stop early without a window.** Once a board has been read
+to its end, later scans stop at the postings that full read covered. Each board
+is still read in full on its own day of a seven-day rotation
+(`scan_history.full_read_every_days` in `portals.yml` changes the interval), and
+`node scan.mjs --full-read` reads every board in full now. The run summary
+counts the boards read incrementally.
 
 Rule of thumb: set `--since` a little wider than your scan interval. Scanning
 weekly, `--since 10` keeps a margin for a skipped run.

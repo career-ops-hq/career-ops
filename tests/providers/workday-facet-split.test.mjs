@@ -300,10 +300,14 @@ try {
     .join('&');
 
   // Distinct postings per (tag, offset), so a page that is actually fetched is
-  // distinguishable from one that is not.
+  // distinguishable from one that is not. Past the 2,000 offset ceiling the
+  // CXS backend repeats from the start (#3310), and the fake does the same:
+  // the walk ends there on 'no-new-ids' (providers/_paginate.mjs), never on
+  // the reported total.
+  const CEILING = 2000;
   const postings = (tag, offset, n = 20) => Array.from({ length: n }, (_, i) => ({
-    title: `${tag} job ${offset + i}`,
-    externalPath: `/job/city/${tag}-${offset + i}`,
+    title: `${tag} job ${(offset % CEILING) + i}`,
+    externalPath: `/job/city/${tag}-${(offset % CEILING) + i}`,
     postedOn: 'Posted Today',
   }));
 
@@ -341,11 +345,13 @@ try {
   // reachable, so the split has to be ADDITIVE. An earlier version skipped the
   // unfaceted crawl on detecting the clamp and returned 917 of 8,423 postings
   // on a live tenant — fewer than doing nothing at all.
+  // 100 pages to the ceiling, plus the page at offset 2000 that repeats
+  // offset 0 and so proves the clamp ended the walk.
   const unfacetedPages = calls.filter((c) => c.key === '').length;
-  if (unfacetedPages === 100) {
+  if (unfacetedPages === 101) {
     pass('workday.fetch() still paginates the clamped query to the ceiling — the split adds to that floor, never replaces it');
   } else {
-    fail(`clamped tenant fetched ${unfacetedPages} unfaceted pages, expected 100 (the ceiling)`);
+    fail(`clamped tenant fetched ${unfacetedPages} unfaceted pages, expected 101 (the ceiling + the repeated page)`);
   }
 
   if (clampedJobs.length === 2040) {
@@ -391,7 +397,7 @@ try {
     nestedCalls.push(key);
     const res = NESTED[key];
     if (!res) throw new Error(`unexpected slice ${JSON.stringify(key)}`);
-    return { total: res.total, facets: res.facets, jobPostings: postings(res.tag, body.offset) };
+    return { total: res.total, facets: res.facets, jobPostings: postings(res.tag, body.offset, body.offset < res.total ? 20 : 0) };
   }, { includeUndated: true }))).then((r) => r.result);
 
   if (nestedCalls.includes('jobFamily=a&timeType=p') && nestedCalls.includes('jobFamily=a&timeType=f')) {
@@ -425,7 +431,7 @@ try {
     disjCalls.push(key);
     const res = DISJ[key];
     if (!res) throw new Error(`unexpected slice ${JSON.stringify(key)}`);
-    return { total: res.total, facets: res.facets, jobPostings: postings(res.tag, body.offset) };
+    return { total: res.total, facets: res.facets, jobPostings: postings(res.tag, body.offset, body.offset < res.total ? 20 : 0) };
   }, { includeUndated: true }))).then((r) => r.result);
   if (!disjCalls.some((k) => k.includes('timeType')) && disjJobs.workdayTruncated === undefined) {
     pass('workday.fetch() does not read a slice\'s own (disjunctive) facet counts as a clamp');
@@ -450,7 +456,7 @@ try {
     return {
       total: 20,
       facets: [{ facetParameter: `f${depth}`, values: [{ id: 'x', count: 2600 }, { id: 'y', count: 2600 }] }],
-      jobPostings: postings(`d${depth}`, body.offset),
+      jobPostings: postings(`d${depth}`, body.offset, body.offset < 20 ? 20 : 0),
     };
   }, { includeUndated: true })));
 
@@ -468,12 +474,18 @@ try {
 
   // A pathological facet fan-out must not be able to spend a whole sweep on one
   // tenant: the live DSG board splits into 24 values whose dominant slice stays
-  // clamped at every level, so the page budget is the only thing bounding it.
+  // clamped at every level. There is no page budget any more (it was a
+  // multiple of the removed 100-page default); the bound is structural: at
+  // most MAX_SPLIT_SLICES (100) slice queries plus the root, and each query
+  // ends at the offset clamp (100 pages + the repeated page at offset 2000).
+  // In a real run the 240 s soft time budget (WORKDAY_SOFT_BUDGET_MS) stops it
+  // far sooner; this fake has no clock cost, so the count bound is what shows.
+  const FANOUT_BOUND = (100 + 1) * (CEILING / 20 + 1);
   let budgetCalls = 0;
   const { result: budgetJobs } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (_url, opts) => {
     const body = JSON.parse(opts.body);
     budgetCalls++;
-    if (budgetCalls > 2000) throw new Error('page budget not enforced');
+    if (budgetCalls > FANOUT_BOUND) throw new Error('facet fan-out not bounded');
     const depth = Object.keys(body.appliedFacets || {}).length;
     return {
       total: 2000,
@@ -484,20 +496,18 @@ try {
       jobPostings: postings(`b${depth}`, body.offset),
     };
   }, { includeUndated: true })));
-  // max_pages (100) * SPLIT_PAGE_BUDGET_FACTOR (5), plus the page-0 of the
-  // slice that discovers the budget is gone.
-  if (budgetCalls <= 501) {
-    pass('workday.fetch() caps total pages per tenant so one pathological board cannot eat a sweep');
+  if (budgetCalls <= FANOUT_BOUND) {
+    pass(`workday.fetch() bounds a pathological fan-out by slices x the offset clamp (${budgetCalls} <= ${FANOUT_BOUND} requests), not by a page budget`);
   } else {
-    fail(`clamped fan-out spent ${budgetCalls} requests, expected <= 501`);
+    fail(`clamped fan-out spent ${budgetCalls} requests, expected <= ${FANOUT_BOUND}`);
   }
 
-  // The page budget is a fixed resource, exhausted identically on a repeat
+  // The slice bound is a fixed resource, exhausted identically on a repeat
   // run — a sequential retry would just spend it again for the same result.
   if (budgetJobs.workdayTruncated === STRUCTURAL) {
-    pass(`workday.fetch() tags jobs.workdayTruncated='${STRUCTURAL}' when the tenant page budget runs out`);
+    pass(`workday.fetch() tags jobs.workdayTruncated='${STRUCTURAL}' when the split runs out of slices`);
   } else {
-    fail(`a board that exhausted its page budget should tag jobs.workdayTruncated='${STRUCTURAL}', got ${budgetJobs.workdayTruncated}`);
+    fail(`a board that exhausted its slice bound should tag jobs.workdayTruncated='${STRUCTURAL}', got ${budgetJobs.workdayTruncated}`);
   }
 
 
@@ -539,8 +549,9 @@ try {
     fail(`a split whose slice hit fetch-error should tag jobs.workdayTruncated='${TRANSIENT}', got ${dyingJobs.workdayTruncated}`);
   }
 
-  // 'cap' is the same shape of partial result: the slice stopped at max_pages
-  // with pages it never fetched, so the board is not fully covered either.
+  // An offset window on an UNCLAMPED slice is the same shape of partial
+  // result: the slice repeats past offset 2000 but its facets prove nothing,
+  // so it cannot be split further and its tail is never fetched.
   const { result: cappedJobs } = await captureConsoleErrors(() => workday.fetch(ENTRY, mkCtx(async (_url, opts) => {
     const body = JSON.parse(opts.body);
     const key = sliceKey(body.appliedFacets);
@@ -551,16 +562,16 @@ try {
         jobPostings: postings('unfaceted', body.offset),
       };
     }
-    // Slice 'a' has more pages than max_pages (100 * 20 = 2000) allows, and its
-    // facets prove nothing — it stops at the cap, not at the offset clamp.
+    // Slice 'a' claims 4000 postings but, like every CXS query, repeats past
+    // offset 2000, and its facets prove nothing: it ends on the window.
     if (key === 'jobFamily=a') return { total: 4000, facets: [], jobPostings: postings('a', body.offset) };
     return { total: 20, facets: [], jobPostings: body.offset === 0 ? postings('b', 0) : [] };
   }, { includeUndated: true })));
 
   if (cappedJobs.workdayTruncated === STRUCTURAL) {
-    pass(`workday.fetch() tags jobs.workdayTruncated='${STRUCTURAL}' when a slice stopped at the page cap with pages left`);
+    pass(`workday.fetch() tags jobs.workdayTruncated='${STRUCTURAL}' when a slice stopped at an offset window it cannot split`);
   } else {
-    fail(`a split whose slice hit the page cap should tag jobs.workdayTruncated='${STRUCTURAL}', got ${cappedJobs.workdayTruncated}`);
+    fail(`a split whose slice hit an unsplittable offset window should tag jobs.workdayTruncated='${STRUCTURAL}', got ${cappedJobs.workdayTruncated}`);
   }
 
   // A slice whose PAGE 0 dies is the dangerous shape: runQuery()'s first fetch

@@ -21,18 +21,19 @@
 // link can occur outside the card list (menus), so rows are merged by path. The
 // publication date is not read: older versions print it as dd/mm/yyyy or mm/dd/yyyy
 // by locale. A further page is requested only when the page links to
-// `/jobs/page/<n+1>` (Odoo's own pager), always bounded by the provider's page ceiling.
+// `/jobs/page/<n+1>` (Odoo's own pager). The walk ends only on proof the board is
+// done (providers/_paginate.mjs): no link onward, or an empty page. A page that
+// repeats postings but links onward is followed (the pager is the proof). An entry
+// `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
 //
 // A page with no Odoo recruitment container throws; a container with no postings
 // is an empty board; posting links that yield no card throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, pageRepeats } from './_paginate.mjs';
 
 const TENANT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.odoo\.com$/;
-const DEFAULT_MAX_PAGES = 30;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 const MARKER_RE = /o_website_hr_recruitment|oe_website_jobs/;
 const LINK_RE = /<a\b[^>]*\bhref="(\/jobs\/(?:detail\/)?[^"\/?#\s]+-\d+)(?:\?[^"]*)?"[^>]*>/gi;
@@ -66,12 +67,6 @@ function vendorHost(entry) {
   if (a && c && a !== c) return null;
   const h = a ?? c;
   return h && TENANT_HOST_RE.test(h) ? h : null;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -118,7 +113,7 @@ export function parseListPage(html, host, company) {
   // `links` counts every matched posting anchor, including one skipped above for having no
   // closing `</a>`: a page whose only posting link is unclosed must read as a markup change
   // (links > 0, no cards), not as an empty board.
-  return { jobs, links: new Set(anchors.map((a) => a.path)).size, hasPage: (n) => new RegExp(`href="/jobs/page/${n}(?:[?"#])`).test(source) };
+  return { jobs, paths: [...new Set(anchors.map((a) => a.path))], links: new Set(anchors.map((a) => a.path)).size, hasPage: (n) => new RegExp(`href="/jobs/page/${n}(?:[?"#])`).test(source) };
 }
 
 /** @type {Provider} */
@@ -136,36 +131,32 @@ export default {
       throw new Error(`odoo: careers_url must be a public named https host (no credentials, port, IP address or local name) for ${entry?.name ?? 'entry'}`);
     }
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
-
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let capped = false;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = `https://${host}/jobs${page > 1 ? `/page/${page}` : ''}`;
-      const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      const { jobs: parsed, links, hasPage } = parseListPage(html, host, company);
-      if (links > 0 && parsed.length === 0) {
-        throw new Error(`odoo: ${url} links to postings but no card could be parsed — the listing markup changed`);
-      }
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // Odoo's own pager decides: a page repeating earlier postings may still link onward. The
-      // page ceiling bounds a source that links forever.
-      if (!hasPage(page + 1)) break;
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-    if (capped) {
-      console.warn(`odoo: ${entry?.name || host}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    const repeats = pageRepeats();
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      // Odoo's own pager is the proof of progress: a page that repeats earlier
+      // postings but links onward is still followed, so a row is keyed by its
+      // page as well as its posting path. A pager that never ends meets the
+      // shared safety ceiling.
+      rowId: (/** @type {{ page: number, path: string }} */ row) => `${row.page}:${row.path}`,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const url = `https://${host}/jobs${page > 1 ? `/page/${page}` : ''}`;
+        const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
+        const { jobs: parsed, paths, links, hasPage } = parseListPage(html, host, company);
+        if (links > 0 && parsed.length === 0) {
+          throw new Error(`odoo: ${url} links to postings but no card could be parsed — the listing markup changed`);
+        }
+        // Odoo's own pager decides whether there is a next page. A second copy in
+        // a row of pages already served, while the pager still leads on, is a server
+        // looping, so the rest cannot be paged to: a partial read, not the end.
+        if (repeats(paths) >= 2 && hasPage(page + 1)) {
+          throw Object.assign(new Error(`odoo: ${url} repeats pages already read`), { walkReason: 'repeated-page' });
+        }
+        return { rows: paths.map((path) => ({ page, path })), items: parsed, next: hasPage(page + 1) ? page + 1 : null };
+      },
+    });
+    return reportWalks(walk.items, 'odoo', entry?.name || host, [walk.truncated]);
   },
 };

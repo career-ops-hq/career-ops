@@ -12,13 +12,15 @@
 // cheap title/location filters, so a 10k-tenant sweep pays detail-page
 // requests for real candidates only, never for noise.
 
-import { BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { closesAtIso } from '../lib/posting-close.mjs';
+import { paginate, reportWalks, malformedPage } from './_paginate.mjs';
 
-// ~20 postings/page → 30 pages covers 600 postings; tenants bigger than that
-// are rare on iCIMS and a reverse scan only needs the fresh slice anyway.
-const ICIMS_MAX_PAGES = 30;
+// Pagination ends only on proof the board is done (providers/_paginate.mjs):
+// an empty page, or a page of postings already seen (some tenants serve the
+// last real page again for an out-of-range pr). There is no page cap: a
+// 30-page cap (~600 postings) used to cut every bigger tenant.
 // Same per-tenant courtesy delay as workday.mjs — only multi-page tenants pay it.
 const INTER_PAGE_DELAY_MS = 250;
 
@@ -134,20 +136,22 @@ export function movedIcimsOrigin(origin, location) {
   return to.origin;
 }
 
+/** A first-page redirect to a moved tenant: fetchPortal re-walks the new host. */
+class MovedTenant extends Error {
+  /** @param {string} origin */
+  constructor(origin) { super(`icims: tenant moved to ${origin}`); this.origin = origin; }
+}
+
+/** A link to one posting (/jobs/{id}/{slug}/job), inside a card or not. */
+const POSTING_LINK_RE = /href="[^"]*\/jobs\/\d+\/[^"/]+\/job/;
+
 /**
  * Walk one host's search pages for `entry`. Split out of fetch() so a
  * fallback host runs exactly the same pagination and truncation rules.
  */
 async function fetchPortal(origin, entry, ctx, hops = 0) {
-  const all = [];
-  let prevFirstUrl = null;
-  // Distinguishes "walked the whole board" from "stopped at the page cap".
-  // Exhausting the cap silently would drop every later posting and look
-  // identical to a complete board — the same failure mode the Workday
-  // truncation tag exists to prevent.
-  let reachedEnd = false;
-  for (let pageNum = 0; pageNum < ICIMS_MAX_PAGES; pageNum++) {
-    if (pageNum > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+  /** @param {number} pageNum */
+  const fetchPage = async (pageNum) => {
     let html;
     try {
       // redirect:'manual' on the first page only: it never follows, like
@@ -160,7 +164,7 @@ async function fetchPortal(origin, entry, ctx, hops = 0) {
       if (pageNum === 0 && typeof status === 'number' && status >= 300 && status < 400) {
         const location = /** @type {any} */ (err).location;
         const moved = movedIcimsOrigin(origin, location);
-        if (moved && hops < MAX_MOVED_HOPS) return fetchPortal(moved, entry, ctx, hops + 1);
+        if (moved && hops < MAX_MOVED_HOPS) throw new MovedTenant(moved);
         // Another move past the cap: the board may well be live further on, so
         // no status. A 404 here would count as a dead-board miss.
         if (moved) throw new Error(`icims: more than ${MAX_MOVED_HOPS} moved-host redirect (${status} -> ${location}) — board not checked`);
@@ -179,15 +183,34 @@ async function fetchPortal(origin, entry, ctx, hops = 0) {
       if (err && typeof err === 'object') err.firstPage = pageNum === 0;
       throw err;
     }
-    const pageJobs = parseIcimsSearchPage(html, origin, entry.name);
-    if (pageJobs.length === 0) { reachedEnd = true; break; } // past the last page
-    // Some tenants serve the last real page again for an out-of-range pr
-    // instead of an empty one — a repeated first URL means we're looping.
-    if (pageJobs[0].url === prevFirstUrl) { reachedEnd = true; break; }
-    prevFirstUrl = pageJobs[0].url;
-    all.push(...pageJobs);
+    // Progress follows every posting card the page returned (by its /jobs/{id}/
+    // href), not only the ones parseIcimsSearchPage kept, so a page of dropped
+    // cards (off-origin, title-less) is not read as the end of the board.
+    // No reliable page size or total on the search page, so every page has a
+    // next one; the walk ends on an empty page or a page of seen postings.
+    const rows = String(html).split('iCIMS_JobCardItem').slice(1);
+    // Posting links with no card around them: the card markup changed, so the
+    // page could not be read. It is not an empty board, nor the end of one.
+    if (rows.length === 0 && POSTING_LINK_RE.test(String(html))) {
+      throw malformedPage(`icims: ${searchUrl(origin, pageNum)} links to postings but has no job cards — the listing markup changed`);
+    }
+    return { rows, items: parseIcimsSearchPage(html, origin, entry.name), next: pageNum + 1 };
+  };
+  let walk;
+  try {
+    walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {string} */ card) => card.match(/href="[^"]*\/jobs\/(\d+)\/[^"/]+\/job/)?.[1],
+    });
+  } catch (err) {
+    if (err instanceof MovedTenant) return fetchPortal(err.origin, entry, ctx, hops + 1);
+    throw err;
   }
-  if (!reachedEnd) all.icimsTruncated = true;
+  const all = reportWalks(walk.items, 'icims', entry.name, [walk.truncated]);
+  // scan-ats-full.mjs reads this legacy tag (boardGateDecision admits a cut
+  // board ungated, and counts it); it mirrors the canonical jobs.truncated set
+  // above, from the same walk.
+  if (walk.truncated) /** @type {any} */ (all).icimsTruncated = walk.truncated.reason;
   return all;
 }
 

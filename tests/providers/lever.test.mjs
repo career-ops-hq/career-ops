@@ -558,6 +558,78 @@ try {
     fail(`lever.fetch() London remote = location: ${JSON.stringify(locRows[5]?.location)}, locations: ${JSON.stringify(locRows[5]?.locations)}`);
   }
 
+  // Paged fallback (a board too large for one response) ends only on proof of
+  // the board's end (providers/_paginate.mjs). It used to stop at 30 pages
+  // (3,000 postings), a 120-request budget and a 64 MiB byte bound.
+  {
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const tooLarge = () => Object.assign(new Error('HTTP body exceeded maxBytes'), { code: 'response_too_large' });
+    const warns = [];
+    const origErr = console.error, origWarn = console.warn;
+    console.error = (...a) => warns.push(a.join(' '));
+    console.warn = (...a) => warns.push(a.join(' '));
+    const bigBoard = (TOTAL, calls, extra = {}) => ({
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        const u = new URL(url);
+        if (!u.searchParams.has('limit')) throw tooLarge();
+        calls.n++;
+        const limit = Number(u.searchParams.get('limit')), skip = Number(u.searchParams.get('skip'));
+        return Array.from({ length: Math.max(0, Math.min(limit, TOTAL - skip)) }, (_, k) => ({ id: `id-${skip + k}`, text: `Role ${skip + k}`, hostedUrl: `https://jobs.lever.co/x/id-${skip + k}`, categories: {} }));
+      },
+      ...extra,
+    });
+    const entry = { name: 'BigLever', careers_url: 'https://jobs.lever.co/x' };
+    try {
+      let calls = { n: 0 };
+      let jobs = await lever.fetch(entry, bigBoard(10_000, calls));
+      // 100 full pages, then the empty page that proves the end.
+      if (jobs.length === 10_000 && new Set(jobs.map((j) => j.url)).size === 10_000 && calls.n === 101 && warns.length === 0 && !boardTruncation(jobs)) pass('lever paged read takes a 10,000-posting board (100 pages, 3x the old 30-page ceiling) whole, no warning');
+      else fail(`lever big board wrong: ${jobs.length} jobs, ${calls.n} pages, warns=${JSON.stringify(warns)}`);
+
+      calls = { n: 0 }; warns.length = 0;
+      jobs = await lever.fetch(entry, bigBoard(10_050, calls));
+      if (jobs.length === 10_050 && calls.n === 101 && !boardTruncation(jobs)) pass('lever paged read ends on the short last page');
+      else fail(`lever short-page end wrong: ${jobs.length} jobs, ${calls.n} pages`);
+
+      calls = { n: 0 }; warns.length = 0;
+      jobs = await lever.fetch(entry, bigBoard(10_000, calls, { maxPages: 1 }));
+      if (jobs.length === 100 && calls.n === 1 && warns.length === 0 && !boardTruncation(jobs)) pass('lever probe (ctx.maxPages: 1) reads one page, silently');
+      else fail(`lever probe wrong: ${jobs.length} jobs, ${calls.n} pages, warns=${JSON.stringify(warns)}`);
+
+      calls = { n: 0 }; warns.length = 0;
+      jobs = await lever.fetch({ ...entry, max_pages: 3 }, bigBoard(10_000, calls));
+      const t = boardTruncation(jobs);
+      if (jobs.length === 300 && calls.n === 3 && t?.reason === 'entry-limit' && warns.length === 1 && /BigLever partly read \(entry-limit/.test(warns[0])) pass('lever entry max_pages on the paged read is a reported partial read (entry-limit)');
+      else fail(`lever entry limit wrong: ${jobs.length} jobs, ${calls.n} pages, t=${JSON.stringify(t)}, warns=${JSON.stringify(warns)}`);
+
+      // A server that ignores skip and serves page 1 forever ends on a page of seen ids.
+      calls = { n: 0 }; warns.length = 0;
+      jobs = await lever.fetch(entry, { sleep: async () => {}, fetchJson: async (url) => {
+        const u = new URL(url);
+        if (!u.searchParams.has('limit')) throw tooLarge();
+        calls.n++;
+        return Array.from({ length: 100 }, (_, k) => ({ id: `id-${k}`, text: `Role ${k}`, hostedUrl: `https://jobs.lever.co/x/id-${k}`, categories: {} }));
+      } });
+      if (jobs.length === 100 && calls.n === 2 && !boardTruncation(jobs)) pass('lever paged read stops when the server ignores skip (page of already-seen ids)');
+      else fail(`lever ignored-skip wrong: ${jobs.length} jobs, ${calls.n} pages`);
+
+      // Near the board watchdog's deadline (carried in the board scope), the
+      // walk stops and keeps what it read, reported partial, instead of the
+      // watchdog discarding the whole board (PRRT_kwDOR50T8s7FbTC9).
+      const { withAbortScope } = await import(pathToFileURL(join(ROOT, 'providers/_connection-scope.mjs')).href);
+      calls = { n: 0 }; warns.length = 0;
+      const slow = bigBoard(10_000, calls);
+      const fast = slow.fetchJson;
+      slow.fetchJson = async (url) => { await new Promise((r) => setTimeout(r, 30)); return fast(url); };
+      jobs = await withAbortScope(new AbortController().signal, () => lever.fetch(entry, slow), { deadlineAt: Date.now() + 700 });
+      const dt = boardTruncation(jobs);
+      if (dt?.reason === 'deadline' && jobs.length > 0 && jobs.length < 10_000 && // every page that answered is kept; one more may have been cut off in flight
+        [calls.n, calls.n - 1].includes(jobs.length / 100) && /partly read \(deadline/.test(warns.join('\n'))) pass('lever paged read stops before the board deadline and keeps what it read (partial: deadline)');
+      else fail(`lever deadline wrong: ${jobs.length} jobs, ${calls.n} pages, t=${JSON.stringify(dt)}, warns=${JSON.stringify(warns)}`);
+    } finally { console.error = origErr; console.warn = origWarn; }
+  }
+
 } catch (e) {
   fail(`lever provider tests crashed: ${e.message}`);
 }

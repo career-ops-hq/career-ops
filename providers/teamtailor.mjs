@@ -1,8 +1,9 @@
 // @ts-check
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, resolveDefaultTimeoutMs, sleep } from './_http.mjs';
+import { fetchTextWithRetry, resolveDefaultTimeoutMs } from './_http.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, isWholeElement } from './_paginate.mjs';
 import { SUBDOMAIN_RESERVED_LABELS } from '../lib/ats-board-url.mjs';
 /** @typedef {import('./_types.js').Provider} Provider */
 
@@ -101,8 +102,6 @@ function resolveFeedUrl(entry, { explicit = false } = {}) {
 }
 
 const PAGE_SIZE = 100;           // items `/jobs.rss` serves per request
-const DEFAULT_MAX_PAGES = 20;    // 20 * 100 = 2,000 postings, when the entry sets no max_pages
-const MAX_PAGES_CAP = 100;       // hard ceiling even for a user override (10,000 postings)
 const INTER_PAGE_DELAY_MS = 250;
 // The walk is over by this point, 50 s inside the 5-minute per-board watchdog of
 // scan-ats-full.mjs (COMPANY_TIMEOUT_MS), which leaves room for processJobs.
@@ -111,13 +110,6 @@ const WALK_END_MS = 5 * 60_000 - 50_000;
 // retries, each after a Retry-After wait that withRetry clamps at 32 s.
 const RETRIES = 2;
 const RETRY_WAIT_CAP_MS = 32_000;
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 function fallbackCompany(entry) {
   return typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : 'Teamtailor';
@@ -142,15 +134,9 @@ export default {
     // assertFeedUrl above it keeps the walk pinned to the trusted host
     // (*.teamtailor.com, or the branded host the user explicitly configured).
     const company = fallbackCompany(entry);
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets `ctx.maxPages: 1`; kept apart from
-    // maxPages so the "raise max_pages" warning never fires for a probe cap.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
+    // verify-portals' liveness probe sets `ctx.maxPages: 1` (a silent bound,
+    // read by the helper); a probe sees a page error unwrapped.
 
-    const jobs = [];
-    const seen = new Set();
-    const seenItems = new Set(); // raw item identities, before any row is dropped
     // Each attempt may run for the request timeout (10 s, or
     // CAREER_OPS_HTTP_TIMEOUT_MS when set). A page starts only while one attempt
     // still ends by WALK_END_MS (4 minutes into the walk at 10 s), and retries only
@@ -159,89 +145,58 @@ export default {
     const budgetMs = WALK_END_MS - attemptMs;
     const retryUntilMs = WALK_END_MS - (RETRIES + 1) * attemptMs - RETRIES * RETRY_WAIT_CAP_MS;
     const startedAt = Date.now();
-    // Why the walk stopped: 'complete' (short or empty page), 'cap' (page
-    // budget ran out on a full page), 'offset-ignored' (a full page made only
-    // of postings already read: the server did not honour `?offset=`, so the
-    // rest of the board is out of reach), 'time-budget' (the walk's own
-    // wall-clock budget ran out) or 'fetch-error'. Drives both the warning and the
-    // truncation marker.
-    let stopReason = 'complete';
-    let page = 0;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) {
-        if (Date.now() - startedAt >= budgetMs) {
-          stopReason = 'time-budget';
-          break;
-        }
-        await sleep(INTER_PAGE_DELAY_MS, ctx);
-      }
-      const pageUrl = page === 0 ? feedUrl : `${feedUrl}?offset=${page * PAGE_SIZE}`;
-      const lastStretch = Date.now() - startedAt >= retryUntilMs;
-      let text;
-      try {
-        text = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' }, lastStretch ? { retries: 0 } : {});
-        if (!isWholeChannel(text)) {
-          throw new Error(`teamtailor: ${pageUrl} is not a complete RSS feed (no closed <channel> in the response)`);
-        }
-      } catch (err) {
-        // The first page failing (or any page during a probe) is a broken
-        // board: throw, unwrapped. A later page failing keeps what was read
-        // so far, says so, and marks the board partial.
-        if (page === 0 || Number.isFinite(ctxCap)) throw err;
-        console.error(`⚠️  teamtailor: ${company} truncated at page ${page + 1} of ${maxPages} (${jobs.length} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      // Raw item count, before malformed rows are dropped: a short page is the
-      // feed's own end, whatever the parser kept.
-      const items = rawItems(text);
-      for (const job of parseTeamtailorFeed(text, company)) {
-        // The feed can shift while it is walked: skip a posting seen on an earlier page.
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (items.length < PAGE_SIZE) break;
-      // A full page made only of items already read means the server ignored
-      // `?offset=`. Judged on the raw items, so a page whose rows the parser
-      // drops (no link, no title) is not mistaken for a repeat.
-      const repeated = items.every((item) => seenItems.has(item));
-      for (const item of items) seenItems.add(item);
-      if (repeated) {
-        stopReason = 'offset-ignored';
-        break;
-      }
-    }
-    // Budget ran out on a full page that still added postings. A probe cap
-    // (ctx.maxPages, at or below the entry's own ceiling) is not a truncation.
-    if (page === pagesToFetch && maxPages < ctxCap) stopReason = 'cap';
+    let lastRawCount = 0;
 
-    if (stopReason === 'cap') {
-      const advice = maxPages < MAX_PAGES_CAP
-        ? 'raise max_pages on this entry for more'
-        : `the hard ceiling of ${MAX_PAGES_CAP} pages was reached`;
-      console.error(`⚠️  teamtailor: ${company} truncated at max_pages=${maxPages} (${jobs.length} jobs) — ${advice}`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    } else if (stopReason === 'time-budget') {
-      console.error(`⚠️  teamtailor: ${company} stopped at page ${page} of ${maxPages} after its ${Math.round(budgetMs / 1000)} s time budget (${jobs.length} jobs read, the rest of the board was not reached)`);
-      markTruncated(jobs, 'time-budget', { fetched: jobs.length });
-    } else if (stopReason === 'fetch-error') {
-      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    } else if (stopReason === 'offset-ignored') {
-      console.error(`⚠️  teamtailor: ${company} ignored ?offset= (page ${page + 1} repeated earlier postings), so only the first ${jobs.length} jobs were read`);
-      markTruncated(jobs, 'offset-ignored', { fetched: jobs.length });
+    // The walk ends only on proof the feed is done (providers/_paginate.mjs): a
+    // short or empty page. There is no page count: an entry `max_pages` /
+    // `max_jobs` is an explicit, reported sample. The per-board wall-clock
+    // budget is the one other stop, and it is reported ('time-budget').
+    /** @param {number} offset @param {number} index */
+    const fetchPage = async (offset, index) => {
+      if (index > 0 && Date.now() - startedAt >= budgetMs) throw Object.assign(new Error('time budget'), { timeBudget: true });
+      const pageUrl = offset === 0 ? feedUrl : `${feedUrl}?offset=${offset}`;
+      const lastStretch = Date.now() - startedAt >= retryUntilMs;
+      const text = await fetchTextWithRetry(ctx, pageUrl, { redirect: 'error' }, lastStretch ? { retries: 0 } : {});
+      if (!isWholeElement(text, 'channel', 'item')) {
+        throw new Error(`teamtailor: ${pageUrl} is not a complete RSS feed (no closed <channel> in the response)`);
+      }
+      // Raw items, before malformed rows are dropped: a short page is the feed's
+      // own end, and a page whose rows the parser drops (no link, no title) is
+      // not mistaken for a repeat.
+      const items = rawItems(text);
+      lastRawCount = items.length;
+      return {
+        items: parseTeamtailorFeed(text, company),
+        rows: items,
+        next: items.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
+      };
+    };
+    // The first page failing (or any page during a probe) is a broken board:
+    // throw, unwrapped. A later page failing keeps what was read so far, says
+    // so, and marks the board partial. The feed can shift while it is walked:
+    // a posting seen on an earlier page is kept once.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (item) => tagText(item, 'link') || null, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    const jobs = walk.items;
+
+    if (/** @type {any} */ (walk.error)?.timeBudget) {
+      console.error(`⚠️  teamtailor: ${company} stopped at page ${walk.pages + 1} after its ${Math.round(budgetMs / 1000)} s time budget (${jobs.length} jobs read, the rest of the board was not reached)`);
+      return markTruncated(jobs, 'time-budget', { fetched: jobs.length });
     }
-    return jobs;
+    if (walk.error) {
+      console.error(`⚠️  teamtailor: ${company} stopped at page ${walk.pages + 1} (${jobs.length} jobs): ${/** @type {Error} */ (walk.error).message}`);
+      return markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
+    }
+    // A full page made only of items already read means the server ignored
+    // `?offset=`: the rest of the board is out of reach, a partial read.
+    if (walk.end === 'no-new-ids' && lastRawCount >= PAGE_SIZE) {
+      console.error(`⚠️  teamtailor: ${company} ignored ?offset= (page ${walk.pages} repeated earlier postings), so only the first ${jobs.length} jobs were read`);
+      return markTruncated(jobs, 'offset-ignored', { fetched: jobs.length });
+    }
+    return reportWalks(jobs, 'teamtailor', company, [walk.truncated]);
   },
 };
-
-// Whether a feed page is a whole RSS channel: `<channel>…</channel>`, or a
-// self-closing `<channel/>`. The opening and closing tags are tested apart,
-// not with one regex spanning the body, so the check stays linear on a large page.
-function isWholeChannel(xml) {
-  if (typeof xml !== 'string') return false;
-  return /<channel\b[^>]*\/>/i.test(xml) || (/<channel\b/i.test(xml) && /<\/channel\s*>/i.test(xml));
-}
 
 // The raw items of a feed page, one identity string each: the link text, or the
 // whole block when the item has none. Counted before the parser drops anything,
@@ -250,7 +205,7 @@ function rawItems(xml) {
   if (typeof xml !== 'string') return [];
   const out = [];
   for (const m of xml.matchAll(/<item\b[^>]*?(?:\/>|>[\s\S]*?<\/item>)/gi)) {
-    out.push(tagText(m[0], 'link') || m[0]);
+    out.push(m[0]);
   }
   return out;
 }

@@ -159,8 +159,10 @@ test('glints honors ctx.maxPages probe budget and canonical entry.max_pages', as
     console.error = origError;
   }
   assert.deepEqual(seenPages, [1, 2]);
-  assert.equal(cappedJobs.truncated?.reason, 'page-cap');
-  assert.ok(warnings.some(w => w.includes('raise max_pages')));
+  // An entry max_pages is an explicit sample: reported, never framed as a cap to raise.
+  assert.equal(cappedJobs.truncated?.reason, 'entry-limit');
+  assert.ok(warnings.some(w => w.includes('partly read (entry-limit')));
+  assert.ok(!warnings.some(w => w.includes('raise max_pages')));
 });
 
 test('amazon rejects off-domain or protocol-relative job_path URLs and fractional ctx.maxPages', async () => {

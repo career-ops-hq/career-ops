@@ -15,26 +15,22 @@
 // application routes; the openings and detail paths are not listed. The 5 s
 // delay is honoured as the inter-page delay (`INTER_PAGE_DELAY_MS`). No detail
 // pages are fetched.
+//
+// The walk goes ?pge=1,2,... until the board proves its end
+// (providers/_paginate.mjs): an empty page, or a page of postings already
+// seen (a board clamps a ?pge past its last page back to the last page).
+// There is no page cap, and the pager's "of N" is not trusted as the end.
 
 import { cellText } from './_cell-text.mjs';
 import { departmentTeamFields } from './_department-team.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
+import { paginate, reportWalks, parsePage } from './_paginate.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applicantstack\.com$/;
 const NON_BOARD_LABELS = new Set(['www', 'app', 'api', 'static', 'cdn', 'help', 'support']);
 const DETAIL_ID_RE = /^[A-Za-z0-9]+$/;
 const INTER_PAGE_DELAY_MS = 5000; // robots.txt Crawl-delay: 5
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * Board hostname from an entry; the origin is rebuilt from it (path and port
@@ -64,7 +60,7 @@ function resolveHost(entry) {
  * @param {string} html
  * @param {string} host
  * @param {string} companyName
- * @returns {{ jobs: any[], rawRows: number, total: number | undefined }}
+ * @returns {{ jobs: any[], rawRows: number, rows: string[], total: number | undefined }}
  */
 export function parseOpeningsPage(html, host, companyName) {
   if (typeof html !== 'string' || !/applicantstack\.com/i.test(html)) {
@@ -77,22 +73,19 @@ export function parseOpeningsPage(html, host, companyName) {
     if (/href=["'][^"']*\/x\/detail\/[^"']+["']/i.test(html)) {
       throw new Error(`applicantstack: ${companyName} has /x/detail/ links but no data-table — markup changed?`);
     }
-    return { jobs: [], rawRows: 0, total: Number.isFinite(total) ? total : undefined };
+    return { jobs: [], rawRows: 0, rows: [], total: Number.isFinite(total) ? total : undefined };
   }
   const jobs = [];
   const seen = new Set();
   let rawRows = 0;
+  /** @type {string[]} every posting row's markup, kept or not */
+  const rows = [];
   for (const m of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
     const cells = [...m[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => c[1]);
     if (cells.length === 0) continue; // header row
     rawRows += 1;
-    const href = cells[0].match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
-    let id = '';
-    try {
-      const u = new URL(decodeEntities(href || ''), `https://${host}/`);
-      const hit = u.hostname.toLowerCase() === host && u.pathname.match(/^\/x\/detail\/([^/]+)\/?$/);
-      if (hit && DETAIL_ID_RE.test(hit[1])) id = hit[1];
-    } catch { /* unusable href */ }
+    rows.push(m[1]);
+    const id = postingId(cells[0], host);
     const title = cellText(cells[0]);
     if (!id || !title || seen.has(id)) continue;
     seen.add(id);
@@ -107,7 +100,25 @@ export function parseOpeningsPage(html, host, companyName) {
   if (rawRows > 0 && jobs.length === 0) {
     throw new Error(`applicantstack: ${companyName} listed ${rawRows} rows but none had a /x/detail/<id> link — markup changed?`);
   }
-  return { jobs, rawRows, total: Number.isFinite(total) ? total : undefined };
+  return { jobs, rawRows, rows, total: Number.isFinite(total) ? total : undefined };
+}
+
+/**
+ * The posting id in a row's own detail link, decoded, or '' when it has none.
+ * The one reading of it: the kept job and the walk's progress use the same id.
+ * @param {string} rowHtml
+ * @param {string} host
+ * @returns {string}
+ */
+function postingId(rowHtml, host) {
+  const href = rowHtml.match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
+  try {
+    const u = new URL(decodeEntities(href || ''), `https://${host}/`);
+    const hit = u.hostname.toLowerCase() === host && u.pathname.match(/^\/x\/detail\/([^/]+)\/?$/);
+    return hit && DETAIL_ID_RE.test(hit[1]) ? hit[1] : '';
+  } catch {
+    return ''; // unusable href
+  }
 }
 
 /** @type {Provider} */
@@ -123,45 +134,22 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`applicantstack: cannot derive a <board>.applicantstack.com host for ${entry?.name}`);
     const name = String(entry?.name || '');
-    const ctxMax = Number(ctx?.maxPages);
-    const maxPages = Math.min(resolveMaxPages(entry), ctxMax > 0 ? ctxMax : Infinity);
-    const jobs = [];
-    const seen = new Set();
-    let stop = 'complete';
-    let total;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const url = `https://${host}/x/openings${page > 1 ? `?pge=${page}` : ''}`;
-      let html;
-      try {
-        html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-      } catch (err) {
-        if (page === 1 || Number.isInteger(ctx?.maxPages)) throw err;
-        console.error(`⚠️  applicantstack: ${name} page ${page} failed (${err?.message}); keeping ${jobs.length} postings`);
-        stop = 'fetch-error';
-        break;
-      }
-      const parsed = parseOpeningsPage(html, host, name);
-      total = parsed.total ?? total;
-      let added = 0;
-      for (const j of parsed.jobs) {
-        if (seen.has(j.url)) continue;
-        seen.add(j.url);
-        jobs.push(j);
-        added += 1;
-      }
-      // Natural end: no rows, or the pager's total reached. A page that adds nothing new ends the
-      // walk only when the board states no total (a clamped page repeats forever); with a total the
-      // pager decides, so a repeated page followed by new postings is still read.
-      if (parsed.rawRows === 0 || (total !== undefined ? jobs.length >= total : added === 0)) { stop = 'complete'; break; }
-      if (page === maxPages) stop = 'cap';
-    }
-    if (stop === 'cap' && !Number.isInteger(ctx?.maxPages)) {
-      console.error(`⚠️  applicantstack: ${name} hit the ${maxPages}-page cap with ${jobs.length} postings; raise max_pages on this entry`);
-    }
-    if (stop === 'cap' || stop === 'fetch-error') {
-      markTruncated(jobs, stop === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length, ...(total !== undefined ? { total } : {}) });
-    }
-    return jobs;
+    // A first-page failure (and any failure under a health probe) propagates
+    // unchanged (paginate). A later page is kept apart by cause: a request that
+    // failed is 'fetch-error', a page whose markup no longer parses is
+    // 'malformed-page', named in the scan's partly-read line.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      rowId: (/** @type {string} */ row) => postingId(row, host),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const html = await fetchTextWithRetry(ctx, `https://${host}/x/openings${page > 1 ? `?pge=${page}` : ''}`, { redirect: 'error' });
+        const parsed = parsePage(() => parseOpeningsPage(html, host, name));
+        return { rows: parsed.rows, items: parsed.jobs, next: page + 1, ...(parsed.total !== undefined ? { total: parsed.total } : {}) };
+      },
+    });
+    if (walk.error) console.error(`⚠️  applicantstack: ${name} page ${walk.pages + 1} failed (${/** @type {any} */ (walk.error)?.message}); keeping ${walk.items.length} postings`);
+    return reportWalks(walk.items, 'applicantstack', name, [walk.truncated]);
   },
 };

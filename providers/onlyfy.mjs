@@ -24,17 +24,18 @@
 // are never followed.
 //
 // A page with no `jobsData` object throws (markup or stream format changed); an
-// empty `data` array is an empty board. The walk stops at `meta.totalPages` or a
-// short page, never beyond the provider's own page ceiling.
+// empty `data` array is an empty board. The walk ends only on proof the board is
+// done (providers/_paginate.mjs): an empty or short page (fewer rows than
+// `meta.itemsPerPage`), or a page of postings already seen. `meta.totalPages` /
+// `totalItems` are not an end (a reported total can be clamped or stale). An entry
+// `max_pages` is an explicit, reported sample; ctx.maxPages a silent probe bound.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.onlyfy\.jobs$/;
-const DEFAULT_MAX_PAGES = 50;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 1000; // robots.txt on the vendor hosts states Crawl-delay: 1
 
 const CHUNK_RE = /self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g;
@@ -59,12 +60,6 @@ function resolveTenant(entry) {
   const fromCareers = tenantOf(entry?.careers_url);
   if (fromApi && fromCareers && fromApi !== fromCareers) return null;
   return fromApi ?? fromCareers;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /** The JSON value that starts at `start` (an opening brace), by brace matching. @param {string} text @param {number} start */
@@ -171,34 +166,23 @@ export default {
     const tenant = resolveTenant(entry);
     if (!tenant) throw new Error(`onlyfy: expected an https <tenant>.onlyfy.jobs careers_url for ${entry?.name ?? 'entry'}`);
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
-
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let capped = false;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const html = await fetchTextWithRetry(ctx, `https://${tenant}.onlyfy.jobs/en${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
-      const { data, meta } = readJobsData(html);
-      for (const job of parseRows(data, tenant, company)) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      const totalPages = Number.isInteger(meta.totalPages) ? meta.totalPages : 0;
-      const perPage = Number.isInteger(meta.itemsPerPage) && meta.itemsPerPage > 0 ? meta.itemsPerPage : 0;
-      // The page's own raw row count decides: a short or empty page is the board's end.
-      const more = data.length > 0 && (perPage ? data.length >= perPage : true) && (totalPages ? page < totalPages : data.length > 0);
-      if (!more) break;
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-    if (capped) {
-      console.warn(`onlyfy: ${entry?.name || tenant}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      // Every raw row counts as progress (a dropped row is not "nothing new"):
+      // by its id when it is a usable one, else its ad url, else its content.
+      rowId: (/** @type {any} */ r) => scalarId(r?.id) ?? r?.jobAdUrl,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const html = await fetchTextWithRetry(ctx, `https://${tenant}.onlyfy.jobs/en${page > 1 ? `?page=${page}` : ''}`, { redirect: 'error' });
+        const { data, meta } = readJobsData(html);
+        const items = parseRows(data, tenant, company);
+        const perPage = Number.isInteger(meta.itemsPerPage) && meta.itemsPerPage > 0 ? meta.itemsPerPage : 0;
+        const total = Number.isInteger(meta.totalItems) && meta.totalItems >= 0 ? meta.totalItems : null;
+        // The page's own raw row count decides: a short page is the board's end.
+        return { rows: data, items, total, next: perPage && data.length < perPage ? null : page + 1 };
+      },
+    });
+    return reportWalks(walk.items, 'onlyfy', entry?.name || tenant, [walk.truncated]);
   },
 };

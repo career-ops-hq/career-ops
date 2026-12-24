@@ -130,8 +130,8 @@ try {
     const shortCtx = makeCtx({ list: (u) => (rangeStart(u) === 0 ? page(all.slice(0, 100), 230) : page([], 230)) });
     const { result: shortJobs, errors: shortErrors } = await captureConsoleErrors(() => velorahr.fetch(entry, shortCtx));
     if (shortJobs.length === 100 && shortJobs.truncated?.reason === 'short-page' && shortJobs.truncated.total === 230
-        && shortErrors.length === 1 && !/raise max_pages/.test(String(shortErrors[0]))) {
-      pass('velorahr.fetch() marks an empty page short of the reported total as a partial read, without the max_pages message');
+        && shortErrors.length === 1 && /empty page at offset 100 of 230/.test(String(shortErrors[0]))) {
+      pass('velorahr.fetch() marks an empty page short of the reported total as a partial read, with its own message');
     } else {
       fail(`velorahr short page: ${shortJobs.length} jobs, ${JSON.stringify(shortJobs.truncated)}, ${JSON.stringify(shortErrors)}`);
     }
@@ -328,33 +328,49 @@ try {
     if (jobsNoHeader.length === 110 && noHeader.calls.list.length === 2) pass('velorahr.fetch() ends on a short page when no total is reported');
     else fail(`velorahr no-header paging: ${jobsNoHeader.length} jobs in ${noHeader.calls.list.length} requests`);
 
-    // The page ceiling is the provider's own: a source claiming a huge total cannot extend it.
-    const endless = (u) => { const s = rangeStart(u); return page(Array.from({ length: 100 }, (_, i) => offer(s + i + 1)), 1_000_000); };
-    const capCtx = makeCtx({ list: endless });
-    const { result: capped, errors } = await captureConsoleErrors(() => velorahr.fetch(entry, capCtx));
-    if (capCtx.calls.list.length === 20 && capped.length === 2000) pass('velorahr.fetch() stops at its own DEFAULT_MAX_PAGES however large the reported total');
-    else fail(`velorahr default cap: ${capCtx.calls.list.length} requests, ${capped.length} jobs`);
-    if (errors.some(m => /truncated at max_pages=20/.test(String(m)) && /raise max_pages/.test(String(m)))
-        && capped.truncated?.reason === 'page-cap' && capped.truncated?.total === 1_000_000) {
-      pass('velorahr.fetch() warns and marks the list truncated when the ceiling cut it');
+    // Pagination ends only on proof (providers/_paginate.mjs). The old walk
+    // stopped at 20 pages by default (100 at most) and called the rest 'page-cap'.
+    const { boardTruncation } = await import('../../lib/board-truncation.mjs');
+    const sized = (n) => (u) => { const s = rangeStart(u); return page(Array.from({ length: Math.max(0, Math.min(100, n - s)) }, (_, i) => offer(s + i + 1)), n); };
+    const bigCtx = makeCtx({ list: sized(30_050) });
+    const { result: big, errors: bigErrors } = await captureConsoleErrors(() => velorahr.fetch(entry, bigCtx));
+    if (big.length === 30_050 && new Set(big.map((j) => j.url)).size === 30_050 && bigCtx.calls.list.length === 301 && !boardTruncation(big) && bigErrors.length === 0) {
+      pass('velorahr.fetch() reads a 30,050-offer board (301 pages, 3x the old 100-page clamp) whole, ending on the short last page');
     } else {
-      fail(`velorahr cap warning: ${JSON.stringify(errors)} / ${JSON.stringify(capped.truncated)}`);
+      fail(`velorahr big board: ${big.length} jobs, ${bigCtx.calls.list.length} requests, ${JSON.stringify(boardTruncation(big))}, ${JSON.stringify(bigErrors)}`);
     }
 
-    // entry.max_pages lowers it; a user override is itself bounded.
-    const smallCtx = makeCtx({ list: endless });
-    await captureConsoleErrors(() => velorahr.fetch({ ...entry, max_pages: 2 }, smallCtx));
-    const bigCtx = makeCtx({ list: endless });
-    await captureConsoleErrors(() => velorahr.fetch({ ...entry, max_pages: 10_000 }, bigCtx));
-    if (smallCtx.calls.list.length === 2 && bigCtx.calls.list.length === 100) pass('velorahr.fetch() honours entry.max_pages up to an absolute ceiling of 100');
-    else fail(`velorahr max_pages: ${smallCtx.calls.list.length} / ${bigCtx.calls.list.length}`);
+    // A reported total is never an end: a full page at the total asks once more.
+    const overCtx = makeCtx({ list: (u) => { const s = rangeStart(u); return page(Array.from({ length: Math.max(0, Math.min(100, 250 - s)) }, (_, i) => offer(s + i + 1)), 200); } });
+    const { result: over } = await captureConsoleErrors(() => velorahr.fetch(entry, overCtx));
+    if (over.length === 250 && overCtx.calls.list.length === 3 && !boardTruncation(over)) pass('velorahr.fetch() reads past an understated total while the source keeps serving offers');
+    else fail(`velorahr understated total: ${over.length} jobs, ${overCtx.calls.list.length} requests`);
 
-    // A board whose last page is exactly full and exactly at the cap is complete, not truncated.
+    // entry.max_pages is an explicit, reported sample.
+    const smallCtx = makeCtx({ list: sized(30_050) });
+    const { result: small, errors: smallErrors } = await captureConsoleErrors(() => velorahr.fetch({ ...entry, max_pages: 2 }, smallCtx));
+    if (smallCtx.calls.list.length === 2 && small.length === 200 && boardTruncation(small)?.reason === 'entry-limit'
+        && smallErrors.length === 1 && /Acme partly read \(entry-limit, 200 of 30050\)/.test(String(smallErrors[0]))) {
+      pass('velorahr.fetch() treats an entry max_pages as a reported partial read (entry-limit)');
+    } else {
+      fail(`velorahr max_pages: ${smallCtx.calls.list.length} requests, ${small.length} jobs, ${JSON.stringify(boardTruncation(small))}, ${JSON.stringify(smallErrors)}`);
+    }
+
+    // A board that exactly fills the entry limit is still reported: one more
+    // request would be needed to tell "exactly full" from "more".
     const exact = makeCtx({ list: (u) => { const s = rangeStart(u); return page(all.slice(s, s + 100), 200); } });
-    const { result: exactJobs, errors: exactErrors } = await captureConsoleErrors(() => velorahr.fetch({ ...entry, max_pages: 2 }, exact));
-    if (exactJobs.length === 200 && !exactJobs.truncated && exactErrors.length === 0) pass('velorahr.fetch() does not call a board truncated when the total was reached at the ceiling');
-    else fail(`velorahr exact boundary: ${exactJobs.length} jobs, ${JSON.stringify(exactJobs.truncated)}, ${JSON.stringify(exactErrors)}`);
+    const { result: exactJobs } = await captureConsoleErrors(() => velorahr.fetch({ ...entry, max_pages: 2 }, exact));
+    if (exactJobs.length === 200 && boardTruncation(exactJobs)?.reason === 'entry-limit') pass('velorahr.fetch() reports an entry limit the board exactly fills');
+    else fail(`velorahr exact boundary: ${exactJobs.length} jobs, ${JSON.stringify(exactJobs.truncated)}`);
+    const exactWhole = makeCtx({ list: (u) => { const s = rangeStart(u); return page(all.slice(0, 200).slice(s, s + 100), 200); } });
+    const { result: exactWholeJobs, errors: exactWholeErrors } = await captureConsoleErrors(() => velorahr.fetch(entry, exactWhole));
+    if (exactWholeJobs.length === 200 && exactWhole.calls.list.length === 3 && !boardTruncation(exactWholeJobs) && exactWholeErrors.length === 0) {
+      pass('velorahr.fetch() reads an exactly-full board whole with one empty request, unmarked');
+    } else {
+      fail(`velorahr exact whole: ${exactWholeJobs.length} jobs, ${exactWhole.calls.list.length} requests, ${JSON.stringify(exactWholeJobs.truncated)}`);
+    }
 
+    const endless = sized(30_050);
     // Probe: ctx.maxPages 1 means one list request, no truncation warning.
     const probe = makeCtx({ list: endless, maxPages: 1 });
     const { result: probed, errors: probeErrors } = await captureConsoleErrors(() => velorahr.fetch(entry, probe));
@@ -383,16 +399,16 @@ try {
       fail(`velorahr probe rejection: ${thrown?.message}, ${thrownText?.message}, ${listCtx.calls.list.length}/${textCtx.calls.text.length} requests, ${listCtx.calls.sleeps + textCtx.calls.sleeps} sleeps`);
     }
 
-    // Failure on page 2 that retry cannot clear fails the board (no silent partial list) and
-    // never prints the "raise max_pages" warning.
+    // Failure on page 2 that retry cannot clear keeps page 1 and reports the
+    // board partly read (fetch-error), not a silent complete list.
     const flaky = makeCtx({ list: (u) => { if (rangeStart(u) === 0) return page(all.slice(0, 100), 230); throw httpError(404); } });
-    const { result: flakyErr, errors: flakyErrors } = await captureConsoleErrors(async () => {
-      try { await velorahr.fetch(entry, flaky); return null; } catch (e) { return e; }
+    const { result: flakyRes, errors: flakyErrors } = await captureConsoleErrors(async () => {
+      try { return await velorahr.fetch(entry, flaky); } catch (e) { return e; }
     });
-    if (flakyErr?.status === 404 && flaky.calls.list.length === 2 && !flakyErrors.some(m => /raise max_pages/.test(String(m)))) {
-      pass('velorahr.fetch() fails the board when a later page cannot be read, without the max_pages warning');
+    if (Array.isArray(flakyRes) && flakyRes.length === 100 && flakyRes.truncated?.reason === 'fetch-error' && flaky.calls.list.length === 2 && /partly read \(fetch-error, 100 of 230\)/.test(String(flakyErrors))) {
+      pass('velorahr.fetch() keeps page 1 and reports the board partly read when a later page cannot be read');
     } else {
-      fail(`velorahr page-2 failure: ${flakyErr?.message}, ${flakyErrors}`);
+      fail(`velorahr page-2 failure: ${flakyRes?.message ?? flakyRes?.length}, ${flakyErrors}`);
     }
 
     // Transient 5xx is retried through the shared helper (first attempt fails, second succeeds).

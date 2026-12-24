@@ -1,6 +1,6 @@
 // tests/providers/harri.test.mjs — provider-contract tests for providers/harri.mjs.
 // Fictional fixtures in the shape the public Harri gateway answers (checked live 2026-12-09).
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -117,15 +117,37 @@ try {
   // pagination
   {
     const full = (start, n = 100) => Array.from({ length: n }, (_, i) => row(start + i));
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
     let searches = 0;
     const many = mkCtx((start) => { searches++; return search(full(start + 1), 99999); });
-    const { value, warnings } = await quiet(() => p.fetch({ ...ENTRY, max_pages: 3 }, many));
-    check(searches === 3 && value.length === 300, 'max_pages stops the walk although the source reports more hits');
-    check(value.truncated?.reason === 'page-cap' && warnings.some((w) => w.includes('raise max_pages')), 'the cap marks the board truncated and warns');
+    const { result: capped, errors: capErrors } = await captureConsoleErrors(() => p.fetch({ ...ENTRY, max_pages: 3 }, many));
+    check(searches === 3 && capped.length === 300, 'an entry max_pages stops the walk although the source reports more hits');
+    check(boardTruncation(capped)?.reason === 'entry-limit' && capErrors.some((w) => String(w).includes('partly read')), 'the entry limit is reported as a partial read (entry-limit), not a silent cap');
+
+    // A board 3x past the old 200-page ceiling (and far past the old 20-page
+    // default) is read whole, ending on its own short last page.
+    searches = 0;
+    const BIG = 60_050;
+    const bigCtx = mkCtx((start) => { searches++; return search(full(start + 1, Math.max(0, Math.min(100, BIG - start))), BIG); });
+    const { result: big, errors: bigErrors } = await captureConsoleErrors(() => p.fetch(ENTRY, bigCtx));
+    check(big.length === BIG && new Set(big.map((j) => j.url)).size === BIG && searches === 601 && bigErrors.length === 0 && !boardTruncation(big), `a 60,050-posting board is read whole in 601 requests (got ${big.length} in ${searches})`);
+
+    // hits is not an end rule: a board whose hits undercount keeps going until a short page.
+    searches = 0;
+    const under = await p.fetch(ENTRY, mkCtx((start) => { searches++; return search(full(start + 1, start < 300 ? 100 : 10), 150); }));
+    check(under.length === 310 && searches === 4 && !boardTruncation(under), 'an understated hits total does not end the walk');
+
+    // A server that ignores `start` ends on the page of already-seen rows.
+    searches = 0;
+    const loop = await p.fetch(ENTRY, mkCtx(() => { searches++; return search(full(1), 99999); }));
+    check(loop.length === 100 && searches === 2 && boardTruncation(loop)?.reason === 'repeated-page', 'a server ignoring start ends on a page of already-seen rows, reported partial while hits says more');
 
     searches = 0;
     const probe = await quiet(() => p.fetch(ENTRY, { ...many, maxPages: 1 }));
-    check(searches === 1 && !probe.value.truncated && probe.warnings.length === 0, 'ctx.maxPages: 1 makes exactly one search request, with no truncation warning');
+    check(searches === 1 && !probe.value.truncated && probe.warnings.length === 0, 'ctx.maxPages: 1 makes exactly one search request, silent (no truncation)');
+    searches = 0;
+    const probeLimited = await p.fetch({ ...ENTRY, max_pages: 1 }, { ...many, maxPages: 1 });
+    check(searches === 1 && !boardTruncation(probeLimited), 'a probe on a max_pages: 1 entry is still silent');
 
     searches = 0;
     const shortLast = await p.fetch(ENTRY, mkCtx((start) => { searches++; return start === 0 ? search(full(1), 102) : search(full(1001, 2), 102); }));
@@ -138,14 +160,24 @@ try {
     check(searches === 2 && h.length === 129, 'the short-page stop counts rows the source returned, not rows kept');
 
     const flaky = mkCtx((start) => { if (start === 0) return search(full(1), 500); const e = new Error('HTTP 500'); e.status = 500; throw e; });
-    const f = await quiet(() => p.fetch(ENTRY, flaky));
-    check(f.value.length === 100 && f.value.truncated?.reason === 'fetch-error' && !f.warnings.some((w) => w.includes('raise max_pages')), 'a failing page 2 keeps page 1 and does not warn "raise max_pages"');
+    const f = await captureConsoleErrors(() => quiet(() => p.fetch(ENTRY, flaky)));
+    check(f.result.value.length === 100 && boardTruncation(f.result.value)?.reason === 'fetch-error' && !f.errors.some((w) => String(w).includes('max_pages')), 'a failing page 2 keeps page 1, reported fetch-error');
 
     const boom = new Error('HTTP 503');
     boom.status = 503;
     let seenErr = null;
     try { await p.fetch(ENTRY, { sleep: async () => {}, maxPages: 1, fetchJson: async (u) => { if (u.includes('/profile/')) return PROFILE; throw boom; } }); } catch (e) { seenErr = e; }
     check(seenErr === boom, 'a ctx.fetchJson rejection propagates unwrapped while ctx.maxPages is set');
+  }
+  {
+    // Rows without ids that share a 200-character prefix but differ after it are
+    // distinct progress (full-row fingerprint): two such full pages do not read
+    // as a repeat, so page three is fetched.
+    const pad = 'x'.repeat(400);
+    const idless = (pageN) => Array.from({ length: 100 }, (_, i) => ({ id: null, note: `${pad}|${pageN}-${i}` }));
+    let n = 0;
+    const jobs = await p.fetch(ENTRY, mkCtx(() => { n++; return n <= 2 ? search(idless(n)) : search([row(7001)]); }));
+    check(n === 3 && jobs.length === 1, 'id-less rows that match only in a prefix are not read as a repeated page');
   }
 } catch (e) {
   fail(`harri provider tests crashed: ${e.message}`);

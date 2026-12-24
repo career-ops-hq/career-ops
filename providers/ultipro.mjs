@@ -18,10 +18,9 @@
 // advances by Top each page) — stop once the returned array is empty,
 // shorter than Top, or a full page yields no new IDs. `totalCount` is reported,
 // never trusted as a stop condition because a tenant may clamp it.
-// A dedicated page-count safety cap applies independently of `totalCount`
-// (ADDING_A_PROVIDER.md, "Absolute page ceiling") — a tenant that still has
-// postings left when the cap is hit is flagged incomplete, not silently
-// reported as done.
+// There is no page-count cap (providers/_paginate.mjs): the walk ends only on
+// that proof. An explicit entry max_pages / max_jobs, or the helper's safety
+// ceiling on an endless source, is reported as a partial read, never as done.
 //
 // ── Host handling (do not "fix" this) ───────────────────────────────────────
 // UKG Pro public boards are NOT all on one canonical host. The origin this
@@ -58,6 +57,7 @@ import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Allowlist PATTERN, not a fixed host string — see the header comment above
 // for why a fixed `=== 'recruiting.ultipro.com'` check is wrong here. `\d*`
@@ -74,13 +74,10 @@ const PATH_RE = /^\/([^/]+)\/JobBoard\/([^/]+)(?:\/|$)/;
 
 const PAGE_SIZE = 50; // Top, per the spec'd LoadSearchResults request shape.
 
-// Safety cap on pagination, independent of what the API reports as
-// totalCount — a tampered/misbehaving response must not turn one
-// portals.yml line into an unbounded request loop (ADDING_A_PROVIDER.md,
-// "Absolute page ceiling"). Override with max_pages on the entry for a
-// tenant that genuinely has more postings than this covers.
-const DEFAULT_MAX_PAGES = 100; // 100 * 50 = 5000 postings
-const MAX_PAGES_CAP = 1500; // hard ceiling even for an explicit override
+// The list is walked until the board proves its end (providers/_paginate.mjs):
+// a short or empty page, or a page of ids already seen (a response that never
+// advances). There is no page cap, and totalCount is not trusted as the end;
+// an endless source is bounded by the helper's reported safety ceiling.
 
 // Retry policy for transient list/detail failures (429, 5xx, timeouts/aborts).
 // No rate-limit behavior has been characterized for this API beyond what's in
@@ -346,13 +343,6 @@ function parseUltiproConfig(entry) {
   };
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'ultipro',
@@ -369,78 +359,39 @@ export default {
     const cfg = { origin, tenant: tenantId, boardId, companyName: entry.name };
     const listUrl = assertUltiproUrl(buildListUrl(origin, tenantId, boardId));
 
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets ctx.maxPages — cooperate the same
-    // way workday.mjs does, so the probe costs one request.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pageLimit = Math.min(maxPages, ctxCap);
-
-    const jobs = [];
-    const seen = new Set();
-    let skip = 0;
-    let total = null;
-    // True only when the walk stopped because it ran out of page budget with
-    // known postings still unreached — the difference between "this is the
-    // whole board" and "this is as much of it as the cap allowed" (never set
-    // while ctxCap is finite: a probe's single-page cap is expected, not an
-    // incomplete-board condition).
-    let cappedIncomplete = false;
-
-    for (let page = 0; page < pageLimit; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const body = JSON.stringify(buildListBody(skip, PAGE_SIZE));
-      const json = await fetchJsonWithRetry(ctx, listUrl, {
-        method: 'POST',
-        redirect: 'error',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body,
-      }, RETRY_POLICY);
-
-      const { jobs: pageJobs, total: pageTotal, raw } = parseListPage(json, cfg);
-      if (pageTotal !== null) total = pageTotal;
-
-      // An empty page — whether "no rows at all" or "every row on this page
-      // was unusable" — is the pagination stop condition either way; a
-      // response that never advances would otherwise loop until pageLimit.
-      if (raw.length === 0) break;
-
-      let fresh = 0;
-      for (const job of pageJobs) {
-        const { _id, ...clean } = /** @type {any} */ (job);
-        if (seen.has(_id)) continue;
-        seen.add(_id);
-        fresh++;
-        jobs.push(Object.assign(clean, { _id }));
-      }
-
-      const shortPage = raw.length < PAGE_SIZE;
-      if (fresh === 0) {
-        if (!shortPage && ctxCap === Infinity) {
-          cappedIncomplete = true;
-          console.error(`⚠️  ultipro: ${entry.name} pagination made no progress on a full page; results may be incomplete`);
-        }
-        break;
-      }
-      if (shortPage) break;
-
-      skip += raw.length;
-
-      // This was the last iteration the for-loop will run — if the board
-      // still has more (or an unknown amount) left, the cap truncated it.
-      if (page === pageLimit - 1) cappedIncomplete = true;
-    }
-
-    const truncated = cappedIncomplete && ctxCap === Infinity;
-    if (truncated) {
-      const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      console.error(`⚠️  ultipro: ${entry.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
-    }
+    // A first-page failure throws; a later one keeps the pages read and is
+    // reported partial (providers/_paginate.mjs).
+    const walk = await paginate(ctx, entry, {
+      start: 0,
+      idOf: (job) => /** @type {any} */ (job)._id,
+      // An id-less row is keyed by a fingerprint of the whole row, so two
+      // different rows never share a key and an exact repeat still matches.
+      rowId: (item) => item?.Id,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (skip) => {
+        const json = await fetchJsonWithRetry(ctx, listUrl, {
+          method: 'POST',
+          redirect: 'error',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(buildListBody(skip, PAGE_SIZE)),
+        }, RETRY_POLICY);
+        const { jobs: pageJobs, total, raw } = parseListPage(json, cfg);
+        // Every row the source returned counts as progress, usable or not.
+        return {
+          rows: raw,
+          items: pageJobs,
+          next: raw.length < PAGE_SIZE ? null : skip + raw.length,
+          ...(total !== null ? { total } : {}),
+        };
+      },
+    });
+    const jobs = walk.items;
 
     // Detail enrichment answers "what does this job say", not "is this
     // endpoint alive" — skip it entirely while a health probe is running
     // (ctx.maxPages set), same rule as smartrecruiters.mjs/vdab.mjs.
     const { fetchDetails, detailLimit } = parseUltiproConfig(entry);
-    const probing = ctxCap !== Infinity;
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     if (fetchDetails && !probing) {
       const targets = jobs.slice(0, detailLimit);
       // Sequential, not batched/concurrent — no rate-limit behavior has been
@@ -470,10 +421,8 @@ export default {
     // _id drove dedup/detail lookups above; it's internal plumbing and must
     // not leak into the pipeline's Job rows (mirrors vdab.mjs).
     const result = jobs.map(({ _id, ...job }) => job);
-    // The tag lives on the returned array (mirrors workday.mjs's
-    // workdayTruncated / workdayNoDateSkip pattern) — re-applied here because
-    // .map() above produces a fresh array that wouldn't otherwise carry it.
-    if (truncated) /** @type {any} */ (result).ultiproTruncated = true;
-    return result;
+    // A partly read board (an explicit entry max_pages / max_jobs, or the
+    // safety ceiling) says so on the returned array (lib/board-truncation.mjs).
+    return reportWalks(result, 'ultipro', entry.name, [walk.truncated]);
   },
 };

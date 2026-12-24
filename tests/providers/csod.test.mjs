@@ -1,5 +1,6 @@
 // tests/providers/csod.test.mjs — moved verbatim from test-all.mjs (#1549).
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -80,8 +81,8 @@ try {
   if (reqs[0]?.postedAt === Date.UTC(2026, 6, 3) && reqs[0]?.location === 'Bremen, DE') pass('csod.parseRequisitions() maps postedAt and location');
   else fail(`csod.parseRequisitions() fields wrong: ${JSON.stringify(reqs[0])}`);
 
-  // fetch — token from page 1, then paginates the search API; totalCount stops
-  // the loop; dedup across pages. Pages are full-size (25) like the live API —
+  // fetch — token from page 1, then paginates the search API; the short last
+  // page ends the loop; dedup across pages. Pages are full-size (25) like the live API —
   // a short page legitimately means "last page" to the provider.
   const mkReq = (id, title) => ({ requisitionId: id, displayJobTitle: title, postingEffectiveDate: '7/3/2026', locations: [] });
   const fullPage = Array.from({ length: 25 }, (_, i) => mkReq(i + 1, `Job ${i + 1}`));
@@ -102,7 +103,7 @@ try {
     },
   };
   const fetched = await csod.fetch({ name: 'OHB', api: 'https://career-ohb.csod.com/ux/ats/careersite/4/home?c=career-ohb' }, mockCtx);
-  if (fetched.length === 27 && new Set(fetched.map((j) => j.url)).size === 27 && searchCalls === 2) pass('csod.fetch() paginates via totalCount and dedups across pages');
+  if (fetched.length === 27 && new Set(fetched.map((j) => j.url)).size === 27 && searchCalls === 2) pass('csod.fetch() paginates to the short last page and dedups across pages');
   else fail(`csod.fetch() returned ${fetched.length} jobs after ${searchCalls} calls`);
   if (sawAuth === 'Bearer tok.abc') pass('csod.fetch() sends the extracted anonymous bearer token');
   else fail(`csod.fetch() auth header wrong: ${JSON.stringify(sawAuth)}`);
@@ -136,6 +137,50 @@ try {
   const untitledNoTotalJobs = await csod.fetch(pagedEntry, untitledNoTotalCtx);
   if (untitledNoTotalJobs.length === 52 && untitledNoTotalCtx.calls.search === 3) pass('csod.fetch() keeps paging past a full page that carries an untitled requisition (no totalCount)');
   else fail(`csod.fetch() returned ${untitledNoTotalJobs.length} jobs after ${untitledNoTotalCtx.calls.search} calls, expected 52 after 3`);
+
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // the old walk stopped at 40 pages / 1,000 postings. A 5,000-posting board
+  // (200 pages) is read whole and ends on the empty page past it, unreported.
+  {
+    const TOTAL = 5000;
+    const bigCtx = (extra = {}) => {
+      const calls = { search: 0 };
+      return {
+        calls,
+        sleep: async () => {},
+        fetchText: async () => '{"token":"tok.abc"}',
+        fetchJson: async (_url, opts) => {
+          calls.search++;
+          const p = JSON.parse(opts.body).pageNumber;
+          const n = Math.max(0, Math.min(25, TOTAL - (p - 1) * 25));
+          return { data: { totalCount: TOTAL, requisitions: Array.from({ length: n }, (_, i) => mkReq((p - 1) * 25 + i + 1, `Job ${(p - 1) * 25 + i + 1}`)) } };
+        },
+        ...extra,
+      };
+    };
+    let ctx = bigCtx();
+    let { result: jobs, errors } = await captureConsoleErrors(() => csod.fetch(pagedEntry, ctx));
+    if (jobs.length === TOTAL && new Set(jobs.map((j) => j.url)).size === TOTAL && ctx.calls.search === TOTAL / 25 + 1 && !boardTruncation(jobs) && errors.length === 0) {
+      pass('csod.fetch() reads a 5,000-posting board (past the old 40-page / 1,000-job caps) whole, unreported');
+    } else {
+      fail(`csod.fetch() big board: ${jobs.length} jobs, ${ctx.calls.search} calls, errors ${JSON.stringify(errors)}`);
+    }
+    ctx = bigCtx({ maxPages: 1 });
+    ({ result: jobs, errors } = await captureConsoleErrors(() => csod.fetch(pagedEntry, ctx)));
+    if (jobs.length === 25 && ctx.calls.search === 1 && !boardTruncation(jobs) && errors.length === 0) pass('csod.fetch() probe (ctx.maxPages: 1) reads one page, silently');
+    else fail(`csod.fetch() probe: ${jobs.length} jobs, ${ctx.calls.search} calls, errors ${JSON.stringify(errors)}`);
+    ctx = bigCtx();
+    ({ result: jobs, errors } = await captureConsoleErrors(() => csod.fetch({ ...pagedEntry, max_pages: 3 }, ctx)));
+    if (jobs.length === 75 && ctx.calls.search === 3 && boardTruncation(jobs)?.reason === 'entry-limit' && errors.some((m) => /csod: P partly read \(entry-limit, 75 of 5000\)/.test(String(m)))) {
+      pass('csod.fetch() entry max_pages is a reported partial read (entry-limit)');
+    } else {
+      fail(`csod.fetch() entry limit: ${jobs.length} jobs, ${ctx.calls.search} calls, truncated=${JSON.stringify(jobs.truncated)}, errors ${JSON.stringify(errors)}`);
+    }
+    ctx = bigCtx();
+    ({ result: jobs, errors } = await captureConsoleErrors(() => csod.fetch({ ...pagedEntry, max_jobs: 1000 }, ctx)));
+    if (jobs.length === 1000 && boardTruncation(jobs)?.reason === 'entry-limit') pass('csod.fetch() entry max_jobs is a reported partial read (entry-limit)');
+    else fail(`csod.fetch() entry max_jobs: ${jobs.length} jobs, truncated=${JSON.stringify(jobs.truncated)}`);
+  }
 
   // Control: a genuinely short last page still ends the walk, even when one of
   // its rows is dropped by the parser.
@@ -216,6 +261,37 @@ try {
   const legacyJobs = await csod.fetch({ name: 'L', api: 'https://l.csod.com/ux/ats/careersite/2/home?c=l' }, legacyCtx);
   if (legacyJobs.length === 1) pass('csod.fetch() falls back to fetchText when ctx has no fetchResponse');
   else fail(`csod.fetch() legacy path returned ${legacyJobs.length} jobs`);
+  // Contract (providers/_paginate.mjs): progress on raw rows, malformed envelope = failed page.
+  {
+    const CSOD_PAGE = 25;
+    const legacyBoot = { fetchText: async () => '{"token":"tok.x"}' };
+    const full = (from, extra = []) => [...Array.from({ length: CSOD_PAGE - extra.length }, (_, i) => mkReq(from + i, `Job ${from + i}`)), ...extra];
+    // A page re-served with an id-less row: the same row keeps the same progress key, so the walk stops there instead of running to the ceiling. Partial: that row may be another posting.
+    let calls = 0;
+    const repeated = full(1, [{ requisitionId: null, displayJobTitle: 'No id' }]);
+    const rep = await csod.fetch({ name: 'R', api: 'https://r.csod.com/ux/ats/careersite/2/home?c=r' }, { ...legacyBoot, fetchJson: async () => { calls++; return { data: { requisitions: repeated } }; } });
+    if (calls === 2 && rep.length === CSOD_PAGE - 1 && boardTruncation(rep)?.reason === 'repeated-page') pass('csod.fetch() stops on a re-served page that carries an id-less row, as a partial read (stable fallback key)');
+    else fail(`csod.fetch() re-served id-less page: ${calls} calls, ${rep.length} jobs`);
+    // A later page with no requisitions array is a failed page, kept partial; on page 1 it throws.
+    calls = 0;
+    const { result: mal } = await captureConsoleErrors(() => csod.fetch({ name: 'M', api: 'https://m.csod.com/ux/ats/careersite/2/home?c=m' }, { ...legacyBoot, fetchJson: async () => (calls++ === 0 ? { data: { requisitions: full(1) } } : { data: { totalCount: 25 } }) }));
+    if (mal?.length === CSOD_PAGE && boardTruncation(mal)?.reason === 'malformed-page') pass('csod.fetch() reports a later page without requisitions as malformed-page and keeps page 1');
+    else fail(`csod.fetch() later malformed page: ${mal?.length} jobs, ${JSON.stringify(boardTruncation(mal))}`);
+    let threw = false;
+    try { await csod.fetch({ name: 'M1', api: 'https://m.csod.com/ux/ats/careersite/2/home?c=m' }, { ...legacyBoot, fetchJson: async () => ({ data: { totalCount: 25 } }) }); } catch { threw = true; }
+    if (threw) pass('csod.fetch() throws on a page-1 response without a requisitions array');
+    else fail('csod.fetch() should throw on a page-1 response without a requisitions array');
+    // A transient 503 on page 2 is retried (by the shared walker), not lost.
+    calls = 0;
+    const retried = await csod.fetch({ name: 'T', api: 'https://t.csod.com/ux/ats/careersite/2/home?c=t' }, { ...legacyBoot, sleep: async () => {}, fetchJson: async () => {
+      calls++;
+      if (calls === 1) return { data: { requisitions: full(1) } };
+      if (calls === 2) throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      return { data: { requisitions: [mkReq(100, 'Last')] } };
+    } });
+    if (retried.length === CSOD_PAGE + 1 && !boardTruncation(retried)) pass('csod.fetch() retries a transient page-2 503 and reads the board whole');
+    else fail(`csod.fetch() transient 503: ${retried.length} jobs, ${JSON.stringify(boardTruncation(retried))}`);
+  }
 } catch (e) {
   fail(`csod provider tests crashed: ${e.message}`);
 }

@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — prospective');
 
@@ -125,35 +126,42 @@ const makeCtx = (pages, log = []) => ({
   check(jobs.length === 1 && log.length === 1, 'seq=2 in a posting URL does not request a second page');
 }
 {
-  // The provider's own ceilings, whatever the pager claims.
+  // Pagination ends only on proof of the list's end (providers/_paginate.mjs): the
+  // old code stopped silently at 30 pages (max_pages clamped to 100).
   const log = [];
-  const endless = {
-    fetchText: async (url) => { log.push(url); const n = Number(new URL(url).searchParams.get('seq')); return listPage([classic(`00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, `Job ${n}`)], n + 1); },
+  const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+  // A paged board of PAGES pages, 10 postings each; the last page has no onward pager link.
+  const board = (PAGES) => ({
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(new URL(url).searchParams.get('seq'));
+      const items = Array.from({ length: 10 }, (_, i) => classic(id(n * 10 + i), `Job ${n}-${i}`));
+      return listPage(items, n < PAGES ? n + 1 : undefined);
+    },
     sleep: async () => {},
-  };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let three, huge, afterThree;
+  });
+  const errs = []; const err0 = console.error; console.error = (...a) => errs.push(a.join(' '));
   try {
-    three = await prospective.fetch({ ...entry, max_pages: 3 }, endless);
-    afterThree = log.length;
+    const big = await prospective.fetch(entry, board(300));
+    check(big.length === 3000 && new Set(big.map((j) => j.url)).size === 3000 && log.length === 300 && !boardTruncation(big) && errs.length === 0, 'a 300-page board (10x the old 30-page default) is read whole, ending where the pager stops');
     log.length = 0;
-    huge = await prospective.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally { console.warn = warn; }
-  check(afterThree === 3 && three.length === 3, 'entry max_pages stops the walk');
-  check(three.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 100 && huge.length === 100, 'max_pages is clamped to the hard ceiling (100)');
-  log.length = 0;
-  const probe = await prospective.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 1 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+    const three = await prospective.fetch({ ...entry, max_pages: 3 }, board(300));
+    const t = boardTruncation(three);
+    check(log.length === 3 && three.length === 30 && t?.reason === 'entry-limit' && errs.length === 1 && /ExampleCo partly read \(entry-limit/.test(errs[0]), 'entry max_pages is a reported partial read (entry-limit), never a silent one');
+    log.length = 0; errs.length = 0;
+    const probe = await prospective.fetch(entry, { ...board(300), maxPages: 1 });
+    check(log.length === 1 && probe.length === 10 && !boardTruncation(probe) && errs.length === 0, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+  } finally { console.error = err0; }
 }
 {
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
+  const e0 = console.error; const warned = []; console.error = (m) => warned.push(String(m));
   let err;
+  let kept;
   try {
-    await prospective.fetch(entry, { fetchText: async (url) => { if (url.endsWith('seq=2')) throw boom; return listPage([classic(ID1, 'One')], 2); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
+    kept = await prospective.fetch(entry, { fetchText: async (url) => { if (url.endsWith('seq=2')) throw boom; return listPage([classic(ID1, 'One')], 2); }, sleep: async () => {} });
+  } catch (e) { err = e; } finally { console.error = e0; }
+  check(err === undefined && kept?.length === 1 && boardTruncation(kept)?.reason === 'fetch-error' && warned.length === 1, 'a failing later page keeps the page already read, reported partly read (fetch-error)');
   err = undefined;
   try { await prospective.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');

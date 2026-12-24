@@ -2,8 +2,8 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks, contentlessPage } from './_paginate.mjs';
 
 // SchoolSpring provider — K-12 districts hosted at `<district>.schoolspring.com`.
 // tracked_companies: (one entry = one district). Auto-detects from careers_url.
@@ -13,8 +13,12 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // The list endpoint returns id / title / employer / location / date only — pay
 // and description live behind a per-job request the zero-token scanner skips.
 //
-// Paginated 100 at a time. A network/HTTP failure on ANY page fails the whole
-// target loudly rather than returning a silently partial board.
+// Paginated 100 at a time, until the board proves it is done
+// (providers/_paginate.mjs): a short or empty page, or a page of postings
+// already seen (the API ignoring `page`); never a fixed page count. An entry
+// `max_pages` / `max_jobs` is an explicit sample, reported as a partial read.
+// A network/HTTP failure on ANY page fails the whole target loudly rather than
+// returning a silently partial board.
 
 const SCHOOLSPRING_HOST_RE = /^[a-z0-9][a-z0-9-]*\.schoolspring\.com$/;
 const API_HOST = 'api.schoolspring.com';
@@ -22,16 +26,7 @@ const API_HOST = 'api.schoolspring.com';
 const NON_DISTRICT = new Set(['www.schoolspring.com', API_HOST]);
 
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20; // 2,000 postings; a district never comes close
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 200;
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * District hostname from a careers_url, or null.
@@ -93,52 +88,25 @@ export default {
     const host = resolveHost(entry);
     if (!host) throw new Error(`schoolspring: cannot derive district host for ${entry.name} (need an https://<district>.schoolspring.com careers_url)`);
 
-    const ctxMax = Number(ctx?.maxPages);
-    const ceiling = resolveMaxPages(entry);
-    const pagesToFetch = ctxMax > 0 ? Math.min(ceiling, ctxMax) : ceiling;
-
-    const jobs = [];
-    const seen = new Set();
-    let lastPageFull = false;
-    let stoppedOnRepeat = false;
-    let pagesFetched = 0;
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      // No catch: a ctx.fetchJson rejection (including the probe's
-      // ProbePageBudgetReached) propagates unwrapped, and a real failure on any
-      // page fails the target instead of returning a partial list.
-      const json = await fetchJsonWithRetry(ctx, pageUrl(host, page), { redirect: 'error' });
-      const list = parseSchoolSpringPage(json, entry.name, `https://${host}`);
-      pagesFetched++;
-      // A repeated or overlapping page must not add the same postings again. A
-      // page that adds nothing new is the end of the board, or the API ignoring
-      // `page` and repeating itself; either way, stop instead of looping to the
-      // ceiling.
-      let fresh = 0;
-      for (const job of list.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-        fresh++;
-      }
-      lastPageFull = list.rawCount >= PAGE_SIZE;
-      if (!lastPageFull) break;
-      if (fresh === 0) {
-        stoppedOnRepeat = true;
-        break;
-      }
-    }
-    // Warn only when OUR ceiling cut a board that had more, never during a
-    // ctx.maxPages probe and never when the API just repeated itself. A probe on
-    // a max_pages: 1 entry ends on the entry's own last page too, so any probe
-    // is excluded, not only one whose cap is below the ceiling (#7180).
-    if (lastPageFull && !stoppedOnRepeat && pagesFetched >= ceiling && !(ctxMax > 0)) {
-      console.warn(`schoolspring: ${entry.name}: stopped at ${ceiling} pages (${ceiling * PAGE_SIZE} postings); raise max_pages on this entry`);
-      // The same cut marks the result, so scan.mjs logs the board partial
-      // instead of reachable (lib/board-truncation.mjs).
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported sample.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      rowId: (row) => row?.jobId,
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page, index) => {
+        // No catch: a first-page or probe rejection (including the probe's
+        // ProbePageBudgetReached) propagates unwrapped; a later-page failure
+        // keeps what was read, reported partial (providers/_paginate.mjs).
+        const json = await fetchJsonWithRetry(ctx, pageUrl(host, page), { redirect: 'error' });
+        if (json == null || (typeof json === 'object' && Object.keys(json).length === 0)) return contentlessPage(index);
+        const list = parseSchoolSpringPage(json, entry.name, `https://${host}`);
+        return { items: list.jobs, rows: list.rows, next: list.rawCount < PAGE_SIZE ? null : page + 1 };
+      },
+    });
+    // The same mark scan.mjs reads to log a sampled board partial (lib/board-truncation.mjs).
+    return reportWalks(walk.items, 'schoolspring', entry.name, [walk.truncated]);
   },
 };
 
@@ -173,14 +141,14 @@ const clean = (s) => decodeEntities(String(s ?? '')).trim();
  * @param {any} json
  * @param {string} companyName
  * @param {string} origin  e.g. "https://acme.schoolspring.com"
- * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, postedAt?: number}>, rawCount: number}}
+ * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, postedAt?: number}>, rows: any[], rawCount: number}}
  */
 export function parseSchoolSpringPage(json, companyName, origin) {
   // Only the documented contentless bodies (null, {} and []) read as empty. Any
   // other primitive (a bare string or number) is not this API's envelope.
-  if (json == null) return { jobs: [], rawCount: 0 };
+  if (json == null) return { jobs: [], rows: [], rawCount: 0 };
   if (typeof json !== 'object') throw new Error(`schoolspring: unexpected response type ${typeof json}, expected a JSON object`);
-  if (Object.keys(json).length === 0) return { jobs: [], rawCount: 0 };
+  if (Object.keys(json).length === 0) return { jobs: [], rows: [], rawCount: 0 };
   // The API always answers success:true on a good response, so require it rather
   // than treating only an explicit success:false as a failure.
   if (json.success !== true) throw new Error(`schoolspring: API error: ${json.message || 'response did not report success:true'}`);
@@ -209,5 +177,5 @@ export function parseSchoolSpringPage(json, companyName, origin) {
     if (postedAt !== undefined) job.postedAt = postedAt;
     jobs.push(job);
   }
-  return { jobs, rawCount: list.length };
+  return { jobs, rows: list, rawCount: list.length };
 }

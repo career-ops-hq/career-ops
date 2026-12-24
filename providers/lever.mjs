@@ -7,11 +7,14 @@ import { departmentTeamFields } from './_department-team.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 import { isWorkModelOnly } from './greenhouse.mjs';
+import { paginate, reportWalks, malformedPage, parsePage } from './_paginate.mjs';
 
 // Lever provider — hits the public postings endpoint.
 // Auto-detects from careers_url via jobs.(eu.)?lever.co/<slug>.
 // Handles both explicit `api:` URLs and auto-detection from `careers_url`.
 
+/** Pause between Lever page requests (and before a shrink retry at the same offset). */
+const PAGE_DELAY_MS = 250;
 const ALLOWED_LEVER_HOSTS = new Set(['api.lever.co', 'api.eu.lever.co']);
 
 // The v0 postings endpoint returns the whole board in one response, with every
@@ -225,128 +228,14 @@ export default {
     // slices instead of giving the board up. A one-page probe (ctx.maxPages === 1)
     // goes straight to a single bounded page rather than downloading the full
     // response first.
-    const readPaged = async () => {
-      /** @type {any[]} */
-      const all = [];
-      const PAGE = 100;
-      const MIN_PAGE = 10;
-      // Per-response cap: a smaller page may use the whole 4 MiB, so a board of uniformly
-      // large postings still fits once the page is small enough (60 KiB x 50 < 4 MiB).
-      // The aggregate bytes buffered across pages are bounded separately below.
-      const PAGE_BYTES = 4 * 1024 * 1024;
-      const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
-      let totalBytes = 0;
-      const probing = ctx.maxPages === 1;
-      // Bounded: at most 30 pages' worth (3,000 postings), each response
-      // capped at 4 MiB and the total at 64 MiB, so the fallback cannot buffer more however
-      // the server behaves. A page over the 4 MiB cap is retried with a smaller limit, so
-      // `requests` also bounds those shrink retries.
-      const maxPages = Math.min(30, ctx.maxPages ?? 30);
-      const maxPostings = maxPages * PAGE;
-      const maxRequests = maxPages * 4;
-      let pageSize = PAGE;
-      let requests = 0;
-      let lastPageFull = false;
-      /** @type {'cap' | 'fetch-error' | null} */
-      let truncated = null;
-      // The board ended on its own (an empty or short page), as opposed to a stop
-      // forced by the posting ceiling, the request budget or a failed page.
-      let ended = false;
-      /** @type {unknown} */
-      let lastTooLarge = null;
-      while (all.length < maxPostings && requests < maxRequests) {
-        if (requests > 0) await sleep(250, ctx);
-        requests++;
-        const skip = all.length;
-        const limit = Math.min(pageSize, maxPostings - skip);
-        const pageUrl = new URL(apiUrl);
-        pageUrl.searchParams.set('limit', String(limit));
-        pageUrl.searchParams.set('skip', String(skip));
-        let page;
-        try {
-          page = await fetchJsonWithRetry(ctx, assertLeverUrl(pageUrl.href), { redirect: 'error', timeoutMs: LEVER_TIMEOUT_MS, maxBytes: PAGE_BYTES });
-        } catch (err) {
-          // A page over the body cap: retry the same offset with a smaller limit.
-          if (/** @type {any} */ (err)?.code === 'response_too_large' && pageSize > MIN_PAGE && requests < maxRequests) {
-            lastTooLarge = err;
-            pageSize = Math.max(MIN_PAGE, Math.floor(pageSize / 2));
-            continue;
-          }
-          // First page, or a probe: propagate, so a dead board still reads as broken.
-          // A later page that fails after retries keeps the postings already read,
-          // flagged as truncated.
-          if (skip === 0 || probing) throw err;
-          console.warn(`[lever] ${entry.name}: page at skip=${skip} failed (${/** @type {any} */ (err)?.message || err}); keeping the ${all.length} posting(s) already read.`);
-          truncated = 'fetch-error';
-          lastPageFull = false;
-          break;
-        }
-        if (!Array.isArray(page)) throw new Error(`lever: ${entry.name} returned a non-array page (${typeof page}) for skip=${skip}`);
-        lastTooLarge = null;
-        if (page.length === 0) { lastPageFull = false; ended = true; break; }
-        // A server that ignores `limit` must not amplify the total: refuse the page.
-        if (page.length > limit) throw new Error(`lever: ${entry.name} returned ${page.length} postings for limit=${limit}`);
-        // UTF-8 bytes of the serialized page, checked before the page is retained, so the
-        // aggregate bound is never exceeded by the page that crosses it.
-        const pageBytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
-        if (totalBytes + pageBytes > MAX_TOTAL_BYTES) {
-          console.warn(`[lever] ${entry.name}: stopped at the ${MAX_TOTAL_BYTES / (1024 * 1024)} MiB aggregate size bound (${all.length} postings); the board may have more.`);
-          truncated = 'cap';
-          lastPageFull = false;
-          break;
-        }
-        for (const posting of page) all.push(posting);
-        totalBytes += pageBytes;
-        lastPageFull = page.length === limit;
-        if (!lastPageFull) { ended = true; break; }
-        if (probing) break;
-        if (totalBytes >= MAX_TOTAL_BYTES) {
-          console.warn(`[lever] ${entry.name}: stopped at the ${MAX_TOTAL_BYTES / (1024 * 1024)} MiB aggregate size bound (${all.length} postings); the board may have more.`);
-          truncated = 'cap';
-          lastPageFull = false;
-          break;
-        }
-      }
-      // Out of requests with nothing accepted: the board is unreadable, not empty.
-      if (all.length === 0 && lastTooLarge) throw lastTooLarge;
-      // Request budget spent (shrink retries included) before the board ended: a cap
-      // stop, so warn and mark it. A probe asks for one page by design.
-      if (!ended && !truncated && !probing && all.length < maxPostings && requests >= maxRequests) {
-        console.warn(`[lever] ${entry.name}: stopped at the ${maxRequests}-request budget (${all.length} postings); the board may have more.`);
-        truncated = 'cap';
-      }
-      // Cap stop, not completion: a full last page at the ceiling may mean more
-      // postings exist. A probe (maxPages === 1) asks for one page by design.
-      if (lastPageFull && !probing && all.length >= maxPostings) {
-        console.warn(`[lever] ${entry.name}: stopped at the ${maxPages}-page ceiling (${all.length} postings); the board may have more.`);
-        truncated = 'cap';
-      }
-      // leverTruncated carries why the walk stopped: 'cap' (ceiling or request budget)
-      // or 'fetch-error' (a later page failed), so a caller can tell a truncated
-      // healthy board from a broken one.
-      if (truncated) /** @type {any} */ (all).leverTruncated = truncated;
-      return all;
-    };
-    let json;
-    if (ctx.maxPages === 1) {
-      json = await readPaged();
-    } else {
-      try {
-        json = await ctx.fetchJson(apiUrl, { redirect: 'error', timeoutMs: LEVER_TIMEOUT_MS });
-      } catch (err) {
-        if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
-        json = await readPaged();
-      }
-    }
-    // [] is an empty board; any other body is a changed or failing API and must
-    // not read as "no open roles" (ADDING_A_PROVIDER.md, "Defensive parsing").
-    // readPaged() already throws on a non-array page.
-    if (!Array.isArray(json)) {
-      const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
-      throw new Error(`lever: unexpected response for ${entry.name} — expected an array of postings, got: [${got}]`);
-    }
+    //
+    // The paged walk ends only on proof the board is done (providers/_paginate.mjs):
+    // an empty page, a short page, or a page of postings already seen. It used to
+    // stop at 30 pages (3,000 postings), a 120-request budget and a 64 MiB
+    // aggregate byte bound, each of which cut a bigger board.
     const boardSlug = new URL(apiUrl).pathname.match(/^\/v0\/postings\/([^/]+)\/?$/)?.[1] || '';
-    const mapped = json.map(j => {
+    /** @param {any} j */
+    const toJob = (j) => {
       const places = resolvePlaces(j.categories);
       const country = typeof j.country === 'string' && j.country.trim() ? j.country.trim() : undefined;
       return {
@@ -377,8 +266,92 @@ export default {
         ...employmentTypeField(j.categories?.commitment),
         ...departmentTeamFields(j.categories?.department, j.categories?.team),
       };
-    });
-    if (/** @type {any} */ (json).leverTruncated) /** @type {any} */ (mapped).leverTruncated = /** @type {any} */ (json).leverTruncated;
-    return mapped;
+    };
+    /** @returns {Promise<{ jobs: any[], truncated: import('./_paginate.mjs').WalkTruncation | null }>} */
+    const readPaged = async () => {
+      const PAGE = 100;
+      const MIN_PAGE = 10;
+      // Per-response cap: a smaller page may use the whole 4 MiB, so a board of uniformly
+      // large postings still fits once the page is small enough (60 KiB x 50 < 4 MiB).
+      const PAGE_BYTES = 4 * 1024 * 1024;
+      // Shrinks persist: once a page needed a smaller limit, later pages start there.
+      let pageSize = PAGE;
+      // A posting without a string id is keyed on its URL and title.
+      const idOf = (/** @type {any} */ p) => (typeof p?.id === 'string' && p.id ? p.id : `${p?.hostedUrl ?? ''}|${p?.text ?? ''}`);
+      /** @param {number} skip */
+      const fetchPage = async (skip) => {
+        // A page over the body cap is retried at the same offset with a smaller
+        // limit; halving from 100 to MIN_PAGE bounds the retries (4 at most).
+        // The pause between pages is paginate()'s (delayMs below); a shrink
+        // retry at the same offset pauses here.
+        for (let shrinks = 0; ; shrinks++) {
+          if (shrinks > 0) await sleep(PAGE_DELAY_MS, ctx);
+          const limit = pageSize;
+          const pageUrl = new URL(apiUrl);
+          pageUrl.searchParams.set('limit', String(limit));
+          pageUrl.searchParams.set('skip', String(skip));
+          let page;
+          try {
+            page = await fetchJsonWithRetry(ctx, assertLeverUrl(pageUrl.href), { redirect: 'error', timeoutMs: LEVER_TIMEOUT_MS, maxBytes: PAGE_BYTES });
+          } catch (err) {
+            if (/** @type {any} */ (err)?.code === 'response_too_large' && pageSize > MIN_PAGE) {
+              pageSize = Math.max(MIN_PAGE, Math.floor(pageSize / 2));
+              continue;
+            }
+            throw err;
+          }
+          // A changed API or a server that ignores `limit` is not a transient
+          // failure: it fails the board on the first page and is a reported
+          // 'malformed-page' partial read later.
+          if (!Array.isArray(page)) throw malformedPage(`lever: ${entry.name} returned a non-array page (${typeof page}) for skip=${skip}`);
+          if (page.length > limit) throw malformedPage(`lever: ${entry.name} returned ${page.length} postings for limit=${limit}`);
+          // A short page is the last one; an empty page ends the walk on its own.
+          // Mapped here, page by page: a raw posting carries its description in
+          // several forms, and holding every one until the walk ends kept a board
+          // too big for one response in memory several times over.
+          return { rows: page, items: parsePage(() => page.map((p) => ({ id: idOf(p), job: toJob(p) }))), next: page.length < limit ? null : skip + page.length };
+        }
+      };
+      // Progress is keyed on the raw posting id; one without a usable id is
+      // keyed by its whole-row fingerprint (paginate's fallback).
+      // A walk that nears the board's watchdog deadline stops there and keeps
+      // what it read, reported partial ('deadline'), instead of losing it all.
+      const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (kept) => kept.id, rowId: (/** @type {any} */ p) => p?.id, delayMs: PAGE_DELAY_MS });
+      if (walk.error) {
+        // A later page that fails after retries keeps the postings already read,
+        // reported as a partial read (first-page failures always throw).
+        console.warn(`[lever] ${entry.name}: the page at skip=${walk.items.length} failed (${/** @type {any} */ (walk.error)?.message || walk.error}); keeping the ${walk.items.length} posting(s) already read.`);
+      }
+      return { jobs: walk.items.map((kept) => kept.job), truncated: walk.truncated };
+    };
+    /** @type {any[]} */
+    let mapped;
+    /** @type {import('./_paginate.mjs').WalkTruncation | null} */
+    let truncated = null;
+    if (ctx.maxPages === 1) {
+      ({ jobs: mapped, truncated } = await readPaged());
+    } else {
+      let json;
+      let tooLarge = false;
+      try {
+        json = await ctx.fetchJson(apiUrl, { redirect: 'error', timeoutMs: LEVER_TIMEOUT_MS });
+      } catch (err) {
+        if (/** @type {any} */ (err)?.code !== 'response_too_large') throw err;
+        tooLarge = true;
+      }
+      if (tooLarge) {
+        ({ jobs: mapped, truncated } = await readPaged());
+      } else {
+        // [] is an empty board; any other body is a changed or failing API and must
+        // not read as "no open roles" (ADDING_A_PROVIDER.md, "Defensive parsing").
+        // readPaged() makes the same check page by page.
+        if (!Array.isArray(json)) {
+          const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : json === null ? 'null' : typeof json;
+          throw new Error(`lever: unexpected response for ${entry.name} — expected an array of postings, got: [${got}]`);
+        }
+        mapped = json.map(toJob);
+      }
+    }
+    return reportWalks(mapped, 'lever', entry.name, [truncated]);
   },
 };

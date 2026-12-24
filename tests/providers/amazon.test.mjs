@@ -98,8 +98,8 @@ try {
   if (j4 && j4.location === 'US, VA, Arlington · Herndon, Virginia, USA') pass('amazon.fetch dedupes a raw-spelled primary against its normalized entry');
   else fail(`amazon.fetch raw-primary dedupe wrong: ${JSON.stringify(j4 && j4.location)}`);
 
-  // A reported `hits` past the 20-page default is read in full (CA+NY board,
-  // 3,171 postings, 2026-11-07), and the walk stops at the total.
+  // The CA+NY board (3,171 postings, 2026-11-07) is read in full and ends on
+  // its short last page.
   const HITS = 3171;
   let hitCalls = 0;
   const big = await amazon.fetch({ name: 'Amazon', amazon: { normalized_country_code: ['USA'] } }, {
@@ -112,7 +112,7 @@ try {
     },
     async fetchText() { return ''; },
   });
-  if (big.length === HITS && hitCalls === Math.ceil(HITS / 100) && !big.truncated) pass('amazon.fetch reads a 3,171-posting board past the 20-page default, untruncated');
+  if (big.length === HITS && hitCalls === Math.ceil(HITS / 100) && !big.truncated) pass('amazon.fetch reads a 3,171-posting board past the old 20-page default, untruncated');
   else fail(`amazon hits-bounded walk: ${big.length} jobs in ${hitCalls} calls, truncated=${JSON.stringify(big.truncated)}`);
 
   // Shared fake board for the cap cases below.
@@ -133,31 +133,59 @@ try {
     try { return { result: await fn(), lines }; } finally { console.error = orig; }
   };
 
-  // Past the 100-page ceiling: stop there and report the board partial.
-  const hugeN = { n: 0 };
-  const huge = await quiet(() => amazon.fetch({ name: 'Huge', amazon: {} }, board(25000, hugeN)));
-  if (hugeN.n === 100 && huge.result.length === 10000 && huge.result.truncated?.reason === 'page-cap'
-      && huge.result.truncated?.total === 25000 && huge.lines.length === 1 && huge.lines[0].includes('10000 of 25000'))
-    pass('amazon.fetch stops at the 100-page ceiling and marks the board truncated');
-  else fail(`amazon ceiling: ${hugeN.n} calls, ${huge.result.length} jobs, ${JSON.stringify(huge.result.truncated)}, ${JSON.stringify(huge.lines)}`);
-
-  // No `hits` in the response: the 20-page default still bounds the walk, and says so.
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs).
+  // The old walk stopped at a 20-page default (no hits) or a 100-page ceiling.
+  // (a) No `hits` in the response: a 5,000-posting board (old default: 2,000)
+  // is read whole, ending on its empty page.
   const noHitsN = { n: 0 };
   const noHits = await quiet(() => amazon.fetch({ name: 'NoHits', amazon: {} }, board(5000, noHitsN, false)));
-  if (noHitsN.n === 20 && noHits.result.length === 2000 && noHits.result.truncated?.reason === 'page-cap' && noHits.lines.length === 1)
-    pass('amazon.fetch keeps the 20-page default when the API reports no hits, and marks the cut');
-  else fail(`amazon no-hits default: ${noHitsN.n} calls, ${noHits.result.length} jobs, ${JSON.stringify(noHits.lines)}`);
+  if (noHitsN.n === 51 && noHits.result.length === 5000 && new Set(noHits.result.map((j) => j.url)).size === 5000
+      && !noHits.result.truncated && noHits.lines.length === 0)
+    pass('amazon.fetch reads a 5,000-posting board with no hits whole (51 requests), unmarked');
+  else fail(`amazon no-hits board: ${noHitsN.n} calls, ${noHits.result.length} jobs, ${JSON.stringify(noHits.result.truncated)}, ${JSON.stringify(noHits.lines)}`);
 
-  // `hits` understates the board (2,000 reported, 2,500 real): the budget is
-  // one page past hits, the walk ends on a full page, and that is partial.
+  // `hits` understates the board (2,000 reported, 2,500 real): hits is never
+  // an end, so the walk reads on to the short last page.
   const underN = { n: 0 };
   const underCtx = board(2500, underN);
   const realFetch = underCtx.fetchJson;
   underCtx.fetchJson = async (url) => ({ ...(await realFetch(url)), hits: 2000 });
   const under = await quiet(() => amazon.fetch({ name: 'Under', amazon: {} }, underCtx));
-  if (underN.n === 21 && under.result.length === 2100 && under.result.truncated?.reason === 'page-cap' && under.lines.length === 1)
-    pass('amazon.fetch never treats an understated hits as the end: reads one page past it and marks the cut');
+  if (underN.n === 26 && under.result.length === 2500 && !under.result.truncated && under.lines.length === 0)
+    pass('amazon.fetch never treats an understated hits as the end: reads on to the empty page after the last full one');
   else fail(`amazon understated hits: ${underN.n} calls, ${under.result.length} jobs, ${JSON.stringify(under.result.truncated)}, ${JSON.stringify(under.lines)}`);
+
+  // The API's own 10,000-result window (live 2026-12-15: offset 10000 answers
+  // in-band "Cannot return more than 10000 results at once"). A 25,000-posting
+  // query keeps the 10,000 it was served and is reported partial, naming the window.
+  const windowN = { n: 0 };
+  const windowCtx = board(25000, windowN);
+  const inWindow = windowCtx.fetchJson;
+  windowCtx.fetchJson = async (url) => {
+    const off = Number(new URL(url).searchParams.get('offset') || 0);
+    if (off >= 10000) { windowN.n++; return { error: 'Cannot return more than 10000 results at once', hits: 0, jobs: null }; }
+    return inWindow(url);
+  };
+  const windowed = await quiet(() => amazon.fetch({ name: 'Huge', amazon: {} }, windowCtx));
+  if (windowN.n === 101 && windowed.result.length === 10000 && windowed.result.truncated?.reason === 'source-window'
+      && windowed.result.truncated?.total === 25000 && windowed.lines.some((l) => /result window/.test(l) && /narrow this entry/.test(l))
+      && windowed.lines.some((l) => /Huge partly read \(source-window, 10000 of 25000\)/.test(l)))
+    pass('amazon.fetch keeps the 10,000 a result-window refusal allows and reports the board partial');
+  else fail(`amazon result window: ${windowN.n} calls, ${windowed.result.length} jobs, ${JSON.stringify(windowed.result.truncated)}, ${JSON.stringify(windowed.lines)}`);
+
+  // (c) An entry's max_pages is an explicit sample: honoured and reported (entry-limit).
+  const limN = { n: 0 };
+  const lim = await quiet(() => amazon.fetch({ name: 'Sampled', amazon: {}, max_pages: 3 }, board(5000, limN)));
+  if (limN.n === 3 && lim.result.length === 300 && lim.result.truncated?.reason === 'entry-limit' && lim.result.truncated?.total === 5000
+      && lim.lines.length === 1 && /Sampled partly read \(entry-limit, 300 of 5000\)/.test(lim.lines[0]))
+    pass('amazon entry max_pages is a reported entry-limit partial read, never a silent one');
+  else fail(`amazon entry limit: ${limN.n} calls, ${lim.result.length} jobs, ${JSON.stringify(lim.result.truncated)}, ${JSON.stringify(lim.lines)}`);
+
+  // A server that ignores offset (same page forever) ends on the page of seen postings.
+  const loopN = { n: 0 };
+  const loop = await quiet(() => amazon.fetch({ name: 'Loop', amazon: {} }, { transport: 'http', async fetchJson() { loopN.n++; return { hits: 9000, jobs: Array.from({ length: 100 }, (_, i) => ({ title: `L${i}`, job_path: `/en/jobs/${i}/l` })) }; }, async fetchText() { return ''; } }));
+  if (loopN.n === 2 && loop.result.length === 100 && loop.result.truncated?.reason === 'repeated-page') pass('amazon.fetch stops when a page repeats only already-seen postings, reported partial while hits says more remain');
+  else fail(`amazon loop: ${loopN.n} calls, ${loop.result.length} jobs`);
 
   // A board that is an exact multiple of the page size ends on an observed empty page, untruncated.
   const exactN = { n: 0 };
@@ -197,7 +225,9 @@ try {
   else fail(`amazon empty board: ${JSON.stringify(emptyBoard)}`);
   const fullPage = { error: null, hits: 300, jobs: Array.from({ length: 100 }, (_, i) => ({ title: `Role ${i}`, job_path: `/en/jobs/${900000 + i}/role` })) };
   const laterRefused = await fetchWith([fullPage, refused]);
-  if (laterRefused.error?.includes('Result limit cannot be greater than 100')) pass('amazon.fetch throws when a later page is refused in-band, as it does on a later failed request');
+  // A later page refused in-band (outside the result window) is a failed page:
+  // what was read is kept and the board is reported partial (fetch-error).
+  if (laterRefused.jobs?.length === 100 && laterRefused.jobs.truncated?.reason === 'fetch-error') pass('amazon.fetch keeps what was read when a later page is refused in-band, reported partial (fetch-error)');
   else fail(`amazon later in-band error: ${JSON.stringify(laterRefused).slice(0, 200)}`);
 } catch (e) {
   fail(`amazon provider tests crashed: ${e.message}`);

@@ -55,6 +55,8 @@
 // that centralizing it would buy nothing.
 
 import { decodeEntities } from './_html-entities.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { paginate, reportWalks, scalarId, fieldId } from './_paginate.mjs';
 
 const ORIGIN = 'https://remotli.ch';
 const API_PATH = '/api/v1/jobs';
@@ -76,9 +78,11 @@ const API_PATH = '/api/v1/jobs';
 // lets scan.mjs's content/location filters decide.
 const ALL_WORK_MODES = 'remote=all';
 // The server caps `limit` at 50 regardless of what is requested (?limit=200
-// still returns 50), so ask for exactly the cap and page through.
+// still returns 50), so ask for exactly the cap and page through until the
+// board proves its end (providers/_paginate.mjs): a short or empty page, or a
+// page of rows already seen. There is no page cap, and pagination.totalPages
+// is not trusted as the end.
 const PAGE_SIZE = 50;
-const DEFAULT_MAX_PAGES = 20;
 const HOST_RE = /^(www\.)?remotli\.ch$/i;
 
 /** NaN-safe Date.parse — `|| undefined` would also coerce a valid epoch 0. */
@@ -263,64 +267,51 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    // verify-portals.mjs passes maxPages:1 for its health probe — one page is
-    // enough to tell a live board from a broken one.
-    const cap =
-      Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0
-        ? ctx.maxPages
-        : Number.isInteger(entry?.max_pages) && entry.max_pages > 0
-          ? entry.max_pages
-          : DEFAULT_MAX_PAGES;
-
-    /** @type {any[]} */
-    const out = [];
-    let totalPages = 1;
-    // Proof of life. Only a well-formed response sets this: a page-1 failure —
-    // or a page-1 body that isn't `{ jobs: [...] }` — means we cannot tell a
-    // live board from a broken one, so it must throw and surface as a dead
-    // target. Once one page has parsed, the board is provably reachable and a
-    // later transient failure must not discard what we already collected.
-    let succeededOnce = false;
-
-    for (let page = 1; page <= Math.min(cap, totalPages); page++) {
-      const url = `${ORIGIN}${API_PATH}?page=${page}&limit=${PAGE_SIZE}&${ALL_WORK_MODES}`;
-      assertRemotliUrl(url);
-
-      /** @type {any[]} */
-      let rows;
-      try {
+    // Proof of life: a page-1 failure — or a page-1 body that isn't
+    // `{ jobs: [...] }` — means we cannot tell a live board from a broken one,
+    // so it throws and surfaces as a dead target. Once one page has parsed, a
+    // later failure keeps what was collected and is reported as a partial read
+    // ('fetch-error'), never returned as the whole board. A health probe
+    // (verify-portals, ctx.maxPages) reads its pages only.
+    /** A row's source identity: the posting id, else its slug. @param {any} row */
+    const sourceKey = (row) => fieldId(row?.jobs, 'id', 'slug');
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      // Output dedup by the source posting, not the application URL: two
+      // postings that share an employer URL stay two postings (the scanner
+      // filters titles before its own URL dedup).
+      idOf: (kept) => kept.key ?? kept.job.url,
+      // Progress on every row the source returned, kept or not; a row with no
+      // id or slug is keyed by a fingerprint of the whole row.
+      rowId: sourceKey,
+      fetchPage: async (page) => {
+        const url = `${ORIGIN}${API_PATH}?page=${page}&limit=${PAGE_SIZE}&${ALL_WORK_MODES}`;
+        assertRemotliUrl(url);
         // redirect:'error' prevents SSRF via server-side redirects; combined with
         // assertRemotliUrl this pins every hop to remotli.ch.
-        const data = await ctx.fetchJson(url, { redirect: 'error' });
-
+        const data = await fetchJsonWithRetry(ctx, url, { redirect: 'error' });
         if (!data || typeof data !== 'object' || !Array.isArray(/** @type {any} */ (data).jobs)) {
           throw new Error(
             `remotli: unexpected API response — expected { jobs: [...] }, got ${data === null ? 'null' : typeof data}`,
           );
         }
-
-        rows = /** @type {any} */ (data).jobs;
-
-        const reported = Number(/** @type {any} */ (data).pagination?.totalPages);
-        if (Number.isInteger(reported) && reported > 0) totalPages = reported;
-      } catch (err) {
-        if (!succeededOnce) throw err;
-        break; // keep the pages already collected — a mid-scan blip isn't a dead board
-      }
-
-      // Set only after the shape check passed, so a malformed body never counts
-      // as proof of life.
-      succeededOnce = true;
-
-      for (const row of rows) {
-        const job = normalizeRemotliJob(row, entry?.name);
-        if (job) out.push(job);
-      }
-
-      // A short page means the board ended early — stop rather than trust the count.
-      if (rows.length < PAGE_SIZE) break;
-    }
-
-    return out;
+        /** @type {any[]} */
+        const rows = /** @type {any} */ (data).jobs;
+        const items = [];
+        for (const row of rows) {
+          const job = normalizeRemotliJob(row, entry?.name);
+          if (job) items.push({ key: sourceKey(row), job });
+        }
+        const total = Number(/** @type {any} */ (data).pagination?.total);
+        return {
+          items,
+          rows,
+          // A short page means the board ended.
+          next: rows.length < PAGE_SIZE ? null : page + 1,
+          ...(Number.isInteger(total) && total >= 0 ? { total } : {}),
+        };
+      },
+    });
+    return reportWalks(walk.items.map((k) => k.job), 'remotli', entry?.name, [walk.truncated]);
   },
 };

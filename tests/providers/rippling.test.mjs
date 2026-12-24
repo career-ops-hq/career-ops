@@ -259,98 +259,74 @@ try {
     fail(`rippling.fetch() pagination: ${bigPages} pages, ${bigJobs.length} jobs (expected 2 pages, 1500 jobs)`);
   }
 
-  // Regression: a short final page that happens to land exactly on the last
-  // ALLOWED page (max_pages reached and short) must still read as a natural
-  // end, not as the ceiling having truncated a healthy board.
-  let lastPageShortPages = 0;
-  const { result: lastPageShortJobs, errors: lastPageShortErrors } = await captureConsoleErrors(() => rippling.fetch(
-    { ...bigEntry, max_pages: 2 },
-    {
-      sleep: async () => {},
-      fetchJson: async () => {
-        lastPageShortPages++;
-        return lastPageShortPages === 1 ? pageOf(0, 1000) : pageOf(1, 300); // page 1 IS the last allowed page, and short
-      },
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+  // no page cap. The old DEFAULT_MAX_PAGES (10 x 1000 rows) silently cut any
+  // bigger board; these fake boards are several times that.
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+  const board = (TOTAL, calls) => ({
+    sleep: async () => {},
+    fetchJson: async (url, opts) => {
+      calls.n++;
+      calls.opts = opts;
+      const page = Number(new URL(url).searchParams.get('page'));
+      const n = Math.max(0, Math.min(1000, TOTAL - page * 1000));
+      return { page, pageSize: 1000, totalItems: TOTAL, totalPages: Math.ceil(TOTAL / 1000), items: Array.from({ length: n }, (_, i) => ({
+        id: `p${page * 1000 + i}`, name: `Role ${page * 1000 + i}`, url: `https://ats.rippling.com/bigco/jobs/p${page * 1000 + i}`, locations: [],
+      })) };
     },
-  ));
-  if (lastPageShortPages === 2 && lastPageShortJobs.length === 1300) {
-    pass(`rippling.fetch() stops on a short page that is also the last allowed page (${lastPageShortPages} pages, ${lastPageShortJobs.length} jobs)`);
-  } else {
-    fail(`rippling.fetch() last-page-short handling: ${lastPageShortPages} pages, ${lastPageShortJobs.length} jobs (expected 2 pages, 1300 jobs)`);
-  }
-  if (!lastPageShortErrors.some((e) => /raise max_pages/.test(e))) {
-    pass('rippling.fetch() does not warn "raise max_pages" when the last allowed page is short (natural end, not a cap stop)');
-  } else {
-    fail(`rippling.fetch() should not warn "raise max_pages" for a short last-allowed page, got: ${JSON.stringify(lastPageShortErrors)}`);
-  }
-
-  // DEFAULT_MAX_PAGES (10) stops an ever-full board even when the source
-  // never reports a short page — and warns, since this IS a healthy board
-  // truncated by the ceiling.
-  let hugePages = 0;
-  const { result: hugeJobs, errors: hugeErrors } = await captureConsoleErrors(() => rippling.fetch(bigEntry, {
-    sleep: async () => {},
-    fetchJson: async () => {
-      hugePages++;
-      if (hugePages > 15) throw new Error('rippling paginated past any sane bound');
-      return pageOf(hugePages, 1000); // always full
-    },
-  }));
-  if (hugePages === 10 && hugeJobs.length === 10_000) {
-    pass(`rippling.fetch() clamps pagination at its own DEFAULT_MAX_PAGES for an always-full board (${hugePages} pages)`);
-  } else {
-    fail(`rippling.fetch() made ${hugePages} requests, ${hugeJobs.length} jobs (expected DEFAULT_MAX_PAGES=10 pages, 10,000 jobs)`);
-  }
-  if (hugeErrors.some((e) => /raise max_pages/.test(e))) {
-    pass('rippling.fetch() warns to raise max_pages when the ceiling truncated a healthy (always-full) board');
-  } else {
-    fail(`rippling.fetch() should warn "raise max_pages" on a real cap stop, got: ${JSON.stringify(hugeErrors)}`);
-  }
-  if (hugeJobs.ripplingTruncated === true) pass('rippling.fetch() tags a cap-truncated board ripplingTruncated');
-  else fail(`rippling cap-truncated board should carry ripplingTruncated, got ${hugeJobs.ripplingTruncated}`);
-
-  // An explicit max_pages override stops the walk earlier than the default,
-  // capped at the provider's own hard ceiling.
-  let overridePages = 0;
-  await rippling.fetch({ ...bigEntry, max_pages: 2 }, {
-    sleep: async () => {},
-    fetchJson: async () => { overridePages++; return pageOf(overridePages, 1000); },
   });
-  if (overridePages === 2) pass('rippling.fetch() honors an entry.max_pages override');
-  else fail(`rippling.fetch() made ${overridePages} requests despite max_pages: 2`);
+  {
+    // 35,500 postings (3.5x the old 10-page default) read whole, ends on the short page.
+    let calls = { n: 0 };
+    let { result: jobs, errors } = await captureConsoleErrors(() => rippling.fetch(bigEntry, board(35_500, calls)));
+    if (jobs.length === 35_500 && new Set(jobs.map((j) => j.url)).size === 35_500 && calls.n === 36 && errors.length === 0 && !boardTruncation(jobs)) {
+      pass('rippling.fetch() reads a 35,500-posting board (3.5x the old page cap) whole and ends on the short page, silently');
+    } else {
+      fail(`rippling big board: ${jobs.length} jobs, ${calls.n} calls, errors=${JSON.stringify(errors)}, t=${JSON.stringify(boardTruncation(jobs))}`);
+    }
+    // An exact multiple of the page size: the last full page is followed by one empty page.
+    calls = { n: 0 };
+    ({ result: jobs, errors } = await captureConsoleErrors(() => rippling.fetch(bigEntry, board(60_000, calls))));
+    if (jobs.length === 60_000 && calls.n === 61 && errors.length === 0 && !boardTruncation(jobs)) {
+      pass('rippling.fetch() reads a 60,000-posting board (an exact page multiple) whole, ending on the empty page');
+    } else {
+      fail(`rippling exact-multiple board: ${jobs.length} jobs, ${calls.n} calls, errors=${JSON.stringify(errors)}`);
+    }
+    // A server that ignores `page` and re-serves page 0 ends on the page of already-seen rows.
+    calls = { n: 0 };
+    const same = board(5000, calls);
+    ({ result: jobs } = await captureConsoleErrors(() => rippling.fetch(bigEntry, { ...same, fetchJson: (_u, o) => same.fetchJson('https://ats.rippling.com/api/v2/board/bigco/jobs?page=0', o) })));
+    if (jobs.length === 1000 && calls.n === 2 && !boardTruncation(jobs)) pass('rippling.fetch() ends on a page of already-seen rows (server ignoring page)');
+    else fail(`rippling page-ignoring server: ${jobs.length} jobs, ${calls.n} calls`);
 
-  // ctx.maxPages (the portal health probe passes 1) caps pagination
-  // independently of max_pages, and every list request still carries redirect:'error'.
-  let probePages = 0;
-  let probeOpts = null;
-  await rippling.fetch(bigEntry, {
-    maxPages: 1,
-    fetchJson: async (_url, opts) => { probePages++; probeOpts = opts; return pageOf(0, 1000); },
-  });
-  if (probePages === 1) pass('rippling.fetch() honors ctx.maxPages as a health-probe cap (exactly one list request)');
-  else fail(`rippling.fetch() made ${probePages} requests despite ctx.maxPages=1`);
-  if (probeOpts?.redirect === 'error') pass('rippling.fetch() probe request still passes redirect:"error"');
-  else fail(`rippling.fetch() probe request redirect = ${JSON.stringify(probeOpts?.redirect)}`);
+    // max_pages on the entry is an explicit sample: honoured and reported partial (entry-limit).
+    calls = { n: 0 };
+    ({ result: jobs, errors } = await captureConsoleErrors(() => rippling.fetch({ ...bigEntry, max_pages: 2 }, board(35_500, calls))));
+    const t = boardTruncation(jobs);
+    if (jobs.length === 2000 && calls.n === 2 && t?.reason === 'entry-limit' && errors.some((e) => /BigCo partly read \(entry-limit/.test(e))) {
+      pass('rippling.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    } else {
+      fail(`rippling entry max_pages: ${jobs.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, errors=${JSON.stringify(errors)}`);
+    }
+    // max_jobs: exact count, reported.
+    calls = { n: 0 };
+    ({ result: jobs } = await captureConsoleErrors(() => rippling.fetch({ ...bigEntry, max_jobs: 1500 }, board(35_500, calls))));
+    if (jobs.length === 1500 && boardTruncation(jobs)?.reason === 'entry-limit') pass('rippling.fetch() entry max_jobs keeps exactly that many and reports entry-limit');
+    else fail(`rippling entry max_jobs: ${jobs.length} jobs, t=${JSON.stringify(boardTruncation(jobs))}`);
 
-  // max_pages: 1 on the entry: the probe's one page is also the entry's last.
-  // It is still a probe, so nothing warns and the board is not tagged (#7180).
-  const { result: probedAtCap, errors: probeAtCapErrors } = await captureConsoleErrors(() => rippling.fetch({ ...bigEntry, max_pages: 1 }, {
-    maxPages: 1,
-    fetchJson: async () => pageOf(0, 1000),
-  }));
-  if (!probeAtCapErrors.some((e) => /raise max_pages/.test(e)) && probedAtCap.ripplingTruncated === undefined) {
-    pass('rippling.fetch() warns nothing and tags nothing for a probe on a max_pages: 1 entry');
-  } else {
-    fail(`rippling.fetch() probe at max_pages: 1: ripplingTruncated=${probedAtCap.ripplingTruncated}, errors ${JSON.stringify(probeAtCapErrors)}`);
-  }
-  const { result: scannedAtCap, errors: scanAtCapErrors } = await captureConsoleErrors(() => rippling.fetch({ ...bigEntry, max_pages: 1 }, {
-    sleep: async () => {},
-    fetchJson: async () => pageOf(0, 1000),
-  }));
-  if (scanAtCapErrors.some((e) => /raise max_pages/.test(e)) && scannedAtCap.ripplingTruncated === true) {
-    pass('rippling.fetch() still warns and tags a real scan of a max_pages: 1 entry');
-  } else {
-    fail(`rippling.fetch() scan at max_pages: 1: ripplingTruncated=${scannedAtCap.ripplingTruncated}, errors ${JSON.stringify(scanAtCapErrors)}`);
+    // A health probe (ctx.maxPages: 1) reads one page, silently, with redirect:'error'.
+    calls = { n: 0 };
+    ({ result: jobs, errors } = await captureConsoleErrors(() => rippling.fetch(bigEntry, { ...board(35_500, calls), maxPages: 1 })));
+    if (jobs.length === 1000 && calls.n === 1 && errors.length === 0 && !boardTruncation(jobs) && calls.opts?.redirect === 'error') {
+      pass('rippling.fetch() probe (ctx.maxPages: 1) is one request, silent, untagged, redirect:"error"');
+    } else {
+      fail(`rippling probe: ${jobs.length} jobs, ${calls.n} calls, errors=${JSON.stringify(errors)}, redirect=${calls.opts?.redirect}`);
+    }
+    // A probe on a max_pages: 1 entry is still a probe: nothing warns or tags (#7180).
+    calls = { n: 0 };
+    ({ result: jobs, errors } = await captureConsoleErrors(() => rippling.fetch({ ...bigEntry, max_pages: 1 }, { ...board(35_500, calls), maxPages: 1 })));
+    if (calls.n === 1 && errors.length === 0 && !boardTruncation(jobs)) pass('rippling.fetch() warns nothing and tags nothing for a probe on a max_pages: 1 entry');
+    else fail(`rippling probe at max_pages: 1: errors=${JSON.stringify(errors)}, t=${JSON.stringify(boardTruncation(jobs))}`);
   }
 
   // A ctx.fetch* rejection while ctx.maxPages is set (a probe) propagates
@@ -369,11 +345,9 @@ try {
   if (probeRejectionSame) pass('rippling.fetch() propagates a ctx.fetch* rejection unwrapped while ctx.maxPages is set');
   else fail('rippling.fetch() must not swallow/rewrap a rejection while probing');
 
-  // Pagination + a later page's transient failure (retries exhausted): keeps
-  // the pages already collected and does not throw — the board is alive
-  // (page 0 proved it) — and must NOT fire the "raise max_pages" warning,
-  // since a fetch-error stop means the board broke, not that the ceiling
-  // truncated a healthy one.
+  // A later page's failure (retries exhausted) keeps the pages already read,
+  // does not throw (page 0 proved the board is alive), and reports the board
+  // partly read as a fetch-error.
   let laterFailPages = 0;
   const { result: laterFail, errors: laterFailErrors } = await captureConsoleErrors(() => rippling.fetch(bigEntry, {
     sleep: async () => {},
@@ -383,20 +357,10 @@ try {
       throw new Error('page 1 blew up');
     },
   }));
-  if (laterFail.length === 1000) {
-    pass('rippling.fetch() keeps earlier pages and truncates gracefully when a LATER page fails after exhausting retries');
+  if (laterFail.length === 1000 && boardTruncation(laterFail)?.reason === 'fetch-error' && laterFailErrors.some((e) => /page 1 blew up/.test(e))) {
+    pass('rippling.fetch() keeps earlier pages and reports fetch-error when a LATER page fails after exhausting retries');
   } else {
-    fail(`rippling.fetch() later-page failure handling returned ${laterFail.length} jobs (expected 1000)`);
-  }
-  if (!laterFailErrors.some((e) => /raise max_pages/.test(e))) {
-    pass('rippling.fetch() does not warn "raise max_pages" on a fetch-error stop');
-  } else {
-    fail(`rippling.fetch() should not warn "raise max_pages" on a fetch-error stop, got: ${JSON.stringify(laterFailErrors)}`);
-  }
-  if (laterFail.ripplingTruncated === true) {
-    pass('rippling.fetch() tags a fetch-error stop ripplingTruncated');
-  } else {
-    fail(`rippling fetch-error stop should carry ripplingTruncated, got ${laterFail.ripplingTruncated}`);
+    fail(`rippling later-page failure: ${laterFail.length} jobs, t=${JSON.stringify(boardTruncation(laterFail))}, errors=${JSON.stringify(laterFailErrors)}`);
   }
 
   // listingIdentity (#6908): the posting id the payload already carries

@@ -72,9 +72,12 @@
 // request this provider makes goes through `ctx.fetchResponse` (Set-Cookie
 // is only visible on the raw Response), so that external safety net does not
 // apply to us at all. This provider's OWN `ctx.maxPages` cooperation is
-// therefore the ONLY thing bounding a probe's request count — not a
-// belt-and-suspenders nicety like it is for a fetchJson/fetchText provider.
-// See `resolveMaxLoadMore()` below.
+// therefore the ONLY thing bounding a probe — not a belt-and-suspenders
+// nicety like it is for a fetchJson/fetchText provider. The load-more walk
+// runs through providers/_paginate.mjs, which reads ctx.maxPages as a silent
+// bound on the number of PAGES (initial page included), so a probe of 1 reads
+// one page. That is not one HTTP request: fetching a page can itself follow a
+// same-origin redirect hop or retry a transient failure.
 //
 // ── Session cookies ──────────────────────────────────────────────────────
 // This codebase's one existing precedent (csod.mjs) captures Set-Cookie off
@@ -107,6 +110,7 @@ import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { fetchResponseWithRetry, sleep, BROWSER_LIKE_USER_AGENT } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // The Fluid job-search page's fixed path shape. {site} (capture group 1) is
 // the tenant's PeopleSoft site segment — used to rebuild every other URL
@@ -119,12 +123,14 @@ const DETAIL_PAGE_PARAM = 'HRS_APP_JBPST_FL';
 // ICAction value, not something a page ever varies per tenant.
 const LOAD_MORE_ACTION = 'HRS_AGNT_RSLT_I$hdown$0';
 
-// Absolute ceiling on "load more" POST replays, independent of ctx.maxPages
-// and of whatever the page reports as its own total (ADDING_A_PROVIDER.md,
-// "Absolute page ceiling") — a tampered/misbehaving response must not turn
-// one portals.yml line into an unbounded POST loop.
-const DEFAULT_MAX_LOAD_MORE = 20; // generous: PeopleSoft's own anonymous cap is ~100 results
-const MAX_LOAD_MORE_CAP = 100;
+// No ceiling on "load more" POST replays: the walk (providers/_paginate.mjs)
+// ends on the tenant's own proof — a replay that returns no rows, or none not
+// already seen. A misbehaving response that loops is caught by that same
+// no-new-ids rule (and, past it, by the helper's reported safety ceiling). The
+// reported total is never an end; it only tells a short sweep (the tenant
+// stopped serving rows below its own count) from a complete one. A
+// `max_pages` / `max_jobs` on the entry is an explicit sample of TOTAL pages
+// (initial GET included), reported as a partial read.
 
 // Cap on how many postings get per-job detail enrichment in one run. Detail
 // fetches run sequentially (see fetch()'s enrichment loop — no concurrency
@@ -434,6 +440,7 @@ export function parsePeopleSoftDate(raw) {
  *   valid: boolean,
  *   errorReason: string | null,
  *   rows: Array<{jobId: string, title: string, location: string, department: string, postedRaw: string | null, postedAt: number | undefined}>,
+ *   gridRows: Array<{jobId: string | null, title: string | null}>,
  *   reportedTotal: number | null,
  *   formAction: string | null,
  *   formFields: Record<string, string>,
@@ -443,7 +450,7 @@ export function parseSearchPage(html, config) {
   const str = String(html);
   const hasForm = /<form\b[^>]*\bname=["']win0["']/i.test(str);
   if (!hasForm) {
-    return { valid: false, errorReason: 'unexpected-page', rows: [], reportedTotal: null, formAction: null, formFields: {} };
+    return { valid: false, errorReason: 'unexpected-page', rows: [], gridRows: [], reportedTotal: null, formAction: null, formFields: {} };
   }
 
   const formState = parseFormState(str) || { action: null, fields: {} };
@@ -455,6 +462,10 @@ export function parseSearchPage(html, config) {
   while ((rm = rowRe.exec(str))) rowIndices.push(rm[1] ?? rm[2]);
 
   const rows = [];
+  // Every grid row as served, before any is dropped for a missing id or
+  // title: the load-more walk's progress rows.
+  /** @type {Array<{jobId: string | null, title: string | null}>} */
+  const gridRows = [];
   for (const idx of rowIndices) {
     // PeopleTools names every grid-instance control `{field}$N}` — verified
     // live 2026-09 against a real tenant (Western University), where the
@@ -464,6 +475,7 @@ export function parseSearchPage(html, config) {
     // itself (`HRS_AGNT_RSLT_I$0_row_N`).
     const jobId = extractTextById(str, `HRS_APP_JBSCH_I_HRS_JOB_OPENING_ID$${idx}`);
     const title = extractTextById(str, `SCH_JOB_TITLE$${idx}`);
+    gridRows.push({ jobId: jobId || null, title: title || null });
     // No stable dedup key / nothing to show — skip this row, keep the rest.
     if (!jobId || !title) continue;
     // LOCATION / department / posted-date are genuinely tenant-configurable
@@ -487,6 +499,7 @@ export function parseSearchPage(html, config) {
     valid: true,
     errorReason: null,
     rows,
+    gridRows,
     // A counter below the number of rows on this page cannot be the total.
     // Keep it unknown so fetch() does not silently declare a partial page
     // complete and omit peoplesoftIncomplete.
@@ -736,23 +749,6 @@ async function fetchJobDetail(config, session, jobId) {
 
 // ── misc small helpers ──────────────────────────────────────────────────
 
-function resolveMaxLoadMore(entry) {
-  const v = entry?.max_pages;
-  // entry.max_pages is documented (and named) as a TOTAL page count, matching
-  // every other paginating provider's max_pages field — but fetch() always
-  // performs the initial GET first, then this value bounds only the
-  // ADDITIONAL "load more" requests. Passing v straight through used to be an
-  // off-by-one: max_pages: 1 allowed one extra POST beyond the initial GET
-  // (2 pages fetched), when "1" should mean exactly 1 page total, i.e. zero
-  // load-more requests. `v - 1` converts total-page semantics to the
-  // additional-request count this function actually returns (mirrors the
-  // probing branch just above fetch()'s call site, which already does
-  // `ctxMaxPages - 1` for the same reason). Invalid/absent max_pages is
-  // unaffected — still DEFAULT_MAX_LOAD_MORE.
-  if (Number.isInteger(v) && v > 0) return Math.min(v - 1, MAX_LOAD_MORE_CAP);
-  return DEFAULT_MAX_LOAD_MORE;
-}
-
 function parsePeoplesoftEntryConfig(entry) {
   const cfg = (entry && entry.peoplesoft) || {};
   return {
@@ -781,87 +777,94 @@ export default {
     const session = { ctx, jar: createCookieJar(), config };
 
     // See the module header's "Probe-budget note" — ctx.fetchResponse is NOT
-    // covered by verify-portals' external request-budget guard, so this
-    // cooperation is the only thing bounding a probe's request count.
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
-    const maxLoadMore = probing ? Math.max(0, ctxMaxPages - 1) : resolveMaxLoadMore(entry);
+    // covered by verify-portals' external request-budget guard, so the
+    // helper's ctx.maxPages bound (one PAGE per unit, which may take more
+    // than one HTTP request: a redirect hop or a retry) is the only bound.
+    const probing = Number(ctx?.maxPages) > 0;
 
-    const firstPage = await fetchSearchPage(config, session);
-    if (!firstPage.valid) {
-      // Never "0 postings" for this shape — see module header.
-      throw new Error(
-        `peoplesoft: ${entry.name} returned an unrecognized search response (no form[name="win0"]) — ` +
-          `likely a login/session-expired/challenge page, not zero postings (reason: ${firstPage.errorReason})`,
-      );
-    }
+    /** @type {number | null} */
+    let reportedTotal = null;
+    // Whether the last load-more replay came back with the ICStateNum it posted:
+    // a rejected replay that re-rendered the same page, not a clean end.
+    let lastReplayStale = false;
 
-    const byId = new Map();
-    for (const row of firstPage.rows) byId.set(row.jobId, row);
-    let reportedTotal = firstPage.reportedTotal;
-
-    let currentState = firstPage;
-    let loadMoreCount = 0;
-    let stopCause = null;
-    let stopDetail = '';
-    while (loadMoreCount < maxLoadMore) {
-      if (reportedTotal !== null && byId.size >= reportedTotal) break;
-      await sleep(INTER_REQUEST_DELAY_MS, ctx);
-      let next;
-      const postedStateNum = currentState.formFields?.ICStateNum;
-      try {
-        next = await fetchAdditionalResults(currentState, session);
-      } catch (err) {
-        // Probe budget cut-off / any fetch rejection must propagate UNWRAPPED
-        // while probing (ADDING_A_PROVIDER.md); a real scan keeps what it has.
-        if (probing) throw err;
-        stopCause = 'load-more-fetch-failed';
-        stopDetail = err.message;
-        break;
+    /**
+     * cursor null = the initial GET; otherwise the parsed page whose form state
+     * the next "load more" POST replays.
+     * @param {any} cursor
+     */
+    const fetchPage = async (cursor) => {
+      if (cursor === null) {
+        const firstPage = await fetchSearchPage(config, session);
+        if (!firstPage.valid) {
+          // Never "0 postings" for this shape — see module header.
+          throw new Error(
+            `peoplesoft: ${entry.name} returned an unrecognized search response (no form[name="win0"]) — ` +
+              `likely a login/session-expired/challenge page, not zero postings (reason: ${firstPage.errorReason})`,
+          );
+        }
+        if (firstPage.reportedTotal !== null) reportedTotal = firstPage.reportedTotal;
+        return { rows: firstPage.gridRows, items: firstPage.rows, next: firstPage, total: firstPage.reportedTotal };
       }
-      loadMoreCount++;
+      const postedStateNum = cursor.formFields?.ICStateNum;
+      let next;
+      try {
+        next = await fetchAdditionalResults(cursor, session);
+      } catch (err) {
+        throw Object.assign(/** @type {Error} */ (err), { peoplesoftCause: 'load-more-fetch-failed' });
+      }
       if (!next.valid) {
-        stopCause = 'load-more-response-unrecognized';
-        break;
+        // A probe only asks whether the board answers: stop quietly, as before.
+        if (probing) return { rows: [], items: [], next: null };
+        throw Object.assign(new Error('a load-more response was not recognizable'), { peoplesoftCause: 'load-more-response-unrecognized' });
       }
       if (next.reportedTotal !== null) reportedTotal = next.reportedTotal;
-      let fresh = 0;
-      for (const row of next.rows) {
-        if (byId.has(row.jobId)) continue;
-        byId.set(row.jobId, row);
-        fresh++;
-      }
-      currentState = next;
-      if (fresh === 0) {
-        const returnedStateNum = next.formFields?.ICStateNum;
-        stopCause = postedStateNum !== undefined && returnedStateNum === postedStateNum
-          ? 'load-more-stale-state'
-          : 'load-more-no-progress';
-        break; // server stopped returning new rows — real end or a loop; either way, stop
-      }
-    }
+      lastReplayStale = postedStateNum !== undefined && next.formFields?.ICStateNum === postedStateNum;
+      return { rows: next.gridRows, items: next.rows, next, total: next.reportedTotal };
+    };
+
+    // Probe budget cut-off / any fetch rejection propagates UNWRAPPED while
+    // probing (paginate() rethrows a probe's failure as is); a real scan keeps
+    // what it has. Progress is judged on the raw grid rows, so a page whose
+    // rows the parser drops (no title) still submits the load-more form.
+    const walk = await paginate(ctx, entry, {
+      start: /** @type {any} */ (null),
+      fetchPage,
+      idOf: (row) => row.jobId,
+      rowId: (/** @type {{ jobId: string | null }} */ row) => row.jobId,
+      delayMs: INTER_REQUEST_DELAY_MS,
+    });
+    const byId = new Map(walk.items.map((row) => [row.jobId, row]));
 
     // Completeness is meaningless during a probe (it only ever fetches page
     // one on purpose) — skip the marker/warning there entirely.
     //
-    // Completeness can only be asserted when either (a) a reported total was
-    // actually reached, or (b) the load-more walk genuinely ran out of new
-    // rows on its own (load-more-no-progress) — the one clean-exhaustion
-    // signal available on a tenant that never reports a count at all. Every
-    // other stop (a fetch failure, an unrecognized response, or hitting the
-    // load-more ceiling) must NOT be silently treated as "done" just because
-    // `reportedTotal` happened to stay null — that used to be exactly the
-    // gap: a tenant whose win0divHRS_AGNT_RSLT_Irowcnt$0 element is absent or
-    // unparseable (parseReportedTotal() correctly returning null, a shape
-    // this code is supposed to handle) looked byte-identical to a clean,
-    // complete sweep — no warning, no marker, no reason. Mirrors
-    // workday.mjs's stopReason, which never depends on ever having seen a
-    // total.
-    const reachedKnownTotal = reportedTotal !== null && byId.size >= reportedTotal;
-    const cleanlyExhausted = reachedKnownTotal || (reportedTotal === null && stopCause === 'load-more-no-progress');
-    const complete = probing || cleanlyExhausted;
-    if (!probing && !complete) {
-      if (!stopCause) stopCause = 'pagination-ceiling-reached';
+    // A walk that ended on its own (an empty or no-new-rows replay) is complete
+    // unless the tenant says otherwise: a replay that repeated the posted
+    // ICStateNum was rejected, not exhausted; and a sweep that stopped short of
+    // the tenant's own reported total means the tenant stopped serving rows
+    // (e.g. PeopleSoft's ~100-result anonymous-session cap), never "those
+    // postings closed". A failed or unrecognizable replay is a partial read.
+    // An entry max_pages / max_jobs (or the helper's safety ceiling) is
+    // reported by reportWalks().
+    /** @type {string | null} */
+    let stopCause = null;
+    let stopDetail = '';
+    const err = /** @type {any} */ (walk.error);
+    if (!probing) {
+      if (err) {
+        stopCause = err.peoplesoftCause ?? 'load-more-fetch-failed';
+        stopDetail = stopCause === 'load-more-fetch-failed' ? String(err.message ?? '') : '';
+      } else if (walk.end === 'no-new-ids' || walk.end === 'empty' || walk.truncated?.reason === 'repeated-page') {
+        // The helper names a no-new-rows page below the reported total
+        // 'repeated-page'; this provider tells its two causes apart (a stale
+        // ICStateNum replay vs the tenant's own result cap), so it reports
+        // the stop under its own, more specific cause.
+        if (walk.pages > 1 && lastReplayStale) stopCause = 'load-more-stale-state';
+        else if (reportedTotal !== null && byId.size < reportedTotal) stopCause = 'load-more-no-progress';
+      }
+    }
+    if (stopCause) {
       const totalDesc = reportedTotal === null ? 'an unknown total of' : `${reportedTotal} reported`;
       const prefix = `⚠️  peoplesoft: ${entry.name} — parsed ${byId.size} of ${totalDesc} postings; `;
       if (stopCause === 'load-more-fetch-failed') {
@@ -869,11 +872,9 @@ export default {
       } else if (stopCause === 'load-more-response-unrecognized') {
         console.error(`${prefix}a load-more response was not recognizable.`);
       } else if (stopCause === 'load-more-no-progress') {
-        console.error(`${prefix}the load-more response contained no new postings.`);
-      } else if (stopCause === 'load-more-stale-state') {
-        console.error(`${prefix}the load-more response repeated the posted ICStateNum without advancing.`);
+        console.error(`${prefix}the load-more response contained no new postings below the reported total (this may be PeopleSoft's own ~100-result anonymous-session cap).`);
       } else {
-        console.error(`${prefix}raise max_pages on this entry, or this may be PeopleSoft's own ~100-result anonymous-session cap.`);
+        console.error(`${prefix}the load-more response repeated the posted ICStateNum without advancing.`);
       }
     }
 
@@ -930,14 +931,17 @@ export default {
     // Same convention as icims.mjs's `all.icimsTruncated` — an extra property
     // on the returned array, not a Job field, so a caller that wants to know
     // "was this a complete sweep" can check without every consumer having to
-    // understand a new per-job flag.
-    if (!probing && !complete) {
+    // understand a new per-job flag (lib/board-truncation.mjs reads it).
+    if (stopCause) {
       out.peoplesoftIncomplete = {
         complete: false,
         reason: stopCause,
         collected: byId.size,
         reportedTotal,
       };
+    } else {
+      // An entry max_pages / max_jobs sample, or the helper's safety ceiling.
+      reportWalks(out, 'peoplesoft', entry.name, [walk.truncated]);
     }
     return out;
   },

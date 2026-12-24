@@ -14,13 +14,18 @@
 // title/location filters narrow the result afterwards.
 //
 // Wire in via a `job_boards:` entry with `provider: flowxtra`.
+//
+// Pagination ends only on the feed's own proof of its end (providers/_paginate.mjs):
+// no next_page_url, a short page, an empty page, or a page of rows already seen.
+// There is no page cap: a `max_pages` / `max_jobs` on the entry is an explicit
+// sample and is reported as a partial read.
+
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const JOBS_ENDPOINT = 'https://app.flowxtra.com/api/central/jobs';
 const TRUSTED_ENDPOINT_HOST = 'app.flowxtra.com';
 const TRUSTED_APPLY_HOST = 'flowxtra.com';
 const PER_PAGE = 100;
-const DEFAULT_MAX_PAGES = 3;
-const MAX_PAGES_CAP = 50;
 
 /** @param {string} url */
 function assertFlowxtraEndpointUrl(url) {
@@ -35,13 +40,6 @@ function assertFlowxtraEndpointUrl(url) {
     throw new Error(`flowxtra: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_ENDPOINT_HOST}`);
   }
   return url;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 // NaN-safe Date.parse — `|| undefined` would also coerce a valid epoch 0.
@@ -116,11 +114,10 @@ export default {
   id: 'flowxtra',
 
   async fetch(entry, ctx) {
-    const maxPages = resolveMaxPages(entry);
     const fallbackCompany = entry?.name;
-    const out = [];
 
-    for (let page = 1; page <= maxPages; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = `${JOBS_ENDPOINT}?status=Live&per_page=${PER_PAGE}&page=${page}`;
       assertFlowxtraEndpointUrl(url);
       // redirect:'error' prevents SSRF via server-side redirects
@@ -131,12 +128,26 @@ export default {
           `flowxtra: unexpected API response on page ${page} — expected { data: { data: [...] } }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
+      const items = [];
       for (const j of rows) {
         const normalized = normalizeFlowxtraJob(j, fallbackCompany);
-        if (normalized) out.push(normalized);
+        if (normalized) items.push(normalized);
       }
-      if (!json.data.next_page_url || rows.length < PER_PAGE) break; // last page reached
-    }
-    return out;
+      const total = Number(json.data.total);
+      return {
+        // Every row the API returned counts toward progress, kept or not, so a
+        // page of dropped (title-less) rows is not mistaken for "no new ids".
+        rows,
+        items,
+        next: !json.data.next_page_url || rows.length < PER_PAGE ? null : page + 1,
+        ...(Number.isFinite(total) && total >= 0 ? { total } : {}),
+      };
+    };
+
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (j) => j.url,
+      rowId: (/** @type {any} */ r) => (r && typeof r === 'object' ? (r.urlJobApplay ?? r.has_id) : null),
+    });
+    return reportWalks(walk.items, 'flowxtra', entry?.name, [walk.truncated]);
   },
 };

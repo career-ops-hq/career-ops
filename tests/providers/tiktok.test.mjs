@@ -5,6 +5,7 @@ import { pass, fail, ROOT } from '../helpers.mjs';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
 
 console.log('\nProvider: tiktok (lifeattiktok.com search API)');
 
@@ -187,25 +188,32 @@ try {
   const exact = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, boardCtx(300, exactCalls)));
   if (exact.result.length === 300 && exactCalls.length === 4 && !exact.result.truncated) pass('tiktok.fetch() ends an exact-multiple board on its empty page');
   else fail(`exact board: ${exact.result.length} in ${exactCalls.length} calls`);
-  const capCalls = [];
-  const capped = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, boardCtx(50000, capCalls)));
-  if (capCalls.length === 60 && capped.result.length === 6000 && capped.result.truncated?.reason === 'page-cap'
-      && capped.result.truncated?.total === 50000 && capped.lines.length === 1 && capped.lines[0].includes('raise max_pages')) {
-    pass('tiktok.fetch() stops at DEFAULT_MAX_PAGES even when count reports more, and marks the board page-cap');
+  // No page cap (old: 60 pages by default, 200 at most): a 50,000-posting board (8x the old
+  // default, 2.5x the old ceiling) is read whole and ends on its exact-multiple empty page.
+  const bigCalls = [];
+  const big = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, boardCtx(50000, bigCalls)));
+  if (bigCalls.length === 501 && big.result.length === 50000 && new Set(big.result.map((j) => j.url)).size === 50000
+      && !boardTruncation(big.result) && big.lines.length === 0) {
+    pass('tiktok.fetch() reads a 50,000-posting board whole (old cap 60 pages / max 200), no warning');
   } else {
-    fail(`cap: ${capCalls.length} calls, ${capped.result.length} postings, ${JSON.stringify(capped.result.truncated)}, ${JSON.stringify(capped.lines)}`);
+    fail(`big board: ${bigCalls.length} calls, ${big.result.length} postings, ${JSON.stringify(big.result.truncated)}, ${JSON.stringify(big.lines)}`);
   }
+  // A board that ends exactly on the entry's max_pages is still reported entry-limit:
+  // without one more request "exactly full" cannot be told from "more".
   const atCapCalls = [];
   const atCap = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE, max_pages: 3 }, boardCtx(300, atCapCalls)));
-  if (atCapCalls.length === 3 && atCap.result.length === 300 && !atCap.result.truncated && atCap.lines.length === 0) {
-    pass('tiktok.fetch() does not mark a board that ends exactly at max_pages, by its count');
+  if (atCapCalls.length === 3 && atCap.result.length === 300 && boardTruncation(atCap.result)?.reason === 'entry-limit' && atCap.lines.length === 1) {
+    pass('tiktok.fetch() reports a board read to the entry max_pages as entry-limit');
   } else {
-    fail(`board ending at the cap: ${atCapCalls.length} calls, ${JSON.stringify(atCap.result.truncated)}, ${JSON.stringify(atCap.lines)}`);
+    fail(`board ending at the limit: ${atCapCalls.length} calls, ${JSON.stringify(atCap.result.truncated)}, ${JSON.stringify(atCap.lines)}`);
   }
-  const optCalls = [];
-  await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE, max_pages: 5000 }, boardCtx(50000, optCalls)));
-  if (optCalls.length === 200) pass('tiktok max_pages is clamped to the hard ceiling');
-  else fail(`max_pages ceiling: ${optCalls.length} calls`);
+  const limCalls = [];
+  const lim = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE, max_pages: 5 }, boardCtx(50000, limCalls)));
+  const limT = boardTruncation(lim.result);
+  if (limCalls.length === 5 && lim.result.length === 500 && limT?.reason === 'entry-limit' && limT?.total === 50000
+      && lim.lines.length === 1 && /Acme partly read \(entry-limit, 500 of 50000/.test(lim.lines[0])) {
+    pass('tiktok entry max_pages is an explicit sample, reported partial (entry-limit) with the board count');
+  } else fail(`entry limit: ${limCalls.length} calls, ${JSON.stringify(limT)}, ${JSON.stringify(lim.lines)}`);
   // A count that understates the board never ends the walk early.
   const underCtx = boardCtx(450, []);
   const realFetch = underCtx.fetchJson;
@@ -240,10 +248,26 @@ try {
   };
   const flakyRun = await quiet(() => provider.fetch({ name: 'Acme', careers_url: SITE }, flaky));
   if (attempts > 1 && flakyRun.result.length === 200 && flakyRun.result.truncated?.reason === 'fetch-error'
-      && flakyRun.lines.length === 1 && !flakyRun.lines[0].includes('raise max_pages')) {
+      && flakyRun.lines.some((l) => /truncated at page 3 \(200 jobs\): HTTP 503/.test(l)) && !flakyRun.lines.some((l) => l.includes('max_pages'))) {
     pass('tiktok.fetch() retries a 503 mid-walk, then keeps the pages read, marks the board fetch-error and does not blame max_pages');
   } else {
     fail(`mid-walk 503: attempts=${attempts}, ${flakyRun.result.length} postings, ${JSON.stringify(flakyRun.result.truncated)}, lines=${JSON.stringify(flakyRun.lines)}`);
+  }
+  // Rows with a blank id are not all "the same row": distinct rows on two
+  // full pages keep the walk going (PRRT_kwDOR50T8s7FbUn8).
+  {
+    const calls = [];
+    const blank = await provider.fetch({ name: 'Acme', careers_url: SITE }, {
+      sleep: async () => {},
+      fetchJson: async (url, opts) => {
+        const { offset } = JSON.parse(opts.body);
+        calls.push(offset);
+        const n = offset < 200 ? 100 : 3;
+        return { code: 0, data: { count: 0, job_post_list: Array.from({ length: n }, (_, i) => ({ ...post(String(8000000000000000000n + BigInt(offset + i)), `Blank ${offset + i}`), id: '' })) } };
+      },
+    });
+    if (calls.join(',') === '0,100,200' && !blank.truncated) pass('tiktok.fetch() keeps walking past full pages of blank-id rows');
+    else fail(`blank ids: offsets ${calls.join(',')} truncated=${JSON.stringify(blank.truncated)}`);
   }
   let firstErr = null;
   try {

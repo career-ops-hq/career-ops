@@ -1,5 +1,6 @@
 // tests/providers/tkms.test.mjs — TKMS filter/query JSON API.
-import { pass, fail, ROOT } from '../helpers.mjs';
+import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 
@@ -81,6 +82,63 @@ try {
   const tkJobs = await tkms.fetch({ name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en' }, tkCtx);
   if (tkJobs.length === 3 && tkCalls === 2 && tkSawSub === 'tkms') pass('tkms.fetch() paginates via page/nextPage, dedups, sends subclient');
   else fail(`tkms.fetch() returned ${tkJobs.length} jobs after ${tkCalls} calls (sub=${tkSawSub})`);
+
+  // Pagination ends only on proof of the board's end (providers/_paginate.mjs).
+  // The old caps were 60 pages / 1,000 postings; a 5,000-posting board (250
+  // pages of 20) is read whole and ends on nextPage === null.
+  const tkBig = (TOTAL, calls) => ({ sleep: async () => {}, fetchJson: async (_u, opts) => {
+    calls.n++;
+    const { page } = JSON.parse(opts.body);
+    const from = page * 20;
+    const n = Math.max(0, Math.min(20, TOTAL - from));
+    const last = from + n >= TOTAL;
+    return { totalHits: TOTAL, nextPage: last ? null : page + 1, jobs: Array.from({ length: n }, (_, i) => ({ data: { id: String(from + i), title: `Job ${from + i}`, city: 'Kiel' } })) };
+  } });
+  {
+    let calls = { n: 0 };
+    const big = await captureConsoleErrors(() => tkms.fetch({ name: 'Big', api: 'https://jobs.tkmsgroup.com/en' }, tkBig(5000, calls)));
+    if (big.result.length === 5000 && new Set(big.result.map((j) => j.url)).size === 5000 && calls.n === 250 && big.errors.length === 0 && !boardTruncation(big.result) && !('id' in big.result[0])) {
+      pass('tkms.fetch() reads a 5,000-posting board (5x the old 1,000-job cap) whole, ending on nextPage === null');
+    } else fail(`tkms big board: ${big.result.length} jobs, ${calls.n} calls, errors=${JSON.stringify(big.errors)}`);
+
+    calls = { n: 0 };
+    const probe = await captureConsoleErrors(() => tkms.fetch({ name: 'Probe', api: 'https://jobs.tkmsgroup.com/en' }, { ...tkBig(5000, calls), maxPages: 1 }));
+    if (probe.result.length === 20 && calls.n === 1 && probe.errors.length === 0 && !boardTruncation(probe.result)) pass('tkms.fetch() probe (ctx.maxPages: 1) reads one page, unreported');
+    else fail(`tkms probe: ${probe.result.length} jobs, ${calls.n} calls, errors=${JSON.stringify(probe.errors)}`);
+
+    calls = { n: 0 };
+    const sample = await captureConsoleErrors(() => tkms.fetch({ name: 'Sampled', api: 'https://jobs.tkmsgroup.com/en', max_pages: 3 }, tkBig(5000, calls)));
+    const t = boardTruncation(sample.result);
+    if (sample.result.length === 60 && calls.n === 3 && t?.reason === 'entry-limit' && sample.errors.length === 1 && /Sampled partly read \(entry-limit/.test(sample.errors[0])) {
+      pass('tkms.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    } else fail(`tkms entry max_pages: ${sample.result.length} jobs, ${calls.n} calls, t=${JSON.stringify(t)}, errors=${JSON.stringify(sample.errors)}`);
+
+    // A page of only id-less records is progress, not the end of the board.
+    calls = { n: 0 };
+    const skipped = await tkms.fetch({ name: 'Skip', api: 'https://jobs.tkmsgroup.com/en' }, { sleep: async () => {}, fetchJson: async () => {
+      calls.n++;
+      if (calls.n === 1) return { nextPage: 1, jobs: Array.from({ length: 20 }, (_, i) => ({ data: { id: `x${i}`, title: '' } })) };
+      return { nextPage: null, jobs: [{ data: { id: '9', title: 'Real' } }] };
+    } });
+    if (skipped.length === 1 && calls.n === 2) pass('tkms.fetch() a page of only skipped records does not end the walk');
+    else fail(`tkms skipped page: ${skipped.length} jobs, ${calls.n} calls`);
+
+    // A later response without a `jobs` array is a page that could not be
+    // read: reported partial (malformed-page), never the board's end.
+    calls = { n: 0 };
+    const noEnv = await captureConsoleErrors(() => tkms.fetch({ name: 'NoEnv', api: 'https://jobs.tkmsgroup.com/en' }, { sleep: async () => {}, fetchJson: async () => {
+      calls.n++;
+      if (calls.n === 1) return { nextPage: 1, jobs: [{ data: { id: '1', title: 'One' } }] };
+      return { error: 'maintenance' };
+    } }));
+    if (noEnv.result.length === 1 && boardTruncation(noEnv.result)?.reason === 'malformed-page') pass('tkms.fetch() a later page with no jobs array is a reported partial read, not the end');
+    else fail(`tkms missing envelope: ${noEnv.result.length} jobs, t=${JSON.stringify(boardTruncation(noEnv.result))}`);
+
+    // An object id is no id: it costs that record, never the page (no throw).
+    const objId = await tkms.fetch({ name: 'Obj', api: 'https://jobs.tkmsgroup.com/en' }, { sleep: async () => {}, fetchJson: async () => ({ nextPage: null, jobs: [{ data: { id: { toString: null }, title: 'Bad' } }, { data: { id: '2', title: 'Good' } }] }) });
+    if (objId.length === 1 && objId[0].title === 'Good') pass('tkms.fetch() skips a record whose id is an object instead of failing the page');
+    else fail(`tkms object id: ${JSON.stringify(objId)}`);
+  }
 } catch (e) {
   fail(`tkms provider tests crashed: ${e.message}`);
 }

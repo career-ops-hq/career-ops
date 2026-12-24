@@ -4,6 +4,7 @@
 import { fetchTextWithRetry, isRefusedRedirectError, sleep } from './_http.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
 // Wellfound provider. One source, read in two ways:
 //
@@ -51,11 +52,15 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // of other companies (recommendations), so collecting every JobListing in the
 // cache would return foreign jobs.
 //
-// Both lists paginate with ?page=N, 20 per page. A board page past
-// `pageCount` answers 303 to page 1, so the walk stops at `pageCount`. A later
-// page is requested with redirect: 'manual': that 303 means the list shrank
-// during the walk and ends it, and any other redirect leaves the result
-// partial. A later page that is not a results page does too. On page
+// Both lists paginate with ?page=N, 20 per page, and each walk ends only on
+// proof the list is done (providers/_paginate.mjs), never on a page count: a
+// short page, an empty page (a company page past the last one answers 200 with
+// `edges: []`), or a page of only rows already read. `totalPageCount` and
+// `pageCount` are reported counts, not an end. A board page past its end
+// answers 303 to page 1, so a later page is requested with redirect: 'manual':
+// that 303 is the board's own end (the list may also have shrunk during the
+// walk), and any other redirect leaves the result partial. A later page that
+// is not a results page does too. On page
 // 1 a 303 or a 404 means a slug Wellfound does not know: an unknown role or
 // location in a combined form redirects to a broader page instead of failing,
 // so it is reported as a configuration error, never read as a result.
@@ -65,7 +70,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // from a board URL are fewer than its `totalJobCount`, the provider reads the
 // company page of every company that showed HIGHLIGHT_LIMIT jobs there and
 // returns all of that company's jobs; title_filter and location_filter then
-// narrow them, as for a tracked company. `max_companies` bounds this step.
+// narrow them, as for a tracked company. Every such company is read; an
+// explicit `max_companies` is a sample, reported as a partial read.
 //
 // The job URL is https://wellfound.com/jobs/{id}-{slug}, the href on the page.
 // The slug is part of it: another slug, or none, answers 404. A list row has
@@ -81,16 +87,9 @@ const PAGE_SIZE = 20;
 // page checked (role, remote, role+location and location pages).
 const HIGHLIGHT_LIMIT = 3;
 
-// Company pages, 20 jobs each.
-const COMPANY_DEFAULT_MAX_PAGES = 25;
-const COMPANY_MAX_PAGES_CAP = 100;
-// Board pages, 20 companies each. /remote, the widest page, had 215.
-const BOARD_DEFAULT_MAX_PAGES = 10;
-const BOARD_MAX_PAGES_CAP = 250;
-const DEFAULT_MAX_COMPANIES = 25;
-const MAX_COMPANIES_CAP = 100;
-// Search URLs (filter combinations) per board entry; each one is walked up to
-// max_pages.
+// Search URLs (filter combinations) per board entry. Config validation, not a
+// read bound: an entry with more throws (nothing is silently dropped), since
+// each one is a full board walk.
 const MAX_BOARD_URLS = 20;
 // No Crawl-delay in robots.txt and no throttling observed.
 const INTER_REQUEST_DELAY_MS = 250;
@@ -283,11 +282,24 @@ function mapJob(data, raw, company, withDescription) {
 }
 
 /**
+ * Identity of one row a list page returned (an Apollo `{__ref}`), kept or not,
+ * for walk progress; null for a row without one.
+ * @param {unknown} ref
+ * @returns {string | null}
+ */
+function rowId(ref) {
+  const r = /** @type {any} */ (ref);
+  return typeof r?.__ref === 'string' && r.__ref ? r.__ref : null;
+}
+
+/** @typedef {{ id: string | null, raw: unknown }} RawRow a row as the page returned it, with its identity */
+
+/**
  * Parse one company jobs page.
  * @param {string} html
  * @param {string} slug  the company slug the page was requested for
  * @param {string} fallbackName  company name when the record has none
- * @returns {{name: string, liveCount: number | null, totalPageCount: number | null, rawCount: number, jobs: any[]}}
+ * @returns {{name: string, liveCount: number | null, totalPageCount: number | null, rawCount: number, rawRows: RawRow[], jobs: any[]}}
  */
 export function parseCompanyPage(html, slug, fallbackName) {
   const label = `company page "${slug}"`;
@@ -314,6 +326,7 @@ export function parseCompanyPage(html, slug, fallbackName) {
     liveCount: Number.isInteger(startup.liveJobListingsCount) ? startup.liveJobListingsCount : null,
     totalPageCount: Number.isInteger(conn.totalPageCount) ? conn.totalPageCount : null,
     rawCount: conn.edges.length,
+    rawRows: conn.edges.map((edge) => ({ id: rowId(edge?.node), raw: edge })),
     jobs,
   };
 }
@@ -322,7 +335,7 @@ export function parseCompanyPage(html, slug, fallbackName) {
  * Parse one board page.
  * @param {string} html
  * @param {string} label
- * @returns {{totalJobCount: number | null, pageCount: number | null, rawCompanies: number, rawShown: number, jobs: any[], atLimit: Array<{name: string, slug: string}>}}
+ * @returns {{totalJobCount: number | null, pageCount: number | null, rawCompanies: number, rawRows: RawRow[], rawShown: number, jobs: any[], atLimit: Array<{name: string, slug: string}>}}
  */
 export function parseBoardPage(html, label) {
   const data = extractApolloState(html, label);
@@ -355,6 +368,12 @@ export function parseBoardPage(html, label) {
     totalJobCount: Number.isInteger(results.totalJobCount) ? results.totalJobCount : null,
     pageCount: Number.isInteger(results.pageCount) ? results.pageCount : null,
     rawCompanies: results.startups.length,
+    // A board row is a company with its highlighted jobs; both name it.
+    rawRows: results.startups.map((ref) => {
+      const hl = deref(data, ref)?.highlightedJobListings;
+      const ids = [rowId(ref), ...(Array.isArray(hl) ? hl.map(rowId) : [])];
+      return { id: ids.includes(null) ? null : JSON.stringify(ids), raw: { ref, hl } };
+    }),
     rawShown,
     jobs,
     atLimit,
@@ -378,7 +397,7 @@ function slugList(v, key, name) {
 /**
  * Validate a `wellfound:` block and list the board URLs it reads.
  * @param {any} entry
- * @returns {{urls: Array<{path: string, label: string}>, maxCompanies: number}}
+ * @returns {{urls: Array<{path: string, label: string}>, maxCompanies: number | null}}
  */
 export function resolveBoardConfig(entry) {
   const name = entry?.name || 'Wellfound';
@@ -400,12 +419,14 @@ export function resolveBoardConfig(entry) {
   if (cfg.remote === true && roles.length === 0) {
     throw new Error(`wellfound: ${name} — wellfound.remote adds /role/r/{role} pages, so it needs wellfound.roles`);
   }
-  let maxCompanies = DEFAULT_MAX_COMPANIES;
+  // null: read every company the board showed at its limit. A set value is an
+  // explicit sample, honoured and reported as a partial read.
+  let maxCompanies = null;
   if (cfg.max_companies !== undefined) {
     if (!Number.isInteger(cfg.max_companies) || cfg.max_companies < 0) {
       throw new Error(`wellfound: ${name} — wellfound.max_companies must be a whole number, 0 or more`);
     }
-    maxCompanies = Math.min(cfg.max_companies, MAX_COMPANIES_CAP);
+    maxCompanies = cfg.max_companies;
   }
 
   // Config slugs are encoded once here, outside any row loop.
@@ -427,13 +448,6 @@ export function resolveBoardConfig(entry) {
   return { urls, maxCompanies };
 }
 
-/** @param {any} entry @param {number} def @param {number} cap */
-function resolveMaxPages(entry, def, cap) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, cap);
-  return def;
-}
-
 /** @param {unknown} err */
 function errText(err) {
   return err instanceof Error ? err.message : String(err);
@@ -446,8 +460,6 @@ function errText(err) {
 function isSlugError(err) {
   return isRefusedRedirectError(err) || /** @type {any} */ (err)?.status === 404;
 }
-
-/** @typedef {'complete' | 'cap' | 'fetch-error' | 'unrecognised-page'} StopReason */
 
 /**
  * Whether a refused redirect on a later board page is the 303 a page past
@@ -478,30 +490,44 @@ function slugError(message, err) {
   const e = /** @type {any} */ (new Error(`${message} (${how})`, { cause: err }));
   const status = /** @type {any} */ (err)?.status;
   if (status) e.status = status;
+  // A configuration error: never softened into a partial read.
+  e.wellfoundSlugError = true;
   return e;
 }
 
 /**
- * Walk one company's jobs pages.
+ * Mark a walk's partial read: an error stop with this provider's own reason
+ * (the line saying what failed was printed where it failed), any other with
+ * the shared report.
+ * @param {any[]} jobs
+ * @param {string} name
+ * @param {{ truncated: import('./_paginate.mjs').WalkTruncation | null, error?: unknown }} walk
+ */
+function reportWalk(jobs, name, walk) {
+  if (walk.truncated && walk.error !== undefined) return markTruncated(jobs, walk.truncated.reason, { fetched: jobs.length });
+  return reportWalks(jobs, 'wellfound', name, [walk.truncated]);
+}
+
+/** Partial reads the entry asked for: a real failure is always reported before one of these. */
+const SAMPLES = new Set(['entry-limit', 'company-cap']);
+
+/**
+ * Walk one company's jobs pages to the list's proven end.
  * @param {any} ctx
  * @param {() => Promise<void>} pace
  * @param {string} slug
  * @param {string} name  the entry name, for messages and as fallback company name
- * @param {number} maxPages  entry page budget
- * @param {number} ctxCap  ctx.maxPages, or Infinity
- * @returns {Promise<{jobs: any[], stopReason: StopReason, liveCount: number | null, rawTotal: number}>}
+ * @param {any} entry  the portals.yml entry whose max_pages applies, or null
+ * @param {boolean} probing  under a health probe (ctx.maxPages)
+ * @returns {Promise<{jobs: any[], walk: { truncated: import('./_paginate.mjs').WalkTruncation | null, error?: unknown }, liveCount: number | null, rawTotal: number}>}
  */
-async function walkCompany(ctx, pace, slug, name, maxPages, ctxCap) {
-  const pages = Math.min(maxPages, ctxCap);
-  const jobs = [];
+async function walkCompany(ctx, pace, slug, name, entry, probing) {
+  /** @type {number | null} */
   let liveCount = null;
   let rawTotal = 0;
-  let lastRaw = 0;
-  let total = null;
-  let page = 1;
-  /** @type {StopReason} */
-  let stopReason = 'complete';
-  for (; page <= pages; page++) {
+  let kept = 0;
+  /** @param {number} page @param {number} index */
+  const fetchPage = async (page, index) => {
     // The slug matches SLUG_RE (safe path characters), so it needs no encoding.
     const url = `${ORIGIN}/company/${slug}/jobs${page > 1 ? `?page=${page}` : ''}`;
     await pace();
@@ -509,15 +535,12 @@ async function walkCompany(ctx, pace, slug, name, maxPages, ctxCap) {
     try {
       html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
     } catch (err) {
-      if (page === 1) {
+      if (index === 0) {
         if (!isSlugError(err)) throw err;
         throw slugError(`wellfound: ${name} — company "${slug}" not found on Wellfound`, err);
       }
-      // A probe's budget cut-off must reach verify-portals unwrapped.
-      if (ctxCap !== Infinity) throw err;
-      console.error(`⚠️  wellfound: ${name} — company "${slug}" truncated at page ${page} (${jobs.length} jobs): ${errText(err)}`);
-      stopReason = 'fetch-error';
-      break;
+      if (!probing) console.error(`⚠️  wellfound: ${name} — company "${slug}" truncated at page ${page} (${kept} jobs): ${errText(err)}`);
+      throw err;
     }
     let parsed;
     try {
@@ -526,52 +549,39 @@ async function walkCompany(ctx, pace, slug, name, maxPages, ctxCap) {
       // Page 1 in that shape is a markup change; a later page in it (a
       // challenge or error page answered with 200) ends the walk with the
       // pages already read.
-      if (page === 1 || ctxCap !== Infinity) throw err;
-      console.error(`⚠️  wellfound: ${name} — company "${slug}" truncated at page ${page} (${jobs.length} jobs): ${errText(err)}`);
-      stopReason = 'unrecognised-page';
-      break;
+      if (index === 0 || probing) throw err;
+      console.error(`⚠️  wellfound: ${name} — company "${slug}" truncated at page ${page} (${kept} jobs): ${errText(err)}`);
+      throw Object.assign(/** @type {any} */ (err), { walkReason: 'unrecognised-page' });
     }
-    if (page === 1) {
-      liveCount = parsed.liveCount;
-      total = parsed.totalPageCount;
-    }
+    if (index === 0) liveCount = parsed.liveCount;
     rawTotal += parsed.rawCount;
-    lastRaw = parsed.rawCount;
-    jobs.push(...parsed.jobs);
-    if (parsed.rawCount < PAGE_SIZE || (total !== null && page >= total)) break;
-  }
-  // Out of page budget on a full page with more pages reported: a cap stop.
-  // Never under a probe, whose cut is not the entry's.
-  if (stopReason === 'complete' && page > maxPages && ctxCap === Infinity
-      && lastRaw >= PAGE_SIZE && (total === null || total > maxPages)) {
-    stopReason = 'cap';
-  }
-  return { jobs, stopReason, liveCount, rawTotal };
+    kept += parsed.jobs.length;
+    // A short page is the last one; `totalPageCount` is not an end.
+    // Rows: one stable key per raw row the page returned, kept or not.
+    return { rows: parsed.rawRows, items: parsed.jobs, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
+  };
+  // A probe's budget cut-off reaches verify-portals unwrapped (paginate rethrows
+  // probe failures as they are). pace() spaces every request of the entry,
+  // across walks, so the helper adds no pause of its own (delayMs: 0).
+  const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (row) => row.id, delayMs: 0 });
+  return { jobs: walk.items, walk, liveCount, rawTotal };
 }
 
 /** The company branch: one tracked company. */
-async function fetchCompany(entry, ctx, slug, pace, ctxCap) {
+async function fetchCompany(entry, ctx, slug, pace, probing) {
   const name = entry?.name || slug;
-  const maxPages = resolveMaxPages(entry, COMPANY_DEFAULT_MAX_PAGES, COMPANY_MAX_PAGES_CAP);
-  const { jobs, stopReason, liveCount, rawTotal } = await walkCompany(ctx, pace, slug, name, maxPages, ctxCap);
-  if (stopReason === 'cap') {
-    console.error(`⚠️  wellfound: ${name} truncated at max_pages=${maxPages} (${jobs.length}${liveCount !== null ? ` of ${liveCount}` : ''} jobs) — raise max_pages on this entry for more`);
-    markTruncated(jobs, 'page-cap', { fetched: jobs.length, ...(liveCount !== null ? { total: liveCount } : {}) });
-  } else if (stopReason !== 'complete') {
-    markTruncated(jobs, stopReason, { fetched: jobs.length });
-  } else if (ctxCap === Infinity && liveCount !== null && rawTotal < liveCount) {
+  const { jobs, walk, liveCount, rawTotal } = await walkCompany(ctx, pace, slug, name, entry, probing);
+  if (walk.truncated) return reportWalk(jobs, name, walk);
+  if (!probing && liveCount !== null && rawTotal < liveCount) {
     console.error(`⚠️  wellfound: ${name} — read ${rawTotal} of the ${liveCount} jobs the company page counts`);
   }
   return jobs;
 }
 
 /** The board branch: one filtered board entry. */
-async function fetchBoard(entry, ctx, pace, ctxCap) {
+async function fetchBoard(entry, ctx, pace, probing) {
   const name = entry?.name || 'Wellfound';
   const { urls, maxCompanies } = resolveBoardConfig(entry);
-  const maxPages = resolveMaxPages(entry, BOARD_DEFAULT_MAX_PAGES, BOARD_MAX_PAGES_CAP);
-  const probing = ctxCap !== Infinity;
-  const pages = Math.min(maxPages, ctxCap);
 
   const jobs = [];
   const seenIds = new Set();
@@ -583,19 +593,22 @@ async function fetchBoard(entry, ctx, pace, ctxCap) {
   };
   /** @type {Map<string, {name: string, slug: string}>} */
   const expand = new Map();
-  /** @type {string | null} */
-  let partialReason = null;
+  /**
+   * Every partial read of this entry, whichever search or company it was in;
+   * `printed` when its own line already said what failed.
+   * @type {Array<{ truncated: import('./_paginate.mjs').WalkTruncation, printed: boolean }>}
+   */
+  const cuts = [];
 
   for (const { path, label } of urls) {
+    /** @type {number | null} */
     let total = null;
-    let pageCount = null;
     let shown = 0;
-    let lastRawCompanies = 0;
+    let shownJobs = 0;
+    /** @type {Array<{name: string, slug: string}>} */
     const atLimit = [];
-    let page = 1;
-    /** @type {StopReason} */
-    let stopped = 'complete';
-    for (; page <= pages; page++) {
+    /** @param {number} page @param {number} index */
+    const fetchPage = async (page, index) => {
       const url = `${ORIGIN}${path}${page > 1 ? `?page=${page}` : ''}`;
       await pace();
       let html;
@@ -604,15 +617,13 @@ async function fetchBoard(entry, ctx, pace, ctxCap) {
         // page past the end answers must be told apart from any other one.
         html = await fetchTextWithRetry(ctx, url, { redirect: page > 1 ? 'manual' : 'error' });
       } catch (err) {
-        if (page === 1 && isSlugError(err)) {
+        if (index === 0 && isSlugError(err)) {
           throw slugError(`wellfound: ${name} — ${path} (${label}) is not a Wellfound search page; check the slugs`, err);
         }
-        // The list shrank while it was read: this page is past its end now.
-        if (page > 1 && isPastEndRedirect(err, path)) break;
-        if (probing || jobs.length === 0) throw err;
-        console.error(`⚠️  wellfound: ${name} — ${label} truncated at page ${page} (${jobs.length} jobs so far): ${errText(err)}`);
-        stopped = 'fetch-error';
-        break;
+        // Past the board's end (or the list shrank while it was read): its end.
+        if (index > 0 && isPastEndRedirect(err, path)) return { rows: [], items: [], next: null };
+        if (index > 0 && !probing) console.error(`⚠️  wellfound: ${name} — ${label} truncated at page ${page} (${jobs.length + shownJobs} jobs so far): ${errText(err)}`);
+        throw err;
       }
       let parsed;
       try {
@@ -620,54 +631,65 @@ async function fetchBoard(entry, ctx, pace, ctxCap) {
       } catch (err) {
         // Page 1 in that shape is a markup change; a later page in it ends
         // the walk with the pages already read.
-        if (page === 1 || probing) throw err;
-        console.error(`⚠️  wellfound: ${name} — ${label} truncated at page ${page} (${jobs.length} jobs so far): ${errText(err)}`);
-        stopped = 'unrecognised-page';
-        break;
+        if (index === 0 || probing) throw err;
+        console.error(`⚠️  wellfound: ${name} — ${label} truncated at page ${page} (${jobs.length + shownJobs} jobs so far): ${errText(err)}`);
+        throw Object.assign(/** @type {any} */ (err), { walkReason: 'unrecognised-page' });
       }
-      if (page === 1) {
-        total = parsed.totalJobCount;
-        pageCount = parsed.pageCount;
-      }
+      if (index === 0) total = parsed.totalJobCount;
       shown += parsed.rawShown;
-      lastRawCompanies = parsed.rawCompanies;
+      shownJobs += parsed.jobs.length;
       atLimit.push(...parsed.atLimit);
-      for (const job of parsed.jobs) add(job);
-      if (parsed.rawCompanies < PAGE_SIZE || (pageCount !== null && page >= pageCount)) break;
+      // A short page is the last one; `pageCount` is not an end.
+      return { rows: parsed.rawRows, items: parsed.jobs, next: parsed.rawCompanies < PAGE_SIZE ? null : page + 1 };
+    };
+    let walk;
+    try {
+      walk = await paginate(ctx, entry, {
+        start: 1, fetchPage, idOf: (job) => job.listingIdentity?.posting_id ?? job.url, rowId: (row) => row.id, delayMs: 0,
+      });
+    } catch (err) {
+      // A search whose first page fails after an earlier search already read
+      // jobs costs that search only: the board is kept and reported partial.
+      // A probe, a bad slug, and a failure with nothing read yet stay loud.
+      if (probing || jobs.length === 0 || /** @type {any} */ (err)?.wellfoundSlugError) throw err;
+      console.error(`⚠️  wellfound: ${name} — ${label} could not be read: ${errText(err)}`);
+      cuts.push({ truncated: failedWalk(err, 0), printed: true });
+      continue;
     }
+    for (const job of walk.items) add(job);
     if (probing) return jobs;
-    if (stopped === 'complete' && page > maxPages && lastRawCompanies >= PAGE_SIZE
-        && (pageCount === null || pageCount > maxPages)) {
-      stopped = 'cap';
-      console.error(`⚠️  wellfound: ${name} — ${label} truncated at max_pages=${maxPages}${pageCount !== null ? ` of ${pageCount} pages` : ''} — raise max_pages on this entry, or narrow the roles and locations`);
-    }
-    if (stopped !== 'complete') partialReason ??= stopped === 'cap' ? 'page-cap' : stopped;
+    if (walk.truncated) cuts.push({ truncated: walk.truncated, printed: walk.error !== undefined });
     if (total !== null && shown < total) {
       for (const c of atLimit) if (!expand.has(c.slug)) expand.set(c.slug, c);
     }
   }
 
-  // Board completeness: read the companies the board showed at its limit.
+  // Board completeness: read every company the board showed at its limit.
   const companies = [...expand.values()];
-  if (companies.length > maxCompanies) {
-    console.error(`⚠️  wellfound: ${name} — ${companies.length} companies show ${HIGHLIGHT_LIMIT} jobs on the board; reading all jobs of the first ${maxCompanies} (raise wellfound.max_companies for more)`);
-    partialReason ??= 'company-cap';
+  const toRead = maxCompanies === null ? companies : companies.slice(0, maxCompanies);
+  if (toRead.length < companies.length) {
+    console.error(`⚠️  wellfound: ${name} partly read (company-cap): ${companies.length} companies show ${HIGHLIGHT_LIMIT} jobs on the board; read all jobs of the first ${toRead.length} (wellfound.max_companies); remove wellfound.max_companies to read them all`);
+    cuts.push({ truncated: { reason: 'company-cap', fetched: 0 }, printed: true });
   }
-  for (const company of companies.slice(0, maxCompanies)) {
+  for (const company of toRead) {
     let result;
     try {
-      result = await walkCompany(ctx, pace, company.slug, company.name, COMPANY_DEFAULT_MAX_PAGES, Infinity);
+      // The board entry's max_pages bounds its board pages, not the companies it expands.
+      result = await walkCompany(ctx, pace, company.slug, company.name, null, false);
     } catch (err) {
       console.error(`⚠️  wellfound: ${name} — could not read all jobs of ${company.name}: ${errText(err)}`);
-      partialReason ??= 'fetch-error';
+      cuts.push({ truncated: failedWalk(err, 0), printed: true });
       continue;
     }
-    if (result.stopReason !== 'complete') partialReason ??= result.stopReason === 'cap' ? 'page-cap' : result.stopReason;
+    if (result.walk.truncated) cuts.push({ truncated: result.walk.truncated, printed: result.walk.error !== undefined });
     for (const job of result.jobs) add(job);
   }
 
-  if (partialReason) markTruncated(jobs, partialReason, { fetched: jobs.length });
-  return jobs;
+  // One mark for the entry: a failure anywhere outranks a sample anywhere.
+  const worst = cuts.find((c) => !SAMPLES.has(c.truncated.reason)) ?? cuts[0];
+  if (!worst) return jobs;
+  if (worst.printed) return markTruncated(jobs, worst.truncated.reason, { fetched: jobs.length });
+  return reportWalks(jobs, 'wellfound', name, [worst.truncated, null]); // a merge: no one walk's total describes it
 }
 
 /** @type {Provider} */
@@ -685,16 +707,17 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    // ctx.maxPages is a health probe: paginate() bounds it silently.
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
     let requests = 0;
     const pace = async () => {
       if (requests++ > 0) await sleep(INTER_REQUEST_DELAY_MS, ctx);
     };
-    if (entry?.wellfound !== undefined) return fetchBoard(entry, ctx, pace, ctxCap);
+    if (entry?.wellfound !== undefined) return fetchBoard(entry, ctx, pace, probing);
     const slug = companySlugFromUrl(entry?.careers_url) ?? companySlugFromUrl(entry?.api);
     if (!slug) {
       throw new Error(`wellfound: ${entry?.name || 'entry'} needs careers_url https://wellfound.com/company/{slug} (tracked_companies) or a wellfound: block (job_boards)`);
     }
-    return fetchCompany(entry, ctx, slug, pace, ctxCap);
+    return fetchCompany(entry, ctx, slug, pace, probing);
   },
 };

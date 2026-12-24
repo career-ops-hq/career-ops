@@ -19,7 +19,8 @@
 // board.
 //
 // The board is one page with no pagination — every posting is in the
-// initial HTML. Title/URL/location come from the list markup; an opt-in
+// initial HTML, and every card on it is returned (no count bound: the page
+// is the board's whole list; providers/_paginate.mjs). Title/URL/location come from the list markup; an opt-in
 // `jazzhr: { fetchDetails: true, detailLimit: N }` portal entry additionally
 // fetches each posting's own page (capped at `detailLimit`, default 25, max
 // 100) for its JSON-LD description and posted date.
@@ -35,7 +36,6 @@ import { BROWSER_LIKE_USER_AGENT, fetchTextWithRetry, sleep } from './_http.mjs'
 import { htmlToText } from './_html-to-text.mjs';
 
 const HOST_RE = /^[a-z0-9][a-z0-9-]*\.applytojob\.com$/i;
-const MAX_JOBS = 1000; // generous cap; a single tenant's board is never this large
 const DETAIL_DEFAULT_LIMIT = 25;
 // Courtesy delay between back-to-back detail-page requests to the same
 // tenant, same pattern as the inter-page delays in providers/careerviet.mjs
@@ -142,7 +142,6 @@ export function parseJazzHRList(html, boardHref, companyName) {
     if (!url) continue;
     const location = clean((card.match(/fa-map-marker[^<]*<\/i>\s*([^<]+)/i) || [])[1] || '');
     addJob(url, clean(link[2]), location);
-    if (jobs.length >= MAX_JOBS) break;
   }
 
   // Fallback: `list-group-item` is a markup detail, not a JazzHR guarantee —
@@ -159,7 +158,6 @@ export function parseJazzHRList(html, boardHref, companyName) {
     const url = resolvePostingUrl(match[1], base);
     if (!url) continue;
     addJob(url, clean(match[2]), '');
-    if (jobs.length >= MAX_JOBS) break;
   }
 
   // Requires a real segment after `/apply/`, matching `resolvePostingUrl`'s

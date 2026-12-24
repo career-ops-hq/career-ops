@@ -4,12 +4,18 @@
 // JustJoin.it provider — hits the current candidate offers API.
 // Browser URLs under https://justjoin.it/job-offers/... are accepted for
 // detection, but fetches use https://justjoin.it/api/candidate-api/offers.
+//
+// The walk follows the API's `meta.next.cursor` until the board proves its
+// end (providers/_paginate.mjs): no next cursor, an empty page, or a page of
+// already-seen offers. There is no page count: an entry `max_pages`/`max_jobs`
+// is an explicit sample and is reported as a partial read.
+
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const ALLOWED_HOSTS = new Set(['justjoin.it']);
 const API_BASE = 'https://justjoin.it/api/candidate-api/offers';
 const JOB_BASE = 'https://justjoin.it/job-offer/';
 const PAGE_SIZE = 100;
-const MAX_PAGES = 50;
 
 function assertJustJoinUrl(url) {
   let parsed;
@@ -113,20 +119,24 @@ export default {
   async fetch(entry, ctx) {
     if (!detectUrl(entry)) throw new Error('justjoin: careers_url or api must be a trusted justjoin.it URL');
 
-    const jobs = [];
-    let from = 0;
-    const maxPages = Number(entry.max_pages || MAX_PAGES);
-    for (let page = 0; page < maxPages; page++) {
+    /** @param {number} from */
+    const fetchPage = async (from) => {
       const url = buildApiUrl(entry, from);
       const json = await ctx.fetchJson(url, { redirect: 'error' });
-      const parsed = parseJustJoinResponse(json);
-      jobs.push(...parsed);
-
-      const next = json?.meta?.next?.cursor;
-      if (next == null || parsed.length === 0) break;
-      from = Number(next);
-      if (!Number.isFinite(from)) break;
-    }
-    return jobs;
+      const items = parseJustJoinResponse(json);
+      const cursor = json?.meta?.next?.cursor;
+      const next = cursor == null || !Number.isFinite(Number(cursor)) ? null : Number(cursor);
+      // Progress counts every offer the API returned, not only the ones the
+      // parser keeps, so a page of malformed rows (missing slugs) is not read
+      // as an empty page or as "no new ids".
+      return { rows: json?.data, items, next };
+    };
+    // Pacing and a transient-failure retry come from the walk (_paginate.mjs:
+    // ctx.pageDelayMs between pages, one bounded retry per page).
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ offer) => (typeof offer?.slug === 'string' ? offer.slug.trim() : null) || null,
+    });
+    return reportWalks(walk.items, 'justjoin', entry.name, [walk.truncated]);
   },
 };

@@ -182,44 +182,63 @@ test('listingIdentity: the same posting at a second URL is already seen', async 
   assert.equal(parseListing(row(7, { id: 'bad\u0001id' }), 'acme-ab-1', 'Acme')?.listingIdentity, undefined);
 });
 
-test('pagination: full pages continue, a short page ends the walk, DEFAULT_MAX_PAGES and MAX_PAGES_CAP bound it', async () => {
+test('pagination: full pages continue, a short page ends the walk; no page cap, an entry max_pages is a reported sample', async () => {
   const full = (page) => Array.from({ length: PAGE_SIZE }, (_, i) => row(page * PAGE_SIZE + i));
   const short = makeCtx({ pages: [full(0), [row(900)]] });
   assert.equal((await yobber.fetch(entry, /** @type {any} */ (short))).length, PAGE_SIZE + 1);
   assert.equal(short.calls.filter((c) => c.url.includes('/job_listings')).length, 2);
 
-  const warn = console.warn;
-  console.warn = () => {};
+  const err = console.error;
+  const warned = [];
+  console.error = (m) => warned.push(String(m));
   try {
-    const endless = Array.from({ length: 60 }, (_, p) => full(p));
-    const dflt = makeCtx({ pages: endless });
+    // 5,000 postings + a short page: 51 pages, 5x the old 10-page default and past the old 50-page cap
+    const big = [...Array.from({ length: 50 }, (_, p) => full(p)), [row(99_999)]];
+    const dflt = makeCtx({ pages: big });
     const jobs = await yobber.fetch(entry, /** @type {any} */ (dflt));
-    assert.equal(dflt.calls.filter((c) => c.url.includes('/job_listings')).length, 10);
-    assert.deepEqual(boardTruncation(jobs), { reason: 'page-cap', source: 'truncated', fetched: 1000 });
-    const capped = makeCtx({ pages: endless });
-    await yobber.fetch({ ...entry, max_pages: 9999 }, /** @type {any} */ (capped));
-    assert.equal(capped.calls.filter((c) => c.url.includes('/job_listings')).length, 50);
+    assert.equal(jobs.length, 5001);
+    assert.equal(new Set(jobs.map((j) => j.url)).size, 5001);
+    assert.equal(dflt.calls.filter((c) => c.url.includes('/job_listings')).length, 51);
+    assert.equal(boardTruncation(jobs), null);
+    assert.equal(warned.length, 0);
+
+    // an exact multiple costs one extra (empty) request, and is whole
     const exact = makeCtx({ pages: [full(0), full(1), []] });
-    const end = await yobber.fetch({ ...entry, max_pages: 2 }, /** @type {any} */ (exact));
-    assert.equal(end.length, 200);
-    assert.equal(boardTruncation(end)?.reason, 'page-cap', 'a full page at the cap boundary is truncated');
+    const whole = await yobber.fetch(entry, /** @type {any} */ (exact));
+    assert.equal(whole.length, 200);
+    assert.equal(exact.calls.filter((c) => c.url.includes('/job_listings')).length, 3);
+    assert.equal(boardTruncation(whole), null);
+
+    // an entry max_pages is honoured and reported as entry-limit
+    const sampled = makeCtx({ pages: big });
+    const part = await yobber.fetch({ ...entry, max_pages: 2 }, /** @type {any} */ (sampled));
+    assert.equal(part.length, 200);
+    assert.equal(sampled.calls.filter((c) => c.url.includes('/job_listings')).length, 2);
+    assert.equal(boardTruncation(part)?.reason, 'entry-limit');
+    assert.ok(warned.some((m) => /max_pages/.test(m)));
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
 });
 
-test('a failed second page fails loud and does not claim the cap was hit', async () => {
+test('a failed second page keeps page one as a fetch-error partial read and does not claim the cap was hit', async () => {
   const warned = [];
   const warn = console.warn;
-  console.warn = (m) => warned.push(m);
+  const error = console.error;
+  console.warn = (m) => warned.push(String(m));
+  console.error = (m) => warned.push(String(m));
+  let jobs;
   try {
     const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
     const full = Array.from({ length: PAGE_SIZE }, (_, i) => row(i));
-    await assert.rejects(yobber.fetch(entry, /** @type {any} */ (makeCtx({ pages: [full, boom, boom, boom] }))), (err) => err.status === 503);
+    jobs = await yobber.fetch(entry, /** @type {any} */ (makeCtx({ pages: [full, boom, boom, boom] })));
   } finally {
     console.warn = warn;
+    console.error = error;
   }
-  assert.equal(warned.length, 0);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.ok(warned.every((m) => !/max_pages/.test(m)), `no cap advice: ${JSON.stringify(warned)}`);
 });
 
 test('probe: ctx.maxPages 1 reads exactly one listings request, and a rejection propagates unwrapped', async () => {
@@ -228,7 +247,7 @@ test('probe: ctx.maxPages 1 reads exactly one listings request, and a rejection 
   const jobs = await yobber.fetch(entry, /** @type {any} */ (ctx));
   assert.equal(jobs.length, PAGE_SIZE);
   assert.equal(ctx.calls.filter((c) => c.url.includes('/job_listings')).length, 1);
-  assert.equal(jobs.truncated, undefined);
+  assert.equal(boardTruncation(jobs), null);
 
   const budget = new Error('probe budget');
   await assert.rejects(yobber.fetch(entry, /** @type {any} */ (makeCtx({ pages: [budget] }, { maxPages: 1 }))), (err) => err === budget);

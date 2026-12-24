@@ -431,6 +431,30 @@ try {
     else fail(`relative-then-absolute repeat: ${jobs.length} jobs (expected 14), offset fallback requested: ${calls.some((u) => /[?&]offset=/.test(u))}`);
   }
 
+  // A first page of cards with no usable title or link that jobOffset repeats is
+  // a stall by the same raw-card test the walk uses, so the offset= fallback is
+  // tried before the walk ends (PRRT_kwDOR50T8s7FbQDA).
+  {
+    const blank = (i) => `<article class="article article--result"><h3 class="title"><span>slot ${i}</span></h3></article>`;
+    const card = (id) => `<article class="article article--result"><h3 class="title"><a class="link" href="${originB}/careers/JobDetail/Role-${id}/${id}">Role ${id}</a></h3></article>`;
+    const blanks = [1, 2, 3, 4, 5, 6].map(blank).join('');
+    const calls = [];
+    let jobs, err;
+    try {
+      jobs = await avature.fetch({ name: 'X', api: base }, {
+        sleep: async () => {},
+        fetchText: async (url) => {
+          calls.push(url);
+          const u = new URL(url);
+          if (u.searchParams.get('jobOffset') !== null) return emptyListing + blanks;
+          return Number(u.searchParams.get('offset')) === 6 ? emptyListing + card(7) + card(8) : emptyListing + blanks;
+        },
+      });
+    } catch (e) { err = e; }
+    if (jobs?.length === 2 && calls.some((u) => /[?&]offset=6/.test(u))) pass('avature.fetch() treats a repeated page of unusable cards as a stall and tries the offset= fallback');
+    else fail(`unusable-card repeat: ${jobs?.length ?? err?.message}, offset fallback: ${calls.some((u) => /[?&]offset=/.test(u))}`);
+  }
+
   // A challenge, login or error page served with HTTP 200 is a named failure on every page.
   {
     const page = (n) => mkHtml([1, 2, 3, 4, 5, 6].map((i) => i + n * 6));
@@ -443,16 +467,19 @@ try {
     else fail(`challenge on page 0: ${JSON.stringify(first.jobs ?? first.err?.message)}`);
 
     const later = await run({ sleep: async () => {}, fetchText: async (url) => (Number(new URL(url).searchParams.get('jobOffset')) === 0 ? page(0) : challengePage) });
-    if (named(later)) pass('avature.fetch() throws when a later page is a 200 challenge page, instead of returning the earlier pages as a complete board');
+    // A later challenge page is a failed page: the earlier pages are kept and the
+    // board is reported partial (malformed-page), never returned as complete.
+    const partialMalformed = (r) => r.jobs && r.jobs.truncated?.reason === 'malformed-page';
+    if (partialMalformed(later) && later.jobs.length === 6) pass('avature.fetch() reports a later 200 challenge page as a partial read (malformed-page), never a complete board');
     else fail(`challenge on page 1: ${JSON.stringify(later.jobs?.length ?? later.err?.message)}`);
 
     const third = await run({ sleep: async () => {}, fetchText: async (url) => { const n = Number(new URL(url).searchParams.get('jobOffset')) / 6; return n < 2 ? page(n) : challengePage; } });
-    if (named(third)) pass('avature.fetch() throws on a challenge page after several good pages');
+    if (partialMalformed(third) && third.jobs.length === 12) pass('avature.fetch() keeps several good pages and reports a later challenge page partial (malformed-page)');
     else fail(`challenge on page 2: ${JSON.stringify(third.jobs?.length ?? third.err?.message)}`);
 
     // Self-heal retry: page 1 repeats page 0 under jobOffset, and the offset retry is the challenge.
     const heal = await run({ sleep: async () => {}, fetchText: async (url) => (new URL(url).searchParams.get('offset') !== null && Number(new URL(url).searchParams.get('offset')) > 0 ? challengePage : page(0)) });
-    if (named(heal)) pass('avature.fetch() throws when the self-heal retry page is a challenge page');
+    if (partialMalformed(heal) && heal.jobs.length === 6) pass('avature.fetch() reports a challenge on the self-heal retry page as a partial read (malformed-page)');
     else fail(`challenge on the heal retry: ${JSON.stringify(heal.jobs?.length ?? heal.err?.message)}`);
 
     const probe = await run({ maxPages: 5, sleep: async () => {}, fetchText: async (url) => (Number(new URL(url).searchParams.get('jobOffset')) === 0 ? page(0) : challengePage) });
@@ -468,27 +495,42 @@ try {
     if (named(spacedCloser)) pass('avature.fetch() still treats the script as code when its closing tag has a space before the >');
     else fail(`toolbar in a script closed with </script >: ${JSON.stringify(spacedCloser.jobs ?? spacedCloser.err?.message)}`);
 
-    // The page budget ending the walk on a full page is a partial board: marker and warning.
-    const endless = { sleep: async () => {}, fetchText: async (url) => page(Number(new URL(url).searchParams.get('jobOffset')) / 6) };
+    // Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+    // no page cap. The old default stopped at 50 pages (300 postings) and the
+    // hard ceiling at 200 pages (1,200); this board is 5,000 postings.
+    const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
+    const sized = (TOTAL, calls) => ({
+      sleep: async () => {},
+      fetchText: async (url) => {
+        calls.n++;
+        const n = Number(new URL(url).searchParams.get('jobOffset')) / 6;
+        const ids = [1, 2, 3, 4, 5, 6].map((i) => i + n * 6).filter((id) => id <= TOTAL);
+        return ids.length ? mkHtml(ids) : noJobsPage.replace(/<div class="article[\s\S]*$/, '');
+      },
+    });
     const capWarnings = [];
     const capErr = console.error;
     console.error = (m) => capWarnings.push(String(m));
-    let capped;
-    let ceiling;
-    let fractional;
+    let big; let exact; let capped; let probed;
+    const calls = { big: { n: 0 }, exact: { n: 0 }, capped: { n: 0 }, probed: { n: 0 } };
     try {
-      capped = await avature.fetch({ name: 'X', api: base, max_pages: 2 }, endless);
-      ceiling = await avature.fetch({ name: 'X', api: base, max_pages: 500 }, endless);
-      fractional = await avature.fetch({ name: 'X', api: base, max_pages: 1.5 }, endless);
+      big = await avature.fetch({ name: 'Big', api: base }, sized(5000, calls.big));
+      exact = await avature.fetch({ name: 'Exact', api: base }, sized(4998, calls.exact));
+      capped = await avature.fetch({ name: 'X', api: base, max_pages: 2 }, sized(5000, calls.capped));
+      probed = await avature.fetch({ name: 'Probe', api: base }, { ...sized(5000, calls.probed), maxPages: 1 });
     } finally {
       console.error = capErr;
     }
-    if (fractional.length === 6 && fractional.truncated?.reason === 'page-cap') pass('avature.fetch() rounds a fractional max_pages down to whole pages and still marks the cap');
-    else fail(`max_pages 1.5: ${fractional.length} jobs, ${JSON.stringify(fractional.truncated)}`);
-    if (capped.length === 12 && capped.truncated?.reason === 'page-cap' && /raise max_pages/.test(capWarnings[0] ?? '')) pass('avature.fetch() marks page-cap and advises raising max_pages when the budget stops a full page');
-    else fail(`page cap: ${capped.length} jobs, ${JSON.stringify(capped.truncated)}, ${JSON.stringify(capWarnings[0])}`);
-    if (ceiling.length === 1200 && ceiling.truncated?.reason === 'page-cap' && /hard ceiling/.test(capWarnings[1] ?? '') && !/raise max_pages/.test(capWarnings[1] ?? '')) pass('avature.fetch() says the hard ceiling was reached instead of advising to raise max_pages');
-    else fail(`hard ceiling: ${ceiling.length} jobs, ${JSON.stringify(ceiling.truncated)}, ${JSON.stringify(capWarnings[1])}`);
+    // 5,000 = 833 full pages + one short page of 2.
+    if (big.length === 5000 && new Set(big.map((j) => j.url)).size === 5000 && calls.big.n === 834 && !boardTruncation(big) && !capWarnings.some((w) => /Big/.test(w))) pass('avature.fetch() reads a 5,000-posting board whole (834 pages, past the old 50/200-page caps), silently');
+    else fail(`big board: ${big.length} jobs, ${calls.big.n} calls, t=${JSON.stringify(boardTruncation(big))}, ${JSON.stringify(capWarnings)}`);
+    // 4,998 = 833 full pages: the walk ends on the following empty page.
+    if (exact.length === 4998 && calls.exact.n === 834 && !boardTruncation(exact)) pass('avature.fetch() reads an exact-page-multiple board whole, ending on the empty page');
+    else fail(`exact-multiple board: ${exact.length} jobs, ${calls.exact.n} calls, t=${JSON.stringify(boardTruncation(exact))}`);
+    if (capped.length === 12 && calls.capped.n === 2 && boardTruncation(capped)?.reason === 'entry-limit' && capWarnings.some((w) => /X partly read \(entry-limit/.test(w))) pass('avature.fetch() entry max_pages is a reported partial read (entry-limit), never silent');
+    else fail(`entry max_pages: ${capped.length} jobs, ${calls.capped.n} calls, t=${JSON.stringify(boardTruncation(capped))}, ${JSON.stringify(capWarnings)}`);
+    if (probed.length === 6 && calls.probed.n === 1 && !boardTruncation(probed) && !capWarnings.some((w) => /Probe/.test(w))) pass('avature.fetch() probe (ctx.maxPages: 1) reads one page, silently');
+    else fail(`probe: ${probed.length} jobs, ${calls.probed.n} calls, ${JSON.stringify(capWarnings)}`);
     const shortAtCap = await avature.fetch({ name: 'X', api: base, max_pages: 2 }, { sleep: async () => {}, fetchText: async (url) => (Number(new URL(url).searchParams.get('jobOffset')) === 0 ? page(0) : mkHtml([7, 8])) });
     if (shortAtCap.length === 8 && !shortAtCap.truncated) pass('avature.fetch() leaves the board complete when its last page within max_pages is short');
     else fail(`short page at the cap: ${shortAtCap.length} jobs, ${JSON.stringify(shortAtCap.truncated)}`);
@@ -623,7 +665,7 @@ try {
   }
   if (kept.length === 6 && kept.truncated?.reason === 'fetch-error') pass('avature.fetch() keeps the pages read and tags the board partial when a later page keeps failing');
   else fail(`avature.fetch() exhausted retry: ${kept.length} jobs, ${JSON.stringify(kept.truncated)}`);
-  if (warnings.length === 1 && /fetch error/.test(warnings[0]) && !/max_pages/.test(warnings[0])) pass('avature.fetch() warns about the fetch error without the raise-max_pages advice');
+  if (warnings.some((w) => /fetch error/.test(w)) && warnings.some((w) => /partly read \(fetch-error/.test(w)) && !warnings.some((w) => /raise max_pages/.test(w))) pass('avature.fetch() warns about the fetch error without the raise-max_pages advice');
   else fail(`avature.fetch() exhausted retry warning: ${JSON.stringify(warnings)}`);
 
   const throwsOn = async (ctx, entry = countryEntry) => {
@@ -633,10 +675,16 @@ try {
   if (firstErr && firstErr.status === 503) pass('avature.fetch() still throws when the first page fails (nothing to keep)');
   else fail('avature.fetch() swallowed a first-page failure');
   const blockedErr = await throwsOn(flaky((n) => (n === 1 ? http(403) : null)));
-  if (blockedErr && blockedErr.status === 403) pass('avature.fetch() throws on a non-transient 403 instead of returning a partial board');
-  else fail('avature.fetch() swallowed a 403 on a later page');
+  // A later 403 is a failed page like any other: kept pages, reported partial.
+  if (blockedErr === null) {
+    const origErr2 = console.error; console.error = () => {};
+    let blocked;
+    try { blocked = await avature.fetch(countryEntry, flaky((n) => (n === 1 ? http(403) : null))); } finally { console.error = origErr2; }
+    if (blocked.length === 6 && blocked.truncated?.reason === 'fetch-error') pass('avature.fetch() keeps the pages read on a later 403 and reports the board partial (fetch-error)');
+    else fail(`avature.fetch() later 403: ${blocked.length} ${JSON.stringify(blocked.truncated)}`);
+  } else fail(`avature.fetch() threw on a later 403: ${blockedErr.message}`);
   const probeCtx = flaky((n) => (n === 1 ? http(503) : null));
-  probeCtx.maxPages = 1;
+  probeCtx.maxPages = 2; // a probe that reads past page 0 still never swallows a failure
   const probeErr = await throwsOn(probeCtx);
   if (probeErr && probeErr.status === 503) pass('avature.fetch() lets a failure propagate unwrapped while verify-portals probes (ctx.maxPages)');
   else fail('avature.fetch() swallowed a failure during a probe');

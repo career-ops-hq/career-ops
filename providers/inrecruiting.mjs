@@ -33,8 +33,9 @@
 // subsidiary; `company` stays the portals.yml entry name, as for every other
 // single-company adapter.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { decodeEntities } from './_html-entities.mjs';
+import { paginate, reportWalks, pageRepeats } from './_paginate.mjs';
 
 const INRECRUITING_HOST_RE = /^[a-z0-9][a-z0-9-]*\.intervieweb\.it$/;
 
@@ -46,11 +47,9 @@ const NON_TENANT_HOSTS = new Set(['inrecruiting.intervieweb.it', 'www.interviewe
 
 const DEFAULT_LANG = 'it';
 
-/** 15 cards per page; 40 pages covers the largest tenant measured (7 pages) many times over. */
-const DEFAULT_MAX_PAGES = 40;
-
-/** Hard ceiling on a configured `max_pages`, independent of what the page links to. */
-const MAX_PAGES_CAP = 200;
+// 15 cards per page. The walk follows the page's own pager until the board
+// proves its end (providers/_paginate.mjs): no next page linked, an empty
+// page, or a page of postings already seen. There is no page cap.
 
 /** No throttling observed; the shared norm for pages of one board. */
 const INTER_PAGE_DELAY_MS = 200;
@@ -208,13 +207,6 @@ export function parsePageResponse(text) {
   return json.data;
 }
 
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'inrecruiting',
@@ -229,61 +221,51 @@ export default {
     if (!tenant) throw new Error(`inrecruiting: cannot derive a <tenant>.intervieweb.it career URL for ${entry.name}`);
     const careerUrl = `${tenant.origin}/${tenant.lang}/career`;
 
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets ctx.maxPages: 1 — kept apart from
-    // maxPages so the "raise max_pages" warning never fires on a probe cap.
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = Math.min(maxPages, probing ? ctx.maxPages : Infinity);
 
-    // Page 1 is not wrapped in a catch: a tenant whose career page fails is
-    // broken, and must not read as an empty board.
-    const html = await fetchTextWithRetry(ctx, careerUrl, { redirect: 'error' });
-    const firstRows = parseCards(html, tenant.host);
-    if (firstRows.length === 0) {
-      assertParsedSomething(html, careerUrl);
-      if (!ANNOUNCES_URL_RE.test(html)) {
-        throw new Error(`inrecruiting: ${careerUrl} is not an InRecruiting career page (no vacancy list found)`);
+    /** @type {{ announcesUrl: string, section: string } | null} */
+    let paging = null;
+    /** @type {string | null} */
+    let notCareerPage = null;
+    /** @param {Array<{title: string, url: string, location: string}>} rows */
+    const toJobs = (rows) => rows.map((row) => ({ title: row.title, url: row.url, company: entry.name, location: row.location }));
+    // Progress follows the pager, not the postings: a page that only repeats
+    // postings already read but links a later page is still progress (the
+    // site overlaps pages). That cannot run away: the pager is followed only
+    // strictly forward (below), so the page numbers are a finite, rising chain.
+    // Output is still deduplicated by posting URL.
+    const repeats = pageRepeats();
+    /** @param {number} page @param {Array<{url: string}>} rows */
+    const pageRows = (page, rows) => rows.map((row) => ({ page, url: row.url }));
+
+    /**
+     * Cursor: null for page 1 (the server-rendered career page), else the
+     * next page the previous page's own pager names.
+     * @param {{ page: number, order: string } | null} cursor
+     */
+    const fetchPage = async (cursor) => {
+      if (cursor === null) {
+        // Page 1 failing is a broken tenant, never an empty board: it throws.
+        const html = await fetchTextWithRetry(ctx, careerUrl, { redirect: 'error' });
+        const rows = parseCards(html, tenant.host);
+        if (rows.length === 0) {
+          assertParsedSomething(html, careerUrl);
+          if (!ANNOUNCES_URL_RE.test(html)) notCareerPage = careerUrl;
+          return { rows: [], items: [] };
+        }
+        const next = parseNextPage(html);
+        repeats(rows.map((row) => row.url));
+        paging = next ? parsePagingConfig(html, tenant.host) : null;
+        return { rows: pageRows(1, rows), items: toJobs(rows), next };
       }
-      return [];
-    }
-
-    const jobs = [];
-    const seen = new Set();
-    const push = (rows) => {
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.url)) continue;
-        seen.add(row.url);
-        fresh++;
-        jobs.push({ title: row.title, url: row.url, company: entry.name, location: row.location });
+      if (!paging) {
+        // Page 1 links more pages but carries no paging config to request them with.
+        throw new Error('it links more pages but its paging config was not found');
       }
-      return fresh;
-    };
-    push(firstRows);
-
-    // Why the walk stopped: 'complete' (no next page, or nothing new), 'cap'
-    // (page budget spent with a next page still linked), 'fetch-error'.
-    let stopReason = 'complete';
-    let next = parseNextPage(html);
-    const paging = next ? parsePagingConfig(html, tenant.host) : null;
-    if (next && !paging) {
-      console.error(`⚠️  inrecruiting: ${entry.name} links more pages but its paging config was not found — kept page 1 only`);
-      stopReason = 'fetch-error';
-      next = null;
-    }
-
-    let fetched = 1;
-    while (next && paging) {
-      if (fetched >= pagesToFetch) {
-        if (!probing) stopReason = 'cap';
-        break;
-      }
-      await sleep(INTER_PAGE_DELAY_MS, ctx);
       const body = new URLSearchParams({
         act1: 'vacancyListCareer',
         section: paging.section,
-        order: next.order,
-        page: String(next.page),
+        order: cursor.order,
+        page: String(cursor.page),
         country: '',
         region: '',
         function: '',
@@ -292,50 +274,40 @@ export default {
         division: '',
         company: '',
       }).toString();
-      let pageHtml;
-      try {
-        const text = await fetchTextWithRetry(ctx, paging.announcesUrl, {
-          method: 'POST',
-          redirect: 'error',
-          headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-          body,
-        });
-        pageHtml = parsePageResponse(text);
-      } catch (err) {
-        // A probe needs the rejection unwrapped (ProbePageBudgetReached).
-        if (probing) throw err;
-        console.error(`⚠️  inrecruiting: ${entry.name} truncated at page ${next.page} (${jobs.length} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      fetched++;
+      const text = await fetchTextWithRetry(ctx, paging.announcesUrl, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+        body,
+      });
+      const pageHtml = parsePageResponse(text);
       const rows = parseCards(pageHtml, tenant.host);
-      if (rows.length === 0) {
-        // Page 1 already proved the markup; a later page that links postings
-        // but parses none ends the walk with the pages collected so far.
-        try {
-          assertParsedSomething(pageHtml, paging.announcesUrl);
-        } catch (err) {
-          if (probing) throw err;
-          console.error(`⚠️  inrecruiting: ${entry.name} truncated at page ${next.page} (${jobs.length} jobs): ${err.message}`);
-          stopReason = 'fetch-error';
-        }
-        break;
-      }
-      // No stop on a page that only repeats earlier postings: a later page can
-      // still hold new ones. A server ignoring `page` is caught by the pager
-      // check below, since page 1's pager never points past the page asked for.
-      push(rows);
+      // Page 1 already proved the markup; a later page that links postings but
+      // parses none is a broken page (reported fetch-error), not the end.
+      if (rows.length === 0) assertParsedSomething(pageHtml, paging.announcesUrl);
       const following = parseNextPage(pageHtml);
+      // A second copy in a row of pages already served, with the pager still leading on, is a
+      // server looping: the rest cannot be paged to (a partial read, not the end).
+      if (repeats(rows.map((row) => row.url)) >= 2 && following && following.page > cursor.page) {
+        throw Object.assign(new Error(`page ${cursor.page} repeats pages already read`), { walkReason: 'repeated-page' });
+      }
       // A pager pointing backwards or at itself would loop forever.
-      next = following && following.page > next.page ? following : null;
-    }
+      return { rows: pageRows(cursor.page, rows), items: toJobs(rows), next: following && following.page > cursor.page ? following : null };
+    };
 
-    if (stopReason === 'cap') {
-      console.error(`⚠️  inrecruiting: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
+    const walk = await paginate(ctx, entry, {
+      start: /** @type {{ page: number, order: string } | null} */ (null),
+      fetchPage,
+      idOf: (job) => job.url,
+      rowId: (row) => `${row.page}:${row.url}`,
+      delayMs: INTER_PAGE_DELAY_MS,
+    });
+    if (notCareerPage) {
+      throw new Error(`inrecruiting: ${notCareerPage} is not an InRecruiting career page (no vacancy list found)`);
     }
-    if (stopReason === 'cap' || stopReason === 'fetch-error') /** @type {any} */ (jobs).inrecruitingTruncated = true;
-
-    return jobs;
+    if (walk.error) {
+      console.error(`⚠️  inrecruiting: ${entry.name} truncated after page ${walk.pages} (${walk.items.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
+    }
+    return reportWalks(walk.items, 'inrecruiting', entry.name, [walk.truncated]);
   },
 };

@@ -2,10 +2,10 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 /** @typedef {import('./_types.js').Job} Job */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { identityId } from './_ids.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 // Goldman Sachs provider. Goldman's careers site (higher.gs.com) is a Next.js
 // app whose role search calls a public, logged-out GraphQL endpoint:
@@ -22,7 +22,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //     careers_url: https://higher.gs.com/results
 //     goldman:
 //       experiences: [PROFESSIONAL, EARLY_CAREER]   # optional
-//     max_pages: 20                                # optional, 100 roles each
+//
+// Pagination ends only on proof of the board's end (providers/_paginate.mjs):
+// an empty or short page, or a page of already-seen ids (the API ignoring
+// pageNumber). There is no page cap; an entry's `max_pages` / `max_jobs` is an
+// explicit sample, reported as a partial read.
 //
 // The payload carries no posting date, so rows have no postedAt (an absent
 // date reads as unknown, never stale).
@@ -32,8 +36,6 @@ const ENDPOINT_HOST = 'api-higher.gs.com';
 const SITE_HOST = 'higher.gs.com';
 const ROLE_BASE = 'https://higher.gs.com/roles/';
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20; // 2,000 roles: ~2x the whole public board (936 on 2026-11-18)
-const MAX_PAGES_CAP = 100; // hard ceiling even for a max_pages override
 const INTER_PAGE_DELAY_MS = 300;
 const RETRY_POLICY = { retries: 3 };
 export const PUBLIC_EXPERIENCES = ['PROFESSIONAL', 'EARLY_CAREER', 'CAMPUS'];
@@ -44,12 +46,6 @@ const QUERY = `query GetRoles($searchQueryInput: RoleSearchQueryInput!) {
     items { roleId jobTitle locations { primary city state country } externalSource { sourceId } }
   }
 }`;
-
-/** @param {any} entry */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-}
 
 /**
  * The experiences to request: the entry's `goldman.experiences` when it lists
@@ -159,21 +155,9 @@ export default {
       throw new Error(`goldman: untrusted endpoint ${ENDPOINT}`);
     }
     const experiences = resolveExperiences(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
-    const entryCap = resolveMaxPages(entry);
-    const maxPages = probing ? Math.min(entryCap, ctxMaxPages) : entryCap;
 
-    /** @type {Map<string, Job>} */
-    const out = new Map();
-    let total = null;
-    let ended = false; // set only by a natural end of the board
-    /** @type {Set<string>} */
-    const seenPages = new Set();
-    /** @type {Set<string>} */
-    const seenRawIds = new Set();
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const body = JSON.stringify({
         operationName: 'GetRoles',
         query: QUERY,
@@ -194,32 +178,28 @@ export default {
         headers: { 'content-type': 'application/json', accept: 'application/json' },
       }, RETRY_POLICY);
       const rs = roleSearchOf(res);
-      if (total === null && Number.isInteger(rs.totalCount)) total = rs.totalCount;
+      /** @type {Job[]} */
+      const items = [];
       for (const it of rs.items) {
         const job = toJob(it, entry.name);
-        if (job && !out.has(job.url)) out.set(job.url, job);
+        if (job) items.push(job);
       }
-      // Only the board itself ends the walk: an empty page, a short page, or a
-      // repeated page (the API ignoring pageNumber). totalCount is never proof
-      // the walk is complete. A repeat is judged on the raw page, not on what
-      // survived toJob(): a full page of malformed rows is still a distinct
-      // page, and the next one can hold valid roles.
-      if (rs.items.length === 0 || rs.items.length < PAGE_SIZE) { ended = true; break; }
-      const pageSig = JSON.stringify(rs.items);
-      const rawIds = rs.items.map((it) => it?.externalSource?.sourceId)
-        .filter((v) => typeof v === 'string' || typeof v === 'number').map(String);
-      const repeated = seenPages.has(pageSig)
-        || (rawIds.length > 0 && rawIds.every((v) => seenRawIds.has(v)));
-      if (repeated) { ended = true; break; }
-      seenPages.add(pageSig);
-      for (const v of rawIds) seenRawIds.add(v);
-    }
-    const jobs = [...out.values()];
-    if (!ended && !probing) {
-      const counts = total === null ? `${jobs.length} roles, total unknown` : `${jobs.length} of ${total} roles`;
-      console.error(`⚠️  goldman: ${entry.name} stopped at max_pages=${maxPages} (${counts}) — raise max_pages on this entry for more (up to ${MAX_PAGES_CAP})`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length, ...(total === null ? {} : { total }) });
-    }
+      return {
+        // Progress is judged on the raw page, not on what survived toJob(): a full
+        // page of malformed rows is still a distinct page, and the next one can
+        // hold valid roles. A row with no id is keyed by the walker's fingerprint.
+        rows: rs.items,
+        items,
+        total: Number.isInteger(rs.totalCount) ? rs.totalCount : null,
+        next: rs.items.length < PAGE_SIZE ? null : page + 1,
+      };
+    };
+
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ it) => fieldId(it?.externalSource, 'sourceId') ?? fieldId(it, 'roleId'),
+    });
+    const jobs = reportWalks(walk.items, 'goldman', entry.name, [walk.truncated]);
     return jobs;
   },
 };

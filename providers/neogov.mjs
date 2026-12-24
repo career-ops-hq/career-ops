@@ -2,8 +2,8 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
+import { paginate, reportWalks, contentlessPage } from './_paginate.mjs';
 
 // NEOGOV provider — public-sector and education careers sites on
 // `www.schooljobs.com` and `www.governmentjobs.com` (community colleges, school
@@ -20,6 +20,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // which redirect:'error' would refuse, so detect() normalises to the www host.
 // A wrong agency slug is answered with a redirect to the site's home page and so
 // fails loudly instead of reading as an empty board.
+//
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a
+// short page (fewer than 10 cards as the source sent them), an empty page, or a
+// page that adds nothing new (the site ignoring `page`). An entry max_pages is
+// an explicit, reported sample.
 
 const NEOGOV_ORIGINS = new Map([
   ['schooljobs.com', 'https://www.schooljobs.com'],
@@ -30,16 +35,7 @@ const NEOGOV_ORIGINS = new Map([
 const SEGMENT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
 const PAGE_SIZE = 10;
-const DEFAULT_MAX_PAGES = 30; // 300 postings
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 200;
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * `{ origin, agency, folder }` from a careers_url, or null.
@@ -91,54 +87,24 @@ export default {
     const t = resolveTarget(entry);
     if (!t) throw new Error(`neogov: cannot derive agency for ${entry.name} (need an https://www.schooljobs.com/careers/<agency>[/<folder>] or governmentjobs.com careers_url)`);
 
-    const ctxMax = Number(ctx?.maxPages);
-    const ceiling = resolveMaxPages(entry);
-    const pagesToFetch = ctxMax > 0 ? Math.min(ceiling, ctxMax) : ceiling;
-
-    const jobs = [];
-    const seen = new Set();
-    let stoppedOnEmpty = false;
-    // A short page is the board's end, even when it is the last one the ceiling allows.
-    let lastPageFull = false;
-    let pagesFetched = 0;
-    for (let page = 1; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      // No catch: rejections (incl. the probe's ProbePageBudgetReached) propagate
-      // unwrapped, and a real failure fails the target rather than returning a
-      // partial list.
+    /** @param {number} page */
+    const fetchPage = async (page, index) => {
       const html = await fetchTextWithRetry(ctx, pageUrl(t, page), {
         redirect: 'error',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       });
-      pagesFetched++;
-      const found = parseNeogovPage(html, entry.name, t.origin);
-      // The cards the source sent, before malformed ones are dropped: one bad
-      // card must not make a full page look short.
-      lastPageFull = countNeogovCards(html) >= PAGE_SIZE;
-      // A page that adds nothing new is the end — or the site ignoring `page`
-      // and repeating itself. Either way, stop instead of looping.
-      let fresh = 0;
-      for (const job of found) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-        fresh++;
-      }
-      if (fresh === 0) {
-        stoppedOnEmpty = true;
-        break;
-      }
-    }
-    // Never during a ctx.maxPages probe: on a max_pages: 1 entry the probe ends
-    // on the entry's own last page too, so a probe cap below the ceiling is not
-    // the only one to exclude (#7180).
-    if (!stoppedOnEmpty && lastPageFull && pagesFetched >= ceiling && !(ctxMax > 0)) {
-      console.warn(`neogov: ${entry.name}: stopped at ${ceiling} pages (${ceiling * PAGE_SIZE} postings); raise max_pages on this entry`);
-      // The same cut marks the result, so scan.mjs logs the board partial
-      // instead of reachable (lib/board-truncation.mjs).
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      if (typeof html !== 'string' || !html.trim()) return contentlessPage(index);
+      // parseNeogovPage throws on a page that is not a NEOGOV list, so an
+      // empty card list here is the page's own "no jobs" container.
+      const items = parseNeogovPage(html, entry.name, t.origin);
+      // Progress and fullness count the cards the source sent, before
+      // malformed ones are dropped: one bad card must not make a full page look short.
+      const rows = neogovCards(html);
+      return { rows, items, next: rows.length < PAGE_SIZE ? null : page + 1 };
+    };
+
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: neogovCardId, delayMs: INTER_PAGE_DELAY_MS });
+    return reportWalks(walk.items, 'neogov', entry.name, [walk.truncated]);
   },
 };
 
@@ -153,7 +119,25 @@ const text = (s) => decodeEntities(String(s).replace(/<([^>]*)(>?)/g, (tag, body
  * @returns {number}
  */
 export function countNeogovCards(html) {
-  return typeof html === 'string' ? html.split(/<li class="list-item"/i).length - 1 : 0;
+  return neogovCards(html).length;
+}
+
+/**
+ * The job cards of a list page as the source sent them (the page's raw rows).
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function neogovCards(html) {
+  return typeof html === 'string' ? html.split(/<li class="list-item"/i).slice(1) : [];
+}
+
+/**
+ * A raw card's posting id (its `/jobs/<id>` link), for walk progress.
+ * @param {string} card
+ * @returns {string | undefined}
+ */
+function neogovCardId(card) {
+  return String(card).match(/\/jobs\/(\d+)/)?.[1];
 }
 
 /**

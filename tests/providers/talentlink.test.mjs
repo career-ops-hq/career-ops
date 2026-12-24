@@ -334,32 +334,58 @@ test('pagination walks full pages and stops on a short one', async () => {
   assert.equal(jobs.truncated, undefined);
 });
 
-test('pagination stops when jobsCount is reached on a full page', async () => {
+test('jobsCount is not an end rule: a full page goes on to the page that proves the end', async () => {
   const full = Array.from({ length: 100 }, (_, i) => row(i + 1));
-  const { ctx, calls } = makeCtx({ pages: [jobsPage(full, 100)] });
-  assert.equal((await talentlink.fetch({ name: 'Acme', careers_url: BOARD }, ctx)).length, 100);
-  assert.equal(listCalls(calls).length, 1);
+  // The stub repeats its last answer: page 2 is page 1 again, i.e. no new ids.
+  const { ctx, calls } = makeCtx({ pages: [jobsPage(full, 100), { globals: { jobsCount: 0 } }] });
+  const jobs = await talentlink.fetch({ name: 'Acme', careers_url: BOARD }, ctx);
+  assert.equal(jobs.length, 100);
+  assert.equal(listCalls(calls).length, 2);
+  assert.equal(jobs.truncated, undefined);
 });
 
-test('DEFAULT_MAX_PAGES bounds the walk and warns to raise max_pages', quietWarn(async (warnings) => {
+/** Run fn with console.error captured. */
+async function captureErr(fn) {
+  const real = console.error;
+  const lines = [];
+  console.error = (...a) => lines.push(a.join(' '));
+  try { return { result: await fn(), lines }; } finally { console.error = real; }
+}
+
+test('no page cap: a 30,050-posting board (301 pages, past the old 200-page cap) is read whole', quietWarn(async (warnings) => {
+  const BIG = 30_050;
+  const { ctx, calls } = makeCtx();
+  ctx.fetchJson = async (url, opts) => {
+    calls.push({ url, opts });
+    if (url.endsWith('/config')) return CONFIG;
+    if (url.endsWith('/criteria')) return CRITERIA;
+    const first = Number(new URL(url).searchParams.get('firstResult'));
+    const rows = Array.from({ length: Math.max(0, Math.min(100, BIG - first)) }, (_, i) => row(first + i + 1));
+    return rows.length ? jobsPage(rows, 2000) : { globals: { jobsCount: 0 } };
+  };
+  const { result: jobs, lines } = await captureErr(() => talentlink.fetch({ name: 'Acme', careers_url: BOARD }, ctx));
+  assert.equal(jobs.length, BIG);
+  assert.equal(new Set(jobs.map((j) => j.url)).size, BIG);
+  assert.equal(listCalls(calls).length, 301);
+  assert.equal(jobs.truncated, undefined);
+  assert.equal(lines.length, 0);
+  assert.equal(warnings.length, 0);
+}));
+
+test('an entry max_pages is an explicit sample, reported entry-limit', quietWarn(async () => {
   let n = 0;
   const { ctx, calls } = makeCtx();
   ctx.fetchJson = async (url, opts) => {
     calls.push({ url, opts });
     if (url.endsWith('/config')) return CONFIG;
     if (url.endsWith('/criteria')) return CRITERIA;
-    const rows = Array.from({ length: 100 }, () => row(++n));
-    return jobsPage(rows, 100000);
+    return jobsPage(Array.from({ length: 100 }, () => row(++n)), 100000);
   };
-  const jobs = await talentlink.fetch({ name: 'Acme', careers_url: BOARD }, ctx);
-  assert.equal(listCalls(calls).length, 20);
-  assert.equal(jobs.length, 2000);
-  assert.ok(warnings.some((w) => /raise max_pages/.test(w)));
-  assert.deepEqual(jobs.truncated, { reason: 'page-cap', fetched: 2000, total: 100000 });
-
-  const capped = makeCtx({ pages: [jobsPage(Array.from({ length: 100 }, (_, i) => row(i + 1)), 500)] });
-  await talentlink.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 1 }, capped.ctx);
-  assert.equal(listCalls(capped.calls).length, 1);
+  const { result: jobs, lines } = await captureErr(() => talentlink.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 3 }, ctx));
+  assert.equal(listCalls(calls).length, 3);
+  assert.equal(jobs.length, 300);
+  assert.deepEqual(jobs.truncated, { reason: 'entry-limit', fetched: 300, total: 100000 });
+  assert.ok(lines.some((l) => /partly read \(entry-limit/.test(l)));
 }));
 
 test('ctx.maxPages: 1 issues exactly one list request and no criteria request', quietWarn(async (warnings) => {
@@ -376,7 +402,7 @@ test('ctx.maxPages: 1 issues exactly one list request and no criteria request', 
 test('a failed page 2 keeps page 1 and warns without the max_pages hint', quietWarn(async (warnings) => {
   const full = Array.from({ length: 100 }, (_, i) => row(i + 1));
   const { ctx } = makeCtx({ pages: [jobsPage(full, 300), httpError(400)] });
-  const jobs = await talentlink.fetch({ name: 'Acme', careers_url: BOARD }, ctx);
+  const { result: jobs } = await captureErr(() => talentlink.fetch({ name: 'Acme', careers_url: BOARD }, ctx));
   assert.equal(jobs.length, 100);
   assert.ok(warnings.some((w) => /page 2 failed/.test(w)));
   assert.ok(!warnings.some((w) => /raise max_pages/.test(w)));
@@ -469,4 +495,15 @@ test('apply-form links with a bad site id, host or path are not claimed', async 
   ]) {
     assert.equal(talentlink.detect({ name: 'Acme', careers_url }), null, careers_url);
   }
+});
+
+test('a row with a malformed (non-scalar) id is skipped, not thrown on, and its page keeps its other postings', () => {
+  const bad = { id: { toString: null }, jobFields: { jobTitle: 'Broken' } };
+  let out;
+  assert.doesNotThrow(() => {
+    out = parseJobsResponse(jobsPage([bad, row(1)]), { detailPage: `${BOARD}details.html`, company: 'Acme', locations: parseCriteria({}) });
+  });
+  assert.equal(out.jobs.length, 1);
+  assert.equal(out.rawCount, 2);
+  assert.equal(out.rows.length, 2);
 });

@@ -9,6 +9,7 @@ console.log('\nProvider — adp-myjobs (ADP Recruiting Management myjobs)');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/adp-myjobs.mjs')).href);
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   const adp = mod.default;
   const { parseListPage, extractLocation, buildPostingUrl, resolveSite } = mod;
 
@@ -166,27 +167,41 @@ try {
   }
 
   {
-    // Ceiling: max_pages truncates a full-page board, warns, and tags the result.
+    // No page cap (old: 100 pages by default, 1500 at most): a 330,000-posting board
+    // (1,650 full pages: past both old bounds) is read whole and ends on the empty page past it.
     const warns = [];
     const origErr = console.error;
     console.error = (...a) => warns.push(a.join(' '));
+    const TOTAL = 330000;
+    const board = (calls) => mkCtx((url) => {
+      const skip = skipOf(url);
+      return { count: TOTAL, jobRequisitions: skip < TOTAL ? mkRows(skip + 1, Math.min(200, TOTAL - skip)) : [] };
+    });
     let jobs;
-    const ctx = mkCtx((url) => ({ count: 100000, jobRequisitions: mkRows(skipOf(url) + 1, 200) }));
-    try { jobs = await adp.fetch({ ...entry, max_pages: 2, adpMyjobs: { orgoid: ORGOID } }, ctx); } finally { console.error = origErr; }
-    check(ctx.calls.length === 2 && jobs.length === 400 && jobs.adpMyjobsTruncated === true && warns.some(w => /raise max_pages/.test(w)), 'fetch() stops at max_pages, warns "raise max_pages", and tags adpMyjobsTruncated');
+    const ctx = board();
+    try { jobs = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, ctx); } finally { console.error = origErr; }
+    check(ctx.calls.length === 1651 && jobs.length === TOTAL && new Set(jobs.map(j => j.url)).size === TOTAL && !boardTruncation(jobs) && warns.length === 0, 'fetch() reads a 1,650-page board whole (past the old 100 / 1500-page caps), no warning');
 
-    // A natural end on the last allowed page is not a truncation.
+    // Entry max_pages is an explicit sample, reported as a partial read with the board count.
     const warns2 = [];
     console.error = (...a) => warns2.push(a.join(' '));
     let j2;
-    try { j2 = await adp.fetch({ ...entry, max_pages: 2, adpMyjobs: { orgoid: ORGOID } }, mkCtx((url) => ({ count: 250, jobRequisitions: mkRows(skipOf(url) + 1, skipOf(url) === 0 ? 200 : 50) }))); } finally { console.error = origErr; }
-    check(j2.length === 250 && !j2.adpMyjobsTruncated && warns2.length === 0, 'fetch() does not warn when the board ends on the last allowed page');
+    const c2 = board();
+    try { j2 = await adp.fetch({ ...entry, max_pages: 2, adpMyjobs: { orgoid: ORGOID } }, c2); } finally { console.error = origErr; }
+    const t = boardTruncation(j2);
+    check(c2.calls.length === 2 && j2.length === 400 && t?.reason === 'entry-limit' && t?.total === TOTAL && warns2.length === 1 && /ExampleCo partly read \(entry-limit, 400 of 330000/.test(warns2[0]), 'entry max_pages is a reported partial read (entry-limit), never "raise max_pages"');
 
-    // Hard ceiling regardless of what the source claims or the entry asks.
-    const big = mkCtx((url) => ({ count: 1e9, jobRequisitions: mkRows(skipOf(url) + 1, 200) }));
-    const origErr2 = console.error; console.error = () => {};
-    try { await adp.fetch({ ...entry, max_pages: 99999, adpMyjobs: { orgoid: ORGOID } }, big); } finally { console.error = origErr2; }
-    check(big.calls.length === 1500, 'fetch() caps max_pages at 1500 even when the source reports more');
+    // A natural end before the entry limit is not a truncation.
+    const warns3 = [];
+    console.error = (...a) => warns3.push(a.join(' '));
+    let j3;
+    try { j3 = await adp.fetch({ ...entry, max_pages: 3, adpMyjobs: { orgoid: ORGOID } }, mkCtx((url) => ({ count: 250, jobRequisitions: mkRows(skipOf(url) + 1, skipOf(url) === 0 ? 200 : 50) }))); } finally { console.error = origErr; }
+    check(j3.length === 250 && !boardTruncation(j3) && warns3.length === 0, 'fetch() does not warn when the board ends before the entry limit');
+
+    // A count that understates the board never ends the walk.
+    const under = mkCtx((url) => { const skip = skipOf(url); return { count: 10, jobRequisitions: skip < 600 ? mkRows(skip + 1, 200) : [] }; });
+    const j4 = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, under);
+    check(j4.length === 600 && under.calls.length === 4 && !boardTruncation(j4), 'fetch() never treats count as the end of the board');
   }
 
   {
@@ -202,7 +217,7 @@ try {
     const origErr = console.error; console.error = (...a) => warns.push(a.join(' '));
     let jobs;
     try { jobs = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, mkCtx(() => ({ count: 1000, jobRequisitions: mkRows(1, 200) }))); } finally { console.error = origErr; }
-    check(jobs.adpMyjobsTruncated === true && warns.some(w => /incomplete/.test(w)) && !warns.some(w => /raise max_pages/.test(w)), 'a stalled walk warns "incomplete" and tags the result, without the max_pages warning');
+    check(boardTruncation(jobs)?.reason === 'repeated-page' && warns.some(w => /incomplete/.test(w)) && !warns.some(w => /raise max_pages/.test(w)), 'a stalled walk warns "incomplete" and tags the result, without the max_pages warning');
 
     // A repeated page that happens to carry skip past count is still a stall.
     const warns2 = [];
@@ -212,32 +227,36 @@ try {
     // One repeated page followed by fresh rows does not end the walk.
     const ctx3 = mkCtx((url) => {
       const skip = skipOf(url);
-      return { count: 600, jobRequisitions: skip === 200 ? mkRows(1, 200) : mkRows(skip + 1, 200) };
+      return { count: 600, jobRequisitions: skip >= 600 ? [] : skip === 200 ? mkRows(1, 200) : mkRows(skip + 1, 200) };
     });
-    const j3 = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, ctx3);
-    check(ctx3.calls.length === 3 && j3.length === 400 && j3.adpMyjobsTruncated === true, 'a single repeated page does not end the walk early, but the gap marks the board incomplete');
-    check(j2.length === 200 && j2.adpMyjobsTruncated === true && warns2.some(w => /incomplete/.test(w)), 'a repeated page that reaches count is still flagged as a stall');
+    const origErr3 = console.error; console.error = () => {};
+    let j3;
+    try { j3 = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, ctx3); } finally { console.error = origErr3; }
+    check(ctx3.calls.length === 4 && j3.length === 400 && boardTruncation(j3)?.reason === 'repeated-page', 'a single repeated page does not end the walk early, but the gap marks the board incomplete');
+    check(j2.length === 200 && boardTruncation(j2)?.reason === 'repeated-page' && warns2.some(w => /incomplete/.test(w)), 'a repeated page that reaches count is still flagged as a stall');
   }
 
   {
-    // Pagination + transient failure: keep nothing partial silently — page-2 5xx exhausts retry and throws, no "raise max_pages" warning.
+    // Pagination + transient failure: page-2 5xx exhausts retry; the rows read
+    // are kept, marked partial (fetch-error), never silently, and the warning
+    // never blames max_pages.
     const warns = [];
     const origErr = console.error; console.error = (...a) => warns.push(a.join(' '));
-    let threw = false;
+    let got;
     try {
-      await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, mkCtx((url) => {
+      got = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, mkCtx((url) => {
         if (skipOf(url) === 0) return { count: 400, jobRequisitions: mkRows(1, 200) };
         const e = new Error('HTTP 503'); e.status = 503; throw e;
       }));
-    } catch { threw = true; } finally { console.error = origErr; }
-    check(threw && !warns.some(w => /raise max_pages/.test(w)), 'fetch() fails loud on a page-2 5xx and never blames max_pages');
+    } finally { console.error = origErr; }
+    check(got?.length === 200 && boardTruncation(got)?.reason === 'fetch-error' && !warns.some(w => /raise max_pages/.test(w)), 'fetch() keeps page 1 on a page-2 5xx, reports it partial (fetch-error), never blames max_pages');
   }
 
   {
     // Probe: ctx.maxPages=1 → one list request, no detail calls, ProbePageBudgetReached-style rejection propagates unwrapped.
     const ctx = mkCtx((url) => ({ count: 500, jobRequisitions: mkRows(1, 200) }), { maxPages: 1 });
     const jobs = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID, fetchDetails: true } }, ctx);
-    check(ctx.calls.length === 1 && jobs.length === 200 && !jobs.adpMyjobsTruncated, 'fetch() under ctx.maxPages=1 makes exactly one list request, no detail calls, no truncation warning');
+    check(ctx.calls.length === 1 && jobs.length === 200 && !boardTruncation(jobs), 'fetch() under ctx.maxPages=1 makes exactly one list request, no detail calls, no truncation warning');
     const sentinel = new Error('budget');
     let caught;
     try { await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, mkCtx(() => { throw sentinel; }, { maxPages: 1 })); } catch (e) { caught = e; }
@@ -270,6 +289,18 @@ try {
     const badDate = mkCtx((url) => (url.includes('/job-requisitions/') ? { jobRequisitions: [{ jobDescription: 'x', postingDate: 'garbage' }] } : { count: 1, jobRequisitions: mkRows(1, 1) }));
     const j2 = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID, fetchDetails: true } }, badDate);
     check(j2[0].description === 'x' && j2[0].postedAt === undefined, 'an unparseable postingDate is left undefined, not NaN');
+  }
+
+  {
+    // A full page of rows with reqIds but no titles is not the end: the walk
+    // reads on by its raw rows (PRRT_kwDOR50T8s7FbOul).
+    const ctx = mkCtx((url) => {
+      const skip = skipOf(url);
+      if (skip === 0) return { count: 210, jobRequisitions: mkRows(1, 200).map((r) => ({ ...r, jobTitle: '', publishedJobTitle: '', requisitionTitle: '' })) };
+      return { count: 210, jobRequisitions: skip === 200 ? mkRows(201, 10) : [] };
+    });
+    const jobs = await adp.fetch({ ...entry, adpMyjobs: { orgoid: ORGOID } }, ctx);
+    check(jobs.length === 10 && !boardTruncation(jobs), 'a page of title-less rows does not end the walk: the next offset is read');
   }
 
   assert.ok(true);

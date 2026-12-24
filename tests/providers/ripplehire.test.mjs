@@ -123,37 +123,77 @@ test('pagination: pages are 0-based, a short page ends the walk', async () => {
   assert.equal(jobs.truncated, undefined);
 });
 
-test('DEFAULT_MAX_PAGES and MAX_PAGES_CAP bound the walk however many pages the source reports', async () => {
-  const warn = console.warn;
-  console.warn = () => {};
+// Pagination ends only on proof (providers/_paginate.mjs). The old walk
+// stopped at 40 pages by default (200 at most) and called the rest 'page-cap'.
+test('a board bigger than the old 200-page clamp is read whole, ending on its short last page', async () => {
+  const errs = [];
+  const err = console.error;
+  console.error = (m) => errs.push(m);
   try {
-    const endless = (n) => answer(full(n), { totalJobCount: 10 ** 9 });
-    const dflt = makeCtx((n) => endless(n));
-    const jobs = await ripplehire.fetch(entry, /** @type {any} */ (dflt));
-    assert.equal(dflt.calls.length, 40);
-    assert.equal(boardTruncation(jobs)?.reason, 'page-cap');
-    const huge = makeCtx((n) => endless(n));
-    await ripplehire.fetch({ ...entry, max_pages: 99999 }, /** @type {any} */ (huge));
-    assert.equal(huge.calls.length, 200);
-    const small = makeCtx([answer(full(0)), answer([item(1)])]);
-    const done = await ripplehire.fetch({ ...entry, max_pages: 2 }, /** @type {any} */ (small));
-    assert.equal(done.truncated, undefined, 'a short last page at the cap boundary is a complete board');
+    const n = 30_000; // 600 pages: 3x the old MAX_PAGES_CAP, 15x the old default
+    const big = makeCtx((p) => answer(Array.from({ length: Math.max(0, Math.min(PAGE_SIZE, n - p * PAGE_SIZE)) }, (_, i) => item(p * PAGE_SIZE + i)), { totalJobCount: n }));
+    const jobs = await ripplehire.fetch(entry, /** @type {any} */ (big));
+    assert.equal(jobs.length, n);
+    assert.equal(new Set(jobs.map((j) => j.url)).size, n);
+    assert.equal(big.calls.length, 601, 'an exact multiple costs one empty page');
+    assert.equal(boardTruncation(jobs), null);
+    assert.equal(errs.length, 0);
   } finally {
-    console.warn = warn;
+    console.error = err;
   }
 });
 
-test('a failed second page fails loud without the raise-max_pages warning', async () => {
+test('an entry max_pages is a reported partial read (entry-limit)', async () => {
+  const errs = [];
+  const err = console.error;
+  console.error = (m) => errs.push(m);
+  try {
+    const ctx = makeCtx((p) => answer(full(p), { totalJobCount: 10_000 }));
+    const jobs = await ripplehire.fetch({ ...entry, max_pages: 2 }, /** @type {any} */ (ctx));
+    assert.equal(ctx.calls.length, 2);
+    assert.equal(jobs.length, 2 * PAGE_SIZE);
+    assert.equal(boardTruncation(jobs)?.reason, 'entry-limit');
+    assert.equal(errs.length, 1);
+    assert.match(errs[0], /Acme partly read \(entry-limit/);
+    const small = makeCtx([answer(full(0)), answer([item(1)])]);
+    const done = await ripplehire.fetch({ ...entry, max_pages: 2 }, /** @type {any} */ (small));
+    assert.equal(boardTruncation(done), null, 'a short last page inside the entry limit is a complete board');
+  } finally {
+    console.error = err;
+  }
+});
+
+test('a page of ids already seen (server ignores page) ends the walk', async () => {
+  const ctx = makeCtx(() => answer(full(0)));
+  const jobs = await ripplehire.fetch(entry, /** @type {any} */ (ctx));
+  assert.equal(ctx.calls.length, 2);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs), null);
+});
+
+test('a failed second page keeps the first page, reported partly read (fetch-error)', async () => {
   const warned = [];
-  const warn = console.warn;
-  console.warn = (m) => warned.push(m);
+  const err0 = console.error;
+  console.error = (m) => warned.push(m);
+  let jobs;
   try {
     const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-    await assert.rejects(ripplehire.fetch(entry, /** @type {any} */ (makeCtx((n) => (n === 0 ? answer(full(0)) : boom)))), (err) => err.status === 503);
+    jobs = await ripplehire.fetch(entry, /** @type {any} */ (makeCtx((n) => (n === 0 ? answer(full(0)) : boom))));
   } finally {
-    console.warn = warn;
+    console.error = err0;
   }
-  assert.equal(warned.length, 0);
+  assert.equal(jobs.length, PAGE_SIZE);
+  assert.equal(boardTruncation(jobs)?.reason, 'fetch-error');
+  assert.equal(warned.length, 1);
+});
+
+test('a re-served full page with a row missing jobSeq still stops the walk, as a partial read (stable fallback key, not a page-position key)', async () => {
+  const page = [...full(0).slice(0, PAGE_SIZE - 1), item(999, { jobSeq: null })];
+  const ctx = makeCtx(() => answer(page));
+  const jobs = await ripplehire.fetch(entry, /** @type {any} */ (ctx));
+  assert.equal(ctx.calls.length, 2);
+  assert.equal(jobs.length, PAGE_SIZE - 1);
+  assert.equal(boardTruncation(jobs)?.reason, 'repeated-page');
 });
 
 test('probe: ctx.maxPages 1 makes one request, and a rejection propagates unwrapped', async () => {

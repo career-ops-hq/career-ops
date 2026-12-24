@@ -3,9 +3,9 @@
 import { employmentTypeField } from './_employment-type.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, fetchTextWithRetry } from './_http.mjs';
 import { coerceId } from './_ids.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Talents Connect JobShop career sites ("powered by Talents Connect") — one
 // employer per entry, so entries go under `tracked_companies:`.
@@ -57,16 +57,15 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // `work_mode` and `schema_values.location_types` were empty on every tenant
 // read, so no remote marker is derived from them.
 //
-// Pagination: PAGE_SIZE (Typesense's own maximum) rows per request,
-// DEFAULT_MAX_PAGES unless the entry sets max_pages (capped at MAX_PAGES_CAP),
-// and ctx.maxPages for a probe. A short page, or reaching `found`, ends the
-// walk. A walk stopped by the page cap or by a failed page marks the returned
-// array (`jobs.truncated`).
+// Pagination: PAGE_SIZE (Typesense's own maximum) rows per request, until the
+// board proves it is done (providers/_paginate.mjs): a short or empty page, or a
+// page of postings already seen; never a fixed page count. `found` is reported,
+// never an end rule. An entry `max_pages` / `max_jobs` is an explicit sample and
+// a failed later page keeps the pages read; both mark the returned array
+// (`jobs.truncated`) as a partial read. ctx.maxPages bounds a probe silently.
 
 const API_URL = 'https://api.my-job-shop.com/api/typesense/multi_search';
 const PAGE_SIZE = 250;
-const DEFAULT_MAX_PAGES = 20; // 5000 postings; the largest tenant read had 349
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const LOCALE_SEGMENT_RE = /^[a-z]{2}(?:-[a-z]{2,4})?$/i;
 const TENANT_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/i;
@@ -277,13 +276,6 @@ export function parseSearchResponse(json, { origin, company, tenantId, jobShopId
   return { jobs, rawCount: rows.length, total };
 }
 
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /**
  * The shop's search page, or its home page when the shop has no /search.
  * @param {any} ctx
@@ -319,55 +311,37 @@ export default {
     };
     if (acceptLanguage) headers['accept-language'] = acceptLanguage;
 
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const probing = ctxMaxPages > 0;
-    const maxPages = Math.min(resolveMaxPages(entry), probing ? ctxMaxPages : Infinity);
     const parseOpts = { origin: shop.origin, company: entry.name, tenantId, jobShopId };
 
-    const jobs = [];
-    const seen = new Set();
-    /** @type {'complete'|'cap'|'fetch-error'} */
-    let stopReason = 'complete';
-    let lastRaw = 0;
-    let total;
-    let page = 0;
-    for (; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      const body = JSON.stringify({
-        searches: [{ collection: 'offers', q: '*', per_page: PAGE_SIZE, page: page + 1, include_fields: INCLUDE_FIELDS }],
-      });
-      let parsed;
-      try {
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies, and any probe error propagates; in a scan
+    // a failed later page keeps the pages already read, reported as partial.
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (job) => job.url,
+      // Progress is judged on every raw hit, so hits the parser drops (no
+      // title, an off-host link) neither end the walk nor read as empty; a
+      // hit with neither url nor uuid is keyed by a fingerprint of its
+      // content, so a re-served page reads as "nothing new".
+      rowId: (hit) => {
+        const d = hit?.document;
+        return typeof d?.url === 'string' && d.url ? `url:${d.url}` : isIdentityPart(d?.offer_uuid) ? `uuid:${d.offer_uuid}` : null;
+      },
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (page) => {
+        const body = JSON.stringify({
+          searches: [{ collection: 'offers', q: '*', per_page: PAGE_SIZE, page, include_fields: INCLUDE_FIELDS }],
+        });
         const json = await fetchJsonWithRetry(ctx, API_URL, { method: 'POST', body, redirect: 'error', headers });
-        parsed = parseSearchResponse(json, parseOpts);
-      } catch (err) {
-        if (probing || page === 0) throw err;
-        console.warn(`talents-connect: page ${page + 1} failed for ${entry.name} — keeping ${jobs.length} postings from earlier pages (${/** @type {any} */ (err)?.message})`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      // The latest `found` decides the stop: postings added during the walk are still read.
-      if (parsed.total !== undefined) total = parsed.total;
-      lastRaw = parsed.rawCount;
-      for (const job of parsed.jobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (parsed.rawCount < PAGE_SIZE) break;
-      if (total !== undefined && (page + 1) * PAGE_SIZE >= total) break;
-    }
-    if (stopReason === 'complete' && page >= maxPages && lastRaw >= PAGE_SIZE && (total === undefined || maxPages * PAGE_SIZE < total)) {
-      stopReason = 'cap';
-    }
-    if (stopReason === 'cap' && !probing) {
-      console.warn(`talents-connect: stopped at ${maxPages} pages for ${entry.name}${total !== undefined ? ` (${total} postings listed)` : ''} — raise max_pages on this entry`);
+        const parsed = parseSearchResponse(json, parseOpts);
+        return { items: parsed.jobs, rows: json.results[0].hits, total: parsed.total ?? null, next: parsed.rawCount < PAGE_SIZE ? null : page + 1 };
+      },
+    });
+    if (walk.error) {
+      console.warn(`talents-connect: page ${walk.pages + 1} failed for ${entry.name} — keeping ${walk.items.length} postings from earlier pages (${/** @type {any} */ (walk.error)?.message})`);
     }
     // A partly read board says so in the return value, so scan.mjs logs it
     // `partial` instead of `reachable` (lib/board-truncation.mjs).
-    if (!probing && stopReason !== 'complete') {
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', { fetched: jobs.length, ...(total !== undefined ? { total } : {}) });
-    }
-    return jobs;
+    return reportWalks(walk.items, 'talents-connect', entry.name, [walk.truncated]);
   },
 };

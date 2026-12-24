@@ -196,20 +196,45 @@ try {
   if (brokenOk) pass('parseSmartRecruitersResponse throws, naming what it got, for a body that is not { content: [...] }');
 
   // Through fetch(): a first page that is not a board fails the run instead of
-  // returning an empty board, and so does a later page.
-  for (const [label, firstPage] of [['first', {}], ['later', { content: Array.from({ length: 100 }, (_, i) => ({ id: `F${i}`, name: `Role ${i}` })) }]]) {
+  // returning an empty board; a later one keeps the pages read, reported
+  // partly read (fetch-error), never returned as the whole board.
+  {
     let err = null;
     try {
       await sr.fetch(
         { name: 'BrokenCo', careers_url: 'https://careers.smartrecruiters.com/broken' },
-        { transport: 'http', sleep: async () => {}, fetchJson: async (url) => (new URL(url).searchParams.get('offset') === '0' ? firstPage : { error: 'upstream' }) },
+        { transport: 'http', sleep: async () => {}, fetchJson: async () => ({}) },
       );
     } catch (e) { err = e; }
-    if (/^smartrecruiters: unexpected response for BrokenCo/.test(String(err?.message))) {
-      pass(`smartrecruiters.fetch() throws when the ${label} page is not a board`);
-    } else {
-      fail(`smartrecruiters.fetch() with a broken ${label} page: ${err ? err.message : 'no throw'}`);
-    }
+    if (/^smartrecruiters: unexpected response for BrokenCo/.test(String(err?.message))) pass('smartrecruiters.fetch() throws when the first page is not a board');
+    else fail(`smartrecruiters.fetch() with a broken first page: ${err ? err.message : 'no throw'}`);
+    const full = { content: Array.from({ length: 100 }, (_, i) => ({ id: `F${i}`, name: `Role ${i}` })) };
+    const origErr = console.error;
+    const lines = [];
+    console.error = (...a) => lines.push(a.join(' '));
+    let out;
+    try {
+      out = await sr.fetch(
+        { name: 'BrokenCo', careers_url: 'https://careers.smartrecruiters.com/broken' },
+        { transport: 'http', sleep: async () => {}, fetchJson: async (url) => (new URL(url).searchParams.get('offset') === '0' ? full : { error: 'upstream' }) },
+      );
+    } catch (e) { err = e; } finally { console.error = origErr; }
+    const t = out?.truncated;
+    if (out?.length === 100 && t?.reason === 'fetch-error' && lines.some((l) => /BrokenCo partly read \(fetch-error/.test(l))) pass('smartrecruiters.fetch() keeps the pages read when a later page is not a board, reported partly read');
+    else fail(`smartrecruiters.fetch() with a broken later page: ${out?.length} jobs, truncated ${JSON.stringify(t)}`);
+  }
+
+  // A full page of ref-only postings (no id) that the server re-serves ends the
+  // walk on the repeat (ref is the progress key), not at the safety ceiling.
+  {
+    let calls = 0;
+    const refOnly = { content: Array.from({ length: 100 }, (_, i) => ({ ref: `https://api.smartrecruiters.com/v1/companies/refco/postings/R${i}`, name: `Role ${i}` })) };
+    await sr.fetch(
+      { name: 'RefCo', careers_url: 'https://careers.smartrecruiters.com/refco' },
+      { transport: 'http', sleep: async () => {}, fetchJson: async () => { calls++; return refOnly; } },
+    );
+    if (calls === 2) pass('smartrecruiters.fetch() ends on a re-served page of ref-only postings (ref is the progress key)');
+    else fail(`smartrecruiters.fetch() ref-only repeat: ${calls} requests`);
   }
 
   // careers_url with non-string value → detect() returns null without crashing

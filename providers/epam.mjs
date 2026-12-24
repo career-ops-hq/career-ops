@@ -1,11 +1,11 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { coerceId } from './_ids.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 import { cachedLookup } from './_cached-lookup.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // EPAM Systems provider — EPAM's own careers site (careers.epam.com). A single-company
 // `tracked_companies:` adapter, like bolt.mjs and ibm.mjs. The site is a client-side app with
@@ -39,7 +39,7 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //     provider: epam                 # required: careers.epam.com is a branded domain, never auto-detected
 //     epam:
 //       countries: [DE]              # optional ISO codes; omit for the whole worldwide board
-//     max_pages: 100                 # optional (50 postings/page, default 100, max 200)
+//     max_pages: 3                   # optional, an explicit sample (50 postings/page); reported as a partial read
 //     enabled: true
 
 const ORIGIN = 'https://careers.epam.com';
@@ -50,9 +50,8 @@ const COUNTRIES_URL = `${ORIGIN}/api/public/location/v1/countries?expand=full`;
 // for a much longer list of language codes.
 const LANGUAGES = ['en', 'uk', 'de', 'fr', 'nl', 'es', 'it', 'pt'];
 const PAGE_SIZE = 50; // the API returns at most 50 rows, whatever `size` asks for
-// The default reads the whole worldwide board (`data.total` / PAGE_SIZE pages); one country is a few pages.
-const DEFAULT_MAX_PAGES = 100;
-const MAX_PAGES_CAP = 200;
+// No page cap: the walk (providers/_paginate.mjs) ends on the board's own proof — a short
+// page, an empty page, or a page of postings already seen. `data.total` never ends it.
 const PAGE_DELAY_MS = 200;
 const ISO_CODE_RE = /^[A-Z]{2}$/;
 const COUNTRY_ID_RE = /^\d+$/;
@@ -192,13 +191,6 @@ export function parseSearchPage(json, entryName) {
   return jobs;
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /**
  * EPAM's country ids for the entry's ISO codes. Each code is cached on its own; the countries
  * list is requested at most once per fetch, and only for a code the cache does not hold.
@@ -234,58 +226,44 @@ export default {
     const codes = parseCountries(entry?.epam);
     const ids = codes.length ? await resolveCountryIds(codes, ctx) : [];
 
-    /** @type {import('./_types.js').Job[]} */
-    const out = [];
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets `ctx.maxPages: 1`. Kept apart from maxPages so the
-    // probe's cap never reads as a truncated board.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-
-    // Why the walk stopped: 'complete' (a short page), 'cap' (max_pages ran out on a full page)
-    // or 'fetch-error' (a later page failed after retries).
-    let stopReason = 'complete';
-    let page = 0;
-    let lastPageFull = false;
-    // Rows the source returned (before malformed ones are dropped) and the last valid
-    // `data.total`; together they tell a board that ends exactly on a full page at the cap.
-    let rawRows = 0;
-    /** @type {number | undefined} */
-    let total;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
-      let json;
+    /** @param {number} page */
+    const fetchPage = async (page) => {
+      const json = await fetchJsonWithRetry(ctx, buildSearchUrl(ids, page * PAGE_SIZE), {
+        redirect: 'error',
+        headers: { accept: 'application/json' },
+      });
+      let items;
       try {
-        json = await fetchJsonWithRetry(ctx, buildSearchUrl(ids, page * PAGE_SIZE), {
-          redirect: 'error',
-          headers: { accept: 'application/json' },
-        });
+        items = parseSearchPage(json, entry?.name);
       } catch (err) {
-        // A failed first page is a broken board, not an empty one, and a probe needs the
-        // rejection unwrapped (ProbePageBudgetReached). Past page one in a real scan, keep what
-        // was collected and say so.
-        if (page === 0 || ctxCap !== Infinity) throw err;
-        console.error(`⚠️  epam: ${entry?.name} truncated at page ${page + 1} of ${maxPages} (${out.length} jobs): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
+        // A reshaped response is a failed page: page 1 throws it as it is, a
+        // later page keeps what was read and is reported malformed-page.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page' });
       }
-
-      out.push(...parseSearchPage(json, entry?.name));
-      // The source's own row count decides the stop; `total` never ends or extends the walk.
-      rawRows += json.data.jobs.length;
-      lastPageFull = json.data.jobs.length >= PAGE_SIZE;
-      total = Number.isSafeInteger(json.data.total) && json.data.total >= 0 ? json.data.total : undefined;
-      if (!lastPageFull) break;
-    }
-    // Only a full page at the entry's own cap is a truncation, unless a valid `total` equal to the
-    // rows read shows the board ended on that page (a smaller one is a wrong count and proves
-    // nothing); a probe never reports one.
-    const endedAtCap = total !== undefined && rawRows === total;
-    if (stopReason === 'complete' && lastPageFull && page === maxPages && ctxCap === Infinity && !endedAtCap) stopReason = 'cap';
-    if (stopReason === 'cap') {
-      console.error(`⚠️  epam: ${entry?.name} truncated at max_pages=${maxPages} (${out.length} jobs) — raise max_pages on this entry for more`);
-    }
-    if (stopReason !== 'complete') markTruncated(out, stopReason === 'cap' ? 'page-cap' : stopReason, { fetched: out.length });
+      const rows = /** @type {any[]} */ (json.data.jobs);
+      const total = json.data.total;
+      // The source's own row count decides the end (a short page); `total` never ends the walk.
+      return {
+        rows,
+        items,
+        next: rows.length < PAGE_SIZE ? null : page + 1,
+        ...(Number.isSafeInteger(total) && total >= 0 ? { total } : {}),
+      };
+    };
+    // A failed first page is a broken board, not an empty one, and a probe needs the rejection
+    // unwrapped (ProbePageBudgetReached). Past page one in a real scan, keep what was collected
+    // and say so.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (j) => j.url, delayMs: PAGE_DELAY_MS,
+      // The parser's own UID rule decides whether a uid is a key; otherwise the
+      // posting's site path, otherwise the walker's row fingerprint. A uid is
+      // never coerced with String() (an object uid can throw, an empty one
+      // would mask distinct postings).
+      rowId: (/** @type {any} */ r) => (typeof r?.uid === 'string' && UID_RE.test(r.uid) ? `uid:${r.uid}` : (typeof r?.seo?.url === 'string' && r.seo.url.trim() ? `seo:${r.seo.url}` : null)),
+    });
+    const out = walk.items;
+    if (walk.error && walk.truncated?.reason === 'fetch-error') console.error(`⚠️  epam: ${entry?.name} truncated at page ${walk.pages + 1} (${out.length} jobs): ${/** @type {any} */ (walk.error)?.message}`);
+    reportWalks(out, 'epam', entry?.name, [walk.truncated]);
     return out;
   },
 };

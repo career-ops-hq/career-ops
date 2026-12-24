@@ -29,6 +29,15 @@ test('markTruncated keeps its reason argument even if counts carries one', () =>
   assert.equal(boardTruncation(jobs)?.reason, 'page-cap');
 });
 
+test('an entry-limit sample never replaces a failure mark, in either order', () => {
+  const failFirst = markTruncated(markTruncated([], 'fetch-error', { fetched: 3 }), 'entry-limit', { fetched: 3, total: 90 });
+  assert.equal(boardTruncation(failFirst)?.reason, 'fetch-error');
+  const sampleFirst = markTruncated(markTruncated([], 'entry-limit', { fetched: 3 }), 'fetch-error', { fetched: 3 });
+  assert.equal(boardTruncation(sampleFirst)?.reason, 'fetch-error');
+  const twoSamples = markTruncated(markTruncated([], 'entry-limit', { fetched: 3 }), 'entry-limit', { fetched: 4 });
+  assert.equal(boardTruncation(twoSamples)?.fetched, 4);
+});
+
 test('legacy per-provider tags are recognized without provider changes', () => {
   const eightfold = Object.assign([{ title: 'a' }], { eightfoldTruncated: true });
   assert.deepEqual(boardTruncation(eightfold), { reason: 'cap-or-fetch-error', source: 'eightfoldTruncated' });
@@ -77,6 +86,16 @@ test('a repeated descriptions-omitted board points at fetchDetails, not max_page
   assert.equal(mixed.length, 2);
   assert.match(mixed[0], /fetchDetails/);
   assert.match(mixed[1], /max_pages/);
+});
+
+test('paginate() reasons get their own repeat hint, never "raise max_pages"', () => {
+  const limit = partialRepeatHints(['entry-limit']);
+  assert.equal(limit.length, 1);
+  assert.match(limit[0], /remove max_pages/);
+  const ceiling = partialRepeatHints(['safety-ceiling']);
+  assert.equal(ceiling.length, 1);
+  assert.match(ceiling[0], /provider bug/);
+  assert.doesNotMatch(ceiling[0], /raise max_pages/);
 });
 
 test('a partial board is not a dead-board failure; it has its own streak', () => {

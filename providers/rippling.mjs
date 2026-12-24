@@ -13,16 +13,19 @@
 // The client itself caps pageSize at 1000; requesting that size returns a
 // tenant's whole board in one request for any realistically-sized company —
 // Rippling's own board, the largest tenant seen, runs 606 postings, still
-// one page under that cap. Still paginated below with its own page-count
-// ceiling — never trusting the source's own `totalPages` alone — for the
-// rare tenant whose board exceeds one page.
-//
+// one page under that cap. A bigger board is walked page by page until the
+// board proves its end (providers/_paginate.mjs): a short page, an empty page,
+// or a page of rows already seen. There is no page or job cap; `totalPages` /
+// `totalItems` are not trusted as the end (a posting fans out into one row per
+// location, so the row count is not a posting count).
+
 // Cloudflare in front of ats.rippling.com challenges Node's default TLS
 // ClientHello, so _tls-connect.mjs gives this host a browser-like one, and
 // requestOptionsForSlug() sends the browser-like headers that go with it.
 
-import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, sleep } from './_http.mjs';
+import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry } from './_http.mjs';
 import { ripplingBoardSlug } from './_rippling-board.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const CAREERS_HOST = 'ats.rippling.com';
 const API_BASE = `https://${CAREERS_HOST}/api/v2/board`;
@@ -30,26 +33,11 @@ const API_BASE = `https://${CAREERS_HOST}/api/v2/board`;
 // Largest pageSize the client itself ever requests (see header comment).
 const PAGE_SIZE = 1000;
 
-// Page count ceiling, independent of what `totalPages` reports — a growing
-// or tampered response must not turn one portals.yml line into an unbounded
-// request loop. DEFAULT_MAX_PAGES * PAGE_SIZE = 10,000 postings is already
-// implausible for one company; MAX_PAGES_CAP leaves headroom for an explicit
-// override without going unbounded.
-const DEFAULT_MAX_PAGES = 10;
-const MAX_PAGES_CAP = 50;
-
 // Delay between successive pages of one tenant's own pagination loop — the
 // common single-page board never pays it.
 const INTER_PAGE_DELAY_MS = 200;
 
 const RETRY_POLICY = { retries: 2 };
-
-// Why the walk over one tenant's pages stopped.
-const STOP_REASON = {
-  COMPLETE: 'complete',
-  CAP: 'cap',
-  FETCH_ERROR: 'fetch-error',
-};
 
 /**
  * Resolve the tenant slug (e.g. `just-appraised-jobs`) from a careers_url.
@@ -117,13 +105,6 @@ function assertRipplingApiUrl(url) {
   return url;
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /**
  * The posting's ATS-native identity: the configured board slug and the
  * posting's own `id` from the payload, never parsed out of a URL. Rippling
@@ -160,7 +141,12 @@ function formatLocation(l) {
   return remote && !containsWholeWord(base, 'remote') ? (base ? `${base}, Remote` : 'Remote') : base;
 }
 
-function parseRipplingPageInto(json, companyName, slug, byUrl) {
+/**
+ * Parse one page into `byUrl`, merging sibling rows' locations. `added`, when
+ * given, receives each posting URL the first time it is inserted, so a caller
+ * never rescans the whole map to find what a page added.
+ */
+function parseRipplingPageInto(json, companyName, slug, byUrl, added) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.items)) {
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
     throw new Error(`rippling: unexpected response — expected items[], got: [${got}]`);
@@ -191,6 +177,7 @@ function parseRipplingPageInto(json, companyName, slug, byUrl) {
         seenLocs: new Set(),
       };
       byUrl.set(url, entry);
+      added?.push(url);
     } else if (!entry.job.listingIdentity && listingIdentity) {
       entry.job.listingIdentity = listingIdentity;
     }
@@ -254,69 +241,50 @@ export default {
   },
 
   /**
-   * @param {{ name?: string, careers_url?: string, max_pages?: number }} entry
-   * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, maxPages?: number, sleep?: (ms: number) => Promise<void> }} ctx
+   * @param {{ name?: string, careers_url?: string }} entry
+   * @param {{ fetchJson: (url: string, opts?: object) => Promise<any>, sleep?: (ms: number) => Promise<void> }} ctx
    */
   async fetch(entry, ctx) {
     const slug = resolveSlug(entry);
     if (!slug) throw new Error(`rippling: cannot derive API URL for ${entry.name}`);
 
-    const maxPages = resolveMaxPages(entry);
-    const ctxMaxPages = Number(ctx?.maxPages);
-    const ctxCap = ctxMaxPages > 0 ? ctxMaxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-    // Health probe (verify-portals) sets ctx.maxPages: 1 — don't wrap or
-    // swallow its ProbePageBudgetReached rejection, propagate it unwrapped.
-    const probing = ctxCap !== Infinity;
-
+    // Locations of sibling rows (one row per location) merge under the
+    // posting URL across pages, so byUrl is filled as pages arrive; the walk's
+    // own items are the posting URLs, in first-seen order.
     const byUrl = new Map();
-    let stopReason = STOP_REASON.COMPLETE;
-    let page = 0;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = apiUrlForSlug(slug, page);
       assertRipplingApiUrl(url);
-
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, url, requestOptionsForSlug(slug), RETRY_POLICY);
-      } catch (err) {
-        // Without a successful first page there is no partial board to keep;
-        // surface the failure so scan/portal-health do not record an empty board.
-        if (probing || page === 0) throw err;
-        const attempts = err?.attempts ?? RETRY_POLICY.retries + 1;
-        console.error(`⚠️  rippling: ${entry.name} truncated at page ${page + 1} of ${pagesToFetch} after ${attempts} attempts (${byUrl.size} jobs): ${err.message}`);
-        stopReason = STOP_REASON.FETCH_ERROR;
-        break;
-      }
-
-      const rawCount = parseRipplingPageInto(json, entry.name, slug, byUrl);
-
-      // Natural end: the source's own raw row count for this page (before
-      // malformed-row filtering) is short of PAGE_SIZE. Break WITHOUT
-      // incrementing page — a short page that happens to land on the last
-      // allowed page must still read as a natural end below, not as the
-      // ceiling having truncated a healthy board.
-      if (rawCount < PAGE_SIZE) break;
+      // A first-page failure (and any failure under a health probe, which
+      // reads one page) propagates unwrapped from paginate(): there is no
+      // partial board to keep, and verify-portals identifies
+      // ProbePageBudgetReached by instanceof.
+      const json = await fetchJsonWithRetry(ctx, url, requestOptionsForSlug(slug), RETRY_POLICY);
+      /** @type {string[]} */
+      const urls = [];
+      const rawCount = parseRipplingPageInto(json, entry.name, slug, byUrl, urls);
+      // A short page (the source's own raw row count, before malformed-row
+      // filtering) is the last one.
+      return { items: urls, rows: /** @type {any[]} */ (json.items), next: rawCount < PAGE_SIZE ? null : page + 1 };
+    };
+    // Progress is read from every row the source returned (kept or not),
+    // keyed by its full identity: sibling rows share a posting id but differ
+    // by location, so a dropped row never reads as "no new rows" and a server
+    // that ignores `page` ends the walk.
+    // A row with neither an id nor a URL has no identity: null, and the walk
+    // keys it by its whole content (rowFingerprint).
+    const rowId = (/** @type {any} */ j) => {
+      if (scalarId(j?.id) === null && scalarId(j?.url) === null) return null;
+      return JSON.stringify([j.id, j.url, j.locations, j.name].map((v) => v ?? null));
+    };
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (u) => u, rowId, delayMs: INTER_PAGE_DELAY_MS });
+    if (walk.error) {
+      const err = /** @type {any} */ (walk.error);
+      console.error(`⚠️  rippling: ${entry.name} stopped at page ${walk.pages + 1} after ${err?.attempts ?? RETRY_POLICY.retries + 1} attempts (${walk.items.length} jobs): ${err?.message ?? err}`);
     }
-
-    const jobs = finalizeRipplingJobs(byUrl);
-
-    // Only a healthy walk that ran out of its OWN entry.max_pages /
-    // DEFAULT_MAX_PAGES budget counts as capped — never a probe's ctx.maxPages
-    // cap and never a fetch-error stop: this warning means the ceiling
-    // truncated a healthy board, not that the board broke.
-    // Never during a probe: on a max_pages: 1 entry the probe's one page is also
-    // the entry's last, so pagesToFetch === maxPages alone cannot tell them
-    // apart (#7180).
-    if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages && !probing) {
-      stopReason = STOP_REASON.CAP;
-      console.error(`⚠️  rippling: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
-    }
-
-    // Cap and fetch-error stops both leave the board partial; tag it (the workdayTruncated convention).
-    if (stopReason === STOP_REASON.CAP || stopReason === STOP_REASON.FETCH_ERROR) /** @type {any} */ (jobs).ripplingTruncated = true;
-
-    return jobs;
+    const keep = new Set(walk.items);
+    for (const k of [...byUrl.keys()]) if (!keep.has(k)) byUrl.delete(k);
+    return reportWalks(finalizeRipplingJobs(byUrl), 'rippling', entry.name, [walk.truncated]);
   },
 };

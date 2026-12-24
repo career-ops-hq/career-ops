@@ -1,7 +1,7 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 // Titles arrive HTML-escaped, so the tag strip below is not enough on its own:
 // an undecoded "R&amp;D Engineer" fails the user's own title_filter positive
 // "r&d" and is silently dropped, and a negative like "sales & marketing" never
@@ -9,7 +9,7 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 // radancy (#2487, #2921).
 import { decodeEntities } from './_html-entities.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Phenom People provider — the "CareerConnect" career sites many large
 // enterprises run (branded domains like careers.exampleco.com). The search
@@ -53,22 +53,10 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 
 const PAGE_SIZE = 100; // max the widget serves per page (verified)
 
-// Safety cap on pagination — applied regardless of what the widget reports as
-// `totalHits`, so a misbehaving API can't drive this into fetching an
-// unbounded number of pages. Override with `max_pages` on the portal entry
-// for a tenant that genuinely exceeds it (mirrors providers/workday.mjs).
-const DEFAULT_MAX_PAGES = 20; // 20*100 = 2,000 postings
-// Hard ceiling even for an explicit override. 300 pages (30,000 postings) is
-// an arbitrary 15x default headroom multiplier, NOT verified against any
-// confirmed large Phenom tenant — unlike workday.mjs's identical 30,000
-// figure, which is backed by three named, verified tenants (dollartree
-// 23,609; oreillyauto 17,061; cvshealth ~16,800). The only Phenom tenant
-// actually measured here is Allianz (~1,900), already well within
-// DEFAULT_MAX_PAGES above; workday's retail/pharmacy chains post per-store
-// listings at a scale nothing in this codebase's Phenom deployments (branded
-// corporate HQ career sites) has been shown to reach. Revisit if a real
-// tenant is found sitting near this ceiling.
-const MAX_PAGES_CAP = 300;
+// Pagination ends only on proof the board is done (providers/_paginate.mjs):
+// an empty page, a page of ids already seen, or a short page. There is no page
+// cap: a 20-page default (2,000 postings) silently cut every bigger tenant
+// short. `totalHits` is reported context only, never an end.
 
 const PAGE_DELAY_MS = 150; // polite pacing between page requests
 
@@ -159,13 +147,6 @@ export function parseRefineSearch(json, cfg) {
   return { total, rows, rawCount: list.length };
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'phenom',
@@ -174,129 +155,71 @@ export default {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`phenom: cannot resolve origin for ${entry?.name}`);
 
-    const maxPages = resolveMaxPages(entry);
-    // Honor a context page cap — verify-portals' liveness probe sets
-    // `ctx.maxPages: 1` so it only needs to know a board is live, not its
-    // full count (mirrors providers/workday.mjs). Kept separate from
-    // maxPages so the entry-cap warning below (page === maxPages) doesn't
-    // misfire when it was really the probe's cap that stopped pagination.
-    // No effect on real scans, which don't set ctx.maxPages.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-    const jobs = [];
-    const seen = new Set();
-    let total = null;
-
-    // Why pagination stopped — drives the truncation warning below. Only a
-    // 'cap' stop is worth surfacing: 'complete' means the widget ran out of
-    // fresh rows on its own, and a fetch failure already keeps whatever was
-    // collected without needing a second warning.
-    let stopReason = 'complete';
-    let page = 0;
-    let anyPageSucceeded = false;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
-      let json;
-      try {
-        // Retries transient failures (429/5xx/timeout) with backoff before
-        // giving up on the page.
-        json = await fetchJsonWithRetry(ctx, cfg.widgetsApi, {
-          method: 'POST',
-          redirect: 'error',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({
-            lang: cfg.lang,
-            deviceType: 'desktop',
-            country: cfg.country,
-            pageName: 'search-results',
-            ddoKey: 'refineSearch',
-            sortBy: '',
-            subsearch: '',
-            from: page * PAGE_SIZE,
-            jobs: true,
-            counts: true,
-            all_fields: ['category', 'country', 'city'],
-            size: PAGE_SIZE,
-            clearAll: false,
-            jdsource: 'facets',
-            isSliderEnable: false,
-            pageId: 'page10',
-            siteType: 'external',
-            keywords: '',
-            global: cfg.country === 'global',
-            selected_fields: cfg.selectedFields,
-            locationData: {},
-          }),
-        });
-      } catch (err) {
-        // Reached only once fetchJsonWithRetry's retries are exhausted, or
-        // immediately for a non-retryable error (e.g. a 4xx). Keep jobs
-        // collected so far — a page failure doesn't discard earlier pages —
-        // and log it, so a rate-limit/WAF block on page N is distinguishable
-        // from a tenant that genuinely only has N*PAGE_SIZE postings.
-        // If not even the first page ever succeeded, this tenant is
-        // completely broken (wrong endpoint, dead board, hard-blocked) — a
-        // silent empty result would look identical to "zero postings" to
-        // callers. Rethrow so it surfaces as a failure instead (mirrors
-        // providers/workday.mjs, which never wraps its first-page fetch in
-        // try/catch for the same reason).
-        if (!anyPageSucceeded) throw err;
-        const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-        console.error(`⚠️  phenom: ${entry.name} truncated at page ${page + 1} of ${maxPages} (${jobsSummary}): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
-      }
-      anyPageSucceeded = true;
-      const { total: pageTotal, rows, rawCount } = parseRefineSearch(json, cfg);
-      if (total === null) total = pageTotal;
-      // Exhaustion follows the rows the source returned, not the ones kept: a page
-      // whose rows were all dropped (blank jobId or title) must not end the walk
-      // while the reported total says more postings remain.
-      if (rawCount === 0) break;
-      // A short source page is the end of the board, whatever the total claims; a
-      // full page that was dropped entirely is not, so keep going while more remain.
-      if (rawCount < PAGE_SIZE && rows.length === 0) break;
-      if (rows.length === 0) {
-        if (total !== null && (page + 1) * PAGE_SIZE < total) continue;
-        break;
-      }
-
-      let fresh = 0;
-      for (const row of rows) {
-        if (seen.has(row.id)) continue;
-        seen.add(row.id);
-        fresh++;
-        const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
-        if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
-        jobs.push(job);
-      }
-      if (fresh === 0) break; // server ignored `from` (or we've looped)
-      if (total !== null && (page + 1) * PAGE_SIZE >= total) break;
-      if (rawCount < PAGE_SIZE) break; // short page: the board ended
-    }
-    // Never during a probe: on a max_pages: 1 entry the probe's one page is also
-    // the entry's last, so maxPages === ctxCap cannot distinguish them (#7180).
-    if (stopReason === 'complete' && page === maxPages && maxPages < ctxCap) stopReason = 'cap';
-
-    // The cap is a safety net, not a working limit — silent by design, but a
-    // tenant that actually hits it needs to be surfaced (mirrors
-    // providers/workday.mjs's identical "raise max_pages" warning).
-    if (stopReason === 'cap') {
-      const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      console.error(`⚠️  phenom: ${entry?.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
-    }
-
-    // A page cap or a failed page leaves the board partial; tag both the legacy
-    // phenomTruncated flag and canonical markTruncated() so boardTruncation()
-    // reports the cause and counts.
-    if (stopReason === 'cap' || stopReason === 'fetch-error') {
-      /** @type {any} */ (jobs).phenomTruncated = true;
-      markTruncated(jobs, stopReason === 'cap' ? 'page-cap' : 'fetch-error', {
-        fetched: jobs.length,
-        ...(total === null ? {} : { total }),
+    /** @param {number} from */
+    const fetchPage = async (from) => {
+      // Retries transient failures (429/5xx/timeout) with backoff before
+      // giving up on the page. A first-page failure throws out of paginate():
+      // a tenant whose very first page fails is broken, not empty.
+      const json = await fetchJsonWithRetry(ctx, cfg.widgetsApi, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          lang: cfg.lang,
+          deviceType: 'desktop',
+          country: cfg.country,
+          pageName: 'search-results',
+          ddoKey: 'refineSearch',
+          sortBy: '',
+          subsearch: '',
+          from,
+          jobs: true,
+          counts: true,
+          all_fields: ['category', 'country', 'city'],
+          size: PAGE_SIZE,
+          clearAll: false,
+          jdsource: 'facets',
+          isSliderEnable: false,
+          pageId: 'page10',
+          siteType: 'external',
+          keywords: '',
+          global: cfg.country === 'global',
+          selected_fields: cfg.selectedFields,
+          locationData: {},
+        }),
       });
+      const { total, rows, rawCount } = parseRefineSearch(json, cfg);
+      // The documented envelope is refineSearch.data.jobs[]: anything else (a
+      // `{}` answered with HTTP 200, a changed widget) is a failed page, never
+      // the board's end (rows: null).
+      const list = Array.isArray(json?.refineSearch?.data?.jobs) ? json.refineSearch.data.jobs : null;
+      return {
+        // Progress follows the records the source returned, not the rows kept: a
+        // full page whose rows were all dropped (blank jobId or title) must not
+        // read as the end of the board.
+        rows: list,
+        items: rows,
+        total,
+        // A short source page is the end of the board, whatever the total claims.
+        next: rawCount < PAGE_SIZE ? null : from + PAGE_SIZE,
+      };
+    };
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (row) => row.id,
+      rowId: (/** @type {any} */ job) => (typeof job?.jobId === 'string' ? job.jobId.trim() : job?.jobId),
+      delayMs: PAGE_DELAY_MS,
+    });
+    if (walk.error) {
+      // A page failed after its retries: keep earlier pages and say so, so a
+      // rate-limit/WAF block on page N is distinguishable from a board that
+      // genuinely ends there.
+      console.error(`⚠️  phenom: ${entry.name} page ${walk.pages + 1} failed (${walk.items.length}${walk.total !== null ? ` of ${walk.total}` : ''} jobs read): ${/** @type {any} */ (walk.error)?.message}`);
     }
-
-    return jobs;
+    const jobs = walk.items.map((row) => {
+      const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+      if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
+      return job;
+    });
+    return reportWalks(jobs, 'phenom', entry?.name, [walk.truncated]);
   },
 };

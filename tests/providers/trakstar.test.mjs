@@ -2,6 +2,7 @@
 import { pass, fail, ROOT, captureConsoleErrors } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — trakstar (Trakstar Hire openings API)');
 
@@ -89,6 +90,21 @@ const [j1, j2, j4, j5] = parsed.jobs;
 if (parsed.rawCount === 7 && parsed.total === 7 && parsed.jobs.length === 4) {
   pass('parseTrakstarPage() keeps the raw count and drops rows without a title');
 } else fail(`parseTrakstarPage() counts wrong: ${JSON.stringify({ raw: parsed.rawCount, total: parsed.total, n: parsed.jobs.length })}`);
+
+// A malformed object id costs only what it must: a row with a valid
+// hosted_url is kept, and no row's id is String()-ed (PRRT_kwDOR50T8s7FbWJE).
+{
+  let threw = null;
+  let got = null;
+  try {
+    got = parseTrakstarPage({ objects: [
+      { id: { toString: null }, title: 'Hosted', hosted_url: 'https://acme.hire.trakstar.com/jobs/x1/' },
+      { id: { toString: null }, title: 'No URL' },
+    ], meta: {} }, 'Acme', 'acme');
+  } catch (e) { threw = e; }
+  if (!threw && got.jobs.length === 1 && got.jobs[0].title === 'Hosted' && got.rows.length === 2) pass('parseTrakstarPage() keeps a hosted row with an object id and never throws on it');
+  else fail(`parseTrakstarPage() object id: threw=${threw && threw.message} got=${JSON.stringify(got?.jobs)}`);
+}
 if (
   j1?.title === 'Backend Engineer aaa' &&
   j1.url === `https://${CLIENT}.hire.trakstar.com/jobs/aaa/` &&
@@ -158,9 +174,9 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
     jobs.length === 150 && urls.length === 2 &&
     urls[0] === `${API}&limit=100&offset=0` &&
     urls[1] === `${API}&limit=100&offset=100` &&
-    !jobs.trakstarTruncated
+    !boardTruncation(jobs)
   ) pass('trakstar.fetch() walks offset until a short page and leaves a complete board untagged');
-  else fail(`trakstar.fetch() pagination: ${jobs.length} jobs, truncated=${jobs.trakstarTruncated}, ${JSON.stringify(urls)}`);
+  else fail(`trakstar.fetch() pagination: ${jobs.length} jobs, truncated=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(urls)}`);
   if (opts.length > 0 && opts.every((o) => o?.redirect === 'error')) pass('trakstar.fetch() passes redirect:"error" on every request');
   else fail(`trakstar.fetch() redirect opts: ${JSON.stringify(opts)}`);
 }
@@ -172,12 +188,10 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
     return calls === 1 ? page(many(1, 100), 40) : page(many(201, 100), 40);
   })));
   if (
-    jobs.length === 100 && calls === 1 && jobs.trakstarTruncated === 'counted' &&
-    errors.some((w) => /reported total was reached on a full page/.test(w)) &&
-    !errors.some((w) => /Raise max_pages/.test(w))
+    jobs.length === 200 && calls === 3 && !boardTruncation(jobs) && errors.length === 0
   ) {
-    pass('trakstar.fetch() tags a full page that stops on the reported total');
-  } else fail(`trakstar.fetch() total stop: ${jobs.length} jobs, ${calls} calls, truncated=${jobs.trakstarTruncated}, ${JSON.stringify(errors)}`);
+    pass('trakstar.fetch() reads past a reported total that a full page already met (a total is not an end)');
+  } else fail(`trakstar.fetch() total stop: ${jobs.length} jobs, ${calls} calls, truncated=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(errors)}`);
 }
 
 {
@@ -190,7 +204,7 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
       return page(many(calls === 1 ? 1 : 500, calls === 1 ? 100 : 20), 500);
     },
   });
-  if (jobs.length === 120 && calls === 2 && sleeps === 1 && !jobs.trakstarTruncated) {
+  if (jobs.length === 120 && calls === 2 && sleeps === 1 && !boardTruncation(jobs)) {
     pass('trakstar.fetch() stops on a short page and sleeps only between pages');
   } else fail(`trakstar.fetch() short page: ${jobs.length} jobs, ${calls} calls, ${sleeps} sleeps`);
 }
@@ -202,12 +216,10 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
     return page(many(1, 100), 9000);
   })));
   if (
-    jobs.length === 100 && calls === 2 && jobs.trakstarTruncated === 'repeated' &&
-    errors.some((w) => /same page came back twice/.test(w)) &&
-    !errors.some((w) => /Raise max_pages/.test(w))
+    jobs.length === 100 && calls === 2 && boardTruncation(jobs)?.reason === 'repeated-page' && errors.length === 1 && /repeated-page, 100 of 9000/.test(errors[0])
   ) {
-    pass('trakstar.fetch() tags a full page that repeats');
-  } else fail(`trakstar.fetch() repeated page: ${jobs.length} jobs, ${calls} calls, truncated=${jobs.trakstarTruncated}, ${JSON.stringify(errors)}`);
+    pass('trakstar.fetch() ends on a full page of openings already seen (the API ignored the offset), reported partial while meta.total says more');
+  } else fail(`trakstar.fetch() repeated page: ${jobs.length} jobs, ${calls} calls, truncated=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(errors)}`);
 }
 
 {
@@ -217,21 +229,8 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
     if (calls === 1) return page(many(1, 100), 500);
     return page([], 500);
   }));
-  if (jobs.length === 100 && calls === 2 && !jobs.trakstarTruncated) pass('trakstar.fetch() stops on an empty page');
+  if (jobs.length === 100 && calls === 2 && !boardTruncation(jobs)) pass('trakstar.fetch() stops on an empty page');
   else fail(`trakstar.fetch() empty page: ${jobs.length} jobs, ${calls} calls`);
-}
-
-{
-  let calls = 0;
-  const { result: jobs, errors } = await captureConsoleErrors(() => trakstar.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async () => {
-    calls++;
-    return page(many(calls * 1000, 100), 1_000_000);
-  })));
-  if (calls === 20 && jobs.length === 2000) pass('trakstar.fetch() caps pagination at DEFAULT_MAX_PAGES');
-  else fail(`trakstar.fetch() cap: ${calls} requests, ${jobs.length} jobs`);
-  if (errors.some((w) => /truncated at max_pages=20/.test(w)) && errors.some((w) => /Raise max_pages/.test(w)) && jobs.trakstarTruncated === 'cap') {
-    pass('trakstar.fetch() warns and tags the board when the cap truncates it');
-  } else fail(`trakstar.fetch() cap warning: ${JSON.stringify(errors)}`);
 }
 
 {
@@ -240,19 +239,47 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
     calls++;
     return page(many(calls * 100, calls === 1 ? 100 : 40), 140);
   })));
-  if (calls === 2 && jobs.length === 140 && errors.length === 0 && !jobs.trakstarTruncated) {
+  if (calls === 2 && jobs.length === 140 && errors.length === 0 && !boardTruncation(jobs)) {
     pass('trakstar.fetch() treats a short page at the cap as complete');
   } else fail(`trakstar.fetch() short boundary: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
 }
 
 {
   let calls = 0;
-  await captureConsoleErrors(() => trakstar.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 10_000 }, ctxOf(async () => {
+  await captureConsoleErrors(() => trakstar.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 120 }, ctxOf(async () => {
     calls++;
     return page(many(calls * 1000, 100), 1_000_000);
   })));
-  if (calls === 50) pass('trakstar.fetch() caps an oversized max_pages at MAX_PAGES_CAP');
-  else fail(`trakstar.fetch() MAX_PAGES_CAP: ${calls} requests`);
+  if (calls === 120) pass('trakstar.fetch() does not clamp an entry max_pages above the old 50-page hard cap');
+  else fail(`trakstar.fetch() large max_pages: ${calls} requests`);
+}
+
+{
+  // an entry max_pages is an explicit sample, reported as entry-limit
+  let calls = 0;
+  const { result: jobs, errors } = await captureConsoleErrors(() => trakstar.fetch({ name: 'Acme', careers_url: BOARD, max_pages: 3 }, ctxOf(async () => {
+    calls++;
+    return page(many(calls * 1000, 100), 1_000_000);
+  })));
+  if (calls === 3 && jobs.length === 300 && boardTruncation(jobs)?.reason === 'entry-limit' && errors.some((w) => /max_pages/.test(w))) {
+    pass('trakstar.fetch() reports an entry max_pages as an entry-limit partial read');
+  } else fail(`trakstar.fetch() entry-limit: ${calls} requests, ${jobs.length} jobs, ${JSON.stringify(boardTruncation(jobs))}`);
+}
+
+{
+  // no page cap: a 5,000-opening board (50 pages: 2.5x the old 20-page default, the old 50-page hard cap)
+  // plus a short last page is read whole, ending on that short page
+  const N = 5000 + 42;
+  const all = many(1, N);
+  let calls = 0;
+  const { result: jobs, errors } = await captureConsoleErrors(() => trakstar.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async (url) => {
+    calls++;
+    const offset = Number(new URL(url).searchParams.get('offset'));
+    return page(all.slice(offset, offset + 100), N);
+  })));
+  if (jobs.length === N && new Set(jobs.map((j) => j.url)).size === N && calls === 51 && errors.length === 0 && !boardTruncation(jobs)) {
+    pass(`trakstar.fetch() reads a ${N}-opening board whole in 51 requests, no truncation`);
+  } else fail(`trakstar.fetch() big board: ${jobs.length} jobs, ${calls} requests, ${JSON.stringify(errors)}`);
 }
 
 {
@@ -265,7 +292,7 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
       return page(many(1, 100), 500);
     },
   }));
-  if (calls === 1 && jobs.length === 100 && errors.length === 0 && !jobs.trakstarTruncated) {
+  if (calls === 1 && jobs.length === 100 && errors.length === 0 && !boardTruncation(jobs)) {
     pass('trakstar.fetch() honours ctx.maxPages: one request, no truncation warning');
   } else fail(`trakstar.fetch() probe: ${calls} calls, ${jobs.length} jobs, ${JSON.stringify(errors)}`);
 }
@@ -280,9 +307,9 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
       return page(many(1, 100), 100);
     },
   }));
-  if (calls === 1 && jobs.length === 100 && errors.length === 0 && !jobs.trakstarTruncated) {
+  if (calls === 1 && jobs.length === 100 && errors.length === 0 && !boardTruncation(jobs)) {
     pass('trakstar.fetch() stays quiet when a probe page matches the reported total');
-  } else fail(`trakstar.fetch() probe at total: ${calls} calls, ${jobs.length} jobs, truncated=${jobs.trakstarTruncated}, ${JSON.stringify(errors)}`);
+  } else fail(`trakstar.fetch() probe at total: ${calls} calls, ${jobs.length} jobs, truncated=${JSON.stringify(boardTruncation(jobs))}, ${JSON.stringify(errors)}`);
 }
 
 {
@@ -306,7 +333,7 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
   })));
   if (jobs.length === 100 && calls === 4) pass('trakstar.fetch() keeps page 1 when page 2 exhausts retries (1 + 3 attempts)');
   else fail(`trakstar.fetch() partial: ${jobs.length} jobs, ${calls} calls`);
-  if (errors.some((w) => /truncated at page 2 \(100 of 250 jobs\): upstream 503/.test(w)) && !errors.some((w) => /Raise max_pages/.test(w)) && jobs.trakstarTruncated === 'fetch-error') {
+  if (errors.some((w) => /page 2 failed: upstream 503/.test(w)) && errors.some((w) => /fetch-error, 100 of 250/.test(w)) && !errors.some((w) => /max_pages/.test(w)) && boardTruncation(jobs)?.reason === 'fetch-error') {
     pass('trakstar.fetch() warns on a fetch-error stop without the max_pages hint');
   } else fail(`trakstar.fetch() fetch-error warnings: ${JSON.stringify(errors)}`);
 }
@@ -316,7 +343,7 @@ if (guardErr && /cannot derive the client name/.test(guardErr.message) && guardC
   const { result: jobs, errors } = await captureConsoleErrors(() => trakstar.fetch({ name: 'Acme', careers_url: BOARD }, ctxOf(async () => (
     ++calls === 1 ? page(many(1, 100), 250) : { error: 'maintenance' }
   ))));
-  if (jobs.length === 100 && calls === 2 && jobs.trakstarTruncated === 'fetch-error' && errors.some((w) => /objects\[\]/.test(w))) {
+  if (jobs.length === 100 && calls === 2 && boardTruncation(jobs)?.reason === 'fetch-error' && errors.some((w) => /objects\[\]/.test(w))) {
     pass('trakstar.fetch() keeps page 1 when page 2 has a malformed envelope');
   } else fail(`trakstar.fetch() malformed later page: ${jobs.length} jobs, ${calls} calls, ${JSON.stringify(errors)}`);
   let threw = false;

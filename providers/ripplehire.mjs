@@ -12,16 +12,19 @@
 //
 //   - name: Example employer
 //     careers_url: https://exampleco.ripplehire.com/candidate/?token=AbCdEf0123456789&source=CAREERSITE
-//     max_pages: 40   # optional (50 jobs/page, default 40, max 200)
+//
+// The walk (50 jobs/page) ends only on proof the board is done
+// (providers/_paginate.mjs): a short or empty page, or a page of ids already
+// seen. An entry max_pages is an explicit, reported sample.
 //
 // A link without a `token` is not claimed: nothing can be read without it.
 // The answer carries title, locations, business unit and experience but no
 // description or posting date. Posting URLs are the career site's own
 // `#detail/job/<id>` route.
 
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const HOST_RE = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.ripplehire\.com$/;
 const VENDOR_LABELS = new Set(['www', 'app', 'api']);
@@ -29,8 +32,6 @@ const TOKEN_RE = /^[A-Za-z0-9]{8,64}$/;
 const SOURCE_RE = /^[A-Z_]{3,30}$/;
 
 export const PAGE_SIZE = 50;
-const DEFAULT_MAX_PAGES = 40;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 500;
 
 /** @param {unknown} value */
@@ -62,13 +63,6 @@ export function resolveBoard(entry) {
     return { tenant, origin: `https://${tenant}.ripplehire.com`, token, source: SOURCE_RE.test(source) ? source : 'CAREERSITE' };
   }
   return null;
-}
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -107,16 +101,10 @@ export default {
   async fetch(entry, ctx) {
     const board = resolveBoard(entry);
     if (!board) throw new Error(`ripplehire: no <tenant>.ripplehire.com career link with a token in careers_url/api for ${entry?.name}`);
-    const probing = Number(ctx?.maxPages) > 0;
-    const pagesToFetch = probing ? Math.min(resolveMaxPages(entry), Number(ctx.maxPages)) : resolveMaxPages(entry);
     const company = text(entry?.name);
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let stoppedAtCap = false;
-    for (let page = 0; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const params = JSON.stringify({ page, search: '*:*', token: board.token, source: board.source, pagesize: PAGE_SIZE });
       const json = await fetchJsonWithRetry(ctx, `${board.origin}/candidate/candidatejobsearch`, {
         redirect: 'error',
@@ -131,20 +119,18 @@ export default {
         throw new Error(`ripplehire: unexpected response — expected jobVoList[], got: [${got}]`);
       }
       if (json.errorStatus && json.errorStatus !== 'success') throw new Error(`ripplehire: ${String(json.errorStatus).slice(0, 80)}`);
+      /** @type {import('./_types.js').Job[]} */
+      const items = [];
       for (const item of rows) {
         const job = parseItem(item, board, company);
-        if (job && !seen.has(job.url)) {
-          seen.add(job.url);
-          jobs.push(job);
-        }
+        if (job) items.push(job);
       }
-      if (rows.length < PAGE_SIZE) break;
-      if (page === pagesToFetch - 1 && !probing) stoppedAtCap = true;
-    }
-    if (stoppedAtCap) {
-      console.warn(`ripplehire: ${entry.name} has more than ${pagesToFetch * PAGE_SIZE} postings; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      // Progress counts every row the source returned, kept or not (rowId below).
+      const total = Number.isFinite(json.totalJobCount) ? json.totalJobCount : null;
+      return { items, rows, next: rows.length < PAGE_SIZE ? null : page + 1, total };
+    };
+
+    const walk = await paginate(ctx, entry, { start: 0, fetchPage, idOf: (job) => job.url, rowId: (row) => row?.jobSeq, delayMs: INTER_PAGE_DELAY_MS });
+    return reportWalks(walk.items, 'ripplehire', entry?.name, [walk.truncated]);
   },
 };

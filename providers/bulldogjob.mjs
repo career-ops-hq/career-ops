@@ -18,8 +18,9 @@
 // /salaryBrackets and a few other root paths under `User-agent: *` — none of
 // them covers the /companies/jobs listing paths this provider reads.
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const ORIGIN = 'https://bulldogjob.pl';
 const ALLOWED_HOSTS = new Set(['bulldogjob.pl', 'www.bulldogjob.pl']);
@@ -27,8 +28,10 @@ const LISTING_ROOT = '/companies/jobs';
 const JOB_BASE = `${ORIGIN}/companies/jobs/`;
 
 const PAGE_SIZE = 50; // what the site serves per listing page (slugState.perPage)
-const DEFAULT_MAX_PAGES = 25; // 25 * 50 = 1,250 postings, above the whole board today
-const MAX_PAGES_CAP = 100; // hard ceiling even for an explicit max_pages
+// No page cap: the walk (providers/_paginate.mjs) ends on the board's own proof —
+// a short or empty page, or a page of postings already seen. totalCount never
+// ends it (a reported total is not proof). A `max_pages` / `max_jobs` on the
+// entry is an explicit sample, reported as a partial read.
 const PAGE_DELAY_MS = 250; // polite pacing between listing pages
 
 /**
@@ -114,7 +117,7 @@ function jobLocation(job) {
  * (no __NEXT_DATA__, or pageProps.jobs is not an array); returns rows: []
  * for a well-formed page with no postings.
  * @param {unknown} html
- * @returns {{ total: number | null, rawCount: number, rows: import('./_types.js').Job[] }}
+ * @returns {{ total: number | null, rawCount: number, rows: import('./_types.js').Job[], raw: unknown[] }}
  */
 export function parseBulldogjobPage(html) {
   const data = extractNextData(html);
@@ -147,14 +150,9 @@ export function parseBulldogjobPage(html) {
     if (typeof job.locale === 'string' && job.locale.trim()) row.language = job.locale.trim();
     rows.push(row);
   }
-  return { total, rawCount: list.length, rows };
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
+  // raw: every posting served, kept or dropped, so a page of malformed rows
+  // still counts as progress for the pagination walk.
+  return { total, rawCount: list.length, rows, raw: list };
 }
 
 /** @type {Provider} */
@@ -173,53 +171,36 @@ export default {
     }
     const searchPath = buildSearchPath(parsed);
 
-    const maxPages = resolveMaxPages(entry);
-    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, ctx.maxPages) : maxPages;
-
-    const jobs = [];
-    const seen = new Set();
-    let total = null;
-    let stopReason = 'complete';
-    let lastRawCount = 0;
-    let page = 1;
-    for (; page <= pagesToFetch; page++) {
-      if (page > 1) await sleep(PAGE_DELAY_MS, ctx);
-      let html;
+    /** @param {number} page */
+    const fetchPage = async (page) => {
+      const html = await fetchTextWithRetry(ctx, pageUrl(searchPath, page), { redirect: 'error' });
+      let parsedPage;
       try {
-        html = await fetchTextWithRetry(ctx, pageUrl(searchPath, page), { redirect: 'error' });
+        parsedPage = parseBulldogjobPage(html);
       } catch (err) {
-        // The first page failing, or any failure during a health probe, is the
-        // board's real state: propagate it unwrapped.
-        if (page === 1 || probing) throw err;
-        console.error(`⚠️  bulldogjob: ${entry.name} stopped at page ${page} (${jobs.length} jobs kept): ${err.message}`);
-        stopReason = 'fetch-error';
-        break;
+        // A page that is not the documented shape is a failed page: page 1 fails
+        // the scan, a later one is a reported 'malformed-page' partial read.
+        throw Object.assign(/** @type {Error} */ (err), { walkReason: 'malformed-page', walkDetail: /** @type {Error} */ (err).message });
       }
-      const parsedPage = parseBulldogjobPage(html);
-      if (total === null) total = parsedPage.total;
-      lastRawCount = parsedPage.rawCount;
-      for (const row of parsedPage.rows) {
-        if (seen.has(row.url)) continue;
-        seen.add(row.url);
-        jobs.push(row);
-      }
-      // Short or empty page (counted on what the source returned, not on rows
-      // kept), or the reported total reached: the board ended on its own.
-      if (parsedPage.rawCount < PAGE_SIZE) break;
-      if (total !== null && page * PAGE_SIZE >= total) break;
-    }
-    if (stopReason === 'complete' && page > pagesToFetch && !probing && lastRawCount >= PAGE_SIZE) {
-      stopReason = 'cap';
-    }
+      // Short or empty page (counted on what the source returned, not on rows kept): the board ended.
+      return {
+        rows: parsedPage.raw,
+        items: parsedPage.rows,
+        next: parsedPage.rawCount < PAGE_SIZE ? null : page + 1,
+        total: parsedPage.total,
+      };
+    };
 
-    if (stopReason === 'cap') {
-      const summary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      console.error(`⚠️  bulldogjob: ${entry.name} truncated at max_pages=${maxPages} (${summary}) — raise max_pages on this entry for more`);
-    }
-    // Tag a partial board (the workdayTruncated convention) so a caller can
-    // tell without reading stderr; the warning above says why.
-    if (stopReason === 'cap' || stopReason === 'fetch-error') /** @type {any} */ (jobs).bulldogjobTruncated = true;
+    // The first page failing, or any failure during a health probe, is the
+    // board's real state: propagate it unwrapped. A later page failing in a
+    // scan keeps what was read and reports the board partial.
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (j) => j.url, delayMs: PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ job) => (typeof job?.id === 'string' ? job.id.trim() : null),
+    });
+    const jobs = walk.items;
+    if (walk.error) console.error(`⚠️  bulldogjob: ${entry.name} stopped at page ${walk.pages + 1} (${jobs.length} jobs kept): ${/** @type {any} */ (walk.error)?.message}`);
+    reportWalks(jobs, 'bulldogjob', entry.name, [walk.truncated]);
     return jobs;
   },
 };

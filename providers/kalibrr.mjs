@@ -17,13 +17,17 @@
 //   api             — search endpoint (default: https://www.kalibrr.com/kjs/job_board/search)
 //   searchKeywords  — server-side keyword filter (sent as the API's `text` param)
 //   pageSize        — rows per request (default 100; 500 is accepted live)
-//   maxPages        — page cap (default 20)
+//   max_pages / max_jobs — optional explicit sample; the walk stops there and
+//                     the board is reported as partly read (providers/_paginate.mjs)
 //
 // Three board facts the provider is built around:
 //
-//   - The response's `count` is the TOTAL number of matches, not the page size,
-//     so the loop stops on `offset >= count`. Traversing that total with no
-//     facet filter is what keeps a scan complete rather than a slice of a
+//   - The response's `count` is the TOTAL number of matches, not the page size.
+//     It is not an end (a backend total can clamp or overstate): the walk ends
+//     only on proof (providers/_paginate.mjs), a short page, an empty page or a
+//     page of already-seen ids, so a total that is an exact multiple of the page
+//     size costs one request for the empty page past it. Traversing every
+//     match with no facet filter is what keeps a scan complete rather than a slice of a
 //     promoted view (Source Indexing Policy rule 3). The API does expose
 //     `is_featured` and `priority_score`; neither is ever used as a filter here,
 //     and neither is read as a signal.
@@ -46,17 +50,15 @@
 // salary_filter. The figures stay unused until they can be annualized honestly.
 
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, scalarId, contentlessPage } from './_paginate.mjs';
 
 const DEFAULT_API = 'https://www.kalibrr.com/kjs/job_board/search';
 const SITE_ORIGIN = 'https://www.kalibrr.com';
 const TRUSTED_HOST = 'www.kalibrr.com';
 const DEFAULT_PAGE_SIZE = 100;
 const PAGE_SIZE_CAP = 500;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 200;
 // Applied to pages past the first only. Kalibrr answers a 100-row page in about
 // 500 ms live and never pushed back on back-to-back requests, so this stays at
 // the low end of the guide's 150-250 ms range rather than gold-plating a source
@@ -111,7 +113,9 @@ function toEpochMs(value) {
  * @returns {string}
  */
 function buildJobUrl(job) {
-  const id = safeEncodeURIComponent(job?.id ?? '');
+  // A scalar id only: encoding an object would coerce it (and can throw).
+  const raw = scalarId(job?.id);
+  const id = raw === null ? '' : safeEncodeURIComponent(raw);
   if (!id) return '';
   const rawCode = typeof job?.company?.code === 'string' && job.company.code.trim() ? job.company.code.trim() : '-';
   const code = safeEncodeURIComponent(rawCode);
@@ -196,31 +200,14 @@ export default {
   async fetch(entry, ctx) {
     const api = assertKalibrrUrl(entry?.api || DEFAULT_API);
     const pageSize = resolveInt(entry?.pageSize, DEFAULT_PAGE_SIZE, PAGE_SIZE_CAP);
-    // `max_pages` on the portals entry is the user's setting; `ctx.maxPages` is a
-    // caller-side bound (verify-portals' health probe passes 1). Reading only the
-    // latter would ignore the configuration entirely; reading only the former
-    // would walk a liveness probe across the whole board.
-    const entryMaxPages = resolveInt(entry?.max_pages ?? entry?.maxPages, DEFAULT_MAX_PAGES, MAX_PAGES_CAP);
+    // verify-portals' health probe passes ctx.maxPages (1): the helper reads it
+    // as a silent bound, and a probe sees a page error unwrapped.
     const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
-    const maxPages = Math.min(entryMaxPages, probing ? ctx.maxPages : Infinity);
     const keywords = typeof entry?.searchKeywords === 'string' ? entry.searchKeywords.trim() : '';
     const fallbackCompany = typeof entry?.name === 'string' ? entry.name : '';
 
-    const out = [];
-    const seen = new Set();
-    let offset = 0;
-    let total = null;
-    // Set only when the walk stops on the entry/DEFAULT page cap while the board
-    // still had matches. Never set by a ctx.maxPages cap (a caller's bound is not
-    // the user's ceiling) nor by a fetch error (a broken board is not a truncated
-    // one), so the advice to raise `max_pages` cannot misfire.
-    let truncated = false;
-    // Set when a later page failed and the walk kept what it had.
-    let fetchFailed = false;
-
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
+    /** @param {number} offset @param {number} index */
+    const fetchPage = async (offset, index) => {
       const url = new URL(api);
       url.searchParams.set('limit', String(pageSize));
       url.searchParams.set('offset', String(offset));
@@ -233,68 +220,47 @@ export default {
       try {
         json = /** @type {any} */ (await fetchJsonWithRetry(ctx, url.href, { redirect: 'error' }));
       } catch (err) {
-        // A probe must see a ctx.fetch* rejection unwrapped, or verify-portals
-        // reads its own request-budget cut-off as a broken board. In a real scan
-        // the recall-first call is to keep the pages already collected rather
-        // than lose a whole board to one bad page.
-        if (probing) throw err;
-        // A first-page failure means the board itself is unreachable or has
-        // changed shape: fail loud rather than report a quiet empty board, which
-        // is indistinguishable from a healthy quiet one. A later page keeps what
-        // was already collected.
-        if (page === 0) throw err;
-        console.warn(`kalibrr: page at offset ${offset} failed after retries — ${err.message}`);
-        fetchFailed = true;
-        break;
+        if (index > 0 && !probing) console.warn(`kalibrr: page at offset ${offset} failed after retries — ${/** @type {Error} */ (err).message}`);
+        throw err;
       }
 
       // The guide's empty-body branch: `null`, `{}`, `[]` and `{ jobs: null }`
       // all mean "the endpoint answered, nothing matched", which is an empty
       // board rather than a broken one. Only a body carrying unexpected keys is
-      // a shape change worth failing on.
-      if (json == null) break;
-      if (Object.keys(json).length === 0) break;
+      // a shape change worth failing on. After a page of rows, a body with no
+      // list is a failed page instead (contentlessPage).
+      if (json == null || Object.keys(json).length === 0) return contentlessPage(index);
       if (!Object.hasOwn(json, 'jobs')) {
         throw new Error(
           `kalibrr: unexpected API response at offset ${offset} — expected { jobs: [...] }, got keys: [${Object.keys(json).join(', ')}]`,
         );
       }
       const rows = json.jobs;
-      if (rows == null) break;
+      if (rows == null) return contentlessPage(index);
       if (!Array.isArray(rows)) {
         throw new Error(`kalibrr: \`jobs\` is not an array at offset ${offset}`);
       }
+      const items = rows.map((row) => normalizeKalibrrJob(row, fallbackCompany)).filter(Boolean);
+      return {
+        // Progress counts every row the API returned, kept or not, so a page of
+        // rows the normalizer drops is not read as "no new ids".
+        rows,
+        items,
+        total: Number.isFinite(json.count) && json.count >= 0 ? json.count : null,
+        next: rows.length < pageSize ? null : offset + pageSize,
+      };
+    };
 
-      if (total === null && Number.isFinite(json.count) && json.count >= 0) total = json.count;
-
-      for (const row of rows) {
-        const normalized = normalizeKalibrrJob(row, fallbackCompany);
-        if (!normalized || seen.has(normalized.url)) continue;
-        seen.add(normalized.url);
-        out.push(normalized);
-      }
-
-      offset += pageSize;
-      // `count` is the total match count, so it is the honest stop condition.
-      // A short page is the fallback when `count` is absent or moves mid-loop.
-      if (total !== null && offset >= total) break;
-      if (rows.length < pageSize) break;
-      // Reached the last permitted page with matches still on the board.
-      if (page === maxPages - 1) truncated = true;
-    }
-
-    if (truncated && !probing) {
-      console.warn(
-        `kalibrr: stopped at max_pages=${entryMaxPages} with ${total === null ? 'more' : total} matches on the board — raise max_pages to walk further`,
-      );
-    }
-
-    // Both cuts mark the result too, so scan.mjs logs the board partial instead
-    // of reachable (lib/board-truncation.mjs). Never while probing, like the
-    // warning.
-    const counts = total === null ? { fetched: out.length } : { fetched: out.length, total };
-    if (truncated && !probing) markTruncated(out, 'page-cap', counts);
-    if (fetchFailed) markTruncated(out, 'fetch-error', counts);
-    return out;
+    // A probe must see a ctx.fetch* rejection unwrapped, or verify-portals reads
+    // its own request-budget cut-off as a broken board. A first-page failure
+    // means the board is unreachable or changed shape: fail loud. In a real scan
+    // a later page keeps what was already collected, reported as a partial read
+    // (scan.mjs logs the board partial instead of reachable).
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      // A scalar id only: an object id is no id, and the walk fingerprints that row.
+      rowId: (/** @type {any} */ row) => row?.id,
+    });
+    return reportWalks(walk.items, 'kalibrr', entry?.name, [walk.truncated]);
   },
 };

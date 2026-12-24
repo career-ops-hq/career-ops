@@ -1,12 +1,12 @@
-// tests/providers/smartrecruiters-page-cap.test.mjs — a SmartRecruiters board
-// larger than the page cap is reported as cut short, and an entry can raise
-// the cap with max_pages.
+// tests/providers/smartrecruiters-page-cap.test.mjs — a SmartRecruiters walk
+// ends only on proof of the board's end, never on a page count.
 //
-// The walk stopped at 50 pages (5,000 postings) and returned that prefix as
-// the whole board: Bosch listed 5,104 on 2026-11-10, so 104 postings were
-// never read, nothing said so, and scan.mjs logged the board `reachable`. The
-// API reports `totalFound`, so the walk can tell a cut-short board from a
-// complete one, as oraclecloud.mjs does since #6690.
+// The walk used to stop at 50 pages (5,000 postings) unless the entry raised
+// max_pages, up to a 300-page ceiling: Bosch listed 5,104 on 2026-11-10, so a
+// fixed count, not the board, decided where the read stopped. The walk now goes
+// through providers/_paginate.mjs: it ends on a short or empty page, or a page
+// of ids already seen. totalFound is only reported, never an end rule. An entry's max_pages/max_jobs
+// is an explicit sample and is reported as a partial read.
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -51,86 +51,103 @@ try {
   const bosch = { name: 'Bosch', careers_url: 'https://careers.smartrecruiters.com/BoschGroup' };
 
   {
-    const { ctx } = board(5104);
+    // 25,125 postings: five times the old 50-page default, and past the old
+    // 300-page ceiling's neighbourhood. Read whole, ending on the reported total.
+    const { ctx, offsets } = board(25125);
     const { jobs, errors } = await walk(bosch, ctx);
-    const t = boardTruncation(jobs);
-    if (jobs.length === 5000 && t?.reason === 'page-cap' && t.fetched === 5000 && t.total === 5104) {
-      pass('a board past the cap is marked page-cap, 5000 of 5104');
+    if (jobs.length === 25125 && new Set(jobs.map((j) => j.url)).size === 25125 && offsets.length === 252
+        && boardTruncation(jobs) === null && errors.length === 0) {
+      pass('a 25,125-posting board (old cap: 5,000) is read whole in 252 requests, not marked');
     } else {
-      fail(`5104-posting board: ${jobs.length} jobs, truncation ${JSON.stringify(t)}`);
-    }
-    if (errors.some((e) => e.includes('Bosch truncated at max_pages=50 (5000 of 5104 jobs)') && e.includes('raise max_pages'))) {
-      pass('and says so on stderr, naming the entry and how to raise the cap');
-    } else {
-      fail(`no truncation warning: ${JSON.stringify(errors)}`);
+      fail(`25125-posting board: ${jobs.length} jobs in ${offsets.length} requests, truncation ${JSON.stringify(boardTruncation(jobs))}, errors ${JSON.stringify(errors)}`);
     }
   }
 
   {
-    const { ctx } = board(5000);
+    // 40,000 postings: past the old 300-page hard ceiling too.
+    const { ctx, offsets } = board(40000);
     const { jobs, errors } = await walk(bosch, ctx);
-    if (jobs.length === 5000 && boardTruncation(jobs) === null && errors.length === 0) {
-      pass('a board that ends exactly at the cap is not marked');
+    if (jobs.length === 40000 && offsets.length === 401 && boardTruncation(jobs) === null && errors.length === 0) {
+      pass('a 40,000-posting board (old hard ceiling: 30,000) is read whole; 400 full pages, then the empty page ends it (401 requests)');
     } else {
-      fail(`5000-posting board: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}, errors ${JSON.stringify(errors)}`);
+      fail(`40000-posting board: ${jobs.length} jobs in ${offsets.length} requests, truncation ${JSON.stringify(boardTruncation(jobs))}`);
     }
   }
 
   {
-    const { ctx } = board(5104, { reportTotal: false });
+    // No totalFound: the same short last page ends it.
+    const { ctx, offsets } = board(5104, { reportTotal: false });
     const { jobs, errors } = await walk(bosch, ctx);
-    const t = boardTruncation(jobs);
-    if (t?.reason === 'page-cap' && t.fetched === 5000 && !('total' in t) && errors.some((e) => e.includes('total unknown'))) {
-      pass('with no totalFound, a walk the cap ended is still marked, total unknown');
+    if (jobs.length === 5104 && offsets.length === 52 && boardTruncation(jobs) === null && errors.length === 0) {
+      pass('with no totalFound, the walk ends on the short last page, whole board');
     } else {
-      fail(`no totalFound: truncation ${JSON.stringify(t)}, errors ${JSON.stringify(errors)}`);
+      fail(`no totalFound: ${jobs.length} jobs in ${offsets.length} requests, truncation ${JSON.stringify(boardTruncation(jobs))}`);
+    }
+  }
+
+  {
+    // No totalFound and a board of exactly whole pages: the empty page ends it.
+    const { ctx, offsets } = board(5000, { reportTotal: false });
+    const { jobs } = await walk(bosch, ctx);
+    if (jobs.length === 5000 && offsets.length === 51 && boardTruncation(jobs) === null) {
+      pass('with no totalFound and full pages, the empty page ends the walk');
+    } else {
+      fail(`5000 no total: ${jobs.length} jobs in ${offsets.length} requests`);
+    }
+  }
+
+  {
+    // A server that ignores the offset and repeats page one: ends on no new ids.
+    const offsets = [];
+    const ctx = {
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        offsets.push(Number(new URL(url).searchParams.get('offset')));
+        return { content: Array.from({ length: 100 }, (_, i) => ({ id: `J${i}`, name: `Role ${i}` })) };
+      },
+    };
+    const { jobs } = await walk(bosch, ctx);
+    if (jobs.length === 100 && offsets.length === 2 && boardTruncation(jobs) === null) {
+      pass('a server that ignores the offset ends the walk on a page of already-seen ids');
+    } else {
+      fail(`offset ignored: ${jobs.length} jobs in ${offsets.length} requests`);
     }
   }
 
   {
     const { ctx, offsets } = board(5104);
-    const { jobs, errors } = await walk({ ...bosch, max_pages: 60 }, ctx);
-    if (jobs.length === 5104 && boardTruncation(jobs) === null && errors.length === 0 && offsets.length === 52) {
-      pass('max_pages: 60 reads the whole board, and stops at its short last page');
-    } else {
-      fail(`max_pages 60: ${jobs.length} jobs in ${offsets.length} requests, errors ${JSON.stringify(errors)}`);
-    }
-  }
-
-  {
-    // A board past 10,000 postings, read whole when its entry asks for enough pages.
-    const { ctx, offsets } = board(25125);
-    const { jobs, errors } = await walk({ ...bosch, max_pages: 300 }, ctx);
-    if (jobs.length === 25125 && boardTruncation(jobs) === null && errors.length === 0 && offsets.length === 252) {
-      pass('max_pages: 300 reads a board of 25,125 whole, in 252 requests');
-    } else {
-      fail(`max_pages 300: ${jobs.length} jobs in ${offsets.length} requests, errors ${JSON.stringify(errors)}`);
-    }
-  }
-
-  {
-    const { ctx, offsets } = board(40000);
-    const { jobs } = await walk({ ...bosch, max_pages: 1000 }, ctx);
+    const { jobs, errors } = await walk({ ...bosch, max_pages: 3 }, ctx);
     const t = boardTruncation(jobs);
-    if (offsets.length === mod.SR_HARD_MAX_PAGES && t?.fetched === mod.SR_HARD_MAX_PAGES * 100) {
-      pass(`max_pages above the ceiling is held to ${mod.SR_HARD_MAX_PAGES} pages`);
+    if (jobs.length === 300 && offsets.length === 3 && t?.reason === 'entry-limit' && t.total === 5104
+        && errors.length === 1 && /Bosch partly read \(entry-limit, 300 of 5104\)/.test(errors[0])) {
+      pass('an entry max_pages is an explicit sample, reported as entry-limit (300 of 5104)');
     } else {
-      fail(`max_pages 1000: ${offsets.length} requests, truncation ${JSON.stringify(t)}`);
+      fail(`entry max_pages: ${jobs.length} jobs in ${offsets.length} requests, truncation ${JSON.stringify(t)}, errors ${JSON.stringify(errors)}`);
+    }
+  }
+
+  {
+    const { ctx } = board(5104);
+    const { jobs, errors } = await walk({ ...bosch, max_jobs: 250 }, ctx);
+    if (jobs.length === 250 && boardTruncation(jobs)?.reason === 'entry-limit' && errors.length === 1) {
+      pass('an entry max_jobs is an explicit sample, reported as entry-limit');
+    } else {
+      fail(`entry max_jobs: ${jobs.length} jobs, truncation ${JSON.stringify(boardTruncation(jobs))}, errors ${JSON.stringify(errors)}`);
     }
   }
 
   {
     const { ctx, offsets } = board(5104, { maxPages: 1 });
     const { jobs, errors } = await walk(bosch, ctx);
-    if (offsets.length === 1 && boardTruncation(jobs) === null && errors.length === 0) {
-      pass('a one-page health probe (ctx.maxPages) is not reported as a truncation');
+    if (jobs.length === 100 && offsets.length === 1 && boardTruncation(jobs) === null && errors.length === 0) {
+      pass('a one-page health probe (ctx.maxPages) reads one page and is not reported as a truncation');
     } else {
       fail(`probe: ${offsets.length} requests, truncation ${JSON.stringify(boardTruncation(jobs))}, errors ${JSON.stringify(errors)}`);
     }
   }
 
-  // Pages are spaced and a transient failure is retried (#6799 review): a
-  // raised cap must not send 100 back-to-back requests to the public API.
+  // Pages are spaced and a transient failure is retried (#6799 review): a big
+  // board must not send hundreds of back-to-back requests to the public API.
   {
     const sleeps = [];
     const { ctx, offsets } = board(250);
@@ -177,28 +194,27 @@ try {
       },
     };
     let thrown = null;
+    let kept = null;
     const errors = [];
     const original = console.error;
     console.error = (...args) => errors.push(args.join(' '));
     try {
-      await sr.fetch(bosch, down);
+      kept = await sr.fetch(bosch, down);
     } catch (e) {
       thrown = e;
     } finally {
       console.error = original;
     }
-    if (thrown?.status === 503 && attempts === 4 && !errors.some((e) => e.includes('truncated'))) {
-      pass('a page that keeps failing ends the board with its error after 3 retries, not as a page-cap truncation');
+    // The pages already read are kept and the board is reported partly read
+    // (providers/_paginate.mjs), never returned as whole and never discarded.
+    if (thrown === null && kept?.length === 100 && attempts === 4 && boardTruncation(kept)?.reason === 'fetch-error'
+      && errors.some((e) => /partly read \(fetch-error/.test(e))) {
+      pass('a page that keeps failing after 3 retries keeps the pages read, reported partly read (fetch-error)');
     } else {
-      fail(`exhaustion: thrown ${JSON.stringify(thrown && { message: thrown.message, status: thrown.status })}, attempts ${attempts}, errors ${JSON.stringify(errors)}`);
+      fail(`exhaustion: thrown ${JSON.stringify(thrown && { message: thrown.message, status: thrown.status })}, kept ${kept?.length}, attempts ${attempts}, errors ${JSON.stringify(errors)}`);
     }
   }
 
-  for (const [value, expected] of [[undefined, 50], [0, 50], [-3, 50], ['80', 50], [2.5, 50], [80, 80]]) {
-    const got = mod.resolveMaxPages({ max_pages: value });
-    if (got === expected) pass(`resolveMaxPages(${JSON.stringify(value)}) is ${expected}`);
-    else fail(`resolveMaxPages(${JSON.stringify(value)}) = ${got}, expected ${expected}`);
-  }
 } catch (e) {
   fail(`smartrecruiters page-cap test crashed: ${e.message}`);
 }

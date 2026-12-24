@@ -2,7 +2,7 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchResponseWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 import { workplaceField } from './_workplace-type.mjs';
 
 // Consider provider — multi-employer board adapter for `job_boards:`.
@@ -36,16 +36,18 @@ import { workplaceField } from './_workplace-type.mjs';
 //
 // `consider_size` (default 500, maximum 1000) is how many jobs one request pulls.
 // A full page carries `meta.sequence`, a cursor sent back in the next request's
-// `meta`, so the walk reads the whole board up to `max_pages` (default 10, hard
-// cap 100). The API orders jobs by its own score, so the newest jobs come first
+// `meta`, so the walk reads the whole board, ending only on proof it is done
+// (providers/_paginate.mjs): a short or empty page, no cursor, a cursor that
+// does not move, or a page of jobs already seen; never on a fixed page count.
+// An entry `max_pages` / `max_jobs` is an explicit sample, reported as a
+// partial read. The API orders jobs by its own score, so the newest jobs come first
 // only roughly, and the walk has no age cutoff of its own.
 //
 // `consider_posted_since` (optional, off by default) is the board's own
 // "Posted" filter: an ISO 8601 duration such as "P7D", sent as
 // `query.postedSince`. The board then returns only jobs posted in that window,
-// so a large board (Lightspeed lists about 17,700 jobs) is read for the window,
-// and cut at `max_pages` only if the window holds more jobs than that. An entry without it reads the whole board, as
-// before.
+// so a large board (Lightspeed lists about 17,700 jobs) is read for the window.
+// An entry without it reads the whole board, as before.
 //
 // `salary` is read from the job's `salary` object when its period is a year.
 //
@@ -72,10 +74,6 @@ const ENDPOINT_PATH = '/api-boards/search-jobs';
 const DEFAULT_SIZE = 500;
 // The API answers HTTP 500 to a larger size, so an entry's value is clamped to it.
 const MAX_SIZE = 1000;
-// Page ceiling, independent of what `total` and `meta.sequence` report. 10 pages
-// of the default size is 5,000 postings.
-const DEFAULT_MAX_PAGES = 10;
-const MAX_PAGES_CAP = 100;
 // An ISO 8601 duration: P, then years, months, weeks and days, then T and
 // hours, minutes and seconds. At least one number, and a number after each T.
 const ISO_DURATION = /^P(?=\d|T\d)(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/;
@@ -286,10 +284,13 @@ function trimStr(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-/** A job row from the search response, or null when it has no usable URL. */
+/** A job row from the search response, or null when it has no title or no usable URL. */
 function toRow(job, origin, entry) {
   const rawUrl = trimStr(job?.url) || trimStr(job?.applyUrl);
-  if (!rawUrl) return null;
+  // A job with no title is never usable. Kept, it would claim its URL and the
+  // dedup would drop the same posting served complete on another page.
+  const title = trimStr(job?.title);
+  if (!rawUrl || !title) return null;
   // Normalize to an absolute URL so the dedup key matches what the
   // ashby/greenhouse providers emit (Consider returns absolute ATS links,
   // but resolve defensively in case a relative path ever appears).
@@ -304,7 +305,7 @@ function toRow(job, origin, entry) {
   }
   const salary = salaryOf(job);
   return {
-    title: trimStr(job.title),
+    title,
     url,
     company: trimStr(job.companyName) || trimStr(entry?.name),
     location: locationString(job),
@@ -312,11 +313,6 @@ function toRow(job, origin, entry) {
     ...workplaceOf(job),
     ...(salary ? { salary } : {}),
   };
-}
-
-function resolveMaxPages(entry) {
-  const value = entry?.max_pages;
-  return Number.isInteger(value) && value > 0 ? Math.min(value, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -373,20 +369,20 @@ export default {
     if (cookie) csrfHeaders.cookie = cookie;
     if (csrfToken) csrfHeaders['x-csrf-token'] = csrfToken;
 
-    const maxPages = resolveMaxPages(entry);
-    const probing = isProbe(ctx);
-    const pagesToFetch = probing ? Math.min(maxPages, Number(ctx.maxPages)) : maxPages;
 
-    const rows = [];
-    let total = null;
-    let sequence = null;
-    let page = 0;
-    for (; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, origin + ENDPOINT_PATH, {
+    // One walk to the board's proven end. A health probe (ctx.maxPages) is a
+    // silent bound the helper applies; an entry max_pages/max_jobs is a reported
+    // sample. The first page failing means the board is unreachable, and a probe
+    // must see the rejection as it is; in a scan a later page keeps what was read.
+    const walk = await paginate(ctx, entry, {
+      start: /** @type {string | null} */ (null),
+      idOf: (row) => row.url,
+      // Progress is judged on every raw job, so a job toRow() drops (no title,
+      // a bad url) neither ends the walk nor reads as an empty page.
+      rowId: (job) => (typeof job?.url === 'string' && job.url ? `url:${job.url}` : typeof job?.applyUrl === 'string' && job.applyUrl ? `apply:${job.applyUrl}` : null),
+      delayMs: INTER_PAGE_DELAY_MS,
+      fetchPage: async (sequence) => {
+        const json = await fetchJsonWithRetry(ctx, origin + ENDPOINT_PATH, {
           method: 'POST',
           // redirect:'error' so a 3xx from the (config-driven) board host can't be
           // followed to a private/metadata IP — the host guard above pins the first hop.
@@ -403,45 +399,33 @@ export default {
             query: postedSince ? { promoteFeatured: true, postedSince } : { promoteFeatured: true },
           }),
         }, retryPolicy(ctx));
-      } catch (err) {
-        // The first page failing means the board is unreachable, and a probe
-        // must see the rejection as it is. A later page keeps what was read.
-        if (probing || page === 0) throw err;
-        const attempts = err?.attempts;
-        const attemptsText = attempts === undefined
-          ? 'an unknown number of attempts'
-          : `${attempts} attempt${attempts === 1 ? '' : 's'}`;
-        const cause = err instanceof Error ? err.message : String(err);
-        console.error(`⚠️  consider: ${entry.name} truncated at page ${page + 1} of ${pagesToFetch} after ${attemptsText} (${rows.length} jobs): ${cause}`);
-        // Partly read, so the result says so: scan.mjs logs the board partial,
-        // not reachable (lib/board-truncation.mjs).
-        return markTruncated(rows, 'fetch-error', { fetched: rows.length });
-      }
 
-      const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-      if (Number.isInteger(json?.total)) total = json.total;
-      for (const job of jobs) {
-        const row = toRow(job, origin, entry);
-        if (row) rows.push(row);
-      }
-
-      // The board ended: a short page, no cursor, or a cursor that does not move.
-      // Leaves `page` below the ceiling, so the check after the loop stays silent.
-      const next = json?.meta?.sequence;
-      if (jobs.length < size || !next || next === sequence) break;
-      sequence = next;
+        // A missing or wrong-shaped `jobs` envelope is a failed page, never the
+        // board's end; `jobs: []` is a real empty page.
+        const jobs = Array.isArray(json?.jobs) ? json.jobs : null;
+        if (!jobs) return { rows: null, items: [], next: null };
+        const items = [];
+        for (const job of jobs) {
+          const row = toRow(job, origin, entry);
+          if (row) items.push(row);
+        }
+        // The board ended: a short page, no cursor, or a cursor that does not move.
+        const nextSeq = json?.meta?.sequence;
+        const last = jobs.length < size || !nextSeq || nextSeq === sequence;
+        return { rows: jobs, items, total: Number.isInteger(json?.total) ? json.total : null, next: last ? null : nextSeq };
+      },
+    });
+    if (walk.error) {
+      const err = /** @type {any} */ (walk.error);
+      const attempts = err?.attempts;
+      const attemptsText = attempts === undefined
+        ? 'an unknown number of attempts'
+        : `${attempts} attempt${attempts === 1 ? '' : 's'}`;
+      const cause = err instanceof Error ? err.message : String(err);
+      console.error(`⚠️  consider: ${entry.name} truncated at page ${walk.pages + 1} after ${attemptsText} (${walk.items.length} jobs): ${cause}`);
     }
-
-    if (!probing && page >= maxPages) {
-      const of = total !== null ? ` of ${total}` : '';
-      // At the hard ceiling a higher max_pages is clamped back to it, so raising
-      // the entry's value would read nothing more.
-      const advice = maxPages >= MAX_PAGES_CAP
-        ? `the ${MAX_PAGES_CAP}-page hard cap, so raising max_pages reads no more`
-        : 'raise max_pages on this entry for more';
-      console.error(`⚠️  consider: ${entry.name} truncated at max_pages=${maxPages} (${rows.length}${of} jobs) — ${advice}`);
-      markTruncated(rows, 'page-cap', { fetched: rows.length });
-    }
-    return rows;
+    // Partly read, so the result says so: scan.mjs logs the board partial,
+    // not reachable (lib/board-truncation.mjs).
+    return reportWalks(walk.items, 'consider', entry.name, [walk.truncated]);
   },
 };

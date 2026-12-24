@@ -68,20 +68,20 @@ export function currentConnectionScope() {
  *
  * @template T
  * @param {() => Promise<T>} fn
- * @param {{ agentOptions?: object, signal?: AbortSignal, paceMeter?: PaceMeter }} [options]
+ * @param {{ agentOptions?: object, signal?: AbortSignal, deadlineAt?: number, paceMeter?: PaceMeter }} [options]
  * @returns {Promise<T>}
  */
-export async function withConnectionScope(fn, { agentOptions, signal, paceMeter } = {}) {
+export async function withConnectionScope(fn, { agentOptions, signal, deadlineAt, paceMeter } = {}) {
   // The board-level abort signal (a sweep's per-company watchdog) rides in the
   // same store, so every scoped request can fold it into its own timeout and a
   // timed-out board stops issuing work instead of running on in the background
   // (#5570). It is carried even when the pool itself is skipped, so cancellation
   // never depends on undici being present. The pace meter rides the same way.
   if (process.env.CAREER_OPS_CONNECTION_SCOPE === '0') {
-    return signal || paceMeter ? storage.run({ signal, paceMeter }, fn) : fn();
+    return signal || paceMeter ? storage.run({ signal, ...boardTimes(deadlineAt), paceMeter }, fn) : fn();
   }
   const undici = await loadUndici();
-  if (!undici) return signal || paceMeter ? storage.run({ signal, paceMeter }, fn) : fn();
+  if (!undici) return signal || paceMeter ? storage.run({ signal, ...boardTimes(deadlineAt), paceMeter }, fn) : fn();
   const resolvedAgentOptions = typeof agentOptions?.connect === 'function'
     ? agentOptions
     : (() => {
@@ -110,7 +110,7 @@ export async function withConnectionScope(fn, { agentOptions, signal, paceMeter 
     })();
   const agent = new undici.Agent(resolvedAgentOptions);
   try {
-    return await storage.run({ agent, fetch: undici.fetch, signal, paceMeter }, fn);
+    return await storage.run({ agent, fetch: undici.fetch, signal, ...boardTimes(deadlineAt), paceMeter }, fn);
   } finally {
     await agent.destroy().catch(() => {});
   }
@@ -124,11 +124,27 @@ export async function withConnectionScope(fn, { agentOptions, signal, paceMeter 
  * @template T
  * @param {AbortSignal} signal
  * @param {() => T} fn
- * @param {PaceMeter} [paceMeter]
+ * @param {{ deadlineAt?: number, paceMeter?: PaceMeter }} [options]
  * @returns {T}
  */
-export function withAbortScope(signal, fn, paceMeter) {
-  return storage.run({ signal, paceMeter }, fn);
+export function withAbortScope(signal, fn, { deadlineAt, paceMeter } = {}) {
+  return storage.run({ signal, ...boardTimes(deadlineAt), paceMeter }, fn);
+}
+
+/**
+ * Run `fn` inside the unit of work already running (its pool, deadline and pace
+ * meter unchanged), also cancelled by `signal`. For work that belongs to the
+ * board but may stop earlier, such as pages prefetched by a walk that has ended:
+ * aborting `signal` cancels only what `fn` started, never the board.
+ *
+ * @template T
+ * @param {AbortSignal} signal
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withLinkedAbort(signal, fn) {
+  const store = storage.getStore();
+  return storage.run({ ...store, signal: store?.signal ? AbortSignal.any([store.signal, signal]) : signal }, fn);
 }
 
 /**
@@ -137,6 +153,32 @@ export function withAbortScope(signal, fn, paceMeter) {
  */
 export function currentAbortSignal() {
   return storage.getStore()?.signal ?? null;
+}
+
+/**
+ * Take a provider's answer for the board currently running, or throw if the
+ * board was cancelled while the provider worked. Every caller that can cancel a
+ * board reads it through here, inside the scope, before using the answer: a
+ * provider may catch the cancel as one failed search and return the rest, and
+ * nothing it returns then may be recorded, processed or counted.
+ *
+ * The scope itself cannot hold this rule. Work inside a scope goes on to use
+ * the answer before the scope ends, and may handle its own timeout.
+ *
+ * Reading also has a time limit here (currentReadLimit): past it every wait
+ * ends and every request is refused, wherever in the provider it is made, so
+ * the provider comes back with what it read before the watchdog discards it.
+ * Work on the answer afterwards is not reading and keeps the full deadline.
+ *
+ * @template T
+ * @param {() => Promise<T>} read - e.g. `() => provider.fetch(entry, ctx)`.
+ * @returns {Promise<T>}
+ */
+export async function readBoard(read) {
+  const store = storage.getStore();
+  const answer = await (store ? storage.run({ ...store, reading: true }, read) : read());
+  currentAbortSignal()?.throwIfAborted();
+  return answer;
 }
 
 /**
@@ -185,6 +227,94 @@ export function paceMeterWaitedMs(meter) {
  */
 export function currentPaceMeter() {
   return storage.getStore()?.paceMeter ?? null;
+}
+
+/**
+ * Part of a board's time kept for handing back what was read. It is set aside
+ * once, when the board starts, so every walk of the board shares it: a second
+ * walk cannot spend what the first one left.
+ */
+const HANDBACK_SHARE = 0.1;
+
+/** @param {number | undefined} deadlineAt */
+function boardTimes(deadlineAt) {
+  if (!Number.isFinite(deadlineAt)) return {};
+  const at = /** @type {number} */ (deadlineAt);
+  return { deadlineAt: at, returnBy: at - Math.max(0, at - Date.now()) * HANDBACK_SHARE };
+}
+
+/** @param {'deadlineAt' | 'returnBy'} key */
+function boardTime(key) {
+  const store = storage.getStore();
+  const at = store?.[key];
+  if (!Number.isFinite(at)) return null;
+  return at + (store.paceMeter ? paceMeterWaitedMs(store.paceMeter) : 0);
+}
+
+/**
+ * When the watchdog of the unit of work currently running will give up on it
+ * (epoch ms), if it set one. Time spent in the pacer queue extends it, as it
+ * extends the watchdog.
+ * @returns {number | null}
+ */
+export function currentDeadline() {
+  return boardTime('deadlineAt');
+}
+
+/**
+ * When the unit of work currently running has to stop reading (epoch ms) to
+ * return what it has before the watchdog discards it all. A paginated walk
+ * waits for no page past it. Extended like currentDeadline().
+ * @returns {number | null}
+ */
+export function currentReturnBy() {
+  return boardTime('returnBy');
+}
+
+/**
+ * When the board being read has to stop reading (epoch ms), or null when no
+ * board is being read under a deadline. The shared waits and requests in
+ * _http.mjs end here, so a provider's own pauses, retries and detail requests
+ * keep to the same limit as a paginated walk.
+ * @returns {number | null}
+ */
+export function currentReadLimit() {
+  return storage.getStore()?.reading ? currentReturnBy() : null;
+}
+
+/** @returns {boolean} whether the board being read is out of reading time. */
+export function readTimeIsUp() {
+  const by = currentReadLimit();
+  return by !== null && Date.now() >= by;
+}
+
+/**
+ * Call `stop` once the board being read is out of reading time. The limit is
+ * read again when the timer fires, because pacer waits move it out.
+ * @param {() => void} stop
+ * @returns {() => void} cancels it; always call it when the work settles.
+ */
+export function onReadTimeUp(stop) {
+  if (currentReadLimit() === null) return () => {};
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const check = () => {
+    const left = Number(currentReadLimit()) - Date.now();
+    if (left > 0) timer = setTimeout(check, left);
+    else stop();
+  };
+  check();
+  return () => clearTimeout(timer);
+}
+
+/**
+ * The failure of work refused or cut off because the board is out of reading
+ * time. Not a cancel (the board still returns what it read) and never retried.
+ * @param {string} [what]
+ * @returns {Error & { deadlineExceeded: true, walkReason: 'deadline' }}
+ */
+export function readTimeUpError(what = 'the board ran out of its time budget') {
+  return Object.assign(new Error(what), { deadlineExceeded: /** @type {const} */ (true), walkReason: /** @type {const} */ ('deadline') });
 }
 
 /** Test hook: forget the cached import result. */

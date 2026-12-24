@@ -4,12 +4,19 @@
 // NoFluffJobs provider — hits the public search posting API.
 // It intentionally returns only the core scanner job fields; richer skill and
 // salary metadata can be added later if the provider contract is expanded.
+//
+// The walk reads `pageTo=1, 2, ...` until the board proves it is done
+// (providers/_paginate.mjs): a short page, an empty page, or a page of
+// rows already seen (the API's `totalPages` is never an end). There is no page cap: a fixed count silently cut every
+// search bigger than it. An entry `max_pages` / `max_jobs` is an explicit sample,
+// reported as a partial read.
+
+import { paginate, reportWalks, fieldId } from './_paginate.mjs';
 
 const ALLOWED_HOSTS = new Set(['nofluffjobs.com']);
 const API_URL = 'https://nofluffjobs.com/api/search/posting';
 const JOB_BASE = 'https://nofluffjobs.com/pl/job/';
 const PAGE_SIZE = 20;
-const MAX_PAGES = 5;
 
 function assertNoFluffUrl(url) {
   let parsed;
@@ -171,31 +178,46 @@ export default {
   async fetch(entry, ctx) {
     if (!detectUrl(entry)) throw new Error('nofluffjobs: careers_url or api must be a trusted nofluffjobs.com URL');
 
-    const maxPages = Number(entry.max_pages || MAX_PAGES);
     /** @type {Map<string, { slug: string, job: any }>} */
     const byKey = new Map();
 
-    for (let pageTo = 1; pageTo <= maxPages; pageTo++) {
-      const { url, body } = buildRequest(entry, pageTo);
-      const json = await ctx.fetchJson(url, {
-        method: 'POST',
-        body: JSON.stringify(body),
-        headers: {
-          accept: 'application/json, text/plain, */*',
-          'content-type': 'application/infiniteSearch+json',
-        },
-        redirect: 'error',
-      });
-      for (const group of groupNoFluffJobsResponse(json)) {
-        const known = byKey.get(group.key);
-        if (known && known.slug <= group.slug) continue;
-        byKey.set(group.key, group); // keeps the first-seen position on replacement
-      }
-      const totalPages = Number(json?.totalPages || 0);
-      if (totalPages && pageTo >= totalPages) break;
-      if (json.postings.length === 0) break;
-    }
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      idOf: (group) => group.key,
+      fetchPage: async (pageTo) => {
+        const { url, body } = buildRequest(entry, pageTo);
+        const json = await ctx.fetchJson(url, {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers: {
+            accept: 'application/json, text/plain, */*',
+            'content-type': 'application/infiniteSearch+json',
+          },
+          redirect: 'error',
+        });
+        const groups = groupNoFluffJobsResponse(json);
+        // A posting's per-place rows can span pages: keep the smallest slug
+        // (first-seen position) so a later scan picks the same row.
+        for (const group of groups) {
+          const known = byKey.get(group.key);
+          if (known && known.slug <= group.slug) continue;
+          byKey.set(group.key, group);
+        }
+        // A short page (by the rows the source sent for the requested page
+        // size) is the last one. `totalPages` is never an end: a total the API
+        // understates would cut the search silently.
+        const size = Number(entry.page_size || PAGE_SIZE);
+        return { rows: json.postings, items: groups, next: json.postings.length < size ? null : pageTo + 1 };
+      },
+      // Progress is judged on every raw row, one per posting and place (its own
+      // url slug), so a page of new place rows for known postings still
+      // advances, and a page whose rows the parser drops neither ends the walk
+      // early nor reads as empty.
+      rowId: (/** @type {any} */ posting) => fieldId(posting, 'url', 'id'),
+    });
 
-    return [...byKey.values()].map(group => group.job);
+    // walk.items holds each posting once, in first-seen order; byKey holds its kept row.
+    const jobs = walk.items.map((group) => /** @type {{ job: any }} */ (byKey.get(group.key)).job);
+    return reportWalks(jobs, 'nofluffjobs', entry.name, [walk.truncated]);
   },
 };

@@ -12,24 +12,36 @@
 // and omitted for the unbounded "30+ Days Ago" form.
 
 import { BROWSER_LIKE_USER_AGENT, createKeyedLimiter, fetchJsonWithRetry, isRetryableError, sleep, providerInfo } from './_http.mjs';
-import { markKeywordScope, markTruncated } from '../lib/board-truncation.mjs';
+import { boardTruncation, markKeywordScope } from '../lib/board-truncation.mjs';
 import { currentAbortSignal } from './_connection-scope.mjs';
+import { paginate, reportWalks, entryForNextWalk } from './_paginate.mjs';
 
 // Why one paginated pass (the unfaceted root crawl, or one facet-split slice)
-// stopped. COMPLETE covers both "ran out of pages" and "hit the offset
-// ceiling" — `clamped` (derived separately) tells those two apart.
+// stopped. Each is read off the providers/_paginate.mjs walk (see runQuery):
+// COMPLETE is the board's own end (an empty or short page); WINDOW is a page
+// of postings already read, which on Workday is the CXS offset clamp
+// (offset >= 2000 repeats earlier postings) — `clamped` (derived separately)
+// says whether the facet split can route around it; ENTRY_LIMIT is the
+// entry's own max_pages / max_jobs sample; SAFETY_CEILING is a walk with no
+// proof of its end after the helper's request ceiling.
 const STOP_REASON = {
   COMPLETE: 'complete',
   EARLY_STOP: 'early-stop',
   NO_DATE_SKIP: 'no-date-skip',
   FETCH_ERROR: 'fetch-error',
-  CAP: 'cap',
+  WINDOW: 'source-window',
+  ENTRY_LIMIT: 'entry-limit',
+  SAFETY_CEILING: 'safety-ceiling',
+  // Stopped at the first page whose postings an earlier whole read covered
+  // (lib/incremental-read.mjs). Every posting newer than that page was read.
+  KNOWN_STOP: 'known-stop',
 };
 
 // jobs.workdayTruncated: whether the board is worth a second attempt.
 // TRANSIENT is a fetch failure that a plain retry can plausibly clear;
-// STRUCTURAL is a fixed bound (facet-split depth/slice/page budget, or a
-// split facet that materially under-covers the board) that a repeat run
+// STRUCTURAL is a fixed bound (facet-split depth/slice/time budget, the
+// offset clamp with no facet to split on, the entry's own max_pages /
+// max_jobs, or a split facet that materially under-covers the board) that a repeat run
 // reaches again for the same result. Exported so scan-ats-full.mjs's retry
 // gate reads the same values rather than its own copy of the strings.
 export const WORKDAY_TRUNCATED_REASON = {
@@ -38,18 +50,6 @@ export const WORKDAY_TRUNCATED_REASON = {
 };
 
 const PAGE_SIZE = 20;
-
-// Safety cap on pagination — applied regardless of what the upstream reports
-// as `total` (or, when `total` is absent, regardless of how many full pages
-// keep coming back), so a misbehaving/compromised API can't drive this into
-// fetching an unbounded number of pages. Override with `max_pages` on the
-// portal entry for a tenant that genuinely exceeds it.
-const DEFAULT_MAX_PAGES = 100;
-// Hard ceiling even for an explicit override. 1500 pages (30,000 postings)
-// covers known large tenants (dollartree: 23,609; oreillyauto: 17,061;
-// cvshealth: ~16,800) with headroom — not a completeness guarantee, since a
-// company directory this size has no fixed upper bound.
-const MAX_PAGES_CAP = 1500;
 
 // Retry policy for transient page failures (429 rate-limit, 5xx, timeouts/aborts),
 // via providers/_http.mjs's shared fetchJsonWithRetry. Workday's CXS API is
@@ -207,8 +207,8 @@ const INTER_PAGE_DELAY_MS = 150;
 
 // Offset past which some tenants' CXS backend stops paginating: it reports
 // `total` as exactly 2000 and answers offset=2000/4000 with the same postings
-// as offset=0. Raising max_pages buys duplicates, not coverage — see the facet
-// split below for the way around it.
+// as offset=0. A walk ends there on 'no-new-ids' (providers/_paginate.mjs);
+// the facet split below is the way around it.
 const WORKDAY_OFFSET_CEILING = 2000;
 
 // How many times a slice may itself be split. Two levels turn a clamped board
@@ -220,12 +220,6 @@ const MAX_SPLIT_DEPTH = 2;
 // Total slice queries one tenant may spend. A pathological facet (hundreds of
 // values, each still clamped) must not turn one board into an unbounded crawl.
 const MAX_SPLIT_SLICES = 100;
-
-// Page budget for a whole tenant, as a multiple of max_pages. A clamped board
-// is crawled once unfaceted and then once per slice, and slices overlap, so the
-// page count is not bounded by the board size — this is what stops one
-// pathological tenant from eating a sweep.
-const SPLIT_PAGE_BUDGET_FACTOR = 5;
 
 // Wall-clock budget for one tenant's fetch, after which the facet split, the
 // pagination of any further query, retries and the multi-location detail
@@ -265,13 +259,6 @@ const MIN_SPLIT_FACET_COVERAGE = 0.5;
 // margin only needs to clear that; 2 is double it as a plain safety factor,
 // not a second measurement.
 const EARLY_STOP_MARGIN_MS = 2 * 86_400_000;
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 // ── Dead-tenant detection ────────────────────────────────────────
 //
@@ -1180,6 +1167,9 @@ export function resolveWorkdaySearchTerms(entry) {
 export default {
   id: 'workday',
 
+  // Sorted newest-first; fetch() honors ctx.isKnownPosting and sets jobs.boardRead.
+  incremental: true,
+
   detect(entry) {
     const ep = resolveEndpoint(entry);
     return ep ? { url: ep.api } : null;
@@ -1220,32 +1210,33 @@ export default {
     };
     const makeBody = (offset, appliedFacets, searchText) => JSON.stringify({ limit: PAGE_SIZE, offset, searchText, appliedFacets });
     const sinceMs = typeof ctx?.sinceMs === 'number' ? ctx.sinceMs : null;
-    const maxPages = resolveMaxPages(entry);
+    // A health probe (verify-portals / discover-ats set `ctx.maxPages: 1`)
+    // only asks whether the board answers: paginate() reads that one page and
+    // stops silently, and everything below that would spend more requests
+    // (keywords, the incremental stop, the facet split, detail GETs) is off.
+    const probe = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
-    // Honor a context page cap — verify-portals' liveness probe sets
-    // `ctx.maxPages: 1` so it only needs to know a board is live, not its full
-    // count. Without this we'd fetch page 0, then request page 1 and trip the
-    // probe's second-request sentinel; fetchJsonWithRetry treats that abort as
-    // transient and retries it RETRY_POLICY.retries times (with backoff) before giving up
-    // — noisy in the logs and rude to the tenant. Capping here makes workday a
-    // "cooperating provider" that stops after one page and reports an exact
-    // first-page count. Kept separate from `maxPages` so the entry-cap warning
-    // below (pagesToFetch === maxPages) stays quiet. No effect on real scans,
-    // which don't set ctx.maxPages.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
+    // Incremental read (lib/incremental-read.mjs). Postings come newest-first,
+    // so once a whole page is postings an earlier whole read covered, every
+    // later page is older still and was covered too: stop there. The stable posting
+    // id decides (workdayDedupKey via ctx.isKnownPosting), never the "Posted N
+    // Days Ago" label, which jitters and stops at "30+". The caller passes the
+    // predicate only when the stop is proven safe; without it, read in full.
+    const isKnownPosting = !probe && typeof ctx?.isKnownPosting === 'function'
+      ? ctx.isKnownPosting
+      : null;
+    const pageAllKnown = (pageJobs) => isKnownPosting !== null && pageJobs.length > 0
+      && pageJobs.every((job) => isKnownPosting(job));
+    let anyKnownStop = false;
 
     // A probe asks only whether the board answers; never fan it out across
     // keywords. An entry with no `keywords` keeps the whole-board blind walk.
-    const terms = ctxCap === Infinity ? resolveWorkdaySearchTerms(entry) : [];
+    const terms = !probe ? resolveWorkdaySearchTerms(entry) : [];
     const searchText = terms.length === 1 ? terms[0] : '';
     const useSplitPath = terms.length <= 1;
-    const syntheticEntries = ctx?.syntheticEntries === true;
     const queryLabel = terms.length === 1 ? `keyword "${terms[0]}" ` : '';
 
-    // Shared across the unfaceted crawl and every slice, so one tenant's total
-    // cost is bounded no matter how its facets fan out.
-    const pageBudget = maxPages * SPLIT_PAGE_BUDGET_FACTOR;
-    let pagesSpent = 0;
+    // Set when the time budget stopped the posting list before it was complete.
     let budgetExhausted = false;
 
     // See WORKDAY_SOFT_BUDGET_MS. A probe asks for one page and never needs it.
@@ -1253,10 +1244,10 @@ export default {
     const deadlineAt = startedAt + WORKDAY_SOFT_BUDGET_MS;
     // Retries stop at the soft deadline too: a 429 ladder started at 239s could
     // otherwise wait out its backoffs past the watchdog.
-    const pagePolicy = ctxCap === Infinity ? { ...RETRY_POLICY, deadlineAt } : RETRY_POLICY;
+    const pagePolicy = !probe ? { ...RETRY_POLICY, deadlineAt } : RETRY_POLICY;
     let timeBudgetHit = false;
     const overTimeBudget = () => {
-      if (ctxCap !== Infinity) return false;
+      if (probe) return false;
       if (!timeBudgetHit && Date.now() - startedAt >= WORKDAY_SOFT_BUDGET_MS) timeBudgetHit = true;
       return timeBudgetHit;
     };
@@ -1283,7 +1274,7 @@ export default {
      * bigger board. A probe (ctx.maxPages) never splits: it asked for one page.
      */
     const isClamped = (total, facets, appliedFacets = {}) => {
-      if (ctxCap !== Infinity) return false;
+      if (probe) return false;
       if (total === null || total > WORKDAY_OFFSET_CEILING) return false;
       const exclude = Object.keys(appliedFacets || {});
       if (facetAccountsForTotal(total, facets, { exclude })) return false;
@@ -1297,139 +1288,202 @@ export default {
      *
      * Returns the facets alongside the jobs because the caller needs them to
      * decide whether this query was clamped and, if so, what to split it on.
+     *
+     * A board read in several queries samples `max_jobs` once: `walkEntry` is
+     * the entry with what is left of it (entryForNextWalk), and `isKept` names
+     * the postings an earlier query already kept, so they do not use it up.
      */
-    const runQuery = async (appliedFacets, searchText = '', label = '') => {
-      pagesSpent++;
-      const first = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(0, appliedFacets, searchText) }, pagePolicy);
-      const jobs = parseWorkdayResponse(first, entry);
+    const runQuery = async (appliedFacets, searchText = '', label = '', { walkEntry = entry, isKept = () => false } = {}) => {
+      // Page 0's total and facets: the caller decides from them whether this
+      // query hit the offset clamp and, if so, what to split it on.
+      let total = null;
+      let facets = [];
 
-      const total = typeof first?.total === 'number' ? first.total : null;
-      const facets = Array.isArray(first?.facets) ? first.facets : [];
-      const firstPostings = Array.isArray(first?.jobPostings) ? first.jobPostings : [];
+      // One page of the walk. providers/_paginate.mjs ends it on the board's
+      // own proof: an empty page, a short page (`next: null`), or a page of
+      // postings already read — which on Workday is the offset clamp. The
+      // board's reported `total` is never an end: Workday clamps it at the
+      // offset ceiling and some tenants overstate it.
+      //
+      // Sequential, not concurrent (mirrors providers/4dayweek.mjs,
+      // thehub.mjs, arbeitnow.mjs, jibeapply.mjs) — a single tenant's API has
+      // no reason to receive a burst of parallel requests, and a mid-run
+      // failure keeps whatever pages were already gathered (paginate() keeps
+      // a later-page failure as a partial read). paginate() spaces the pages
+      // (delayMs below).
+      const fetchPage = async (offset, index) => {
+        if (index > 0) {
+          // The time budget and the board watchdog stop a walk between pages;
+          // tagged so the stop is classified below, not reported as a fetch error.
+          if (overTimeBudget()) throw Object.assign(new Error('workday: soft time budget spent'), { budget: true });
+          if (boardAborted()) throw Object.assign(new Error('workday: board cancelled'), { aborted: true });
+        }
+        let json;
+        try {
+          json = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(offset, appliedFacets, searchText) }, pagePolicy);
+        } catch (err) {
+          if (err && typeof err === 'object') err.pageIndex = index;
+          throw err;
+        }
+        // The rows the backend returned. No jobPostings array is a page that
+        // could not be read (a failed page), unless the source states an empty
+        // result outright with total 0.
+        const raw = Array.isArray(json?.jobPostings) ? json.jobPostings : (json?.total === 0 ? [] : null);
+        const pageJobs = parseWorkdayResponse(json, entry);
+        const pageTotal = typeof json?.total === 'number' ? json.total : null;
+        if (index === 0) {
+          total = pageTotal;
+          facets = Array.isArray(json?.facets) ? json.facets : [];
+        }
+        // A documented early end, page by page: postings come newest-first, so
+        // a page wholly past --since, or wholly made of postings an earlier
+        // whole read covered, ends the walk with everything newer already read.
+        let end;
+        if (pageIsPastWindow(pageJobs, sinceMs)) end = 'since-bound';
+        else if (pageAllKnown(pageJobs)) end = 'seen';
+        // Some tenants' CXS responses never include postedOn at all (e.g.
+        // adventhealth, on every page). Zero dated postings on page 0,
+        // --include-undated off, --since-bounded scan: further pagination is
+        // pure waste — every posting from this tenant will be dropped
+        // downstream as undated regardless of page count (newest-first sort
+        // means if the *freshest* postings lack a date, older ones will too).
+        // A "Posted 30+ Days Ago" row under a --since window that reaches past
+        // the bucket is dated later from its detail document, so a page of only
+        // those rows is not a board with no dates. A multi-location placeholder
+        // in that bucket is dated from the detail read made for its location,
+        // whatever the window, so it counts too.
+        else if (index === 0 && sinceMs !== null && ctx?.includeUndated !== true
+          && pageJobs.length > 0 && !pageJobs.some((j) => typeof j.postedAt === 'number'
+            || (j.postedAt === undefined && j.minAgeDays !== undefined
+              && (isMultiLocationPlaceholder(j.location) || sinceMs < Date.now() - j.minAgeDays * 86_400_000)))) end = 'no-date-skip';
+        return {
+          // Every row the backend returned, so a row parsing drops still
+          // counts as progress (never read as "no new ids").
+          rows: raw,
+          items: pageJobs.filter((job) => !isKept(job)),
+          next: raw && raw.length < PAGE_SIZE ? null : offset + PAGE_SIZE,
+          total: pageTotal,
+          ...(end ? { end } : {}),
+        };
+      };
 
-      // How many pages to fetch in total (including the first, already-fetched
-      // one): bounded by `total` when the server reports it, always capped at
-      // maxPages. When `total` is absent, only probe further pages if the first
-      // one was full — a short first page already means there's nothing more.
-      let pagesToFetch = total !== null
-        ? Math.min(Math.ceil(total / PAGE_SIZE), maxPages)
-        : (firstPostings.length >= PAGE_SIZE ? maxPages : 1);
-      pagesToFetch = Math.min(pagesToFetch, ctxCap);
+      // A first-page failure throws to the caller (dead-tenant check, slice
+      // accounting); a later one keeps the pages already read.
+      const walk = await paginate(ctx, walkEntry, {
+        start: 0, fetchPage, idOf: (job) => job.url, rowId: (p) => p?.externalPath, delayMs: INTER_PAGE_DELAY_MS,
+      });
+      const jobs = walk.items;
 
-      // Why pagination stopped — drives which warning (if any) fires below.
-      // FETCH_ERROR must NOT produce the "raise max_pages" advice: that knob
-      // does nothing for a tenant that died on a rate limit rather than hit the cap.
+      // Why pagination stopped — drives which warning (if any) fires, and
+      // whether scan-ats-full.mjs should retry the board.
       let stopReason = STOP_REASON.COMPLETE;
-      if (pageIsPastWindow(jobs, sinceMs)) stopReason = STOP_REASON.EARLY_STOP;
-      // Some tenants' CXS responses never include postedOn at all (e.g.
-      // adventhealth, on every page). Early-stop can't apply then — there's
-      // no dated posting to recognize as "past the window".
-      // A "Posted 30+ Days Ago" row under a --since window that reaches past
-      // the bucket is dated later from its detail document, so a page of only
-      // those rows is not a board with no dates.
-      // A multi-location placeholder in that bucket is dated from the detail
-      // read made for its location, whatever the window, so it counts too.
-      const sawAnyDatedPosting = jobs.some((j) => typeof j.postedAt === 'number')
-        || (sinceMs !== null && jobs.some((j) => j.postedAt === undefined && j.minAgeDays !== undefined
-          && (isMultiLocationPlaceholder(j.location) || sinceMs < Date.now() - j.minAgeDays * 86_400_000)));
-
-      // Zero dated postings on page 0, --include-undated off, --since-bounded
-      // scan: further pagination is pure waste — every posting from this
-      // tenant will be dropped downstream as undated regardless of page count
-      // (newest-first sort means if the *freshest* postings lack a date, older
-      // ones will too). Return page 0's results instead of grinding to maxPages.
-      if (stopReason === STOP_REASON.COMPLETE && sinceMs !== null && ctx?.includeUndated !== true
-        && !sawAnyDatedPosting && jobs.length > 0) {
-        stopReason = STOP_REASON.NO_DATE_SKIP;
-      }
-
-      // A clamped query is still worth paginating: everything up to the ceiling
-      // is real and distinct, and it is the coverage floor the split builds on.
-      // Only the pages *past* the ceiling are duplicates, and `total` being
-      // clamped to the ceiling already stops pagination there.
-      const clamped = stopReason === STOP_REASON.COMPLETE && isClamped(total, facets, appliedFacets);
-
-      // Sequential, not concurrent (mirrors providers/4dayweek.mjs, thehub.mjs,
-      // arbeitnow.mjs, jibeapply.mjs) — a single tenant's API has no reason to
-      // receive a burst of parallel requests, and a mid-run failure stops
-      // cleanly with whatever pages were already gathered instead of
-      // discarding them (Promise.all would fail the whole batch on one error).
-      let page = 1;
-      // Raw row count of the last page read (before parsing drops rows): a
-      // short page is the board's natural end, so it can never be a cap stop.
-      let lastRawCount = firstPostings.length;
-      if (stopReason === STOP_REASON.COMPLETE) {
-        for (; page < pagesToFetch; page++) {
-          if (pagesSpent >= pageBudget || overTimeBudget()) { budgetExhausted = true; break; }
-          if (boardAborted()) { stopReason = STOP_REASON.FETCH_ERROR; break; }
-          await sleep(INTER_PAGE_DELAY_MS, ctx);
-          pagesSpent++;
-          let json;
-          try {
-            json = await wdFetchJson(ctx, ep.api, { ...postOpts, body: makeBody(page * PAGE_SIZE, appliedFacets, searchText) }, pagePolicy);
-          } catch (err) {
-            stopReason = STOP_REASON.FETCH_ERROR;
-            if (boardAborted()) break;
-            if (err?.deadlineExceeded) { timeBudgetHit = true; budgetExhausted = true; break; }
+      if (walk.error !== undefined) {
+        const err = /** @type {any} */ (walk.error);
+        if (err?.budget) {
+          // Out of time between pages: the posting list is short, a repeat
+          // run reaches the same wall.
+          timeBudgetHit = true;
+          budgetExhausted = true;
+        } else {
+          stopReason = STOP_REASON.FETCH_ERROR;
+          if (err?.aborted || boardAborted()) {
+            // the board says so once (boardAborted)
+          } else if (err?.deadlineExceeded) {
+            timeBudgetHit = true;
+            budgetExhausted = true;
+          } else {
             const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
+            const pageNo = (Number.isInteger(err?.pageIndex) ? err.pageIndex : walk.pages) + 1;
+            const ofPages = total !== null ? ` of ${Math.max(pageNo, Math.ceil(total / PAGE_SIZE))}` : '';
             // err.attempts (set by fetchJsonWithRetry) is the actual request count —
             // a non-retryable error can end the loop after just one attempt, well
             // short of RETRY_POLICY.retries + 1.
-            const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
-            console.error(`⚠️  workday: ${entry.name} ${label}truncated at ${page + 1} of ${pagesToFetch} pages after ${attempts} attempts (${jobsSummary}): ${err.message}`);
-            stopReason = STOP_REASON.FETCH_ERROR;
-            break;
+            const attempts = err?.attempts ?? RETRY_POLICY.retries + 1;
+            console.error(`⚠️  workday: ${entry.name} ${label}truncated at ${pageNo}${ofPages} pages after ${attempts} attempts (${jobsSummary}): ${err?.message ?? err}`);
           }
-          const pageJobs = parseWorkdayResponse(json, entry);
-          jobs.push(...pageJobs);
-          lastRawCount = Array.isArray(json?.jobPostings) ? json.jobPostings.length : 0;
-          if (total === null && lastRawCount < PAGE_SIZE) break; // short page → last page reached
-          if (pageIsPastWindow(pageJobs, sinceMs)) { stopReason = STOP_REASON.EARLY_STOP; break; }
         }
-        // A cap stop needs a full last page and the entry's own cap, not a
-        // probe's ctx.maxPages (verify-portals/discover-ats probe with 1).
-        if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages
-          && lastRawCount >= PAGE_SIZE && ctxCap === Infinity) {
-          stopReason = STOP_REASON.CAP;
-        }
-      }
+      } else if (walk.end === 'deadline') {
+        // The board watchdog's deadline is near: the same stop as the soft
+        // time budget, the pages read are kept.
+        timeBudgetHit = true;
+        budgetExhausted = true;
+      } else if (walk.end === 'since-bound') stopReason = STOP_REASON.EARLY_STOP;
+      else if (walk.end === 'seen') stopReason = STOP_REASON.KNOWN_STOP;
+      else if (walk.end === 'no-date-skip') stopReason = STOP_REASON.NO_DATE_SKIP;
+      else if (walk.end === 'no-new-ids' || walk.end === 'repeated-page') stopReason = STOP_REASON.WINDOW;
+      else if (walk.end === 'entry-limit') stopReason = STOP_REASON.ENTRY_LIMIT;
+      else if (walk.end === 'safety-ceiling') stopReason = STOP_REASON.SAFETY_CEILING;
+      // 'empty', 'last-page' and 'probe' are COMPLETE.
 
+      // A clamped query is still worth paginating: everything up to the ceiling
+      // is real and distinct, and it is the coverage floor the split builds on.
+      // Only the pages *past* the ceiling are duplicates, and the first of them
+      // ends the walk ('no-new-ids').
+      //
       // Postings come newest-first, so a query that early-stopped has already
       // read every posting inside the --since window, all of it below the
       // offset ceiling. Splitting it would re-read the same window once per
       // facet value (circlek, hitachi, fivebelow: 50-100 slices each on a 3-day
       // scan) for nothing the unfaceted crawl did not already return.
-      return { jobs, total, facets, stopReason, clamped: clamped && stopReason !== STOP_REASON.EARLY_STOP };
+      // A known-stop is the same: the new postings sit above the stop page, all
+      // read, so a split would only re-read known ones. A no-date-skip board's
+      // postings are all dropped downstream anyway.
+      const clamped = stopReason !== STOP_REASON.EARLY_STOP && stopReason !== STOP_REASON.KNOWN_STOP
+        && stopReason !== STOP_REASON.NO_DATE_SKIP && isClamped(total, facets, appliedFacets);
+      if (stopReason === STOP_REASON.KNOWN_STOP) anyKnownStop = true;
+
+      // The partial read this walk leaves, when it is not one the split
+      // recovers: the entry's own sample, the helper's ceiling, or an offset
+      // window the facets cannot route around.
+      /** @type {{ reason: string, fetched: number, total?: number } | null} */
+      let cut = null;
+      if (stopReason === STOP_REASON.ENTRY_LIMIT || stopReason === STOP_REASON.SAFETY_CEILING) cut = walk.truncated;
+      else if (stopReason === STOP_REASON.WINDOW && !clamped) {
+        cut = { reason: STOP_REASON.WINDOW, fetched: jobs.length, ...(total !== null ? { total } : {}) };
+      }
+      return { jobs, total, facets, stopReason, clamped, cut };
     };
 
     let jobs = [];
     let total = null;
     let stopReason = STOP_REASON.COMPLETE;
-    let rootClamped = false;
     let splitIncomplete = false;
     let splitStructural = false;
     let slicesSpent = 0;
     // Terms actually queried. A single term still walks the split path below,
     // so seed it here; the multi-term branch appends as each query starts.
     let keywordScope = terms.length === 1 ? terms : [];
-    let anyKeywordCap = false;
     let anyKeywordFetchError = false;
     let anyKeywordNoDateSkip = false;
+    // Partial reads the facet split does not recover, reported once through
+    // reportWalks: the root query's, or every keyword query's.
+    /** @type {Array<{ reason: string, fetched: number, total?: number } | null>} */
+    const walkCuts = [];
+    // A failed read that nothing recovered (the root query's later page, or a
+    // facet slice). Beside walkCuts, never in it: a cut is a fixed bound a
+    // repeat run reaches again, while a failed read is worth the sequential
+    // retry (WORKDAY_TRUNCATED_REASON.TRANSIENT).
+    let failedRead = false;
 
     if (terms.length > 1) {
       // Several keywords: each is its own paginated query, merged on the
-      // posting URL. They share pageBudget and pagesSpent with the whole
-      // fetch, so N keywords cannot multiply the tenant's request budget.
+      // posting URL. They share the tenant's time budget, so N keywords cannot
+      // run past it.
       const seen = new Map();
       for (const term of terms) {
         if (budgetExhausted) break;
-        if (pagesSpent >= pageBudget || overTimeBudget()) {
+        if (overTimeBudget()) {
           budgetExhausted = true;
+          break;
+        }
+        const walkEntry = entryForNextWalk(entry, seen.size);
+        if (walkEntry === null) {
+          walkCuts.push({ reason: STOP_REASON.ENTRY_LIMIT, fetched: seen.size });
           break;
         }
         let result;
         try {
-          result = await runQuery({}, term, `keyword "${term}" `);
+          result = await runQuery({}, term, `keyword "${term}" `, { walkEntry, isKept: (job) => seen.has(job.url) });
         } catch (err) {
           if (keywordScope.length === 0 && CONFIRMED_DEAD_API_STATUSES.has(err.status)
             && await confirmDeadViaCareersPage(ep, ctx)) {
@@ -1452,25 +1506,23 @@ export default {
           anyKeywordFetchError = true;
           break;
         }
-        if (result.clamped || result.stopReason === STOP_REASON.CAP) {
-          anyKeywordCap = true;
-          if (result.clamped) {
-            console.error(`⚠️  workday: ${entry.name} keyword "${term}" offset-clamped at ${WORKDAY_OFFSET_CEILING} — keyword search returned ${result.jobs.length} jobs; narrow the keyword for full coverage`);
-          } else if (syntheticEntries) {
-            console.error(`⚠️  workday: ${entry.name} keyword "${term}" truncated at ${maxPages} pages (${result.jobs.length}${result.total !== null ? ` of ${result.total}` : ''} jobs)`);
-          } else {
-            console.error(`⚠️  workday: ${entry.name} keyword "${term}" truncated at max_pages=${maxPages} (${result.jobs.length}${result.total !== null ? ` of ${result.total}` : ''} jobs) — raise max_pages on this entry or narrow the keyword`);
-          }
+        // A keyword query is never facet-split, so its clamp is a partial read.
+        if (result.clamped) {
+          console.error(`⚠️  workday: ${entry.name} keyword "${term}" offset-clamped at ${WORKDAY_OFFSET_CEILING} — keyword search returned ${result.jobs.length} jobs; narrow the keyword for full coverage`);
         }
+        const cut = result.cut ?? (result.clamped
+          ? { reason: STOP_REASON.WINDOW, fetched: result.jobs.length, ...(result.total !== null ? { total: result.total } : {}) }
+          : null);
+        // One entry per keyword walk (null when read to its end): reportWalks
+        // keeps a reported total only for a single walk.
+        walkCuts.push(cut);
       }
       jobs = [...seen.values()];
       stopReason = anyKeywordFetchError
         ? STOP_REASON.FETCH_ERROR
-        : anyKeywordCap
-          ? STOP_REASON.CAP
-          : anyKeywordNoDateSkip
-            ? STOP_REASON.NO_DATE_SKIP
-            : STOP_REASON.COMPLETE;
+        : anyKeywordNoDateSkip
+          ? STOP_REASON.NO_DATE_SKIP
+          : STOP_REASON.COMPLETE;
     } else {
       // No keyword, or exactly one: the existing whole-board/split path, with
       // searchText='' or the single term.
@@ -1487,7 +1539,6 @@ export default {
       }
       total = root.total;
       stopReason = root.stopReason;
-      rootClamped = root.clamped;
 
       // Set when the split ran out of depth, slices, or splittable facets with
       // part of the board still unreached — the difference between "this is the
@@ -1497,14 +1548,18 @@ export default {
       // structural exhaustion just re-runs the same slices into the same wall —
       // only a transient one is worth scan-ats-full.mjs's sequential retry pass.
       jobs = root.jobs;
+      if (root.stopReason === STOP_REASON.FETCH_ERROR) failedRead = true;
 
-      if (root.clamped) {
+      // A root query that already filled the entry's max_jobs leaves nothing to
+      // split for: root.cut below reports the sample.
+      if (root.clamped && entryForNextWalk(entry, root.jobs.length) !== null) {
         // Slices overlap wherever a posting carries several values of the split
         // facet, and every slice re-includes what the unfaceted page 0 already
-        // returned, so the union is deduped on the posting URL. Only the split
-        // path dedups: an unclamped tenant returns exactly what it paginated.
+        // returned, so the union is deduped on the posting URL (each walk is
+        // already deduped within itself by paginate()).
         const seen = new Set();
         const out = [];
+        let sampleFull = false;
         const absorb = (pageJobs) => {
           for (const job of pageJobs) {
             if (seen.has(job.url)) continue;
@@ -1521,25 +1576,27 @@ export default {
          */
         const split = async (result, applied, depth, excluded) => {
           absorb(result.jobs);
-          // A slice that stopped early is not a slice that finished. `clamped` is
-          // only ever true for stopReason 'complete', so without this the
-          // `!result.clamped` return below absorbs a slice's partial jobs and
-          // reports the board recovered — the one thing this path exists to
-          // avoid. 'early-stop' (and 'no-date-skip', which only drops postings
-          // the sweep would discard anyway) stay exempt: those slices are
-          // genuinely done for this sweep's purposes.
+          // A slice that stopped early is not a slice that finished. Without
+          // this the `!result.clamped` return below absorbs a slice's partial
+          // jobs and reports the board recovered — the one thing this path
+          // exists to avoid. 'early-stop', 'known-stop' (and 'no-date-skip',
+          // which only drops postings the sweep would discard anyway) stay
+          // exempt: those slices are genuinely done for this sweep's purposes.
           //
-          // 'cap' only counts against an UNCLAMPED query, matching the entry-cap
-          // warning below. A clamped query reports total at the ceiling, which is
-          // exactly maxPages * PAGE_SIZE, so it always ends at the cap — that is
-          // the clamp being detected, not pages going unread, and it is what the
+          // An offset window ('source-window') only counts against an UNCLAMPED
+          // query (result.cut). A clamped query always ends there — that is the
+          // clamp being detected, not pages going unread, and it is what the
           // split then recovers. Tagging it would put "(still incomplete)" on
-          // every clamped board and say nothing.
+          // every clamped board and say nothing. An entry limit counts always.
           if (result.stopReason === STOP_REASON.FETCH_ERROR) {
             splitIncomplete = true; // transient — worth a retry
-          } else if (result.stopReason === STOP_REASON.CAP && !result.clamped) {
+            failedRead = true;
+          } else if (result.cut) {
             splitIncomplete = true;
-            splitStructural = true; // a fixed bound (max_pages), retrying reaches it again
+            splitStructural = true; // a fixed bound (offset window, entry limit): retrying reaches it again
+            // A slice's cut is reported like the root's (pushed below, once): it
+            // is the only record of why this part of the board went unread.
+            if (depth > 0) walkCuts.push(result.cut);
           }
           if (!result.clamped) return;
 
@@ -1590,8 +1647,15 @@ export default {
           for (const value of facet.values) {
             if (boardAborted()) { splitIncomplete = true; break; }
             if (slicesSpent >= MAX_SPLIT_SLICES) { splitIncomplete = true; splitStructural = true; break; }
-            if (pagesSpent >= pageBudget) { splitIncomplete = true; splitStructural = true; break; }
             if (overTimeBudget()) { splitIncomplete = true; splitStructural = true; break; }
+            const walkEntry = entryForNextWalk(entry, out.length);
+            if (walkEntry === null) {
+              splitIncomplete = true;
+              splitStructural = true;
+              if (!sampleFull) walkCuts.push({ reason: STOP_REASON.ENTRY_LIMIT, fetched: out.length });
+              sampleFull = true;
+              break;
+            }
             slicesSpent++;
             await sleep(INTER_PAGE_DELAY_MS, ctx);
             const nextApplied = { ...applied, [facet.facetParameter]: [value.id] };
@@ -1604,11 +1668,12 @@ export default {
             // tried. Same accounting as a slice that died mid-pagination.
             let sliceResult;
             try {
-              sliceResult = await runQuery(nextApplied, searchText, queryLabel);
+              sliceResult = await runQuery(nextApplied, searchText, queryLabel, { walkEntry, isKept: (job) => seen.has(job.url) });
             } catch (err) {
               splitIncomplete = true;
               if (boardAborted()) break;
               if (err?.deadlineExceeded) { timeBudgetHit = true; splitStructural = true; break; }
+              failedRead = true;
               const attempts = err.attempts ?? RETRY_POLICY.retries + 1;
               console.error(`⚠️  workday: ${entry.name} slice ${facet.facetParameter}=${value.id} failed on its first page after ${attempts} attempts: ${err.message}`);
               splitIncomplete = true;
@@ -1626,7 +1691,7 @@ export default {
         await split(root, {}, 0, []);
         jobs = out;
 
-        // Distinct from the cap warning below: nothing about this tenant's entry
+        // Distinct from the partial-read line below: nothing about this tenant's entry
         // can be edited to fix it, and the count that matters is what the split
         // recovered on top of the ceiling.
         const short = timeBudgetHit
@@ -1634,7 +1699,11 @@ export default {
           : splitIncomplete || budgetExhausted ? ' (still incomplete)' : '';
         console.error(`⚠️  workday: ${entry.name} offset-clamped at ${WORKDAY_OFFSET_CEILING} — recovered ${jobs.length} jobs via ${slicesSpent} facet slices${short}`);
       }
-
+      // The root walk's own partial read: an entry max_pages/max_jobs sample,
+      // or an offset window the facets do not prove is a clamp (root.cut is
+      // null for a clamped window, which the split above routes around).
+      walkCuts.push(root.cut);
+      if (slicesSpent > 0) walkCuts.push(null); // the jobs are a merge: no one query's total describes them
     }
 
     // Resolve `"53 Locations"` placeholders into the real places (#3860). Runs
@@ -1646,7 +1715,7 @@ export default {
     // need to know the board answers and how many postings page 0 has, and
     // charging a liveness check one GET per multi-location posting would make
     // the probe cost scale with the board instead of staying at one request.
-    if (ctxCap === Infinity) {
+    if (!probe) {
       const detailOpts = {
         redirect: 'error',
         headers: {
@@ -1820,73 +1889,36 @@ export default {
       }
     }
 
-    // The cap is a safety net, not a working limit — silent by design, but a
-    // tenant that actually hits it needs to be surfaced, in one short line
-    // (a full-directory scan can hit this on dozens of tenants).
+    // A walk that stopped short of the board's own end and that the facet
+    // split did not recover is a partial read: an entry max_pages / max_jobs
+    // sample, an offset window the facets do not prove is a clamp, or the
+    // helper's safety ceiling. reportWalks marks it in the canonical shape
+    // (lib/board-truncation.mjs: scan.mjs's "partly read" block, a `partial`
+    // portal-health row) and says so in one line. A probe never has one:
+    // paginate() reports no limit under ctx.maxPages.
     //
-    // "raise max_pages" only applies when `entry` is a real portals.yml
-    // tracked_companies entry — there is something to edit. scan-ats-full.mjs's
-    // reverse scan synthesizes entries from the external dataset, so there's no
-    // portal entry to point at, and no fixed cap can guarantee full coverage of
-    // an unbounded company directory anyway; nothing else to suggest there.
-    //
-    // The branch below used to key on `sinceMs === null` as a proxy for that
-    // distinction, which held only because scan-ats-full.mjs was the sole
-    // caller setting it. #2418 broke the proxy — `scan.mjs --since` sets
-    // ctx.sinceMs too, so a tracked entry lost the actionable half of the
-    // message on every --since run (#2495). Provenance is now stated by the
-    // caller instead of inferred from an unrelated flag, so a future caller
-    // that starts setting sinceMs cannot re-couple the two concerns.
-    //
-    // Absence means "tracked": scan-ats-full.mjs is the only caller that
-    // synthesizes entries AND can reach the cap (discover-ats.mjs and
-    // verify-portals.mjs both probe with ctx.maxPages: 1, which never sets
-    // stopReason to 'cap'), so it is the one place that opts out.
-    if (stopReason === STOP_REASON.CAP && !rootClamped && useSplitPath) {
-      const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      if (!syntheticEntries) {
-        console.error(`⚠️  workday: ${entry.name} ${queryLabel}truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
-      } else {
-        // Workday's CXS backend can report `total` as exactly
-        // maxPages*PAGE_SIZE when the real count is far higher (e.g.
-        // dickssportinggoods: total=2000, public site lists 7,120; requests
-        // at offset 2000/4000 return the same first posting as offset 0).
-        // Flag it, don't explain it here. A tenant whose facets prove the
-        // clamp takes the facet-split path above instead of this warning.
-        const suspectTag = total !== null && total === maxPages * PAGE_SIZE ? ' (total may be Workday-capped, not real)' : '';
-        console.error(`⚠️  workday: ${entry.name} ${queryLabel}truncated at ${maxPages} pages (${jobsSummary})${suspectTag}`);
-      }
-      // Canonical partial-read signal for scan.mjs (lib/board-truncation.mjs).
-      // workdayTruncated is left alone: scan-ats-full.mjs reads its values to
-      // decide retries, and a page cap is neither of them. CAP already excludes
-      // probes and short last pages (runQuery). A reported total of exactly
-      // max_pages x PAGE_SIZE is NOT proof of completion: it is the value
-      // Workday's server clamp reports (suspectTag above), so it stays marked,
-      // matching the warning.
-      if (ctxCap === Infinity) {
-        /** @type {any} */ (jobs).truncated = { reason: 'page-cap', fetched: jobs.length, ...(total !== null ? { total } : {}) };
-      }
-    }
-    // The multi-keyword branch logs its own per-keyword cap line; the union
-    // still needs the canonical partial-read marker. A page-budget stop also
-    // leaves later keywords unqueried, so it is partial even without a cap.
-    if (!useSplitPath && ctxCap === Infinity) {
-      if (anyKeywordFetchError) {
-        markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-      } else if (anyKeywordCap) {
-        markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-      }
-      if (budgetExhausted) {
-        markTruncated(jobs, 'page-budget', { fetched: jobs.length });
-      }
-    }
-    // The whole-board/split path signals a page- or time-budget stop through
-    // workdayTruncated (which lib/board-truncation.mjs already reads); the
-    // canonical marker says the same thing explicitly. Only a stop before the
-    // posting list was complete sets budgetExhausted, so a time stop during
-    // detail enrichment (every posting in hand) stays untagged.
-    if (useSplitPath && ctxCap === Infinity && budgetExhausted && !/** @type {any} */ (jobs).truncated) {
-      markTruncated(jobs, timeBudgetHit ? 'time-budget' : 'page-budget', { fetched: jobs.length });
+    // Multi-keyword: a fetch error leaves later keywords unqueried, which is
+    // the partial read that matters most, so it wins the canonical marker.
+    if (!probe) {
+      // A failed read goes through reportWalks with the walks' own cuts, so the
+      // printed line and the mark always name the same cause: a failure
+      // outranks a sample, and on the split path the root's source window
+      // stands. A failed keyword leaves later keywords unread, so it comes first.
+      const failure = { reason: STOP_REASON.FETCH_ERROR, fetched: jobs.length };
+      // A time-budget stop before the posting list was complete. Only such a
+      // stop sets budgetExhausted, so a time stop during detail enrichment
+      // (every posting in hand) stays untagged. On the split path the root's
+      // own cut comes first; on the keyword path the budget does, since it left
+      // keywords unqueried.
+      const outOfTime = {
+        reason: 'time-budget', fetched: jobs.length,
+        detail: `stopped at the ${Math.round(WORKDAY_SOFT_BUDGET_MS / 1000)} s time budget for one board`,
+      };
+      const late = budgetExhausted ? [outOfTime] : [];
+      const cuts = useSplitPath
+        ? [...walkCuts, ...(failedRead ? [failure] : []), ...late]
+        : [...late, ...(anyKeywordFetchError ? [failure] : []), ...walkCuts];
+      if (cuts.some(Boolean)) jobs = reportWalks(jobs, 'workday', entry.name, cuts);
     }
     // 'no-date-skip' hits many tenants in a full-directory scan (a company
     // with several Workday sites, like a1group or ashealthnet, triggers it
@@ -1901,18 +1933,27 @@ export default {
     // workdayNoDateSkip (no extra per-tenant logging here).
     if (stopReason === STOP_REASON.FETCH_ERROR) jobs.workdayTruncated = WORKDAY_TRUNCATED_REASON.TRANSIENT;
     // A split that could not reach the whole board is the same kind of partial
-    // result. Structural causes (slice/depth/facet/page budget exhausted) win
+    // result, and so is a walk cut (entry limit, unrecoverable offset window):
+    // both are fixed bounds a repeat run reaches again. Structural causes win
     // over a transient one in the mix — a board that hit MAX_SPLIT_SLICES
     // *and* had one slice die mid-fetch is still a wall a retry can't clear,
     // so scan-ats-full.mjs must not spend a second full split on it.
-    if (splitIncomplete || budgetExhausted) {
-      jobs.workdayTruncated = (splitStructural || budgetExhausted)
+    const cutStructural = walkCuts.some(Boolean);
+    if (splitIncomplete || budgetExhausted || cutStructural) {
+      jobs.workdayTruncated = (splitStructural || budgetExhausted || cutStructural)
         ? WORKDAY_TRUNCATED_REASON.STRUCTURAL
         : WORKDAY_TRUNCATED_REASON.TRANSIENT;
     }
 
     if (terms.length > 0 && keywordScope.length > 0) {
       markKeywordScope(jobs, 'keywords', keywordScope);
+    }
+    // What this read proves about the board (lib/incremental-read.mjs): set only
+    // when nothing went unread, so any partial read, whatever its cause, proves
+    // nothing. A known-stop is not a truncation: what it left was read before.
+    if (!probe && !boardAborted() && !anyKeywordNoDateSkip && !/** @type {any} */ (jobs).workdayNoDateSkip
+      && boardTruncation(jobs) === null) {
+      /** @type {any} */ (jobs).boardRead = anyKnownStop ? 'known-stop' : 'whole';
     }
 
     return jobs;

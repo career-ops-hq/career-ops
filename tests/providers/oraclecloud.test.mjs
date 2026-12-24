@@ -8,6 +8,7 @@ console.log('\nProvider — oraclecloud');
 
 try {
   const mod = await import(pathToFileURL(join(ROOT, 'providers/oraclecloud.mjs')).href);
+  const { boardTruncation } = await import(pathToFileURL(join(ROOT, 'lib/board-truncation.mjs')).href);
   const oc = mod.default;
   const { parseOracleResponse, resolveSite, buildApiUrl, buildJobUrl } = mod;
 
@@ -423,12 +424,13 @@ try {
     }
   }
 
-  // ── fetch: pagination (2 full pages then a short page) ──────────────
+  // ── fetch: pagination (2 full pages, a short page, then the empty end) ──
   let pageReqs = 0;
   const paged = await oc.fetch(
     { name: 'PagedCo', careers_url: careers },
     {
       transport: 'http',
+      sleep: async () => {},
       fetchText: async () => {},
       fetchJson: async (url) => {
         pageReqs++;
@@ -439,15 +441,19 @@ try {
         if (offset === 200) {
           return { items: [{ TotalJobsCount: 450, requisitionList: Array.from({ length: 200 }, (_, i) => ({ Id: `B${i}`, Title: `Role ${i}` })) }], hasMore: true };
         }
-        // offset 400: short page (50) → stop
-        return { items: [{ TotalJobsCount: 450, requisitionList: Array.from({ length: 50 }, (_, i) => ({ Id: `C${i}`, Title: `Role ${i}` })) }], hasMore: true };
+        if (offset === 400) {
+          // a short page (50) is not the end while the tenant reports a total
+          return { items: [{ TotalJobsCount: 450, requisitionList: Array.from({ length: 50 }, (_, i) => ({ Id: `C${i}`, Title: `Role ${i}` })) }], hasMore: true };
+        }
+        // offset 600: past the end, ORC serves an empty list → stop
+        return { items: [{ TotalJobsCount: 450, requisitionList: [] }], hasMore: false };
       },
     },
   );
-  if (pageReqs === 3 && paged.length === 450) {
-    pass('oraclecloud.fetch() paginates by offset and aggregates (3 pages → 450)');
+  if (pageReqs === 4 && paged.length === 450 && !paged.truncated) {
+    pass('oraclecloud.fetch() paginates by offset and aggregates (3 pages → 450, ends on the empty 4th)');
   } else {
-    fail(`pagination: pageReqs=${pageReqs}, total=${paged.length} (expected 3 / 450)`);
+    fail(`pagination: pageReqs=${pageReqs}, total=${paged.length} (expected 4 / 450)`);
   }
 
   // ── fetch: hasMore:false is IGNORED (unreliable on JPMC — false on every
@@ -458,21 +464,22 @@ try {
     { name: 'HasMoreCo', careers_url: careers },
     {
       transport: 'http',
+      sleep: async () => {},
       fetchText: async () => {},
       fetchJson: async (url) => {
         hasMoreReqs++;
         const offset = parseInt(new URL(url).searchParams.get('offset') || '0', 10);
-        // total 350: page 0 full (200), page 1 short (150) → stop after 2 pages,
-        // even though every response says hasMore:false.
-        const len = offset === 0 ? 200 : 150;
+        // total 350: page 0 full (200), page 1 short (150), page 2 empty → the
+        // walk reads all three, even though every response says hasMore:false.
+        const len = offset === 0 ? 200 : offset === 200 ? 150 : 0;
         return { items: [{ TotalJobsCount: 350, requisitionList: Array.from({ length: len }, (_, i) => ({ Id: `H${offset}-${i}`, Title: `R${i}` })) }], hasMore: false };
       },
     },
   );
-  if (hasMoreReqs === 2 && keepGoing.length === 350) {
-    pass('oraclecloud.fetch() ignores unreliable hasMore:false and paginates by list length/total');
+  if (hasMoreReqs === 3 && keepGoing.length === 350) {
+    pass('oraclecloud.fetch() ignores unreliable hasMore:false and reads to the empty page');
   } else {
-    fail(`hasMore-ignored: reqs=${hasMoreReqs}, total=${keepGoing.length} (expected 2 / 350)`);
+    fail(`hasMore-ignored: reqs=${hasMoreReqs}, total=${keepGoing.length} (expected 3 / 350)`);
   }
 
   // ── fetch: retry on a 429 then success (via injected ctx.sleep) ─────
@@ -499,7 +506,7 @@ try {
     fail(`retry: attempts=${attempts}, slept=${slept}, jobs=${JSON.stringify(retried)}`);
   }
 
-  // ── a board cut short by max_pages says so (lib/board-truncation.mjs) ──
+  // ── a board sampled by the entry's max_pages says so (lib/board-truncation.mjs) ──
   {
     const cut = await oc.fetch(
       { name: 'Capped', careers_url: careers, max_pages: 2 },
@@ -513,8 +520,8 @@ try {
         },
       },
     );
-    cut.length === 400 && cut.truncated?.reason === 'page-cap' && cut.truncated?.fetched === 400 && cut.truncated?.total === 1000
-      ? pass('oraclecloud.fetch() marks a max_pages-capped board with jobs.truncated (400 of 1000)')
+    cut.length === 400 && cut.truncated?.reason === 'entry-limit' && cut.truncated?.fetched === 400 && cut.truncated?.total === 1000
+      ? pass('oraclecloud.fetch() marks a board sampled by entry max_pages with jobs.truncated (entry-limit, 400 of 1000)')
       : fail(`oraclecloud page-cap flag: ${cut.length} jobs, truncated=${JSON.stringify(cut.truncated)}`);
 
     // ctx.maxPages is verify-portals' one-page liveness probe, not a scan: it
@@ -561,14 +568,15 @@ try {
       },
     },
   );
-  if (amexJobs.length === 453 && amexRequests === 3) {
-    pass('oraclecloud.fetch() walks past a short middle page while TotalJobsCount says more (453 rows, 3 requests)');
+  if (amexJobs.length === 453 && amexRequests === 4 && !amexJobs.truncated) {
+    pass('oraclecloud.fetch() walks past a short middle page (453 rows; ends on the empty 4th request)');
   } else {
-    fail(`short-page walk: got ${amexJobs.length} jobs in ${amexRequests} requests, expected 453 in 3`);
+    fail(`short-page walk: got ${amexJobs.length} jobs in ${amexRequests} requests, expected 453 in 4`);
   }
 
-  // Once the walk has covered the reported total, it stops — no speculative
-  // extra request beyond the last page.
+  // The reported total is never an end rule (a stale or clamped count must not
+  // decide the board's size): a board of exactly two full pages costs one
+  // empty request past its end, and is not flagged.
   let pastTotalRequests = 0;
   const pastTotal = await oc.fetch(
     { name: 'Exact', careers_url: careers, max_pages: 10 },
@@ -579,20 +587,21 @@ try {
       fetchJson: async (url) => {
         const offset = Number(new URL(url).searchParams.get('offset') || 0);
         pastTotalRequests++;
-        return { items: [{ TotalJobsCount: 400, requisitionList: Array.from({ length: 200 }, (_, i) => ({ Id: String(offset + i), Title: `R${offset + i}` })) }], hasMore: false };
+        const rows = offset < 400 ? 200 : 0;
+        return { items: [{ TotalJobsCount: 400, requisitionList: Array.from({ length: rows }, (_, i) => ({ Id: String(offset + i), Title: `R${offset + i}` })) }], hasMore: false };
       },
     },
   );
   if (pastTotal.truncated) fail(`a board read to its total was flagged truncated: ${JSON.stringify(pastTotal.truncated)}`);
   else pass('oraclecloud.fetch() leaves a board read to its total unflagged');
-  if (pastTotalRequests === 2 && pastTotal.length === 400) {
-    pass('oraclecloud.fetch() stops once offset+PAGE_SIZE reaches the reported total');
+  if (pastTotalRequests === 3 && pastTotal.length === 400) {
+    pass('oraclecloud.fetch() ends on the empty page past the reported total (3 requests)');
   } else {
-    fail(`past-total stop: ${pastTotalRequests} requests, ${pastTotal.length} jobs, expected 2 and 400`);
+    fail(`past-total stop: ${pastTotalRequests} requests, ${pastTotal.length} jobs, expected 3 and 400`);
   }
 
-  // A tenant that reports NO total keeps the old short-page stop — that is the
-  // only signal left, and paging on would loop until max_pages.
+  // A tenant that reports NO total keeps the short-page stop — that is the
+  // only end signal the source gives.
   let noTotalRequests = 0;
   const noTotal = await oc.fetch(
     { name: 'NoTotal', careers_url: careers, max_pages: 10 },
@@ -615,7 +624,7 @@ try {
   }
 
   // An empty page ends the walk even when the total claims more (a tenant whose
-  // count is stale must not drive the loop to max_pages).
+  // count is stale must not drive the walk on).
   let emptyRequests = 0;
   const emptyStop = await oc.fetch(
     { name: 'StaleTotal', careers_url: careers, max_pages: 10 },
@@ -636,10 +645,10 @@ try {
   } else {
     fail(`empty-page stop: ${emptyRequests} requests, ${emptyStop.length} jobs, expected 2 and 200`);
   }
-  // ── truncation warning + opt-in page cap ─────────────────────────────
-  // JPMorgan Chase has 7118 postings; 25 pages x 200 = 5000, so a default scan
-  // used to return 5000 with no word that 2118 were never read.
-  const pagedCtx = (total, counter) => ({
+  // ── pagination ends only on proof of the board's end (providers/_paginate.mjs) ──
+  // The walk used to stop at 25 pages by default (JPMorgan Chase: 5000 of
+  // 7118 read, silently), then at a 100-page ceiling. No count bounds it now.
+  const pagedCtx = (total, counter, { reportTotal = true } = {}) => ({
     transport: 'http',
     sleep: async () => {},
     fetchText: async () => {},
@@ -647,7 +656,8 @@ try {
       const offset = Number(new URL(url).searchParams.get('offset') || 0);
       counter.n++;
       const rows = Math.max(0, Math.min(200, total - offset));
-      return { items: [{ TotalJobsCount: total, requisitionList: Array.from({ length: rows }, (_, i) => ({ Id: String(offset + i), Title: `J${offset + i}` })) }], hasMore: false };
+      const list = Array.from({ length: rows }, (_, i) => ({ Id: String(offset + i), Title: `J${offset + i}` }));
+      return { items: [reportTotal ? { TotalJobsCount: total, requisitionList: list } : { requisitionList: list }], hasMore: false };
     },
   });
   const captureWarn = async (fn) => {
@@ -657,125 +667,155 @@ try {
     try { return { result: await fn(), lines }; } finally { console.error = orig; }
   };
 
-  // No max_pages and a reported total: the default follows the total, so the
-  // whole board is read and nothing is cut.
+  // JPMorgan Chase-sized board: read whole, ending on the empty page past it.
   const defCount = { n: 0 };
   const def = await captureWarn(() => oc.fetch({ name: 'JPMC', careers_url: careers }, pagedCtx(7118, defCount)));
-  if (def.result.length === 7118 && defCount.n === 36 && def.lines.length === 0 && !def.result.truncated) {
-    pass('oraclecloud.fetch() with no max_pages follows the reported total past 25 pages (7118 in 36), silently');
+  if (def.result.length === 7118 && defCount.n === 37 && def.lines.length === 0 && !def.result.truncated && !boardTruncation(def.result)) {
+    pass('oraclecloud.fetch() reads a 7118-posting board whole (old default: 25 pages = 5000), 36 pages + the empty end');
   } else {
-    fail(`default with total: ${def.result.length} jobs in ${defCount.n} requests, warnings ${JSON.stringify(def.lines)}`);
+    fail(`7118 board: ${def.result.length} jobs in ${defCount.n} requests, warnings ${JSON.stringify(def.lines)}`);
   }
 
-  // An explicit max_pages is the user's cap: it is not raised, and a cut says so.
-  const expCount = { n: 0 };
-  const exp = await captureWarn(() => oc.fetch({ name: 'JPMC', careers_url: careers, max_pages: 25 }, pagedCtx(7118, expCount)));
-  if (exp.result.length === 5000 && expCount.n === 25 && exp.lines.length === 1 && exp.lines[0].includes('JPMC')
-      && exp.lines[0].includes('max_pages=25') && exp.lines[0].includes('5000 of 7118') && exp.lines[0].includes('raise max_pages')
-      && exp.result.oraclecloudTruncated === true) {
-    pass('oraclecloud.fetch() keeps an explicit max_pages, warns (entry, max_pages, N of M, how to raise) and tags the cut');
-  } else {
-    fail(`explicit cap: ${exp.result.length} jobs in ${expCount.n} requests, warnings ${JSON.stringify(exp.lines)}`);
-  }
-
-  // No max_pages and a total beyond HARD_MAX_PAGES: read up to the ceiling and
-  // report the cut the same way a max_pages cut is reported.
+  // 50,000 postings: 10x the old default and 2.5x the old 100-page ceiling.
   const bigCount = { n: 0 };
   const big = await captureWarn(() => oc.fetch({ name: 'Huge', careers_url: careers }, pagedCtx(50000, bigCount)));
-  if (bigCount.n === mod.HARD_MAX_PAGES && big.result.length === mod.HARD_MAX_PAGES * 200
-      && big.lines.length === 1 && big.lines[0].includes('ceiling') && big.lines[0].includes(`of 50000`)
-      && big.result.truncated?.reason === 'page-cap' && big.result.truncated?.total === 50000) {
-    pass('oraclecloud.fetch() with no max_pages stops at HARD_MAX_PAGES on a huge board and reports the truncation');
+  if (big.result.length === 50000 && new Set(big.result.map((j) => j.url)).size === 50000 && bigCount.n === 251
+      && big.lines.length === 0 && !boardTruncation(big.result)) {
+    pass('oraclecloud.fetch() reads a 50,000-posting board whole (old ceiling: 20,000), 250 pages + the empty end');
   } else {
-    fail(`auto-raise ceiling: ${bigCount.n} requests, ${big.result.length} jobs, warnings ${JSON.stringify(big.lines)}, truncated ${JSON.stringify(big.result.truncated)}`);
+    fail(`50000 board: ${bigCount.n} requests, ${big.result.length} jobs, warnings ${JSON.stringify(big.lines)}, truncated ${JSON.stringify(boardTruncation(big.result))}`);
   }
 
-  // No max_pages and no reported total: the 25-page default still bounds the walk.
+  // No reported total: the short last page ends it (old default stopped at 25 pages).
   const ntdCount = { n: 0 };
-  const ntd = await captureWarn(() => oc.fetch({ name: 'NoTotalDefault', careers_url: careers }, {
-    transport: 'http', sleep: async () => {}, fetchText: async () => {},
-    fetchJson: async (url) => {
-      const offset = Number(new URL(url).searchParams.get('offset') || 0);
-      ntdCount.n++;
-      return { items: [{ requisitionList: Array.from({ length: 200 }, (_, i) => ({ Id: String(offset + i), Title: `T${offset + i}` })) }] };
-    },
-  }));
-  if (ntdCount.n === 25 && ntd.result.length === 5000 && ntd.lines.length === 1 && ntd.lines[0].includes('total unknown')) {
-    pass('oraclecloud.fetch() keeps the 25-page default when the tenant reports no total');
+  const ntd = await captureWarn(() => oc.fetch({ name: 'NoTotalBig', careers_url: careers }, pagedCtx(6123, ntdCount, { reportTotal: false })));
+  if (ntd.result.length === 6123 && ntdCount.n === 31 && ntd.lines.length === 0 && !boardTruncation(ntd.result)) {
+    pass('oraclecloud.fetch() with no reported total reads 6123 whole and ends on the short last page (31 requests)');
   } else {
-    fail(`no-total default: ${ntdCount.n} requests, ${ntd.result.length} jobs, ${JSON.stringify(ntd.lines)}`);
+    fail(`no-total big board: ${ntdCount.n} requests, ${ntd.result.length} jobs, ${JSON.stringify(ntd.lines)}`);
   }
 
+  // An entry max_pages is an explicit sample: honoured, and reported (stderr + tags).
+  const expCount = { n: 0 };
+  const exp = await captureWarn(() => oc.fetch({ name: 'JPMC', careers_url: careers, max_pages: 25 }, pagedCtx(7118, expCount)));
+  const expT = boardTruncation(exp.result);
+  if (exp.result.length === 5000 && expCount.n === 25 && exp.lines.length === 1
+      && /JPMC partly read \(entry-limit, 5000 of 7118\)/.test(exp.lines[0])
+      && expT?.reason === 'entry-limit' && exp.result.oraclecloudTruncated === true) {
+    pass('oraclecloud.fetch() honours an entry max_pages as a reported sample (entry-limit, 5000 of 7118)');
+  } else {
+    fail(`entry max_pages: ${exp.result.length} jobs in ${expCount.n} requests, warnings ${JSON.stringify(exp.lines)}, t=${JSON.stringify(expT)}`);
+  }
+
+  const mjCount = { n: 0 };
+  const mj = await captureWarn(() => oc.fetch({ name: 'JPMC', careers_url: careers, max_jobs: 450 }, pagedCtx(7118, mjCount)));
+  if (mj.result.length === 450 && mjCount.n === 3 && boardTruncation(mj.result)?.reason === 'entry-limit' && mj.lines.length === 1) {
+    pass('oraclecloud.fetch() honours an entry max_jobs as a reported sample');
+  } else {
+    fail(`entry max_jobs: ${mj.result.length} jobs in ${mjCount.n} requests, ${JSON.stringify(mj.lines)}`);
+  }
+
+  // A max_pages the board ends before is no limit at all: whole board, silent.
   const optCount = { n: 0 };
   const opt = await captureWarn(() => oc.fetch({ name: 'JPMC', careers_url: careers, max_pages: 40 }, pagedCtx(7118, optCount)));
-  if (opt.result.length === 7118 && optCount.n === 36 && opt.lines.length === 0 && !opt.result.oraclecloudTruncated) {
-    pass('oraclecloud.fetch() max_pages above the old 25-page ceiling reads the whole board, with no warning');
+  if (opt.result.length === 7118 && optCount.n === 37 && opt.lines.length === 0 && !opt.result.oraclecloudTruncated) {
+    pass('oraclecloud.fetch() with max_pages beyond the board reads it whole, with no warning');
   } else {
-    fail(`opt-in cap: ${opt.result.length} jobs in ${optCount.n} requests, warnings ${JSON.stringify(opt.lines)}`);
+    fail(`roomy max_pages: ${opt.result.length} jobs in ${optCount.n} requests, warnings ${JSON.stringify(opt.lines)}`);
   }
 
-  const ceilCount = { n: 0 };
-  const ceil = await captureWarn(() => oc.fetch({ name: 'Huge', careers_url: careers, max_pages: 100000 }, pagedCtx(50000, ceilCount)));
-  if (ceilCount.n === mod.HARD_MAX_PAGES && ceil.result.length === mod.HARD_MAX_PAGES * 200
-      && ceil.lines.length === 1 && ceil.lines[0].includes('ceiling')) {
-    pass('oraclecloud.fetch() clamps max_pages to HARD_MAX_PAGES and says the ceiling was hit');
-  } else {
-    fail(`ceiling: ${ceilCount.n} requests, ${ceil.result.length} jobs, warnings ${JSON.stringify(ceil.lines)}`);
-  }
-
-  // Complete boards stay quiet: exact fit at the cap, and a server-filtered row
-  // (Amex 453 of 454) that ends on a short last page.
+  // A max_pages that lands exactly on the last row has not seen the end yet:
+  // it is still a sample, and says so (the old code called it complete).
   const fitCount = { n: 0 };
   const fit = await captureWarn(() => oc.fetch({ name: 'Fit', careers_url: careers, max_pages: 2 }, pagedCtx(400, fitCount)));
-  if (fit.result.length === 400 && fit.lines.length === 0) pass('oraclecloud.fetch() is silent when the cap equals the board exactly');
-  else fail(`exact fit warned or short: ${fit.result.length}, ${JSON.stringify(fit.lines)}`);
-
-  // A short final page that lands on the cap, with a total reported: the board ended, so no warning.
-  const shortCount = { n: 0 };
-  const shortFit = await captureWarn(() => oc.fetch({ name: 'ShortFit', careers_url: careers, max_pages: 2 }, pagedCtx(399, shortCount)));
-  if (shortFit.result.length === 399 && shortCount.n === 2 && shortFit.lines.length === 0 && !shortFit.result.truncated) {
-    pass('oraclecloud.fetch() is silent when a short last page coincides with the cap (399 of 399)');
+  if (fit.result.length === 400 && fitCount.n === 2 && boardTruncation(fit.result)?.reason === 'entry-limit' && fit.lines.length === 1) {
+    pass('oraclecloud.fetch() reports max_pages that stops before the proven end as entry-limit');
   } else {
-    fail(`short page at cap: ${shortFit.result.length} jobs, ${shortCount.n} requests, ${JSON.stringify(shortFit.lines)}`);
+    fail(`exact fit: ${fit.result.length} jobs in ${fitCount.n}, ${JSON.stringify(fit.lines)}`);
   }
 
-  // No reported total: warn when the cap is reached, because nothing says the board ended.
-  const nt = await captureWarn(() => oc.fetch({ name: 'NoTotalCap', careers_url: careers, max_pages: 2 }, {
-    transport: 'http', sleep: async () => {}, fetchText: async () => {},
-    fetchJson: async (url) => {
-      const offset = Number(new URL(url).searchParams.get('offset') || 0);
-      return { items: [{ requisitionList: Array.from({ length: 200 }, (_, i) => ({ Id: String(offset + i), Title: `T${offset + i}` })) }] };
-    },
-  }));
-  if (nt.result.length === 400 && nt.lines.length === 1 && nt.lines[0].includes('total unknown')) {
-    pass('oraclecloud.fetch() warns at the cap when the tenant reports no total');
+  // No reported total and an entry limit: still reported, total unknown.
+  const ntCount = { n: 0 };
+  const nt = await captureWarn(() => oc.fetch({ name: 'NoTotalCap', careers_url: careers, max_pages: 2 }, pagedCtx(5000, ntCount, { reportTotal: false })));
+  const ntT = boardTruncation(nt.result);
+  if (nt.result.length === 400 && nt.lines.length === 1 && /NoTotalCap partly read \(entry-limit, 400 read\)/.test(nt.lines[0]) && ntT?.total === undefined) {
+    pass('oraclecloud.fetch() reports an entry limit on a tenant with no total, total unknown');
   } else {
-    fail(`no-total cap: ${nt.result.length} jobs, ${JSON.stringify(nt.lines)}`);
+    fail(`no-total limit: ${nt.result.length} jobs, ${JSON.stringify(nt.lines)}, t=${JSON.stringify(ntT)}`);
+  }
+
+  // A page that keeps failing mid-walk is retried (3 retries: 4 attempts at
+  // that offset), then the walk keeps the pages already read, reported partly
+  // read — never a silently short board, and never thrown away
+  // (PRRT_kwDOR50T8s7FbTD7, PRRT_kwDOR50T8s7FbWKz).
+  {
+    const base = pagedCtx(7118, { n: 0 });
+    const offsets = [];
+    const down = await captureWarn(() => oc.fetch({ name: 'Down', careers_url: careers }, {
+      ...base,
+      fetchJson: async (url) => {
+        const offset = new URL(url).searchParams.get('offset');
+        offsets.push(offset);
+        if (offset === '400') throw Object.assign(new Error('HTTP 503'), { status: 503 });
+        return base.fetchJson(url);
+      },
+    }));
+    const t = boardTruncation(down.result);
+    const at400 = offsets.filter((o) => o === '400').length;
+    if (down.result.length === 400 && t?.reason === 'fetch-error' && at400 === 4 && /Down partly read \(fetch-error/.test(down.lines.join('\n'))) {
+      pass('oraclecloud.fetch() retries a failing mid-walk page 4 times, then keeps the pages read, reported partial');
+    } else {
+      fail(`mid-walk failure: ${down.result.length} jobs, t=${JSON.stringify(t)}, attempts at 400=${at400}`);
+    }
+  }
+
+  // A later page whose envelope has no requisitionList is a failed page, not
+  // the board's end (PRRT_kwDOR50T8s7FbTDv).
+  {
+    const base = pagedCtx(7118, { n: 0 });
+    const bad = await captureWarn(() => oc.fetch({ name: 'Bad', careers_url: careers }, {
+      ...base,
+      fetchJson: async (url) => (new URL(url).searchParams.get('offset') === '200' ? { items: [{}] } : base.fetchJson(url)),
+    }));
+    if (bad.result.length === 200 && boardTruncation(bad.result)?.reason === 'malformed-page') pass('oraclecloud.fetch() reports a malformed later envelope as a failed page (partial)');
+    else fail(`malformed envelope: ${bad.result.length} jobs, t=${JSON.stringify(boardTruncation(bad.result))}`);
+  }
+
+  // A total reported on the first page only: a later short page is still not
+  // the end (PRRT_kwDOR50T8s7FbTD1). Pages of 200, 199, 54.
+  {
+    const sizes = { 0: 200, 200: 199, 400: 54 };
+    let calls = 0;
+    const once = await captureWarn(() => oc.fetch({ name: 'Once', careers_url: careers }, {
+      transport: 'http', sleep: async () => {}, fetchText: async () => {},
+      fetchJson: async (url) => {
+        calls++;
+        const offset = Number(new URL(url).searchParams.get('offset') || 0);
+        const n = sizes[offset] ?? 0;
+        const list = Array.from({ length: n }, (_, i) => ({ Id: `o${offset + i}`, Title: `J${offset + i}` }));
+        return { items: [offset === 0 ? { TotalJobsCount: 454, requisitionList: list } : { requisitionList: list }] };
+      },
+    }));
+    if (once.result.length === 453 && calls === 4 && !boardTruncation(once.result)) pass('oraclecloud.fetch() remembers a total reported earlier in the walk: a short later page is not the end');
+    else fail(`total once: ${once.result.length} jobs, ${calls} calls`);
   }
 
   // A health probe asks for one page via ctx.maxPages: honoured, and not reported as truncation.
   const probeCount = { n: 0 };
   const probeRun = await captureWarn(() => oc.fetch({ name: 'Probe', careers_url: careers }, { ...pagedCtx(7118, probeCount), maxPages: 1 }));
-  if (probeCount.n === 1 && probeRun.result.length === 200 && probeRun.lines.length === 0 && !probeRun.result.oraclecloudTruncated) {
+  if (probeCount.n === 1 && probeRun.result.length === 200 && probeRun.lines.length === 0 && !boardTruncation(probeRun.result)) {
     pass('oraclecloud.fetch() honours ctx.maxPages (health probe) and stays silent about that stop');
   } else {
     fail(`probe cap: ${probeCount.n} requests, ${probeRun.result.length} jobs, warnings ${JSON.stringify(probeRun.lines)}`);
   }
 
-  // Entry cap equal to the probe cap: still a probe stop, still silent.
+  // Entry limit equal to the probe bound: still a probe stop, still silent.
   const eqCount = { n: 0 };
   const eq = await captureWarn(() => oc.fetch({ name: 'Eq', careers_url: careers, max_pages: 1 }, { ...pagedCtx(7118, eqCount), maxPages: 1 }));
   if (eqCount.n === 1 && eq.lines.length === 0 && !eq.result.oraclecloudTruncated) {
-    pass('oraclecloud.fetch() is silent when max_pages equals the probe cap');
+    pass('oraclecloud.fetch() is silent when max_pages equals the probe bound');
   } else {
-    fail(`equal caps warned: ${JSON.stringify(eq.lines)}`);
-  }
-
-  if (mod.resolveMaxPages({}) === 25 && mod.resolveMaxPages({ max_pages: 0 }) === 25 && mod.resolveMaxPages({ max_pages: 'x' }) === 25
-      && mod.resolveMaxPages({ max_pages: 60 }) === 60 && mod.resolveMaxPages({ max_pages: 9999 }) === mod.HARD_MAX_PAGES) {
-    pass('oraclecloud.resolveMaxPages() defaults to 25, honours a positive integer, caps at HARD_MAX_PAGES');
-  } else {
-    fail('resolveMaxPages mapping wrong');
+    fail(`equal bounds warned: ${JSON.stringify(eq.lines)}`);
   }
 
   // ── oracle_host: an exact, opt-in branded host (Dell) ──────────────

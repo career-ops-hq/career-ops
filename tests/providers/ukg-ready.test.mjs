@@ -169,18 +169,18 @@ test('a source that ignores the page number cannot loop the walk', async () => {
   assert.equal(boardTruncation(jobs)?.reason, 'repeated-page', 'a repeated page is a partial result');
 });
 
-test('the provider page ceiling stops a board that always claims more, and says so', async () => {
-  const endless = (url) => page(rowsFrom(Number(offsetOf(url)) * 1000, 100), 999999);
-  const { ctx, calls } = ctxWith(endless);
+test('a board past the old 20-page default is read whole; an entry max_pages is a reported sample', async () => {
+  const big = ctxWith((url) => page(rowsFrom(Number(offsetOf(url)) * 1000, Number(offsetOf(url)) > 30 ? 0 : 100), 3000));
+  const whole = await ukg.fetch(ENTRY, big.ctx);
+  assert.equal(whole.length, 3000);
+  assert.equal(boardTruncation(whole), null);
+
+  const { ctx, calls } = ctxWith((url) => page(rowsFrom(Number(offsetOf(url)) * 1000, 100), 999999));
   const { result: jobs, lines } = await captureErrors(() => ukg.fetch({ ...ENTRY, max_pages: 3 }, ctx));
   assert.equal(calls.length, 3);
   assert.equal(jobs.length, 300);
-  assert.equal(boardTruncation(jobs)?.reason, 'page-cap');
-  assert.ok(lines.some((l) => /raise max_pages/.test(l)));
-
-  const capped = ctxWith(endless);
-  await captureErrors(() => ukg.fetch({ ...ENTRY, max_pages: 100000 }, capped.ctx));
-  assert.equal(capped.calls.length, 100, 'max_pages is clamped to the hard cap');
+  assert.equal(boardTruncation(jobs)?.reason, 'entry-limit');
+  assert.ok(lines.some((l) => /partly read \(entry-limit/.test(l)));
 });
 
 test('a failure on a later page keeps the earlier pages, marks the board partial, and does not blame max_pages', async () => {

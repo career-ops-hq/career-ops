@@ -78,36 +78,78 @@ await check('Himalayas health probe does not retry a status-less failure', async
   assert.equal(calls, 1);
 });
 
-await check('Himalayas enforces the configured page budget and its absolute ceiling', async () => {
+await check('Himalayas has no page cap: a 6,000-posting feed (300 cursors, 6x the old 50-page ceiling) is read whole', async () => {
+  // The old walk stopped at 10 pages by default and 50 at most.
   const originalError = console.error;
   const warnings = [];
   console.error = (message) => { warnings.push(message); };
   try {
-    for (const [max_pages, expectedCalls] of [[2, 2], [1000, 50]]) {
-      let calls = 0;
-      const jobs = await himalayas.fetch({ ...entry, max_pages }, {
-        sleep: async () => {},
-        fetchJson: async () => { calls++; return { jobs: [job(calls)], nextCursor: `page-${calls}` }; },
-      });
-      assert.equal(calls, expectedCalls);
-      assert.equal(jobs.length, expectedCalls);
-      // The warned cut is also marked, so scan.mjs logs the board partial, not reachable.
-      assert.deepEqual(jobs.truncated, { fetched: expectedCalls, reason: 'page-cap' });
-    }
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0], /truncated/);
+    const TOTAL = 6000;
+    let calls = 0;
+    const jobs = await himalayas.fetch(entry, {
+      sleep: async () => {},
+      fetchJson: async (url) => {
+        calls++;
+        const page = Number(new URL(url).searchParams.get('cursor') ?? 0);
+        const rows = Array.from({ length: 20 }, (_, i) => job(page * 20 + i));
+        return (page + 1) * 20 < TOTAL ? { jobs: rows, nextCursor: String(page + 1) } : { jobs: rows };
+      },
+    });
+    assert.equal(jobs.length, TOTAL);
+    assert.equal(new Set(jobs.map((j) => j.url)).size, TOTAL);
+    assert.equal(calls, TOTAL / 20);
+    assert.equal(jobs.truncated, undefined);
+    assert.deepEqual(warnings, []);
   } finally {
     console.error = originalError;
   }
 });
 
+await check('Himalayas reports an entry max_pages as a partial read (entry-limit), never silently', async () => {
+  const originalError = console.error;
+  const warnings = [];
+  console.error = (message) => { warnings.push(message); };
+  try {
+    let calls = 0;
+    const jobs = await himalayas.fetch({ ...entry, max_pages: 2 }, {
+      sleep: async () => {},
+      fetchJson: async () => { calls++; return { jobs: [job(calls)], nextCursor: `page-${calls}` }; },
+    });
+    assert.equal(calls, 2);
+    assert.equal(jobs.length, 2);
+    assert.deepEqual(jobs.truncated, { fetched: 2, reason: 'entry-limit' });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Fixture partly read \(entry-limit/);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+// A later page that fails keeps the pages already read, marked partial
+// (fetch-error), and says so on stderr; it is never a silent whole board and
+// never a lost board.
+async function partialRead(ctx, config = entry) {
+  const originalError = console.error;
+  const warnings = [];
+  console.error = (message) => { warnings.push(message); };
+  try {
+    const jobs = await himalayas.fetch(config, ctx);
+    return { jobs, warnings };
+  } finally {
+    console.error = originalError;
+  }
+}
+
 await check('Himalayas rejects repeated cursor cycles before repeating a page', async () => {
   let calls = 0;
-  await assert.rejects(himalayas.fetch(entry, {
+  const { jobs, warnings } = await partialRead({
     sleep: async () => {},
     fetchJson: async () => { calls++; return { jobs: [job(calls)], nextCursor: 'same' }; },
-  }), /repeated cursor/);
+  });
   assert.equal(calls, 2);
+  assert.deepEqual(jobs.map(({ title }) => title), ['Engineer 1']);
+  assert.equal(jobs.truncated?.reason, 'fetch-error');
+  assert.equal(warnings.length, 1);
 });
 
 await check('Himalayas rejects a malformed continuation token', async () => {
@@ -118,10 +160,12 @@ await check('Himalayas rejects a malformed continuation token', async () => {
 
 await check('Himalayas still rejects malformed later pages', async () => {
   let calls = 0;
-  await assert.rejects(himalayas.fetch(entry, {
+  const { jobs } = await partialRead({
     sleep: async () => {},
     fetchJson: async () => ++calls === 1 ? { jobs: [job(1)], nextCursor: 'second' } : { error: 'broken' },
-  }), /unexpected API response/);
+  });
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs.truncated?.reason, 'fetch-error', 'a malformed later page is a failed page, never the end of the board');
 });
 
 for (const status of [429, 503, undefined]) {
@@ -149,18 +193,69 @@ for (const status of [429, 503, undefined]) {
 }
 
 for (const [status, attempts] of [[404, 1], [503, 3]]) {
-  await check(`Himalayas surfaces a later-page HTTP ${status} after ${attempts} attempt(s)`, async () => {
+  await check(`Himalayas keeps page 1 when a later page fails HTTP ${status} after ${attempts} attempt(s), reported partial`, async () => {
     let calls = 0;
     const error = Object.assign(new Error('page unavailable'), { status });
-    await assert.rejects(himalayas.fetch(entry, {
+    const { jobs, warnings } = await partialRead({
       sleep: async () => {},
       fetchJson: async () => {
         if (++calls === 1) return { jobs: [job(1)], nextCursor: 'second' };
         throw error;
       },
-    }), (actual) => actual === error && actual.status === status && actual.attempts === attempts);
+    });
     assert.equal(calls, 1 + attempts);
+    assert.deepEqual(jobs.map(({ title }) => title), ['Engineer 1']);
+    assert.equal(jobs.truncated?.reason, 'fetch-error');
+    assert.match(warnings[0] ?? '', /Fixture partly read \(fetch-error/);
   });
 }
+
+await check('Himalayas search keeps the pages already read when a later page fails, reported partial', async () => {
+  const urls = [];
+  const { jobs, warnings } = await partialRead({
+    sleep: async () => {},
+    fetchJson: async (url) => {
+      urls.push(new URL(url));
+      if (urls.length === 1) return { jobs: Array.from({ length: 20 }, (_, i) => job(i + 1)), totalCount: 60 };
+      throw Object.assign(new Error('page unavailable'), { status: 404 });
+    },
+  }, { ...entry, q: 'engineer' });
+  assert.deepEqual(urls.map((u) => [u.pathname, u.searchParams.get('page')]), [['/jobs/api/search', null], ['/jobs/api/search', '2']]);
+  assert.equal(jobs.length, 20);
+  assert.equal(jobs.truncated?.reason, 'fetch-error');
+  assert.match(warnings.join('\n'), /Fixture partly read \(fetch-error/);
+});
+
+await check('Himalayas follows a nextCursor carried by an empty page instead of ending the feed there', async () => {
+  let calls = 0;
+  const jobs = await himalayas.fetch(entry, {
+    sleep: async () => {},
+    fetchJson: async () => {
+      calls++;
+      if (calls === 1) return { jobs: [job(1)], nextCursor: 'two' };
+      if (calls === 2) return { jobs: [], nextCursor: 'three' };
+      return { jobs: [job(3)] };
+    },
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(jobs.map(({ title }) => title), ['Engineer 1', 'Engineer 3']);
+  assert.equal(jobs.truncated, undefined);
+});
+
+await check('Himalayas tracks progress by guid: jobs sharing one applicationLink do not end the walk', async () => {
+  let calls = 0;
+  const shared = (id) => ({ title: `Engineer ${id}`, applicationLink: 'https://apply.example.com/shared', guid: `https://himalayas.app/companies/fixture/jobs/${id}` });
+  const jobs = await himalayas.fetch(entry, {
+    sleep: async () => {},
+    fetchJson: async () => {
+      calls++;
+      if (calls === 1) return { jobs: [shared(1)], nextCursor: 'two' };
+      if (calls === 2) return { jobs: [shared(2)], nextCursor: 'three' };
+      return { jobs: [shared(3)] };
+    },
+  });
+  assert.equal(calls, 3, 'every page of new guids is read');
+  assert.equal(jobs.truncated, undefined);
+});
 
 if (results().failed) process.exitCode = 1;

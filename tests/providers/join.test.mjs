@@ -2,6 +2,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join as joinPath } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — join (join.com __NEXT_DATA__ company id + publicJobs GraphQL)');
 try {
@@ -239,51 +240,68 @@ try {
   // so a health check never walks a tenant's full multi-page board.
   const cappedCtx = makeCtx(({ paginationPage }) => gqlPage([job(paginationPage.page)], 2), { maxPages: 1 });
   const cappedJobs = await joinProvider.fetch(entry, cappedCtx);
-  if (cappedCtx.jsonCalls.length === 1 && cappedJobs.length === 1 && cappedJobs.joinTruncated === undefined) {
+  if (cappedCtx.jsonCalls.length === 1 && cappedJobs.length === 1 && !boardTruncation(cappedJobs)) {
     pass('join.fetch() honors ctx.maxPages and stops after the first page, without a truncation tag');
   } else {
-    fail(`join.fetch() ctx.maxPages wrong: calls=${cappedCtx.jsonCalls.length}, jobs=${cappedJobs.length}, tag=${cappedJobs.joinTruncated}`);
+    fail(`join.fetch() ctx.maxPages wrong: calls=${cappedCtx.jsonCalls.length}, jobs=${cappedJobs.length}, truncated=${JSON.stringify(cappedJobs.truncated)}`);
   }
 
-  // fetch() — DEFAULT_MAX_PAGES caps pagination even when the reported
-  // pageInfo.pageCount is far higher, and warns about it. Applies regardless
-  // of ctx.maxPages (unset here), unlike the health-check cap.
-  const bigBoardCtx = makeCtx(({ paginationPage }) => gqlPage([job(paginationPage.page)], 9999));
-  const bigBoardWarnings = [];
-  const realConsoleError = console.error;
-  console.error = (...args) => bigBoardWarnings.push(args.join(' '));
-  let bigBoardJobs;
-  try {
-    bigBoardJobs = await joinProvider.fetch(entry, bigBoardCtx);
-  } finally {
-    console.error = realConsoleError;
+  // fetch() — no page cap (old default 50, hard cap 200): a 25,042-job board at
+  // 100 per page (251 pages) is read whole, ending on the short last page that
+  // pageCount agrees is the last.
+  {
+    const N = 25042;
+    const PER = 100;
+    const pages = Math.ceil(N / PER);
+    const bigCtx = makeCtx(({ paginationPage }) => {
+      const from = (paginationPage.page - 1) * PER;
+      const rows = [];
+      for (let i = from; i < Math.min(from + PER, N); i++) rows.push(job(i + 1));
+      return gqlPage(rows, pages);
+    });
+    const warnings = [];
+    const realConsoleError = console.error;
+    console.error = (...args) => warnings.push(args.join(' '));
+    let bigJobs;
+    try { bigJobs = await joinProvider.fetch(entry, bigCtx); } finally { console.error = realConsoleError; }
+    if (bigJobs.length === N && new Set(bigJobs.map((j) => j.url)).size === N && bigCtx.jsonCalls.length === pages
+        && warnings.length === 0 && !boardTruncation(bigJobs)) {
+      pass(`join.fetch() reads a ${N}-job board whole in ${pages} requests, no truncation`);
+    } else {
+      fail(`join.fetch() big board: ${bigJobs?.length} jobs, ${bigCtx.jsonCalls.length} calls, warnings ${JSON.stringify(warnings)}`);
+    }
   }
-  if (bigBoardCtx.jsonCalls.length === 50 && bigBoardJobs.length === 50) {
-    pass('join.fetch() caps pagination at DEFAULT_MAX_PAGES=50 even when pageInfo.pageCount reports far more');
-  } else {
-    fail(`join.fetch() DEFAULT_MAX_PAGES cap wrong: calls=${bigBoardCtx.jsonCalls.length}, jobs=${bigBoardJobs?.length}`);
-  }
-  if (bigBoardWarnings.some((w) => w.includes('truncated at max_pages=50'))) {
-    pass('join.fetch() warns when DEFAULT_MAX_PAGES truncates the board');
-  } else {
-    fail(`join.fetch() truncation warning missing; captured = ${JSON.stringify(bigBoardWarnings)}`);
-  }
-  if (bigBoardJobs.joinTruncated === true) pass('join.fetch() tags a cap-truncated board joinTruncated');
-  else fail(`join cap-truncated board should carry joinTruncated, got ${bigBoardJobs.joinTruncated}`);
 
-  // fetch() — a board that ends exactly at the cap is complete, not truncated.
+  // fetch() — pageCount alone does not end the walk: a full last page is
+  // followed by one more request, whose empty page ends it.
+  {
+    const fullCtx = makeCtx(({ paginationPage }) => gqlPage(paginationPage.page <= 2 ? Array.from({ length: 100 }, (_, i) => job(paginationPage.page * 1000 + i)) : [], 2));
+    const fullJobs = await joinProvider.fetch(entry, fullCtx);
+    if (fullJobs.length === 200 && fullCtx.jsonCalls.length === 3 && !boardTruncation(fullJobs)) {
+      pass('join.fetch() reads past a pageCount its last full page met, ending on the empty page');
+    } else {
+      fail(`join.fetch() full last page: ${fullJobs.length} jobs, ${fullCtx.jsonCalls.length} calls`);
+    }
+  }
+
+  // fetch() — a board that ends exactly at an entry max_pages is complete, not truncated.
   const exactCtx = makeCtx(({ paginationPage }) => gqlPage([job(paginationPage.page)], 3));
   const exactJobs = await joinProvider.fetch({ ...entry, max_pages: 3 }, exactCtx);
-  if (exactJobs.length === 3 && exactJobs.joinTruncated === undefined) pass('join.fetch() does not tag a board whose pageCount equals the cap');
-  else fail(`join.fetch() exact-cap board wrong: jobs=${exactJobs.length}, tag=${exactJobs.joinTruncated}`);
+  if (exactJobs.length === 3 && !boardTruncation(exactJobs)) pass('join.fetch() does not mark a board whose last page is the max_pages page');
+  else fail(`join.fetch() exact-cap board wrong: jobs=${exactJobs.length}, truncated=${JSON.stringify(exactJobs.truncated)}`);
 
-  // fetch() — entry.max_pages overrides the default, clamped at MAX_PAGES_CAP.
+  // fetch() — an entry max_pages is an explicit sample, reported as entry-limit.
   const overrideCtx = makeCtx(({ paginationPage }) => gqlPage([job(paginationPage.page)], 9999));
-  const overrideJobs = await joinProvider.fetch({ ...entry, max_pages: 3 }, overrideCtx);
-  if (overrideCtx.jsonCalls.length === 3 && overrideJobs.length === 3) {
-    pass('join.fetch() honors entry.max_pages as an override on the default cap');
+  const overrideWarnings = [];
+  const realConsoleError2 = console.error;
+  console.error = (...args) => overrideWarnings.push(args.join(' '));
+  let overrideJobs;
+  try { overrideJobs = await joinProvider.fetch({ ...entry, max_pages: 3 }, overrideCtx); } finally { console.error = realConsoleError2; }
+  if (overrideCtx.jsonCalls.length === 3 && overrideJobs.length === 3 && boardTruncation(overrideJobs)?.reason === 'entry-limit'
+      && overrideWarnings.some((w) => w.includes('max_pages'))) {
+    pass('join.fetch() honors entry.max_pages as a reported entry-limit sample');
   } else {
-    fail(`join.fetch() entry.max_pages override wrong: calls=${overrideCtx.jsonCalls.length}, jobs=${overrideJobs?.length}`);
+    fail(`join.fetch() entry.max_pages wrong: calls=${overrideCtx.jsonCalls.length}, jobs=${overrideJobs?.length}, truncated=${JSON.stringify(overrideJobs?.truncated)}`);
   }
 
   // fetch() — the publicJobs rate-limit error (an HTTP 200 with a GraphQL
@@ -339,8 +357,9 @@ try {
   if (badLocations.length === 0) pass('join.formatLocation() labels on-site, hybrid and remote postings like the careers page');
   else fail(`join.formatLocation() wrong: ${JSON.stringify(badLocations)}`);
 
-  // fetch() — a later page that fails after every retry fails the board, and
-  // the "raise max_pages" warning stays silent (it is for the page cap only).
+  // fetch() — a later page that fails after every retry keeps the pages already
+  // read, reported partial (fetch-error), so a cut board never reads as postings
+  // that closed; the "raise max_pages" advice stays silent (it is for the cap only).
   const brokenPage2Ctx = makeCtx(({ paginationPage }) => {
     if (paginationPage.page === 1) return gqlPage([job(1)], 3);
     throw Object.assign(new Error('HTTP 503'), { status: 503 });
@@ -348,18 +367,30 @@ try {
   const page2Warnings = [];
   const consoleErrorBefore = console.error;
   console.error = (...args) => page2Warnings.push(args.join(' '));
-  let page2Error = null;
+  let page2Jobs = null;
   try {
-    await joinProvider.fetch(entry, brokenPage2Ctx);
+    page2Jobs = await joinProvider.fetch(entry, brokenPage2Ctx);
   } catch (err) {
-    page2Error = err;
+    page2Jobs = err;
   } finally {
     console.error = consoleErrorBefore;
   }
-  if (page2Error?.status === 503 && brokenPage2Ctx.jsonCalls.length === 7 && !page2Warnings.some(w => w.includes('max_pages'))) {
-    pass('join.fetch() fails the board when page 2 still fails after the retries, without the max_pages warning');
+  if (Array.isArray(page2Jobs) && page2Jobs.length === 1 && page2Jobs.truncated?.reason === 'fetch-error'
+      && brokenPage2Ctx.jsonCalls.length === 7 && !page2Warnings.some(w => /max_pages/i.test(w) && /raise/i.test(w))) {
+    pass('join.fetch() keeps page 1, reported partial, when page 2 still fails after its own retries (not retried again)');
   } else {
-    fail(`join.fetch() page-2 failure wrong: error=${page2Error?.message}, calls=${brokenPage2Ctx.jsonCalls.length}, warnings=${JSON.stringify(page2Warnings)}`);
+    fail(`join.fetch() page-2 failure wrong: result=${page2Jobs instanceof Error ? page2Jobs.message : JSON.stringify(page2Jobs?.truncated)}, calls=${brokenPage2Ctx.jsonCalls.length}, warnings=${JSON.stringify(page2Warnings)}`);
+  }
+
+  // fetch() — a blank-title row is dropped before output dedup, so it cannot
+  // shadow a valid row with the same id later on the board.
+  {
+    const shadowCtx = makeCtx(({ paginationPage }) => (paginationPage.page === 1
+      ? gqlPage([job(7, '   ')], 2)
+      : gqlPage([job(7, 'Real Title')], 2)));
+    const shadowJobs = await joinProvider.fetch(entry, shadowCtx);
+    if (shadowJobs.length === 1 && shadowJobs[0].title === 'Real Title') pass('join.fetch() keeps a valid row whose id an earlier malformed row carried');
+    else fail(`join.fetch() malformed row shadowed a valid one: ${JSON.stringify(shadowJobs)}`);
   }
 
   // fetch() — under the health probe a ctx.fetch* rejection propagates unwrapped.
@@ -390,19 +421,29 @@ try {
   await expectThrow('publicJobs returns any other GraphQL error', () =>
     joinProvider.fetch(entry, makeCtx(() => ({ errors: [{ message: 'Server error' }], data: { publicJobs: null } }))));
   await expectThrow('publicJobs items is not an array on the first page', () => joinProvider.fetch(entry, makeCtx(() => gqlPage({ not: 'an array' }))));
-  await expectThrow('publicJobs items is not an array on a later page', () =>
+  // A broken envelope on a LATER page is a failed page: page 1 is kept, and the
+  // board is reported partial, never complete.
+  const expectPartial = async (label, run) => {
+    const before = console.error;
+    console.error = () => {};
+    let got;
+    try { got = await run(); } catch (err) { got = err; } finally { console.error = before; }
+    if (Array.isArray(got) && got.length === 1 && got.truncated?.reason === 'fetch-error') pass(`join.fetch() reports a partial read when ${label}`);
+    else fail(`join.fetch() should report a partial read when ${label}, got ${got instanceof Error ? got.message : JSON.stringify(got?.truncated)}`);
+  };
+  await expectPartial('publicJobs items is not an array on a later page', () =>
     joinProvider.fetch(entry, makeCtx(({ paginationPage }) => (paginationPage.page === 1 ? gqlPage([job(1)], 2) : gqlPage(null, 2)))));
   await expectThrow('publicJobs has no pageInfo', () =>
     joinProvider.fetch(entry, makeCtx(() => ({ data: { publicJobs: { items: [job(1)] } } }))));
   await expectThrow('pageInfo.pageCount is not a non-negative integer', () =>
     joinProvider.fetch(entry, makeCtx(() => ({ data: { publicJobs: { items: [job(1)], pageInfo: { pageCount: '2' } } } }))));
-  await expectThrow('a later page has no pageInfo.pageCount', () =>
+  await expectPartial('a later page has no pageInfo.pageCount', () =>
     joinProvider.fetch(entry, makeCtx(({ paginationPage }) => (paginationPage.page === 1
       ? gqlPage([job(1)], 2)
       : { data: { publicJobs: { items: [job(2)], pageInfo: {} } } }))));
   await expectThrow('a page with jobs reports pageInfo.pageCount 0', () =>
     joinProvider.fetch(entry, makeCtx(() => gqlPage([job(1)], 0))));
-  await expectThrow('a later page with jobs reports a pageCount below its own number', () =>
+  await expectPartial('a later page with jobs reports a pageCount below its own number', () =>
     joinProvider.fetch(entry, makeCtx(({ paginationPage }) => (paginationPage.page === 1
       ? gqlPage([job(1)], 2)
       : gqlPage([job(2)], 1)))));

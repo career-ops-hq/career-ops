@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { paginate, reportWalks, scalarId, fieldId } from './_paginate.mjs';
 
 // 4 Day Week provider — board-wide aggregator of 4-day-week / reduced-hours
 // roles. Public, zero-auth JSON API: https://4dayweek.io/api/v2/jobs
@@ -16,8 +17,10 @@
 // page; the /jobs and /remote-jobs paths soft-404 to the listing). The URL is
 // built from the slug, the only variable part, constrained to a safe token.
 //
-// Paginated 25/page via ?page=N; bounded by max_pages (default 3, cap 50) and
-// the has_more flag. Expired postings (is_expired) are dropped.
+// Paginated 25/page via ?page=N. The walk ends only on proof the board is done
+// (providers/_paginate.mjs): has_more:false, a short page, an empty page, or a
+// page of already-seen slugs. An entry max_pages is an explicit, reported
+// sample. Expired postings (is_expired) are dropped.
 //
 // Wire in via a `job_boards:` entry with `provider: 4dayweek`.
 
@@ -25,8 +28,6 @@ const FEED_BASE = 'https://4dayweek.io/api/v2/jobs';
 const TRUSTED_HOST = '4dayweek.io';
 const JOB_BASE = `https://${TRUSTED_HOST}/job`;
 const PER_PAGE = 25;
-const DEFAULT_MAX_PAGES = 3;
-const MAX_PAGES_CAP = 50;
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 
 function detectFourDayEntry(entry) {
@@ -61,13 +62,6 @@ function assertFourDayUrl(url) {
     throw new Error(`4dayweek: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
   }
   return url;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 // NaN-safe: `posted_at` is an ISO string, a legacy `posted` is epoch SECONDS;
@@ -143,11 +137,10 @@ export default {
 
   async fetch(entry, ctx) {
     assertFourDayUrl(FEED_BASE);
-    const maxPages = resolveMaxPages(entry);
     const fallbackCompany = entry?.name;
-    const out = [];
 
-    for (let page = 1; page <= maxPages; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const url = `${FEED_BASE}?page=${page}`;
       // redirect:'error' prevents SSRF via server-side redirects
       const json = await ctx.fetchJson(url, { redirect: 'error' });
@@ -156,13 +149,22 @@ export default {
           `4dayweek: unexpected API response on page ${page} — expected { data: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
+      const items = [];
       for (const j of json.data) {
         const normalized = normalize4dwJob(j, fallbackCompany);
-        if (normalized) out.push(normalized);
+        if (normalized) items.push(normalized);
       }
-      if (json.has_more === false) break; // last page per the API flag
-      if (json.data.length < PER_PAGE) break; // short page → last page
-    }
-    return out;
+      // Last page per the API flag, or a short page.
+      const last = json.has_more === false || json.data.length < PER_PAGE;
+      // rows: every row the API returned (expired / slug-less rows are dropped
+      // from items but still prove the page was new).
+      return { rows: json.data, items, next: last ? null : page + 1, total: Number.isFinite(json.total) ? json.total : null };
+    };
+
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (j) => fieldId(j, 'id', 'slug'),
+    });
+    return reportWalks(walk.items, '4dayweek', entry?.name, [walk.truncated]);
   },
 };

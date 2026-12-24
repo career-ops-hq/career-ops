@@ -51,19 +51,19 @@ import { safeEncodeURIComponent } from './_safe-url.mjs';
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const ADP_HOST = 'workforcenow.adp.com';
 const API_BASE = `https://${ADP_HOST}/mascsr/default/careercenter/public/events/staffing/v1`;
 
 const PAGE_SIZE = 20; // ADP's fixed page size; $skip advances by rows actually returned, not this constant.
 
-// Safety cap on pagination, independent of what the API reports as
-// meta.totalNumber — a tampered/misbehaving response must not turn one
-// portals.yml line into an unbounded request loop (ADDING_A_PROVIDER.md,
-// "Absolute page ceiling"). Override with max_pages on the entry for a
-// tenant that genuinely has more postings than this covers.
-const DEFAULT_MAX_PAGES = 100; // 100 * 20 = 2000 postings
-const MAX_PAGES_CAP = 1500; // hard ceiling even for an explicit override
+// The walk ends only on proof the board is done (providers/_paginate.mjs): a
+// short or empty page, or a page of ids already seen (a response that never
+// advances $skip). meta.totalNumber is never an end rule. A misbehaving
+// response that keeps returning new ids is stopped by the helper's safety
+// ceiling and reported, never by a fixed page count. An entry `max_pages` is
+// an explicit sample, reported as a partial read.
 
 // Retry policy for transient page/detail failures (429, 5xx, timeouts/aborts).
 // Rate limiting was "observed empirically but not fully characterized" per
@@ -369,13 +369,6 @@ function parseAdpConfig(entry) {
   };
 }
 
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
 /** @type {Provider} */
 export default {
   id: 'adp-workforcenow',
@@ -391,27 +384,8 @@ export default {
     const { cid, ccId, lang } = tenant;
     const cfg = { cid, ccId, companyName: entry.name };
 
-    const maxPages = resolveMaxPages(entry);
-    // verify-portals' liveness probe sets ctx.maxPages — cooperate the same
-    // way workday.mjs/smartrecruiters.mjs do, so the probe costs one request.
-    const ctxCap = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const pageLimit = Math.min(maxPages, ctxCap);
-
-    const jobs = [];
-    const seen = new Set();
-    let skip = 1; // ADP's $skip is one-based.
-    let total = null;
-    // True only when the walk stopped because it ran out of page budget with
-    // known postings still unreached — the difference between "this is the
-    // whole board" and "this is as much of it as the cap allowed" (never set
-    // while ctxCap is finite: a probe's single-page cap is expected, not an
-    // incomplete-board condition). Tracked unconditionally, independent of
-    // whether meta.totalNumber was ever present, so a tenant that omits it
-    // still gets a truncation signal instead of a silent partial board.
-    let cappedIncomplete = false;
-
-    for (let page = 0; page < pageLimit; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} skip ADP's one-based $skip */
+    const fetchPage = async (skip) => {
       const listUrl = assertAdpUrl(buildListUrl(cid, ccId, skip, lang));
       const json = await fetchJsonWithRetry(ctx, listUrl, { redirect: 'error' }, RETRY_POLICY);
 
@@ -423,49 +397,27 @@ export default {
         throw new Error(`adp-workforcenow: unrecognized job-requisitions response for ${entry.name} — keys: ${Object.keys(json).join(', ') || '(none)'}`);
       }
 
-      const { jobs: pageJobs, total: pageTotal, raw } = parseListPage(json, cfg);
-      if (pageTotal !== null) total = pageTotal;
+      const { jobs: pageJobs, total, raw } = parseListPage(json, cfg);
+      // $skip advances by rows actually returned, never PAGE_SIZE; a short
+      // page (fewer rows than PAGE_SIZE) is the board's own end.
+      // Progress counts every row the page returned (rows), usable or not, so
+      // a page of unusable rows is not read as the end.
+      return { rows: raw, items: pageJobs, next: raw.length < PAGE_SIZE ? null : skip + raw.length, total };
+    };
 
-      // An empty page — whether "no rows at all" or "every row on this page
-      // was unusable" — is the pagination stop condition either way; a
-      // response that never advances would otherwise loop until pageLimit.
-      if (raw.length === 0) break;
-
-      let fresh = 0;
-      for (const job of pageJobs) {
-        const { _itemId, ...clean } = /** @type {any} */ (job);
-        if (seen.has(_itemId)) continue;
-        seen.add(_itemId);
-        fresh++;
-        jobs.push(Object.assign(clean, { _itemId }));
-      }
-      // No new ids this page → server ignored $skip (or we've looped). Stop,
-      // same guard bamboohr/csod/successfactors all use.
-      if (fresh === 0) break;
-
-      skip += raw.length; // advance by rows actually returned, never PAGE_SIZE
-      // This was the last iteration the for-loop will run — if the board
-      // still has more (or an unknown amount, when meta.totalNumber was
-      // never present) left, the cap truncated it. A short page (fewer rows
-      // than PAGE_SIZE) is itself evidence the board ended naturally here —
-      // without that guard, a tenant with no meta.totalNumber whose last
-      // reachable page just happens to be short would be wrongly tagged
-      // truncated even though there was nothing left to fetch.
-      if (raw.length < PAGE_SIZE) break;
-      if (page === pageLimit - 1) cappedIncomplete = true;
-    }
-
-    const truncated = cappedIncomplete && ctxCap === Infinity;
-    if (truncated) {
-      const jobsSummary = `${jobs.length}${total !== null ? ` of ${total}` : ''} jobs`;
-      console.error(`⚠️  adp-workforcenow: ${entry.name} truncated at max_pages=${maxPages} (${jobsSummary}) — raise max_pages on this entry for more`);
-    }
+    // verify-portals' liveness probe sets ctx.maxPages (paginate() reads it),
+    // so the probe costs one request.
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => /** @type {any} */ (job)._itemId, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (/** @type {any} */ row) => (typeof row?.itemID === 'string' ? row.itemID.trim() : null),
+    });
+    const jobs = walk.items;
 
     // Detail enrichment answers "what does this job say", not "is this
     // endpoint alive" — skip it entirely while a health probe is running
     // (ctx.maxPages set), same rule as smartrecruiters.mjs/vdab.mjs.
     const { fetchDetails, detailLimit } = parseAdpConfig(entry);
-    const probing = ctxCap !== Infinity;
     if (fetchDetails && !probing) {
       const targets = jobs.slice(0, detailLimit);
       // Sequential, not batched/concurrent: rate limiting on this API "was
@@ -490,11 +442,8 @@ export default {
     // _itemId drove dedup/detail lookups above; it's internal plumbing and
     // must not leak into the pipeline's Job rows (mirrors smartrecruiters.mjs).
     const result = jobs.map(({ _itemId, ...job }) => job);
-    // The tag lives on the returned array (mirrors workday.mjs's
-    // workdayTruncated / workdayNoDateSkip pattern) — re-applied here because
-    // .map() above produces a
-    // fresh array that wouldn't otherwise carry it.
-    if (truncated) /** @type {any} */ (result).adpTruncated = true;
-    return result;
+    // A partly read board (an entry max_pages sample, or the safety ceiling)
+    // says so on the returned array, so scan.mjs logs it `partial`.
+    return reportWalks(result, 'adp-workforcenow', entry.name, [walk.truncated]);
   },
 };

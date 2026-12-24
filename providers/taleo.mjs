@@ -8,12 +8,14 @@
 
 import { BROWSER_LIKE_USER_AGENT, fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 const TALEO_HOST_RE = /^[a-z0-9-]+\.taleo\.net$/i;
 const TALEO_BUSINESS_EDITION_HOST = 'tre.taleo.net';
 const SECTION_RE = /^\/careersection\/([a-z0-9._-]+)\/(?:jobsearch|joblist|jobdetail)\.ftl$/i;
-const DEFAULT_MAX_PAGES = 100;
-const MAX_PAGES_CAP = 1000;
+// Pagination ends only on proof the board is done (providers/_paginate.mjs):
+// an empty page or a page of already-seen requisitions. There is no page cap;
+// a default of 100 pages used to cut any board past it without a word.
 const DEFAULT_DETAIL_LIMIT = 25;
 const MAX_DETAIL_LIMIT = 100;
 const INTER_PAGE_DELAY_MS = 200;
@@ -256,35 +258,34 @@ export default {
     const portal = extractPortal(shell);
     if (!portal) throw new Error(`taleo: career section is private, unavailable, or missing a public portal id (${shellUrl.href})`);
     const headings = extractHeadings(shell);
-    const maxEntry = Number.isInteger(entry.max_pages) && entry.max_pages > 0 ? entry.max_pages : DEFAULT_MAX_PAGES;
-    const maxPages = Math.min(maxEntry, MAX_PAGES_CAP, Number.isInteger(ctx.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : MAX_PAGES_CAP);
     const apiUrl = buildSearchUrl(board, portal);
-    const all = [];
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       const json = await fetchJsonWithRetry(ctx, apiUrl, {
         method: 'POST',
         redirect: 'error',
         headers: { 'User-Agent': BROWSER_LIKE_USER_AGENT, Accept: 'application/json, text/javascript, */*; q=0.01', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', tz: 'America/Toronto', tzname: 'America/Toronto' },
         body: JSON.stringify(buildBody(page)),
       });
-      const jobs = parseTaleoResponse(json, board, headings, entry.name);
-      all.push(...jobs);
-      const rawCount = Array.isArray(json?.requisitionList) ? json.requisitionList.length : 0;
-      const paging = json?.pagingData || {};
-      const rawTotal = paging.totalCount;
-      const total = rawTotal == null || (typeof rawTotal === 'string' && !rawTotal.trim())
-        ? Number.NaN
-        : Number(rawTotal);
-      // Terminate once nothing came back, or once we've accumulated at least
-      // as many rows as the source's own reported total. A page returning
-      // fewer rows than the assumed/reported pageSize is NOT a reliable
-      // end-of-results signal — some Taleo boards return uneven page sizes
-      // (e.g. 14 rows on page 1, 16 on page 2) — so that is deliberately not
-      // a termination condition here. The `maxPages` loop bound above is the
-      // safety net when `total` is missing or not a usable number.
-      if (!rawCount || (Number.isFinite(total) && all.length >= total)) break;
-    }
+      const items = parseTaleoResponse(json, board, headings, entry.name);
+      // Progress follows the rows the source returned, not the ones
+      // parseTaleoResponse kept, so a page of id- or title-less rows is not
+      // read as the end (rowId below). A reply without the list is a failed
+      // page, never an empty one.
+      const raw = Array.isArray(json?.requisitionList) ? json.requisitionList : null;
+      const rawTotal = json?.pagingData?.totalCount;
+      const total = rawTotal == null || (typeof rawTotal === 'string' && !rawTotal.trim()) ? Number.NaN : Number(rawTotal);
+      // A page shorter than pageSize is NOT the end: some Taleo boards return
+      // uneven pages (14 rows on page 1, 16 on page 2). The walk ends on an
+      // empty page or a page of requisitions already seen.
+      return { items, rows: raw, next: page + 1, total: Number.isFinite(total) ? total : null };
+    };
+    // A row with no id is keyed by a fingerprint of the whole row, which stays
+    // the same if the server serves that page again.
+    const rowId = (row) => scalarId(typeof row?.contestNo === 'string' ? row.contestNo.trim() : row?.contestNo)
+      ?? scalarId(typeof row?.jobId === 'string' ? row.jobId.trim() : row?.jobId);
+    const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId, delayMs: INTER_PAGE_DELAY_MS });
+    const all = walk.items;
 
     // Health probes are deliberately list-only. Normal scans enrich a bounded
     // prefix so a very large board cannot trigger an unbounded request fanout.
@@ -302,7 +303,7 @@ export default {
         }
       }
     }
-    return all;
+    return reportWalks(all, 'taleo', entry.name, [walk.truncated]);
   },
 };
 

@@ -3,7 +3,7 @@
 import { decodeEntities } from './_html-entities.mjs';
 import { replaceScriptStyleBlocks, stripHtmlComments } from './_html-to-text.mjs';
 import { fetchTextWithRetry, isRetryableError, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, parsePage, rowKey } from './_paginate.mjs';
 
 // Avature provider — parses the public Avature career-site job list.
 // Auto-detects from a careers_url on `*.avature.net`; a branded custom domain
@@ -19,9 +19,10 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // facet-filtered SearchJobs URL is (the user's choice of view).
 // Avature hard-caps the page at 6 results (a jobRecordsPerPage override is
 // ignored), and paginates via jobOffset in steps of 6 — so this is request-
-// heavy for large boards; max_pages (default 50 → ~300 postings) bounds it and
-// can be raised per entry. A walk that the cap stops on a full page is marked
-// partial (`page-cap`) and warns.
+// heavy for large boards. The walk still reads to the board's proven end
+// (providers/_paginate.mjs): an empty page, a page with nothing new, or a short
+// page. There is no page cap; `max_pages` / `max_jobs` on the entry are an
+// explicit sample, honoured and reported as a partial read.
 //
 // Pagination parameter name is `jobOffset` on classic tenants, but some branded
 // tenants ignore it and page via a bare `offset` instead (e.g. jobs.siemens.com:
@@ -66,8 +67,6 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // verify-portals probe).
 
 const PAGE_SIZE = 6; // Avature serves exactly 6 results per page
-const DEFAULT_MAX_PAGES = 50; // ~300 postings; override via entry.max_pages
-const HARD_MAX_PAGES = 200;
 // Pause between successive page requests. Avature's 6-results-per-page cap makes
 // large boards request-heavy (a 999+ board is ~170 pages); firing those with no
 // gap risks the tenant's WAF rate-limiting the burst. Mirrors workday's
@@ -214,9 +213,8 @@ function parseLocation(block) {
  * parser broke"). Throws when the raw HTML still carries posting-shaped
  * `JobDetail/`, `FolderDetail/` or `Job-Description/` links (the page has rows; the selector just isn't finding
  * them); returns silently for a page carrying neither — a genuinely empty
- * board. Mirrors `providers/itviec.mjs`'s `assertParsedSomething`; called on
- * the first page only (a later empty/short page is just the end of a real
- * board, not a parser regression).
+ * board, or the page past the end of one. Mirrors `providers/itviec.mjs`'s
+ * `assertParsedSomething`.
  * @param {string} html
  * @param {string} url
  */
@@ -358,13 +356,6 @@ export default {
   async fetch(entry, ctx) {
     const cfg = resolveConfig(entry);
     if (!cfg) throw new Error(`avature: cannot resolve origin for ${entry.name}`);
-    // A whole number of pages, at least one: the page-cap check below compares
-    // page indexes with it, so a fractional budget would never match.
-    const maxPages = Math.min(
-      HARD_MAX_PAGES,
-      Number.isFinite(entry.max_pages) && entry.max_pages > 0 ? Math.max(1, Math.floor(entry.max_pages)) : DEFAULT_MAX_PAGES,
-    );
-
     // Pagination key. An explicit `offset_param` pins it (and disables the
     // auto-switch below); otherwise start with `jobOffset` and self-heal. A
     // non-string/empty override falls back to the default so a malformed entry
@@ -372,25 +363,14 @@ export default {
     const pinned = typeof entry.offset_param === 'string' && entry.offset_param.trim();
     let offsetParam = pinned ? entry.offset_param.trim() : PRIMARY_OFFSET_PARAM;
     let canHeal = !pinned; // once the key is pinned, never auto-switch
+    const probing = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0;
 
-    const jobs = [];
-    const seen = new Set();
-
-    // Exhaustion policy: a request that still fails transiently after
-    // fetchTextWithRetry (429, 5xx, transport) on a page past the first keeps the
-    // pages already collected, warns and tags the board partial, so one flaky
-    // response does not drop the whole listing. Page 0 (nothing collected), a
-    // non-transient failure (403, a challenge, a refused redirect, a 200 page
-    // that is not an Avature listing page) and a verify-portals probe
-    // (`ctx.maxPages`, whose request-budget error must stay unwrapped) all throw.
-    // The "raise max_pages" advice is never given for it.
-    const probing = Number(ctx.maxPages) > 0;
-    let fetchError = null;
-    const tolerates = (err, page) => {
-      if (page === 0 || probing || err?.notListingPage || !isRetryableError(err)) return false;
-      fetchError = err;
-      return true;
-    };
+    // Exhaustion policy (providers/_paginate.mjs): a request that still fails
+    // after fetchTextWithRetry on a page past the first keeps the pages already
+    // collected and tags the board partial (fetch-error; a page that is not an
+    // Avature listing page is 'malformed-page'), so one bad response does not
+    // drop the whole listing. Page 0 and a verify-portals probe (ctx.maxPages,
+    // whose request-budget error must stay unwrapped) throw unchanged.
 
     // Rows per page: 6, or what a FolderDetail board's first page holds.
     let pageSize = PAGE_SIZE;
@@ -406,91 +386,69 @@ export default {
         redirect: 'error',
         headers: { accept: 'text/html' },
       });
-      const { articles, rejected, rejectedKeys } = parseArticlesDetailed(htmlText, cfg.origin);
+      const cards = splitCards(htmlText);
+      const { articles, rejected } = parseArticlesDetailed(htmlText, cfg.origin);
       // Rows (even rejected ones) prove a listing page; without any, the page must still be one.
       if (articles.length === 0 && rejected === 0 && !isListingPage(htmlText)) {
         throw Object.assign(
           new Error(`avature: ${url} does not look like an Avature listing page (a challenge, login or error page?)`),
-          { notListingPage: true },
+          { notListingPage: true, walkReason: 'malformed-page' },
         );
       }
-      return { url, html: htmlText, articles, rejected, rejectedKeys, cards: countArticles(htmlText) };
+      return { url, html: htmlText, articles, rejected, cards };
     };
-    // Absorb a page's articles, returning how many were not already seen.
-    const absorb = (articles) => {
+
+    /**
+     * One progress key per raw card, used by BOTH the self-heal's stall test and
+     * the walk: an accepted card by its posting id (the same posting can come
+     * back as a relative and then an absolute href), a rejected card by its raw
+     * link, a card with no posting link or title by its own markup.
+     * @param {string} block
+     */
+    const cardKey = (block) => {
+      const { articles, rejectedKeys } = parseArticlesDetailed(block, cfg.origin);
+      if (articles[0]) return `a:${articles[0].id}`;
+      if (rejectedKeys[0] !== undefined) return `r:${rejectedKeys[0]}`;
+      return null; // no id: the card is known by its content (rowKey)
+    };
+    const seenCards = new Set();
+    // Count a page's cards not already seen (the self-heal's progress test).
+    const absorb = (cards) => {
       let fresh = 0;
-      for (const art of articles) {
-        if (seen.has(art.id)) continue;
-        seen.add(art.id);
+      for (const block of cards) {
+        const key = rowKey(cardKey(block), block);
+        if (seenCards.has(key)) continue;
+        seenCards.add(key);
         fresh++;
-        jobs.push({
-          title: art.title,
-          url: art.url,
-          company: entry.name,
-          location: art.location,
-          postedAt: art.postedAt,
-        });
       }
       return fresh;
     };
 
-    // Rejected cards seen so far by their raw link, so a page of rejected cards
-    // that the offset repeats is still seen as a repeat. Accepted cards are not
-    // keyed by raw link: the same posting can come back as a relative and then an
-    // absolute href, so only the posting id (via absorb) can tell it is a repeat.
-    const seenRejected = new Set();
-    const absorbRejected = (result) => {
-      let freshRejected = 0;
-      for (const key of result.rejectedKeys) {
-        if (seenRejected.has(key)) continue;
-        seenRejected.add(key);
-        freshRejected++;
-      }
-      result.freshRejected = freshRejected;
-      return freshRejected;
-    };
-
-    // A page is stalled when it has no cards (empty) or nothing on it is new:
-    // every parsed article was already seen and every rejected card link was
-    // already seen on an earlier page (the offset repeated a page). A page with a
-    // fresh rejected card is still progress, even when its only accepted article
-    // is a repeat.
-    const stalled = (result, fresh) => result.cards === 0
-      || (fresh === 0 && result.freshRejected === 0 && (result.articles.length > 0 || result.rejected > 0));
-
-    let capped = false;
-    for (let page = 0; page < maxPages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let result;
-      try {
-        result = await getPage(offsetParam, page);
-      } catch (err) {
-        if (!tolerates(err, page)) throw err;
-        break;
-      }
-      let fresh = absorb(result.articles);
-      absorbRejected(result);
+    /** @param {number} page */
+    const fetchPage = async (page) => {
+      let result = await getPage(offsetParam, page);
+      const fresh = absorb(result.cards);
       if (page === 0 && FOLDER_LINK.test(result.html)) {
         folderBoard = true;
-        pageSize = Math.max(PAGE_SIZE, result.cards);
+        pageSize = Math.max(PAGE_SIZE, result.cards.length);
       }
       if (page === 0) jobDescriptionBoard = JOB_DESCRIPTION_LINK.test(result.html);
 
       // Self-heal: the first paginated page didn't advance — either it repeated
-      // page 0 (all-dup) or came back empty because the primary key is inert
+      // page 0 (no new card) or came back empty because the primary key is inert
       // (some tenants echo page 0 for an unknown param, others return nothing).
       // Retry this page with each fallback key; if one advances, adopt it for
       // the remainder. Only on page 1 — inert pagination manifests immediately,
       // so a later non-advancing page is a genuine end-of-board, not a mismatch.
-      // NOTE: the stall check must run before the empty-page break below,
-      // or an inert key that returns an empty page 1 would exit without healing.
-      if (stalled(result, fresh) && canHeal && page === 1) {
+      if ((result.cards.length === 0 || fresh === 0) && canHeal && page === 1) {
         canHeal = false;
         const fallbacks = folderBoard
           ? [FOLDER_OFFSET_PARAM, FALLBACK_OFFSET_PARAM]
           : jobDescriptionBoard
             ? [FALLBACK_OFFSET_PARAM, FOLDER_OFFSET_PARAM]
             : [FALLBACK_OFFSET_PARAM];
+        /** @type {unknown} */
+        let probeError = null;
         for (const fallback of fallbacks) {
           await sleep(INTER_PAGE_DELAY_MS, ctx);
           let altResult;
@@ -498,43 +456,48 @@ export default {
             altResult = await getPage(fallback, page);
           } catch (err) {
             // A transient failure on one key still leaves the next key to try.
-            if (!tolerates(err, page)) throw err;
+            if (probing || !isRetryableError(err)) throw err;
+            probeError ??= err;
             continue;
           }
-          const altFresh = absorb(altResult.articles);
-          absorbRejected(altResult);
-          if (altFresh > 0 || altResult.freshRejected > 0) {
+          if (absorb(altResult.cards) > 0) {
             offsetParam = fallback;
             result = altResult;
-            fresh = altFresh;
-            fetchError = null; // a later key advanced, so the walk is not partial
+            probeError = null; // a later key advanced, so the walk is not partial
             break;
           }
         }
-        if (fetchError) break;
+        // No key advanced and one could not be tried: whether the board has more
+        // pages is unknown, so this is a failed page, not the end.
+        if (probeError !== null) throw probeError;
       }
 
-      // Empty vs broken, first page only (see assertParsedSomething doc
-      // comment) — a later empty/short page is just the end of a real board.
+      // Empty vs broken (see assertParsedSomething): on page one no posting
+      // could be read, later no card was even found. Either way posting links
+      // are still there, so the page is broken, not the end of the board.
       // Cards whose link was rejected are bad rows, not a broken selector.
-      if (page === 0 && result.articles.length === 0 && result.rejected === 0) assertParsedSomething(result.html, result.url);
+      if (page === 0 ? result.articles.length === 0 && result.rejected === 0 : result.cards.length === 0) {
+        parsePage(() => assertParsedSomething(result.html, result.url));
+      }
 
-      // Stop only on an empty or repeated page. A full page whose links were all
-      // dropped (non-http scheme, no title) still advanced, so the walk goes on.
-      if (stalled(result, fresh)) break; // empty page / looped / offset ignored / last page
-      if (result.cards < pageSize) break; // last page (raw card count, not the parsed one)
-      if (page === maxPages - 1) capped = true; // a full page, and the budget is spent
+      // Progress is read from every raw card on the page (cardKey), not only the
+      // accepted ones. A short page (raw card count) is the last one.
+      return { rows: result.cards, items: result.articles, next: result.cards.length < pageSize ? null : page + 1 };
+    };
+
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (art) => `a:${art.id}`, rowId: cardKey, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    if (walk.error !== undefined) {
+      console.error(`⚠️  avature: ${entry.name} stopped after a fetch error (${/** @type {any} */ (walk.error)?.message}); kept ${walk.items.length} postings`);
     }
-    if (fetchError) {
-      console.error(`⚠️  avature: ${entry.name} stopped after a fetch error (${fetchError.message}); kept ${jobs.length} postings`);
-      markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    } else if (capped && !probing) {
-      const advice = maxPages < HARD_MAX_PAGES
-        ? 'raise max_pages on this entry for more'
-        : `the hard ceiling of ${HARD_MAX_PAGES} pages was reached`;
-      console.error(`⚠️  avature: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length} postings): ${advice}`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+    const jobs = walk.items.map((art) => ({
+      title: art.title,
+      url: art.url,
+      company: entry.name,
+      location: art.location,
+      postedAt: art.postedAt,
+    }));
+    return reportWalks(jobs, 'avature', entry.name, [walk.truncated]);
   },
 };

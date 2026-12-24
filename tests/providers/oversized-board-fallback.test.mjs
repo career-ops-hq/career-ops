@@ -89,7 +89,9 @@ test('lever throws a descriptive error on a non-array page', async () => {
   await assert.rejects(() => lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, ctx), /non-array page/);
 });
 
-test('lever warns when the page ceiling stops on a full page, not on a short final page', async () => {
+// The paged walk ends only on proof of the board's end (providers/_paginate.mjs);
+// it used to stop at 30 pages / 3,000 postings and warn.
+test('lever reads a board past the old 30-page ceiling whole, with no warning', async () => {
   const run = async (total) => {
     const warns = [];
     const orig = console.warn;
@@ -109,7 +111,7 @@ test('lever warns when the page ceiling stops on a full page, not on a short fin
     } finally { console.warn = orig; }
     return warns;
   };
-  assert.equal((await run(3500)).length, 1);
+  assert.equal((await run(3500)).length, 0);
   assert.equal((await run(230)).length, 0);
 });
 
@@ -147,14 +149,15 @@ test('lever shrinks the page limit when a page exceeds the body cap and advances
   assert.equal(new Set(out.map(j => j.url)).size, total);
 });
 
-test('lever marks the result truncated at the ceiling, not for short pages or probes', async () => {
+test('lever reads 3,500 postings whole and leaves short boards and probes unmarked', async () => {
   const entry = { name: 'X', careers_url: 'https://jobs.lever.co/x' };
-  const warn = console.warn; console.warn = () => {};
-  try {
-    assert.equal((await lever.fetch(entry, pagedCtx(3500))).leverTruncated, 'cap');
-    assert.equal((await lever.fetch(entry, pagedCtx(230))).leverTruncated, undefined);
-    assert.equal((await lever.fetch(entry, pagedCtx(3500, { maxPages: 1 }))).leverTruncated, undefined);
-  } finally { console.warn = warn; }
+  const big = await lever.fetch(entry, pagedCtx(3500));
+  assert.equal(big.length, 3500);
+  assert.equal(big.truncated, undefined);
+  assert.equal((await lever.fetch(entry, pagedCtx(230))).truncated, undefined);
+  const probe = await lever.fetch(entry, pagedCtx(3500, { maxPages: 1 }));
+  assert.equal(probe.length, 100);
+  assert.equal(probe.truncated, undefined);
 });
 
 test('lever keeps postings when a later page exhausts retries on a 429, with count, marker and warning', async () => {
@@ -172,7 +175,7 @@ test('lever keeps postings when a later page exhausts retries on a 429, with cou
     };
     const out = await lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, ctx);
     assert.equal(out.length, 200);
-    assert.equal(out.leverTruncated, 'fetch-error');
+    assert.equal(out.truncated?.reason, 'fetch-error');
     // pages 0 and 100 once each, then the default policy: 1 attempt + 2 retries at skip=200
     assert.deepEqual(requests, [0, 100, 200, 200, 200]);
     assert.equal(warns.filter((m) => m.includes('keeping the 200 posting(s)')).length, 1);
@@ -185,7 +188,7 @@ test('lever keeps postings already read when a later page fails, flagged truncat
   try {
     const out = await lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, pagedCtx(500, { failAtSkip: 200 }));
     assert.equal(out.length, 200);
-    assert.equal(out.leverTruncated, 'fetch-error');
+    assert.equal(out.truncated?.reason, 'fetch-error');
     // the first page failing still propagates
     await assert.rejects(() => lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, pagedCtx(500, { failAtSkip: 0 })), /HTTP 400/);
   } finally { console.warn = warn; }
@@ -221,58 +224,40 @@ test('lever lets a smaller page use the full per-response cap', async () => {
   assert.equal(out.length, 200);
   assert.equal(seen[0][0], 100);
   assert.ok(seen.every(([, cap]) => cap === 4 * 1024 * 1024));
-  assert.equal(out.leverTruncated, undefined);
+  assert.equal(out.truncated, undefined);
 });
 
-for (const [label, ch, charsPerPosting] of [['ascii', 'x', 300 * 1024], ['multibyte (3-byte chars)', '€', 100 * 1024]]) {
-  test(`lever stops at the aggregate size bound without retaining the crossing page (${label})`, async () => {
-    const LIMIT = 64 * 1024 * 1024;
-    const warns = [];
-    const origWarn = console.warn;
-    console.warn = (m) => warns.push(String(m));
-    const big = ch.repeat(charsPerPosting);
-    const pages = [];
-    const ctx = {
-      sleep: async () => {},
-      fetchJson: async (url, opts) => {
-        const u = new URL(url);
-        if (!u.searchParams.has('limit')) throw tooLarge();
-        const limit = Number(u.searchParams.get('limit'));
-        const page = Array.from({ length: limit }, (_, i) => ({ id: `p${u.searchParams.get('skip')}-${i}`, text: 'T', hostedUrl: 'https://jobs.lever.co/x/1', categories: {}, descriptionPlain: big }));
-        // Model response bytes: a page over the per-response cap is refused, as the real helper does.
-        const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
-        if (bytes > opts.maxBytes) throw tooLarge();
-        pages.push({ bytes, count: limit });
-        return page;
-      },
-    };
-    try {
-      const out = await lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, ctx);
-      // Retained = the leading served pages whose running total stays within the bound.
-      let running = 0;
-      let retained = 0;
-      for (const pg of pages) {
-        if (running + pg.bytes > LIMIT) break;
-        running += pg.bytes;
-        retained += pg.count;
-      }
-      assert.equal(out.length, retained);
-      assert.ok(running <= LIMIT);
-      assert.ok(retained < pages.reduce((n, pg) => n + pg.count, 0), 'the crossing page was served but not kept');
-      assert.equal(out.leverTruncated, 'cap');
-      assert.ok(warns.some((w) => /aggregate size bound/.test(w)));
-    } finally {
-      console.warn = origWarn;
-    }
-  });
-}
+// The 64 MiB aggregate byte bound is gone: it cut a real board as surely as a
+// page cap. A ~72 MB board of 300 KiB postings (pages shrink to 12) is read whole.
+test('lever reads a board bigger than the old 64 MiB aggregate bound whole', async () => {
+  const TOTAL = 240;
+  const big = 'x'.repeat(300 * 1024);
+  let served = 0;
+  const ctx = {
+    sleep: async () => {},
+    fetchJson: async (url, opts) => {
+      const u = new URL(url);
+      if (!u.searchParams.has('limit')) throw tooLarge();
+      const limit = Number(u.searchParams.get('limit')), skip = Number(u.searchParams.get('skip'));
+      const page = Array.from({ length: Math.max(0, Math.min(limit, TOTAL - skip)) }, (_, i) => ({ id: `p${skip + i}`, text: 'T', hostedUrl: `https://jobs.lever.co/x/p${skip + i}`, categories: {}, descriptionPlain: big }));
+      if (Buffer.byteLength(JSON.stringify(page), 'utf8') > opts.maxBytes) throw tooLarge();
+      served += Buffer.byteLength(JSON.stringify(page), 'utf8');
+      return page;
+    },
+  };
+  const out = await lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, ctx);
+  assert.ok(served > 64 * 1024 * 1024);
+  assert.equal(out.length, TOTAL);
+  assert.equal(out.truncated, undefined);
+});
 
-test('lever warns and marks truncated when shrink retries spend the request budget', async () => {
+test('lever shrink retries are part of one page: a 2-page probe reads two shrunk pages, silently', async () => {
   const warns = [];
   const warn = console.warn; console.warn = (m) => warns.push(String(m));
+  const error = console.error; console.error = (m) => warns.push(String(m)); // reportWalks() writes here
   try {
-    // Every page of 100 or 50 is too large, so the budget is mostly burnt on shrinks;
-    // pages of 25 or less succeed full, so the board never ends on its own.
+    // Every page of 100 or 50 is too large; pages of 25 succeed full, so the
+    // board never ends on its own and only the probe bound stops it.
     const ctx = {
       maxPages: 2,
       sleep: async () => {},
@@ -285,10 +270,10 @@ test('lever warns and marks truncated when shrink retries spend the request budg
       },
     };
     const out = await lever.fetch({ name: 'X', careers_url: 'https://jobs.lever.co/x' }, ctx);
-    assert.ok(out.length > 0 && out.length < 200);
-    assert.equal(out.leverTruncated, 'cap');
-    assert.equal(warns.filter((m) => m.includes('request budget')).length, 1);
-  } finally { console.warn = warn; }
+    assert.equal(out.length, 50);
+    assert.equal(out.truncated, undefined);
+    assert.deepEqual(warns, []);
+  } finally { console.warn = warn; console.error = error; }
 });
 
 test('lever probe that exhausts shrink retries with nothing read throws, quietly otherwise', async () => {

@@ -5,6 +5,7 @@
 import { pass, fail, ROOT } from '../helpers.mjs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { boardTruncation } from '../../lib/board-truncation.mjs';
 
 console.log('\nProvider — onlyfy');
 
@@ -102,9 +103,10 @@ const makeCtx = (pages, log = []) => ({
   const pages = new Map([
     [U, page([row(1, 'One'), row(2, 'Two')], meta(1, 2))],
     [`${U}?page=2`, page([row(3, 'Three'), row(1, 'One again')], meta(2, 2))],
+    [`${U}?page=3`, page([], meta(3, 2))],
   ]);
   const jobs = await onlyfy.fetch(entry, makeCtx(pages, log));
-  check(jobs.length === 3 && log.length === 2, 'paginates until meta.totalPages and de-duplicates by url');
+  check(jobs.length === 3 && log.length === 3 && !boardTruncation(jobs), 'paginates past meta.totalPages to the empty page (a reported total is not an end) and de-duplicates by url');
   check(log.every((c) => c.opts.redirect === 'error'), "every request passes redirect: 'error'");
 }
 {
@@ -114,39 +116,66 @@ const makeCtx = (pages, log = []) => ({
   check(jobs.length === 1 && log.length === 1 && !jobs.truncated, 'a short page ends the walk: complete, not truncated');
 }
 {
-  // The provider's own ceilings, whatever the source reports.
+  // An entry max_pages is an explicit sample, reported as entry-limit.
   const log = [];
   const endless = {
     fetchText: async (url) => { log.push(url); const n = Number(new URL(url).searchParams.get('page') || 1); return page([row(n * 10, `A${n}`), row(n * 10 + 1, `B${n}`)], meta(n, 100000)); },
     sleep: async () => {},
   };
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let three, huge, logAfterThree;
+  const errFn = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let three;
   try {
     three = await onlyfy.fetch({ ...entry, max_pages: 3 }, endless);
-    logAfterThree = log.length;
-    log.length = 0;
-    huge = await onlyfy.fetch({ ...entry, max_pages: 100000 }, endless);
-  } finally { console.warn = warn; }
-  check(logAfterThree === 3 && three.length === 6, 'entry max_pages stops the walk');
-  check(three.truncated?.reason === 'page-cap' && warned.some((m) => /raise max_pages/.test(m)), 'the cap is reported as truncated and warned');
-  check(log.length === 200 && huge.length === 400, 'max_pages is clamped to the hard ceiling (200) although the source reports 100000 pages');
+  } finally { console.error = errFn; }
+  check(log.length === 3 && three.length === 6, 'entry max_pages stops the walk');
+  check(boardTruncation(three)?.reason === 'entry-limit' && warned.some((m) => /max_pages/.test(m)), 'an entry max_pages is reported as an entry-limit partial read');
   log.length = 0;
   const probe = await onlyfy.fetch(entry, { ...endless, maxPages: 1 });
-  check(log.length === 1 && probe.length === 2 && !probe.truncated, 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
+  check(log.length === 1 && probe.length === 2 && !boardTruncation(probe), 'ctx.maxPages: 1 issues exactly one list request and is not a truncation');
 }
 {
-  // Failure on page 2 fails loud and unwrapped; no "raise max_pages" warning.
+  // No page cap: a 2,500-posting board at 4 per page (625 pages; old default 50, hard cap 200)
+  // is read whole, ending on its short last page.
+  const log = [];
+  const PER = 4;
+  const N = 2500 + 2;
+  const ctx = {
+    fetchText: async (url) => {
+      log.push(url);
+      const n = Number(new URL(url).searchParams.get('page') || 1);
+      const rows = [];
+      for (let i = (n - 1) * PER; i < Math.min(n * PER, N); i++) rows.push(row(i + 1, `R${i + 1}`));
+      return page(rows, meta(n, 10, PER));
+    },
+    sleep: async () => {},
+  };
+  const errFn = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let big;
+  try { big = await onlyfy.fetch(entry, ctx); } finally { console.error = errFn; }
+  check(big.length === N && new Set(big.map((j) => j.url)).size === N && log.length === Math.ceil(N / PER) && warned.length === 0 && !boardTruncation(big), `a ${N}-posting board (${Math.ceil(N / PER)} pages) is read whole, ending on its short last page, though meta says 10 pages`);
+}
+{
+  // Failure on page 2 keeps page 1, reported partly read (fetch-error).
   const boom = Object.assign(new Error('HTTP 503'), { status: 503 });
-  const warn = console.warn; const warned = []; console.warn = (m) => warned.push(String(m));
-  let err;
+  const errFn = console.error; const warned = []; console.error = (m) => warned.push(String(m));
+  let partialJobs;
   try {
-    await onlyfy.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return page([row(1, 'One'), row(2, 'Two')], meta(1, 3)); }, sleep: async () => {} });
-  } catch (e) { err = e; } finally { console.warn = warn; }
-  check(err === boom && warned.length === 0, 'a failing later page fails loud, unwrapped, with no truncation warning');
-  err = undefined;
+    partialJobs = await onlyfy.fetch(entry, { fetchText: async (url) => { if (url.includes('page=2')) throw boom; return page([row(1, 'One'), row(2, 'Two')], meta(1, 3)); }, sleep: async () => {} });
+  } finally { console.error = errFn; }
+  check(partialJobs.length === 2 && boardTruncation(partialJobs)?.reason === 'fetch-error' && warned.some((m) => /partly read \(fetch-error/.test(m)), 'a failing later page keeps page 1, reported partly read (fetch-error)');
+  let err;
   try { await onlyfy.fetch(entry, { fetchText: async () => { throw boom; }, sleep: async () => {}, maxPages: 1 }); } catch (e) { err = e; }
   check(err === boom, 'a probe-time rejection propagates unwrapped');
+}
+
+{
+  // Rows with a blank id are keyed by their ad url, so three full pages of
+  // different blank-id ads are three pages of progress (PRRT_kwDOR50T8s7FbTDt).
+  const log = [];
+  const blank = (n) => [row('', `Role ${n}a`, { jobAdUrl: `https://exampleco.onlyfy.jobs/job/b${n}a` }), row('', `Role ${n}b`, { jobAdUrl: `https://exampleco.onlyfy.jobs/job/b${n}b` })];
+  const ctx = { fetchText: async (url) => { log.push(url); const n = Number(/page=(\d+)/.exec(url)?.[1] ?? 1); return page(n <= 3 ? blank(n) : [], meta(n, 3)); }, sleep: async () => {} };
+  const jobs = await onlyfy.fetch(entry, ctx);
+  check(jobs.length === 6 && log.length === 4 && !boardTruncation(jobs), 'blank-id rows are keyed by their ad url: every full page of new ads is progress');
 }
 
 // ── empty vs broken ──

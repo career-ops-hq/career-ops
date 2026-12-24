@@ -2,26 +2,16 @@
 /** @typedef {import('./_types.js').Provider} Provider */
 
 import { safeEncodeURIComponent } from './_safe-url.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // JibeApply provider — hits the /api/jobs endpoint on the same hostname.
 // Auto-detects from careers_url pattern `https://<slug>.jibeapply.com`.
 // iCIMS acquired Jibe in 2019; some tenants run it on a branded custom
 // domain instead. The JSON API at /api/jobs is stable across all tenants.
 
-// Safety cap on pagination — applied regardless of what the upstream reports
-// as totalCount, so a misbehaving/compromised API can't drive this into
-// fetching thousands of pages. Every known real tenant (10/page) stays well
-// under the default of 50 pages (500 jobs); override with `max_pages` on the
-// portal entry for a tenant that genuinely exceeds it — each page is a
-// sequential round-trip, so raising the default for everyone isn't free.
-const DEFAULT_MAX_PAGES = 50;
-const MAX_PAGES_CAP = 500;
-
-// Fallback page size when a response carries no jobs and no usable `count`
-// (e.g. an empty first page). Confirmed live against real tenants — JibeApply
-// reports this as `filter.displayLimit` and it has been 10 on every tenant
-// observed so far.
-const DEFAULT_PAGE_SIZE = 10;
+// Pagination ends only on proof the board is done (providers/_paginate.mjs):
+// an empty page, a page of ids already seen, or a short page. There is no page
+// cap: a 50-page default (500 postings) silently cut every bigger tenant short.
 
 // Opt-in per entry: `page_size: N` sends `limit=N` so each request returns up to N
 // postings (measured on careers.petsmart.com: limit=100 returns 100 and `page` then
@@ -35,13 +25,6 @@ function resolvePageSize(entry) {
   const v = entry?.page_size;
   if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGE_SIZE);
   return null;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 function toApiUrl(rawUrl) {
@@ -126,73 +109,45 @@ export default {
       u1.searchParams.set('limit', String(requestedSize));
       firstUrl = u1.toString();
     }
-    const first = await ctx.fetchJson(firstUrl, { redirect: 'error' });
-    const total = first.totalCount ?? 0;
-    // Use the actual number of items returned as page size — some implementations
-    // set `count` to the total rather than the per-page count.
-    const pageSize = first.jobs?.length || first.count || DEFAULT_PAGE_SIZE;
-    const allJobs = [...(first.jobs ?? [])];
-    // Set when the board is cut short (page cap or a failed page), so a caller can tell a
-    // partial board from a complete one without reading stderr (the workdayTruncated convention).
-    let truncated = false;
-    let pageFailed = false;
-
-    if (total > pageSize && pageSize > 0) {
-      // A health probe (verify-portals passes ctx.maxPages) caps the walk too.
-      const probeMax = Number(ctx.maxPages) > 0 ? Number(ctx.maxPages) : Infinity;
-      const maxPages = Math.min(resolveMaxPages(entry), probeMax);
-      const pages = Math.min(Math.ceil(total / pageSize), maxPages);
-      // Sequential, not concurrent (mirrors providers/4dayweek.mjs, thehub.mjs,
-      // arbeitnow.mjs, workday.mjs) — a single tenant's API has no reason to
-      // receive a burst of parallel requests, and a mid-run failure stops
-      // cleanly with whatever pages were already gathered instead of
-      // discarding them (Promise.all would fail the whole batch on one error).
-      for (let page = 2; page <= pages; page++) {
-        const u2 = new URL(firstUrl);
-        u2.searchParams.set('page', String(page));
-        let json;
-        try {
-          json = await ctx.fetchJson(u2.toString(), { redirect: 'error' });
-        } catch (err) {
-          // A health probe (ctx.maxPages set) must see the failure, not first-page jobs as success.
-          if (ctx.maxPages != null) throw err;
-          pageFailed = true;
-          console.error(`⚠️  jibeapply: ${entry.name} page ${page} fetch failed — ${err.message} (returning ${allJobs.length} jobs fetched so far)`);
-          truncated = true;
-          break;
+    const slugVal = (v) => (typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : ''));
+    // Page size is learned from page 1 (some tenants set `count` to the board
+    // total, and a requested `limit` may be clamped): a later page with fewer
+    // rows is the board's last. Page 1 itself cannot be judged short, so it
+    // always asks for page 2; an empty or repeated page 2 then ends the walk.
+    let pageSize = 0;
+    const walk = await paginate(ctx, entry, {
+      start: 1,
+      fetchPage: async (page) => {
+        let pageUrl = firstUrl;
+        if (page > 1) {
+          const u2 = new URL(firstUrl);
+          u2.searchParams.set('page', String(page));
+          pageUrl = u2.toString();
         }
-        allJobs.push(...(json.jobs ?? []));
-      }
-
-      // The cap is silent by design (it's a safety net, not a working limit),
-      // but a tenant that actually exceeds it needs to be surfaced —
-      // otherwise the user has no way to notice postings are missing from
-      // their scan.
-      // Not when a page failed: the scan stopped on the fetch error, already reported above.
-      if (!pageFailed && probeMax === Infinity && Math.ceil(total / pageSize) > maxPages) {
-        truncated = true;
-        const atCap = maxPages >= MAX_PAGES_CAP;
-        if (atCap) {
-          // Raising max_pages cannot help here: the provider ceiling is the limit.
-          const hint = pageSize < MAX_PAGE_SIZE
-            ? ` — set page_size (up to ${MAX_PAGE_SIZE}) on this portal entry to read more postings per request`
-            : ` — narrow the board with a filter in the entry's api URL (e.g. a location query)`;
-          console.error(
-            `⚠️  jibeapply: ${entry.name} is still cut short at the provider ceiling of ${MAX_PAGES_CAP} pages ` +
-            `(fetched ${allJobs.length} of ${total}); max_pages is already at its cap, so raising it changes nothing${hint}`,
-          );
-        } else {
-          console.error(
-            `⚠️  jibeapply: ${entry.name} has more postings than max_pages allows ` +
-            `(fetched ${allJobs.length} of ${total}) — ` +
-            `set max_pages on this portal entry to raise the cap (current: ${maxPages})`,
-          );
-        }
-      }
+        // The walk retries a transient failure of this request (_paginate.mjs).
+        const json = await ctx.fetchJson(pageUrl, { redirect: 'error' });
+        // A body without a `jobs` array is a page that could not be read, not
+        // the end of the board: rows stays non-array and the walk reports it.
+        const raw = Array.isArray(json?.jobs) ? json.jobs : null;
+        if (page === 1 && raw) pageSize = raw.length;
+        return {
+          // Progress follows every row the API returned, not only the ones the
+          // parser keeps, so a page of title-less rows is not read as the end.
+          rows: raw,
+          items: raw ? parseJibeapplyResponse({ jobs: raw }, entry) : [],
+          total: Number.isFinite(json?.totalCount) ? json.totalCount : null,
+          next: page > 1 && raw && raw.length < pageSize ? null : page + 1,
+        };
+      },
+      idOf: (job) => job.url,
+      rowId: (item) => {
+        const d = item?.data && typeof item.data === 'object' ? item.data : item;
+        return slugVal(d?.slug) || slugVal(d?.req_id) || null;
+      },
+    });
+    if (walk.error) {
+      console.error(`⚠️  jibeapply: ${entry.name} page ${walk.pages + 1} fetch failed — ${/** @type {any} */ (walk.error)?.message} (returning ${walk.items.length} jobs fetched so far)`);
     }
-
-    const result = parseJibeapplyResponse({ jobs: allJobs }, entry);
-    if (truncated) /** @type {any} */ (result).jibeapplyTruncated = true;
-    return result;
+    return reportWalks(walk.items, 'jibeapply', entry.name, [walk.truncated]);
   },
 };

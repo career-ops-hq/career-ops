@@ -3,7 +3,9 @@
 
 import { hasControlChar } from './_config-utils.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
+import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, scalarId } from './_paginate.mjs';
 
 // Jobicy provider — board-wide remote-jobs aggregator feed, for a `job_boards:`
 // entry with `provider: jobicy` (https://jobicy.com/api/v2/remote-jobs).
@@ -23,15 +25,15 @@ import { fetchJsonWithRetry, sleep } from './_http.mjs';
 //   geo: latam             # a geoSlug from ?get=locations (argentina, europe, usa, ...)
 //   industry: engineering  # an industrySlug from ?get=industries (data-science, qa-testing, ...)
 //   tag: python            # keyword matched against the job title
-//   max_pages: 25          # pages of 100 per scan (default 25, capped at 100)
+// The walk (providers/_paginate.mjs) runs to the feed's own end; there is no
+// page cap. A `max_pages` / `max_jobs` on the entry is an explicit sample and
+// is reported as a partial read.
 // A slug the API does not know is answered with HTTP 400, and that error names
 // the list to pick from. Jobicy's fair-use terms ask for one automated pass an
 // hour at most, its cursor pages followed in order: one scan is one pass.
 
 const FEED_URL = 'https://jobicy.com/api/v2/remote-jobs';
 const PAGE_SIZE = 100; // the API's maximum, and its default
-const DEFAULT_MAX_PAGES = 25; // 2,500 postings; the whole window was 14 pages on 2026-11-05
-const MAX_PAGES_CAP = 100;
 const PAGE_DELAY_MS = 250;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SLUG_LISTS = { geo: 'locations', industry: 'industries' };
@@ -86,19 +88,6 @@ export function buildJobicyUrl(filters = {}, cursor = null) {
 }
 
 /**
- * Resolve the page cap: a positive integer `max_pages` on the entry, capped.
- * Exported for unit tests.
- *
- * @param {any} entry
- * @returns {number}
- */
-export function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
-
-/**
  * The shared HTTP error says only "HTTP 400 Bad Request". Jobicy's JSON body
  * says which filter it refused and where the valid slugs are listed, so a
  * typo in portals.yml reads as one.
@@ -137,31 +126,22 @@ export default {
   /**
    * Fetches and normalizes postings from the Jobicy public feed, walking its
    * cursor to the end of the 7-day window.
-   * @param {{ name?: string, geo?: string, industry?: string, tag?: string, max_pages?: number }} entry - The job_boards entry being processed.
+   * @param {{ name?: string, geo?: string, industry?: string, tag?: string, max_pages?: number, max_jobs?: number }} entry - The job_boards entry being processed.
    * @param {{ fetchJson: (url: string, opts?: { redirect?: 'error'|'follow'|'manual' }) => Promise<any>, maxPages?: number, sleep?: (ms: number) => Promise<void> }} ctx - HTTP context.
    * @returns {Promise<Array<{title: string, url: string, company: string, location: string, postedAt?: number}>>}
    */
   async fetch(entry, ctx) {
     const name = entry?.name || 'Jobicy';
     const filters = jobicyFilters(entry);
-    const maxPages = resolveMaxPages(entry);
     // verify-portals' liveness probe sets ctx.maxPages: 1. It needs to know the
-    // feed answers, not how big it is, and the cap warning below must not fire
-    // for it.
+    // feed answers, not how big it is; the helper reads it as a silent bound.
     const probing = Number.isInteger(ctx?.maxPages) && /** @type {number} */ (ctx.maxPages) > 0;
-    const pagesToFetch = probing ? Math.min(maxPages, /** @type {number} */ (ctx.maxPages)) : maxPages;
-
-    /** @type {ReturnType<typeof parseJobicyResponse>} */
-    const jobs = [];
-    const seen = new Set();
     const cursorsSeen = new Set();
-    /** @type {string|null} */
-    let cursor = null;
-    // Why the walk stopped: 'complete' (the feed said so), 'cap' (max_pages ran
-    // out with a next page on offer), 'fetch-error' or 'unrecognised-page'.
-    let stopReason = 'complete';
-    for (let page = 0; page < pagesToFetch; page++) {
-      if (page > 0) await sleep(PAGE_DELAY_MS, ctx);
+    /** @type {string} */
+    let badCursor = '';
+
+    /** @param {string|null} cursor @param {number} page */
+    const fetchPage = async (cursor, page) => {
       let json;
       try {
         // redirect:'error' prevents SSRF via server-side redirects; retries
@@ -172,57 +152,52 @@ export default {
         if (probing) throw err;
         const rejection = jobicyRejection(err);
         // Nothing read yet: the feed, or this entry's filters, is broken, and
-        // an empty result would read as "no postings". Fail loud.
-        if (page === 0) throw rejection ? new Error(`jobicy: ${name}: ${rejection}`, { cause: err }) : err;
-        // Later pages: keep what was read, and say the board is partial.
-        console.error(`⚠️  jobicy: ${name} truncated at page ${page + 1} (${jobs.length} jobs kept): ${rejection || /** @type {any} */ (err)?.message}`);
-        stopReason = 'fetch-error';
-        cursor = null;
-        break;
+        // an empty result would read as "no postings". Fail loud (paginate
+        // rethrows a first-page error).
+        if (page === 0 && rejection) throw new Error(`jobicy: ${name}: ${rejection}`, { cause: err });
+        throw Object.assign(/** @type {Error} */ (err), { jobicyDetail: rejection || /** @type {any} */ (err)?.message });
       }
 
       const rows = json && Array.isArray(json.jobs) ? json.jobs : null;
       if (!rows) {
         const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
-        const message = `jobicy: unexpected API response — expected { jobs: [...] }, got keys: [${got}]`;
-        if (page === 0) throw new Error(message);
-        console.error(`⚠️  jobicy: ${name} truncated at page ${page + 1} (${jobs.length} jobs kept): ${message}`);
-        stopReason = 'unrecognised-page';
-        cursor = null;
-        break;
+        throw Object.assign(new Error(`jobicy: unexpected API response — expected { jobs: [...] }, got keys: [${got}]`), { jobicyUnrecognised: true });
       }
 
-      for (const job of parseJobicyResponse(json, name)) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-
+      const items = parseJobicyResponse(json, name);
       // The walk's own end: no next cursor, hasMore false, or an empty page.
       const next = typeof json.nextCursor === 'string' ? json.nextCursor : '';
-      if (!next || json.hasMore === false || rows.length === 0) {
-        cursor = null;
-        break;
-      }
-      // A repeated or oversized cursor is a broken page, not a longer board.
+      if (!next || json.hasMore === false || rows.length === 0) return { rows, items, next: null };
+      // A repeated or oversized cursor is a broken page, not a longer board:
+      // keep this page, stop, and report the read partial below.
       if (next.length > MAX_CURSOR_LENGTH || cursorsSeen.has(next)) {
-        console.error(`⚠️  jobicy: ${name} stopped at page ${page + 1} (${jobs.length} jobs kept): the API returned ${cursorsSeen.has(next) ? 'a cursor it had already returned' : 'an oversized cursor'}`);
-        stopReason = 'unrecognised-page';
-        cursor = null;
-        break;
+        badCursor = cursorsSeen.has(next) ? 'a cursor it had already returned' : 'an oversized cursor';
+        return { rows, items, next: null, end: 'bad-cursor' };
       }
       cursorsSeen.add(next);
-      cursor = next;
-    }
+      return { rows, items, next };
+    };
 
-    // Out of pages with another one on offer: our own cap truncated the feed.
-    if (stopReason === 'complete' && cursor !== null && !probing) {
-      stopReason = 'cap';
-      console.error(`⚠️  jobicy: ${name} truncated at max_pages=${maxPages} (${jobs.length} jobs) — raise max_pages on this entry for more`);
+    const walk = await paginate(ctx, entry, {
+      start: /** @type {string|null} */ (null), fetchPage, idOf: (j) => j.url, delayMs: PAGE_DELAY_MS,
+      // The row's own id (scalar only: an object id is no id, and the walk
+      // fingerprints that row), else its URL.
+      rowId: (/** @type {any} */ j) => scalarId(j?.id) ?? scalarId(j?.url),
+    });
+    const jobs = walk.items;
+    const err = /** @type {any} */ (walk.error);
+    if (err?.jobicyUnrecognised) {
+      // A later page that is not the documented feed: keep what was read, say the board is partial.
+      console.error(`⚠️  jobicy: ${name} truncated at page ${walk.pages + 1} (${jobs.length} jobs kept): ${err.message}`);
+      markTruncated(jobs, 'unrecognised-page', { fetched: jobs.length });
+    } else if (badCursor) {
+      console.error(`⚠️  jobicy: ${name} stopped at page ${walk.pages} (${jobs.length} jobs kept): the API returned ${badCursor}`);
+      markTruncated(jobs, 'unrecognised-page', { fetched: jobs.length });
+    } else {
+      // Later pages: keep what was read, and say the board is partial.
+      if (err) console.error(`⚠️  jobicy: ${name} truncated at page ${walk.pages + 1} (${jobs.length} jobs kept): ${err.jobicyDetail ?? err.message}`);
+      reportWalks(jobs, 'jobicy', name, [walk.truncated]);
     }
-    // A cap or a broken page leaves the board partial; tag it (the
-    // workdayTruncated convention) so a caller can tell without reading stderr.
-    if (stopReason !== 'complete') /** @type {any} */ (jobs).jobicyTruncated = true;
     return jobs;
   },
 };

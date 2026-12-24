@@ -22,19 +22,19 @@
 // is guessed from unlabelled columns. Pages are 10 rows; the next page is the
 // pager's own `NextLink` (`?tc<id>=p<n>&_search_token<id>=...`, read from the
 // `table-navigation` element and checked against that shape), never a constructed
-// guess, and the walk is bounded by the provider's own page ceiling.
+// guess. The walk ends only on proof the board is done (providers/_paginate.mjs):
+// no NextLink, an empty page, or a page of only already-seen vacancies; no page
+// count ends it.
 //
 // A page with no Umantis table marker throws; a marked page with no postings is an
 // empty board; posting links that yield no row throw (markup change).
 
-import { fetchTextWithRetry, sleep } from './_http.mjs';
+import { fetchTextWithRetry } from './_http.mjs';
 import { visibleText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 const VENDOR_HOST_RE = /^recruitingapp-\d+\.(?:[a-z]{2}\.)?umantis\.com$/;
-const DEFAULT_MAX_PAGES = 50;
-const MAX_PAGES_CAP = 200;
 const INTER_PAGE_DELAY_MS = 250;
 const NEXT_QUERY_RE = /^\?tc\d+=p\d+(?:&_search_token\d+=\d+)?$/;
 // Structural listing markup only: the vendor name alone ("Umantis maintenance") is not a job list.
@@ -67,11 +67,6 @@ function vendorHost(entry) {
   return h && VENDOR_HOST_RE.test(h) ? h : null;
 }
 
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
-}
 
 const LABELS = /^(?:location|standort|ort|arbeitsort|einsatzort|place of work)$/i;
 
@@ -145,38 +140,25 @@ export default {
       throw new Error(`umantis: careers_url must be a public named https host (no credentials, port, IP address or local name) for ${entry?.name ?? 'entry'}`);
     }
     const company = String(entry?.name ?? '');
-    const ctxMax = Number.isInteger(ctx?.maxPages) && ctx.maxPages > 0 ? ctx.maxPages : Infinity;
-    const entryMax = resolveMaxPages(entry);
-    const maxPages = Math.min(entryMax, ctxMax);
 
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let query = '';
-    let capped = false;
-    for (let page = 1; page <= maxPages; page++) {
-      if (page > 1) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {string} query */
+    const fetchPage = async (query) => {
       const url = `https://${host}/Jobs/All${query}`;
       const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
       const { jobs: parsed, links, next } = parseListPage(html, host, company);
       if (links > 0 && parsed.length === 0) {
         throw new Error(`umantis: ${url} links to vacancies but no row could be parsed — the listing markup changed`);
       }
-      for (const job of parsed) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      // The pager decides. A page repeating earlier vacancies may still link onward; the page
-      // ceiling bounds a source that keeps linking.
-      if (!next) break;
-      query = next;
-      if (page === maxPages && entryMax <= ctxMax) capped = true;
-    }
-    if (capped) {
-      console.warn(`umantis: ${entry?.name || host}: stopped at max_pages (${maxPages}) with more pages possible; raise max_pages on this entry`);
-      markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    return jobs;
+      // The pager decides: no active NextLink is the last page. A page that
+      // repeats earlier vacancies may still link onward, so progress is the
+      // pager position (this page's query) as well as the rows: only a pager
+      // that links back to a page already read ends the walk as a loop.
+      // The page's rows are its pager position and its vacancy URLs.
+      return { rows: [`page:${query}`, ...parsed.map((j) => j.url)], items: parsed, next };
+    };
+    const walk = await paginate(ctx, entry, {
+      start: '', fetchPage, idOf: (job) => job.url, rowId: (key) => key, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    return reportWalks(walk.items, 'umantis', entry?.name || host, [walk.truncated]);
   },
 };

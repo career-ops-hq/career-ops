@@ -3,6 +3,7 @@
 
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Arbeitnow provider — board-wide aggregator feed (EU/DACH-heavy, but
 // international): https://www.arbeitnow.com/api/job-board-api
@@ -12,17 +13,16 @@ import { coerceId } from './_ids.mjs';
 // Jobs are ordered newest-first, 100 per page. The API echoes a rotating
 // featured `?search=` term into links.next, so page URLs are built directly as
 // `?page=N` (never by following links.next) to keep the FULL board in view —
-// scan.mjs's title_filter then gates on the configured titles. Pages are fetched
-// until one comes back short/empty or the page cap is reached (default 3,
-// override with `max_pages` on the portal entry).
+// scan.mjs's title_filter then gates on the configured titles. The walk ends
+// only on proof the board is done (providers/_paginate.mjs): a short or empty
+// page, or a page of ids already seen. No page cap: an entry `max_pages` is an
+// explicit sample, reported as a partial read.
 //
 // Wire in via a `job_boards:` entry with `provider: arbeitnow`.
 
 const FEED_BASE = 'https://www.arbeitnow.com/api/job-board-api';
 const TRUSTED_HOST = 'www.arbeitnow.com';
 const PER_PAGE = 100;
-const DEFAULT_MAX_PAGES = 3;
-const MAX_PAGES_CAP = 50;
 
 /** @param {string} url */
 function assertArbeitnowUrl(url) {
@@ -37,13 +37,6 @@ function assertArbeitnowUrl(url) {
     throw new Error(`arbeitnow: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
   }
   return url;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -120,11 +113,10 @@ export default {
 
   async fetch(entry, ctx) {
     assertArbeitnowUrl(FEED_BASE);
-    const maxPages = resolveMaxPages(entry);
     const fallbackCompany = entry?.name;
-    const out = [];
 
-    for (let page = 1; page <= maxPages; page++) {
+    /** @param {number} page */
+    const fetchPage = async (page) => {
       // Build the page URL directly (do NOT follow links.next — it carries a
       // featured `?search=` term that would narrow the board).
       const url = `${FEED_BASE}?page=${page}`;
@@ -135,12 +127,21 @@ export default {
           `arbeitnow: unexpected API response on page ${page} — expected { data: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
         );
       }
+      const items = [];
       for (const j of json.data) {
         const normalized = normalizeArbeitnowJob(j, fallbackCompany);
-        if (normalized) out.push(normalized);
+        if (normalized) items.push(normalized);
       }
-      if (json.data.length < PER_PAGE) break; // short page → last page reached
-    }
-    return out;
+      // Progress counts every row the feed returned (rows), kept or not, so a
+      // page of dropped (title-less / off-host) rows is not read as "no new ids".
+      // A short page is the feed's last page.
+      return { rows: json.data, items, next: json.data.length < PER_PAGE ? null : page + 1 };
+    };
+
+    const walk = await paginate(ctx, entry, {
+      start: 1, fetchPage, idOf: (job) => job.url,
+      rowId: (/** @type {any} */ j) => coerceId(j?.slug) || j?.url,
+    });
+    return reportWalks(walk.items, 'arbeitnow', entry?.name, [walk.truncated]);
   },
 };

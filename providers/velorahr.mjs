@@ -4,8 +4,8 @@
 import { countryName } from './_country.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchResponseWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { fetchResponseWithRetry, fetchTextWithRetry } from './_http.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // VeloraHR provider (tracked_companies:) — career sites hosted by Velora HR, a
 // Spanish ATS, at `https://<tenant>.career.velorahr.com/<slug>-<siteId>`
@@ -28,6 +28,13 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // against it once; a 404 there is a loud failure, an empty board is `[]`.
 // Observed live 2026-11-18: one tenant with 7 offers and one with 4, both
 // well under one page.
+//
+// The walk ends only on proof the board is done (providers/_paginate.mjs): an
+// empty page, a page of ids already seen, or a short page once the reported
+// total is reached (or when none is reported; the source may shorten pages
+// while a total remains, so a short page alone is not the end). The total
+// never ends a walk on its own. An entry max_pages is an explicit, reported
+// sample.
 
 const TENANT_HOST_RE = /^[a-z0-9][a-z0-9-]*\.career\.velorahr\.com$/;
 // `<slug>-<siteId>`: the slug is whatever the tenant chose, the id the digits
@@ -36,15 +43,6 @@ const SITE_SEGMENT_RE = /^[A-Za-z0-9_-]+-(\d{1,12})$/;
 const API_ROOT = 'https://api.velorahr.com/api/public/career-site';
 const PAGE_SIZE = 100;
 const INTER_PAGE_DELAY_MS = 200;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
-
-/** @param {import('./_types.js').PortalEntry} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && /** @type {number} */ (v) > 0) return Math.min(/** @type {number} */ (v), MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
-}
 
 /**
  * Tenant origin, careers-page path and site id from an entry's careers_url.
@@ -177,29 +175,16 @@ export default {
       throw new Error(`velorahr: cannot derive the site from careers_url for ${entry.name} — expected https://<tenant>.career.velorahr.com/<slug>-<siteId>`);
     }
     const parseSite = { companyName: entry.name, ...site };
-    const maxPages = resolveMaxPages(entry);
-    const ctxCap = Number.isInteger(ctx?.maxPages) && /** @type {number} */ (ctx.maxPages) > 0 ? /** @type {number} */ (ctx.maxPages) : Infinity;
-    const pagesToFetch = Math.min(maxPages, ctxCap);
-
-    /** @type {import('./_types.js').Job[]} */
-    const jobs = [];
-    const seen = new Set();
-    let offset = 0;
     let total = null;
-    let hitCap = false;
+    let offset = 0; // rows the source has returned so far, the next range start
     let rawTotal = 0; // rows the source returned, before normalisation
-    let shortRead = false;
-    for (let page = 0; ; page++) {
-      if (page >= pagesToFetch) {
-        hitCap = true; // reached only when the last page fetched did not end the walk
-        break;
-      }
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
+    /** @param {number} start */
+    const fetchPage = async (start) => {
       const url = new URL(`${API_ROOT}/${site.siteId}/offers`);
-      url.searchParams.set('range', `[${offset},${offset + PAGE_SIZE - 1}]`);
+      url.searchParams.set('range', `[${start},${start + PAGE_SIZE - 1}]`);
       url.searchParams.set('sort', JSON.stringify(['created_at', 'DESC']));
-      // A page that fails after retry fails the board: a partial list would
-      // read as a complete one.
+      // A first page that fails after retry fails the board; a later one keeps
+      // the pages read and is reported partial (providers/_paginate.mjs).
       const res = await fetchResponseWithRetry(ctx, url.href, { redirect: 'error' });
       let json;
       try {
@@ -209,34 +194,27 @@ export default {
       }
       const { jobs: pageJobs, rawCount } = parseVeloraHrPage(json, parseSite);
       // The total is this page's own: a page without a usable header must not
-      // keep driving the stop from an earlier page's number.
+      // keep driving the walk from an earlier page's number.
       const reportedMatch = /\/(\d+)\s*$/.exec(res.headers?.get?.('content-range') ?? '');
       total = reportedMatch ? Number(reportedMatch[1]) : null;
-      for (const job of pageJobs) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      offset += rawCount;
+      offset = start + rawCount;
       rawTotal += rawCount;
-      // The walk ends on the source's own page shape: an empty page, or the
-      // reported total reached (a short page when none was reported).
-      // An empty page while the reported total is not reached is an incomplete
-      // read, not the end of the board.
-      if (rawCount === 0 && total !== null && offset < total) shortRead = true;
-      const done = rawCount === 0 || (total !== null ? offset >= total : rawCount < PAGE_SIZE);
-      if (done) break;
-    }
+      // Progress covers every row the source returned, kept or not.
+      const last = rawCount < PAGE_SIZE && (total === null || offset >= total);
+      return { rows: json.data, items: pageJobs, next: last ? null : offset, total };
+    };
 
-    if (hitCap && ctxCap === Infinity) {
-      console.error(`⚠️  velorahr: ${entry.name} truncated at max_pages=${maxPages} (${jobs.length}${total !== null ? ` of ${total}` : ''} offers) — raise max_pages on this entry for more`);
-      markTruncated(jobs, 'page-cap', total !== null ? { fetched: jobs.length, total } : { fetched: jobs.length });
-    }
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, rowId: (r) => r?.id, delayMs: INTER_PAGE_DELAY_MS,
+    });
+    const jobs = walk.items;
 
-    if (shortRead) {
-      console.error(`⚠️  velorahr: ${entry.name} returned an empty page at offset ${offset} of ${total} reported offers — the list is incomplete`);
-      markTruncated(jobs, 'short-page', { fetched: jobs.length, total: /** @type {number} */ (total) });
-    }
+    // An empty page while the reported total is not reached is an incomplete
+    // read, not the end of the board.
+    const short = walk.end === 'empty' && total !== null && offset < total
+      ? { reason: 'short-page', fetched: jobs.length, total: /** @type {number} */ (total), detail: `the source returned an empty page at offset ${offset} of ${total} reported offers` }
+      : null;
+    reportWalks(jobs, 'velorahr', entry.name, [short ?? walk.truncated]);
 
     // Total 0 is also the answer for an unknown site id: only the careers page
     // (404 when the id is wrong) tells a real empty board from a typo.

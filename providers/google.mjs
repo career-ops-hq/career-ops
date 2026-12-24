@@ -4,7 +4,7 @@ import { coerceId } from './_ids.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchTextWithRetry, sleep } from './_http.mjs';
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks, failedWalk } from './_paginate.mjs';
 
 // Google provider — Google Careers is server-rendered, so the results page HTML
 // contains every job link:
@@ -25,10 +25,11 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // `sort_by=date`. Until 2026-11-08 this provider read only the first page,
 // because `google.com/robots.txt` disallows the `page=` results URLs; rule 6 of
 // the Source Indexing Policy stopped treating robots.txt as a gate (#6691,
-// #6694), so the walk now continues page by page. A query ends on the first
-// empty page, a page that repeats one already seen in the same walk, or a short
-// page (fewer than a full page of cards), and is otherwise bounded by
-// `max_pages` per query (default DEFAULT_MAX_PAGES, hard ceiling MAX_PAGES_CAP).
+// #6694), so the walk now continues page by page. A query ends only on proof
+// of its end (providers/_paginate.mjs): the first empty page, a page that
+// repeats one already seen in the same walk, or a short page (fewer than a full
+// page of posting links). There is no page cap; `max_pages` / `max_jobs` on the
+// entry are an explicit sample, honoured per query and reported as partial.
 //
 // POSTED DATE. The cards show no date, but the same document carries the
 // results as data in an inline
@@ -46,7 +47,6 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 //   google:
 //     location: "United States"      # optional
 //     queries: ["business strategy", "business operations", ...]
-//   max_pages: 10                     # optional, per query
 //
 // FULL BOARD (opt-in, `google: { full_board: true }`). The query walk reads
 // only what the queries match, and nothing reports the titles it never
@@ -55,11 +55,9 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // under location=United States on 2026-11-19). full_board walks that one
 // unqueried listing instead of the queries, so every row carries the real
 // title, employer and locations the scan's title, location and blacklist
-// filters need. `location` still applies; `queries` is not used. The walk has
-// its own page budget (FULL_BOARD_DEFAULT_MAX_PAGES, ceiling
-// FULL_BOARD_MAX_PAGES_CAP, `max_pages` overrides) because one listing of
-// the whole board needs far more pages than one query; hitting it marks the
-// board partial ('page-cap') like any other cap.
+// filters need. `location` still applies; `queries` is not used. The walk
+// ends on the same proof as a query walk, so the whole listing is read
+// however big it grows.
 //   google:
 //     full_board: true
 //     location: "United States"      # optional
@@ -91,12 +89,6 @@ const FEED_COMPANY = { google: 'Google', deepmind: 'Google DeepMind', youtube: '
 // A full results page carries 20 cards; a shorter page is the last one for that
 // query. Observed live 2026-11-08.
 const PAGE_SIZE = 20;
-const DEFAULT_MAX_PAGES = 10; // 200 postings per query
-const MAX_PAGES_CAP = 50; // hard ceiling even for a max_pages override
-// full_board walks one unqueried listing of the whole board: 200 pages is
-// 4,000 postings, room over the 3,127 seen worldwide on 2026-11-19.
-const FULL_BOARD_DEFAULT_MAX_PAGES = 200;
-const FULL_BOARD_MAX_PAGES_CAP = 300;
 const INTER_PAGE_DELAY_MS = 400;
 // The anchor that closes each card; the markup since the previous anchor is that
 // card. Google serves the href relative ("jobs/results/…"); a path prefix is
@@ -141,14 +133,6 @@ function getConfig(entry) {
 /** @param {any} entry @returns {boolean} */
 function isFullBoard(entry) {
   return entry?.google?.full_board === true;
-}
-
-/** @param {any} entry @returns {number} */
-export function resolveMaxPages(entry) {
-  const full = isFullBoard(entry);
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, full ? FULL_BOARD_MAX_PAGES_CAP : MAX_PAGES_CAP);
-  return full ? FULL_BOARD_DEFAULT_MAX_PAGES : DEFAULT_MAX_PAGES;
 }
 
 function titleFromSlug(slug) {
@@ -414,33 +398,35 @@ export default {
     // full_board: one unqueried walk of the whole listing (q omitted).
     const queries = full ? [''] : configured;
     // `ctx.maxPages` means verify-portals is probing, not scanning: walk one
-    // query and one page, so a liveness check costs one request instead of
-    // queries x pages (providers/ADDING_A_PROVIDER.md).
-    const ctxMaxPages = Number(/** @type {any} */ (ctx)?.maxPages);
-    const probing = ctxMaxPages > 0;
-    const entryMaxPages = resolveMaxPages(entry);
-    const maxPages = probing ? Math.min(entryMaxPages, ctxMaxPages) : entryMaxPages;
+    // query (paginate() reads one page of it), so a liveness check costs one
+    // request instead of queries x pages (providers/ADDING_A_PROVIDER.md).
+    const probing = Number(ctx?.maxPages) > 0;
     const queriesToRun = probing ? queries.slice(0, 1) : queries;
 
     const byId = new Map();
     let requestsMade = 0;
-    let truncated = false;
-    let fetchFailed = false;
+    /** @type {import('./_paginate.mjs').WalkTruncation | null} */
+    let fetchFailed = null;
     let unparsablePage = false;
-    // Posting IDs a page linked to that no card has returned yet. A later page
-    // or query that returns one takes it off; any left at the end are missing.
-    const unreadIds = new Set();
+    // Posting IDs the pages linked to, and the IDs of every card parsed from
+    // them. Any linked ID that no card on any page returned is missing.
+    const linkedIds = new Set();
+    const parsedIds = new Set();
     let unrestrictedPageReturned = false;
     let firstPageFailures = 0;
     let firstPageError;
+    /** @type {unknown} the page-1 markup error: loud, never a fetch failure */
+    let markupError;
+    /** @type {Array<import('./_paginate.mjs').WalkTruncation | null>} */
+    const walks = [];
 
     for (const q of queriesToRun) {
-      // IDs seen in THIS query's walk: a page that adds none is Google
-      // re-serving an earlier page past the end, so the walk for this query
-      // stops — but a later query whose first page overlaps an earlier query
-      // still walks its own deeper pages (ADDING_A_PROVIDER.md).
-      const seenThisQuery = new Set();
-      for (let page = 1; page <= maxPages; page++) {
+      const label = q === '' ? 'the full board' : `"${q}"`;
+      // Cards of THIS query's walk by id: a card repeated on a later page of
+      // the same walk fills a date its first copy lacked.
+      const cardsThisQuery = new Map();
+      /** @param {number} page */
+      const fetchPage = async (page) => {
         // URLSearchParams, not hand-built encodeURIComponent: q and location come from
         // portals.yml, and URLSearchParams never throws on a malformed string.
         const params = new URLSearchParams({ location: String(location), sort_by: 'date' });
@@ -448,24 +434,7 @@ export default {
         if (page > 1) params.set('page', String(page));
         const url = `${BASE}?${params}`;
         if (requestsMade > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-        let html;
-        try {
-          html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
-        } catch (err) {
-          // While probing, a rejection propagates unwrapped (verify-portals needs it).
-          // Track page-1 failures across all queries: if every query fails on page 1,
-          // throw the first error (a total outage). Otherwise, keep the jobs collected
-          // from successful queries, warn, and move to the next query.
-          if (probing) throw err;
-          fetchFailed = true;
-          if (page === 1) {
-            if (firstPageFailures === 0) firstPageError = err;
-            firstPageFailures += 1;
-          }
-          const cause = err instanceof Error ? err.message : String(err);
-          console.error(`⚠️  google: ${entry.name} stopped ${q === '' ? 'the full board' : `"${q}"`} at page ${page} (${byId.size} jobs so far): ${cause}`);
-          break;
-        }
+        const html = await fetchTextWithRetry(ctx, url, { redirect: 'error' });
         requestsMade += 1;
         if (!String(q).trim()) unrestrictedPageReturned = true;
         const cards = parseResultsPage(html);
@@ -476,46 +445,78 @@ export default {
         // the parser. Returning [] would read as an empty board, so fail loudly
         // (ADDING_A_PROVIDER.md). A page with no posting links is a real empty.
         if (page === 1 && cards.length === 0 && postingLinks > 0) {
-          throw new Error(`google: ${entry.name} page 1 links to ${postingLinks} posting(s) but no card could be parsed — the results markup may have changed`);
+          markupError = new Error(`google: ${entry.name} page 1 links to ${postingLinks} posting(s) but no card could be parsed — the results markup may have changed`);
+          throw markupError;
         }
         // The same on a later page: stop, but mark the result partial so the
         // scan does not read an early stop as the whole board.
         if (cards.length === 0 && postingLinks > 0) {
           unparsablePage = true;
-          console.error(`⚠️  google: ${entry.name} stopped ${q === '' ? 'the full board' : `"${q}"`} at page ${page}: it links to ${postingLinks} posting(s) but no card could be parsed (${byId.size} jobs so far)`);
-          break;
+          console.error(`⚠️  google: ${entry.name} stopped ${label} at page ${page}: it links to ${postingLinks} posting(s) but no card could be parsed (${byId.size} jobs so far)`);
+          // Flagged above (unparsable-page) and marked on the result below.
+          return { rows: [], items: [], next: null };
         }
-        // Novelty is read from every posting the page links to, not only the
-        // parsed cards, so a page whose one new posting failed to parse is not
-        // mistaken for Google re-serving an earlier page.
-        let newThisQuery = 0;
-        for (const id of linkIds) {
-          if (!seenThisQuery.has(id)) { seenThisQuery.add(id); newThisQuery += 1; }
-        }
-        for (const { id, slug, title, employer, locations } of cards) {
-          const known = byId.get(id);
-          if (known) {
-            // Kept from an earlier query; a date this page has fills one it lacked.
-            if (known.postedAt === undefined && postedDates.has(id)) known.postedAt = postedDates.get(id);
+        for (const id of linkIds) linkedIds.add(id);
+        const items = [];
+        for (const card of cards) {
+          parsedIds.add(card.id);
+          const dated = postedDates.has(card.id) ? { ...card, postedAt: /** @type {number} */ (postedDates.get(card.id)) } : card;
+          const first = cardsThisQuery.get(card.id);
+          if (first) {
+            if (first.postedAt === undefined && dated.postedAt !== undefined) first.postedAt = dated.postedAt;
             continue;
           }
-          byId.set(id, {
-            title,
-            url: slug ? `${BASE}${id}-${slug}` : `${BASE}${id}`,
-            company: employer || entry.name,
-            location: locations.join('; '),
-            ...(locations.length > 0 ? { locations } : {}),
-            ...(postedDates.has(id) ? { postedAt: /** @type {number} */ (postedDates.get(id)) } : {}),
-            ...(coerceId(id) ? { externalId: /** @type {string} */ (coerceId(id)) } : {}),
-          });
+          cardsThisQuery.set(card.id, dated);
+          items.push(dated);
         }
-        for (const id of unreadIds) if (byId.has(id)) unreadIds.delete(id);
-        for (const id of linkIds) if (!byId.has(id)) unreadIds.add(id);
-        // Stop at this query's last page: empty, re-served (no new posting
-        // links), or short. "Short" counts every posting link on the page, not the parsed
-        // cards, so one unparsable card on a full page does not end the walk.
-        if (cards.length === 0 || newThisQuery === 0 || postingLinks < PAGE_SIZE) break;
-        if (page === maxPages && !probing) truncated = true;
+        // Progress is read from every posting the page links to, not only the
+        // parsed cards, so a page whose one new posting failed to parse is not
+        // mistaken for Google re-serving an earlier page. "Short" counts every
+        // posting link too, so one unparsable card on a full page does not end
+        // the walk.
+        return { rows: [...linkIds], items, next: postingLinks < PAGE_SIZE ? null : page + 1 };
+      };
+      let walk;
+      try {
+        // fetchPage paces itself across queries (requestsMade), so the walker adds no pause.
+        walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (card) => card.id, rowId: (/** @type {string} */ id) => id, delayMs: 0 });
+      } catch (err) {
+        // While probing, a rejection propagates unwrapped (verify-portals needs it),
+        // and a markup change is loud. Track page-1 failures across all queries:
+        // if every query fails on page 1, throw the first error (a total outage).
+        // Otherwise, keep the jobs collected from successful queries, warn, and
+        // move to the next query.
+        if (probing || err === markupError) throw err;
+        fetchFailed ??= failedWalk(err, 0);
+        if (firstPageFailures === 0) firstPageError = err;
+        firstPageFailures += 1;
+        const cause = err instanceof Error ? err.message : String(err);
+        console.error(`⚠️  google: ${entry.name} stopped ${label} at page 1 (${byId.size} jobs so far): ${cause}`);
+        continue;
+      }
+      if (walk.error !== undefined) {
+        if (probing) throw walk.error;
+        fetchFailed ??= failedWalk(walk.error, 0);
+        const cause = walk.error instanceof Error ? walk.error.message : String(walk.error);
+        console.error(`⚠️  google: ${entry.name} stopped ${label} at page ${walk.pages + 1} (${byId.size + walk.items.filter((c) => !byId.has(c.id)).length} jobs so far): ${cause}`);
+      }
+      walks.push(walk.truncated);
+      for (const { id, slug, title, employer, locations, postedAt } of walk.items) {
+        const known = byId.get(id);
+        if (known) {
+          // Kept from an earlier query; a date this walk has fills one it lacked.
+          if (known.postedAt === undefined && postedAt !== undefined) known.postedAt = postedAt;
+          continue;
+        }
+        byId.set(id, {
+          title,
+          url: slug ? `${BASE}${id}-${slug}` : `${BASE}${id}`,
+          company: employer || entry.name,
+          location: locations.join('; '),
+          ...(locations.length > 0 ? { locations } : {}),
+          ...(postedAt !== undefined ? { postedAt } : {}),
+          ...(coerceId(id) ? { externalId: /** @type {string} */ (coerceId(id)) } : {}),
+        });
       }
     }
     if (firstPageFailures === queriesToRun.length && firstPageError) {
@@ -527,24 +528,21 @@ export default {
     if (!probing && jobs.length > 0 && !jobs.some((j) => typeof j.postedAt === 'number')) {
       console.error(`⚠️  google: ${entry.name} returned ${jobs.length} jobs but no posting dates — the results page's data block may have changed, so max_posting_age_days cannot drop old Google postings`);
     }
-    if (truncated) {
-      console.error(full
-        ? `⚠️  google: ${entry.name} hit the ${maxPages}-page cap on the full board (${jobs.length} postings read) — raise max_pages on this entry for more (up to ${FULL_BOARD_MAX_PAGES_CAP})`
-        : `⚠️  google: ${entry.name} hit the ${maxPages}-page cap on at least one query — raise max_pages on this entry for more`);
-      jobs = markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    if (unparsablePage) {
-      jobs = markTruncated(jobs, 'unparsable-page', { fetched: jobs.length });
-    }
-    if (unreadIds.size > 0) {
+    const unread = [...linkedIds].filter((id) => !parsedIds.has(id)).length;
+    if (unread > 0) {
       // Linked on a page, but no card on any page returned it: the walk went
       // on, but the result is not the whole board.
-      console.error(`⚠️  google: ${entry.name} could not read ${unreadIds.size} linked posting(s) (${jobs.length} read)`);
-      jobs = markTruncated(jobs, 'unread-postings', { fetched: jobs.length });
+      console.error(`⚠️  google: ${entry.name} could not read ${unread} linked posting(s) (${jobs.length} read)`);
     }
-    if (fetchFailed) {
-      jobs = markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    }
+    // This provider's own findings, most serious first, then the walks' cuts:
+    // one choice for the printed line and the mark.
+    const fetched = jobs.length;
+    jobs = reportWalks(jobs, 'google', entry.name, [
+      ...(fetchFailed ? [{ ...fetchFailed, fetched }] : []),
+      ...(unread > 0 ? [{ reason: 'unread-postings', fetched, detail: `${unread} linked posting(s) could not be read` }] : []),
+      ...(unparsablePage ? [{ reason: 'unparsable-page', fetched, detail: 'a results page links to postings but no card on it could be parsed' }] : []),
+      ...walks,
+    ]);
     if (unrestrictedPageReturned) return jobs;
     return Object.assign(jobs, {
       queryScope: { config: 'google.queries', queries: queriesToRun.map(String).filter(q => q.trim()) },

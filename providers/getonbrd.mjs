@@ -1,5 +1,6 @@
 // @ts-check
 /** @typedef {import('./_types.js').Provider} Provider */
+import { paginate, reportWalks } from './_paginate.mjs';
 
 // Get on Board provider — board-wide category feeds
 // (https://www.getonbrd.com/api/v0/categories/{category}/jobs). Public,
@@ -7,9 +8,9 @@
 // available at the list level; `expand[]=location_tenants` embeds the
 // countries a `remote_local` posting is restricted to. The broad category feed is fetched (not the
 // server-side ?query= search, which requires a query and narrows results) so
-// scan.mjs's title_filter can gate on the configured titles instead. Pages are
-// fetched until one comes back short/empty or the page cap is reached (default
-// 3, override with `max_pages` on the portal entry).
+// scan.mjs's title_filter can gate on the configured titles instead. Each
+// category feed is read to its proven end (providers/_paginate.mjs): a short or
+// empty page, or a page of only already-seen postings. No page count ends it.
 //
 // Category defaults to `programming`. Override with `category: <slug>` or scan
 // several in one entry with `categories: [<slug>, ...]` — the board splits
@@ -28,8 +29,8 @@ const DEFAULT_CATEGORY = 'programming';
 // feed URL (`../`, `?`, `//host`); the host assert below is the second gate.
 const CATEGORY_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PER_PAGE = 100;
-const DEFAULT_MAX_PAGES = 3;
-const MAX_PAGES_CAP = 50;
+// Config validation, not a read bound: an entry listing more categories than
+// this throws (never silently drops any), since each one is a full feed walk.
 const MAX_CATEGORIES = 12;
 
 /** Build the feed base URL for one category slug. */
@@ -67,7 +68,7 @@ export function resolveCategories(entry) {
   }
   if (out.length > MAX_CATEGORIES) {
     throw new Error(
-      `getonbrd: ${out.length} categories configured — cap is ${MAX_CATEGORIES} (each one costs up to max_pages requests)`,
+      `getonbrd: ${out.length} categories configured — cap is ${MAX_CATEGORIES} (each one is a full feed walk); split the entry`,
     );
   }
   return out;
@@ -86,13 +87,6 @@ function assertGetonbrdUrl(url) {
     throw new Error(`getonbrd: untrusted hostname "${parsed.hostname}" — must be ${TRUSTED_HOST}`);
   }
   return url;
-}
-
-/** Resolve the page cap: a positive integer `max_pages` on the entry, capped. */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  if (Number.isInteger(v) && v > 0) return Math.min(v, MAX_PAGES_CAP);
-  return DEFAULT_MAX_PAGES;
 }
 
 /**
@@ -184,17 +178,17 @@ export default {
 
   async fetch(entry, ctx) {
     const categories = resolveCategories(entry);
-    const maxPages = resolveMaxPages(entry);
     const fallbackCompany = entry?.name;
     const out = [];
     // A posting can appear under several categories; first sighting wins so the
     // scanner never sees the same URL twice from one entry.
     const seen = new Set();
+    const walks = [];
 
     for (const category of categories) {
       const base = assertGetonbrdUrl(feedBase(category));
-
-      for (let page = 1; page <= maxPages; page++) {
+      /** @param {number} page */
+      const fetchPage = async (page) => {
         const url = `${base}?per_page=${PER_PAGE}&expand[]=company&expand[]=location_tenants&page=${page}`;
         // redirect:'error' prevents SSRF via server-side redirects
         const json = await ctx.fetchJson(url, { redirect: 'error' });
@@ -203,15 +197,22 @@ export default {
             `getonbrd: unexpected API response for category "${category}" on page ${page} — expected { data: [...] }, got keys: [${json ? Object.keys(json).join(', ') : 'null'}]`,
           );
         }
+        const items = [];
         for (const j of json.data) {
           const normalized = normalizeGetonbrdJob(j, fallbackCompany);
-          if (!normalized || seen.has(normalized.url)) continue;
-          seen.add(normalized.url);
-          out.push(normalized);
+          if (normalized) items.push(normalized);
         }
-        if (json.data.length < PER_PAGE) break; // short page → last page reached
+        // Progress counts every row the feed returned, kept or not. A short page is the last page.
+        return { rows: json.data, items, next: json.data.length < PER_PAGE ? null : page + 1 };
+      };
+      const walk = await paginate(ctx, entry, { start: 1, fetchPage, idOf: (job) => job.url, rowId: (/** @type {any} */ j) => j?.id });
+      walks.push(walk.truncated);
+      for (const job of walk.items) {
+        if (seen.has(job.url)) continue;
+        seen.add(job.url);
+        out.push(job);
       }
     }
-    return out;
+    return reportWalks(out, 'getonbrd', entry?.name, walks);
   },
 };

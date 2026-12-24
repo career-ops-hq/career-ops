@@ -8,20 +8,20 @@
 // Every board's public career page is fed by
 // `https://<board>.traffit.com/public/an/list/?limit=100&offset=N`, a JSON
 // list of the published adverts (title, location, language, start date and
-// the HTML description). Pages are walked until a short page.
+// the HTML description). Pages are walked to the board's proven end
+// (providers/_paginate.mjs): a short page, an empty page, or a page of only
+// already-seen adverts. No page count ends the walk.
 //
 // Learnt from the open-source `freehire` project (MIT,
 // https://github.com/strelov1/freehire).
 
-import { markTruncated } from '../lib/board-truncation.mjs';
+import { paginate, reportWalks } from './_paginate.mjs';
 import { coerceId } from './_ids.mjs';
 import { htmlToText } from './_html-to-text.mjs';
-import { fetchJsonWithRetry, sleep } from './_http.mjs';
+import { fetchJsonWithRetry } from './_http.mjs';
 
 const HOST_RE = /^(?!(?:www|api|app|cdn\d*|knowledge|help|status)\.)[a-z0-9][a-z0-9-]*\.traffit\.com$/;
 const PAGE_SIZE = 100;
-const DEFAULT_MAX_PAGES = 20;
-const MAX_PAGES_CAP = 100;
 const INTER_PAGE_DELAY_MS = 250;
 // A 100-advert page with full descriptions is ~1 MB and can take longer than the 10 s default.
 const LIST_TIMEOUT_MS = 30_000;
@@ -46,12 +46,6 @@ function resolveHost(entry) {
     if (HOST_RE.test(host)) return host;
   }
   return null;
-}
-
-/** @param {any} entry */
-function resolveMaxPages(entry) {
-  const v = entry?.max_pages;
-  return Number.isInteger(v) && v > 0 ? Math.min(v, MAX_PAGES_CAP) : DEFAULT_MAX_PAGES;
 }
 
 /** @param {unknown} v */
@@ -121,45 +115,32 @@ export default {
   async fetch(entry, ctx) {
     const host = resolveHost(entry);
     if (!host) throw new Error(`traffit: cannot derive a <board>.traffit.com host for ${entry?.name}`);
-    const ctxMax = Number(ctx?.maxPages);
-    const probing = Number.isInteger(ctxMax) && ctxMax > 0;
-    const entryPages = resolveMaxPages(entry);
-    const pages = Math.min(entryPages, probing ? ctxMax : Infinity);
-
-    const jobs = [];
-    const seen = new Set();
-    /** @type {'complete' | 'cap' | 'fetch-error'} */
-    let stop = 'complete';
-    for (let page = 0; page < pages; page++) {
-      if (page > 0) await sleep(INTER_PAGE_DELAY_MS, ctx);
-      let json;
-      try {
-        json = await fetchJsonWithRetry(ctx, `https://${host}/public/an/list/?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`, {
-          redirect: 'error',
-          timeoutMs: LIST_TIMEOUT_MS,
-          headers: { accept: 'application/json' },
-        });
-      } catch (err) {
-        // Page one failing is a broken board; a probe must see the rejection unwrapped.
-        if (page === 0 || probing) throw err;
-        console.warn(`traffit: ${entry.name} stopped at page ${page + 1}: ${/** @type {any} */ (err)?.message}`);
-        stop = 'fetch-error';
-        break;
-      }
+    /** @param {number} offset */
+    const fetchPage = async (offset) => {
+      const json = await fetchJsonWithRetry(ctx, `https://${host}/public/an/list/?limit=${PAGE_SIZE}&offset=${offset}`, {
+        redirect: 'error',
+        timeoutMs: LIST_TIMEOUT_MS,
+        headers: { accept: 'application/json' },
+      });
       const { jobs: rows, rawCount } = parseTraffitPage(json, host, entry.name);
-      for (const job of rows) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        jobs.push(job);
-      }
-      if (rawCount < PAGE_SIZE) break;
-      if (page === pages - 1 && entryPages <= (probing ? ctxMax : Infinity)) stop = 'cap';
-    }
-    if (stop === 'cap') {
-      console.warn(`traffit: ${entry.name} stopped at the page ceiling (${entryPages}); raise max_pages on this entry`);
-      return markTruncated(jobs, 'page-cap', { fetched: jobs.length });
-    }
-    if (stop === 'fetch-error') return markTruncated(jobs, 'fetch-error', { fetched: jobs.length });
-    return jobs;
+      // Progress is read from every row the source returned, kept or not, so a
+      // page of malformed rows is not read as "no new adverts".
+      return { rows: json.items, items: rows, next: rawCount < PAGE_SIZE ? null : offset + rawCount };
+    };
+    // Page one failing is a broken board, and a probe sees any rejection
+    // unwrapped; a later page failing on a scan keeps what was read (partial).
+    // Advert ids and URLs are keyed in separate namespaces, and a row with
+    // neither is keyed by its content, so no fallback can collide with a real id.
+    const walk = await paginate(ctx, entry, {
+      start: 0, fetchPage, idOf: (job) => job.url, delayMs: INTER_PAGE_DELAY_MS,
+      rowId: (r) => {
+        const id = r && typeof r === 'object' ? coerceId(r.advertId) : '';
+        if (id) return `advert:${id}`;
+        const url = r && typeof r === 'object' ? str(r.url) : '';
+        return url ? `url:${url}` : null;
+      },
+    });
+    if (walk.error) console.warn(`traffit: ${entry.name} stopped at page ${walk.pages + 1}: ${/** @type {any} */ (walk.error)?.message}`);
+    return reportWalks(walk.items, 'traffit', entry.name, [walk.truncated]);
   },
 };
