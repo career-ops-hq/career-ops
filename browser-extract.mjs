@@ -351,25 +351,24 @@ async function discard(res) {
  * @param {number} textCap
  * @param {number} timeoutMs
  */
-async function fetchWorkdayJd(apiUrl, postingUrl, textCap, timeoutMs) {
+async function fetchWorkdayJd(apiUrl, postingUrl, textCap, timeoutMs, onFailure) {
   // Same host as the already-guarded input, but the guard is cheap and this is
   // the request that actually leaves the process.
   if (rejectPrivateOrInvalid(apiUrl)) return null;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(timeoutMs, WORKDAY_TIMEOUT_MS));
   try {
-    const res = await fetch(apiUrl, {
+    // The scanner's transport, not a bare fetch(): Cloudflare in front of
+    // Workday answers Node's default TLS handshake with a 429 challenge, and
+    // providers/_http.mjs sends the handshake it accepts.
+    const json = await fetchJson(apiUrl, {
       headers: { accept: 'application/json', 'user-agent': DEFAULT_USER_AGENT },
       redirect: 'error', // a redirect off the derived host is not one to follow
-      signal: controller.signal,
+      timeoutMs: Math.max(timeoutMs, WORKDAY_TIMEOUT_MS),
     });
-    if (!res.ok) return await discard(res);
-    return normalizeWorkdayJob(await res.json(), postingUrl, textCap);
-  } catch {
+    return normalizeWorkdayJob(json, postingUrl, textCap);
+  } catch (err) {
+    onFailure?.(err);
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -1226,8 +1225,8 @@ export const JD_FETCHERS = {
   himalayas: fetchHimalayasJd,
   workable: fetchWorkableJd,
   'workable-short': fetchWorkableJd,
-  workday: (resolved, url, textCap, timeoutMs) =>
-    fetchWorkdayJd(resolved.apiUrl, url, textCap, timeoutMs),
+  workday: (resolved, url, textCap, timeoutMs, onFailure) =>
+    fetchWorkdayJd(resolved.apiUrl, url, textCap, timeoutMs, onFailure),
   ashby: (resolved, url, textCap, timeoutMs) =>
     fetchAshbyJd(resolved.apiUrl, resolved.parts.jobId, url, textCap, timeoutMs),
   greenhouse: (resolved, url, textCap, timeoutMs) =>
@@ -1259,13 +1258,15 @@ export const JD_FETCHERS = {
  * @param {string} url
  * @param {number} [textCap]
  * @param {number} [timeoutMs]
+ * @param {{ onFailure?: (err: any) => void }} [options] `onFailure` gets the request
+ *   error (with its `status`) behind a null, for a caller that reports why.
  * @returns {Promise<{url: string, title: string, text: string, ats: string, closed?: true, evidence?: string, closedPostingText?: string}|null>}
  *   null = not a JD_TEXT_API_ATS host, or the fetch/parse was inconclusive —
  *   caller should fall through to a browser-backed read. `closed: true` = the
  *   ATS says the posting is closed, by a flag (closedPosting()) or in its own
  *   description text: `text` is empty and `evidence` names the source; the caller must not fall back to the page.
  */
-export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs = WORKDAY_TIMEOUT_MS) {
+export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs = WORKDAY_TIMEOUT_MS, { onFailure } = {}) {
   const resolved = resolveJdApi(url);
   if (!resolved || !JD_TEXT_API_ATS.has(resolved.ats)) return null;
   const fetcher = JD_FETCHERS[resolved.ats];
@@ -1278,7 +1279,7 @@ export async function fetchJdViaKnownApi(url, textCap = JD_TEXT_CAP, timeoutMs =
   // the resolved value wins, the argument is the fallback for every ATS that
   // declares none.
   const budgetMs = resolved.timeoutMs || timeoutMs;
-  const result = await fetcher(resolved, url, textCap, budgetMs);
+  const result = await fetcher(resolved, url, textCap, budgetMs, onFailure);
   return result ? { ...withApiTextClosure(result, url, resolved.ats), ats: resolved.ats } : null;
 }
 

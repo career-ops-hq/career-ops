@@ -1265,7 +1265,14 @@ rate_limit_retry:     # defaults shown
   base_delay_s: 60
   max_delay_s: 300
   concurrency: 2
+  browser: false      # true: read what is still refused in a headless browser
+browser_retry:        # defaults shown
+  retries: 3
+  base_delay_s: 30
+  max_delay_s: 300
 ```
+
+**Refused boards in a headless browser:** some Workday tenants answer every plain request with a Cloudflare challenge, however long the scan waits, and answer a browser on the same address. With `rate_limit_retry.browser: true`, the Workday and Eightfold boards still refused after the rounds above are read last, through one headless Chromium page (`lib/browser-session.mjs`), one request at a time. Each board gets a first try at once and then `browser_retry.retries` more, after 30, 60 and 120 s (or Retry-After if longer, up to `max_delay_s`), whatever happened to the other boards. It is an ordinary page load: it never solves a CAPTCHA or signs in, and an address the site has blocked stays blocked in the browser too. It is slow on many large boards; `rounds: 0` goes straight to it.
 
 **Parallel search lanes (#2271):** all four of `scan.mjs`'s files are overridable by environment variable, so a second search with different targeting (a bridge/income track, a career-change track, or a partner sharing the checkout) can be fully self-contained in one clone:
 

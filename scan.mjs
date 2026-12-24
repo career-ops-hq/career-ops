@@ -60,7 +60,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
-import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
+import { isRateLimitedError, rateLimitedItem, resolveBrowserRetry, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
 import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpCache } from './providers/_http-cache.mjs';
 import { buildTrustValidator } from './providers/_trust-validator.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
@@ -72,7 +72,7 @@ import { portalTopLevelTypos } from './validate-portals.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
-import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl } from './providers/workday.mjs';
+import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl, resetWorkdayRetryBudgets } from './providers/workday.mjs';
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
@@ -5693,6 +5693,7 @@ async function main() {
     configureHostPacing(config.host_pacing, { warn: (m) => console.error(`⚠️  ${m}`) });
   }
   const rateLimitRetry = resolveRateLimitRetry(config.rate_limit_retry, (m) => console.error(`⚠️  ${m}`));
+  const browserRetry = resolveBrowserRetry(config.browser_retry, (m) => console.error(`⚠️  ${m}`));
 
   // Seniority tier classifier integration
   let classifyTier = null;
@@ -6171,6 +6172,13 @@ async function main() {
   /** @type {Array<{ company: any, entry: any, failedAt: number, retryAfterMs: number|null }>} */
   const rateLimitedFailures = [];
   let rateLimitRoundsRun = 0;
+  // Set only during the browser pass: the session whose page sends the requests.
+  /** @type {null | import('./lib/browser-session.mjs').BrowserSession} */
+  let browserSession = null;
+  // Providers whose requests a page on the board's own site can send: JSON
+  // endpoints on the same origin as the careers page.
+  const browserReadable = (company) => rateLimitRetry.browser === true && !company._index
+    && ['workday', 'eightfold'].includes(company._provider?.id);
   // Undo one recorded failure before a retry: the retry's own outcome decides.
   const forgetFailure = (company, entry) => {
     const at = errors.indexOf(entry);
@@ -6226,6 +6234,22 @@ async function main() {
       ...(normalizeFilterOn(company.filter_on).includes('title') ? { titleWanted: (title) => resolveEntryTitleGate(company).titleGate(title) === 'match' } : {}),
       idCache: idCaches.forProvider(provider.id),
     };
+    if (browserSession) {
+      const session = browserSession;
+      const observed = (send) => (url, opts = {}) => {
+        observation.requests++;
+        return send(url, {
+          ...opts,
+          onResponse: (response) => {
+            opts.onResponse?.(response);
+            observation.lastStatus = response.status;
+            if (response.status >= 200 && response.status < 300) observation.successfulResponses++;
+          },
+        });
+      };
+      ctx.fetchJson = observed(session.fetchJson);
+      ctx.fetchText = observed(session.fetchText);
+    }
     applyEntryResponseCap(ctx, company);
     applyEntryTimeout(ctx, company);
     let sourceName = provider.id === 'local-parser' ? 'local-parser' : `${provider.id}-api`;
@@ -6254,7 +6278,7 @@ async function main() {
       // Keyed by target, not name: two portals.yml entries may share a name,
       // and one recovering must not erase the other's failure.
       failedBoards.set(company._targetId, { name: company.name, reason: err.message, kind: entry.kind });
-      if (retryable && rateLimited && rateLimitRetry.rounds > 0) {
+      if (retryable && rateLimited && (rateLimitRetry.rounds > 0 || browserReadable(company))) {
         rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
       } else if (retryable && TRANSIENT_KINDS.has(entry.kind) && !retriedTargets.has(company)) {
         transientFailures.push({ company, entry });
@@ -6711,10 +6735,45 @@ async function main() {
     }));
   };
 
+  // Last, and only with rate_limit_retry.browser: the boards still refused after
+  // the rounds above, read through one headless browser page. Workday's edge
+  // refuses some tenants' plain requests however long the scan waits, and
+  // answers a browser on the same address (lib/browser-session.mjs).
+  const readRefusedBoardsInBrowser = async () => {
+    const queue = rateLimitedFailures.filter(({ company }) => browserReadable(company));
+    if (queue.length === 0) return;
+    // recordError() puts a board that is refused again back on this array.
+    const others = rateLimitedFailures.filter(({ company }) => !browserReadable(company));
+    rateLimitedFailures.splice(0, Infinity, ...queue);
+    const { createBrowserSession } = await import('./lib/browser-session.mjs');
+    browserSession = createBrowserSession({ launchProbe: { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV } });
+    try {
+      await retryRateLimitedBoards({
+        queue: rateLimitedFailures,
+        policy: browserRetry,
+        log: (line) => process.stderr.write(`${line}\n`),
+        describe: (count, round, rounds, waitS, names) => `scan: reading ${count} refused board(s) in a headless browser, try ${round} of ${rounds}${waitS > 0 ? ` in ${waitS}s` : ''}: ${names}`,
+        beforeRetry: ({ company, entry }) => {
+          retriedTargets.add(company);
+          forgetFailure(company, entry);
+          // The HTTP sweep may have opened Workday's breaker or spent this
+          // tenant's retry budget. Neither says anything about the browser.
+          resetWorkdayRetryBudgets();
+        },
+        runBoard: async (company) => { await tasks[targets.indexOf(company)](); },
+      });
+    } finally {
+      await browserSession.close();
+      browserSession = null;
+      rateLimitedFailures.push(...others);
+    }
+  };
+
   const companyFetches = async () => {
     await parallelFetch(tasks, SCAN_CONCURRENCY, progressTicker(tasks.length), companyFetchPoolOptions(targets));
     await retryTransientFailures();
     await retryRateLimitedFailures();
+    await readRefusedBoardsInBrowser();
   };
   if (process.env.CAREER_OPS_HTTP_CACHE === '0') {
     await companyFetches();
