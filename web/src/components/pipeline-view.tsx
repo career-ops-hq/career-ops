@@ -660,6 +660,9 @@ export function PipelineView({
     runningSave.current = running;
     setBulkBusy(true);
     setBulkError("");
+    // Nothing to save for a row that has the status already, so settle it now.
+    const settledKeys = write.filter((row) => row.status === status).map((row) => applicationKey(row));
+    setHeldSaves((prev) => clearHeldSaves(prev, settledKeys));
     try {
       const { saved, failed } = await saveStatuses(write, status);
       const notSaved = [
@@ -679,10 +682,10 @@ export function PipelineView({
       if (saved.length > 0 || failed.length > 0) {
         setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
-      // A row that now has the chosen status no longer has an older failure to
-      // show. A key refused during this save is newer, so its message stays.
-      const doneKeys = rows.filter((row) => !failedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refusedKeys.has(key));
-      setHeldSaves((prev) => clearHeldSaves(prev, doneKeys));
+      // A row saved here no longer has an older failure to show. A key refused
+      // during this save is newer, so its message stays.
+      const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refusedKeys.has(key));
+      setHeldSaves((prev) => clearHeldSaves(prev, savedKeys));
       startTransition(() => {
         for (const row of write) {
           if (savedNums.has(row.n)) showSavedStatus({ key: applicationKey(row), status });
