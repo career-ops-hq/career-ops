@@ -12,6 +12,9 @@ export default async function SalaryPage() {
   const profile = readProfileComp();
   return (
     <Suspense>
+      {profile.error && (
+        <p className="mb-4 text-xs text-muted">config/profile.yml could not be read, so no floor or target applies: {profile.error}</p>
+      )}
       <SalaryView rows={rows} profile={profile} />
     </Suspense>
   );
