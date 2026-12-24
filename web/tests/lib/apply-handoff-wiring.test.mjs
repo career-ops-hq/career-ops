@@ -66,6 +66,7 @@ export async function finalizeDrivenSession() {
 export async function extractCurrent() { return { form: {} }; }
 export function isApplicationFormFn() { return true; }
 export async function refusedDestination() { return null; }
+export async function restoreTags() {}
 `;
 const cvStub = `
 export async function resolveSessionCv() {

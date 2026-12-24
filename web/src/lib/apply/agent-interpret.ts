@@ -1,7 +1,7 @@
 import type { Frame } from "playwright-core";
 import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
-import type { ApplyField } from "./extract";
+import { askedAs, type ApplyField, type Asked } from "./extract";
 import { runPlanner } from "./planner";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13,12 +13,14 @@ import { runPlanner } from "./planner";
 // the LLM interprets, never blind-clicks. Robust to any markup change.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[] };
+type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string };
 
 /** Tag + capture every interactive control in the frame as a browser_snapshot-style
  *  text list the LLM can reason over. Radio groups collapse to one candidate. */
 async function captureCandidates(frame: Frame): Promise<Cand[]> {
   return frame.evaluate(() => {
+    // An older number would share its control with one of this pass's.
+    for (const stale of Array.from(document.querySelectorAll("[data-co-cand]"))) stale.removeAttribute("data-co-cand");
     const clean = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim().slice(0, 220);
     const cands: Cand[] = [];
     const seenRadio = new Set<string>();
@@ -38,22 +40,26 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
       const name = (el as HTMLInputElement).name || (el as HTMLElement).id || "";
       const aria = el.getAttribute("aria-label") || "";
       const placeholder = (el as HTMLInputElement).placeholder || "";
+      const ownName = (el as HTMLInputElement).name || "";
+      const tagged = el.getAttribute("data-co-field") || "";
 
       if (itype === "radio") {
         const rname = (el as HTMLInputElement).name;
         if (rname && seenRadio.has(rname)) continue;
         if (rname) seenRadio.add(rname);
         const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(rname)}"]`));
-        const opts = group.map((r) => clean((document.querySelector(`label[for="${CSS.escape((r as HTMLElement).id)}"]`)?.textContent) || r.closest("label")?.textContent || (r as HTMLInputElement).value)).filter(Boolean);
+        // An aria-label names the option only when each has its own.
+        const named = new Set(group.map((r) => r.getAttribute("aria-label"))).size === group.length;
+        const opts = group.map((r) => clean((document.querySelector(`label[for="${CSS.escape((r as HTMLElement).id)}"]`)?.textContent) || r.closest("label")?.textContent || (named && r.getAttribute("aria-label")) || (r as HTMLInputElement).value)).filter(Boolean);
         group.forEach((r) => r.setAttribute("data-co-cand", String(n)));
-        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts });
+        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged });
         n++;
         continue;
       }
       el.setAttribute("data-co-cand", String(n));
       let opts: string[] = [];
       if (tag === "select") opts = Array.from((el as HTMLSelectElement).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
-      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts });
+      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged });
       n++;
     }
     return cands;
@@ -100,14 +106,51 @@ type Interpreted = { n: number; skip?: boolean; label?: string; type?: string; o
  *  or an empty form never launches one — and the fencing notice the callers
  *  surface is about the launch, not about the result (#2507). `refused` is the
  *  fencing check's reason when it would not start the CLI at all, so the caller
- *  can show it instead of falling back in silence. */
-export type AgentInterpretation = { fields: ApplyField[]; spawned: boolean; refused?: string };
+ *  can show it instead of falling back in silence. `asked`
+ *  lets restoreAgentTags find the same controls again. */
+export type AgentInterpretation = { fields: ApplyField[]; spawned: boolean; refused?: string; asked?: Asked[] };
+
+/** The ids of these controls (askedAs). One without a name or an aria-label goes
+ *  by the text around it. Not the page reader's co0, co1, ...: the same number
+ *  there is another box. */
+const askedOf = (cands: Cand[], known: Asked[]) =>
+  askedAs(cands.map((c) => ({ type: c.type, label: c.aria || (c.ownName ? c.placeholder : `${c.placeholder} ${c.ctx}`), name: c.ownName, own: c.name, tag: c.tagged })), known, "ai");
+
+/** Tag the controls with data-co-field (+ per-option data-co-option for radios) so
+ *  fillSession can locate them deterministically. All other tags go first: the
+ *  page reader's own, and those on a control that now asks something else. */
+async function tagControls(frame: Frame, cands: Cand[], ids: string[]): Promise<void> {
+  await frame
+    .evaluate((tags) => {
+      for (const el of Array.from(document.querySelectorAll("[data-co-field], [data-co-option], [data-co-consent]"))) {
+        for (const name of ["data-co-field", "data-co-option", "data-co-consent"]) el.removeAttribute(name);
+      }
+      for (const t of tags) {
+        const els = Array.from(document.querySelectorAll(`[data-co-cand="${t.n}"]`));
+        const named = new Set(els.map((el) => el.getAttribute("aria-label"))).size === els.length;
+        els.forEach((el, i) => {
+          el.setAttribute("data-co-field", t.id);
+          if ((el as HTMLInputElement).type !== "radio") return;
+          // The option's own words: the agent may list the options in another order.
+          const lbl = (document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent || el.closest("label")?.textContent || (named && el.getAttribute("aria-label")) || (el as HTMLInputElement).value || "").replace(/\s+/g, " ").trim().slice(0, 220);
+          el.setAttribute("data-co-option", lbl || String(i));
+        });
+      }
+    }, cands.map((c, i) => ({ n: c.n, id: ids[i] })))
+    .catch(() => {});
+}
+
+/** Put the tags back on the controls the agent read, without asking it again. */
+export async function restoreAgentTags(frame: Frame, known: Asked[]): Promise<void> {
+  const cands = await captureCandidates(frame);
+  await tagControls(frame, cands, askedOf(cands, known).ids);
+}
 
 /** The agentic interpreter: capture the live form, let the LLM read+classify it,
  *  re-tag the chosen controls with data-co-field, and return clean ApplyField[]
  *  together with whether the CLI ran. `fields` is [] if the CLI is missing, the
  *  form has no controls, or interpretation fails (caller falls back). */
-export async function interpretFormWithAgent(frame: Frame, cliId: string, title: string): Promise<AgentInterpretation> {
+export async function interpretFormWithAgent(frame: Frame, cliId: string, title: string, known: Asked[] = []): Promise<AgentInterpretation> {
   const resolved = resolveCli(cliId);
   if (!resolved) return { fields: [], spawned: false };
   const cands = await captureCandidates(frame).catch(() => [] as Cand[]);
@@ -148,39 +191,20 @@ export async function interpretFormWithAgent(frame: Frame, cliId: string, title:
     return { fields: [], spawned: true };
   }
 
-  const byN = new Map(cands.map((c) => [c.n, c]));
+  const { ids, asked } = askedOf(cands, known);
+  const byN = new Map(cands.map((c, i) => [c.n, { cand: c, id: ids[i] }]));
   const fields: ApplyField[] = [];
-  const tagMap: { candN: number; fid: string; type: string; options: string[] }[] = [];
   parsed
     .filter((p) => p && !p.skip && typeof p.n === "number" && byN.has(p.n))
     .forEach((p) => {
       const type = VALID_TYPES.has(p.type || "") ? (p.type as ApplyField["type"]) : "text";
-      const fid = `co${fields.length}`;
-      const cand = byN.get(p.n)!;
+      const { cand, id } = byN.get(p.n)!;
+      if (fields.some((f) => f.id === id)) return; // one field per control
       const options = (p.options && p.options.length ? p.options : cand.opts).map((s) => s.trim()).filter(Boolean);
-      fields.push({ id: fid, type, label: (p.label || cand.ctx || "").slice(0, 160), required: !!p.required || cand.req, options: options.length ? options : undefined, combobox: type === "select" && cand.tag !== "select" });
-      tagMap.push({ candN: p.n, fid, type, options });
+      fields.push({ id, type, label: (p.label || cand.ctx || "").slice(0, 160), required: !!p.required || cand.req, options: options.length ? options : undefined, combobox: type === "select" && cand.tag !== "select" });
     });
   if (!fields.length) return { fields: [], spawned: true };
 
-  // Re-tag the live elements: data-co-field on the chosen control (+ per-option
-  // data-co-option for radios) so fillSession can locate them deterministically.
-  await frame
-    .evaluate((tagMap) => {
-      for (const t of tagMap) {
-        const els = Array.from(document.querySelectorAll(`[data-co-cand="${t.candN}"]`));
-        if (t.type === "radio") {
-          els.forEach((r, i) => {
-            r.setAttribute("data-co-field", t.fid);
-            const lbl = (document.querySelector(`label[for="${CSS.escape((r as HTMLElement).id)}"]`)?.textContent || r.closest("label")?.textContent || (r as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
-            r.setAttribute("data-co-option", t.options[i] || lbl || String(i));
-          });
-        } else {
-          els.forEach((e) => e.setAttribute("data-co-field", t.fid));
-        }
-      }
-    }, tagMap)
-    .catch(() => {});
-
-  return { fields, spawned: true };
+  await tagControls(frame, cands, ids);
+  return { fields, spawned: true, asked };
 }
