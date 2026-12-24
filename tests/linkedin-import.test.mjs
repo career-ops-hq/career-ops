@@ -249,6 +249,37 @@ test('a title that only starts like the alert heading stays the title', () => {
   assert.equal(offer.company, 'Example Corp');
 });
 
+// A recommendations email puts the title on the link's own line and the company
+// with the place on the line below, so there is nothing to read above the link.
+const RECOMMENDATIONS = [
+  'Your job recommendations from LinkedIn',
+  '',
+  'Top job picks for you<https://www.linkedin.com/comm/jobs/collections/recommended?trackingId=x>',
+  '',
+  '[Example Corp]<https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x>',
+  '',
+  'Senior Widget Director<https://www.linkedin.com/comm/jobs/view/4000000001/?trackingId=x>',
+  '',
+  'Example Corp · Springfield, IL, US',
+  '',
+  '1 connection',
+  '',
+  '[Sample Industries]<https://www.linkedin.com/comm/jobs/view/4000000002/?trackingId=x>',
+  '',
+  'Widget Operations Manager<https://www.linkedin.com/comm/jobs/view/4000000002/?trackingId=x>',
+  '',
+  'Sample Industries · Springfield, IL, US',
+].join('\n');
+
+test('a title on the link line and the company below it are read from a recommendations email (#8732)', () => {
+  const offers = linkedInOffers(linkedInJobsFromText(RECOMMENDATIONS), RECOMMENDATIONS);
+  assert.equal(offers.length, 2);
+  assert.deepEqual(offers.map(({ title, company, location }) => ({ title, company, location })), [
+    { title: 'Senior Widget Director', company: 'Example Corp', location: 'Springfield, IL, US' },
+    { title: 'Widget Operations Manager', company: 'Sample Industries', location: 'Springfield, IL, US' },
+  ]);
+});
+
 const FIRST_ALERT_JOB = ['Senior Widget Director', 'Example Corp', 'Dallas, TX', ''];
 
 for (const [label, firstLink] of [
