@@ -72,6 +72,7 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['the same, with a tag on both sides of that line', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`\n</think>\n\`\`\`~\n</think>\n\`\`\``],
     ['the same, in a block of tildes', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n~~~\n</think>\n~~~\`\n</think>\n~~~`],
     ['a draft in a fence left open, and a fenced example before the block', `<think>\n${WRONG}\n\`\`\`\nNotes\n</think>\n\n\`\`\`yaml\na: 1\n\`\`\`\n${RIGHT}`],
+    ['a draft, and lines of both marks around the tag that ends the reasoning', `${WRONG}\n\`\`\`~\n</think>\n\`\`\`~\n\`\`\`\n${RIGHT}`],
     ['a closing tag after a colon', `${RIGHT}\n\nThe closing tag is: </think> here.`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
@@ -114,7 +115,7 @@ test('the failed checks of a recorded case are read from its block', () => {
     assert.equal(failed.status, 1, failed.out);
     assert.match(failed.out, /1 case\(s\) failed/);
     for (const line of ['  EXPECT_FAILURES: no pay', '- EXPECT_FAILURES: no pay', '**EXPECT_FAILURES:** no pay', '* **EXPECT_FAILURES**: **no pay**',
-      'EXPECT_FAILURES:\n  no pay', 'EXPECT_FAILURES:\n- no pay']) {
+      'EXPECT_FAILURES:\n  no pay', 'EXPECT_FAILURES:\n- no pay', 'EXPECT_FAILURES: `</think>`', 'EXPECT_FAILURES: `<think>` in the report']) {
       assert.match(replay(RIGHT.replace('---END_SUMMARY---', `${line}\n---END_SUMMARY---`)).out, /1 case\(s\) failed/, line);
     }
     const passed = replay(`EXPECT_FAILURES: no archived posting\n\n${recorded('none')}`);

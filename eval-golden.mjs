@@ -138,10 +138,12 @@ const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slic
 // A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
 // A line that opens another block ends the search: the first one was never closed, and the tag
 // behind it is the real one. A fence with the other mark behind it ("```~") opens and closes nothing.
-const FENCE_RE = /^[ \t]*(([`~])\2{2,})[^`\n]*\n(?:(?![ \t]*\1\2*(?![`~]))[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
+const FENCE_RE = /^[ \t]*(([`~])\2{2,})(?![`~])[^`\n]*\n(?:(?![ \t]*\1\2*(?![`~]))[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
+// Blanked, not cut: a position in the result is the same one in the text.
+const blank = (part) => part.replace(/[^\n]/g, ' ');
 const withoutShownTags = (text) => text
-  .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? '' : code))
-  .replace(QUOTED_TAG_RE, '');
+  .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? blank(code) : code))
+  .replace(QUOTED_TAG_RE, blank);
 
 /**
  * Find the summary block of the model's answer in a run's output.
@@ -157,9 +159,12 @@ const withoutShownTags = (text) => text
  * @returns {string} The block with its markers, or '' when the answer has none.
  */
 function answerBlock(text) {
-  const kept = withoutShownTags(text).replace(THINK_RE, '');
+  const kept = withoutShownTags(text).replace(THINK_RE, blank);
   const last = [...kept.matchAll(THINK_CLOSE_RE)].findLast((m) => !isMentioned(kept, m.index, m.index + m[0].length));
-  return SUMMARY_BLOCK_RE.exec(last ? kept.slice(last.index + last[0].length) : kept)?.[0] ?? '';
+  const from = last ? last.index + last[0].length : 0;
+  const block = SUMMARY_BLOCK_RE.exec(kept.slice(from));
+  // As it was written: the reason for a failed check can quote a tag.
+  return block ? text.slice(from + block.index, from + block.index + block[0].length) : '';
 }
 
 /**
