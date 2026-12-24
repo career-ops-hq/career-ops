@@ -63,6 +63,7 @@ import { localToday } from './lib/local-today.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
+  splitTrackerCells,
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
@@ -537,6 +538,13 @@ function detectLayout(lines) {
   return null;
 }
 
+// The layouts the readers accept (indented rows, and tab-separated cells inside
+// the outer pipes) are the layouts this CLI has to read too. It split every row
+// on '|' alone, so a tab row came back as one cell: query showed it with an
+// empty Date, Company, Role and Score, sync wrote that version into
+// applications.db, export printed it, and delete --num could not find the row.
+const TRACKER_LAYOUT_OPTIONS = { allowTabs: true, allowIndentation: true };
+
 /**
  * Column labels of a table row, in `split('|')` order minus the padding cells.
  * Index 0 of the returned array is column index 1, matching the column maps.
@@ -545,7 +553,7 @@ function detectLayout(lines) {
  * @returns {string[]}
  */
 function headerLabels(row) {
-  const parts = row.split('|').map(c => c.trim());
+  const parts = splitTrackerCells(row).map(c => c.trim());
   const cells = parts.slice(1);
   if (cells.length && cells[cells.length - 1] === '' && row.endsWith('|')) cells.pop();
   return cells;
@@ -573,7 +581,7 @@ function parseMarkdownRows(text, diag) {
   // Map columns by header name (tracker-parse.mjs, #954) so a customized layout
   // (e.g. an inserted Location column) can't shift Score into Status. Falls back
   // to the legacy fixed 9-column layout when no header row is found.
-  const colmap = resolveColumns(lines);
+  const colmap = resolveColumns(lines, TRACKER_LAYOUT_OPTIONS);
   const layout = detectLayout(lines);
   // Expected `split('|')` width: leading empty cell + one per column + the
   // trailing empty cell. Taken from the HEADER when there is one, not from the
@@ -604,7 +612,7 @@ function parseMarkdownRows(text, diag) {
   for (let index = 0; index < lines.length; index++) {
     const t = lines[index];
     if (!t.startsWith('|')) continue;
-    let parts = t.split('|').map(c => c.trim());
+    let parts = splitTrackerCells(t).map(c => c.trim());
     if (parts.length < 3) continue; // needs at least one real cell
     const isStructure = index === layout?.headerIndex || isHeaderRow(t) || isSeparatorRow(t);
     if (isStructure && layout && index > (layout.separatorIndex ?? layout.headerIndex)
@@ -690,13 +698,13 @@ export function removeRowByNum(content, num) {
   // starts with '|', so an indented table resolved to the legacy map here while
   // the filter below matched on the trimmed line — the read/write split fixed in
   // parseMarkdownRows (PR #3794 review). Lines are still emitted byte-for-byte.
-  const colmap = resolveColumns(lines.map(l => l.trim()));
+  const colmap = resolveColumns(lines.map(l => l.trim()), TRACKER_LAYOUT_OPTIONS);
   let removedCount = 0;
   let report = null;
   const kept = lines.filter((line) => {
     const t = line.trim();
     if (!t.startsWith('|')) return true; // non-table line — keep verbatim
-    const parts = t.split('|').map((c) => c.trim());
+    const parts = splitTrackerCells(t).map((c) => c.trim());
     const numCell = parts[colmap.num] ?? '';
     if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return true; // header / separator
     if (numCell === target) {
@@ -1528,7 +1536,7 @@ async function exportMd(args, ctx) {
 
 function trackerRowNums(content) {
   const lines = content.split('\n');
-  const colmap = resolveColumns(lines.map(l => l.trim()));
+  const colmap = resolveColumns(lines.map(l => l.trim()), TRACKER_LAYOUT_OPTIONS);
   const nums = new Set();
   for (const line of lines) {
     const t = line.trim();
