@@ -127,6 +127,20 @@ try {
     else fail(`tkms exactly-at-cap board: ${jobs.length} jobs, ${JSON.stringify(boardTruncation(jobs))}`);
   }
   {
+    // 1,001 postings on a page of 1,001: the cap cuts the last page short, so
+    // one posting was never read even though nextPage is null.
+    const rows = Array.from({ length: 1001 }, (_, i) => ({ data: { id: String(i + 1), title: `Engineer ${i + 1}` } }));
+    const entry = { name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en', tkms: { subclient: 'tkms', locale: 'en' }, max_pages: 3 };
+    const ctx = { fetchJson: async () => ({ jobs: rows, nextPage: null, totalHits: 1001 }) };
+    const jobs = await tkms.fetch(entry, ctx);
+    const t = boardTruncation(jobs);
+    if (jobs.length === 1000 && t && t.reason === 'job-cap' && t.fetched === 1000) {
+      pass('tkms marks a job-cap short read when the cap cuts the last page');
+    } else {
+      fail(`tkms 1,001-posting board: ${jobs.length} jobs, ${JSON.stringify(t)}`);
+    }
+  }
+  {
     const entry = { name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en', tkms: { subclient: 'tkms', locale: 'en' } };
     const ctx = { fetchJson: async () => ({ jobs: [{ data: { id: '1', title: 'Engineer' } }], nextPage: 1, totalHits: 330 }), maxPages: 1 };
     const jobs = await tkms.fetch(entry, ctx);

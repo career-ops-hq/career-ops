@@ -183,20 +183,30 @@ export default {
       if (rows.length === 0) { atCap = false; break; }
 
       let fresh = 0;
-      for (const row of rows) {
+      // Set when the job cap stops the row loop with rows still unread on the
+      // same page: on the real last page that is still a short read, even
+      // though `nextPage` is null and no further page would have helped.
+      let capCutPage = false;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
         if (seen.has(row.id)) continue;
         seen.add(row.id);
         fresh++;
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
-        if (jobs.length >= MAX_JOBS) break;
+        if (jobs.length >= MAX_JOBS) {
+          capCutPage = i < rows.length - 1;
+          break;
+        }
       }
       if (fresh === 0) { atCap = false; break; } // server looped / ignored page
       // The page just read says whether another one follows. Asked before the
       // job cap, so a board with exactly MAX_JOBS postings ends here as a
-      // complete read instead of being marked job-cap.
-      if (nextPage === null) { atCap = false; break; } // last page
+      // complete read instead of being marked job-cap. The cap cutting this
+      // page short is the one case where the last page still leaves rows
+      // unread (1,001 postings on a page of 1,001), so it stays marked.
+      if (nextPage === null) { atCap = capCutPage; break; } // last page
       if (jobs.length >= MAX_JOBS) break;
     }
     // A probe (verify-portals passes maxPages) reads one page on purpose.
