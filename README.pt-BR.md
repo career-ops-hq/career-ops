@@ -355,6 +355,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | [`scan`](modes/scan.md) | Escaneia portais e descobre vagas novas |
 | [`discover`](modes/discover.md) | Converte uma lista de nomes de empresas em quadros ATS escaneáveis. Por padrão só mostra uma prévia e apenas com `--write` os adiciona ao `portals.yml` (sem tokens) |
 | [`pipeline`](modes/pipeline.md) | Processa as URLs pendentes da caixa de entrada (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Registra uma vaga na caixa de entrada (com o texto da descrição, se você tiver) sem avaliá-la. Para "guarda essa para depois" |
 | [`triage`](modes/triage.md) | Triagem rápida de vale ou não a pena a partir de `modes/_brief.md`, antes de uma avaliação completa (não grava arquivos) |
 | [`batch`](modes/batch.md) | Avalia muitas vagas com workers headless (em paralelo com o Claude, uma por vez com outras CLIs) |
 | [`titles`](modes/titles.md) | Sugere cargos afins a partir do seu currículo para ampliar a busca |
@@ -380,7 +381,9 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | [`latex-tex`](modes/latex-tex.md) | Adapta o seu próprio `resume.tex` no lugar (opcional; o `cv.md` continua sendo o padrão) |
 | [`cover`](modes/cover.md) | Carta de apresentação, a partir de uma descrição colada ou de um relatório avaliado (`cover {slug}`) |
 | [`email`](modes/email.md) | Rascunho de e-mail formal de candidatura. Só rascunho: nunca envia, submete nem clica |
+| [`proposal`](modes/proposal.md) | Proposta para uma vaga ou para o Upwork em markdown. Só rascunho: nunca submete |
 | [`contacto`](modes/contacto.md) | Encontra o gestor da vaga, um recrutador ou um colega de área e redige uma mensagem no LinkedIn |
+| [`gambit`](modes/gambit.md) | Propõe um cargo que a empresa não publicou: pesquisa uma necessidade com evidências e redige o cargo, o currículo, a carta de apresentação e o pitch. Só rascunho: nunca envia |
 | [`apply`](modes/apply.md) | Assistente de candidatura ao vivo (Playwright a partir deste checkout). Não envia |
 
 **Entrevista**
@@ -423,6 +426,7 @@ Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e o
 | [`upskill`](modes/upskill.md) | Análise de lacunas de habilidades nos seus relatórios avaliados |
 | [`training`](modes/training.md) | Avalia um curso ou certificação contra o seu North Star |
 | [`project`](modes/project.md) | Avalia uma ideia de projeto de portfólio |
+| [`ideas`](modes/ideas.md) | Ideias de projetos e certificações (gratuitas e pagas) para cobrir as lacunas de habilidades de uma descrição de vaga |
 
 **Sistema**
 

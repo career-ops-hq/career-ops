@@ -353,6 +353,7 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | [`scan`](modes/scan.md) | Portalları tarar ve yeni ilanları keşfeder |
 | [`discover`](modes/discover.md) | Bir şirket adı listesini taranabilir ATS panolarına çevirir. Varsayılan olarak yalnızca önizleme gösterir; `portals.yml` dosyasına ancak `--write` ile ekler (token harcamaz) |
 | [`pipeline`](modes/pipeline.md) | Gelen kutusundaki bekleyen URL'leri işler (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Bir ilanı değerlendirmeden gelen kutusuna kaydeder (varsa iş tanımı metniyle birlikte). "Bunu sonraya sakla" demek için |
 | [`triage`](modes/triage.md) | Tam değerlendirmeden önce `modes/_brief.md` temelinde hızlı bir ilk eleme (başvur/başvurma) puanı (dosya yazmaz) |
 | [`batch`](modes/batch.md) | Headless worker'larla çok sayıda ilanı değerlendirir (Claude ile paralel, diğer CLI'larla tek tek) |
 | [`titles`](modes/titles.md) | Aramayı genişletmek için CV'ne dayanarak yakın iş unvanları önerir |
@@ -378,7 +379,9 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | [`latex-tex`](modes/latex-tex.md) | Kendi `resume.tex` dosyanı yerinde uyarlar (isteğe bağlı; varsayılan `cv.md` kalır) |
 | [`cover`](modes/cover.md) | Ön yazı; yapıştırılmış bir iş tanımından veya değerlendirilmiş bir rapordan (`cover {slug}`) |
 | [`email`](modes/email.md) | Resmî başvuru e-postası taslağı. Yalnızca taslak: asla göndermez, iletmez, tıklamaz |
+| [`proposal`](modes/proposal.md) | Markdown olarak iş veya Upwork teklifi. Yalnızca taslak: asla iletmez |
 | [`contacto`](modes/contacto.md) | İşe alım yöneticisini, işe alımcıyı veya bir meslektaşı bulur ve bir LinkedIn mesajı taslağı yazar |
+| [`gambit`](modes/gambit.md) | Şirketin ilan etmediği bir rolü önerir: kanıta dayalı bir ihtiyacı araştırır, ardından rol, CV, ön yazı ve sunum mesajı taslağı yazar. Yalnızca taslak: asla göndermez |
 | [`apply`](modes/apply.md) | Canlı başvuru asistanı (bu checkout'tan Playwright). Göndermez |
 
 **Mülakat**
@@ -421,6 +424,7 @@ Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `m
 | [`upskill`](modes/upskill.md) | Değerlendirilmiş raporların genelinde beceri açığı analizi |
 | [`training`](modes/training.md) | Bir kursu veya sertifikayı North Star'ına göre değerlendirir |
 | [`project`](modes/project.md) | Bir portfolyo projesi fikrini değerlendirir |
+| [`ideas`](modes/ideas.md) | Bir iş tanımındaki beceri açıklarını kapatmak için proje ve sertifika fikirleri (ücretsiz ve ücretli) |
 
 **Sistem**
 

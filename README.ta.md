@@ -353,6 +353,7 @@ npm i -g @santifer/career-ops
 | [`scan`](modes/scan.md) | தளங்களை ஸ்கேன் செய்து புதிய வாய்ப்புகளைக் கண்டறி |
 | [`discover`](modes/discover.md) | நிறுவனப் பெயர்களின் பட்டியலை ஸ்கேன் செய்யக்கூடிய ATS board-களாக மாற்று. இயல்பாக முன்னோட்டம் மட்டும்; `--write` கொடுத்தால் மட்டுமே `portals.yml`-இல் சேர் (token செலவு இல்லை) |
 | [`pipeline`](modes/pipeline.md) | inbox-இல் (`data/pipeline.md`) நிலுவையிலுள்ள URL-களைச் செயலாக்கு |
+| [`capture`](modes/capture.md) | ஒரு வேலை அறிவிப்பை மதிப்பிடாமல் inbox-இல் பதிவு செய் (JD உரை இருந்தால் அதையும் சேர்த்து). "இதைப் பிறகு பார்க்கச் சேமித்து வை" என்பதற்கு |
 | [`triage`](modes/triage.md) | முழு மதிப்பீட்டுக்கு முன், `modes/_brief.md`-ஐ அடிப்படையாகக் கொண்ட விரைவான முதல் வடிகட்டல் (தொடரலாம்/வேண்டாம்) (கோப்புகளை எழுதாது) |
 | [`batch`](modes/batch.md) | headless worker-களுடன் பல அறிவிப்புகளை மதிப்பிடு (Claude-இல் இணையாக, பிற CLI-களில் ஒன்றன்பின் ஒன்றாக) |
 | [`titles`](modes/titles.md) | தேடலை விரிவாக்க, உங்கள் CV அடிப்படையில் தொடர்புடைய பணிப் பெயர்களைப் பரிந்துரை |
@@ -378,7 +379,9 @@ npm i -g @santifer/career-ops
 | [`latex-tex`](modes/latex-tex.md) | உங்கள் சொந்த `resume.tex`-ஐ அங்கேயே ஏற்றவாறு மாற்று (விருப்பத்தேர்வு; இயல்புநிலை `cv.md` தான்) |
 | [`cover`](modes/cover.md) | ஒட்டிய JD அல்லது மதிப்பிடப்பட்ட report-இலிருந்து cover letter (`cover {slug}`) |
 | [`email`](modes/email.md) | முறையான விண்ணப்ப மின்னஞ்சல் வரைவு. வரைவு மட்டும்: ஒருபோதும் அனுப்பாது, சமர்ப்பிக்காது, கிளிக் செய்யாது |
+| [`proposal`](modes/proposal.md) | வேலை அல்லது Upwork proposal, markdown ஆக. வரைவு மட்டும்: ஒருபோதும் சமர்ப்பிக்காது |
 | [`contacto`](modes/contacto.md) | hiring manager, recruiter அல்லது சக ஊழியரைக் கண்டறிந்து LinkedIn செய்தி வரைவு எழுது |
+| [`gambit`](modes/gambit.md) | நிறுவனம் அறிவிக்காத ஒரு பணியை முன்மொழி: ஆதாரமுள்ள ஒரு தேவையை ஆராய்ந்து, பின்னர் பணி விவரம், CV, cover letter, pitch ஆகியவற்றின் வரைவை எழுது. வரைவு மட்டும்: ஒருபோதும் அனுப்பாது |
 | [`apply`](modes/apply.md) | நேரடி விண்ணப்ப உதவியாளர் (இந்த checkout-இலிருந்து Playwright). சமர்ப்பிக்காது |
 
 **நேர்காணல்**
@@ -421,6 +424,7 @@ npm i -g @santifer/career-ops
 | [`upskill`](modes/upskill.md) | மதிப்பிடப்பட்ட உங்கள் எல்லா report-களிலும் திறன் இடைவெளி பகுப்பாய்வு |
 | [`training`](modes/training.md) | ஒரு பாடநெறி அல்லது சான்றிதழை உங்கள் North Star-க்கு எதிராக மதிப்பிடு |
 | [`project`](modes/project.md) | ஒரு portfolio project யோசனையை மதிப்பிடு |
+| [`ideas`](modes/ideas.md) | ஒரு JD-இன் திறன் இடைவெளிகளை நிரப்ப project மற்றும் சான்றிதழ் யோசனைகள் (இலவசம் மற்றும் கட்டணம்) |
 
 **அமைப்பு**
 

@@ -357,6 +357,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | [`scan`](modes/scan.md) | Quét các cổng và tìm tin mới |
 | [`discover`](modes/discover.md) | Chuyển danh sách tên công ty thành các bảng ATS có thể quét. Mặc định chỉ xem trước; chỉ thêm vào `portals.yml` khi dùng `--write` (không tốn token) |
 | [`pipeline`](modes/pipeline.md) | Xử lý các URL đang chờ trong hộp thư (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Lưu một tin tuyển dụng vào hộp thư (kèm nội dung JD nếu có) mà không đánh giá. Dành cho "lưu lại để xem sau" |
 | [`triage`](modes/triage.md) | Lọc nhanh lần đầu theo kiểu nên hay không nên ứng tuyển dựa trên `modes/_brief.md`, trước khi đánh giá đầy đủ (không ghi tệp nào) |
 | [`batch`](modes/batch.md) | Đánh giá nhiều tin bằng các worker headless (song song với Claude, lần lượt từng tin với các CLI khác) |
 | [`titles`](modes/titles.md) | Gợi ý các chức danh liên quan từ CV của bạn để mở rộng tìm kiếm |
@@ -382,7 +383,9 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | [`latex-tex`](modes/latex-tex.md) | Tùy chỉnh `resume.tex` của chính bạn ngay tại chỗ (tùy chọn; `cv.md` vẫn là mặc định) |
 | [`cover`](modes/cover.md) | Thư xin việc, từ một JD đã dán hoặc một báo cáo đã đánh giá (`cover {slug}`) |
 | [`email`](modes/email.md) | Bản nháp email ứng tuyển trang trọng. Chỉ là bản nháp: không bao giờ gửi, nộp hay bấm nút |
+| [`proposal`](modes/proposal.md) | Đề xuất cho công việc hoặc Upwork dưới dạng markdown. Chỉ là bản nháp: không bao giờ nộp |
 | [`contacto`](modes/contacto.md) | Tìm hiring manager, recruiter hoặc một đồng nghiệp cùng ngành, rồi soạn nháp tin nhắn LinkedIn |
+| [`gambit`](modes/gambit.md) | Đề xuất một vị trí mà công ty chưa đăng tuyển: nghiên cứu một nhu cầu có bằng chứng, rồi soạn nháp vị trí, CV, thư xin việc và lời chào. Chỉ là bản nháp: không bao giờ gửi |
 | [`apply`](modes/apply.md) | Trợ lý ứng tuyển trực tiếp (Playwright từ checkout này). Không tự nộp |
 
 **Phỏng vấn**
@@ -425,6 +428,7 @@ Tất cả đều dùng chung một router, `.agents/skills/career-ops/SKILL.md`
 | [`upskill`](modes/upskill.md) | Phân tích khoảng trống kỹ năng trên các báo cáo đã đánh giá của bạn |
 | [`training`](modes/training.md) | Đánh giá một khóa học hoặc chứng chỉ so với North Star của bạn |
 | [`project`](modes/project.md) | Đánh giá một ý tưởng dự án cho portfolio |
+| [`ideas`](modes/ideas.md) | Ý tưởng dự án và chứng chỉ (miễn phí và trả phí) để lấp khoảng trống kỹ năng so với một JD |
 
 **Hệ thống**
 

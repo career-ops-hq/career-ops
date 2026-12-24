@@ -355,6 +355,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`scan`](modes/scan.md) | Portale scannen und neue Angebote entdecken |
 | [`discover`](modes/discover.md) | Eine Liste von Firmennamen in scannbare ATS-Boards auflösen. Zeigt standardmäßig nur eine Vorschau und ergänzt `portals.yml` nur mit `--write` (ohne Tokens) |
 | [`pipeline`](modes/pipeline.md) | Ausstehende URLs aus der Inbox verarbeiten (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Eine Stellenanzeige in der Inbox erfassen (samt Text der Stellenbeschreibung, falls vorhanden), ohne sie zu bewerten. Für „heb das für später auf“ |
 | [`triage`](modes/triage.md) | Schnelle erste Go/No-go-Einschätzung anhand von `modes/_brief.md`, vor einer vollständigen Bewertung (schreibt keine Dateien) |
 | [`batch`](modes/batch.md) | Viele Stellen mit Headless-Workern bewerten (parallel mit Claude, nacheinander mit anderen CLIs) |
 | [`titles`](modes/titles.md) | Verwandte Jobtitel aus deinem Lebenslauf vorschlagen, um die Suche zu erweitern |
@@ -380,7 +381,9 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`latex-tex`](modes/latex-tex.md) | Deine eigene `resume.tex` direkt anpassen (opt-in; `cv.md` bleibt Standard) |
 | [`cover`](modes/cover.md) | Anschreiben, aus einer eingefügten Stellenbeschreibung oder einem bewerteten Report (`cover {slug}`) |
 | [`email`](modes/email.md) | Entwurf einer formellen Bewerbungs-E-Mail. Nur Entwurf: sendet, reicht nie ein und klickt nie |
+| [`proposal`](modes/proposal.md) | Job- oder Upwork-Proposal als Markdown. Nur Entwurf: reicht nie ein |
 | [`contacto`](modes/contacto.md) | Hiring Manager, Recruiter oder eine Peer-Person finden und eine LinkedIn-Nachricht entwerfen |
+| [`gambit`](modes/gambit.md) | Eine Rolle vorschlagen, die das Unternehmen nicht ausgeschrieben hat: einen belegten Bedarf recherchieren, dann Rolle, Lebenslauf, Anschreiben und Pitch entwerfen. Nur Entwurf: sendet nie |
 | [`apply`](modes/apply.md) | Live-Bewerbungsassistent (Playwright aus diesem Checkout). Sendet nicht ab |
 
 **Interview**
@@ -423,6 +426,7 @@ Alle teilen sich einen Router, `.agents/skills/career-ops/SKILL.md`, und dieselb
 | [`upskill`](modes/upskill.md) | Skill-Gap-Analyse über deine bewerteten Reports hinweg |
 | [`training`](modes/training.md) | Einen Kurs oder ein Zertifikat gegen deinen North Star bewerten |
 | [`project`](modes/project.md) | Eine Portfolio-Projektidee bewerten |
+| [`ideas`](modes/ideas.md) | Ideen für Projekte und Zertifikate (kostenlos und kostenpflichtig), um die Skill-Lücken einer Stellenbeschreibung zu schließen |
 
 **System**
 
