@@ -208,6 +208,14 @@ func hasLeadingZeroAmount(span string) bool {
 	return false
 }
 
+// isDotFragment reports whether notes[start:end] is cut out of a longer dotted
+// number: "250.000 EUR" in "1.250.000 EUR", or "€1.250" in "€1.250.000".
+func isDotFragment(notes string, start, end int) bool {
+	digit := func(i int) bool { return i >= 0 && i < len(notes) && notes[i] >= '0' && notes[i] <= '9' }
+	return digit(start) && start > 0 && notes[start-1] == '.' && digit(start-2) ||
+		end < len(notes) && notes[end] == '.' && digit(end+1)
+}
+
 // payCeiling converts a matched pay span to its top dollar amount for sorting:
 // "$140-210K" → 210000, "$174,986-209,983" → 209983, "$170K" → 170000.
 func payCeiling(span string) float64 {
@@ -322,7 +330,7 @@ func deriveNoteFields(app *model.CareerApplication) {
 		// "150 000 USD" (a space as thousands separator) leaves "000 USD"
 		// once the amount-first branch starts after the space. A number with
 		// a leading zero is a fragment, not an amount.
-		if hasLeadingZeroAmount(app.Notes[start:end]) {
+		if hasLeadingZeroAmount(app.Notes[start:end]) || isDotFragment(app.Notes, start, end) {
 			continue
 		}
 		start = withDollarPrefix(app.Notes, start)
