@@ -43,6 +43,30 @@ test('a headerless history keeps its first row', () => {
   assert.equal(postingFactsForUrl(postingFactsIndex(text, ''), 'https://a.example.com/j/9').firstSeen, '2026-11-01');
 });
 
+test('rows in every shape the file has give the same facts: CRLF, short, spaced cells, a repeated bad day', () => {
+  const url = 'https://boards.example.com/jobs/20';
+  const short = 'https://boards.example.com/jobs/21';
+  const spaced = 'https://boards.example.com/jobs/22';
+  const text = [
+    HEADER,
+    row({ url, first_seen: 'garbage', status: 'added', posted_at: '2026-13-45' }),
+    row({ url, first_seen: ' 2026-11-10 ', status: 'added', posted_at: ' 2026-11-01 ' }),
+    row({ url, first_seen: 'garbage', status: 'skipped_dup', posted_at: '2026-13-45' }),
+    row({ url: spaced, first_seen: '2026-11-01', status: ' added ' }),
+    row({ url: spaced, first_seen: '2026-11-10', status: ' added ' }),
+    row({ url, first_seen: '2026-11-10', status: 'added', posted_at: '2026-11-08' }),
+    // A row from before the posted_at column, then a blank and a tabs-only line.
+    `${short}\t2026-10-02\tportal\tTitle\tAcme\tadded`,
+    '',
+    '\t\t',
+  ].join('\r\n');
+  const index = postingFactsIndex(text, '');
+  assert.equal(index.size, 3);
+  assert.deepEqual(postingFactsForUrl(index, url), { firstSeen: '2026-11-10', postedAt: '2026-11-01', repostedAt: '2026-11-08', check: null });
+  assert.deepEqual(postingFactsForUrl(index, spaced), { firstSeen: '2026-11-01', postedAt: '', repostedAt: '2026-11-10', check: null });
+  assert.deepEqual(postingFactsForUrl(index, short), { firstSeen: '2026-10-02', postedAt: '', repostedAt: '', check: null });
+});
+
 test('liveness log: latest conclusive verdict per posting wins', () => {
   let log = '';
   log = mergeLivenessLog(log, [{ url: 'https://a.example.com/j/1', result: 'active', code: 'ok' }], '2026-11-20');
