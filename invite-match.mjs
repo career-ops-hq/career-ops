@@ -27,6 +27,12 @@
  * Also reports interview rules found in the invite (`constraints`, #5732):
  * read-only tags like [constraint:no-ai]; --apply never writes them.
  *
+ * An invite in which the employer also says no to a call ("we cannot set up a
+ * phone screen with you") stays an invite, because an interview may still stand,
+ * but `refusedCall` holds that sentence as a warning. --apply then needs --id,
+ * and no clarification draft is made. An email that also gives another time, a booking
+ * link or a meeting link gets no warning.
+ *
  * Run: node invite-match.mjs < invite.txt          (JSON to stdout)
  *      node invite-match.mjs --file invite.txt
  *      echo "..." | node invite-match.mjs --summary
@@ -46,7 +52,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
+import { findRefusedCall, formatWallTime, inviteEvidence, outsideSpans, parseProposedTime, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -1013,9 +1019,6 @@ function invitePhrasesIn(text) {
   // you to a phone screen" also contains "phone screen".
   const refused = refusedInviteSpans(text, hits);
   const subject = subjectSpan(text);
-  // An email that only refuses to set up a call holds no invite phrase.
-  const subjectText = subject ? text.slice(subject.start, subject.end).replace(/^[^:]*:/, '').trim() : '';
-  if (hits.length && inviteEvidence({ subject: subjectText, text, wholeEmail: true }).refusedCall) return new Set();
   const bodyRefuses = refused.some(r => !within(subject, r));
   return new Set(outsideSpans(hits, refused)
     .filter(h => !(bodyRefuses && within(subject, h)))
@@ -1355,6 +1358,8 @@ export function buildClarificationDraft(analysis, text, options = {}) {
   const skip = reason => ({ subject: null, body: null, skipped: true, skipReason: reason });
   const invite = typeof text === 'string' ? text : '';
 
+  if (analysis.refusedCall) return skip('the email says no to a call');
+
   const candidates = analysis.candidates || [];
   const confident = candidates.length === 1 && candidates[0].nameScore === 1 ? candidates[0] : null;
 
@@ -1402,7 +1407,8 @@ export function buildClarificationDraft(analysis, text, options = {}) {
  * @param {string} text - Raw invite/rejection email text.
  * @param {Array<object>} [trackerRows] - Injectable for tests; defaults to loadTracker().
  * @param {{clarificationDraft?: boolean, readReport?: (row: object) => string}} [options] - clarificationDraft:false suppresses the draft (`--no-clarification-draft`); readReport is injectable for tests.
- * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null}}
+ * @returns {{signals: object, classification: 'invite'|'rejection'|'unknown', matchedPhrases: string[], phraseStrength: 'strong'|'weak'|null, candidates: Array<object>, constraints: Array<{key: string, tag: string, detail?: string}>, clarificationDraft: object|null, refusedCall: string|null}}
+ *   refusedCall: in an invite with no other time and no link, the sentence that says no to a call.
  */
 export function analyzeInvite(text, trackerRows = null, options = {}) {
   const company = extractCompany(text);
@@ -1432,7 +1438,7 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // whatever the subject or calendar markers promote ("Subject: Invitation to
   // interview" over "we have decided not to move you forward to the next round").
   const body = String(text || '');
-  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body), wholeEmail: true });
+  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
@@ -1442,18 +1448,25 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // the evidence pass, so a promoted invite still gets length-not-stated.
   const constraints = extractConstraints(text, { classification });
   const result = { signals, classification, matchedPhrases, phraseStrength, candidates, constraints };
+  // A booking link, a meeting link or a time is a live interview of its own, but
+  // not the time that is refused: "we cannot hold the interview on 12 January at 10:00".
+  const no = classification === 'invite' && !evidence.bookingLink && !evidence.meetingLink ? findRefusedCall(text) : null;
+  const refusedTime = no ? formatWallTime(parseProposedTime(no.sentence)) : '';
+  const otherTime = no ? formatWallTime(parseProposedTime(no.rest)) : '';
+  const live = evidence.when && (evidence.when !== refusedTime || (otherTime && otherTime !== refusedTime));
+  const refusedCall = no && !live ? no.shown : null;
   // Additive (#6092): appended last so every existing key keeps its position.
   // null unless the text is an invite and the draft was not suppressed.
   let clarificationDraft = null;
   if (options.clarificationDraft !== false) {
     const row = candidates.length === 1 ? rows.find(r => r.num === candidates[0].appNumber) : null;
-    clarificationDraft = buildClarificationDraft(result, text, {
+    clarificationDraft = buildClarificationDraft({ ...result, refusedCall }, text, {
       row,
       readReport: options.readReport ?? (r => readReportHeader(r.report, [dirname(APPS_FILE), CAREER_OPS])),
     });
   }
-  // Additive (#6167): appended last, after clarificationDraft.
-  return { ...result, clarificationDraft, inviteEvidence: evidence };
+  // Additive (#6167): appended last, after clarificationDraft. Then refusedCall.
+  return { ...result, clarificationDraft, inviteEvidence: evidence, refusedCall };
 }
 
 /**
@@ -1554,10 +1567,12 @@ const CLOSED_STATUSES = new Set(['rejected', 'discarded', 'skip']);
  *     status — closed rows (`Rejected`, `Discarded`, `Skip`) must not be reopened
  *     automatically, requiring an explicit `--id` override (#5016).
  *
+ * An invite with a `refusedCall` warning is never applied without `--id`.
+ *
  * A sole candidate that clears "one row matched" but not these confidence bars
  * falls back to requiring an explicit `--id`.
  *
- * @param {{candidates: Array<object>, phraseStrength: 'strong'|'weak'|null, classification?: string}} result - analyzeInvite() output.
+ * @param {{candidates: Array<object>, phraseStrength: 'strong'|'weak'|null, classification?: string, refusedCall?: string|null}} result - analyzeInvite() output.
  * @param {number|null} idArg - Parsed --id value, or null if not passed.
  * @returns {{target: object}|{error: string, code: number, candidate?: object, candidates?: Array<object>}}
  */
@@ -1581,6 +1596,14 @@ export function selectApplyTarget(result, idArg) {
     const sole = result.candidates[0];
     const isExactCompanyMatch = sole.nameScore === 1;
     if (result.classification === 'invite') {
+      if (result.refusedCall) {
+        return {
+          error: `invite-match: this email says no to a call: "${result.refusedCall}" — #${sole.appNumber} is left as it is. `
+            + `If an interview is still on, re-run with --id ${sole.appNumber}.`,
+          code: 2,
+          candidate: sole,
+        };
+      }
       const isStrongInvite = result.phraseStrength === 'strong';
       const status = normalizeStatusKey(sole.status);
       const isActionable = Boolean(status && !CLOSED_STATUSES.has(status));
@@ -1610,7 +1633,8 @@ export function selectApplyTarget(result, idArg) {
 
   return {
     error: `invite-match: ${result.candidates.length} candidates matched — ambiguous, refusing to auto-apply. `
-      + `Re-run with --id <#> to disambiguate.`,
+      + `Re-run with --id <#> to disambiguate.`
+      + (result.classification === 'invite' && result.refusedCall ? ` This email says no to a call: "${result.refusedCall}" — check first that an interview is still on.` : ''),
     code: 3,
     candidates: result.candidates,
   };
@@ -1635,6 +1659,10 @@ function printSummary(result) {
   console.log(`${'='.repeat(70)}\n`);
 
   console.log(`  Classification:     ${result.classification}`);
+  if (result.refusedCall) {
+    console.log(`  WARNING: this email says no to a call: "${result.refusedCall}"`);
+    console.log('           Check it before you treat it as an interview.');
+  }
   console.log(`  Matched phrase(s):  ${result.matchedPhrases && result.matchedPhrases.length ? result.matchedPhrases.join(', ') : '(none)'}`);
   console.log(`  Extracted company:  ${result.signals.company || '(not found)'}`);
   console.log(`  Extracted date:     ${result.signals.date || '(not found)'}`);
