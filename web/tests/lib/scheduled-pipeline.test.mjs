@@ -290,7 +290,7 @@ test("the commute step runs only when the job asks for it and the commute plugin
     assert.equal(cleanPipeline({ commute: true }).commute, true);
     const pipeline = cleanPipeline({ commute: true, liveness: true, score: { limit: 5 } });
     const steps = postScanSteps({ pipeline }, codeRoot, on);
-    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "commute", "scoring"]);
+    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "commute", "batch input", "scoring"]);
     const commute = steps.find((step) => step.name === "commute");
     assert.deepEqual(commute.args, ["plugins.mjs", "run", "commute", "ingest"]);
     assert.equal(commute.optional, true);
