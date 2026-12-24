@@ -799,7 +799,11 @@ export async function seedBackfill(options = {}) {
   });
 
   try {
-    const { rows, appliedRows } = readRows();
+    const { rows, appliedRows: appliedNow } = readRows();
+    // A row marked Applied during the wait is left to the run that marked it:
+    // only that run knows the apply date the user gave.
+    const appliedRows = appliedNow.filter(row => before.appliedRows.some(b =>
+      b.num === row.num && b.company === row.company && b.role === row.role));
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
     const checkContent = existingContent ?? '';
     const seeded = [];

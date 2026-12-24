@@ -133,6 +133,20 @@ test('backfill schedules from the rows as they are after the wait', () => inSand
   assert.deepEqual(pins(box), []);
 }));
 
+test('backfill leaves a row marked Applied during the wait to the run that marked it', () => inSandbox(async (box) => {
+  writeRow(box, FIRST, 'Evaluated');
+  const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, FIRST, 'Applied'));
+  assert.deepEqual(value?.seeded, []);
+  await seedFirst(box)();
+  assert.match(pins(box).join('\n'), /^- next #7 2026-12-17 \(set [\d-]+\)$/);
+}));
+
+test('backfill still schedules a row that stayed Applied', () => inSandbox(async (box) => {
+  const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, FIRST, 'Applied', { score: '3.9/5' }));
+  assert.equal(value?.seeded.length, 1);
+  assert.equal(pins(box).length, 1);
+}));
+
 test('backfill without a tracker fails before the wait', () => inSandbox(async (box) => {
   rmSync(box.trackerPath);
   const { error } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, SECOND, 'Applied'));
