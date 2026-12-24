@@ -138,6 +138,18 @@ for (const [where, keep] of [["inside the row", insideTheRow], ["after the conta
   });
 }
 
+test("a row that is written a few bytes at a time is saved whole", async (t) => {
+  const { log } = fixture(t);
+  fs.writeFileSync(log, EXISTING);
+  const writeSync = fs.writeSync;
+  t.mock.method(fs, "writeSync", (fd, data, offset, ...rest) =>
+    Buffer.isBuffer(data) ? writeSync(fd, data, offset ?? 0, Math.min(7, data.length - (offset ?? 0))) : writeSync(fd, data, offset, ...rest));
+  const saved = await logFollowup();
+  t.mock.restoreAll();
+  assert.equal(saved.status, 200);
+  assert.equal(fs.readFileSync(log, "utf8"), `${EXISTING}| 2 ${NEW_ROW}`);
+});
+
 test("a disk that fills while the log is created leaves nothing in it, and a retry creates a whole one", async (t) => {
   const { log } = fixture(t);
   assert.equal((await onFullDisk(t, insideTheRow, logFollowup)).status, 500);

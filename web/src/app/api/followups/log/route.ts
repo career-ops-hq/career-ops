@@ -48,8 +48,9 @@ function takeBack(file: string, before: Buffer, piece: Buffer): boolean {
   }
 }
 
-/** Add `text` to the end of the log, or nothing of it: a full disk would leave
- *  half a row, and logging again would add a second one. Never by replacing the
+/** Add `text` to the end of the log, and take back what was written when that
+ *  fails: a full disk would leave half a row, and logging again would add a second
+ *  one. Without a count (written is 0) nothing is cut. Never by replacing the
  *  file. modes/followup.md has the assistant add rows by hand without the lock,
  *  and a replacement would drop one written since the log was read. */
 function appendWhole(file: string, before: Buffer, text: string): void {
