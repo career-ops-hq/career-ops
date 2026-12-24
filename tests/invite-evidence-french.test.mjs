@@ -96,6 +96,9 @@ const STILL_INVITES = [
   ['a recruitment interview', 'Votre candidature', 'Nous vous invitons à un entretien de recrutement le 16 décembre 2026 à 10h.'],
   ['thanks and a second interview in one sentence', 'Votre entretien', 'Merci pour votre entretien ; le second entretien aura lieu le 16 décembre 2026 à 10h.'],
   ['thanks and a second interview after a comma', 'Votre entretien', 'Merci pour votre entretien du 1er décembre 2026 à 14h, le second entretien aura lieu le 16 décembre 2026 à 10h.'],
+  ['thanks "et vous propose"', 'Votre entretien', 'Je vous remercie pour votre entretien et vous propose un second entretien le 16 décembre 2026 à 10h.'],
+  ['thanks "et je vous propose"', 'Votre entretien', 'Je vous remercie pour votre entretien et je vous propose un second entretien le 16 décembre 2026 à 10h.'],
+  ['thanks "et j\'ai le plaisir"', 'Votre entretien', "Je vous remercie pour votre entretien et j'ai le plaisir de vous proposer un second entretien le 16 décembre 2026 à 10h."],
   ['a refused format, then the one offered', 'Votre candidature', 'Nous ne vous proposons pas un entretien sur place mais nous vous proposons un entretien en visio le 16 décembre 2026 à 10h.'],
 ];
 for (const [name, subject, text] of STILL_INVITES) {
