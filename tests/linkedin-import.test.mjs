@@ -523,6 +523,54 @@ test('the CLI writes canonical rows and a second run does not duplicate them', (
   }
 });
 
+test('a pasted email source with a base64 part yields its jobs, with the title kept', () => {
+  const plain = `Staff Analyst\nNorthwind\n\nhttps://www.linkedin.com/comm/jobs/view/${A}?trk=eml\n`;
+  const html = `<a href="https://www.linkedin.com/comm/jobs/view/${B}?trk=eml">Analyst</a>`;
+  const part = (type, body) => [
+    '--b1',
+    `Content-Type: ${type}; charset=UTF-8`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    ...Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g),
+    '',
+  ];
+  const lines = [
+    'Subject: Jobs for you at Northwind',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="b1"',
+    '',
+    ...part('text/plain', plain),
+    ...part('text/html', html),
+    '--b1--',
+    '',
+  ];
+  // A browser text box hands over \n; a saved .eml keeps \r\n.
+  for (const eol of ['\n', '\r\n']) {
+    const root = sandbox();
+    try {
+      const result = runCli(root, ['--json'], lines.join(eol));
+      assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+      assert.equal(JSON.parse(result.stdout).added, 2);
+      const pipeline = readFileSync(join(root, 'data', 'pipeline.md'), 'utf8');
+      assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${A}.*Northwind.*Staff Analyst`));
+      assert.match(pipeline, new RegExp(`https://www.linkedin.com/jobs/view/${B}`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a paste over the size limit is still refused as too large', () => {
+  const root = sandbox();
+  try {
+    const result = runCli(root, ['--json'], `https://www.linkedin.com/jobs/view/${A}\n${'x'.repeat(2_000_000)}`);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(JSON.parse(result.stdout).error, 'too-large');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a root with no data directory still receives the jobs', () => {
   const root = mkdtempSync(join(tmpdir(), 'linkedin-import-empty-'));
   try {
