@@ -68,7 +68,7 @@ test('a cap said of the pay is still a cap', () => {
     'up to US $150,000', 'up to US$150,000', 'up to a base salary of HK $150,000',
     '($150,000) max', '($150,000 a year) maximum', '$150,000 a year maximum', '$150,000 a year (max)', 'up to a potential $150,000',
     '$150,000 max', '$150,000 per year (maximum)', '$150,000 is the maximum',
-    '$150,000 (the absolute maximum)', '$150,000 is our absolute maximum',
+    '$150,000 (the absolute maximum)', '$150,000 a year (hard maximum)', '$150,000 is our absolute maximum',
     // The code between the figure and its label is cut before the label is read.
     '150000 (USD) maximum', '$150,000 (USD) max', '€150,000 (euros) maximum',
     // What follows does not change it.
@@ -92,6 +92,19 @@ test('a floor said of the pay is still a floor', () => {
   ]) assert.deepEqual(read(text), floor(120000), text);
 });
 
+test('a word said of a removed schedule or bonus does not reach the pay', () => {
+  for (const text of [
+    'up to 40 hours per week, £60,000', '£60,000 40 hours/week max', '£60,000, 40 hours per week minimum',
+    'from £5,000 sign-on bonus\n£60,000', '£60,000 + 40 hours/week',
+  ]) assert.deepEqual(read(text), exact(60000), text);
+  assert.deepEqual(read('up to 40 hours/week, £60,000 max'), cap(60000));
+});
+
+test('a local cap or floor next to the pay wins over an English word about something else', () => {
+  assert.deepEqual(read('ab 60.000 €, max 2 Tage Homeoffice'), floor(60000));
+  assert.deepEqual(read('bis zu 60.000 €, work from home'), cap(60000));
+});
+
 test('a shorter period after a plus is the figure\'s own only when nothing follows it', () => {
   assert.deepEqual(read('$5,000 + a month'), floor(60000));
   assert.deepEqual(read('$5,000 + a month, paid weekly'), floor(60000));
@@ -111,6 +124,10 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
   // The first figure has to be money as well: a grade or a headcount opens no range.
   for (const text of ['Grade 7 up to $150K per year', 'Team of 40 up to $150K', 'Level 5 up to $150,000']) assert.deepEqual(read(text), cap(150000), text);
   assert.deepEqual(read('£400pd up to £500pd'), [104000, 130000, false, false]);
+  // A figure can be money by its ISO code alone.
+  for (const text of ['GBP 400pd up to £500pd', 'GBP 400 up to GBP 500 per day']) assert.deepEqual(read(text), [104000, 130000, false, false], text);
+  assert.deepEqual(read('GBP 45,000 up to GBP 50,000'), [45000, 50000, false, false]);
+  assert.deepEqual(read('GBP 300 per day up to 40 days'), exact(78000));
   const hourly = parseCompText('$20/hr up to 40 hours');
   assert.deepEqual([hourly.min, hourly.max, hourly.period], [20, 20, 'hour']);
   assert.deepEqual(read('$250K and up to $401k match'), exact(250000));
