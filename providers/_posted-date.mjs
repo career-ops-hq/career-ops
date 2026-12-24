@@ -13,6 +13,16 @@ const DAY_MS = 86_400_000;
 const ZONE_RE = /(:\d\d(?:\.\d{1,9})?)\s*(?:Z|GMT|UTC|[+-]\d\d:?\d\d)$/i;
 
 /**
+ * @param {number} instant
+ * @param {string} printed - The same moment as the source prints it, without its zone.
+ * @returns {number} The instant, or the UTC midnight of its day if that is later.
+ */
+function notBeforeItsDay(instant, printed) {
+  const inUtc = Date.parse(printed + (/[ap]m$/i.test(printed) ? ' UTC' : 'Z'));
+  return inUtc % DAY_MS === 0 ? Math.max(instant, inUtc) : instant;
+}
+
+/**
  * Epoch ms of a posting date as a source prints it: what Date.parse reads, but
  * never earlier than the day's UTC midnight when the text names a day (no clock
  * time, or 00:00 in its own zone). A midnight west of UTC is later and already
@@ -26,6 +36,23 @@ export function postedDateMs(value) {
   const text = value.trim();
   const instant = Date.parse(text);
   if (Number.isNaN(instant)) return undefined;
-  const printed = Date.parse(`${text.replace(ZONE_RE, '$1')}Z`);
-  return printed % DAY_MS === 0 ? Math.max(instant, printed) : instant;
+  return notBeforeItsDay(instant, text.replace(ZONE_RE, '$1'));
+}
+
+/**
+ * The same for a source that gives the instant of its midnight and names the
+ * time zone.
+ *
+ * @param {number} instant
+ * @param {unknown} timeZone
+ * @returns {number}
+ */
+export function postedMidnightMs(instant, timeZone) {
+  if (typeof timeZone !== 'string') return instant;
+  try {
+    // sv-SE prints "2026-12-24 00:00:00".
+    return notBeforeItsDay(instant, new Date(instant).toLocaleString('sv-SE', { timeZone }));
+  } catch {
+    return instant; // Node knows no such zone.
+  }
 }

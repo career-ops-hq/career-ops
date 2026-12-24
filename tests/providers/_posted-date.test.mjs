@@ -2,10 +2,13 @@
 // stores the UTC day of postedAt and compares it with UTC midnights.
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { postedDateMs } from '../../providers/_posted-date.mjs';
+import { postedDateMs, postedMidnightMs } from '../../providers/_posted-date.mjs';
 import amazon from '../../providers/amazon.mjs';
 import { parseClearCompanyPage } from '../../providers/clearcompany.mjs';
 import { parsePostedAt } from '../../providers/jobscz.mjs';
+import { parseCriteria, parseJobsResponse } from '../../providers/talentlink.mjs';
+import { parseTaleoResponse } from '../../providers/taleo.mjs';
+import { parseVarbiFeed } from '../../providers/varbi.mjs';
 import { buildPostedDateFilter, buildPostingAgeFilter } from '../../scan.mjs';
 
 const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -21,7 +24,8 @@ for (const zone of ['America/Los_Angeles', 'UTC', 'Europe/Prague', 'Asia/Kolkata
       for (const text of [
         '2026-12-24', 'December 24, 2026', 'Dec 24, 2026', '2026-12-24T00:00:00',
         '2026-12-24T00:00:00Z', '2026-12-24T00:00:00.000+01:00', '2026-12-24T00:00:00-05:00',
-        'Thu, 24 Dec 2026 00:00:00 +0100', 'Thu, 24 Dec 2026 00:00:00 GMT',
+        'Thu, 24 Dec 2026 00:00:00 +0100', 'Thu, 24 Dec 2026 00:00:00 GMT', '12/24/2026',
+        'Dec 24, 2026, 12:00:00 AM',
       ]) {
         assert.equal(utcDay(postedDateMs(text)), '2026-12-24', text);
         assert.ok(postedDateMs(text) >= Date.parse(text), text);
@@ -47,6 +51,37 @@ for (const zone of ['America/Los_Angeles', 'UTC', 'Europe/Prague', 'Asia/Kolkata
       for (const hour of [0, 12, 23]) {
         assert.equal(buildPostingAgeFilter(1, new Date(2026, 11, 24, hour).getTime())(postedAt), true, `at ${hour}:00`);
       }
+    });
+
+    inZone('a midnight in a named zone is that day, any other time keeps its instant', () => {
+      for (const [timeZone, instant] of [['Europe/Berlin', '2026-12-23T23:00Z'], ['US/Eastern', '2026-12-24T05:00Z'], ['Asia/Kolkata', '2026-12-23T18:30Z']]) {
+        assert.equal(utcDay(postedMidnightMs(Date.parse(instant), timeZone)), '2026-12-24', timeZone);
+      }
+      const evening = Date.parse('2026-12-23T22:30Z');
+      for (const timeZone of ['Europe/Berlin', 'Nowhere/Land', '', undefined, null]) {
+        assert.equal(postedMidnightMs(evening, timeZone), evening, String(timeZone));
+      }
+    });
+
+    inZone('varbi: the feed stamps the day at Swedish midnight', () => {
+      const item = '<item><title>Nurse</title><link>https://acme.varbi.com/en/what:job/jobID:1/</link><pubDate>Thu, 24 Dec 2026 00:00:00 +0100</pubDate></item>';
+      const [job] = parseVarbiFeed(`<rss><channel><title>New jobs at Acme</title>${item}</channel></rss>`, { tenant: 'acme' });
+      assert.equal(utcDay(job.postedAt), '2026-12-24');
+    });
+
+    inZone('taleo: a career section prints the day in its own format', () => {
+      const board = { url: new URL('https://acme.taleo.net/careersection/ex/jobsearch.ftl'), section: 'ex' };
+      const rows = ['Dec 24, 2026', '12/24/2026'].map((day, i) => ({ jobId: String(i), column: ['Engineer', 'Omaha', day] }));
+      for (const job of parseTaleoResponse({ requisitionList: rows }, board, ['Requisition Title', 'Location', 'Posting Date'], 'Acme')) {
+        assert.equal(utcDay(job.postedAt), '2026-12-24');
+      }
+    });
+
+    inZone('talentlink: a row has its midnight and the time zone of the posting', () => {
+      const row = (id, POSTINGTIMEZONE, instant) => ({ id, jobFields: { jobTitle: 'Engineer', DPOSTINGSTART: Date.parse(instant), POSTINGTIMEZONE } });
+      const jobs = [row(1, 'Europe/Warsaw', '2026-12-23T23:00Z'), row(2, 'Mexico/General', '2026-12-24T06:00Z')];
+      const page = parseJobsResponse({ globals: { jobsCount: 2 }, jobs }, { detailPage: 'https://acme.example/details.html', company: 'Acme', locations: parseCriteria({}) });
+      assert.deepEqual(page.jobs.map((job) => utcDay(job.postedAt)), ['2026-12-24', '2026-12-24']);
     });
 
     inZone('clearcompany: postedDate is a midnight with no zone', () => {
