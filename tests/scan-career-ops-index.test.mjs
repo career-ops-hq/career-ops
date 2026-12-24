@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describeSpawn } from './helpers/describe-spawn.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 import {
   INDEX_MAX_SEARCHES, INDEX_OFF_LINE, INDEX_ON_LINE, INDEX_PRODUCT_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE,
 } from '../lib/career-ops-index.mjs';
@@ -54,9 +54,33 @@ const INDEX = {
 
 // Values come from the environment, never spliced into this source.
 const PRELOAD = [
-  "import { appendFileSync } from 'node:fs';",
+  "import fs, { appendFileSync } from 'node:fs';",
+  "import { syncBuiltinESMExports } from 'node:module';",
   'const log = process.env.FAKE_LOG;',
   'let indexCalls = 0;',
+  // The disk is full for the held list, once: the scan after it can save.
+  "if (process.env.FAKE_HELD_FULL_ONCE && !fs.existsSync(log + '.held-failed')) {",
+  '  const write = fs.writeFileSync;',
+  '  fs.writeFileSync = (path, ...rest) => {',
+  "    if (!/career-ops-map-held\\.jsonl\\.\\d+\\.tmp$/.test(String(path))) return write(path, ...rest);",
+  "    write(log + '.held-failed', '');",
+  "    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });",
+  '  };',
+  '  syncBuiltinESMExports();',
+  '}',
+  // What happens as the scan goes to take the held list's lock: it is stopped
+  // there, or another scan saves its own recheck list.
+  "if (process.env.FAKE_AT_HELD_LOCK) {",
+  '  const mkdir = fs.mkdirSync;',
+  '  fs.mkdirSync = (path, ...rest) => {',
+  "    if (/career-ops-map-held\\.jsonl\\.lock$/.test(String(path))) {",
+  "      if (process.env.FAKE_AT_HELD_LOCK === 'stop') process.kill(process.pid, 'SIGKILL');",
+  "      fs.writeFileSync('data/.career-ops-map-recheck.jsonl', process.env.FAKE_AT_HELD_LOCK);",
+  '    }',
+  '    return mkdir(path, ...rest);',
+  '  };',
+  '  syncBuiltinESMExports();',
+  '}',
   'globalThis.fetch = async (input, init = {}) => {',
   '  const url = String(input?.url ?? input);',
   "  appendFileSync(log, `${(init.method || 'GET').toUpperCase()} ${url} ${init.body ?? ''}\\n`);",
@@ -64,20 +88,27 @@ const PRELOAD = [
   "  if (url.startsWith('https://mcp.career-ops.org/')) {",
   "    if (process.env.FAKE_INDEX_DOWN) return new Response('down', { status: 503 });",
   "    if (process.env.FAKE_INDEX_429_AFTER && ++indexCalls > Number(process.env.FAKE_INDEX_429_AFTER)) return new Response('slow down', { status: 429, headers: { 'retry-after': '45' } });",
+  "    if (process.env.FAKE_CLOCK_JUMP_MS) { const now = Date.now; Date.now = () => now() + Number(process.env.FAKE_CLOCK_JUMP_MS); }",
   '    return json(process.env.FAKE_INDEX);',
   '  }',
   "  if (url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/jobs')) return json(process.env.FAKE_GH);",
   "  if (JSON.parse(process.env.FAKE_LIVE || '[]').includes(url)) return json(JSON.stringify({ id: Number(url.split('/').pop()), title: 'ML Engineer', absolute_url: url }));",
+  // Workday is down, so --verify cannot decide about its postings.
+  "  if (new URL(url).hostname.endsWith('.myworkdayjobs.com')) return new Response('down', { status: 503 });",
   "  return new Response('not found', { status: 404 });",
   '};',
 ].join('\n');
+
+/** The date each search in the logged requests asks from. */
+const sinceDates = (requests) => requests.flatMap((r) => r.match(/"first_seen_since":"([^"]+)"/)?.[1] ?? []);
+const firstSince = (requests) => sinceDates(requests)[0];
 
 /** Host of a logged request line, "METHOD url body". */
 function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'] }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'], pause = 0 }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -129,9 +160,12 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
   const result = spawn(args);
   // The held file as the scan left it, before any follow-up run moves it.
   const heldPath = join(dir, 'data', 'career-ops-map-held.jsonl');
-  const held = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  const readHeld = () => { try { return readFileSync(heldPath, 'utf-8'); } catch { return null; /* absent (or not a file) */ } };
+  const held = readHeld();
+  // Dates in requests have one-second steps; a test that compares them waits past one.
+  if (pause) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   const later = then.map((argv) => spawn(argv));
-  const heldAfter = existsSync(heldPath) ? readFileSync(heldPath, 'utf-8') : null;
+  const heldAfter = readHeld();
   const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8');
   const requests = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n').filter(Boolean) : [];
   const statePath = join(dir, 'data', '.career-ops-index.json');
@@ -290,7 +324,9 @@ test('index: a 429 in the middle of a read is one line, not an error: the offers
   for (const opts of [{ args: ['--dry-run', '--json'] }, { args: ['--json'], dirs: ['data/.career-ops-map-recheck.jsonl'] }]) {
     const run = runScan({ index: 'on', extraEnv, ...opts });
     assert.equal(run.result.status, 0, describeSpawn(run.result));
-    assert.equal(run.savedState, null);
+    // The failed list keeps the day the search started from, and no cursor.
+    const kept = opts.dirs ? [{ since: firstSince(run.indexRequests) }] : [];
+    assert.deepEqual(Object.values(run.savedState?.searches ?? {}), kept);
     assert.match(run.result.stderr, /^⚠️ {2}career-ops Map: busy right now; kept the 50 offers it had read\.$/m);
     assert.doesNotMatch(run.result.stderr, /next scan (will|goes on)/);
   }
@@ -368,7 +404,41 @@ test('index: a recheck list that cannot be read keeps the searches where they we
   assert.equal(real.result.status, 0, describeSpawn(real.result));
   assert.match(real.result.stderr, /could not read data\/\.career-ops-map-recheck\.jsonl/);
   assert.match(real.result.stderr, /searches keep their place/);
-  assert.equal(real.savedState, null, 'no bound moved: the next scan asks for this read again');
+  assert.equal(real.savedState.last_catalog_built_at, undefined);
+  assert.deepEqual(Object.values(real.savedState.searches), [{ since: firstSince(real.indexRequests) }], 'no bound moved: the next scan asks for this read again');
+});
+
+test('index: a read that keeps its place leaves the places other scans saved', () => {
+  const others = { '[["query","Nurse*"]]': { since: '2026-11-02T00:00:00Z', cursor: 'c1', cursor_built_at: BUILT } };
+  const dirs = ['data/.career-ops-map-recheck.jsonl'];
+  const first = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: others } });
+  assert.equal(first.result.status, 0, describeSpawn(first.result));
+  assert.equal(first.savedState.consent, 'yes');
+  assert.deepEqual(first.savedState.searches, { ...others, '[["query","Engineer*"]]': { since: firstSince(first.indexRequests) } });
+  // A search that has a place already is left alone too.
+  const own = { ...others, '[["query","Engineer*"]]': { since: '2026-11-20T00:00:00Z' } };
+  const again = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: own } });
+  assert.deepEqual(again.savedState, { consent: 'yes', searches: own });
+  // One date for all searches, from before each had its own: it covers these.
+  const single = { consent: 'yes', last_catalog_built_at: '2026-11-20T00:00:00Z' };
+  assert.deepEqual(runScan({ index: 'on', args: ['--json'], dirs, state: single }).savedState, single);
+  // Ahead of the clock it is not used, so this scan's own date is saved.
+  const ahead = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', last_catalog_built_at: '2999-01-01T00:00:00Z' } });
+  assert.deepEqual(ahead.savedState.searches, { '[["query","Engineer*"]]': { since: firstSince(ahead.indexRequests) } });
+  // Also when the clock passes that date before the scan saves its place.
+  const soon = `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}Z`;
+  const passed = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', last_catalog_built_at: soon }, extraEnv: { FAKE_CLOCK_JUMP_MS: '7200000' } });
+  assert.notEqual(firstSince(passed.indexRequests), soon);
+  assert.deepEqual(passed.savedState.searches, { '[["query","Engineer*"]]': { since: firstSince(passed.indexRequests) } });
+  // So is a search's own date ahead of the clock, and its cursor goes with it.
+  const ownAhead = { ...others, '[["query","Engineer*"]]': { since: '2999-01-01T00:00:00Z', cursor: 'c2', cursor_built_at: BUILT } };
+  const replaced = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: ownAhead } });
+  assert.deepEqual(replaced.savedState.searches, { ...others, '[["query","Engineer*"]]': { since: firstSince(replaced.indexRequests) } });
+  // The file holds 200 searches. When it is full, this scan's own is still kept.
+  const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`[["query","Old${i}*"]]`, { since: '2026-11-02T00:00:00Z' }]));
+  const last = runScan({ index: 'on', args: ['--json'], dirs, state: { consent: 'yes', searches: full } });
+  assert.deepEqual(last.savedState.searches['[["query","Engineer*"]]'], { since: firstSince(last.indexRequests) });
+  assert.equal(Object.keys(last.savedState.searches).length, 200);
 });
 
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
@@ -558,6 +628,150 @@ test('index_per_company: past the limit the Map offers are saved, listed and mov
   // The card has no posting date: the Map's first-seen day rides as a note, never as posted:.
   assert.match(pipeline, /new-1 \| BigCo \| Frontend Engineer \| Remote; Bern, BE, Schweiz, CHE \| note: first seen by the Map 2026-11-30\n/);
   assert.doesNotMatch(pipeline, /new-1 .*posted:/);
+});
+
+test('index_per_company: held offers that could not be saved are not called saved, and the next scan holds them again', () => {
+  const MORE_URL = 'https://jobs.example.com/bigco/new-2';
+  const { result, receipt, later, savedState, pipeline, held, heldAfter, indexRequests } = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    extraCards: [card('jc_000000000000000000000006', 'ML Engineer', 'BigCo', MORE_URL)],
+    extraEnv: { FAKE_HELD_FULL_ONCE: '1' },
+    args: ['--json'],
+    then: [['--json']],
+    pause: 1100,
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.deepEqual(receipt.added_urls.sort(), [NEW_URL, PORTAL_URL].sort());
+  assert.match(result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/);
+  assert.match(result.stderr, /1 more NOT saved, data\/career-ops-map-held\.jsonl could not be written: BigCo \(1\)\. The next scan asks the Map for them again\./);
+  assert.doesNotMatch(result.stderr, /--index-held-add/);
+  assert.match(result.stderr, /searches keep their place: data\/career-ops-map-held\.jsonl failed/);
+  assert.equal(held, null);
+  const [again] = later;
+  assert.equal(again.status, 0, describeSpawn(again));
+  // The first read kept its place, so both scans asked the Map from the same second.
+  const since = sinceDates(indexRequests);
+  assert.equal(since.length, 2);
+  assert.equal(since[1], since[0]);
+  assert.ok(savedState, 'the second scan moved the place on');
+  // The company's kept offer is in the pipeline now, so this one fits under the limit.
+  assert.equal(`${pipeline}${heldAfter ?? ''}`.split(MORE_URL).length, 2, describeSpawn(again));
+  assert.equal(pipeline.split(NEW_URL).length, 2);
+});
+
+test('index_per_company: a rechecked offer held back stays on the recheck list until the held list has it', () => {
+  const row = JSON.stringify({ company: 'BigCo', title: 'ML Engineer', url: 'https://jobs.example.com/bigco/old', location: 'Remote', held_on: '2026-12-01' });
+  const scan = { index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], files: { 'data/.career-ops-map-recheck.jsonl': `${row}\n` } };
+  const lost = runScan({ ...scan, extraEnv: { FAKE_HELD_FULL_ONCE: '1' } });
+  assert.match(lost.result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/, describeSpawn(lost.result));
+  assert.equal(lost.recheck, `${row}\n`);
+  const saved = runScan(scan);
+  assert.match(saved.held ?? '', /bigco\/old/, describeSpawn(saved.result));
+  assert.equal(saved.recheck, `${row}\n`, 'the next scan takes it off');
+});
+
+test('index_per_company: the next scan takes an offer the held list has off the recheck list, and leaves it held', () => {
+  // Stored in both lists; the held list writes a URL only up to a space.
+  const row = (url) => JSON.stringify({ company: 'BigCo', title: 'ML Engineer', url, location: 'Remote', held_on: '2026-12-01' });
+  const { result, held, recheck, pipeline } = runScan({
+    index: 'on',
+    args: ['--json'],
+    files: {
+      'data/.career-ops-map-recheck.jsonl': `${row('https://jobs.example.com/bigco/old')}\n${row('https://jobs.example.com/bigco/other 2')}\n`,
+      'data/career-ops-map-held.jsonl': `${row('https://jobs.example.com/bigco/old')}\n${row('https://jobs.example.com/bigco/other')}\n`,
+    },
+  });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.equal(recheck, null);
+  assert.equal(held.trim().split('\n').length, 2, held);
+  // There is room under the limit, and it still waits for --index-held-add.
+  assert.doesNotMatch(pipeline, /bigco\/(old|other)/);
+});
+
+test('index_per_company: with a held list that cannot be read, the recheck list is left as it is', () => {
+  // The offer may be on the held list: it must not reach the pipeline by itself.
+  const scan = { index: 'on', dirs: ['data/career-ops-map-held.jsonl'], files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED) } };
+  for (const args of [['--json'], ['--dry-run', '--json']]) {
+    const { result, receipt, recheck, pipeline } = runScan({ ...scan, args });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.match(result.stderr, /could not read data\/career-ops-map-held\.jsonl/);
+    assert.equal(recheck, jsonl(STORED));
+    assert.equal(pipeline.split(STORED.url).length, 1, pipeline);
+    assert.deepEqual(receipt.added_urls.filter((url) => url === STORED.url), []);
+    if (args.length === 1) assert.match(result.stderr, /searches keep their place: data\/career-ops-map-held\.jsonl failed/);
+  }
+});
+
+test('index_per_company: a held list that cannot be saved brings no filtered row back', () => {
+  const gone = { company: 'GoneCo', title: 'Chef', url: 'https://jobs.example.com/goneco/1', location: 'Remote', held_on: '2026-11-01' };
+  const { result, recheck } = runScan({
+    index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], extraEnv: { FAKE_HELD_FULL_ONCE: '1' },
+    files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED, gone) },
+  });
+  assert.match(result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/, describeSpawn(result));
+  assert.deepEqual(recheckUrls(recheck), [STORED.url]);
+});
+
+// Every offer here has a job board API to ask, so --verify opens no browser. None
+// can be found either: a scan that wanted one would fail.
+const UNDECIDED_URL = 'https://otherco.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Data-Engineer_R-1001';
+const STORED = { company: 'BigCo', title: 'ML Engineer', url: 'https://boards.greenhouse.io/bigco/jobs/201', location: 'Remote', held_on: '2026-12-01' };
+// Not decided either, and set aside too long ago to ask about again.
+const EXPIRED = { company: 'GoneCo', title: 'Data Engineer', url: 'https://goneco.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Data-Engineer_R-9', location: 'Remote', held_on: '2020-01-01' };
+const jsonl = (...rows) => rows.map((row) => `${JSON.stringify(row)}\n`).join('');
+const recheckUrls = (text) => (text ?? '').split('\n').filter(Boolean).map((line) => JSON.parse(line).url);
+function runVerify(extraEnv) {
+  const portal = 'https://boards.greenhouse.io/acme/jobs/1';
+  const fresh = 'https://boards.greenhouse.io/bigco/jobs/202';
+  const results = [
+    card('jc_000000000000000000000004', 'Frontend Engineer', 'BigCo', fresh),
+    card('jc_000000000000000000000007', 'Data Engineer', 'OtherCo', UNDECIDED_URL),
+  ];
+  const run = runScan({
+    index: 'on',
+    portalsExtra: ['index_per_company: 1'],
+    files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED, EXPIRED) },
+    live: [1, 201, 202].map((id) => `https://boards-api.greenhouse.io/v1/boards/${id === 1 ? 'acme' : 'bigco'}/jobs/${id}`),
+    args: ['--json', '--verify'],
+    extraEnv: {
+      PLAYWRIGHT_BROWSERS_PATH: join(tmpdir(), 'co-scan-index-no-browser'),
+      FAKE_GH: JSON.stringify({ jobs: [{ ...GREENHOUSE.jobs[0], absolute_url: portal }] }),
+      FAKE_INDEX: JSON.stringify({ ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results, total: 2 } } }),
+      ...extraEnv,
+    },
+  });
+  assert.equal(run.pipeline.split(fresh).length, 2, describeSpawn(run.result));
+  return run;
+}
+
+test('--verify: an undecided offer goes on the recheck list even when the held list cannot be saved', () => {
+  const { result, recheck } = runVerify({ FAKE_HELD_FULL_ONCE: '1' });
+  assert.equal(result.status, 0, describeSpawn(result));
+  assert.match(result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/);
+  assert.deepEqual(recheckUrls(recheck), [STORED.url, UNDECIDED_URL], describeSpawn(result));
+  assert.deepEqual(JSON.parse(recheck.split('\n')[0]), STORED);
+});
+
+test('--verify: a scan stopped while it waits for the held list loses no undecided or held offer', () => {
+  const { result, recheck } = runVerify({ FAKE_AT_HELD_LOCK: 'stop' });
+  // Windows reports a killed process as exit 1, with no signal.
+  if (process.platform === 'win32') assert.ok(exitedNonZero(result), describeSpawn(result));
+  else assert.equal(result.signal, 'SIGKILL', describeSpawn(result));
+  assert.deepEqual(recheckUrls(recheck), [STORED.url, UNDECIDED_URL], describeSpawn(result));
+});
+
+test('index_per_company: what another scan puts on the recheck list during the wait for the held list stays', () => {
+  const peer = { company: 'PeerCo', title: 'Data Engineer', url: 'https://jobs.example.com/peerco/1', location: 'Remote', held_on: '2026-12-02' };
+  const scan = { index: 'on', portalsExtra: ['index_per_company: 1'], args: ['--json'], files: { 'data/.career-ops-map-recheck.jsonl': jsonl(STORED) } };
+  // The other scan read the stored offer too, so its list has it as well.
+  const theirs = jsonl(STORED, peer);
+  const saved = runScan({ ...scan, extraEnv: { FAKE_AT_HELD_LOCK: theirs } });
+  assert.equal(saved.result.status, 0, describeSpawn(saved.result));
+  assert.equal(saved.recheck, theirs);
+  const lost = runScan({ ...scan, extraEnv: { FAKE_AT_HELD_LOCK: theirs, FAKE_HELD_FULL_ONCE: '1' } });
+  assert.match(lost.result.stderr, /could not save career-ops-map-held\.jsonl: ENOSPC/, describeSpawn(lost.result));
+  assert.equal(lost.recheck, theirs);
 });
 
 test('remote without a country is marked when the user names a place', () => {

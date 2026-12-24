@@ -9,6 +9,8 @@ import { replaceNextPin } from './followup-seed.mjs';
 import { isRealCalendarDate } from './followup-cadence.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { machineSummaryFence } from './lib/machine-summary-section.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
@@ -274,18 +276,25 @@ export async function applyDebriefSync(plan) {
     }
     if (normalized.dealbreaker) {
       const reportPath = reportPathFor(row, resolveWorkspaceRoot(appsFile));
-      // The replacement is built from the report as it is now, under the same
-      // lock the job-facts invalidation takes: a copy read before the lock could
-      // be stale, and writing it would drop a change made in between.
-      const original = readFileSync(reportPath, 'utf8');
-      const next = applyReport(original, normalized.dealbreaker);
+      // Refuse a report or a note that cannot be changed before writing anything.
+      applyReport(readFileSync(reportPath, 'utf8'), normalized.dealbreaker);
       checkDealbreakerNote(normalized.appNum, identity, normalized.dealbreaker, root);
-      if (next !== original) {
-        // The report may be owner-only: the replacement inode has to keep its
-        // mode, or the write widens access to candidate-fit content.
-        const mode = statSync(reportPath).mode & 0o777;
-        writeFileAtomic(reportPath, next, { mode });
-        wrote = true;
+      // The replacement is built from the report as it is now, under the lock
+      // every report writer takes: a copy read before the lock could be stale,
+      // and writing it would drop a change made in between.
+      const reportLock = await acquireReportLock(reportPath);
+      try {
+        const original = readFileSync(reportPath, 'utf8');
+        const next = applyReport(original, normalized.dealbreaker);
+        if (next !== original) {
+          // The report may be owner-only: the replacement inode has to keep its
+          // mode, or the write widens access to candidate-fit content.
+          const mode = statSync(reportPath).mode & 0o777;
+          writeFileAtomic(reportPath, next, { mode });
+          wrote = true;
+        }
+      } finally {
+        releaseOrWarn(reportLock);
       }
     }
     prepared = { identity, company };
