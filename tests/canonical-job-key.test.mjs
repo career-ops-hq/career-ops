@@ -194,6 +194,17 @@ const SAME = [
     'https://acme.recruitee.com/o/data-engineer',
   ],
   [
+    'peopleforce vacancy with and without its title slug, a source tag, and its application form',
+    [
+      'https://acme.peopleforce.io/careers/v/235626',
+      'https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou',
+      'https://ACME.peopleforce.io/careers/v/235626-QA-Engineer/a/new',
+      'http://acme.peopleforce.io/careers/v/235626/?utm_source=x',
+      'https://acme.peopleforce.io/careers/v/235626?gh_jid=999',
+    ],
+    'peopleforce:acme/235626',
+  ],
+  [
     'google careers posting with and without the title slug, on either host',
     [
       'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineer',
@@ -295,6 +306,10 @@ const DIFFERENT = [
   ['https://careers.example.com/o/a/c/new', 'https://careers.example.com/o/a'],
   ['https://jobs.lever.co/acme/5ac21346-8e0c-4494-8e7a-3eb92ff77902?lever-source%5B%5D=LinkedIn', 'https://jobs.lever.co/acme/6bd32457-9f1d-45a5-af8b-4fc03ee88a13?lever-source%5B%5D=LinkedIn'],
   ['https://jobs.example.com/search?lever-source-id=1', 'https://jobs.example.com/search?lever-source-id=2'],
+  ['https://acme.peopleforce.io/careers/v/235626-qa', 'https://acme.peopleforce.io/careers/v/235627-qa'],
+  ['https://acme.peopleforce.io/careers/v/235626', 'https://other.peopleforce.io/careers/v/235626'],
+  ['https://careers.example.com/careers/v/235626-qa', 'https://careers.example.com/careers/v/235626'],
+  ['https://app.peopleforce.io/careers/v/235626-qa', 'https://app.peopleforce.io/careers/v/235626'],
 ];
 
 test('variants of one posting share one key, on the CLI and the web copy', () => {
@@ -333,6 +348,17 @@ test('one gh_jid on two postings of another job board does not make them one', (
     postingUrlRelation('https://careers.acme.example/open?gh_jid=42', 'https://boards.greenhouse.io/acme/jobs/42'),
     'same',
   );
+});
+
+test('a PeopleForce vacancy is the same posting whatever its slug or query, on the CLI and the web copy', async () => {
+  const relations = [(await import('../url-key.mjs')).postingUrlRelation];
+  if (webKey) relations.push((await import(pathToFileURL(WEB_MIRROR).href)).postingUrlRelation);
+  const short = 'https://acme.peopleforce.io/careers/v/235626';
+  for (const relation of relations) {
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235626-qa-engineer?source=dou', short), 'same');
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235626-qa-engineer/a/new', short), 'same');
+    assert.equal(relation('https://acme.peopleforce.io/careers/v/235627', short), 'distinct');
+  }
 });
 
 test('a LinkedIn title that ends in a year is not a job id', () => {
