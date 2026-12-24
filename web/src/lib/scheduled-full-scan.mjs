@@ -3,8 +3,8 @@ import path from "node:path";
 const VENDOR_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 function cleanVendorList(value, label) {
-  if (!Array.isArray(value)) throw new Error(`Invalid ${label}.`);
-  const names = [...new Set(value.map((item) => (typeof item === "string" ? item.trim().toLowerCase() : "")))].filter(Boolean);
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error(`Invalid ${label}.`);
+  const names = [...new Set(value.map((item) => item.trim().toLowerCase()))].filter(Boolean);
   if (names.length > 20 || names.some((name) => !VENDOR_RE.test(name))) throw new Error(`Invalid ${label}.`);
   return names;
 }

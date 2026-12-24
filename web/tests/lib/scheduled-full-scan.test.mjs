@@ -67,3 +67,8 @@ test("executeJob hands the engine the sweep flags with the digest under the data
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("vendor lists reject non-string entries", () => {
+  assert.throws(() => cleanFullScan({ vendors: [null] }), /Invalid vendor list/);
+  assert.throws(() => cleanFullScan({ skipVendors: ["lever", 5] }), /Invalid skipped vendor list/);
+});
