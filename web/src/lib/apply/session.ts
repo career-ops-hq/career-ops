@@ -443,7 +443,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     if (cliId && why.code === "no-form") {
       const id = `apply-${crypto.randomUUID()}`;
       const title = form.title || (await page.title().catch(() => "")) || "Application";
-      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], handoffHosts });
+      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], handoffHosts, asked: [] });
       return { id, title, fields: [], shots, issues: [], needsDrive: true };
     }
     return abort(why.message);
@@ -519,7 +519,8 @@ export async function refusedDestination(id: string): Promise<UnsupportedApplySe
   const s = SESSIONS.get(id);
   if (!s) return null;
   const { frame } = await pickFormFrame(s.page);
-  return refuseSessionAt(id, s, [s.page.url(), frame.url()]);
+  // The frame that was filled may have moved to a page with no fields yet.
+  return refuseSessionAt(id, s, [s.page.url(), frame.url(), s.frame.url()]);
 }
 
 // The first of these URLs that is a refused host closes the session's window
@@ -537,7 +538,9 @@ async function refuseSessionAt(id: string, s: Session, hrefs: string[]): Promise
 export async function finalizeDrivenSession(id: string, cliId?: string): Promise<{ title: string; fields: ApplyField[]; issues: ApplyIssue[] } | { unsupported: UnsupportedApplySession["unsupported"] } | null> {
   const s = SESSIONS.get(id);
   if (!s) return null;
-  let { frame, form } = await pickFormFrame(s.page, { known: s.asked });
+  let { frame, form } = await pickFormFrame(s.page, { tag: true, known: s.asked });
+  // Kept even when this turns out to be no form: the tags are on the page now.
+  s.asked = form.asked ?? s.asked;
   // A drive that ended on a refused host must not leave a form to fill there.
   // The frame checked is the one this form was read from, so nothing loaded
   // after the check can supply the form.
@@ -566,7 +569,6 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   if (!looksLikeApplicationForm(form)) return null;
   s.frame = frame;
   s.fields = form.fields;
-  s.asked = form.asked;
   await restoreTags(id, s.fields);
   if (form.title) s.title = form.title;
   const issues: ApplyIssue[] = [{ level: "info", code: "ai-navigated", message: "AI navigated to reach this application form on your machine — review the fields before submitting." }];

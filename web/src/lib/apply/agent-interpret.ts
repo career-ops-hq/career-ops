@@ -13,7 +13,7 @@ import { runPlanner } from "./planner";
 // the LLM interprets, never blind-clicks. Robust to any markup change.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; said: string; around: string };
+type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string };
 
 /** Tag + capture every interactive control in the frame as a browser_snapshot-style
  *  text list the LLM can reason over. Radio groups collapse to one candidate. */
@@ -42,13 +42,14 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
       const placeholder = (el as HTMLInputElement).placeholder || "";
       const ownName = (el as HTMLInputElement).name || "";
       const tagged = el.getAttribute("data-co-agent") || "";
-      // What askedOf knows the question by: the control's own label, and the text of
-      // the nearest box that says more than the control itself (or its options) does.
+      // The words askedOf knows the question by: the control's own label. Without one,
+      // its placeholder and the text of the nearest box that says more than the control
+      // itself (or its options) does.
       const text = (e: Element | null | undefined) => ((e as HTMLElement | null | undefined)?.innerText || "").replace(/\s+/g, " ").trim();
-      const around = (own: string) => {
+      const asks = (label: string, own: string) => {
         let box: Element | null = el;
         while (box && text(box).length <= own.length) box = box.parentElement;
-        return text(box);
+        return label || `${placeholder} ${text(box)}`;
       };
 
       if (itype === "radio") {
@@ -64,20 +65,21 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
         const set = el.closest("fieldset");
         const alone = set && Array.from(set.querySelectorAll("input, textarea, select")).every((e) => group.includes(e));
         const said = (alone && text(set.querySelector("legend"))) || (group.length > 1 && group.every((r) => r.getAttribute("aria-label") === aria) ? aria : "");
-        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged, said, around: around(opts.join(" ")) });
+        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(said, opts.join(" ")) });
         n++;
         continue;
       }
       el.setAttribute("data-co-cand", String(n));
       let opts: string[] = [];
       if (tag === "select") opts = Array.from((el as HTMLSelectElement).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
-      // Without a select or textarea inside the label: their text can change.
+      // Without what can change inside the label: a select's or textarea's text, and
+      // the suggestions Lever shows for a typed place (as extractForm does).
       const label = Array.from((el as HTMLInputElement).labels ?? []).map((l) => {
         const copy = l.cloneNode(true) as HTMLElement;
-        copy.querySelectorAll("select, textarea").forEach((e) => e.remove());
+        copy.querySelectorAll("select, textarea, [class*='dropdown-' i][class*='-results' i]").forEach((e) => e.remove());
         return (copy.textContent || "").replace(/\s+/g, " ").trim();
       }).join(" ");
-      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, said: aria || label, around: around(text(el)) });
+      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)) });
       n++;
     }
     return cands;
@@ -128,21 +130,10 @@ type Interpreted = { n: number; skip?: boolean; label?: string; type?: string; o
  *  lets restoreAgentTags find the same controls again. */
 export type AgentInterpretation = { fields: ApplyField[]; spawned: boolean; refused?: string; asked?: Asked[] };
 
-/** The ids of these controls (askedAs). While a control stays on the page, its name
- *  or id and its own label are enough: errors, hints and chosen options change the
- *  text around it. One without all three, or that the page drew again, needs that
- *  text too. Not the page reader's co0, co1, ...: the same number there is another
- *  box. */
+/** The ids of these controls (askedAs). Not the page reader's co0, co1, ...: the
+ *  two readers take their words from different places. */
 const askedOf = (cands: Cand[], known: Asked[]) =>
-  askedAs(cands.map((c) => ({
-    type: c.type,
-    label: c.said || (c.name ? "" : `${c.placeholder} ${c.around}`),
-    linked: !!c.said,
-    around: c.said && c.ownName ? "" : `${c.placeholder} ${c.around}`,
-    name: c.ownName,
-    own: c.name,
-    tag: c.tagged,
-  })), known, "ai");
+  askedAs(cands.map((c) => ({ type: c.type, label: c.asks, name: c.ownName, tag: c.tagged })), known, "ai");
 
 /** Tag the controls with data-co-field (+ per-option data-co-option for radios) so
  *  fillSession can locate them deterministically, and with data-co-agent, which

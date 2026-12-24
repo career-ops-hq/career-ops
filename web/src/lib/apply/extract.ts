@@ -20,77 +20,47 @@ export type ExtractedForm = {
   asked?: Asked[]; // the questions of this read and the ones before it, with their ids
 };
 
-/** A question on the page. `name` is its control's name, `own` that or its id,
- *  and `tag` the field id the control still has from an earlier read. `linked`
- *  says that the label is the control's own. `around` is text that has to be the
- *  same as well once the page drew the control again. */
-export type Question = { type: string; label: string; linked: boolean; around?: string; name: string; own: string; tag: string };
-/** `lost`: it could be either of two controls, so its answer goes in neither. */
-export type Asked = Question & { id: string; turn: string; lost?: boolean };
+/** A question on the page. `name` is its control's name, and `tag` the field id
+ *  the control still has from an earlier read. */
+export type Question = { type: string; label: string; name: string; tag: string };
+/** `lost`: its control asks something else now, or it could be either of two. Its
+ *  answer goes nowhere from then on, also when the same words turn up elsewhere. */
+export type Asked = Question & { id: string; lost?: boolean };
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __coFieldIds: number | undefined;
+}
 
 /** Give each question of a read its id. An id belongs to a question, not to a
- *  place on the page: a question in `known`, from earlier reads, keeps its id,
- *  and any other gets one that was never given out. The answer to a question that
- *  is not found again is reported as not filled. */
-export function askedAs(questions: Question[], known: Asked[], prefix: string): { ids: string[]; asked: Asked[] } {
-  // The first number of a counter ("0/500") moves while the question stays the same.
-  // "12/01/2027" is no counter.
-  const still = (text = "") => text.replace(/(?<![\d/])\d+ ?(\/ ?\d+)(?!\d| ?\/)/g, "$1").trim();
-  const now = questions.map((q) => ({ ...q, label: still(q.label), around: still(q.around) }));
-  const turns = now.map((q, i) => {
-    const same = now.flatMap((other, at) => (other.type === q.type && other.label === q.label && other.around === q.around ? [at] : []));
-    return `${same.indexOf(i) + 1} of ${same.length}`;
+ *  place on the page: a question in `known`, from earlier reads, keeps its id
+ *  only while its name and every word are the same. The one exception is an upload
+ *  that is still there: its label can become the name of its file, but not the
+ *  words of another upload. Any other question gets an id that was never given
+ *  out, also by a read that runs at the same time. Only a first read, without
+ *  `known`, counts from 0. The answer to a question that is not found again is
+ *  reported as not filled. */
+export function askedAs(questions: Question[], known: Asked[] | undefined, prefix: string): { ids: string[]; asked: Asked[] } {
+  const same = (a: Question, b: Question) => a.type === b.type && a.name === b.name && a.label === b.label;
+  const showsFile = (a: Question, b: Question) => a.type === "file" && same({ ...a, label: b.label }, b) && !known!.some((k) => k.type === b.type && k.label === b.label);
+  const others = questions.filter((q) => !known?.some((k) => k.id === q.tag));
+  const ids = new Map<Question, string>();
+  const asked: Asked[] = (known ?? []).map((was) => {
+    if (was.lost) return was;
+    const tagged = questions.filter((q) => q.tag === was.id);
+    const found = tagged.length ? tagged : others.filter((q) => same(was, q));
+    if (!found.length) return was;
+    if (found.length > 1 || ids.has(found[0]) || !(same(was, found[0]) || showsFile(was, found[0]))) return { ...was, lost: true };
+    ids.set(found[0], was.id);
+    return was;
   });
-  const names = new Set(now.map((q) => q.name));
-  const left = new Set(known.filter((k) => !k.lost));
-  const lost = new Set<Asked>();
-  const ids: string[] = [];
-  const match = (same: (was: Asked, q: Question, turn: string) => boolean) =>
-    now.forEach((q, i) => {
-      const was = ids[i] ? undefined : [...left].find((k) => (k.type === q.type || k.id === q.tag) && same(k, q, turns[i]));
-      if (was) left.delete(was);
-      if (was) ids[i] = was.id;
-    });
-  const sameControl = (was: Asked, q: Question) => !!q.own && was.own === q.own;
-  const grew = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
-  // An error message joins the label, and an upload can show its file there.
-  const goesOn = (was: Asked, q: Question) => was.own === q.own && (q.type === "file" || was.label === q.label || grew(was.label, q.label));
-  const words = (q: Question) => `${q.label} ${q.around}`.trim();
-  const sameWords = (was: Asked, q: Question) => was.label === q.label && was.around === q.around;
-  // Its control is still there and says something else, while a new one has the old
-  // words (the page may have copied it, tag and all, and renamed either). It could
-  // be either, so it is neither from now on. Not when the control only moved on to
-  // another question we know.
-  for (const was of left) {
-    const its = now.find((q) => q.tag === was.id);
-    if (!its || goesOn(was, its) || known.some((k) => sameWords(k, its) && !now.some((q) => q.tag === k.id && goesOn(k, q)))) continue;
-    if (now.some((q) => (q.tag === was.id && goesOn(was, q)) || ((!q.tag || q.tag === was.id) && sameWords(was, q)))) lost.add(was);
+  for (const q of questions) {
+    if (ids.has(q)) continue;
+    if (known) globalThis.__coFieldIds = (globalThis.__coFieldIds ?? 0) + 1;
+    ids.set(q, `${prefix}${known ? `-${globalThis.__coFieldIds}` : asked.length}`);
+    asked.push({ ...q, id: ids.get(q)! });
   }
-  lost.forEach((was) => left.delete(was));
-  // The control still has its tag, so its label may have gained words. For one the
-  // page drew again, or that was renamed, more words can be another question.
-  match((was, q) => q.tag === was.id && goesOn(was, q));
-  match((was, q) => sameControl(was, q) && sameWords(was, q));
-  // Its own control says more or less now, and a new control has the old words:
-  // it could be either, so it is neither.
-  const isNew = (q: Question) => !q.own || !known.some((k) => k.own === q.own);
-  for (const was of [...left]) {
-    const same = now.filter((q) => q.type === was.type);
-    if (same.some((q) => sameControl(was, q) && (q.type === "file" || grew(words(was), words(q)))) && same.some((q) => sameWords(was, q) && isNew(q))) lost.add(was);
-  }
-  lost.forEach((was) => left.delete(was));
-  // Names can be numbered by place, so one that moved to another question says
-  // nothing. One that is gone took its question with it.
-  match((was, q, turn) => sameWords(was, q) && was.turn === turn && (!was.name || !q.name || was.name === q.name || names.has(was.name)));
-  // Last, once no other control has the words: only a number in its label changed,
-  // or an error message became its label.
-  const numberless = <Q extends Question>(q: Q): Q => ({ ...q, label: q.label.replace(/\d+/g, "") });
-  match((was, q) => q.tag === was.id && was.own === q.own && (was.linked !== q.linked || goesOn(numberless(was), numberless(q))));
-  const asked: Asked[] = known.map((was) => (lost.has(was) ? { ...was, lost: true } : was));
-  now.forEach((q, i) => {
-    if (!ids[i]) asked.push({ ...q, turn: turns[i], id: (ids[i] = `${prefix}${asked.length}`) });
-  });
-  return { ids, asked };
+  return { ids: questions.map((q) => ids.get(q)!), asked };
 }
 
 // Extract the application form's STRUCTURE (not pixels) and TAG each control with
@@ -100,7 +70,7 @@ export function askedAs(questions: Question[], known: Asked[], prefix: string): 
 //
 // `known` holds the questions of earlier reads (askedAs). `tag: false` only
 // looks, and leaves the page alone.
-export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }: { tag?: boolean; known?: Asked[] } = {}): Promise<ExtractedForm> {
+export async function extractForm(ctx: Page | Frame, { tag = true, known }: { tag?: boolean; known?: Asked[] } = {}): Promise<ExtractedForm> {
   const data = await ctx.evaluate((tagging) => {
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
     // The shown label stays short. A trailing star is read on the full text,
@@ -120,7 +90,8 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
     const pure = (node: Element | null): string => {
       if (!node) return "";
       const c = node.cloneNode(true) as Element;
-      c.querySelectorAll?.("input, select, textarea, option, button, [role=option], [class*='menu' i]").forEach((n) => n.remove());
+      // Lever keeps the suggestions for a typed place in the label ("dropdown-results").
+      c.querySelectorAll?.("input, select, textarea, option, button, [role=option], [class*='menu' i], [class*='dropdown-' i][class*='-results' i]").forEach((n) => n.remove());
       return normalize(c.textContent);
     };
     // A heading that also wraps the radios keeps its own text. Drop each option
@@ -318,7 +289,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
         tags.push({ el, fid });
         const labelRaw = labelFor(el);
         const label = clean(labelRaw);
-        fields.push({ id: fid, type: "select", combobox: true, label, required: requiredFor(labelRaw), options: [], nativeId, nativeName });
+        fields.push({ id: fid, type: "select", combobox: true, label, words: labelRaw, required: requiredFor(labelRaw), options: [], nativeId, nativeName });
         continue;
       }
 
@@ -357,7 +328,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
         group.forEach((r, i) => tags.push({ el: r, fid, option: options[i] ?? String(i) }));
         const radioRaw = groupLabel(el, matchTexts);
         const radioLabel = clean(radioRaw) || name;
-        fields.push({ id: fid, type: "radio", label: radioLabel, required: requiredFor(clean(radioRaw) ? radioRaw : (name || "")), options });
+        fields.push({ id: fid, type: "radio", label: radioLabel, words: radioRaw, required: requiredFor(clean(radioRaw) ? radioRaw : (name || "")), options });
         continue;
       }
 
@@ -408,7 +379,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
             : fullLabels.map((full, i) => full || normalize((boxes[i] as HTMLInputElement).value)).filter(Boolean);
           const boxRaw = groupLabel(el, matchTexts.length ? matchTexts : options);
           const boxLabel = clean(boxRaw) || boxName;
-          fields.push({ id: fid, type: "checkbox", label: boxLabel, required: requiredFor(clean(boxRaw) ? boxRaw : (boxName || "")), options });
+          fields.push({ id: fid, type: "checkbox", label: boxLabel, words: boxRaw, required: requiredFor(clean(boxRaw) ? boxRaw : (boxName || "")), options });
           continue;
         }
       }
@@ -419,7 +390,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
         const options = Array.from((el as HTMLSelectElement).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
         const selectRaw = labelFor(el);
         const selectLabel = clean(selectRaw);
-        fields.push({ id: fid, type: "select", label: selectLabel, required: requiredFor(selectRaw), options, nativeId, nativeName });
+        fields.push({ id: fid, type: "select", label: selectLabel, words: selectRaw, required: requiredFor(selectRaw), options, nativeId, nativeName });
         continue;
       }
       const type = tag === "textarea" ? "textarea" : ["email", "tel", "url", "number", "date", "checkbox", "file", "password"].includes(itype) ? itype : "text";
@@ -430,6 +401,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
         id: fid,
         type,
         label,
+        words: labelRaw,
         required: requiredFor(labelRaw),
         maxLength: ml && ml > 0 ? ml : undefined,
         value: (el as HTMLInputElement).value || undefined,
@@ -442,18 +414,17 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known = [] }:
       for (const stale of Array.from(document.querySelectorAll("[data-co-read]"))) stale.removeAttribute("data-co-read");
       tags.forEach(({ el }, i) => el.setAttribute("data-co-read", String(i)));
     }
-    const questions = fields.map((f) => {
+    const questions = fields.map(({ words, ...f }) => {
       // A radio without a name attribute has no group, so no control either.
       const el = tags.find((t) => t.fid === f.id)?.el as HTMLInputElement | undefined;
-      const linked = !!el && (!!el.labels?.length || el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby"));
-      return { type: String(f.type), label: String(f.label), linked, name: el?.name || "", own: el?.name || el?.id || "", tag: el?.getAttribute("data-co-field") || "" };
+      return { type: String(f.type), label: normalize(words as string), name: el?.name || "", tag: el?.getAttribute("data-co-field") || "" };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
   }, tag);
 
   const { ids, asked } = askedAs(data.questions ?? [], known, "co");
   const idOf = new Map(ids.map((id, i) => [data.fields[i].id as string, id]));
-  const fields = (data.fields as ApplyField[]).map((f) => ({ ...f, id: idOf.get(f.id) ?? f.id }));
+  const fields = (data.fields as Array<ApplyField & { words?: string }>).map(({ words: _, ...f }) => ({ ...f, id: idOf.get(f.id) ?? f.id }));
   if (tag && data.tags) {
     await ctx.evaluate((tags) => {
       // Tags from an earlier pass would point at controls this pass no longer
