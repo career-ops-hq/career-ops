@@ -95,7 +95,11 @@ export async function POST(req: Request) {
       return Response.json({ code: "PROFILE_INVALID", error: `Cannot read ${profilePath}: ${reason}` }, { status: 400 });
     }
   }
-  const locationClause = exploreLocationClause(exploreFilterFromProfile(profile), profilePath);
+  const locationClause = exploreLocationClause(
+    exploreFilterFromProfile(profile),
+    profilePath,
+    profile as Parameters<typeof exploreLocationClause>[2],
+  );
   const prompt = `${profileNote(profileRef(careerOpsRoot()))}${mode}${OUTPUT_CONTRACT}${locationClause}${memoryLine}${knownBlock}\n\n--- USER INTENT ---\n${query}\n`;
 
   const isClaude = cliId === "claude";

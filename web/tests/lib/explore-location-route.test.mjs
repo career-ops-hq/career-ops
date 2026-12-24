@@ -122,6 +122,23 @@ test("strict Codex search can locate the default profile from its empty cwd", as
   assert.ok(launch.prompt.includes(JSON.stringify(path.join(root, "config", "profile.yml"))));
 });
 
+// OpenCode cannot read a file outside its project, so the prompt carries the policy.
+test("strict search carries the policy of a profile outside the project", async t => {
+  fixture(t, flexible, path.resolve("selected.yml"));
+  fs.writeFileSync(process.env.CAREER_OPS_PROFILE, "location:\n  explore_filter: strict\n  country: Fixtureland\ncompensation:\n  location_flexibility: Fixture metro only\n  minimum: fixture-pay-floor\n");
+  const { prompt } = await search();
+  assert.match(prompt, /Fixture metro only/);
+  assert.match(prompt, /Fixtureland/);
+  assert.doesNotMatch(prompt, /fixture-pay-floor/);
+});
+
+// Inverse case: without strict, the policy stays out of the prompt, as before.
+test("flexible search leaves the location policy out of the prompt", async t => {
+  fixture(t, "location:\n  explore_filter: flexible\n  country: Fixtureland\ncompensation:\n  location_flexibility: Fixture metro only\n");
+  const { prompt } = await search();
+  assert.doesNotMatch(prompt, /Fixture metro only|Fixtureland/);
+});
+
 for (const [name, profile] of [["flexible", flexible], ["missing", undefined], ["empty", ""], ["comment-only", "# nothing configured yet\n"], ["explicit null document", "null\n...\n"]]) {
   test(`${name} profile keeps the flexible default`, async t => {
     fixture(t, profile);
