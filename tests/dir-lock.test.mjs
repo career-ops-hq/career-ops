@@ -18,7 +18,7 @@
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, utimesSync } from 'node:fs';
+import fs, { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, utimesSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -197,6 +197,74 @@ test('every wrapper stamps pid, token and started_at plus its own diagnostic fie
   }, { lockDir: followupsLock, ...FAST });
   assert.ok(!Number.isNaN(Date.parse(stamp.started_at)), 'follow-ups: started_at');
   assert.ok('followups' in stamp, 'follow-ups: followups');
+});
+
+// A folder this process cannot write to answers every mkdir with EACCES. That
+// was read as contention, so a command in a read-only data folder waited out
+// ten times its timeout (80 s) for a lock nobody held and then reported it
+// busy. Skipped where a mode cannot refuse a mkdir: as root, and on Windows.
+const cannotSeal = process.platform === 'win32' || process.getuid?.() === 0;
+
+function sealedFolder(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dir-lock-sealed-')));
+  t.after(() => {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, lockDir: join(dir, 'x.lock'), seal: () => chmodSync(dir, 0o500) };
+}
+
+test('a folder that cannot be written fails at once with its own error', { skip: cannotSeal }, async (t) => {
+  const { lockDir, seal } = sealedFolder(t);
+  seal();
+  const denied = (err) => err.code === 'EACCES' && err.path === lockDir;
+  // Waiting would end in LOCK_TIMEOUT, so the code alone says it did not wait.
+  await assert.rejects(acquireDirLock(lockDir, { ...FAST, maxWaitMs: 1_000 }), denied);
+  assert.throws(() => tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), denied, 'not "busy" either');
+});
+
+test('a lock somebody holds in a folder that cannot be written is still waited for', { skip: cannotSeal }, async (t) => {
+  const { dir, lockDir, seal } = sealedFolder(t);
+  plantPeerLock(fs.writeFileSync, lockDir);
+  seal();
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null);
+  await assert.rejects(acquireDirLock(lockDir, FAST), (err) => err.code === 'LOCK_TIMEOUT');
+  const freed = setTimeout(() => {
+    chmodSync(dir, 0o700);
+    rmSync(lockDir, { recursive: true, force: true });
+  }, 100);
+  t.after(() => clearTimeout(freed));
+  const lock = await acquireDirLock(lockDir, { ...FAST, timeoutMs: 5_000 });
+  lock.release();
+});
+
+test('a folder whose access cannot be checked decides nothing: the refusal is retried', { skip: cannotSeal }, async (t) => {
+  const { dir, lockDir, seal } = sealedFolder(t);
+  seal();
+  const realAccess = fs.accessSync;
+  let checked = 0;
+  fs.accessSync = (path, mode) => {
+    if (String(path) !== dir) return realAccess(path, mode);
+    checked++;
+    throw errno('EIO', path);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.accessSync = realAccess; syncBuiltinESMExports(); });
+  await assert.rejects(acquireDirLock(lockDir, { ...FAST, maxWaitMs: 300 }), (err) => err.code === 'LOCK_TIMEOUT');
+  assert.ok(checked > 0, 'the folder was asked');
+});
+
+test('on Windows a refused mkdir is contention, whatever the folder says', { skip: cannotSeal }, async (t) => {
+  const { lockDir, seal } = sealedFolder(t);
+  seal();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  await assert.rejects(
+    acquireDirLock(lockDir, { ...FAST, maxWaitMs: 300 }),
+    (err) => err.code === 'LOCK_TIMEOUT',
+  );
+  assert.equal(tryAcquireDirLockSync(lockDir, { staleMs: 60_000 }), null);
 });
 
 // The primitive with no caller-specific error still says what timed out and

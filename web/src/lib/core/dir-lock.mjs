@@ -40,7 +40,7 @@
 // Timing is caller-supplied so tests can exercise contention in milliseconds
 // instead of waiting out a multi-second constant.
 
-import { mkdirSync, rmSync, statSync, existsSync, writeFileSync, readFileSync } from 'fs';
+import { accessSync, constants as fsConstants, mkdirSync, rmSync, statSync, existsSync, writeFileSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { randomUUID } from 'crypto';
 
@@ -221,9 +221,10 @@ export function sameLockDirectory(left, right) {
 // because a starving writer and a writer killed by EPERM produce the same
 // `kept=29 of 30` and only the second is a crash.
 //
-// A genuine permissions problem still surfaces: it simply stops being an
-// instant throw and becomes a timeout that names the last error it saw, which
-// is the correct trade when the alternative is silent data loss.
+// On Windows a genuine permissions problem still surfaces: it simply stops
+// being an instant throw and becomes a timeout that names the last error it
+// saw, which is the correct trade when the alternative is silent data loss.
+// Elsewhere folderRefusesLock() below tells the two apart.
 /**
  * @param {unknown} err
  * @returns {err is NodeJS.ErrnoException}
@@ -231,6 +232,32 @@ export function sameLockDirectory(left, right) {
 export function isMkdirContention(err) {
   const code = errnoCode(err);
   return code === 'EEXIST' || code === 'EPERM' || code === 'EACCES';
+}
+
+/**
+ * Whether a refused mkdir of `lockDir` means this process can never create it:
+ * the folder it goes in is not writable. Waiting then only delays the real
+ * error, by the whole wait ceiling (80 s for the pipeline lock).
+ *
+ * The errno alone does not decide it. The folder has to refuse as well, so an
+ * EPERM/EACCES in a writable folder stays contention: a Windows drive or a
+ * network share can pass its own answer on to another system. Windows itself is
+ * never asked. There W_OK looks at the read-only attribute, which does not stop
+ * a mkdir. Any other answer, a folder that is gone included, decides nothing.
+ *
+ * @param {unknown} err
+ * @param {string} lockDir
+ * @returns {boolean}
+ */
+function folderRefusesLock(err, lockDir) {
+  const denied = (/** @type {unknown} */ e) => ['EACCES', 'EPERM'].includes(errnoCode(e) ?? '');
+  if (process.platform === 'win32' || !denied(err)) return false;
+  try {
+    accessSync(dirname(lockDir), fsConstants.W_OK | fsConstants.X_OK);
+    return false;
+  } catch (accessErr) {
+    return denied(accessErr);
+  }
 }
 
 // rm's Windows answer under contention mirrors mkdir's. Removing a directory
@@ -565,8 +592,9 @@ function attemptDirLock(lockDir, state, options) {
     // Not just EEXIST: Windows reports a directory that is mid-create or
     // mid-remove by another process as EPERM/EACCES. That is contention, not
     // failure — treating it as fatal kills a concurrent writer and loses its
-    // write (#2777, measured on windows-latest).
-    if (!isMkdirContention(err)) throw err;
+    // write (#2777, measured on windows-latest). A folder that cannot be
+    // written to is the exception: no lock there will ever be ours.
+    if (!isMkdirContention(err) || folderRefusesLock(err, lockDir)) throw err;
     state.lastContentionError = err;
     state.onContention();
 
@@ -842,8 +870,8 @@ export async function acquireDirLock(lockDir, options) {
     timeoutMs, retryMs, deadline: startedAt + timeoutMs, hardDeadline,
   });
   // state.lastContentionError is the last mkdir error this caller treated as
-  // contention. On POSIX it is always EEXIST and says nothing; on Windows an
-  // EPERM/EACCES that persists to the deadline is the difference between
+  // contention. EEXIST says nothing; an EPERM/EACCES that persists to the
+  // deadline, on Windows above all, is the difference between
   // "crowded" and "this process cannot create directories here at all", and
   // without it a real permissions problem would present as a plain,
   // unexplained timeout.
