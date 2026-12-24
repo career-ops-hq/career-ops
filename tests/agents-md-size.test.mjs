@@ -30,7 +30,7 @@ const MOVED = [
   ['### First Run — Onboarding', 'modes/_onboarding.md'],
   ['### TSV Format for Tracker Additions', 'modes/_tracker-tsv.md'],
   ['### Output Language vs Market Modes', 'modes/_markets.md'],
-  ['## Offer Verification -- MANDATORY', 'modes/_offer-verification.md'],
+  ['## Offer Verification', 'modes/_offer-verification.md'],
   ['### LinkedIn JD loading guard (#4121)', 'modes/_offer-verification.md'],
   ['### Aggregator Listings -- Confirm at the Employer', 'modes/_offer-verification.md'],
   ['## Community asks', 'modes/_community-asks.md'],
@@ -100,7 +100,7 @@ test('the router stops on dataRootError before it reads the onboarding steps', (
 });
 
 test('every quoted AGENTS.md section a mode file cites is an AGENTS.md heading', () => {
-  // Citations drop heading suffixes such as "(IMPORTANT)" or "-- MANDATORY", so a
+  // Citations drop heading suffixes such as "(#4121)" or "(the Hired Wall)", so a
   // name matches a heading it equals or starts, up to a word boundary.
   const headings = [...agents.matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) => title.trim());
   const isHeading = (name) => headings.some((h) => h === name || h.startsWith(`${name} `));
