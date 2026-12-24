@@ -94,7 +94,8 @@ test('splitReasoning() takes the reasoning out of the reply', () => {
 });
 
 test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
-  for (const quoted of ['I end with `</think>` here.', '```\n</think>\n```', 'I write <think>x</think> tags.']) {
+  for (const quoted of ['I end with `</think>` here.', '```\n</think>\n```', 'I write <think>x</think> tags.',
+    'I must emit "</think>" before the answer.', 'I must emit </think> first.\n```']) {
     const reasoning = `${quoted}\n${DRAFT}`;
     assert.deepEqual(splitReasoning(`<think>\n${reasoning}\n</think>\n\n${ANSWER}`), { reasoning, answer: ANSWER });
   }
@@ -106,7 +107,13 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
   }
   // The same in front of another fence that stays open, in a code span and in a pair.
   for (const shown of ['```xml\n</think>\n```\nThen:\n~~~', '~~~\n</think>\n~~~\nThen:\n```', '```xml\n</think>\n```\nThen:\n```html',
-    'It is `literal </think> example`.', 'It is `a\nliteral </think> example`.', 'I write <think>x</think> tags.']) {
+    'It is `literal </think> example`.', 'It is `a\nliteral </think> example`.', 'I write <think>x</think> tags.',
+    // A backtick left open on another line does not undo the span, before it or after it.
+    'I end with `</think>`.\nUse ` here.', 'Use ` here.\nI end with `</think>`.', 'It is `Tag: </think> Example`.\nUse ` here.',
+    // A sentence that mentions the tag, with and without quotes.
+    'I must emit </think> before the answer.', 'I must emit "</think>" before the answer.', 'I must emit \u201c</think>\u201d first.',
+    // One line break on: this fence can close the block that shows the tag.
+    'The template:\n```\n</think>\n```\nThen:\n```\nx\n```']) {
     const reasoning = `${shown}\n${DRAFT}`;
     assert.deepEqual(splitReasoning(`<think>\n${reasoning}`), { reasoning, answer: '' }, shown);
   }
