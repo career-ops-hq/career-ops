@@ -37,6 +37,14 @@ const STATED = [
   ['+2 años de experiencia en roles de HR', '2+'],
   ['Experiencia previa (al menos 2 años), preferiblemente en un departamento legal', '2+'],
   ['Bac +5 et 3 ans d\'expérience', '3+'],
+  ["Dix-huit ans d'expérience", '18+'],
+  ['5 Jahre Berufserfahrung sind erforderlich.', '5+'],
+  ["5 ans d'expérience, diplôme non exigé", '5+'],
+  ["Vous avez 5 ans d'expérience", '5+'],
+  ["Notre équipe recherche un comptable avec 5 ans d'expérience", '5+'],
+  ["Pour rejoindre l'équipe, vous avez 5 ans d'expérience", '5+'],
+  ["Management d'équipe : minimum 5 ans d'expérience", '5+'],
+  ['Wir suchen Bewerber mit 5 Jahren Berufserfahrung', '5+'],
 ];
 for (const [text, display] of STATED) {
   test(`stated: ${JSON.stringify(text)}`, () => {
@@ -51,6 +59,11 @@ const NOT_READ = [
   "Notre entreprise a 15 ans d'expérience", "Fort de 15 ans d'expérience, Acme est leader.", "Avec plus de 15 ans d'expérience, Acme accompagne ses clients.",
   "Acme possède 12 ans d'expérience", 'CDD de 2 ans', 'CDD de 2 ans, première expérience souhaitée', "Une équipe d'experts avec 10 ans d'expérience",
   "Jusqu'à 5 ans d'expérience", "Moins de 3 ans d'expérience", "Diplôme ou 5 ans d'expérience", 'Formation de 3 ans avec expérience en entreprise',
+  "5 ans d'expérience maximum", "5 ans d'expérience professionnelle maximum", '5 Jahre Berufserfahrung maximal', '5 años de experiencia como máximo',
+  '5 Jahre Berufserfahrung sind nicht erforderlich.', '5 Jahre Berufserfahrung, aber nicht zwingend erforderlich', "5 ans d'expérience ne sont pas exigés", '5 años de experiencia no son necesarios',
+  "Vous rejoignez une équipe d'experts avec 10 ans d'expérience.", "Vous rejoignez une entreprise qui a 15 ans d'expérience.", 'Sie arbeiten in einem Team mit 10 Jahren Erfahrung.',
+  "Avec 15 ans d'expérience, nous vous accompagnons.", "Avec 15 ans d'expérience, Acme vous accompagne.", 'Mit 15 Jahren Erfahrung bieten wir Ihnen Sicherheit.',
+  "Vingt-cinq ans d'expérience", 'Treinta y cinco años de experiencia',
   "6 mois à 1 an d'expérience", "Bac +5 ans d'expérience",
   'Seit über 15 Jahren entwickeln wir Software', 'Mit 15 Jahren Erfahrung ist Acme Marktführer.', 'Wir haben 15 Jahre Erfahrung', 'Unser Team hat 12 Jahre Erfahrung',
   'Dreijährige Ausbildung und Erfahrung im Verkauf', 'Befristet auf 2 Jahre, Berufserfahrung von Vorteil', 'Studium oder 5 Jahre Berufserfahrung', 'Bis zu 3 Jahre Berufserfahrung',
@@ -62,7 +75,7 @@ for (const text of NOT_READ) {
 
 const PREFERRED = [
   ["Idéalement 5 ans d'expérience", 'pref 5+'], ["5 ans d'expérience souhaités", 'pref 5+'], ["5 ans d'expérience, ce serait un plus", 'pref 5+'],
-  ["Les atouts :\n- 5 ans d'expérience", 'pref 5+'],
+  ["Les atouts :\n- 5 ans d'expérience", 'pref 5+'], ["Atouts :\n- Compétences en communication\n- 5 ans d'expérience", 'pref 5+'],
   ['Idealerweise 3 Jahre Berufserfahrung', 'pref 3+'], ['3 Jahre Berufserfahrung, von Vorteil', 'pref 3+'], ['Wünschenswert:\n- 3 Jahre Berufserfahrung', 'pref 3+'],
   ['Deseable 3 años de experiencia', 'pref 3+'], ['Se valorará:\n- 3 años de experiencia', 'pref 3+'],
 ];
@@ -71,7 +84,8 @@ for (const [text, display] of PREFERRED) {
 }
 
 test('a bar with another way in is shown but never drops', () => {
-  for (const text of ["Débutant accepté ou 5 ans d'expérience", "5 ans d'expérience ou diplôme équivalent", '5 Jahre Berufserfahrung oder eine vergleichbare Qualifikation', 'Berufseinsteiger oder 5 Jahre Berufserfahrung', '5 años de experiencia o formación equivalente']) {
+  for (const text of ["Débutant accepté ou 5 ans d'expérience", "5 ans d'expérience ou diplôme équivalent", '5 Jahre Berufserfahrung oder eine vergleichbare Qualifikation', 'Berufseinsteiger oder 5 Jahre Berufserfahrung', '5 años de experiencia o formación equivalente',
+    '5 Jahre Berufserfahrung anstelle eines Abschlusses', "5 ans d'expérience à défaut de diplôme", '5 años de experiencia en lugar de un título']) {
     assert.notEqual(classifyYears(parseYearsRequirement(text), { years: 1, stretchYears: 0 }), 'out', text);
   }
 });
