@@ -1160,17 +1160,22 @@ func trackerTableWidth(lines []string, cols map[string]int) int {
 // Notes, as parseTrackerRow in tracker-parse.mjs does: a pipe typed into a note
 // splits it and moves every column to its right.
 //
-// A row with #, Status or Report right of Notes is returned as it is. A status
-// write is addressed and checked with those cells, and set-status.mjs then writes by
+// A row with one of the cells below right of Notes is returned as it is. A status
+// write is addressed and checked with them, and set-status.mjs then writes by
 // position in the unfolded line, so folding here would let a write through that is
-// refused today and would replace the wrong cell.
+// refused today and would replace the wrong cell. Company and Role say whose
+// unfinished repair a retry finishes (ownedBy).
+//
+// So is a row whose URL cell would come out of the fold with no link though it has
+// one now: the extra cell was most likely typed after the URL. A note with a link
+// after its pipe and no posting URL looks the same, and stays split too.
 func foldNotesPipes(fields []string, cols map[string]int, tableWidth int) []string {
 	notesAt, ok := cols["notes"]
 	extra := len(fields) - tableWidth
 	if !ok || extra <= 0 {
 		return fields
 	}
-	for _, name := range []string{"num", "status", "report"} {
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
 		if at, ok := cols[name]; ok && at > notesAt {
 			return fields
 		}
@@ -1178,7 +1183,11 @@ func foldNotesPipes(fields []string, cols map[string]int, tableWidth int) []stri
 	end := notesAt + extra + 1
 	folded := append([]string{}, fields[:notesAt]...)
 	folded = append(folded, strings.Join(fields[notesAt:end], " | "))
-	return append(folded, fields[end:]...)
+	folded = append(folded, fields[end:]...)
+	if at, ok := cols["url"]; ok && trackerPostingURL(folded[at]) == "" && trackerPostingURL(fields[at]) != "" {
+		return fields
+	}
+	return folded
 }
 
 // resolveTrackerColumns returns the header-detected column map, falling back to

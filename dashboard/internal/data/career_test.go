@@ -1117,7 +1117,7 @@ func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {
 // A pipe typed into Notes splits the cell, and the columns to its right moved: the
 // note was cut and the row lost its posting URL. The cases are those of
 // tests/tracker-parse-stray-pipe.test.mjs, apart from Notes left of #, which
-// foldNotesPipes leaves alone.
+// foldNotesPipes leaves alone, and rows with a cell typed after the link.
 func TestParseApplicationsKeepsAStrayPipeInNotes(t *testing.T) {
 	const (
 		shipped = "| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |"
@@ -1130,6 +1130,9 @@ func TestParseApplicationsKeepsAStrayPipeInNotes(t *testing.T) {
 		"no header":               {"", row + "asked about C|C++ |", "asked about C | C++", ""},
 		"two pipes":               {shipped, row + "remote|hybrid|onsite | " + jobURL + " |", "remote | hybrid | onsite", jobURL},
 		"no stray pipe":           {shipped, row + "asked about C++ | " + jobURL + " |", "asked about C++", jobURL},
+		"a link in the note":      {shipped, row + "see|https://acme.test/faq | " + jobURL + " |", "see | https://acme.test/faq", jobURL},
+		"an empty cell too many":  {shipped, row + "called | " + jobURL + " | |", "called", jobURL},
+		"a cell after the link":   {shipped, row + "called | " + jobURL + " | ask Sam |", "called", jobURL},
 		"a column no field reads": {strings.Replace(shipped, "URL", "Contact", 1), row + "called | Sam |", "called", ""},
 		"a pipe beside a column no field reads": {
 			strings.Replace(shipped, "URL", "Contact", 1), row + "asked about C|C++ | Sam |", "asked about C | C++", ""},
@@ -1169,8 +1172,9 @@ func TestStatusWriteLeavesARowWithAStrayPipeLeftOfStatus(t *testing.T) {
 	if len(apps) != 1 {
 		t.Fatalf("expected 1 application, got %d", len(apps))
 	}
-	if err := UpdateApplicationStatus(tempDir, apps[0], "Interview"); err == nil {
-		t.Error("the status write went through, want it refused")
+	refused := UpdateApplicationStatus(tempDir, apps[0], "Interview")
+	if refused == nil || !strings.Contains(refused.Error(), "reloaded, pick the status again") {
+		t.Errorf("the status write must be refused, got %v", refused)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {
@@ -1185,7 +1189,7 @@ func TestStatusWriteLeavesARowWithAStrayPipeLeftOfStatus(t *testing.T) {
 // it is right of Notes.
 func TestFoldNotesPipesNeedsTheWriteCellsLeftOfNotes(t *testing.T) {
 	row := []string{"C", "C++", "7"}
-	for _, name := range []string{"num", "status", "report"} {
+	for _, name := range []string{"num", "status", "report", "company", "role"} {
 		if got := foldNotesPipes(row, map[string]int{"notes": 0, name: 1}, 2); !reflect.DeepEqual(got, row) {
 			t.Errorf("%s right of Notes: got %q, want the row as it is", name, got)
 		}
