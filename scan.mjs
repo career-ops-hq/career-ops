@@ -89,7 +89,7 @@ import { closesAtIso } from './lib/posting-close.mjs';
 import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
-import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId } from './url-key.mjs';
+import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId, isAggregatorUrl } from './url-key.mjs';
 import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
@@ -5976,17 +5976,17 @@ async function main() {
       console.error(`Error: ${cliProblem}`);
       process.exit(1);
     }
-    // Drop hits on known aggregator hosts (data-static/aggregator-domains.txt):
-    // a search engine surfaces reposts far more often than an ATS feed does.
-    // LinkedIn, Indeed and Glassdoor are not on that list, and their hits are
-    // kept on purpose (tests/websearch-queries.test.mjs guards it).
+    // Drop hits on aggregator hosts: a search engine surfaces reposts far more
+    // often than an ATS feed does, and a job is scored only from an employer or
+    // ATS URL. url-key.mjs's list adds the big boards (LinkedIn, Indeed,
+    // Glassdoor, ZipRecruiter) to data-static/aggregator-domains.txt.
     const aggregators = loadAggregatorDomains();
     // Same match --company applies to tracked companies, legal suffixes included.
     const companyMatches = filterCompanyRaw == null ? null : (name) => name.toLowerCase().includes(filterCompany)
       || normalizeCompany(name) === normalizeCompany(filterCompanyRaw)
       || companiesMatchIgnoringCorporateForm(name, filterCompanyRaw, legalSuffixes);
     const websearchProvider = makeWebsearchProvider({
-      skipUrl: (url) => checkAggregatorRepost({ url }, aggregators),
+      skipUrl: (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url),
       companyMatches,
     });
     for (const t of searchQueryTargets(config)) {

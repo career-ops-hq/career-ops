@@ -88,8 +88,11 @@ tracked_companies:
       .filter((l) => l.startsWith('- [ ] ')).map((l) => l.split(' ')[3]);
     if (!queued.some((url) => url === 'https://jobs.lever.co/acmeco/platform-director-fixture')) pass('a posting the employer location rejected stays rejected when a search hit repeats it');
     else fail(`a posting the employer location rejected did not stay rejected when a search hit repeated it: ${JSON.stringify(queued)}`);
-    if (queued.some((url) => url === 'https://www.linkedin.com/jobs/view/4100000001')) pass('a search hit with no employer rejection is still queued');
+    if (queued.some((url) => url === 'https://careers.other.example/jobs/platform-fixture')) pass('a search hit with no employer rejection is still queued');
     else fail(`the unvetoed search hit is missing: ${JSON.stringify(queued)}`);
+    const aggregator = queued.find((url) => /\/\/www\.(linkedin|indeed|glassdoor)\.com\//.test(url));
+    if (aggregator) fail(`an aggregator search hit must be rejected, not queued: ${aggregator}`);
+    else pass('a LinkedIn, Indeed, or Glassdoor search hit is rejected while the employer-site hit stays');
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}`);
   } finally {

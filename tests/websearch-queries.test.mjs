@@ -265,8 +265,9 @@ tracked_companies: []
       check(failed.runs === 1 && /\tsearch: Lever Platform\t/.test(failed.health), 'a failed claude run is recorded and never relaunched by the transient retry pass', failed);
       const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
       check(suffixed.runs === 1, '--company with a legal suffix still selects the query named without it', suffixed);
+      check(urlsIn(on.pipeline).has('https://careers.other.example/jobs/platform-fixture'), 'a search hit on an employer site is still queued beside the dropped aggregator hits', on.pipeline);
       for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
-        check([...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
+        check(![...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is dropped: a job is scored only from an employer or ATS URL`, on.pipeline);
       }
     }
   }
