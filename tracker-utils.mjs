@@ -8,7 +8,7 @@
  * copies — and every writer excludes every other writer through the same lock.
  */
 
-import { readFileSync, writeFileSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync } from 'fs';
+import { readFileSync, writeFileSync, rmSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, accessSync, constants as fsConstants, chmodSync, appendFileSync, openSync, fstatSync, readSync, closeSync, copyFileSync, truncateSync, writeSync } from 'fs';
 import { join, dirname, basename, resolve, relative, isAbsolute, sep } from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { tmpdir } from 'os';
@@ -984,16 +984,16 @@ export function statusLogPath(trackerPath) {
  *
  * Only the last byte is read. A missing or empty file needs no leading newline.
  *
- * A failed append is undone when nothing but its own bytes follows the old end.
- * When someone who holds no lock changed the file meanwhile, it stays as it is
- * and the error says so.
- *
  * @param {string} path - Ledger file.
  * @param {string} text - One or more complete rows, each ending in a newline.
- * @param {{rollback?: boolean, eol?: string}} [options] - `rollback: false` leaves
- *   the file as a failed append left it. For a file whose writers share no lock:
- *   cutting it back could remove a row another writer added meanwhile. `eol` is
- *   what closes an unterminated last row: '\r\n' for a CRLF file.
+ * @param {{rollback?: boolean | 'own', eol?: string}} [options] - `rollback: false`
+ *   leaves the file as a failed append left it. For a file whose writers share no
+ *   lock: cutting it back could remove a row another writer added meanwhile.
+ *   `rollback: 'own'` is for a file an agent or a person also adds lines to by
+ *   hand: it cuts back only when the file grew by exactly the bytes this append
+ *   wrote, and otherwise leaves it and says so. If it wrote nothing, there is
+ *   nothing to undo. `eol` is what closes an unterminated last row: '\r\n' for a
+ *   CRLF file.
  * @returns {void}
  */
 export function appendLedgerRows(path, text, { rollback = true, eol = '\n' } = {}) {
@@ -1027,20 +1027,28 @@ export function appendLedgerRows(path, text, { rollback = true, eol = '\n' } = {
   // appendFileSync can throw after the new bytes are already in the file, for
   // example when the close fails. The caller reports the failure and may retry,
   // which would record the same row again. Put the file back to the size it
-  // had before this append, unless what follows is not exactly the start of
-  // our own text: then another writer's row would go with it. A truncate that
-  // itself fails is reported: hiding it would leave the caller believing the
-  // ledger was unchanged.
+  // had before this append. A truncate that itself fails is reported: hiding it
+  // would leave the caller believing the ledger was unchanged.
+  let written = 0;
   try {
-    appendFileSync(path, lead + text, 'utf-8');
+    if (rollback === 'own') {
+      // writeSync() says how much it wrote; appendFileSync() does not.
+      const bytes = Buffer.from(lead + text, 'utf-8');
+      const out = openSync(path, 'a');
+      try {
+        while (written < bytes.length) written += writeSync(out, bytes, written);
+      } finally {
+        closeSync(out);
+      }
+    } else {
+      appendFileSync(path, lead + text, 'utf-8');
+    }
   } catch (err) {
-    if (!rollback) throw err;
-    let onlyOurs;
+    if (!rollback || (rollback === 'own' && written === 0)) throw err;
+    let changed = false;
     try {
-      const now = readFileSync(path);
-      const tail = now.subarray(before);
-      onlyOurs = now.length >= before && tail.equals(Buffer.from(lead + text, 'utf-8').subarray(0, tail.length));
-      if (onlyOurs) truncateSync(path, before);
+      changed = rollback === 'own' && statSync(path).size !== before + written;
+      if (!changed) truncateSync(path, before);
     } catch (undoErr) {
       if (undoErr?.code === 'ENOENT' && !existed) throw err;
       const failure = new Error(
@@ -1050,7 +1058,7 @@ export function appendLedgerRows(path, text, { rollback = true, eol = '\n' } = {
       failure.code = undoErr.code;
       throw failure;
     }
-    if (!onlyOurs) {
+    if (changed) {
       const failure = new Error(
         `${path}: the append failed (${err.code || err.message}) and the file changed meanwhile, so it was left as it is. Check its last lines before you try again.`,
         { cause: err },

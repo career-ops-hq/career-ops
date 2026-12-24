@@ -982,8 +982,7 @@ if (!DRY_RUN && pendingValid && removed > 0) {
   // the tracker back and the run fails, as set-status.mjs does since #7143.
   // The copies and every promotion go in one append: appendLedgerRows()
   // returns the ledger to the size it had before, so no line survives for a
-  // merge that was put back. If someone else changed the ledger meanwhile it is
-  // left alone, and the error below says to check its last lines.
+  // merge that was put back.
   const ledgerState = status => resolveCanonicalState(stripStatusDecoration(status), CANONICAL_STATES) ?? '-';
   let logged = true;
   let movedHistory = '';

@@ -430,7 +430,7 @@ export function appendMiss(file, posting, result, note, date) {
   });
   if (logged) return false;
   const row = [date, posting.url, posting.company, posting.title, result.gap, result.fix, note].map(clean).join('\t');
-  appendLedgerRows(file, (existing ? '' : MISSES_HEADER + '\n') + row + '\n');
+  appendLedgerRows(file, (existing ? '' : MISSES_HEADER + '\n') + row + '\n', { rollback: 'own' });
   return true;
 }
 

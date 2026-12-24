@@ -22,7 +22,7 @@ for (const scenario of ['append', 'already-queued', 'append-error']) {
       const hook = join(root, 'fail-release.mjs');
       writeFileSync(hook, `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-const remove = fs.rmSync, append = fs.appendFileSync;
+const remove = fs.rmSync, open = fs.openSync;
 let attempts = 0;
 fs.rmSync = (path, ...args) => {
   if (String(path) === process.env.BATCH_LOCK) {
@@ -32,11 +32,11 @@ fs.rmSync = (path, ...args) => {
   }
   return remove(path, ...args);
 };
-fs.appendFileSync = (path, ...args) => {
-  if (String(path) === process.env.BATCH_INPUT && process.env.BATCH_SCENARIO === 'append-error') {
+fs.openSync = (path, flag, ...args) => {
+  if (String(path) === process.env.BATCH_INPUT && flag === 'a' && process.env.BATCH_SCENARIO === 'append-error') {
     throw Object.assign(new Error('original append failure'), { code: 'EIO' });
   }
-  return append(path, ...args);
+  return open(path, flag, ...args);
 };
 syncBuiltinESMExports();\n`);
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(hook).href, join(ROOT, 'sync-batch-input.mjs'), '--pipeline', pipeline, '--input', input, '--state', join(root, 'state.tsv')], {

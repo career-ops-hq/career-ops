@@ -398,7 +398,7 @@ async function addEntry(args, mode = 'add') {
     const eol = existing.includes('\r\n') ? '\r\n' : '\n';
     // An empty file is what a failed first write leaves, so it gets the header too.
     const header = existing === '' ? HEADER_COMMENT + '\n' : '';
-    appendLedgerRows(LOG_PATH, header + row + eol, { eol });
+    appendLedgerRows(LOG_PATH, header + row + eol, { rollback: 'own', eol });
     return null;
   }, { maxWaitMs: 8_000 });
   if (refusal) refuse(refusal);

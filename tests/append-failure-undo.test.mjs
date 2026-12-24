@@ -26,31 +26,59 @@ const tmp = mkdtempSync(join(tmpdir(), 'append-undo-'));
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CAREER_OPS_')));
 
 // Write number HALF_WRITE_AT (0 is the first) to the file named HALF_WRITE stops
-// halfway with ENOSPC. appendFileSync calls writeFileSync inside Node, so a write
-// already being handled is passed through. OTHER_LINE is what someone without the
-// lock adds to the file right before or right after that half (OTHER_WHEN).
+// halfway with ENOSPC, or before its first byte with WRITE_NONE. OTHER_LINE is
+// what someone without the lock adds to the file right before or right after that
+// half (OTHER_WHEN). A write to an open file takes the half and refuses the rest
+// on the next call, as a full disk does. appendFileSync uses the others inside
+// Node, so what happens during a write already being handled is passed through.
 const hook = join(tmp, 'half-write.cjs');
 writeFileSync(hook, `
 const fs = require('node:fs');
 const { basename } = require('node:path');
+const env = process.env;
 let seen = 0;
 let inside = false;
+const appending = new Map();
+const { openSync, writeSync, closeSync } = fs;
+const full = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+const watched = (file) => !inside && typeof file === 'string' && basename(file) === env.HALF_WRITE;
+function half(file, bytes, write) {
+  const other = (when) => { if (env.OTHER_WHEN === when) fs.appendFileSync(file, env.OTHER_LINE); };
+  inside = true;
+  try {
+    other('before');
+    const n = env.WRITE_NONE ? 0 : bytes.length >> 1;
+    if (n) write(bytes.subarray(0, n));
+    other('after');
+    return n;
+  } finally { inside = false; }
+}
 for (const name of ['writeFileSync', 'appendFileSync']) {
   const real = fs[name];
   fs[name] = function (file, data, ...rest) {
-    if (inside || typeof file !== 'string' || basename(file) !== process.env.HALF_WRITE) return real.call(this, file, data, ...rest);
-    const stop = seen++ === Number(process.env.HALF_WRITE_AT);
-    const bytes = Buffer.from(data);
-    const other = (when) => { if (stop && process.env.OTHER_WHEN === when) fs.appendFileSync(file, process.env.OTHER_LINE); };
-    inside = true;
-    try {
-      other('before');
-      real.call(this, file, stop ? bytes.subarray(0, bytes.length >> 1) : data, ...rest);
-      other('after');
-    } finally { inside = false; }
-    if (stop) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    if (!watched(file)) return real.call(this, file, data, ...rest);
+    if (seen++ !== Number(env.HALF_WRITE_AT)) {
+      inside = true;
+      try { return real.call(this, file, data, ...rest); } finally { inside = false; }
+    }
+    half(file, Buffer.from(data), (bytes) => real.call(this, file, bytes, ...rest));
+    throw full();
   };
 }
+fs.openSync = function (file, flag, ...rest) {
+  const fd = openSync.call(this, file, flag, ...rest);
+  if (watched(file) && flag === 'a') appending.set(fd, { file, stop: seen++ === Number(env.HALF_WRITE_AT) });
+  return fd;
+};
+fs.writeSync = function (fd, bytes, ...rest) {
+  const it = appending.get(fd);
+  if (!it?.stop) return writeSync.call(this, fd, bytes, ...rest);
+  const n = it.done ? 0 : half(it.file, bytes, (part) => writeSync(fd, part));
+  it.done = true;
+  if (n === 0) throw full();
+  return n;
+};
+fs.closeSync = function (fd) { appending.delete(fd); return closeSync.call(this, fd); };
 require('node:module').syncBuiltinESMExports();
 `);
 
@@ -171,6 +199,23 @@ try {
         assert.match(failed.stderr, /changed meanwhile/, 'the user is told that the file needs a look');
       });
     }
+  }
+
+  for (const [label, command, before] of [
+    ['assessment log', 'assessments', `${ASSESSMENTS}\n`],
+    ['missed-jobs log', 'misses', `${MISSES}\n`],
+  ]) {
+    await ok(`${label}: the same line added by someone else is kept when nothing of ours was written`, () => {
+      const clean = workspace(command, before);
+      clean.run();
+      const line = clean.text().slice(before.length);
+      const ws = workspace(command, before);
+      const failed = ws.runTorn(0, { WRITE_NONE: '1', OTHER_WHEN: 'before', OTHER_LINE: line });
+      assert.ok(exitedNonZero(failed), describeSpawn(failed));
+      assert.match(failed.stderr, /ENOSPC/);
+      assert.doesNotMatch(failed.stderr, /changed meanwhile/, 'there is nothing of ours to look for');
+      assert.equal(ws.text(), before + line);
+    });
   }
 
   const TAKE_HOME = ['--company', 'Acme', '--report', '12', '--subject', 'Case study'];

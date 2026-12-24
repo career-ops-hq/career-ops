@@ -122,7 +122,7 @@ function ensureFile() {
   //
   // Appended, never written from offset 0, so an item that a writer without the
   // lock put there meanwhile is kept.
-  appendLedgerRows(PATH, HEADER);
+  appendLedgerRows(PATH, HEADER, { rollback: 'own' });
 }
 
 // Parse the checklist into items, in file order. `num` is the stable 1-based
@@ -220,7 +220,7 @@ async function add() {
   // appendLedgerRows() runs INSIDE the lock for two reasons: it reads the last
   // byte to decide whether a separating newline is needed, and it cuts a failed
   // append back to the size it read. Outside the lock, another writer's item
-  // could land in between and be fused onto, or cut off.
+  // could land in between and be fused onto, or stop the undo.
   //
   // timeoutMs is raised from the shared 8s default because this queue's whole
   // point is bursty concurrent writers (a dashboard, a script, cron all drop
@@ -280,7 +280,7 @@ async function add() {
         return;
       }
     }
-    appendLedgerRows(PATH, `${item}${eol}`, { eol });
+    appendLedgerRows(PATH, `${item}${eol}`, { rollback: 'own', eol });
   }, { timeoutMs: 30_000 });
   for (const it of superseded) process.stdout.write(`Superseded #${it.num}: ${requestOf(it.text)}\n`);
   process.stdout.write(`Queued: ${text}\n`);
