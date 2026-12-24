@@ -142,9 +142,11 @@ try {
   // it, and the new updater says so instead of silently ignoring it.
   // The previous updater is the parent of the commit that added the flag; a
   // shallow clone without that history skips this check and says so.
+  // The oldest such commit: later ones also change how often the name occurs,
+  // and their parents already have the flag.
   let legacyCommit = '';
   try {
-    const introduced = git(ROOT, 'log', '-1', '--format=%H', '-S', 'INCLUDE_WEB_FLAG', '--', 'update-system.mjs');
+    const introduced = git(ROOT, 'log', '--format=%H', '-S', 'INCLUDE_WEB_FLAG', '--', 'update-system.mjs').split('\n').filter(Boolean).pop() || '';
     legacyCommit = introduced ? git(ROOT, 'rev-parse', '--verify', '--quiet', `${introduced}^`) : git(ROOT, 'rev-parse', 'HEAD');
     execFileSync('git', ['cat-file', '-e', `${legacyCommit}:update-system.mjs`], { cwd: ROOT, stdio: 'ignore' });
     if (execFileSync('git', ['show', `${legacyCommit}:update-system.mjs`], { cwd: ROOT, maxBuffer: 64 << 20 }).toString().includes('INCLUDE_WEB_FLAG')) legacyCommit = '';
@@ -168,6 +170,31 @@ try {
     const second = cli(['apply', '--include-web', '--confirm']);
     if (second.status === 0 && webAt() === releaseWeb && diskIs(releaseWeb)) pass('the next run, from the refreshed updater, updates web/');
     else fail(`second pass after legacy parent ${tail(second)}`);
+
+    // The other way round: this updater installing a release whose own updater
+    // predates the flag. The child it hands over to ignores --include-web and
+    // says nothing about web/, so the parent reports it: exit 4, not 0.
+    // Last in this file: it publishes a release the fixture's upstream keeps.
+    reset();
+    const { work } = fx;
+    const [major, minor] = v1.split('.');
+    const v2 = `${major}.${Number(minor) + 1}.0`;
+    git(work, 'reset', '-q', '--hard', `career-ops-v${v1}`);
+    for (const f of ['update-system.mjs', 'lib/update-manifest.mjs']) {
+      writeFileSync(join(work, f), execFileSync('git', ['show', `${legacyCommit}:${f}`], { cwd: ROOT, maxBuffer: 64 << 20 }));
+    }
+    rmSync(join(work, 'lib', 'update-web.mjs'), { force: true });
+    writeFileSync(join(work, 'VERSION'), `${v2}\n`);
+    git(work, 'add', '-A');
+    git(work, 'commit', '-q', '-m', `release ${v2}, with the previous updater`);
+    git(work, 'tag', '-a', `career-ops-v${v2}`, '-m', v2);
+    git(work, 'push', '-q', 'origin', `career-ops-v${v2}`);
+    writeFileSync(join(base, 'latest-tag'), `career-ops-v${v2}`);
+    const older = cli(['apply', '--include-web', '--confirm']);
+    if (older.status === 4 && read(join(inst, 'VERSION')).trim() === v2 && webAt() === installedWeb && diskIs(installedWeb)
+      && /target updater predates --include-web/.test(older.stdout) && /web\/ was not updated: the target's updater predates --include-web/.test(older.stderr)) {
+      pass('a target whose updater predates the flag: the core is updated, web/ is left as it is, and the run exits 4 saying so');
+    } else fail(`target updater from before the flag ${tail(older)}`);
   }
 } catch (err) {
   fail(`web/ update e2e crashed: ${err.stack || err.message}`);

@@ -2574,8 +2574,9 @@ function continuedBackup(branch, runGit = git) {
 /**
  * Link this run's backup to the one it continues: the newest earlier backup
  * paired with the same target, whose run committed the very commit this run
- * starts from (its installed ref). That is a second run of the same update,
- * with nothing committed in between; anything else is an update of its own.
+ * starts from (its installed ref: that run's core commit, or its web/ commit
+ * on top). That is a second run of the same update, with nothing of anyone
+ * else's committed in between; anything else is an update of its own.
  * The link names the first run's backup, following that backup's own link.
  * @returns {string} The backup linked to, or ''.
  */
@@ -2611,7 +2612,10 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   return first;
 }
 
-/** Record the commit this run's core update made, for linkRetryBackup. */
+/**
+ * Record the commit this run left HEAD on, for linkRetryBackup: the one its
+ * core update made, then the web/ commit on top of it when --include-web made one.
+ */
 function recordInstalledCommit(backupBranch, commit, ctx = {}) {
   const runGit = ctx.git || git;
   runGit('update-ref', `${BACKUP_INSTALLED_PREFIX}${backupBranch}`, commit);
@@ -7621,8 +7625,11 @@ async function apply() {
     if (!isReexec) {
       // The child installs and builds web/ when asked to; its budget covers that.
       const timeout = reexecTimeoutMs(undefined, { includeWeb });
+      // Whether the target's updater knows --include-web. One that does not
+      // ignores the flag and reports nothing about web/, so this process does,
+      // once the child has returned.
+      let targetKnowsWeb = true;
       if (includeWeb) {
-        let targetKnowsWeb = false;
         try {
           targetKnowsWeb = gitShowRaw(`${targetCommit}:update-system.mjs`).includes(INCLUDE_WEB_FLAG);
         } catch {
@@ -7754,6 +7761,12 @@ async function apply() {
             CAREER_OPS_UPDATE_CONFIRM: '1',
           },
         });
+        // The core update finished and the web/ update asked for never ran:
+        // the same exit as any other web/ step left undone.
+        if (includeWeb && !targetKnowsWeb) {
+          console.error(`web/ was not updated: the target's updater predates ${INCLUDE_WEB_FLAG}. Nothing under web/ was changed.`);
+          process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
+        }
         return;
       } catch (err) {
         // The child committed the update and already said what is left to do.
@@ -8674,6 +8687,12 @@ async function apply() {
         if (deferral) {
           webOk = reportWebResult({ status: 'deferred', reason: deferral });
         } else {
+          let webParent = '';
+          try {
+            webParent = git('rev-parse', 'HEAD');
+          } catch {
+            // Without it the web/ commit is not recorded, and a retry stays a rollback point of its own.
+          }
           webOk = await runWebUpdate({
             source: targetCommit,
             coreVersion: remote,
@@ -8681,6 +8700,20 @@ async function apply() {
             label: `apply v${remote}`,
           });
           if (webOk) console.log(`To undo web/ as well: node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm`);
+          // The web/ commit is this update's as well, and HEAD now sits on it:
+          // the same command run again from here (after a dashboard that did not
+          // start, or just repeated) is a second run of this update, linked to
+          // this backup like one that starts from the core commit. Read after
+          // the step returned, so a web/ commit it undid is not recorded.
+          const webCommit = webParent ? commitMadeOn(webParent) : '';
+          if (webCommit) {
+            try {
+              recordInstalledCommit(backupBranch, webCommit);
+            } catch (err) {
+              // Only a later retry's link needs it: that retry stays a rollback point of its own.
+              console.error(`Updater warning: could not record the web/ commit this update made (${err.message}).`);
+            }
+          }
         }
         if (!webOk) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
       } catch (err) {
@@ -9129,14 +9162,21 @@ async function rollback() {
     // Why rollback leaves a path untouched, read before anything is written,
     // so the dirty check below counts only files rollback will change.
     const skipReasons = new Map();
-    for (const file of mergePathLists(restoreFiles, removalCandidates)) {
-      try {
-        const reason = rollbackSkipReason(file);
-        if (reason) skipReasons.set(file, reason);
-      } catch (err) {
-        throw new Error(`could not inspect ${file}: ${err.message}`);
+    // Adds a reason for each path that has none yet. A path already skipped
+    // stays skipped: it was left out of the dirty check below, so it must not
+    // become writable later in the same run.
+    const readSkipReasons = (when = '') => {
+      for (const file of mergePathLists(restoreFiles, removalCandidates)) {
+        if (skipReasons.has(file)) continue;
+        try {
+          const reason = rollbackSkipReason(file);
+          if (reason) skipReasons.set(file, reason);
+        } catch (err) {
+          throw new Error(`could not inspect ${file}${when}: ${err.message}`);
+        }
       }
-    }
+    };
+    readSkipReasons();
     const willTouch = (file) => !skipReasons.has(file);
 
     // Checkout and `git rm` replace uncommitted edits without a word, so stop
@@ -9221,10 +9261,18 @@ async function rollback() {
           + 'or run `node update-system.mjs rollback` to restore only the core files and leave web/ as it is.');
         process.exit(WEB_UPDATE_INCOMPLETE_EXIT);
       }
-      // The web/ step can take minutes (npm ci, a build): a system file edited
-      // meanwhile, or edited again after it was saved, is not overwritten
-      // without --force, which saves its current contents first.
-      const dirtyLater = dirtyNow().filter((file) => !savedPrints.has(file) || savedPrints.get(file) !== printOf(file));
+      // The web/ step can take minutes (npm ci, a build), and the path guards
+      // above were read before it. A parent directory replaced by a symlink
+      // meanwhile, or a file by a directory, must stop the save, the checkout
+      // and the removal below from reaching through it, --force or not: read
+      // them again, and leave such a path untouched like any other.
+      readSkipReasons(' after the web/ step (web/ is restored and settled; the core files were left as they are)');
+      // Likewise a system file edited meanwhile, or edited again after it was
+      // saved, is not overwritten without --force, which saves its current
+      // contents first.
+      const dirtyLater = dirtyNow()
+        .filter(willTouch)
+        .filter((file) => !savedPrints.has(file) || savedPrints.get(file) !== printOf(file));
       if (dirtyLater.length > 0) {
         if (!process.argv.includes('--force')) {
           throw new Error(
@@ -9430,7 +9478,8 @@ async function rollback() {
     if (includeWeb) {
       // The core's own failure (exit 1) outranks web/'s (exit 4).
       if (!webOk && !process.exitCode) process.exitCode = WEB_UPDATE_INCOMPLETE_EXIT;
-      if (!webOk) console.error('web/ was not restored (see the web/ lines above); the core rollback went ahead.');
+      // Not "was not restored": web/ may be restored with only the dashboard start owed.
+      if (!webOk) console.error('The web/ step is incomplete (see the web/ lines above); the core rollback went ahead.');
     } else {
       const notice = webRollbackNotice(latest);
       if (notice) console.log(notice);
