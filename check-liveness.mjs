@@ -370,12 +370,15 @@ async function main() {
     const root = getCareerOpsRoot();
     trackerPath = resolveTrackerPath(root);
     reportsRoot = join(root, 'reports');
-    if (!existsSync(trackerPath)) {
+    const hasTracker = existsSync(trackerPath);
+    if (!hasTracker && !fromPipeline) {
       console.error(`No tracker at ${trackerPath}. Evaluate a role first.`);
       process.exitCode = 1;
       return;
     }
-    trackerText = readFileSync(trackerPath, 'utf-8');
+    // A new install has a pipeline before its first evaluation; sweep that alone.
+    if (!hasTracker) console.log(`No tracker at ${trackerPath} yet: checking the pipeline only.`);
+    trackerText = hasTracker ? readFileSync(trackerPath, 'utf-8') : '';
     states = loadCanonicalStates(STATES_FILE);
     const statuses = statusGiven ? statusValue.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRACKER_STATUSES;
     const { targets, noUrl, superseded } = trackerLivenessTargets(trackerText, { statuses, reportsRoot, states });

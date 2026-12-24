@@ -482,7 +482,12 @@ function runStep(root, step, spawnFn) {
   });
   if (!step.repeat) {
     const result = spawnOnce(STEP_TIMEOUT_MS, false);
-    return { name: step.name, ok: result.status === 0 && !result.error, optional: step.optional };
+    return {
+      name: step.name,
+      ok: result.status === 0 && !result.error,
+      optional: step.optional,
+      continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
+    };
   }
   // A step that does its work in slices runs again while its output says so,
   // inside one step timeout in total.
@@ -533,7 +538,7 @@ export function executeJob(root, job, options = {}) {
       }
       if (!outcome.ok && !outcome.optional) {
         failed = true;
-        break;
+        if (!outcome.continues) break;
       }
     }
     return {

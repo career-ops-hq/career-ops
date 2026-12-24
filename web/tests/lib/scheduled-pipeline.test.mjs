@@ -59,7 +59,7 @@ test("follow-up steps run in pipeline order with their flags", () => {
     });
     const steps = postScanSteps({ pipeline }, codeRoot);
     assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "batch input", "scoring", "paused rows", "archive"]);
-    assert.deepEqual(steps[3].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--liveness-gate"]);
+    assert.deepEqual(steps[3].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--fail-on-error", "--liveness-gate"]);
     assert.equal(steps[4].args.at(-1), "--resume-paused");
     assert.deepEqual(steps.filter((step) => step.scanLock).map((step) => step.name), ["liveness"]);
     assert.deepEqual(steps[1].args.slice(-2), ["--uncertain-ok", "--expired-ok"]);
@@ -121,6 +121,7 @@ test("a job runs its steps after a good scan, skips past optional failures and s
     assert.equal(calls[0], "scan.mjs");
     assert.equal(calls.at(-1), "archive-posting.mjs");
     assert.ok(calls.includes("batch/batch-runner.sh"));
+    assert.equal(postScanSteps(job, temp).filter((step) => step.args[0] === "batch/batch-runner.sh").every((step) => step.args.includes("--fail-on-error")), true);
 
     calls.length = 0;
     const scoringFailed = executeJob(temp, job, {
@@ -134,6 +135,19 @@ test("a job runs its steps after a good scan, skips past optional failures and s
     assert.equal(scoringFailed.state, "failed");
     assert.match(scoringFailed.message, /Follow-up step failed: scoring\./);
     assert.equal(calls.includes("archive-posting.mjs"), false);
+
+    calls.length = 0;
+    const someOffersFailed = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        calls.push(args[0]);
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 2\n", stderr: "" };
+        return { status: args[0] === "batch/batch-runner.sh" ? 65 : 0 };
+      },
+    });
+    assert.equal(someOffersFailed.state, "failed", "a failed offer is never reported as a good run");
+    assert.match(someOffersFailed.message, /Follow-up step failed: scoring\./);
+    assert.equal(calls.at(-1), "archive-posting.mjs", "the offers that did score still get the later steps");
 
     calls.length = 0;
     const scanFailed = executeJob(temp, job, {
