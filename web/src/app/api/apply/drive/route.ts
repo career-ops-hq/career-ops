@@ -1,7 +1,6 @@
 import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
-import { watchFrame, type FrameWatch } from "@/lib/apply/drive-action.mjs";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
 import { resolveSessionCv, uploadNameForCv } from "@/lib/apply/cv";
 import { answersForRefreshedFields, fillIssue, handoffDecision } from "@/lib/apply/handoff-gate.mjs";
@@ -57,7 +56,6 @@ export async function POST(req: Request) {
           /* client gone */
         }
       };
-      let watch: FrameWatch | undefined;
       try {
         const page = s.page;
         const isFormReady = async () => {
@@ -72,10 +70,7 @@ export async function POST(req: Request) {
         // drive with the same refusal panel the session open shows; its window
         // is already closed by then.
         const refuse = (hit: { vendor: string; label: string; postingUrl: string }) => emit({ t: "unsupported", ...unsupportedSessionJson(hit, body.application, true) });
-        // On the way to a form, moving on is the point.
-        if (goal === "full") watch = watchFrame(page);
-        const result = await driveSession(page, cliId, goal, isFormReady, (step) => emit({ t: "step", ...step }), budget, safeAnswers, () => refusedDestination(s.id), watch);
-        if (watch) watch.pressed = false;
+        const result = await driveSession(page, cliId, goal, isFormReady, (step) => emit({ t: "step", ...step }), budget, safeAnswers, () => refusedDestination(s.id));
         if (result.unsupported) {
           refuse(result.unsupported);
           return;
@@ -83,24 +78,18 @@ export async function POST(req: Request) {
 
         if (goal === "full") {
           // What the person has to know about the page, however the drive ended. Asked
-          // again after every wait: the page can move, or another fill can start.
+          // again after every wait: another fill can start.
           const aboutPage = (): ApplyIssue[] => [
-            ...((s.moved ||= watch?.moved) ? [fillIssue("page-moved")] : []),
+            ...(s.moved ? [fillIssue("page-moved")] : []),
             ...(result.takenOver?.() ? [fillIssue("fill-ended")] : []),
             ...(result.unblockable ? [fillIssue("submit-unblockable")] : []),
             ...(result.held ? [fillIssue("submit-held")] : []),
           ];
-          // Nothing to review. A page that moved on is shown all the same, as after a
-          // plain fill: the person has to see whether the application was sent.
-          const notFilled = async (reason: string, before: ApplyIssue[] = []) => {
-            const show = watch?.moved && !result.held && !result.unblockable && !result.takenOver?.();
-            const blocked = show && (await handoffSession(s.id)) === false;
-            emit({ t: "done", filled: false, turns: result.turns, reason, gaps: [...before, ...aboutPage(), ...(blocked ? [fillIssue("submit-held")] : [])] });
-          };
-          // A page that is still blocked may never answer, so it is not read again. It
-          // is not opened either.
+          const notFilled = (reason: string, before: ApplyIssue[] = []) =>
+            emit({ t: "done", filled: false, turns: result.turns, reason, gaps: [...before, ...aboutPage()] });
+          // A page that is still blocked may never answer, so it is not read again.
           if (!result.reached || result.held) {
-            await notFilled(result.reason);
+            notFilled(result.reason);
             return;
           }
           // Open the window only when required screening answers have values and a claimed résumé file landed.
@@ -126,16 +115,14 @@ export async function POST(req: Request) {
           }
           if (!fin) {
             const unread = { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." };
-            await notFilled(result.reason, cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread] : [unread]);
+            notFilled(result.reason, cvResolveError ? [{ level: "warn" as const, code: "cv-resolve", message: cvResolveError }, unread] : [unread]);
             return;
           }
           // Attaching the CV would end the fill that has the page now.
           if (result.takenOver?.()) {
-            await notFilled("ended");
+            notFilled("ended");
             return;
           }
-          // Remembered here, so that the fill below repeats it.
-          s.moved ||= watch?.moved;
           const cvUploadName = cvPath ? uploadNameForCv({ application, title: s.title }) : undefined;
           const refreshed = answersForRefreshedFields(beforeFields, s.fields, safeAnswers);
           const supplied = refreshed.answers;
@@ -154,13 +141,11 @@ export async function POST(req: Request) {
             steps: attached.steps,
             unmetLabels,
             issues: attached.issues,
-            movedNow: attached.movedNow || watch?.moved,
+            movedNow: attached.movedNow,
           });
           const handedOff = decision.handoff && (await handoffSession(s.id)) !== false;
           const readback = readbackIssues(attached.issues);
           if (decision.handoff && !handedOff) readback.push(fillIssue("submit-held"));
-          // The page can also move after the last look at it, until its window is open.
-          if ((s.moved ||= watch?.moved) && !readback.some((issue) => issue.code === "page-moved")) readback.push(fillIssue("page-moved"));
           const dropped = Array.isArray(refreshed.dropped) ? refreshed.dropped : [];
           const unmatched = dropped.length
             ? [{
@@ -213,7 +198,6 @@ export async function POST(req: Request) {
       } catch (e) {
         emit({ t: "error", message: e instanceof Error ? e.message.slice(0, 160) : "drive failed" });
       } finally {
-        watch?.stop();
         controller.close();
       }
     },

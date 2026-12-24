@@ -1258,9 +1258,8 @@ test("the watcher tells a page that moved from one that only changed its address
     const watch = watchFrame(page);
     const events = page.eventNames();
     steps({
-      watch,
-      request(from = null) {
-        const request = { answer: null, isNavigationRequest: () => true, frame: () => frame, redirectedFrom: () => from, existingResponse: () => request.answer };
+      request() {
+        const request = { answer: null, isNavigationRequest: () => true, frame: () => frame, existingResponse: () => request.answer };
         page.emit("request", request);
         return request;
       },
@@ -1291,37 +1290,7 @@ test("the watcher tells a page that moved from one that only changed its address
     ["is such a frame and changes its fragment", false, false, ({ lands }) => lands("about:srcdoc#a"), "about:srcdoc"],
     ["is closed", true, true, ({ emit }) => emit("close")],
     ["loses its frame", true, true, ({ emit }) => emit("framedetached")],
-    ["opens the page that the AI's press asked for", true, false, ({ watch, request, lands }) => { watch.pressed = true; answered(request()); lands("https://jobs.example.test/2"); }],
-    ["opens it only after the AI typed again", true, false, ({ watch, request, lands }) => {
-      watch.pressed = true;
-      const next = request();
-      lands(`${FORM}#loading`);
-      watch.pressed = false;
-      answered(next);
-      lands("https://jobs.example.test/2");
-    }],
-    ["opens it by way of a redirect", true, false, ({ watch, request, lands }) => {
-      watch.pressed = true;
-      const first = request();
-      watch.pressed = false;
-      answered(first);
-      answered(request(first));
-      lands("https://jobs.example.test/2");
-    }],
-    ["moves by itself after the AI pressed a download", false, true, ({ watch, request, fail, lands }) => {
-      watch.pressed = true;
-      const file = request();
-      watch.pressed = false;
-      fail(file);
-      lands("https://jobs.example.test/thanks");
-    }],
-    ["moves by itself while the AI's next page loads", true, true, ({ watch, request, lands }) => {
-      watch.pressed = true;
-      request();
-      watch.pressed = false;
-      answered(request());
-      lands("https://jobs.example.test/thanks");
-    }],
+    ["is sent on by a redirect", true, true, ({ request, lands }) => { answered(request()); answered(request()); lands("https://jobs.example.test/2"); }],
   ];
   for (const [name, replaced, moved, how, start] of CASES) assert.deepEqual(play(how, start), [replaced, moved], `a page that ${name}`);
 });

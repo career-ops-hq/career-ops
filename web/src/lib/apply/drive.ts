@@ -4,7 +4,7 @@ import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
 import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
-import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, stillHeld, takeDrive, takeLateStops, type DriveRun, type FrameWatch } from "./drive-action.mjs";
+import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, stillHeld, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
 import { listedDriveClick, listedDriveText } from "./blank-unknown.mjs";
 import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
@@ -223,7 +223,6 @@ async function driveLoop(
   budget = 10,
   answers?: { label: string; value: string }[],
   refused?: () => Promise<{ vendor: string; label: string; postingUrl: string } | null>,
-  watch?: FrameWatch,
 ): Promise<DriveResult> {
   const steps: DriveStep[] = [];
   // A page on a refused host is never driven: checked before the first step,
@@ -351,15 +350,10 @@ Reply ONE action JSON.`;
     if (goal === "full" && act.action === "click" && (control?.kind === "radio" || control?.kind === "checkbox")) {
       act.ensureChecked = true;
     }
-    if (watch && act.ref) watch.pressed = act.action === "click" && (control?.kind === "button" || control?.kind === "link");
     if (run.ended) return ended(turn - 1);
     const acting = executeAction(page, frame, act, snap.actionable);
     run.acting = acting;
     const { detail, note, refusal } = await acting;
-    // A refusal or a note means that nothing was pressed, or that the press was stopped
-    // from submitting. After any other press the flag stays on: a form often saves first
-    // and only then goes to its next page.
-    if (watch && (refusal || note)) watch.pressed = false;
     await page.waitForTimeout(700);
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };
     steps.push(s);

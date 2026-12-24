@@ -578,65 +578,18 @@ test("a form that submits itself during a fill is not sent, and the human can st
       await form.close();
     });
 
-    for (const [how, more, expected] of [
-      ["", "", ["page-moved"]],
-      [" and then keeps trying to submit", `<script>if (sessionStorage.moved) setInterval(() => { if (document.forms[0].city.value) document.forms[0].requestSubmit(); }, 300)</script>`, ["page-moved", "submit-held"]],
-    ]) {
-      add(`a page that moves by itself during an AI fill${how} may have been sent, and the result says so`, async () => {
-        const form = await open(`${NAME}${CITY}<script>document.forms[0].name.addEventListener("input", () => {
-          if (sessionStorage.moved) return;
-          sessionStorage.moved = 1;
-          setTimeout(() => location.reload(), 200);
-        })</script>${more}`);
-        const { done } = await form.aiFills();
-        assert.equal(done.filled, false);
-        // The first answer went with the old page.
-        assert.deepEqual(codes({ issues: done.gaps }).filter((code) => !["ai-navigated", "fill-mismatch"].includes(code)), expected, JSON.stringify(done));
-        // Later fills repeat it.
-        assert.ok(codes(await form.fill()).includes("page-moved"));
-        await form.close();
-      });
-    }
-
-    for (const [how, onward] of [
-      ["loads", "location.href = '/form?page=2'"],
-      // Once the press is over: a form often saves before it goes on.
-      ["loads a moment later", "setTimeout(() => { location.href = '/form?page=2' }, 500)"],
-      ["shows", "history.pushState(null, '', '/form/2'); document.getElementById('two').hidden = false; this.remove()"],
-    ]) {
-      add(`an AI that presses Next is not warned about the page that Next ${how}`, async () => {
-        const second = `<div id="two">${CITY}</div>`;
-        const form = await open(`${NAME}${second}<button type="button" onclick="${onward}">Next</button><script>
-          if (location.search) document.querySelector("button[type=button]").remove();
-          else document.getElementById("two").hidden = true;
-        </script>`);
-        const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
-        assert.equal(await form.frame.inputValue("[name=city]"), "Springfield", JSON.stringify(steps.map((step) => step.detail)));
-        assert.ok(steps.some((step) => step.action === "click"));
-        assert.equal(done.filled, true, JSON.stringify(done));
-        await form.humanSubmits();
-        await form.close();
-      });
-    }
-
-    add("a page that moves by itself after the AI's press was held back may have been sent, and the result says so", async () => {
-      const form = await open(`${NAME}<button type="button">Next</button>`);
-      const find = form.frame.$.bind(form.frame);
-      let held = false;
-      form.frame.$ = async (selector) => {
-        // The button gets another label while the AI is thinking.
-        held ||= await form.frame.evaluate(() => {
-          if (!document.forms[0].name.value) return false;
-          document.querySelector("button[type=button]").textContent = "Continue";
-          setTimeout(() => { location.href = "/form?page=2"; }, 1500);
-          return true;
-        });
-        return find(selector);
-      };
+    add("the AI presses Next and fills the page that comes, and the human can still send it", async () => {
+      const form = await open(`${NAME}<div id="two" hidden>${CITY}</div><button type="button" onclick="location.href = '/form?page=2'">Next</button><script>
+        if (location.search) {
+          document.querySelector("button[type=button]").remove();
+          document.getElementById("two").hidden = false;
+        }
+      </script>`);
       const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
-      assert.ok(steps.some((step) => /label changed/.test(step.detail)), JSON.stringify(steps.map((step) => step.detail)));
-      assert.ok(codes({ issues: done.gaps }).includes("page-moved"), JSON.stringify(done));
-      assert.equal(done.filled, false);
+      assert.equal(await form.frame.inputValue("[name=city]"), "Springfield", JSON.stringify(steps.map((step) => step.detail)));
+      assert.ok(steps.some((step) => step.action === "click"));
+      assert.equal(done.filled, true, JSON.stringify(done));
+      await form.humanSubmits();
       await form.close();
     });
 
