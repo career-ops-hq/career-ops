@@ -37,7 +37,7 @@
  *   node scan.mjs --help                       # print this usage block and exit
  */
 
-import { buildWorkplacePolicy, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome } from './providers/_country.mjs';
+import { buildWorkplacePolicy, countryKeywordCodes, countrySlot, homeCountryCodes, isCountryKeyword, namesPlaceOutsideHome, placeCountryCodes, withUsStateComma, withoutCityCountryCode, withoutForeignRegionCode } from './providers/_country.mjs';
 import {
   closeSync,
   existsSync,
@@ -58,6 +58,7 @@ import path from 'path';
 import { loadYaml } from './lib/yaml-document.mjs';
 
 import { makeHttpCtx } from './providers/_http.mjs';
+import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
 import { isRateLimitedError, rateLimitedItem, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
 import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpCache } from './providers/_http-cache.mjs';
@@ -97,12 +98,13 @@ import { resolveExperienceFilter, applyExperienceFilter } from './jd-years.mjs';
 import { normalizeEmploymentType, parseEmploymentTypeFilterConfig } from './providers/_employment-type.mjs';
 import { buildStaffingAgencyFilter, AGENCY_FLAG_NOTE } from './lib/staffing-agency-filter.mjs';
 import {
-  INDEX_TARGET_NAME, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
+  INDEX_TARGET_NAME, INDEX_UNASKED_ALONE_LINE, INDEX_UNASKED_LINE, buildIndexSearches, canAskOnTerminal, decideIndexUse, formatIndexDebug, indexAnswerLine,
   indexUnavailableLine, parseConsentFlag, readIndexState, resolveFirstSeenSince, resolveIndexSetting, settleIndexUse, writeIndexState,
-  nextIndexProgress, planIndexResume,
+  indexSearchKey, nextIndexProgress, planIndexResume,
   INDEX_RECHECK_FILE, indexRecheckJobs, loadIndexRecheck, nextIndexRecheck, saveIndexRecheck,
   indexSentReceipt, indexSentLine, indexValueLine, indexOfferHasPlace, locationFilterNamesPlaces,
   createIndexCompanyCap, formatIndexHeld, resolveIndexPerCompany,
+  INDEX_OFFER_SOURCE, formatIndexNewCompanies, indexNewCompanies, indexOfferNote, indexPartialLine, indexReadContinues, indexUnsearchedLine,
   formatIndexHeldList, INDEX_HELD_FILE, indexStandInCandidates, chooseIndexStandIns, loadIndexHeld, mergeIndexHeld, saveIndexHeld, takeIndexHeld, tidyIndexLocation,
 } from './lib/career-ops-index.mjs';
 import { INDEX_ENTRY_MARK, INDEX_PROVIDER_ID, describeIndexFailure, indexFailureKind, indexStartDelayMs } from './providers/career-ops-index.mjs';
@@ -139,7 +141,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -391,10 +393,12 @@ export function buildTitleFilterOverrides(overrides) {
     const extraRaw = Array.isArray(entry.positive_extra) ? entry.positive_extra : [];
     // compilePositiveKeyword (not compileKeyword) so positive_extra supports
     // the same AND-groups / `word:`/`stem:` prefixes as title_filter.positive —
-    // it's an additive positive list, so it should behave like one.
+    // it's an additive positive list, so it should behave like one. foldTitle
+    // (not toLowerCase) for the same reason: buildTitleFilter folds both sides
+    // (#4458 accents, #5161 whitespace), and so must an extra keyword.
     const matchers = extraRaw
       .filter(k => typeof k === 'string')
-      .map(k => k.trim().toLowerCase())
+      .map(k => foldTitle(k).trim())
       .filter(k => k.length > 0)
       .map(compilePositiveKeyword);
     if (matchers.length === 0) continue; // nothing to add — skip the entry entirely
@@ -426,7 +430,7 @@ export function buildTitleFilterWithOverrides(titleFilter, overridesMap) {
     if (base(title)) return true;
     const extra = overrides.get(String(companySlug ?? '').trim().toLowerCase());
     if (!extra || extra.length === 0) return false;
-    const lower = String(title ?? '').toLowerCase();
+    const lower = foldTitle(title);
     if (!negativeOnly(title)) return false;
     return extra.some(m => m(lower));
   };
@@ -641,8 +645,10 @@ function compileLocationKeywordList(value, { stateNameSkipsDc = false } = {}) {
       if (!/^[A-Z]{2}$/.test(trimmed)) {
         // "Germany" also names "Deutschland", "remote" also names "Homeoffice":
         // one matcher per spelling, any of them counts (providers/_location-names.mjs).
-        const matchers = locationNameVariants(trimmed.toLowerCase()).map(compileLocationKeyword);
-        return matchers.length === 1 ? matchers[0] : (...args) => matchers.some(m => m(...args));
+        const names = locationNameVariants(trimmed.toLowerCase());
+        const matchers = names.map(compileLocationKeyword);
+        // The countries the entry names, for a place that ends in a code ("Ottawa, ON, CAN").
+        return Object.assign((...args) => matchers.some(m => m(...args)), { countries: countryKeywordCodes(names) });
       }
       const re = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${trimmed}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
       return (lower, original) => typeof original === 'string' && re.test(original);
@@ -662,36 +668,29 @@ const US_COUNTRY_ALWAYS_ALLOW = new Set(['united states', 'usa', 'u.s.', 'u.s.a.
 function compileUsStateAbbrev(abbr) {
   const escaped = abbr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`(?:,\\s*${escaped}(?![\\p{L}\\p{M}\\p{N}])|(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}[^\\p{L}\\p{M}\\p{N}]*$)`, 'u');
-  return (lower) => placesWithoutCountryCode(lower).some((place) => re.test(place));
+  // "Pune, IN" names an Indian city, so its IN is India, not Indiana. "Perth, WA,
+  // Australia" names another country, so its WA is not Washington.
+  return (lower) => lower.includes(abbr)
+    && placesWithoutCountryCode(withoutCityCountryCode(lower, abbr)).some((place) => re.test(withoutForeignRegionCode(place)));
 }
 
-// "City, Region, CC" ends in an ISO country code, and several of those are
-// also USPS codes: "Bengaluru, Karnataka, IN" read as Indiana and "Toronto,
-// ON, CA" as California, so always_allow beat the user's own block entry.
-// A two-letter last part after two or more parts is the country slot. So is
-// the last part of "Austin TX, US" or "Perth WA, AU", where a state code ends
-// the city part. "Santa Fe, NM" and "Dublin, OH" keep their state. "LA, CA"
-// is two state codes, so the last part is the state, not a country. So is
-// a state code written twice, as in "Brooklyn, NY, NY". A place
-// with a country slot other than US has no US state at all, so "Perth WA, AU"
-// does not read as Washington. Providers join several places with "; "
-// (Lever) or " · " (Jobvite), and each place gets its own check, so the TX in
-// "Austin TX · Toronto, ON, CA" counts even though it is not at the end.
-const USPS_CODES = new Set(USPS_STATES.map(([, abbr]) => abbr));
+// A place that ends in a country code other than US has no US state at all
+// (countrySlot in providers/_country.mjs): "Bengaluru, Karnataka, IN" is not
+// Indiana and "Perth WA, AU" is not Washington, so always_allow cannot beat
+// the user's own block entry with them. Providers join several places with
+// "; " (Lever) or " · " (Jobvite), and each place gets its own check, so the TX
+// in "Austin TX · Toronto, ON, CA" counts even though it is not at the end. "/"
+// and "|" separate places too ("San Francisco, CA | Seattle, WA"), but before one
+// a code counts only after a comma. Without it the code can be a country or a
+// foreign region: "DE/FR", "Perth WA / Australia". So the TX in "Austin TX /
+// Toronto, Canada" does not count.
+const splitPlaces = (text) => text.split(/[|/]/).filter((piece, i, all) => i === all.length - 1 || /,\s*\p{L}{2}(?!\p{L})/u.test(piece));
 
 function placesWithoutCountryCode(lower) {
-  return lower.split(/[;·]/).flatMap((place) => {
-    const parts = place.split(',');
-    const code = parts.at(-1).trim();
-    if (parts.length < 2 || !/^\p{L}{2}$/u.test(code)) return [place];
-    if (parts.length === 2) {
-      const cityTail = /(?:^|[^\p{L}\p{M}\p{N}])(\p{L}{2})\s*$/u.exec(parts[0]);
-      if (!cityTail || !USPS_CODES.has(cityTail[1])) return [place];
-      if (USPS_CODES.has(code)) return [place];
-    } else if (USPS_CODES.has(code) && parts.at(-2).trim() === code) {
-      return [place];
-    }
-    return code === 'us' ? [parts.slice(0, -1).join(',')] : [];
+  return lower.split(/[;·]/).flatMap(splitPlaces).flatMap((place) => {
+    const slot = countrySlot(place);
+    if (!slot) return [place];
+    return slot.code === 'us' ? [slot.head] : [];
   });
 }
 
@@ -801,6 +800,18 @@ const WORLDWIDE_LOCATION_LABELS = new Set([
   'remote (worldwide)',
 ]);
 
+// A location that is only the home country says nothing about where in it the
+// role sits, so it admits a role only when the provider marks it remote.
+const BARE_US_LABELS = new Set(['united states', 'united states of america', 'usa', 'us', 'u.s.', 'u.s', 'u.s.a.', 'u.s.a']);
+
+// "Remote - US", "Remote-US", "Remote (US)", "US; Remote": the same label with the
+// word remote in it, so it says on its own that the role is remote.
+const REMOTE_LABEL_WORDS = /(?<![\p{L}\p{N}])(?:(?:fully|100%)[\s-]+)?remote(?:ly)?(?![\p{L}\p{N}])/gu;
+function isRemoteUsLabel(lower) {
+  const rest = lower.replace(REMOTE_LABEL_WORDS, ' ').replace(/[()[\],;:|/·–—-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return lower.search(REMOTE_LABEL_WORDS) >= 0 && BARE_US_LABELS.has(rest);
+}
+
 const GENERIC_REMOTE_ALLOW = new Set(['remote', 'remote work', 'work from home', 'anywhere', 'distributed', ...locationNameVariants('remote')]);
 const US_STATE_NAMES = new Set(USPS_STATES.map(([name]) => name).filter(name => !US_STATE_NAMES_ALSO_COUNTRIES.has(name)));
 const US_STATE_NAME_MATCHERS = [...US_STATE_NAMES].map(compileLocationKeyword);
@@ -874,7 +885,8 @@ export function buildLocationFilter(locationFilter) {
   });
   const homeCountries = genericRemoteAllow.size > 0 ? homeCountryCodes(homeKeywords, US_STATE_NAMES) : new Set();
   // The URL hint can name a place the display string leaves out ("Remote").
-  const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${hint}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
+  const usHome = homeCountryCodes(homeKeywords, US_STATE_NAMES).has('US');
+  const outsideHome = (original, hint) => namesPlaceOutsideHome(hint ? `${original}; ${withUsStateComma(hint)}` : original, homeCountries, segment => US_STATE_NAME_MATCHERS.some(m => m(segment)));
   const block = compileLocationKeywordList(locationFilter.block);
   const blockHard = compileLocationKeywordList(locationFilter.block_hard);
   // Opt-in: fail closed when there is nothing to judge on. Only meaningful when
@@ -887,13 +899,16 @@ export function buildLocationFilter(locationFilter) {
     if (!workplacePolicy(location, title, offer).eligible) return false;
     const original = typeof location === 'string' ? foldLocationWhitespace(location).trim() : '';
     const lower = original.toLowerCase();
+    // "Pune, IN" and "Toronto, ON, CA" name their country by its code.
+    const countryCodes = placeCountryCodes(original);
     const hint = locationHintFromUrl(url);
     // Nothing to judge on either field → pass (don't penalize missing data),
     // unless the config opted into strict mode: a location-restricted sweep
     // against a provider that never returns a location would otherwise let
     // every out-of-region posting through (#3276).
     if (lower === '' && hint === '') return !strict;
-    const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower));
+    const matches = (m) => (lower !== '' && m(lower, original)) || (hint !== '' && m(hint, undefined, lower))
+      || countryCodes.some(code => m.countries?.has(code));
     // `block_hard` is the ONE tier always_allow cannot override. It exists because
     // a European city name can be a whole word inside a non-European location, so
     // word-boundary matching (#2087) does not catch it and always_allow's
@@ -919,6 +934,8 @@ export function buildLocationFilter(locationFilter) {
     if (allowHits.some(m => !genericRemoteAllow.has(m))) return true;
     if (matchesMetro(original, [...alwaysAllow, ...allow].filter(m => !m.isExact))) return true;
     if (allowHits.length > 0) return !outsideHome(original, hint);
+    if (usHome && BARE_US_LABELS.has(lower) && offerWorkMode(offer) === 'remote') return true;
+    if (usHome && isRemoteUsLabel(lower) && ['', 'remote'].includes(offerWorkMode(offer))) return true;
     if (!strict && countryOnlyAllow && WORLDWIDE_LOCATION_LABELS.has(lower)) return true;
     // Last resort only. Deliberately placed AFTER `block` so a remote title can
     // never rescue a blocked location — "Program Manager - Remote" in Bengaluru
@@ -932,6 +949,22 @@ export function buildLocationFilter(locationFilter) {
   return Object.assign(filter, {
     workplacePolicyOnly: (location, url, title, offer) => workplacePolicy(location, title, offer).eligible,
   });
+}
+
+/**
+ * Whether a career-ops Map offer's remote regions name one of the user's
+ * places (allow or always_allow), with the location filter's own matching.
+ * It only words and orders the offer: a region never drops one, so `block`
+ * is not read here. "Worldwide" names no place.
+ * @param {any} locationFilter
+ * @returns {(regions: unknown) => boolean}
+ */
+export function buildRegionMatcher(locationFilter) {
+  const alwaysAllow = locationFilter?.always_allow;
+  const allow = [locationFilter?.allow, alwaysAllow].flatMap((v) => (Array.isArray(v) ? v : []));
+  if (allow.length === 0) return () => false;
+  const names = buildLocationFilter({ allow, always_allow: alwaysAllow, strict: true, remote_title_fallback: false });
+  return (regions) => Array.isArray(regions) && regions.some((region) => names(region));
 }
 
 // ── Posting-age filter ──────────────────────────────────────────────
@@ -1480,6 +1513,14 @@ export function visaFilterText(job) {
 //   - require_mention: true → keep only jobs whose description contains at least
 //     one `positive` keyword; a missing/empty description is rejected. Use this
 //     to surface *only* postings that actively advertise sponsorship.
+//   - location_pass (opt-in, only read with require_mention: true) → a job whose
+//     structured LOCATION matches one of these keywords passes require_mention
+//     without a `positive` keyword, missing description included. For a
+//     candidate who needs no sponsorship in some places (a citizen, a resident,
+//     a holder of a work permit for that region) but does elsewhere. A
+//     `negative` keyword in the description still rejects. Keywords match the
+//     way location_filter's do: case-insensitive, on word boundaries, and a
+//     two-letter uppercase entry ("ON") is an ISO-style code matched by case.
 //
 // `positive` / `negative` default to a curated sponsorship vocabulary (US,
 // Singapore, EU, UK work-visa wording) when omitted, so
@@ -1654,15 +1695,25 @@ export function buildVisaFilter(visaFilter) {
     ? normalizeKeywordList(visaFilter.negative)
     : DEFAULT_VISA_NEGATIVE.slice()).map(foldApostrophes);
   const requireMention = visaFilter.require_mention === true;
+  const locationPass = compileLocationKeywordList(visaFilter.location_pass);
+  // `location` is optional: callers that pass only the text keep the
+  // text-only semantics.
+  const inPassLocation = (location) => {
+    if (locationPass.length === 0 || typeof location !== 'string') return false;
+    const original = foldLocationWhitespace(location).trim();
+    if (original === '') return false;
+    const lower = original.toLowerCase();
+    return locationPass.some(m => m(lower, original));
+  };
 
-  return (description) => {
+  return (description, location) => {
     const hasText = typeof description === 'string' && description.trim() !== '';
-    if (!hasText) return !requireMention;
+    if (!hasText) return !requireMention || inPassLocation(location);
     const lower = foldApostrophes(description.toLowerCase());
     if (negative.length > 0 && negative.some(k => lower.includes(k))) return false;
     if (!requireMention) return true;
     if (positive.length === 0) return true;
-    return positive.some(k => lower.includes(k));
+    return positive.some(k => lower.includes(k)) || inPassLocation(location);
   };
 }
 
@@ -2061,12 +2112,35 @@ export function buildCooldownFilter(windows, today) {
   }
 
   const genericKeywords = new Set(['all', 'roles', 'role', 'family', 'bucket', 'group', 'team']);
+  // applied_to roles and bucket words match a title as a single title_filter
+  // keyword does (foldTitle + compileKeyword; no " + " groups). Case and
+  // accents are folded and runs of spacing collapse, so a board's "SENIOR
+  // SOFTWARE  ENGINEER" is still the role applied to. A word of two or three
+  // letters matches only as a whole word, so all_PM_roles does not hide
+  // "Equipment Specialist" and all_AI_roles does not hide "Retail Account
+  // Manager". A blank role matches nothing; as a substring it matched every
+  // title. Compiled once, with the windows as they are when the filter is built.
+  const compiled = Object.entries(windows).map(([company, window]) => ({
+    company,
+    window,
+    applied: Array.isArray(window?.applied_to)
+      ? window.applied_to.map((role) => foldTitle(role).trim()).filter(Boolean).map(compileKeyword)
+      : [],
+    bucket: typeof window?.cross_role_bucket === 'string'
+      ? window.cross_role_bucket.split('_').map((kw) => foldTitle(kw).trim())
+        .filter((kw) => kw && !genericKeywords.has(kw))
+        .map((kw) => {
+          const match = compileKeyword(kw);
+          return kw === 'em' ? (title) => match(title) || title.includes('engineering manager') : match;
+        })
+      : [],
+  }));
 
   return (job) => {
     const jobCompany = job.company || '';
-    const jobTitleLower = (job.title || '').toLowerCase();
+    let jobTitleLower = null;
 
-    for (const [windowCompany, window] of Object.entries(windows)) {
+    for (const { company: windowCompany, window, applied, bucket } of compiled) {
       if (companyMatch(jobCompany, windowCompany)) {
         const lastApplyDate = window.last_apply_date;
         const sameRoleDays = Number(window.same_role_days || 0);
@@ -2077,32 +2151,9 @@ export function buildCooldownFilter(windows, today) {
           continue;
         }
 
-        if (Array.isArray(window.applied_to)) {
-          const matchesApplied = window.applied_to.some(role => {
-            const roleLower = role.toLowerCase();
-            return jobTitleLower.includes(roleLower);
-          });
-          if (matchesApplied) {
-            return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
-          }
-        }
-
-        if (window.cross_role_bucket) {
-          const bucketKeywords = window.cross_role_bucket
-            .toLowerCase()
-            .split('_')
-            .filter(kw => kw && !genericKeywords.has(kw));
-
-          const matchesBucket = bucketKeywords.some(kw => {
-            if (kw === 'em') {
-              return /\bem\b/i.test(jobTitleLower) || jobTitleLower.includes('engineering manager');
-            }
-            return jobTitleLower.includes(kw);
-          });
-
-          if (matchesBucket) {
-            return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
-          }
+        jobTitleLower ??= foldTitle(job.title || '');
+        if (applied.some((match) => match(jobTitleLower)) || bucket.some((match) => match(jobTitleLower))) {
+          return { skip: true, reason: `cooldown:${windowCompany}:${cooldownUntil}`, cooldownUntil };
         }
       }
     }
@@ -2509,10 +2560,18 @@ export function normalizeUrlForDedup(url) {
   return parsed.toString();
 }
 
+// The pipeline writer stores `|`, its cell separator, as `%7C`
+// (sanitizePipelineUrl), so a dedup key reads the two alike. A query already
+// keys them alike; this covers a `|` in the path.
+function pipeEncoded(url) {
+  return url.replace(/\|/g, '%7C');
+}
+
 /** Same-job key for a seen-set. Short ATS ids win; otherwise the URL-shaped key. */
 export function seenJobKey(url) {
   if (typeof url !== 'string' || !url) return url;
-  return canonicalJobKey(url) || normalizeUrlForDedup(url);
+  const encoded = pipeEncoded(url);
+  return canonicalJobKey(encoded) || normalizeUrlForDedup(encoded);
 }
 
 /**
@@ -2767,12 +2826,20 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     }
   }
 
-  // applications.md — extract URLs from report links and any inline URLs
-  for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) {
-    const key = seenJobKey(match[0]);
+  // applications.md — each row's URL cell, read whole (extractCellUrl, #3516).
+  // The inline scan below stops at the first `)`, which cuts a URL with
+  // parentheses (a Workday slug such as `…Engineer-(Remote)_R1234`) short.
+  const pinTrackerUrl = (url) => {
+    const key = seenJobKey(url);
     seen.add(key);
-    recordUrlVariant(variants, key, languageFormsFromUrl(match[0]));
+    recordUrlVariant(variants, key, languageFormsFromUrl(url));
+  };
+  for (const { url } of trackerRoleRows(applicationsText)) {
+    if (/^https?:\/\//i.test(url)) pinTrackerUrl(url);
   }
+
+  // Every inline URL as before, for Notes and lines outside the table.
+  for (const match of applicationsText.matchAll(/https?:\/\/[^\s|)]+/g)) pinTrackerUrl(match[0]);
 
   // Counted against the finished set: a released row that applications.md or an
   // actionable pipeline row pinned again is not eligible, and saying so keeps the
@@ -3893,17 +3960,16 @@ export function sanitizeMarkdownField(value) {
     .replace(/\|/g, '/');
 }
 
-// The inverse of the escapes above, for a reader that matches a stored cell
-// against the text the scanner saw. The `|` → `/` swap cannot be undone.
-export function unescapeMarkdownField(value) {
-  return String(value ?? '').replace(/\\([\\[\]])/g, '$1');
-}
+// The inverse of the escapes above lives with the pipeline reader.
+export { unescapeMarkdownField };
 
 function sanitizePipelineUrl(value) {
-  // Percent-encode the three characters that can break the row's markdown cell:
-  // a backtick opens inline code, and `<`/`>` can be read as HTML. Encoding
-  // keeps the value a URL (a server decodes it back) where HTML-escaping would
-  // turn it into markup the reader has to unescape.
+  // Percent-encode the characters that can break the row's markdown cell: a
+  // backtick opens inline code, `<`/`>` can be read as HTML, and `|` ends the
+  // cell. Encoding keeps the value a URL (a server decodes it back) where
+  // HTML-escaping would turn it into markup the reader has to unescape. `\`,
+  // `[` and `]` keep the markdown escape; entryUrl and entryPosting
+  // (lib/pipeline-md.mjs) drop it, and pipeEncoded keys `|` and `%7C` alike.
   // Tracking params come off first, so the row a person opens carries no click
   // or campaign ids. Dedup is unaffected: canonicalJobKey already ignores them.
   return stripTrackingParams(safePostingUrl(value))
@@ -4012,6 +4078,13 @@ function postedAtIsoDate(postedAt) {
   if (typeof postedAt !== 'number' || !Number.isFinite(postedAt) || postedAt <= 0) return '';
   return new Date(postedAt).toISOString().slice(0, 10);
 }
+// The offer's own work mode ('' when unknown): workplaceType, or isRemote.
+function offerWorkMode(offer) {
+  const type = normalizeWorkplaceType(offer?.workplaceType);
+  if (type) return type;
+  return offer?.isRemote === true ? 'remote' : '';
+}
+
 export function formatScanHistoryRow(offer, date, status = 'added') {
   const place = normalizeLocation(offer.location);
   const record = {
@@ -4054,7 +4127,9 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // `location` above stays as the provider wrote it, the way `company` does
     // beside `normalized_company`.
     normalized_location: place.location,
-    work_mode: place.workMode,
+    // The location text names no mode for a bare "United States", so fall back
+    // to the offer's own fields; the pending-row refilter reads this back.
+    work_mode: place.workMode || offerWorkMode(offer),
     metro: place.metro,
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
@@ -4329,7 +4404,7 @@ function sameJobWriteKey(url) {
   // `|| url` fallback gave every `javascript:`/`file:`/placeholder value a
   // non-empty key, so it was written to pipeline.md and scan-history.tsv —
   // exactly the board-authored text the sanitizer above exists to keep out.
-  return canonicalJobKey(url);
+  return canonicalJobKey(pipeEncoded(url));
 }
 
 // An offer whose JD the plugin cached carries `url: local:jds/<file>.md` and the
@@ -4341,7 +4416,7 @@ function sameJobWriteKey(url) {
 
 // The posting url a cached JD file recorded in its frontmatter when it was
 // saved. Null when the file is missing, unreadable or carries no safe url.
-function localJdPostingUrl(ref, root = DATA_ROOT) {
+export function localJdPostingUrl(ref, root = DATA_ROOT) {
   if (typeof ref !== 'string' || !LOCAL_JD_REF.test(ref)) return null;
   try {
     const text = readFileSync(path.join(root, ref.slice('local:'.length)), 'utf-8');
@@ -4491,12 +4566,14 @@ function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
 //
 // The read that decides "already here" happens inside the lock. Two scans can
 // both decide a posting is new before either writes; the second write sees the
-// first's row and skips that key.
+// first's row and skips that key. `onWritten` gets the offers that were written:
+// only this function knows which they are.
 export async function appendToPipeline(offers, {
   pipelinePath = PIPELINE_PATH,
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
   resolveLocalRef = localJdPostingUrl,
+  onWritten = null,
 } = {}) {
   if (offers.length === 0) return 0;
 
@@ -4523,7 +4600,8 @@ export async function appendToPipeline(offers, {
     // filter is belt-and-braces: offersMissingFromPipeline already drops those
     // through sameJobWriteKey, but a row joined from an empty entry would be a
     // bare `- [ ]  | Company | Role` line the pipeline mode still parses.
-    const rows = fresh.map(formatPipelineOffer).filter(Boolean);
+    const written = fresh.filter(offer => formatPipelineOffer(offer));
+    const rows = written.map(formatPipelineOffer);
     if (rows.length === 0) return 0;
 
     const headings = [...text.matchAll(/^##[ \t].*$/gm)];
@@ -4548,6 +4626,7 @@ export async function appendToPipeline(offers, {
     }
 
     atomicWriteFile(pipelinePath, text);
+    onWritten?.(written);
     return rows.length;
   });
 }
@@ -4852,10 +4931,11 @@ export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
   mkdirSync(path.dirname(filePath), { recursive: true });
   if (!existsSync(filePath)) writeFileSync(filePath, SCAN_RUNS_HEADER, 'utf-8');
   // The header is written only on first creation, so a release that appends or inserts a counter
-  // leaves existing files with a header that no longer describes the rows below it. Nothing
-  // migrates it and nothing notices: stats.mjs reads by column NAME, so it silently returns a
-  // neighbouring counter. Surface the mismatch here rather than papering over it — rewriting the
-  // header in place would misalign every historical row instead.
+  // leaves existing files with a header that no longer describes the rows below it, and stats.mjs
+  // excludes every row wider than that header (#3280). Surface the mismatch here rather than
+  // papering over it — rewriting the header in place would misalign every historical row. The fix
+  // that keeps the history is migrate-scan-runs.mjs (#4423), which remaps each row by column name,
+  // so the warning names it first and leaves "move the file aside" for rows still excluded after it.
   if (!existsSync(filePath)) {
     atomicWriteFile(filePath, SCAN_RUNS_HEADER);
   } else {
@@ -4864,7 +4944,8 @@ export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
       console.error(
         `Warning: ${filePath} header has ${onDisk.trim().split('\t').length} columns but this build writes `
         + `${SCAN_RUNS_HEADER.trim().split('\t').length}. Rows below the header are positionally offset and `
-        + `stats.mjs will exclude them. Move ${filePath} aside to start a fresh file — deleting only the header does NOT recover it, because the file still exists and the next run would read the first data row as the header.`,
+        + `stats.mjs will exclude them. To keep them, run \`node "${path.join(CODE_ROOT, 'migrate-scan-runs.mjs')}"\` (a dry run; add --file with this path if the file is not the data root's) `
+        + `and then the same with --apply, which saves a .bak first. If rows are still excluded after that, move ${filePath} aside to start a fresh file — deleting only the header does NOT recover it, because the file still exists and the next run would read the first data row as the header.`,
       );
     }
   }
@@ -5319,7 +5400,7 @@ export function printBoardStats(stats, { verify = false } = {}) {
       console.log(`  ${name}: ${Object.entries(st.sourceDetail).map(([reason, n]) => `${reason} ${n}`).join(', ')}`);
     }
   }
-  console.log('  other = tier, declared field, salary, employment type, content, country, visa, cooldown, blacklist and the Map per-company limit; seen = already in your history');
+  console.log('  other = tier, declared field, salary, employment type, content, country, visa, cooldown, blacklist, no safe URL and the Map per-company limit; seen = already in your history');
 }
 
 const VALUE_FLAGS = ['--company', '--posted-after', '--posted-before', '--since', '--index-consent', '--index-held-add'];
@@ -5556,7 +5637,8 @@ async function main() {
   }
   const indexInteractive = canAskOnTerminal({ json: jsonMode });
   let indexDecision = decideIndexUse({ setting: indexSetting.setting, stored: indexState.consent, interactive: indexInteractive });
-  const indexPlan = buildIndexSearches(config, { firstSeenSince: resolveFirstSeenSince(indexState.lastBuiltAt) });
+  const indexSharedSince = resolveFirstSeenSince(indexState.lastBuiltAt);
+  const indexPlan = buildIndexSearches(config, { firstSeenSince: indexSharedSince });
   // Each search from where it stands: its own bound, and the cursor of a read
   // a scan cut short (lib/career-ops-index.mjs planIndexResume).
   const indexResume = planIndexResume(indexPlan.searches, indexState.searches);
@@ -5579,7 +5661,7 @@ async function main() {
       console.log(`Would add ${take.length} held offer(s) to ${PIPELINE_PATH} (dry run: nothing written).`);
       return;
     }
-    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: `${INDEX_PROVIDER_ID}-api` }));
+    const offers = take.map((r) => ({ url: r.url, company: r.company, title: r.title, location: r.location, source: INDEX_OFFER_SOURCE }));
     const added = await appendToPipeline(offers);
     await appendToScanHistory(offers, localToday());
     // Re-read under the lock: a scan may have held more offers since the read
@@ -5778,7 +5860,7 @@ async function main() {
   } else if (filterCompanyRaw == null && indexSetting.setting === 'ask' && indexState.consent == null && !indexInteractive) {
     // No terminal to ask on (an agent, a schedule, --json): nothing is sent or
     // saved, and this line says how to answer.
-    console.error(INDEX_UNASKED_LINE);
+    console.error(targets.length > 0 ? INDEX_UNASKED_LINE : INDEX_UNASKED_ALONE_LINE);
   }
   if (filterCompanyRaw == null && indexDecision.use && providers.has(INDEX_PROVIDER_ID)) {
     indexTarget = {
@@ -5801,9 +5883,10 @@ async function main() {
   // Map offers --verify set aside (no Apply control): offered again with this
   // scan's Map read; null when the Map was not read, so the list stays as is.
   let indexRecheck = null;
-  // A recheck list that could not be read or saved: the Map searches keep
-  // their place, so this scan's undecided offers come again next scan.
-  let indexRecheckFailed = false;
+  // The file that failed when the recheck list could not be read or saved, or
+  // the held list could not be read for it: the Map searches keep their place,
+  // so this scan's undecided offers come again next scan.
+  let indexRecheckFailed = '';
 
   if (filterCompanyRaw != null && !companyFilterMatched) {
     console.error(`Error: no tracked company matches "${filterCompanyRaw}"`);
@@ -6151,7 +6234,7 @@ async function main() {
       // no portal-health row, no retry pass.
       if (company._index) {
         st.error = true;
-        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
+        indexOutcome = { state: 'unavailable', found: 0, reason: describeIndexFailure(err), kind: indexFailureKind(err), retryAfter: /** @type {any} */ (err)?.retryAfter, sent: Number(/** @type {any} */ (err)?.indexSent) || 0 };
         return;
       }
       failedTargets++;
@@ -6334,6 +6417,14 @@ async function main() {
           continue;
         }
         if (!company._isBoard) employerLocationAccepted.add(locationUrl);
+        // A list with no date (iCIMS, Radancy, JibeApply) gets one detail-page read
+        // for a posting this scan would otherwise keep, so it enters history
+        // with its real posted date. A posting already seen, or one the salary,
+        // workplace, or employment-type filter drops below, is not read.
+        if (!titleMissed && !isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)
+          && salaryFilter(job.salary) && workplaceFilter(job.workplaceType) && employmentTypeFilter(job.employmentType)) {
+          await enrichUndatedPosting(provider, job, ctx);
+        }
         const knownSince = historyDates.get(seenJobKey(offerPostingUrl(job) || job.url));
         if (!postingAgeFilter(job.postedAt, job.minAgeDays, knownSince)) {
           totalFilteredPostingAge++;
@@ -6388,7 +6479,7 @@ async function main() {
           st.other++;
           continue;
         }
-        if (!visaFilter(visaFilterText(job))) {
+        if (!visaFilter(visaFilterText(job), job.location)) {
           totalFilteredVisa++;
           st.other++;
           continue;
@@ -6528,16 +6619,25 @@ async function main() {
       };
       if (company._index) {
         const read = jobs.indexRead || {};
-        const partial = read.stop === 'rate-limited' || read.stop === 'fetch-error' || read.stop === 'paused';
+        const busy = read.stop === 'rate-limited' || read.stop === 'busy';
+        const partial = busy || read.stop === 'fetch-error' || read.stop === 'paused';
         // Offers that say where they are go first, so they reach the pipeline
         // first and the per-company limit holds back the ones with no place.
         // A stable sort: the order inside each group stays the Map's.
         if (locationFilterNamesPlaces(config.location_filter)) {
+          const regionNamesPlace = buildRegionMatcher(config.location_filter);
+          for (const job of jobs) if (regionNamesPlace(job.remoteRegions)) job.regionNamesPlace = true;
           jobs.sort((a, b) => Number(!indexOfferHasPlace(a)) - Number(!indexOfferHasPlace(b)));
         }
-        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        indexOutcome = { state: partial ? 'partial' : 'read', found: jobs.length, reason: read.reason ?? undefined, busy, retryAfter: read.retryAfter, builtAt: read.builtAt ?? null, searches: Array.isArray(read.searches) ? read.searches : [], sent: Number(read.sent) || 0 };
+        let reading = INDEX_HELD_FILE;
         try {
-          indexRecheck = loadIndexRecheck(DATA_ROOT);
+          // One an earlier scan held back stays on this list until here: when
+          // the held list has it, it waits there and is not offered again.
+          // When the held list cannot be read, this list is left as it is.
+          const heldUrls = new Set(loadIndexHeld(DATA_ROOT).map((row) => row.url));
+          reading = INDEX_RECHECK_FILE;
+          indexRecheck = loadIndexRecheck(DATA_ROOT).filter((row) => !heldUrls.has(offerPostingUrl(row) || row.url));
           const again = indexRecheckJobs(indexRecheck, jobs);
           jobs.push(...again);
           // Counted like the read's own offers, so the source row adds up.
@@ -6545,8 +6645,8 @@ async function main() {
           st.fetched += again.length;
         } catch (err) {
           indexRecheck = null;
-          indexRecheckFailed = true;
-          console.warn(`⚠️  could not read ${INDEX_RECHECK_FILE}: ${err.message}`);
+          indexRecheckFailed = reading;
+          console.warn(`⚠️  could not read ${reading}: ${err.message}`);
         }
         // Last of all, so every portal of the user (companies and boards) has
         // already claimed its postings and the index copies count as seen.
@@ -6782,38 +6882,50 @@ async function main() {
   // so this sees the same bytes a re-read would — minus the third full parse.
   const crossListings = findCrossListings(verifiedOffers, dedupSnapshot.fingerprintHistory);
 
+  // The Map's notes, once its offers are final (copies have joined their
+  // places): "remote, no country stated", "first seen by the Map <day>".
+  const indexPlaceFilter = locationFilterNamesPlaces(config.location_filter);
+  for (const offer of verifiedOffers) {
+    if (offer.source !== INDEX_OFFER_SOURCE) continue;
+    const note = indexOfferNote(offer, { placeFilter: indexPlaceFilter });
+    if (note) offer.note = typeof offer.note === 'string' && offer.note ? `${offer.note}; ${note}` : note;
+  }
+
   // 6. Write results
   let pipelined = 0;
+  // What the run reports as new. Another scan may have written some of these
+  // offers since this one read the pipeline. A dry run has no write to ask, so
+  // it previews the offers with a URL the pipeline takes.
+  let addedOffers = dryRun ? verifiedOffers.filter(offer => offerPostingUrl(offer)) : [];
   if (!dryRun && verifiedOffers.length > 0) {
-    pipelined = await appendToPipeline(verifiedOffers);
+    pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     await appendToScanHistory(verifiedOffers, date);
+  }
+  // The rest is a duplicate by now, or has no URL the pipeline takes.
+  const unsafeOffers = verifiedOffers.filter(offer => !offerPostingUrl(offer));
+  const added = new Set(addedOffers);
+  for (const offer of verifiedOffers) {
+    if (added.has(offer)) continue;
+    const column = offerPostingUrl(offer) ? 'seen' : 'other';
+    if (column === 'seen') totalDupes++;
+    const owner = statOf(offer);
+    if (owner) { owner[column]++; owner.passed--; }
   }
   // Map offers --verify could not decide: checked again on the next scans
   // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
+  // Before the wait for the held list's lock: a scan stopped there has saved
+  // them, and what another scan saves in that time is not replaced. One from
+  // this list that the per-company limit held back is not on the held list yet,
+  // and may not get there: it stays here, and the next scan takes it off.
+  const indexHeldJobs = indexCap.heldJobs();
   if (!dryRun && indexRecheck) {
     try {
-      const undecided = droppedOffers.filter((o) => o.source === `${INDEX_PROVIDER_ID}-api`);
-      saveIndexRecheck(DATA_ROOT, nextIndexRecheck(indexRecheck, undecided, date));
+      const undecided = droppedOffers.filter((o) => o.source === INDEX_OFFER_SOURCE);
+      const heldBack = new Set(indexHeldJobs.map((job) => job.url));
+      saveIndexRecheck(DATA_ROOT, [...indexRecheck.filter((row) => heldBack.has(row.url)), ...nextIndexRecheck(indexRecheck, undecided, date)]);
     } catch (err) {
-      indexRecheckFailed = true;
+      indexRecheckFailed = INDEX_RECHECK_FILE;
       console.warn(`⚠️  could not save ${INDEX_RECHECK_FILE}: ${err.message}`);
-    }
-  }
-  // Where each Map search stands, once its offers are saved: a search read
-  // to its end moves to the catalog's time; one cut short keeps its bound
-  // and the cursor to go on from, so nothing it did not read is skipped.
-  // Only after the postings are written: a failed write keeps the old
-  // bounds, so the next scan asks for them again (dedup drops repeats).
-  if (!dryRun && indexOutcome?.builtAt && indexRecheckFailed) {
-    console.warn(`⚠️  the career-ops Map searches keep their place: ${INDEX_RECHECK_FILE} failed, so the next scan asks for this read again.`);
-  } else if (!dryRun && indexOutcome?.builtAt) {
-    try {
-      writeIndexState(DATA_ROOT, {
-        searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
-        ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
-      });
-    } catch (err) {
-      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
     }
   }
   // The Map's offers past index_per_company: kept for --index-held-add, never
@@ -6823,10 +6935,20 @@ async function main() {
   // the pipeline: it then leaves the held file, so it is not listed twice.
   // Held offers never enter scan-history, so one found there (or added by this
   // scan) is already in the pipeline or was handled another way.
-  const indexHeldJobs = indexCap.heldJobs();
+  // The postings are saved by now. A side file that cannot be written must not
+  // turn the scan into a failed one with no receipt. False when it failed.
+  const saveOrWarn = async (file, save) => {
+    try {
+      await save();
+      return true;
+    } catch (err) {
+      console.warn(`⚠️  could not save ${path.basename(file)}: ${err.message}`);
+      return false;
+    }
+  };
   // Read, merge and write under the lock, so two scans (or a scan and
   // --index-held-add) running at once never drop each other's rows.
-  if (!dryRun) await withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
+  const indexHeldSaved = dryRun || await saveOrWarn(INDEX_HELD_FILE, () => withPipelineLock(path.join(DATA_ROOT, INDEX_HELD_FILE), () => {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
@@ -6835,7 +6957,51 @@ async function main() {
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
       if (indexHeldJobs.length > 0 || next.length !== stored.length) saveIndexHeld(DATA_ROOT, next);
     }
-  });
+  }));
+  // Only a list with offers this scan held back has to be read again.
+  const indexHeldLost = !indexHeldSaved && indexHeldJobs.length > 0;
+  // Where each Map search stands, once its offers are saved: a search read
+  // to its end moves to the catalog's time; one cut short keeps its bound
+  // and the cursor to go on from, so nothing it did not read is skipped.
+  // Only after the postings and the held list are written: a failed write
+  // keeps the old bounds, so the next scan asks for them again (dedup drops repeats).
+  let indexContinues = false;
+  if (!dryRun && indexOutcome?.builtAt && (indexRecheckFailed || indexHeldLost)) {
+    console.warn(`⚠️  the career-ops Map searches keep their place: ${indexRecheckFailed || INDEX_HELD_FILE} failed, so the next scan asks for this read again.`);
+    try {
+      // A first read starts a week back from now. Keep that day, or a later
+      // retry would start later and miss the oldest offers. Only searches with
+      // no place yet are added, to the file as it is now: another scan may have
+      // saved its own since this one started. A place this scan read and did not
+      // use (ahead of the clock) counts as none. This scan's go first, as the
+      // file holds a limited number and keeps the first ones.
+      // One date for all searches covers these, unless it was ahead of the clock
+      // when this scan started, and so not used. The clock may have passed it since.
+      const { searches, lastBuiltAt } = readIndexState(DATA_ROOT);
+      const sharedCovers = lastBuiltAt === (lastBuiltAt === indexState.lastBuiltAt ? indexSharedSince : resolveFirstSeenSince(lastBuiltAt));
+      const stored = { ...searches };
+      for (const search of indexPlan.searches) {
+        const key = indexSearchKey(search);
+        const read = indexState.searches?.[key];
+        if (read && read.since !== search.first_seen_since && stored[key]?.since === read.since) delete stored[key];
+      }
+      const kept = nextIndexProgress(indexPlan.searches, [], null, stored);
+      if ((searches || !sharedCovers) && Object.keys(kept).some((key) => !stored[key])) writeIndexState(DATA_ROOT, { searches: { ...kept, ...stored } });
+    } catch (err) {
+      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
+    }
+  } else if (!dryRun && indexOutcome?.builtAt) {
+    try {
+      writeIndexState(DATA_ROOT, {
+        searches: nextIndexProgress(indexPlan.searches, indexOutcome.searches ?? [], indexOutcome.builtAt, indexState.searches),
+        ...(indexOutcome.state === 'read' ? { lastBuiltAt: indexOutcome.builtAt } : {}),
+      });
+      indexContinues = indexReadContinues(indexPlan.searches, indexResume.resume, indexOutcome.searches ?? [],
+        indexOutcome.builtAt, readIndexState(DATA_ROOT).searches);
+    } catch (err) {
+      console.warn(`⚠️  could not save the career-ops index state: ${err.message}`);
+    }
+  }
   // Postings the experience filter dropped: recorded for visibility, no dedup
   // weight (OBSERVATIONAL_SCAN_HISTORY_STATUSES), so changing your years or
   // stretch_years hands them back on the next scan. Once per posting.
@@ -6975,21 +7141,34 @@ async function main() {
       : `Experience filter:     label only, nothing removed (band: JD minimum ≤ ${band})`);
   }
   console.log(`Duplicates:            ${totalDupes} skipped`);
+  const indexOnlySource = targets.every((t) => t._index);
   if (indexOutcome?.state === 'unavailable') {
-    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind));
+    console.log(indexUnavailableLine(indexOutcome.reason, indexOutcome.kind, { retryAfter: indexOutcome.retryAfter, onlySource: indexOnlySource }));
   } else if (indexOutcome?.state === 'partial') {
-    console.log(`⚠️  career-ops Map: stopped early (${indexOutcome.reason}); kept the ${indexOutcome.found} offer(s) it had read.`);
+    console.log(indexPartialLine(indexOutcome.reason, indexOutcome.found, {
+      busy: indexOutcome.busy, retryAfter: indexOutcome.retryAfter, continues: indexContinues, onlySource: indexOnlySource, foundNew: verifiedOffers.length > 0,
+    }));
   } else if (indexOutcome) {
     console.log(`career-ops Map:        ${indexOutcome.found} read (the companies you track win on duplicates)`);
   }
-  // Searches with more than one scan reads: none of it is skipped.
+  // Searches with more than one scan reads: none of it is skipped. A busy Map
+  // has its own line above, which says whether the next scan goes on.
   const indexOpen = (indexOutcome?.searches ?? []).filter((r) => !r.done).length;
-  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable') {
+  if (indexOpen > 0 && indexOutcome?.state !== 'unavailable' && !indexOutcome?.busy) {
     console.log(`career-ops Map: ${indexOpen} of ${indexOutcome.searches.length} searches had more than this scan reads; the next scan goes on from where it stopped.`);
   }
   // The privacy receipt: on every scan that sent something, read or not.
   const indexSent = indexSentReceipt(indexOutcome?.sent, indexPlan.searches[0]);
   if (indexSent) console.log(indexSentLine(indexSent));
+  if (indexSent && indexOutcome?.state !== 'unavailable') {
+    // No source cuts the list short, but an entry can do without it: its own
+    // title_filter.positive, or a filter_on that leaves the title out.
+    const others = targets.filter((t) => !t._index);
+    const othersUseAll = others.length > 0 && others.every((t) => normalizeFilterOn(t.filter_on).includes('title')
+      && resolveEntryTitleGate(t).rawFilter?.positive === config.title_filter?.positive);
+    const unsearched = indexUnsearchedLine(config, { othersUseAll });
+    if (unsearched) console.log(unsearched);
+  }
   if (blacklist.size > 0) {
     if (includeBlacklisted) {
       console.log(`Blacklisted:           ${annotatedBlacklisted} let through annotated (--include-blacklisted)`);
@@ -6997,7 +7176,7 @@ async function main() {
       console.log(`Blacklisted:           ${totalFilteredBlacklist} skipped (blacklist)`);
     }
   }
-  for (const offer of verifiedOffers) {
+  for (const offer of addedOffers) {
     const owner = statOf(offer);
     if (owner) owner.new++;
   }
@@ -7077,22 +7256,24 @@ async function main() {
     console.log(`No apply control:      ${droppedOffers.length} dropped`);
     console.log(`Invalid (guarded):     ${invalidOffers.length} dropped`);
   }
-  const unsafeCount = verifiedOffers.filter(offer => !offerPostingUrl(offer)).length;
-  // A dry run has no write to count, so it previews the number of offers this
-  // boundary would carry, minus the ones it refuses for the same reason.
-  const addedCount = dryRun ? verifiedOffers.length - unsafeCount : pipelined;
-  console.log(`New offers added:      ${addedCount}${unsafeCount > 0 ? ` (${unsafeCount} dropped: no safe http(s) URL)` : ''}`);
+  console.log(`New offers added:      ${addedOffers.length}${unsafeOffers.length > 0 ? ` (${unsafeOffers.length} dropped: no safe http(s) URL)` : ''}`);
+  for (const o of unsafeOffers) console.log(`  - ${o.company} | ${o.title}`);
   // What the Map added to this scan, only when it was read.
   const indexStat = boardStats.get(INDEX_TARGET_NAME);
+  // One identity for the count and the names below: company_aliases first,
+  // then the legal form ("GitLab Inc." is GitLab).
+  const indexCompanyKey = (name) => normalizeCompanyName(canonicalizeCompany(name));
+  let indexNewCompanyList = [];
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable') {
-    const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
+    const fromMap = addedOffers.filter((offer) => statOf(offer) === indexStat);
     const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
-    const value = indexValueLine(fromMap, portalCompanies, normalizeCompanyName, { placeFilter: locationFilterNamesPlaces(config.location_filter) });
+    indexNewCompanyList = indexNewCompanies(fromMap, portalCompanies, indexCompanyKey);
+    const value = indexValueLine(fromMap, portalCompanies, indexCompanyKey, { placeFilter: indexPlaceFilter });
     if (value) console.log(value);
   }
   // Right under the value line, so the two counts read together: what the
   // Map added, and what it held back past the per-company limit.
-  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun });
+  const heldLines = formatIndexHeld(indexCap.held(), indexPerCompany.limit, { saved: !dryRun, failed: indexHeldLost });
   if (heldLines.length > 0) console.log(heldLines.join('\n'));
   // After a scan the Map added offers to, suggest sharing the boards the user tracks that the
   // Map does not have. Offline (the user's files and the registry on disk); never in a
@@ -7102,7 +7283,7 @@ async function main() {
   let shareLine = null;
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable' && !dryRun && !jsonMode
     && process.env.CAREER_OPS_SCAN_TRIGGER !== 'schedule' && !process.env.CI
-    && verifiedOffers.some((offer) => statOf(offer) === indexStat)) {
+    && addedOffers.some((offer) => statOf(offer) === indexStat)) {
     try {
       const { shareSuggestion } = await import('./employers-gap.mjs');
       const share = shareSuggestion({ root: DATA_ROOT, portalsPath: process.env.CAREER_OPS_PORTALS });
@@ -7175,7 +7356,12 @@ async function main() {
     healthRecords.push({ timestamp: nowStr, company: t.name, status });
   }
 
-  const pastHealth = loadPortalHealth();
+  let pastHealth = [];
+  try {
+    pastHealth = loadPortalHealth();
+  } catch (err) {
+    console.warn(`⚠️  could not read ${path.basename(PORTAL_HEALTH_PATH)}: ${err.message}. Failure streaks count from this run.`);
+  }
   const currentStreaks = computeConsecutiveFailures([...pastHealth, ...healthRecords]);
   const partialStreaks = computePartialStreaks([...pastHealth, ...healthRecords]);
 
@@ -7267,15 +7453,22 @@ async function main() {
     console.log(`ℹ️  ${family} pacing: ${st.requests} request(s) at ${Math.round(60_000 / st.intervalMs)}/min${st.rateLimited ? `, ${st.rateLimited} rate-limited (slowed to ${Math.round(60_000 / st.maxIntervalMs)}/min at worst)` : ''}, ${Math.round(st.waitedMs / 1000)}s queued in total`);
   }
 
-  if (verifiedOffers.length > 0) {
+  const indexNewCompanyKeys = new Set(indexNewCompanyList.map((r) => indexCompanyKey(r.company)));
+  if (addedOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of verifiedOffers) {
+    for (const o of addedOffers) {
       const trustSuffix = o.trustScore != null && o.trustScore < 100
         ? ` [Trust: ${o.trustScore}/100${o.trustFlags?.length ? ' — ' + o.trustFlags.join(', ') : ''}]`
         : '';
       const blacklistSuffix = o.blacklisted ? ' [BLACKLISTED — on your do-not-apply list]' : '';
-      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}`);
+      const mapSuffix = o.source !== INDEX_OFFER_SOURCE ? '' : [
+        indexNewCompanyKeys.has(indexCompanyKey(o.company)) ? ' [Map · not in your portals]' : '',
+        o.note ? ` [${o.note}]` : '',
+      ].join('');
+      console.log(`  + ${o.company} | ${o.title} | ${o.location || 'N/A'}${trustSuffix}${blacklistSuffix}${mapSuffix}`);
     }
+    const newCompanyLines = formatIndexNewCompanies(indexNewCompanyList);
+    if (newCompanyLines.length > 0) console.log(['', ...newCompanyLines].join('\n'));
     if (dryRun) {
       console.log('\n(dry run — run without --dry-run to save results)');
     } else if (pipelined > 0) {
@@ -7286,7 +7479,7 @@ async function main() {
   // Persist this run's counters (#1604) — guarded exactly like the other
   // writes; a --dry-run must leave no trace.
   if (!dryRun) {
-    await appendPortalHealth(healthRecords);
+    await saveOrWarn(PORTAL_HEALTH_PATH, () => appendPortalHealth(healthRecords));
     // Locked on the same file the migration locks, for the reason the sibling
     // append at appendToScanHistory already gives: two writers interleaving a
     // read-modify-write on an append-only TSV silently drop each other's rows.
@@ -7294,7 +7487,7 @@ async function main() {
     // run finishing mid-migration is written into a file that is then replaced
     // by a snapshot taken before it, and the row is gone from the live file and
     // from the .bak. Measured at ~9ms of exposure, and reproduced.
-    await withPipelineLock(SCAN_RUNS_PATH, () => appendScanRunSummary({
+    await saveOrWarn(SCAN_RUNS_PATH, () => withPipelineLock(SCAN_RUNS_PATH, () => appendScanRunSummary({
       timestamp: new Date().toISOString(), status: 'completed',
       companies: summaryCompanies, boards: summaryBoards, found: totalFound,
       filteredTitle: totalFilteredTitle, filteredTier: totalFilteredTier,
@@ -7307,7 +7500,7 @@ async function main() {
       filteredVisa: totalFilteredVisa,
       filteredPostedDate: totalFilteredPostedDate,
       filteredCountryEligibility: totalFilteredCountryEligibility,
-    }));
+    })));
   }
   // The run completed (or was a dry run) — disarm the failure row.
   registerRunFailureSnapshot(null);
@@ -7329,8 +7522,8 @@ async function main() {
       found: totalFound,
       filtered,
       duplicates: totalDupes,
-      added: verifiedOffers.length,
-      added_urls: verifiedOffers.map(offer => offer.url),
+      added: addedOffers.length,
+      added_urls: addedOffers.map(offer => offer.url),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
       failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),
@@ -7344,7 +7537,7 @@ async function main() {
       // them while another scan path does (#8786), so automation can tell two
       // runs of the same portals.yml apart instead of guessing.
       ...(ignoredScanSettings.length ? { ignored_settings: ignoredScanSettings } : {}),
-      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
+      ...(indexOutcome ? { index: { state: indexOutcome.state, found: indexOutcome.found, ...(indexOutcome.reason ? { reason: indexOutcome.reason } : {}), ...(indexSent ? { sent: indexSent } : {}), new_companies: indexNewCompanyList, held: indexCap.held(), per_company: indexPerCompany.limit } } : {}),
       dry_run: dryRun,
     }, errors.length > 0 ? 2 : 0);
   }
@@ -7354,7 +7547,7 @@ async function main() {
   // the receipt's failure code, so the outage is visible. Only when all failed:
   // a few dead boards are routine, and every run would turn red. An empty
   // config tried nothing and still exits 0. This runs after the bookkeeping
-  // above, so the scan-runs and portal-health rows are already written; the
+  // above, so the scan-runs and portal-health rows are written by now; the
   // message goes to stderr last, where a scheduler reads the cause.
   const attempted = targets.filter(t => !t._index).length + resolveErrors.length;
   const everyTargetFailed = attempted > 0 && failedTargets + resolveErrors.length === attempted;
