@@ -30,6 +30,8 @@ test('a monthly and a yearly band on separate lines are not one range', () => {
   assert.deepEqual(range('€40.000 - €45.000 al año\n€50.000 - €55.000'), [40000, 55000, 'EUR', 'year']);
   // Days off are no band.
   assert.deepEqual(range('Vacaciones: 25 - 30 al año\n€3.000 - €3.500 al mes'), [36000, 42000, 'EUR', 'year']);
+  assert.deepEqual(range('€3,000 - €3,500 monthly\nAcciones: 4000 - 5000 al año'), [36000, 42000, 'EUR', 'year']);
+  assert.equal(parseCompText('€3,000 - €3,500 monthly\nSalario: 40000 - 45000 al año'), null);
 });
 
 test('an annual word that is not the pay period of its band is no unit', () => {
@@ -44,6 +46,10 @@ test('a cadence label names the period of its figure', () => {
   assert.deepEqual(range('Monatlich brutto: €3.000 - €3.500, 60 Tage pro Jahr remote'), [36000, 42000, 'EUR', 'year']);
   // The label can name another item next to the pay.
   assert.deepEqual(range('Salario anual + beneficios: €45.000 - €50.000, paid monthly'), [45000, 50000, 'EUR', 'year']);
+  // The bonus's own label, although it holds a word for pay.
+  for (const label of ['Gehaltsbonus monatlich + Jahresgehalt', 'Bono salarial mensual + salario anual']) {
+    assert.deepEqual(range(`${label}: €45.000 - €50.000`), [45000, 50000, 'EUR', 'year'], label);
+  }
   assert.deepEqual(range('Salario mensual + bonus anual: €3.000 - €3.500, paid weekly'), [36000, 42000, 'EUR', 'year']);
   assert.deepEqual(range('Bonus anual + salario: €3.000 - €3.500, paid monthly'), [36000, 42000, 'EUR', 'year']);
   // A label that counts something else does not.
