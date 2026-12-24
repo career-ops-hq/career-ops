@@ -1956,9 +1956,12 @@ process_offer() {
     if (( early_stale_rc == 3 )); then
       early_stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       quarantine_attempt_artifacts stale-requisition
-      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || true
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || skip_rc=$?
       log_discard "$id" "$url" "$early_stale_out"
-      release_report_num "$report_num"
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
       rm -f "$jd_file" "${jd_file}.seen"
       echo "    ⏭️  $early_stale_out — no worker spawned"
       return 0
@@ -2110,9 +2113,12 @@ process_offer() {
       local stale_now
       stale_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       quarantine_attempt_artifacts stale-requisition
-      update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || true
+      local skip_rc=0
+      update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || skip_rc=$?
       log_discard "$id" "$url" "$stale_out"
-      release_report_num "$report_num"
+      # 2: nothing recorded the skip, so the processing row still names the number
+      # and a resume moves its unlinked files aside. Keep it reserved.
+      (( skip_rc == 2 )) || release_report_num "$report_num"
       rm -f "$jd_file" "${jd_file}.seen" "${jd_file}.liveness"
       echo "    ⏭️  $stale_out — no worker spawned"
       return 0

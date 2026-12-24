@@ -394,3 +394,26 @@ test('the liveness verdict file is removed on every path that ends the offer', (
   const next = SRC.slice(built, SRC.indexOf('local log_file=', built));
   assert.match(next, /rm -f "\$\{jd_file\}\.liveness"/);
 });
+
+test('a stale skip that was recorded nowhere keeps its report number reserved', () => {
+  // The offer's processing row still names the number, and a resume moves that
+  // number's unlinked files aside, so it must not be handed out again.
+  const blocks = SRC.match(/^( *)if \(\( (?:early_stale_rc|stale_rc) == 3 \)\); then\n[\s\S]*?\n\1fi$/gm) ?? [];
+  assert.equal(blocks.length, 2, 'the two stale skips');
+  const released = (block, stateRc) => inTempDir((dir) => {
+    const script = [
+      'quarantine_attempt_artifacts() { :; }; log_discard() { :; }',
+      `update_state_retrying() { return ${stateRc}; }`,
+      'release_report_num() { echo "released $1"; }',
+      'report_num=007; early_stale_rc=3; stale_rc=3; id=1; url=u; jd_file="$1"',
+      `skip() {\n${block}\n}`,
+      'skip',
+    ].join('\n');
+    return spawnSync(getBash(), ['-c', script, 'bash', join(dir, 'jd.txt')], { encoding: 'utf8' }).stdout.includes('released 007');
+  });
+  for (const block of blocks) {
+    assert.equal(released(block, 2), false, 'nothing recorded the skip');
+    assert.equal(released(block, 0), true, 'the state row was written');
+    assert.equal(released(block, 1), true, 'a recovery record was written');
+  }
+});
