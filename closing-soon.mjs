@@ -140,7 +140,7 @@ const LAST_DATE_CLAIM_RE = new RegExp(
 // before the date is read, so the date behind it is read (CodeRabbit on #8960).
 const CONTINUATION_RE = /^\s*\(?\s*(?:to\s+(?:apply|submit|register|enter|send)|for\s+(?:applications?|submissions?|entries|roles?|consideration))\s*\)?/i;
 const LEAD_IN_RE = new RegExp(
-  '^\\s*[:=\\\u2013\\u2014]?\\s*(?:(?:on|by|is|at)(?:\\s*:\\s*|\\s+))*'
+  '^\\s*[:=\\-\u2013\u2014]?\\s*(?:(?:on|by|is|at)(?:\\s*:\\s*|\\s+))*'
   + '(?:(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*\\.?,?\\s+)?',
   'i',
 );
