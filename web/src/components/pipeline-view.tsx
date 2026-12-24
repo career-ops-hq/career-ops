@@ -27,7 +27,8 @@ import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "@/lib/status-save-hold.mjs";
+import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
+import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
 import { appliedPromptStale, appliedSelectionToken, appliedWriteAllowed } from "@/lib/applied-confirm.mjs";
@@ -171,7 +172,7 @@ export function PipelineView({
   const pendingWhileRejected = useRef(new Set<string>());
   const activeTab = useRef<HTMLButtonElement>(null);
   const anchor = useRef<string | null>(null);
-  const busyRef = useRef(false);
+  const runningSave = useRef<RunningStatusSave | null>(null);
 
   // The URL is the SINGLE source of truth for tab/min/sort/dir, so the home stat
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
@@ -653,9 +654,10 @@ export function PipelineView({
   }
 
   async function commitStatus(rows: Application[], status: string) {
-    if (!status || rows.length === 0 || busyRef.current) return;
+    if (!status || rows.length === 0 || runningSave.current) return;
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
-    busyRef.current = true;
+    const running: RunningStatusSave = { status, keys: new Set(write.map((row) => applicationKey(row))), refused: new Set() };
+    runningSave.current = running;
     setBulkBusy(true);
     setBulkError("");
     try {
@@ -666,7 +668,9 @@ export function PipelineView({
       ];
       const failedNums = new Set(notSaved.map((f) => f.n));
       const savedNums = new Set(saved);
-      setSelected((current) => new Set(selectionAfterFailedSave([...current], rows, failedNums, applicationKey)));
+      // A row that got another status key meanwhile stays checked, like a failed one.
+      const settled = rows.filter((row) => !running.refused.has(applicationKey(row)));
+      setSelected((current) => new Set(selectionAfterFailedSave([...current], settled, failedNums, applicationKey)));
       if (notSaved.length > 0) {
         setBulkError(t("{count} not saved: {details}", {
           count: notSaved.length,
@@ -676,9 +680,9 @@ export function PipelineView({
       if (saved.length > 0 || failed.length > 0) {
         setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
-      // A row saved here no longer has an older failure to show.
-      const savedKeys = write.filter((row) => savedNums.has(row.n)).map((row) => applicationKey(row));
-      setHeldSaves((prev) => clearHeldSaves(prev, savedKeys));
+      // A row that now has the chosen status no longer has an older failure to show.
+      const doneKeys = settled.filter((row) => !failedNums.has(row.n)).map((row) => applicationKey(row));
+      setHeldSaves((prev) => clearHeldSaves(prev, doneKeys));
       startTransition(() => {
         for (const row of write) {
           if (savedNums.has(row.n)) showSavedStatus({ key: applicationKey(row), status });
@@ -686,13 +690,41 @@ export function PipelineView({
         router.refresh();
       });
     } finally {
-      busyRef.current = false;
+      runningSave.current = null;
       setBulkBusy(false);
+    }
+  }
+
+  // Only one save runs at a time. The key is not kept for later: checked rows
+  // stay checked until their save ends, so it could change rows nobody meant.
+  function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
+    const { write, inFlight } = excludeInFlightStatusRows(refusedStatusRows(rows, status, running, applicationKey), heldSaves, applicationKey);
+    const error = t("Another save was still running, so {status} was not saved. Set it again on this row.", { status: translateStatus(t, status) });
+    for (const row of write) {
+      const key = applicationKey(row);
+      running.refused.add(key);
+      onHeldSave(key, row.n, { type: "fail", error });
+    }
+    // The row's own picker is saving. Its hold must stay, so say it above the table.
+    if (inFlight.length > 0) {
+      setBulkError(t("{count} not saved: {details}", {
+        count: inFlight.length,
+        details: inFlight.map((row) => `#${row.n} (${t("a status save is already in progress")})`).join(", "),
+      }));
     }
   }
 
   function requestStatus(rows: Application[], status: string, confirmed = false) {
     const gate = appliedWriteAllowed({ status, confirmed });
+    const running = runningSave.current;
+    // Applied asks first, and its Yes button waits for the running save. For a
+    // row in that save the question would name a status it no longer has.
+    if (running && (gate.write || rows.some((row) => running.keys.has(applicationKey(row))))) {
+      appliedAskScope.current = null;
+      setAppliedAsk(null);
+      refuseStatus(rows, status, running);
+      return;
+    }
     if (!gate.write) {
       appliedAskScope.current = {
         selection: appliedSelectionToken(selectedRows.map((row) => applicationKey(row))),

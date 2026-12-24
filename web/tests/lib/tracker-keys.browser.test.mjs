@@ -114,3 +114,150 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
   assert.ok(scrollBefore >= 0);
   assert.deepEqual(errors, []);
 });
+
+test("a status key pressed during another save says on the row that it was not saved", { skip: liveServerSkip("TRACKER_KEYS_TEST_URL", "TRACKER_KEYS_TEST_ROOT"), timeout: 120_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  assert.equal(fs.readFileSync(path.join(root, ".inline-status-fixture"), "utf8").trim(), "fictional-only");
+  const tracker = path.join(root, "data/applications.md");
+  const original = fs.readFileSync(tracker, "utf8");
+  // Own start values, so the result does not depend on the test above.
+  const start = { 10: "Applied", 11: "Evaluated", 12: "Evaluated", 13: "Evaluated" };
+  fs.writeFileSync(tracker, original.split("\n").map((line) => {
+    const cells = line.split("|");
+    const status = start[cells[1]?.trim()];
+    if (status) cells[6] = ` ${status} `;
+    return cells.join("|");
+  }).join("\n"));
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(async () => {
+    await browser.close();
+    fs.writeFileSync(tracker, original);
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const row = (n) => page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
+  const statusOf = (n) => fs.readFileSync(tracker, "utf8").split("\n").find((line) => line.startsWith(`| ${n} |`))?.split("|")[6]?.trim();
+  const alertOn = (n) => row(n).locator('[role="alert"]');
+  const refusal = (status) => `Another save was still running, so ${status} was not saved. Set it again on this row.`;
+  async function until(check, what) {
+    const begun = Date.now();
+    while (!await check()) {
+      if (Date.now() - begun > 15_000) assert.fail(`did not happen: ${what}`);
+      await page.waitForTimeout(25);
+    }
+  }
+
+  // Each save waits here until the test lets it go, so a key is pressed during
+  // the save and not by luck of timing.
+  const held = [];
+  const posts = [];
+  await page.route("**/api/status", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const { n, status } = route.request().postDataJSON();
+    posts.push(`${n} ${status}`);
+    const fail = await new Promise((go) => held.push(go));
+    return fail ? route.fulfill({ status: 503, json: { error: "Fixture tracker busy" } }) : route.continue();
+  });
+  const saveHeld = () => until(() => held.length === 1, "a save reaches the server");
+  const letGo = ({ fail = false } = {}) => held.shift()(fail);
+  // The page clears its busy state in the same update that announces the result.
+  const announced = (text) => until(async () => (await page.locator('p[role="status"].sr-only').innerText()).includes(text), `announcement: ${text}`);
+
+  await page.goto(`${origin.origin}/pipeline?tab=ALL&sort=tracker&dir=1`);
+  await row(13).getByRole("checkbox").waitFor();
+
+  // Another row, and the same row again, while the first save runs.
+  await page.keyboard.press("j");
+  await until(async () => (await row(10).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #10");
+  await page.keyboard.press("5");
+  await saveHeld();
+  await page.keyboard.press("5");
+  await page.keyboard.press("j");
+  await until(async () => (await row(11).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #11");
+  assert.equal(await alertOn(10).count(), 0, "the same key again loses nothing, so #10 says nothing");
+  await page.keyboard.press("7");
+  await until(async () => (await alertOn(11).count()) === 1, "#11 says it was not saved");
+  assert.equal(await alertOn(11).innerText(), refusal("Discarded"));
+  await page.keyboard.press("k");
+  await until(async () => (await row(10).getAttribute("data-tracker-cursor")) === "true", "the cursor is back on #10");
+  await page.keyboard.press("6");
+  await until(async () => (await alertOn(10).count()) === 1, "#10 says it was not saved");
+  letGo();
+  await announced("1 application set to Offer.");
+  await until(async () => (await row(10).innerText()).includes("Offer"), "#10 shows Offer");
+  assert.equal(await alertOn(10).innerText(), refusal("Rejected"), "the end of the save keeps the message");
+  assert.equal(await alertOn(11).innerText(), refusal("Discarded"));
+  assert.deepEqual(posts, ["10 Offer"], "no refused key is saved later");
+  assert.deepEqual([statusOf(10), statusOf(11)], ["Offer", "Evaluated"]);
+
+  // Setting it again saves it and takes the message away, on that row only.
+  await page.keyboard.press("6");
+  await saveHeld();
+  letGo();
+  await announced("1 application set to Rejected.");
+  await until(async () => (await alertOn(10).count()) === 0, "#10 has no message left");
+  assert.equal(statusOf(10), "Rejected");
+  assert.equal(await alertOn(11).count(), 1, "#11 is still not saved");
+
+  // A first save that fails: both rows say so, nothing is written.
+  await page.keyboard.press("4");
+  await saveHeld();
+  await page.keyboard.press("j");
+  await until(async () => (await row(11).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #11");
+  await page.keyboard.press("8");
+  await until(async () => (await alertOn(11).innerText()) === refusal("SKIP"), "#11 names the newest status");
+  letGo({ fail: true });
+  await until(async () => (await page.locator('p[role="alert"]').allInnerTexts()).some((text) => text.includes("1 not saved: #10 (Fixture tracker busy)")), "the failed save is reported");
+  assert.deepEqual([statusOf(10), statusOf(11)], ["Rejected", "Evaluated"]);
+
+  // Checked rows: refused rows stay checked, so the key again means them and
+  // not the cursor row. Applied is refused too, because its question would be
+  // about a status the rows are about to lose.
+  posts.length = 0;
+  await row(12).getByRole("checkbox").click();
+  await row(13).getByRole("checkbox").click();
+  await page.keyboard.press("6");
+  await saveHeld();
+  await page.keyboard.press("2");
+  for (const n of [12, 13]) {
+    await until(async () => (await alertOn(n).count()) === 1, `#${n} says it was not saved`);
+    assert.equal(await alertOn(n).innerText(), refusal("Applied"));
+  }
+  assert.equal(await page.getByRole("button", { name: "Yes, mark applied" }).count(), 0);
+  letGo();
+  await saveHeld();
+  letGo();
+  await announced("2 applications set to Rejected.");
+  for (const n of [12, 13]) assert.equal(await row(n).getByRole("checkbox").isChecked(), true, `#${n} stays checked`);
+  await page.keyboard.press("5");
+  await saveHeld();
+  letGo();
+  await saveHeld();
+  letGo();
+  await announced("2 applications set to Offer.");
+  await until(async () => (await alertOn(12).count()) + (await alertOn(13).count()) === 0, "the messages are gone");
+  assert.deepEqual(posts, ["12 Rejected", "13 Rejected", "12 Offer", "13 Offer"]);
+  assert.deepEqual([11, 12, 13].map(statusOf), ["Evaluated", "Offer", "Offer"]);
+  for (const n of [12, 13]) assert.equal(await row(n).getByRole("checkbox").isChecked(), false, `#${n} is no longer checked`);
+
+  // Applied for a row that is not being saved still asks, and waits for the save.
+  await page.keyboard.press("j");
+  await until(async () => (await row(12).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #12");
+  await page.keyboard.press("4");
+  await saveHeld();
+  await page.keyboard.press("j");
+  await until(async () => (await row(13).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #13");
+  await page.keyboard.press("2");
+  const yes = page.getByRole("button", { name: "Yes, mark applied" });
+  await yes.waitFor();
+  assert.equal(await yes.isDisabled(), true);
+  assert.equal(await alertOn(13).count(), 0);
+  letGo();
+  await until(async () => !(await yes.isDisabled()), "the question can be answered");
+  await yes.click();
+  await saveHeld();
+  letGo();
+  await until(() => statusOf(13) === "Applied", "#13 is saved as Applied");
+  assert.equal(statusOf(12), "Interview");
+});

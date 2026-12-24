@@ -2,7 +2,7 @@
 // Run: node --test web/tests/lib/status-save-hold.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave } from "../../src/lib/status-save-hold.mjs";
+import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "../../src/lib/status-save-hold.mjs";
 
 const key = JSON.stringify(["12", "Fixture Beta", "Engineer", "2026-10-02", ""]);
 
@@ -70,4 +70,15 @@ test("a bulk save clears earlier failures for the rows it saved", () => {
   assert.equal(after.has(key), false);
   assert.equal(after.has(other), true);
   assert.equal(clearHeldSaves(holds, ["missing"]), holds);
+});
+
+test("a status key during another save is refused, unless the row has or is getting that status", () => {
+  const keyOf = (row) => row.n;
+  const saving = { n: "10", status: "Evaluated" };
+  const other = { n: "11", status: "Applied" };
+  const running = { status: "Offer", keys: new Set(["10"]), refused: new Set() };
+  assert.deepEqual(refusedStatusRows([saving, other], "Rejected", running, keyOf), [saving, other]);
+  assert.deepEqual(refusedStatusRows([saving], "Offer", running, keyOf), [], "the running save already writes Offer");
+  assert.deepEqual(refusedStatusRows([saving], "Evaluated", running, keyOf), [saving], "the row is about to leave Evaluated");
+  assert.deepEqual(refusedStatusRows([other], "Applied", running, keyOf), [], "the row already has that status");
 });

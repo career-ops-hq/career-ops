@@ -65,6 +65,27 @@ export function excludeInFlightStatusRows(rows, holds, keyOf) {
   return { write, inFlight };
 }
 
+/**
+ * A tracker save started from a key or the bulk button, while it runs.
+ * `keys` are the rows it writes. `refused` collects the rows that got a
+ * different status key meanwhile, so the end of this save keeps their message.
+ * @typedef {{ status: string, keys: ReadonlySet<string>, refused: Set<string> }} RunningStatusSave
+ */
+
+/** Rows to mark "not saved" when a status key arrives during another save. A
+ * row that already has that status, or is getting it from the running save,
+ * loses nothing.
+ * @template {{ status: string }} T
+ * @param {readonly T[]} rows
+ * @param {string} status
+ * @param {RunningStatusSave} running
+ * @param {(row: T) => string} keyOf
+ * @returns {T[]}
+ */
+export function refusedStatusRows(rows, status, running, keyOf) {
+  return rows.filter((row) => (running.keys.has(keyOf(row)) ? running.status : row.status) !== status);
+}
+
 /** Failures for rows that are not currently mounted. The mounted row shows its own alert.
  * @param {ReadonlyMap<string, HeldStatusSave>} holds
  * @param {Iterable<string>} mountedKeys
