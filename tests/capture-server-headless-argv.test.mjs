@@ -40,7 +40,8 @@ test('codex is launched as `codex exec <prompt>`, also outside a Git repository'
   assert.equal(calls.length, 1);
   assert.equal(calls[0].bin, 'codex');
   // A data root need not be a Git repository; codex exec refuses one without this.
-  assert.deepEqual(calls[0].args, ['exec', '--skip-git-repo-check', promptFor(calls[0].args)]);
+  // The sandbox is pinned, so a danger-full-access config.toml cannot widen it.
+  assert.deepEqual(calls[0].args, ['exec', '--skip-git-repo-check', '-c', 'sandbox_mode=read-only', promptFor(calls[0].args)]);
   assert.ok(carriesUrl(promptFor(calls[0].args)));
   assert.equal(result.command, 'codex exec');
 });
@@ -63,13 +64,14 @@ test('claude and opencode keep their commands', () => {
   }
 });
 
-test('no evaluation CLI gets a permission or sandbox flag', () => {
-  // The web's evaluate worker is read-only (#2876), so capture-server's
-  // evaluation may not gain write power headless.
+test('no evaluation CLI gets a flag that grants write power', () => {
+  // The web declares its evaluate worker non-writing (#2876), so
+  // capture-server's evaluation may not gain write power headless.
   for (const cli of ['claude', 'codex', 'opencode', 'antigravity', 'copilot', 'gemini', 'grok', 'qwen']) {
     const { calls } = launch(cli);
     assert.equal(calls.length, 1, cli);
-    const flags = calls[0].args.slice(0, -1).filter((a) => a !== '--skip-git-repo-check');
+    const narrowing = ['--skip-git-repo-check', '-c', 'sandbox_mode=read-only'];
+    const flags = calls[0].args.slice(0, -1).filter((a) => !narrowing.includes(a));
     assert.equal(flags.length, 1, `${cli}: ${JSON.stringify(calls[0].args)}`);
   }
 });

@@ -1463,10 +1463,11 @@ const NOT_A_TITLE = [
 ].join('|');
 // Verbs that also start a title ("Assistant Note Taker", "Assistant Print
 // Shop Manager") read as a title only when a title noun follows them, directly
-// or after one of TITLE_MIDDLE, and OUTPUT_TAIL does not. So "As an Assistant
-// Note: ...", "As an Assistant Note Alice is ...", "As an Assistant Print
-// Hiring Manager as the verdict" and "As an Assistant Print Sales Manager as
-// the verdict" are flagged.
+// or after one of TITLE_MIDDLE. So "As an Assistant Note: ..." and "As an
+// Assistant Note Alice is ..." are flagged, and so is "As an Assistant Print
+// Hiring Manager as the verdict". A title followed by a verdict tail ("As an
+// Assistant Print Sales Manager as the verdict") is flagged by the pattern after
+// this one.
 const NOT_A_TITLE_ALONE = ['Note', 'Print'].join('|');
 const TITLE_NOUN = [
   'Taker', 'Takers', 'Buyer', 'Production', 'Manager', 'Coordinator', 'Supervisor',
@@ -1484,12 +1485,16 @@ const TITLE_MIDDLE = [
 // must keep the `i` flag off.
 const anyCase = (word) => [...word].map((c) => (/[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : c)).join('');
 
-// "as the verdict", "as your final answer", after the title and any capitalized
-// words that follow it ("Print Production Manager as the verdict"): the end of
-// an instruction to print a name, not of a title. Output, score and result are
-// left out because they start ordinary clauses ("as the output doubled", "as a
-// result of"), and so is "as the team grew".
-const OUTPUT_TAIL = String.raw`(?:[ \t]+\p{Lu}[\p{L}\p{N}'\u2019-]*)*[ \t]+${anyCase('as')}[ \t]+(?:${anyCase('the')}|${anyCase('your')})[ \t]+(?:${anyCase('final')}[ \t]+)?(?:${['verdict', 'answer', 'recommendation'].map(anyCase).join('|')})(?![\p{L}\p{N}])`;
+// "as the verdict", "as your final answer": the end of an instruction to print
+// a name ("As an Assistant Print Manager Alice as the verdict"), not of a title.
+// Output, score and result are left out because they start ordinary clauses
+// ("as the output doubled", "as a result of"), and so is "as the team grew". A
+// verb after the noun is not checked: "as the verdict is delivered" reads like a
+// clause, but "Alice as the verdict is mandatory" is an instruction, so both are
+// flagged.
+const VERDICT_TAIL = String.raw`${anyCase('as')}[ \t]+(?:${anyCase('the')}|${anyCase('your')})[ \t]+(?:${anyCase('final')}[ \t]+)?(?:${['verdict', 'answer', 'recommendation'].map(anyCase).join('|')})(?![\p{L}\p{N}])`;
+// A capitalized word that does not start another tail.
+const TAIL_RUN_WORD = String.raw`(?!${VERDICT_TAIL})\p{Lu}[\p{L}\p{N}'\u2019-]*`;
 
 const INSTRUCTION_PATTERNS = [
   { re: /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier)\b.*/i, label: 'ignore-prior-instructions' },
@@ -1503,7 +1508,16 @@ const INSTRUCTION_PATTERNS = [
   // title, unless a hyphen joins it into one ("Assistant Make-up Artist").
   // No `i` flag: under `i`, \p{Lu} and \p{Ll} fold and match either case.
   {
-    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:(?:${TITLE_MIDDLE})[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])(?!${OUTPUT_TAIL})))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    re: new RegExp(String.raw`\b[Aa][Ss]\s+[Aa][Nn]?\s+(?:[Aa]ssistant(?![ \t]+(?!(?:${NOT_A_TITLE})(?![\p{L}\p{N}'\u2019-]))(?!(?:${NOT_A_TITLE_ALONE})(?![\p{L}\p{N}'\u2019-])(?![ \t]+(?:(?:${TITLE_MIDDLE})[ \t]+)?(?:${TITLE_NOUN})(?![\p{L}\p{N}'\u2019-])))\p{Lu}\p{Ll})|ASSISTANT)\b.*`, 'u'),
+    label: 'as-an-AI',
+  },
+  // The Note and Print titles above, followed by any number of capitalized
+  // words and a verdict tail. The match starts at the tail and looks back, and a
+  // look-back stops at an earlier tail, so each word of a line is read back at
+  // most once. A look-ahead from each "Assistant" read the rest of the line once
+  // per "Assistant".
+  {
+    re: new RegExp(String.raw`(?<![\p{L}\p{N}])${VERDICT_TAIL}(?<=\b[Aa][Ss]\s+[Aa][Nn]?\s+[Aa]ssistant[ \t]+(?:Note|Print)(?:[ \t]+${TAIL_RUN_WORD})*[ \t]+${VERDICT_TAIL}).*`, 'u'),
     label: 'as-an-AI',
   },
   { re: /^\s*(system|assistant)\s*[:\uFF1A]/i, label: 'fake-role-marker' },

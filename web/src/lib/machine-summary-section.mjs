@@ -33,7 +33,7 @@
 const SUMMARY_HEADING = /^##[ \t]*Machine Summary[ \t]*\r?$/i;
 const JD_HEADING = /^##[ \t]+Job Description\b/i;
 const FENCE_MARK = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const YAML_OPEN = /^ {0,3}(`{3,})[ \t]*(?:ya?ml)?[ \t]*\r?$/i;
+const YAML_OPEN = /^ {0,3}(`{3,})[ \t]*(?:ya?ml[ \t]*)?\r?$/i;
 const CLOSE = /^ {0,3}(`{3,})[ \t]*\r?$/;
 
 /**

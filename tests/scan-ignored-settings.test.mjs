@@ -168,3 +168,9 @@ test('the full sweep SIGTERM payload carries ignoredSettings', () => {
   const block = early.slice(0, early.indexOf('offers: partial'));
   assert.match(block, /ignoredSettings: ignoredScanSettings/);
 });
+
+test('a clean install sets nothing a scan ignores: the shipped portals template has no unread key', async () => {
+  const { load } = await import('js-yaml');
+  const template = load(readFileSync(join(ROOT, 'templates', 'portals.example.yml'), 'utf-8'));
+  assert.deepEqual(ignoredSettings(template, 'scan.mjs'), [], 'every new user would see this warning on every scan');
+});

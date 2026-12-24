@@ -11,6 +11,7 @@
 import type { Application, InboxJob } from "@/lib/career-ops";
 import type { Job } from "@/components/jobs/job-store";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
+import { isAllowedPath } from "@/lib/nav-destinations.mjs";
 import { normalizeMemoryFact } from "@/lib/memory-fact.mjs";
 import { coercePersonalization, SECTIONS } from "@/lib/personalization.mjs";
 import { formatBatchSpendConfirmation, requiresBatchSpendConfirmation } from "@/lib/run-cost-estimate.mjs";
@@ -49,6 +50,7 @@ function tx(ctx: ActionCtx, key: string, vars?: Vars): string {
 }
 
 export type ActionCtx = {
+  followupsEnabled: boolean;
   push: (path: string) => void; // router.push — section/detail change
   replace: (path: string) => void; // router.replace — incremental filter tweak
   startJob: (opts: StartJobInput) => string | null;
@@ -58,7 +60,7 @@ export type ActionCtx = {
   estimateCost?: (kind: string, count: number) => { tokens?: number; usd?: number };
   rememberFact: (fact: string) => void;
   writeStatus: (n: string, status: string) => void | Promise<void>; // UPDATE-only writeback via /api/status
-  setApplyField: (idOrLabel: string, value: string) => void; // edit an apply-proxy answer
+  setApplyField: (idOrLabel: string, value: string) => boolean; // edit an apply-proxy answer
   startApply: (url: string) => void; // open the apply form-proxy for a posting URL
   applyExplore?: (patch: Record<string, unknown>, opts?: { merge?: boolean; run?: boolean }) => void; // build a FREE discovery search
   // These resolve to null once the route confirms the write, else to a sentence saying it was not saved.
@@ -111,19 +113,6 @@ const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0
 // Same shape as core normalizeTextKey(s, " ") — keeps accents/CJK, strips punct (#2666).
 const normCompany = (s: string) => normalizeTextKey(s, " ");
 
-// Allow only in-app routes (with optional :segment and ?query). Blocks anything
-// that isn't one of the app's own sections — the model can't navigate offsite.
-function isAllowedPath(p: string): boolean {
-  if (!p.startsWith("/")) return false;
-  if (/^(https?:)?\/\//i.test(p)) return false;
-  const path = p.split(/[?#]/)[0];
-  if (path === "/") return true;
-  // The apply checklist is the one two-segment route. A wider pattern would
-  // also allow /explore/:x/apply and similar paths this app does not have.
-  if (/^\/pipeline\/[^/]+\/apply$/.test(path)) return true;
-  return /^\/(explore|pipeline|portals|analytics|cv|config|apply|jobs)(\/[^/]+)?$/.test(path);
-}
-
 function genBatchId(): string {
   return `batch-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 }
@@ -158,7 +147,7 @@ const ACTIONS: Record<string, ActionDef> = {
     sideEffect: "none",
     run: (raw, ctx) => {
       const path = raw.path;
-      if (!isStr(path) || !isAllowedPath(path)) return { status: "ignored", note: "blocked navigation" };
+      if (!isStr(path) || !isAllowedPath(path, ctx.followupsEnabled)) return { status: "ignored", note: "blocked navigation" };
       ctx.push(path);
       return { status: "done" };
     },
@@ -346,7 +335,9 @@ const ACTIONS: Record<string, ActionDef> = {
       const field = (raw.field ?? raw.label) as unknown;
       const value = raw.value;
       if (!isStr(field) || typeof value !== "string") return { status: "ignored", note: "need a field and a value" };
-      ctx.setApplyField(String(field), value);
+      if (!ctx.setApplyField(String(field), value)) {
+        return { status: "ignored", note: tx(ctx, "The original form or field is no longer available. No edit was made.") };
+      }
       return { status: "done", note: tx(ctx, "Updated \"{field}\".", { field: String(field) }) };
     },
   },

@@ -99,12 +99,17 @@ DISCARD_LOG="$LOGS_DIR/discard.log"
 TRACKER_DIR="$DATA_ROOT/batch/tracker-additions"
 REPORTS_DIR="$DATA_ROOT/reports"
 # The runner's own bookkeeping (input, state, logs, locks) stays beside the
-# script. reserve-report-num.mjs and merge-tracker.mjs read batch-state.tsv
-# there too, and a data root's own copy beside it (resolveBatchStatePaths), and
-# both skip report numbers recorded as failed. The variable still names the file for every worker, and
-# learn.mjs reads it to tell a batch worker. Built from PROJECT_DIR, which is
-# the form node can open under Git Bash (see above).
-export CAREER_OPS_BATCH_STATE="$PROJECT_DIR/batch/batch-state.tsv"
+# script. reserve-report-num.mjs and merge-tracker.mjs read only the file this
+# variable names, and both skip report numbers recorded as failed, so it must
+# name the file the runner writes ($STATE_FILE). Naming another path made them
+# see no state and reissue a failed row's number. learn.mjs also reads it to
+# tell a batch worker. Converted like PROJECT_DIR so node can open it under Git
+# Bash.
+BATCH_STATE_ENV="$STATE_FILE"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && BATCH_STATE_ENV="$(cygpath -m "$STATE_FILE")" ;;
+esac
+export CAREER_OPS_BATCH_STATE="$BATCH_STATE_ENV"
 # Workers run unattended, so nobody can confirm a change to the user's standing
 # rules. modes/_shared.md tells an agent that sees this flag not to write them.
 export CAREER_OPS_HEADLESS=1
@@ -330,7 +335,7 @@ if [[ "$MODE" == "match" ]]; then
   # gets, resolved here once per run with the same reader the evaluators use.
   if [[ -f "$PROFILE_FILE" ]]; then
     MATCH_OUTPUT_LANGUAGE="$(node --input-type=module -e '
-      import { readFileSync } from "node:fs";
+      import { readFileSync, statSync } from "node:fs";
       import { pathToFileURL } from "node:url";
       const { parseOutputLanguage } = await import(pathToFileURL(process.argv[1]).href);
       process.stdout.write(parseOutputLanguage(readFileSync(process.argv[2], "utf-8")));
@@ -397,7 +402,11 @@ release_lock() {
       node --input-type=module -e 'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.env.PDF_SERVER_MODULE).href); await m.stopSharedPdfServer(process.env.PDF_SERVER_ROOT);' \
       >/dev/null 2>&1 || true
   fi
-  rm -f "$LOCK_FILE"
+  # This trap also fires for a run refused by acquire_lock and for --status,
+  # --watch and --dry-run, which never take the lock. Only remove our own.
+  if [[ "$(cat "$LOCK_FILE" 2>/dev/null || true)" == "$MAIN_PID" ]]; then
+    rm -f "$LOCK_FILE"
+  fi
 }
 
 trap release_lock EXIT
@@ -1353,12 +1362,14 @@ apply_ats_comp() {
     [[ "$f" == *-RESERVED.md ]] && continue
     node --input-type=module -e '
       import { pathToFileURL } from "node:url";
-      import { readFileSync } from "node:fs";
+      import { readFileSync, statSync } from "node:fs";
       const [, project, file, ats] = process.argv;
       const { applyAtsComp } = await import(pathToFileURL(`${project}/lib/comp-fields.mjs`).href);
       const { writeFileAtomic } = await import(pathToFileURL(`${project}/tracker-utils.mjs`).href);
       const next = applyAtsComp(readFileSync(file, "utf8"), ats);
-      if (next !== null) writeFileAtomic(file, next);
+      // The report may be owner-only: the replacement has to keep its mode, or
+      // the write widens access to candidate-fit content.
+      if (next !== null) writeFileAtomic(file, next, { mode: statSync(file).mode & 0o777 });
     ' "$PROJECT_DIR" "$f" "$ats" >/dev/null 2>&1 || true
   done
   return 0
@@ -1712,6 +1723,7 @@ process_offer() {
       # A near-empty or taken-down page is a failure there, so the word floor
       # below only has to stop a login wall or an error page full of navigation.
       local be_out be_err be_words=0 be_code=""
+      local jd_thin_terminal=0   # a browser verdict that must not be retried
       be_out="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser.XXXXXX")"
       be_err="$(mktemp "${TMPDIR:-/tmp}/batch-jd-browser-err.XXXXXX")"
       if node "$PROJECT_DIR/browser-extract.mjs" "$url" --mode jd > "$be_out" 2> "$be_err"; then
@@ -1752,6 +1764,14 @@ process_offer() {
             jd_thin_retryable=1
             jd_thin_note="browser-extract failed ($be_code) — retryable"
             ;;
+          sign_in_required)
+            # Terminal: a sign-in wall (LinkedIn's, logged out) came back in
+            # place of the posting, and the LinkedIn JD loading guard (#4121)
+            # allows one browser attempt per posting. jd_thin_terminal keeps the
+            # curl transport override below from making it retryable again.
+            jd_thin_terminal=1
+            jd_thin_note="browser-extract: a sign-in wall was served instead of the posting — paste the JD text or use the employer's posting URL"
+            ;;
         esac
       fi
       rm -f "$be_out" "$be_err"
@@ -1763,7 +1783,7 @@ process_offer() {
       # --retry-failed would never pick it up again, so it stays retryable.
       case "$curl_status" in
         6|7|28|35|52|55|56)
-          jd_thin_retryable=1
+          [[ "${jd_thin_terminal:-0}" == "1" ]] || jd_thin_retryable=1
           [[ -n "$jd_thin_note" ]] || jd_thin_note="JD prefetch failed to connect (curl exit $curl_status) — retryable"
           ;;
       esac
@@ -1956,12 +1976,20 @@ process_offer() {
     } > "$task_file"
     launch_input=(--task-file "$task_file")
   fi
-  # NUL-separated, so a prompt with newlines or spaces stays one argument.
+  # NUL-separated, so a prompt with newlines or spaces stays one argument. The
+  # marker follows only a clean exit: without it the argv may be cut short, and
+  # a partial command must not run.
   local -a worker_argv=()
   local worker_arg
   while IFS= read -r -d '' worker_arg; do
     worker_argv+=("$worker_arg")
-  done < <(node "$PROJECT_DIR/lib/headless-launch.mjs" argv --worker batch --cli "$CLI" ${model_args[@]+"${model_args[@]}"} "${launch_input[@]}")
+  done < <(node "$PROJECT_DIR/lib/headless-launch.mjs" argv --worker batch --cli "$CLI" ${model_args[@]+"${model_args[@]}"} "${launch_input[@]}" && printf 'argv-complete\0')
+  local argv_last=$(( ${#worker_argv[@]} - 1 ))
+  if (( argv_last > 0 )) && [[ "${worker_argv[$argv_last]}" == "argv-complete" ]]; then
+    unset "worker_argv[$argv_last]"
+  else
+    worker_argv=()
+  fi
 
   # Qwen, gemini, and opencode run one attempt (break below). Claude and grok
   # share the rate-limit and session pause.
@@ -2368,7 +2396,8 @@ process_offer() {
     release_report_num "$report_num"
     echo "    ✅ Completed (score: $score, report: $report_num)"
   elif [[ "$terminal_failure_recorded" == "false" ]]; then
-    if (( retries < MAX_RETRIES )); then
+    # No worker ran without a launch command, so that is not an attempt.
+    if (( ${#worker_argv[@]} > 0 && retries < MAX_RETRIES )); then
       retries=$((retries + 1))
     fi
     local error_msg
