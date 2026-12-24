@@ -675,6 +675,14 @@ const NUMERIC_ID_ONLY = /^\d{5,}$/;
 // board's id kind, so both still read as off the posting. A redirect to a
 // sign-in path under the new id (/careers/12345/login) is the board's sign-in,
 // not the posting, so it keeps the sign_in_required verdict.
+// Only the path, or a hash route (#/login, #!/login), names a sign-in page:
+// a return address in a query (?returnUrl=/login, #/apply?next=/login) does
+// not make the posting one.
+function signInAddress(to) {
+  const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
+  return Boolean(firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute));
+}
+
 export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(requestedUrl)) {
   if (!jobId || !finalUrl) return false;
   let from;
@@ -685,11 +693,7 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
   } catch {
     return false;
   }
-  // Only the path, or a hash route (#/login, #!/login), names a sign-in page:
-  // a return address in a query (?returnUrl=/login, #/apply?next=/login) does
-  // not make the posting one.
-  const hashRoute = /^#!?\//.test(to.hash) ? to.hash.replace(/^#!?/, '').split('?')[0] : '';
-  if (firstMatch(SIGN_IN_URL_PATTERNS, to.pathname) || firstMatch(SIGN_IN_URL_PATTERNS, hashRoute)) return false;
+  if (signInAddress(to)) return false;
   if (from.hostname.toLowerCase() !== to.hostname.toLowerCase()) return false;
   // Paths are case-sensitive, so the part before the id is compared as
   // written (/careers/Openings is not /careers/openings); only the id itself,
@@ -1034,14 +1038,10 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
   // break ("Job" / blank line / "not found.") missed, so the page read as a
   // sign-in wall instead of a closed posting (CodeRabbit on #9675).
   const structuralText = cutAtRelatedRail(bodyLines);
-  // A handoff that lands on a sign-in path hit authentication too, and its
-  // link need not carry an id the guard below can miss, so that page is never
-  // read as the posting. Only the path names it: an employer's page with a
-  // return address in its query (?next=/login) is still that page. Sign-in
-  // copy alone is not read for a link with no id, since an open posting can
-  // carry it.
-  const handoffSignIn = handoff && firstMatch(SIGN_IN_URL_PATTERNS, new URL(finalUrl).pathname);
-  if (handoffSignIn || (lostJobId && !reissued && (signInUrl
+  // A handoff is read for a sign-in path or hash route whatever id its link
+  // carries. A return address in its query does not name one.
+  const handoffSignIn = handoff && signInAddress(new URL(finalUrl));
+  if (handoffSignIn || (lostJobId && !reissued && ((signInUrl && !handoff)
     || (signInCopy
       && !firstStatedMatch(HARD_EXPIRED_PATTERNS, structuralText.replace(/\n+/g, '\n'))
       && !firstStandaloneLineNotice(structuralText))))) {

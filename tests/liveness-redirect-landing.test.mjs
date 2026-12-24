@@ -186,15 +186,29 @@ for (const [label, requestedUrl] of [['a digit run in its id', digitRunAd], ['no
   loginWall.result === 'uncertain' && loginWall.code === 'sign_in_required'
     ? pass(`an apply link with ${label} that lands on a sign-in path -> uncertain, whatever the page says`)
     : fail(`handoff to a sign-in path (${label}) classified ${loginWall.result} (${loginWall.code})`);
+
+  const hashRoute = handoff({ requestedUrl, finalUrl: 'https://careers.acme.test/portal#/login' });
+  hashRoute.result === 'uncertain' && hashRoute.code === 'sign_in_required'
+    ? pass(`an apply link with ${label} that lands on a sign-in hash route -> uncertain`)
+    : fail(`handoff to a sign-in hash route (${label}) classified ${hashRoute.result} (${hashRoute.code})`);
+
+  // A return address in the query is not a sign-in page: the page is read as
+  // the employer's, and a closure it states still counts.
+  const returnAddress = 'https://careers.acme.test/openings/php?next=/login';
+  const queryOnly = handoff({ requestedUrl, finalUrl: returnAddress });
+  const expectedCode = requestedUrl === digitRunAd ? 'redirected_off_posting' : 'apply_control_visible';
+  queryOnly.code === expectedCode
+    ? pass(`an apply link with ${label}: a sign-in return address in the query is not a sign-in wall (${expectedCode})`)
+    : fail(`handoff with a sign-in return address (${label}) classified ${queryOnly.result} (${queryOnly.code})`);
+
+  const queryOnlyClosed = handoff({ requestedUrl, finalUrl: returnAddress, bodyText: `${employerForm} This position has been filled.` });
+  queryOnlyClosed.result === 'expired' && queryOnlyClosed.code === 'expired_body'
+    ? pass(`an apply link with ${label}: a return address in the query does not hide a stated closure`)
+    : fail(`closed handoff with a sign-in return address (${label}) classified ${queryOnlyClosed.result} (${queryOnlyClosed.code})`);
 }
 
-const returnAddress = handoff({ requestedUrl: plainAd, finalUrl: 'https://careers.acme.test/openings/php?next=/login' });
-returnAddress.code !== 'sign_in_required'
-  ? pass('a sign-in return address in the query does not make the employer\'s page a sign-in wall')
-  : fail(`handoff with a sign-in return address classified ${returnAddress.result} (${returnAddress.code})`);
-
 const signInWording = handoff({ requestedUrl: plainAd, bodyText: `${employerForm} Sign in to apply faster next time.` });
-signInWording.code !== 'sign_in_required'
+signInWording.result === 'active' && signInWording.code === 'apply_control_visible'
   ? pass('sign-in wording on the employer\'s page does not make a link with no id a sign-in wall')
   : fail(`handoff with sign-in wording classified ${signInWording.result} (${signInWording.code})`);
 
