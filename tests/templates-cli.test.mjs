@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, join, dirname, relative, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tryAcquireDirLockSync } from '../lib/dir-lock.mjs';
@@ -468,11 +468,95 @@ test('the lock is written through a temp file that is renamed into place', () =>
   assert.ok(JSON.parse(readFileSync(join(r, 'templates.lock'), 'utf-8')).checkouts['.'].demo);
 });
 
-// Anything squatting on the temp lock path makes the exclusive create fail after
-// the files are copied, which is the late failure the installer has to undo.
+// Anything squatting on the temp lock path makes the lock write fail, which is
+// the first change an install makes.
 const squatTmpLock = (r) => mkdirSync(join(r, `templates.lock.${process.pid}.tmp`));
 
-test('a failure after the copy removes the files it wrote and leaves nothing behind', () => {
+// Fails the copy of the second file, the late failure an install has to undo.
+function withFailingCopy(fn) {
+  const real = fs.copyFileSync;
+  let copies = 0;
+  fs.copyFileSync = (...a) => { if (++copies === 2) throw new Error('simulated copy failure'); return real(...a); };
+  syncBuiltinESMExports();
+  try { return fn(); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+}
+
+test('a failure during the copy removes the files it wrote and leaves nothing behind', () => {
+  const r = root();
+  assert.throws(() => withFailingCopy(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) })), /simulated copy failure/);
+  assert.equal(existsSync(join(r, 'templates', 'demo')), false);
+  assert.equal(existsSync(join(r, 'templates.lock')), false);
+  assert.equal(installPack(r, { entry: reg(), clone: cloner(() => packDir()) }).id, 'demo');
+});
+
+// Runs an install in a child process that is killed at the copy of file `at`.
+function killedInstall(r, { at, pack, version = '0.1.0', force = false }) {
+  const script = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const real = fs.copyFileSync;
+    let copies = 0;
+    fs.copyFileSync = (...a) => { if (++copies === ${at}) process.kill(process.pid, 'SIGKILL'); return real(...a); };
+    syncBuiltinESMExports();
+    const { installPack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
+    installPack(${JSON.stringify(r)}, { entry: ${JSON.stringify(reg({ version }))}, clone: () => ${JSON.stringify(pack)}, force: ${force} });`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf-8' });
+  assert.notEqual(res.status, 0, 'the child was killed');
+  assert.equal(res.stderr, '');
+}
+
+test('a first install killed partway can be finished with add --force, or removed', () => {
+  for (const at of [1, 2]) {
+    const r = root();
+    killedInstall(r, { at, pack: packDir() });
+    assert.equal(installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }).files.length, 2);
+    assert.deepEqual(installedPacks(r)[0].modified, []);
+
+    const other = root();
+    killedInstall(other, { at, pack: packDir() });
+    removePack(other, 'demo');
+    assert.equal(existsSync(join(other, 'templates/demo')), false);
+    assert.deepEqual(installedPacks(other), []);
+  }
+});
+
+test('a forced replacement killed partway can be finished or removed, and keeps the user\'s own file', () => {
+  // The new version renames one file, so its name is not in the old record.
+  const v2 = () => packDir(
+    manifest({ version: '0.2.0', templates: [{ ...manifest().templates[0], id: 'fresh', files: { cv: 'templates/cv-template.fresh.html', cover: 'templates/cover-letter-template.fresh.html' } }] }),
+    { 'templates/cv-template.fresh.html': CV, 'templates/cover-letter-template.fresh.html': COVER },
+  );
+  for (const finish of [true, false]) {
+    const r = root();
+    installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+    const mine = join(r, 'templates/demo/notes.txt');
+    writeFileSync(mine, 'mine');
+    killedInstall(r, { at: 2, pack: v2(), version: '0.2.0', force: true });
+    if (finish) {
+      installPack(r, { entry: reg({ version: '0.2.0' }), clone: cloner(v2), force: true });
+      assert.deepEqual(readdirSync(join(r, 'templates/demo')).sort(), ['cover-letter-template.fresh.html', 'cv-template.fresh.html', 'notes.txt']);
+      assert.deepEqual(installedPacks(r)[0].modified, []);
+    } else {
+      removePack(r, 'demo', { force: true });
+      assert.deepEqual(readdirSync(join(r, 'templates/demo')), ['notes.txt']);
+    }
+    assert.equal(readFileSync(mine, 'utf-8'), 'mine');
+  }
+});
+
+test('a replaced pack folder keeps its permissions, whether the replacement works or fails', (t) => {
+  if (process.platform === 'win32') return t.skip('no POSIX modes on Windows');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  const dir = join(r, 'templates/demo');
+  chmodSync(dir, 0o700);
+  assert.throws(() => withFailingCopy(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true })), /simulated copy failure/);
+  assert.equal(lstatSync(dir).mode & 0o777, 0o700);
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true });
+  assert.equal(lstatSync(dir).mode & 0o777, 0o700);
+});
+
+test('a lock that cannot be written fails the install before it copies anything', () => {
   const r = root();
   squatTmpLock(r);
   // The write's own error surfaces, not the error from cleaning up after it.
@@ -527,9 +611,8 @@ test('a clone that cannot be cleaned up is a warning, and the install still repo
 test('a late failure during a forced reinstall restores the previous version', () => {
   const r = root();
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
-  squatTmpLock(r);
   const v2 = () => packDir(manifest({ version: '0.2.0' }), { 'templates/cv-template.plain.html': CV + '<!-- v2 -->' });
-  assert.throws(() => installPack(r, { entry: reg({ version: '0.2.0' }), clone: cloner(v2), force: true }), { code: 'EEXIST' });
+  assert.throws(() => withFailingCopy(() => installPack(r, { entry: reg({ version: '0.2.0' }), clone: cloner(v2), force: true })), /simulated copy failure/);
   assert.equal(readFileSync(join(r, 'templates/demo/cv-template.plain.html'), 'utf-8'), CV);
   assert.equal(existsSync(join(r, 'templates/demo/cover-letter-template.plain.html')), true);
   assert.equal(readLock(r).packs.demo.version, '0.1.0');
@@ -913,9 +996,7 @@ test('a failed forced reinstall restores the file mode as well as the contents',
   installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
   const file = join(r, 'templates/demo/cv-template.plain.html');
   chmodSync(file, 0o600);
-  // Something at the temp lock path makes the lock write, the last step, fail.
-  writeFileSync(join(r, `templates.lock.${process.pid}.tmp`), 'x');
-  assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }), /EEXIST/);
+  assert.throws(() => withFailingCopy(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true })), /simulated copy failure/);
   assert.equal(readFileSync(file, 'utf-8'), CV);
   assert.equal(lstatSync(file).mode & 0o777, 0o600);
 });
@@ -1051,9 +1132,45 @@ test('a backup of a read-only data root with no templates.lock still copies', (t
   assert.equal(result.copied, 1);
 });
 
-test('a backup is also refused while a command is changing a checkout outside the data root', () => {
+test('a backup does not run during a first install, which has no pack to copy yet', () => {
+  const r = root();
+  const real = fs.copyFileSync;
+  let during = null;
+  fs.copyFileSync = (...a) => {
+    if (!during) { fs.copyFileSync = real; syncBuiltinESMExports(); during = runBackup({ dataRoot: r, dest: mk('tpl-bk-') }); }
+    return real(...a);
+  };
+  syncBuiltinESMExports();
+  try { installPack(r, { entry: reg(), clone: cloner(() => packDir()) }); } finally { fs.copyFileSync = real; syncBuiltinESMExports(); }
+  assert.match(JSON.stringify(during?.failed), /in use by another templates\.mjs command[\s\S]*nothing was copied/);
+});
+
+test('a checkout outside the data root that cannot be written does not stop the backup', (t) => {
+  if (noChmod()) return t.skip('chmod does not stop writes here');
   const checkout = root();
   const data = root(false);
+  installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
+  writeFileSync(join(data, 'cv.md'), '# cv\n');
+  chmodSync(checkout, 0o555);
+  let result;
+  try { result = runBackup({ dataRoot: data, dest: mk('tpl-bk-') }); } finally { chmodSync(checkout, 0o755); }
+  assert.deepEqual(result.failed, []);
+  assert.equal(result.copied, 2);
+});
+
+test('a folder that cannot hold the lock is named, not reported as busy', (t) => {
+  if (noChmod()) return t.skip('chmod does not stop writes here');
+  const r = root();
+  chmodSync(r, 0o555);
+  try {
+    assert.throws(() => installPack(r, { entry: reg(), clone: cloner(() => packDir()) }), /cannot lock templates\.lock: EACCES/);
+  } finally { chmodSync(r, 0o755); }
+});
+
+test('a backup is also refused while a command is changing a checkout inside the data root', () => {
+  const data = root(false);
+  const checkout = join(data, 'checkout');
+  mkdirSync(join(checkout, 'templates'), { recursive: true });
   installPack(checkout, { entry: reg(), clone: cloner(() => packDir()), lockRoot: data });
   const dest = mk('tpl-bk-');
   const held = tryAcquireDirLockSync(join(realpathSync(checkout), 'templates.lock.lock'), { staleMs: 60_000 });
