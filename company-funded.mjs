@@ -391,12 +391,13 @@ const VALUATION_GAP = String.raw`(?:(?!\b(?:rais(?:es|ing)|raised|raise\s+up|clo
 const REVENUE = String.raw`\b(?:(?:arr|mrr|run[\s-]rate)\b|revenues?\b(?!-|\s+(?:intelligence|operations|ops|cycle|management|platform|software|share)\b))`;
 // "ARR grows 20% year-over-year to $50M", "revenue has passed $50M", "doubles revenue to $50M". A
 // few words may stand around the verb, but none that starts another clause or names a cause
-// ("as revenue grows thanks to $20M investment"). "then" may lead to the verb ("revenue then grows
-// to $50M"), but otherwise starts the next clause ("revenue grows then investors double the round").
-const revenueWords = (stop = '') => String.raw`(?:(?!(?:${stop}and|as|after|amid|because|before|but|due|for|owing|since|so(?!\s+far)|thanks|until|when|where|while|with|announc(?:es|ed|ing)|rais(?:es|ing)|raised|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|gets|got|receiv(?:es|ed)|wins|won)\b)(?:\d[\d.,]*[x%]?|[^\s$.,;:!?]+)\s+){0,5}`;
+// ("as revenue grows thanks to $20M investment"). "then" and "since" may lead to the verb ("revenue then
+// grows to $50M", "has since grown to $50M"), but otherwise start the next clause ("revenue grows then
+// investors double the round").
+const revenueWords = (stop = '') => String.raw`(?:(?!(?:${stop}and|as|after|amid|because|before|but|due|for|owing|so(?!\s+far)|thanks|until|when|where|while|with|announc(?:es|ed|ing)|rais(?:es|ing)|raised|clos(?:es|ed)|lands|landed|secur(?:es|ed)|nabs|nabbed|bags|bagged|gets|got|receiv(?:es|ed)|wins|won)\b)(?:\d[\d.,]*[x%]?|[^\s$.,;:!?]+)\s+){0,5}`;
 const REVENUE_GROWS = String.raw`(?:gr(?:ows?|ew|own|owing)|climb(?:s|ed|ing)?|r(?:ises?|ose|isen|ising)|jump(?:s|ed|ing)?|soar(?:s|ed|ing)?|surg(?:es?|ed|ing)|swell(?:s|ed|ing)?|doubl(?:es?|ed|ing)|tripl(?:es?|ed|ing)|quadrupl(?:es?|ed|ing)|increas(?:es?|ed|ing)|expand(?:s|ed|ing)?|scal(?:es?|ed|ing)|up)`;
-const THEN_NEXT_CLAUSE = String.raw`then(?!\s+(?:(?:\w+ly|again|almost|also|more\s+than)\s+){0,2}${REVENUE_GROWS}\b)|`;
-const REVENUE_MOVE = String.raw`(?:(?:has|have|had|is|was|now)\s+){0,2}(?:of|at|above|over|to|is|now|(?:hit|reach|pass|cross|top|exceed|surpass)(?:s|es|ed|ing)?|topp(?:ed|ing)|${revenueWords(THEN_NEXT_CLAUSE)}${REVENUE_GROWS}\s+${revenueWords('then|')}(?:to|past|above|beyond))`;
+const NEXT_CLAUSE = String.raw`(?:then|since)(?!\s+(?:(?:\w+ly|again|almost|also|more\s+than|then|goes|went|gone|going|shot)\s+){0,2}${REVENUE_GROWS}\b)|`;
+const REVENUE_MOVE = String.raw`(?:(?:has|have|had|is|was|now)\s+){0,2}(?:of|at|above|over|to|is|now|(?:hit|reach|pass|cross|top|exceed|surpass)(?:s|es|ed|ing)?|topp(?:ed|ing)|${revenueWords(NEXT_CLAUSE)}${REVENUE_GROWS}\s+${revenueWords('then|since|')}(?:to|past|above|beyond))`;
 const REVENUE_AFTER_RE = new RegExp(String.raw`^\+?\s+(?:(?:in|of)\s+)?(?:(?:annual(?:i[sz]ed)?|yearly|monthly|recurring)\s+){0,2}${REVENUE}`, 'i');
 const VALUATION_BEFORE_RE = new RegExp(String.raw`\b(?:valu(?:ed|es?|ing)\b(?!-)${VALUATION_GAP}{0,60}\b(?:at|over|above)|${REVENUE}\s+${REVENUE_MOVE}|valuation\s+(?:of|at|above|over|tops|hits|reaches)|valuation\b(?:\s+(?:is|was|has|had|been|being|gets|got|raised|just|now|since|also|again|\w+ly)\b){0,4}${VALUATION_GAP}{0,40}\b(?<!\b(?:thanks|due|owing)\s+)to)\s+(?:(?:an?|up|to|as|much|more|than|over|about|around|nearly|almost|roughly|approximately|at|least)\s+){0,4}$`, 'i');
 
