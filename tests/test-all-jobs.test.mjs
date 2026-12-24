@@ -150,6 +150,24 @@ try {
   check('the suites after a broken one still ran, in order',
     bad.verdicts.indexOf('✅ a: only') < bad.verdicts.findIndex((l) => l.includes('i-dies')) && has(/^✅ g: sync$/), JSON.stringify(bad.verdicts));
 
+  // ── whose-import/: a test-runner import the runner may misread ───────────
+  // Text for a child process sent a pass/fail suite to node's test runner,
+  // where its failure counted as a pass. A suite's own import that is missed
+  // loses its result too, so what cannot be told apart is refused.
+  const fails = (name) => [helpers(1), `fail('${name}: a real failure');`];
+  suite('whose-import/a-child-text.test.mjs', [...fails('a'), 'const script = `', RUNNER_IMPORT, '`;']);
+  suite('whose-import/b-own-indented.test.mjs', [`  ${RUNNER_IMPORT}`, "test('b fails', () => { throw new Error('b'); });"]);
+  suite('whose-import/c-comment.test.mjs', ['/*', RUNNER_IMPORT, '*/', ...fails('c')]);
+  suite('whose-import/d-own.test.mjs', ['// `node --test` runs this one', 'import {', '  test,', RUNNER_IMPORT.replace('import { test ', ''), "test('d', () => {});"]);
+  for (const jobs of ['1', '4']) {
+    const r = runner(['--only', 'whose-import/', '--jobs', jobs]);
+    const [a = '', b = '', c, d] = r.verdicts;
+    check(`--jobs ${jobs}: a test-runner import that may be text for a child is refused, not guessed`,
+      r.status === 1 && /^❌ .*a-child-text\.test\.mjs names node:test/.test(a) && /^❌ .*b-own-indented\.test\.mjs names node:test/.test(b), r.all);
+    check(`--jobs ${jobs}: one in a comment is ignored, and a multi-line one is the suite's own`,
+      c === '❌ c: a real failure' && d === '✅ tests/whose-import/d-own.test.mjs — node:test suite passed (1 tests)', r.all);
+  }
+
   // ── same/: the failures a serial run survives, compared line for line ─────
   //
   // fail/ above cannot be run serially at all: a suite that kills its own
