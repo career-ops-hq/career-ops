@@ -452,8 +452,9 @@ test("duplicating a template from a symlinked pack folder still works and writes
 
 // A copy or rename can stop anywhere: the server is killed, or the disk fills.
 // Rather than pick a moment, stop at every file operation in turn, half-writing
-// the file when it is a write and copying one file when it is a folder copy. "killed" lets nothing run afterwards, not even the
-// cleanup; "failed" throws once and lets the code clean up.
+// the file when it is a write and copying one file when it is a folder copy.
+// "killed" lets nothing run afterwards, not even the cleanup; "failed" throws once
+// and lets the code clean up.
 const FILE_OPS = ["writeFile", "rename", "rm", "unlink", "rmdir", "mkdir", "mkdtemp", "cp", "copyFile", "link"];
 
 async function stopAt(at, mode, run) {
@@ -726,6 +727,21 @@ test("a folder that appears while a pack is copied is kept, and the copy is refu
   );
 
   assert.equal(fs.readFileSync(note, "utf8"), "mine");
+  assert.deepEqual(leftovers(s), []);
+});
+
+test("a template copied to the same name while a pack is copied is kept, and the pack is refused", async () => {
+  const s = scratch();
+  const real = fsp.cp;
+  fsp.cp = async (...args) => { await INTERRUPTED[0].act(s); return real(...args); };
+  try {
+    await assert.rejects(INTERRUPTED[1].act(s), (e) => e instanceof TemplateRefusal && /already exists/.test(e.message));
+  } finally {
+    fsp.cp = real;
+  }
+
+  assert.deepEqual(await mineIn(s), ["two"]);
+  assert.ok(!fs.existsSync(path.join(s.userDir, "two")), "no pack folder beside the template");
   assert.deepEqual(leftovers(s), []);
 });
 

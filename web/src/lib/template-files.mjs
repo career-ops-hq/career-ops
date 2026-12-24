@@ -15,7 +15,7 @@ import { assertInsideUserDir } from "./template-ownership.mjs";
 // A name is listed as soon as its file exists, so a file only gets its final name
 // once it is complete. Interrupted at any point, a copy or a rename leaves no
 // partial template under the new name, and the same request finishes the job or
-// finds it done.
+// finds it done. The one exception is a disk without hard links: createTemplateFile.
 
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MAX_NAME = 40;
@@ -213,8 +213,9 @@ export async function renameTemplate(codeRoot, opts) {
  * Rename a template and, when it was the default, run `updateProfile` so the
  * profile follows. The order is new file, profile, old file: wherever it stops,
  * the profile names a template that exists, and the same rename finishes the job.
- * If the profile update fails, the new file is removed again. The failure is a 409
- * refusal that carries the original error as its `cause`; only the cause holds a path.
+ * If the profile update fails, a new file this call made is removed again. The
+ * failure is a 409 refusal that carries the original error as its `cause`; only
+ * the cause holds a path.
  * @param {string} codeRoot
  * @param {{kind: "cv"|"cover", name: string, to: string, userDir: string, profilePath?: string}} opts
  * @param {() => Promise<void> | void} updateProfile
@@ -250,7 +251,7 @@ export async function renameTemplateAndFollow(codeRoot, { kind, name, to, userDi
     rmSync(entry.path, { force: true });
   } catch (cause) {
     const done = wasDefault ? `"${to}" is now your default template` : `"${to}" was created`;
-    throw new TemplateRefusal(`${done}, but "${name}" could not be removed. Delete "${name}" to finish.`, 409, { cause });
+    throw new TemplateRefusal(`${done}, but "${name}" could not be removed. Delete "${name}" once nothing has it locked or open.`, 409, { cause });
   }
   return { wasDefault };
 }
