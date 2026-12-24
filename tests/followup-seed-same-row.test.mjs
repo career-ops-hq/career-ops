@@ -132,7 +132,7 @@ const linkedBy = {
     writeFileSync(join(box.dir, 'reports', `${num}-job.md`), `# Eval\n\n**URL:** ${url}\n`);
     return { report: `[${num}](../reports/${num}-job.md)` };
   },
-  'report in Notes': (box, url, num) => ({ report: '', notes: `notes. Report: ${linkedBy.report(box, url, num).report}.` }),
+  'report in Notes': (box, url, num) => ({ report: '—', notes: `Report: [3](../reports/003-old.md). Report: ${linkedBy.report(box, url, num).report}.` }),
 };
 for (const [where, link] of Object.entries(linkedBy)) {
   for (const [what, seed, next] of [

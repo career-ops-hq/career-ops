@@ -262,7 +262,7 @@ function isSameJob(a, b, trackerPath) {
   // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A URL
   // that may stand for several openings, such as a list of them, proves nothing.
   const [urlA, urlB] = [a, b].map(({ url, report, notes = '' }) => (isUnsetUrlCell(url)
-    ? reportUrlToken(containedReportFile(report || markedNotesReportLinks(notes).at(-1)?.link, resolveWorkspaceRoot(trackerPath)))
+    ? reportUrlToken(containedReportFile(isUnsetUrlCell(report) ? markedNotesReportLinks(notes).at(-1)?.link : report, resolveWorkspaceRoot(trackerPath)))
     : url));
   return !isLossyPostingKey(urlA) && !isLossyPostingKey(urlB) && postingUrlRelation(urlA, urlB) === 'same';
 }
