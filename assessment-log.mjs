@@ -41,7 +41,7 @@
  *      node assessment-log.mjs --self-test
  */
 
-import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
@@ -49,6 +49,8 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
+import { appendLedgerRows } from './tracker-utils.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const LOG_PATH = join(CAREER_OPS, 'data/assessments.tsv');
@@ -329,7 +331,7 @@ function printOpen(open, tz, source) {
   console.log('');
 }
 
-function addEntry(args, mode = 'add') {
+async function addEntry(args, mode = 'add') {
   const fields = {};
   for (let i = 0; i < args.length; i++) {
     // Both spellings: `--company Acme` and `--company=Acme`. The `=` form is
@@ -381,17 +383,16 @@ function addEntry(args, mode = 'add') {
   }
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
   mkdirSync(dirname(LOG_PATH), { recursive: true });
-  let prefix;
-  let eol = '\n';
-  if (existsSync(LOG_PATH)) {
-    const existing = readFileSync(LOG_PATH, 'utf-8');
+  // Under the lock, because a failed append is cut back to the size the file had:
+  // without it, that could remove a row another command added meanwhile.
+  await withPipelineLock(LOG_PATH, () => {
+    const existing = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, 'utf-8') : '';
     // A CRLF log gets CRLF rows, so an added row does not leave a bare LF among them.
-    if (existing.includes('\r\n')) eol = '\r\n';
-    prefix = existing.endsWith('\n') || existing === '' ? '' : eol;
-  } else {
-    prefix = HEADER_COMMENT + '\n';
-  }
-  appendFileSync(LOG_PATH, prefix + row + eol);
+    const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+    // An empty file is what a failed first write leaves, so it gets the header too.
+    const header = existing === '' ? HEADER_COMMENT + '\n' : '';
+    appendLedgerRows(LOG_PATH, header + row + eol, { eol });
+  }, { maxWaitMs: 8_000 });
   console.log(JSON.stringify({ added: true, row: row.split('\t') }, null, 2));
 }
 
@@ -531,7 +532,7 @@ function openCommand(args) {
   else printOpen(open, zone.tz, zone.source);
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
 
   if (args.includes('--help') || args.includes('-h')) {
@@ -569,7 +570,7 @@ function main() {
   }
 
   if (args.includes('--self-test')) { selfTest(); return; }
-  if (args[0] === 'add' || args[0] === 'submit') { addEntry(args.slice(1), args[0]); return; }
+  if (args[0] === 'add' || args[0] === 'submit') { await addEntry(args.slice(1), args[0]); return; }
   if (args[0] === 'open') { openCommand(args.slice(1)); return; }
 
   const content = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, 'utf-8') : '';
@@ -584,5 +585,5 @@ function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  await main();
 }

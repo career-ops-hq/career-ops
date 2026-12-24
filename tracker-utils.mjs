@@ -974,26 +974,25 @@ export function statusLogPath(trackerPath) {
 
 /**
  * Append whole rows to a line-oriented user file (status-log.tsv, scan-history.tsv,
- * scan-runs.tsv, portal-health.tsv), first closing an unterminated last row.
+ * batch-input.tsv, agent-inbox.md and the like), first closing an unterminated last row.
  *
  * These ledgers are plain text a user may open and save by hand. An editor that
  * drops the final newline leaves the last row unterminated, and a bare
  * appendFileSync then writes the next row straight onto it: the old row's last
  * cell grows by the new row's first, and the new row never exists. Every reader
- * skips a malformed line quietly, so nothing reports the loss. Starting the
- * append on a fresh line is the rule agent-inbox.mjs and assessment-log.mjs
- * already apply to their own files.
+ * skips a malformed line quietly, so nothing reports the loss.
  *
  * Only the last byte is read. A missing or empty file needs no leading newline.
  *
  * @param {string} path - Ledger file.
  * @param {string} text - One or more complete rows, each ending in a newline.
- * @param {{rollback?: boolean}} [options] - `rollback: false` leaves the file as
- *   a failed append left it. For a file whose writers share no lock: cutting it
- *   back could remove a row another writer added meanwhile.
+ * @param {{rollback?: boolean, eol?: string}} [options] - `rollback: false` leaves
+ *   the file as a failed append left it. For a file whose writers share no lock:
+ *   cutting it back could remove a row another writer added meanwhile. `eol` is
+ *   what closes an unterminated last row: '\r\n' for a CRLF file.
  * @returns {void}
  */
-export function appendLedgerRows(path, text, { rollback = true } = {}) {
+export function appendLedgerRows(path, text, { rollback = true, eol = '\n' } = {}) {
   let lead = '';
   let before = 0;
   let existed = false;
@@ -1015,7 +1014,7 @@ export function appendLedgerRows(path, text, { rollback = true } = {}) {
       if (size > 0) {
         const last = Buffer.alloc(1);
         readSync(fd, last, 0, 1, size - 1);
-        if (last[0] !== 0x0a) lead = '\n';
+        if (last[0] !== 0x0a) lead = eol;
       }
     } finally {
       closeSync(fd);
