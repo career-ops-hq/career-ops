@@ -1001,23 +1001,11 @@ const USAGE = `Usage:
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
 
-  // stats takes no positional operand at all, which validateFlags does not
-  // cover, so that check runs first: `--help extra` is a usage error, not a
-  // request for the usage block. Everything else is validateFlags' job
-  // (lib/cli-flags.mjs), which rejects an unrecognized flag before --help so
-  // `--help --bogus` still errors.
-  //
-  // It is the same filter shape validateFlags uses for unknown flags
-  // (lib/cli-flags.mjs:142) minus its consumed-operand bookkeeping, and that
-  // part is why it cannot just be that line: this filter has to stay ahead of
-  // validateFlags to make `--help extra` a usage error, and stats has no
-  // value-taking flags, so there is no operand index to skip.
-  const unexpectedPositionals = args.filter((a) => typeof a === 'string' && !a.startsWith('-'));
-  if (unexpectedPositionals.length > 0) {
-    console.error(`Error: unexpected argument(s): ${unexpectedPositionals.join(', ')}\n${USAGE}`);
-    process.exit(1);
-  }
-  validateFlags(args, KNOWN_FLAGS, USAGE);
+  // stats takes no positional operand at all, so validateFlags rejects a stray
+  // word itself (`rejectPositionals`). Its check runs before the --help branch,
+  // which is what makes `--help extra` a usage error rather than a request for
+  // the usage block, and an unrecognized flag is still reported first.
+  validateFlags(args, KNOWN_FLAGS, USAGE, { rejectPositionals: true });
 
   try {
     const stats = computeAllStats({ prune: args.includes('--prune') });

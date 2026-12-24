@@ -38,7 +38,7 @@ function canSymlink(target, linkPath) {
   }
 }
 
-test('stats rejects positional arguments and unknown flags with USAGE while plain --help exits 0', (t) => {
+test('stats rejects positional arguments and unknown flags while plain --help exits 0', (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'stats-cli-guards-')));
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
@@ -59,7 +59,9 @@ test('stats rejects positional arguments and unknown flags with USAGE while plai
       env: cleanEnv(dir),
     });
     assert.equal(r.status, 1, `args ${args.join(' ')} must exit 1: ${r.stdout}${r.stderr}`);
-    assert.match(r.stderr, /Usage:/);
+    // validateFlags owns the positional check now (`rejectPositionals`), so a
+    // stray word gets the shared wording, and it still runs before --help.
+    assert.match(r.stderr, /unexpected argument\(s\): /);
   }
   // An unknown flag is validateFlags' error, the same wording every other
   // script prints, and it still wins over --help.
