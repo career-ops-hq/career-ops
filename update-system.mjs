@@ -2584,7 +2584,8 @@ function continuedBackup(branch, runGit = git) {
  * Link this run's backup to the one it continues: the newest earlier backup
  * paired with the same target, whose run committed the very commit this run
  * starts from (its installed ref: that run's core commit, or its web/ commit
- * on top). That is a second run of the same update, with nothing of anyone
+ * on top; or that web/ commit itself where the run died before recording it).
+ * That is a second run of the same update, with nothing of anyone
  * else's committed in between; anything else is an update of its own.
  * The link names the first run's backup, following that backup's own link.
  * @returns {string} The backup linked to, or ''.
@@ -2601,11 +2602,21 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
   const start = commitOf(`refs/heads/${backupBranch}`);
   if (!start) return '';
+  // A run records its web/ commit only once the web/ step has returned. One
+  // that died after that commit was made and kept (during cleanup, with
+  // recover-web then finishing it, or while the dashboard was starting) left
+  // its installed ref on the core commit, one below where this run starts.
+  // The commit graph says the same thing the ref would have: this run starts
+  // on the update's own web/ commit for this target, made right on the commit
+  // that run installed.
+  const webCommitOn = webUpdateCommitParent(start, targetCommit, runGit);
   // The newest backup that is both: an attempt in between that never
   // committed (refused, or to another target) does not hide it.
-  const earlier = newestBackupBranch(branches, (branch) => branch !== backupBranch && BACKUP_BRANCH_RE.test(branch)
-    && commitOf(targetRefForBackup(branch)) === targetCommit
-    && commitOf(`${BACKUP_INSTALLED_PREFIX}${branch}`) === start);
+  const earlier = newestBackupBranch(branches, (branch) => {
+    if (branch === backupBranch || !BACKUP_BRANCH_RE.test(branch) || commitOf(targetRefForBackup(branch)) !== targetCommit) return false;
+    const installed = commitOf(`${BACKUP_INSTALLED_PREFIX}${branch}`);
+    return installed !== '' && (installed === start || installed === webCommitOn);
+  });
   if (!earlier) return '';
   // Linked to the first run's backup, not the previous retry's: every link is
   // one step, so pruning the backups in between cannot break a chain.
@@ -2619,6 +2630,31 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   }
   runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${first}`, `refs/heads/${first}`);
   return first;
+}
+
+// The trailer lib/update-web.mjs ends its web/ commit with (RUN_TRAILER there:
+// that file is not imported here, since an updater from before --include-web
+// has none). tests/updater-retry-link-web-commit.test.mjs keeps the two in step.
+const WEB_RUN_TRAILER = 'Career-Ops-Web-Update: ';
+
+/**
+ * The parent of `commit` when `commit` is the updater's own web/ commit for
+ * `targetCommit`: one parent, the run trailer the web/ update signs its commit
+ * with, the target's web/ as its web/, and nothing outside web/ changed. ''
+ * for any other commit, a commit of the user's included.
+ */
+function webUpdateCommitParent(commit, targetCommit, runGit = git) {
+  try {
+    const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
+    if (parents.length !== 1) return '';
+    const message = runGit('log', '-1', '--format=%B', commit);
+    if (!message.split('\n').some((line) => line.startsWith(`${WEB_RUN_TRAILER}run-`))) return '';
+    if (runGit('rev-parse', '--verify', '--quiet', `${commit}:web`) !== runGit('rev-parse', '--verify', '--quiet', `${targetCommit}:web`)) return '';
+    const outside = runGit('diff', '--name-only', '--no-renames', parents[0], commit, '--', '.', ':(exclude)web').trim();
+    return outside === '' ? parents[0] : '';
+  } catch {
+    return '';
+  }
 }
 
 /**

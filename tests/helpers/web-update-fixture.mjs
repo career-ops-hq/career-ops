@@ -280,6 +280,9 @@ export function createUpstreamFixture(fb) {
     }
     if (['bootstrap', 'start', '/Run'].includes(verb)) {
       if (env.CO_TEST_SVC_START_FAIL) return result(5, '', 'Bootstrap failed: 5: Input/output error');
+      // The updater killed as it starts the dashboard again: web/ is committed
+      // and its journal settled, and nothing after the web/ step has run.
+      if (env.CO_TEST_SVC_START_KILL) process.kill(process.pid, 'SIGKILL');
       setState('running');
       return result(0);
     }

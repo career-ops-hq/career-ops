@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+/**
+ * updater-retry-link-web-commit.test.mjs — a second run of `apply
+ * --include-web` is linked to the first run's backup when the first run died
+ * before it recorded its web/ commit (#3269).
+ *
+ * A run records the commit it left HEAD on (its installed ref) so that the
+ * same command run again is linked to its backup, and rollback goes back to
+ * before the update. The web/ commit is recorded only once the web/ step has
+ * returned. A run killed after that commit was made and kept (during cleanup,
+ * where recover-web finishes it, or while the dashboard was starting) left the
+ * ref on the core commit, one below where the retry starts: the retry was then
+ * a rollback point of its own, and rollback "restored" the state after the
+ * update. linkRetryBackup now reads the same fact from the commit graph.
+ *
+ * Section 1 checks linkRetryBackup against a plain git repository, with the
+ * commits a user could make that must not pass for the update's own. Section 2
+ * runs the sequence through the CLI on the fixture the other web/ update
+ * end-to-end tests use (tests/helpers/web-update-fixture.mjs).
+ */
+import { mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { linkRetryBackup, targetRefForBackup } from '../update-system.mjs';
+import { RUN_TRAILER } from '../lib/update-web.mjs';
+import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
+import { fixtureBase, createUpstreamFixture } from './helpers/web-update-fixture.mjs';
+
+sealProcessGitEnv();
+
+console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run never recorded');
+
+// ── 1. linkRetryBackup, on the commit graph ─────────────────────
+{
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-retry-link-web-' });
+  try {
+    const put = (file, text) => {
+      mkdirSync(join(dir, file, '..'), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    };
+    const commit = (message) => {
+      g('add', '-A');
+      g('commit', '-q', '-m', message);
+      return g('rev-parse', 'HEAD');
+    };
+    const signed = (subject) => `${subject}\n\n${RUN_TRAILER}run-20260901T120000Z-a1b2c3`;
+    put('core.txt', 'core 1\n');
+    put('web/a.ts', 'web 1\n');
+    const c0 = commit('installed');
+    // The release: its own core and web/.
+    g('checkout', '-q', '-b', 'release');
+    put('core.txt', 'core 2\n');
+    put('web/a.ts', 'web 2\n');
+    const target = commit('the release');
+    g('checkout', '-q', 'main');
+
+    const name = (n) => `backup-pre-update-1.2.3-2026090${n}T120000Z`;
+    // A backup taken at `at`, paired with the target; `installed` is where its run's installed ref was left.
+    const backup = (n, at, installed = '') => {
+      g('branch', name(n), at);
+      g('update-ref', targetRefForBackup(name(n)), target);
+      if (installed) g('update-ref', `refs/backup-pre-update-installed/${name(n)}`, installed);
+      return name(n);
+    };
+    const drop = (branch) => {
+      g('branch', '-D', branch);
+      g('update-ref', '-d', targetRefForBackup(branch));
+    };
+    const linkOf = (branch) => g('for-each-ref', '--format=%(refname)', `refs/backup-pre-update-continues/${branch}/`);
+    // A retry that starts at `at`: what it is linked to, and its backup removed again.
+    const retryFrom = (n, at) => {
+      const branch = backup(n, at);
+      const linked = linkRetryBackup(branch, target, ctx);
+      const ref = linkOf(branch);
+      if (ref) g('update-ref', '-d', ref);
+      drop(branch);
+      return linked;
+    };
+
+    // The first run: its core commit, then its web/ commit on top. It died
+    // before recording the web/ commit, so its installed ref names the core one.
+    put('core.txt', 'core 2\n');
+    const core = commit('chore: auto-update system files to v2');
+    put('web/a.ts', 'web 2\n');
+    const web = commit(signed('chore: auto-update system files to v2: web/ 1 -> 2'));
+    const first = backup(1, c0, core);
+
+    const second = backup(2, web);
+    if (linkRetryBackup(second, target, ctx) === first && linkOf(second) === `refs/backup-pre-update-continues/${second}/${first}`) {
+      pass('a retry that starts on the update\'s own web/ commit, made right on the commit the first run recorded: linked to the first run\'s backup');
+    } else fail(`retry from an unrecorded web/ commit linked to ${linkOf(second) || 'nothing'}`);
+    if (linkOf(second)) g('update-ref', '-d', linkOf(second));
+    drop(second);
+
+    // Commits that are not that one. Each is made on the core commit, or names it.
+    const tree = (mutate) => {
+      g('checkout', '-q', '-f', '--detach', core);
+      g('reset', '-q', '--hard', core);
+      g('clean', '-q', '-f', '-d');
+      mutate();
+      g('add', '-A');
+      return g('write-tree');
+    };
+    const on = (parent, treeId, message) => g('commit-tree', treeId, '-p', parent, '-m', message);
+    const webTree = tree(() => put('web/a.ts', 'web 2\n'));
+    const unsigned = on(core, webTree, 'web/ brought to the release by hand');
+    const beyondWeb = on(core, tree(() => { put('web/a.ts', 'web 2\n'); put('notes.md', 'mine\n'); }), signed('a commit that also changes a file outside web/'));
+    const otherWeb = on(core, tree(() => put('web/a.ts', 'web 1, put back\n')), signed('chore: roll back web/'));
+    const usersFirst = on(core, tree(() => put('notes.md', 'mine\n')), 'a commit of the user\'s');
+    const afterUsers = on(usersFirst, tree(() => { put('notes.md', 'mine\n'); put('web/a.ts', 'web 2\n'); }), signed('chore: web/ on top of the user\'s commit'));
+    const onTop = on(web, tree(() => { put('web/a.ts', 'web 2\n'); put('notes.md', 'mine\n'); }), 'a commit of the user\'s after the update');
+    g('checkout', '-q', '-f', 'main');
+    g('clean', '-q', '-f', '-d');
+    const others = [
+      ['a web/ commit with no run trailer', unsigned],
+      ['a signed commit that changes a file outside web/', beyondWeb],
+      ['a signed commit whose web/ is not the target\'s (a rollback\'s)', otherWeb],
+      ['a signed web/ commit made on a commit of the user\'s, not on the one the run recorded', afterUsers],
+      ['a commit of the user\'s on top of the web/ commit', onTop],
+    ];
+    const wrong = others.map(([what, at], i) => [what, retryFrom(3 + i, at)]).filter(([, linked]) => linked !== '');
+    if (wrong.length === 0) pass('any other commit is not taken for the update\'s web/ commit: no trailer, a change outside web/, another web/, another parent, or a commit on top');
+    else fail(`linked when it should not be: ${JSON.stringify(wrong)}`);
+
+    // A run that did record its web/ commit is linked as before.
+    g('update-ref', `refs/backup-pre-update-installed/${first}`, web);
+    if (retryFrom(8, web) === first && retryFrom(9, core) === '') pass('a recorded web/ commit links as before, and only a retry that starts on it');
+    else fail('a recorded web/ commit no longer links the retry that starts on it');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ── 2. Through the CLI: killed while the dashboard starts, then run again ──
+const fb = fixtureBase('co-web-retry-link-');
+const { base, git, tail } = fb;
+try {
+  const fx = createUpstreamFixture(fb);
+  const { inst, installedSha, installedWeb, releaseWeb, cli, head, webAt, diskIs, installService, serviceSupported, reset } = fx;
+  if (!serviceSupported) {
+    pass('killed while the dashboard starts: skipped, no dashboard service on this platform');
+  } else {
+    reset();
+    installService(true);
+    // The web/ commit is made, built and settled; the updater dies starting the
+    // dashboard again, before apply records that commit against its backup.
+    const first = cli(['apply', '--include-web', '--confirm'], { CO_TEST_SVC_START_KILL: '1' });
+    const afterFirst = head();
+    const rec = cli(['recover-web']);
+    const second = cli(['apply', '--include-web', '--confirm']);
+    const r = cli(['rollback', '--include-web', '--confirm']);
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (first.status !== 0 && webAt(afterFirst) === releaseWeb && git(inst, 'rev-parse', `${afterFirst}^:web`) === installedWeb
+      && rec.status === 0 && second.status === 0 && /continues the update backed up in/.test(second.stdout)
+      && r.status === 0 && picked && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb)) {
+      pass('an update killed as it started the dashboard again, recovered and run again: the retry is linked, and rollback goes back to before the first run');
+    } else {
+      fail(`retry after a kill at the dashboard start: first ${first.status}, recover-web ${rec.status}, second ${second.status}, backup ${picked} ${tail(first)} ${tail(second)} ${tail(r)}`);
+    }
+  }
+} catch (err) {
+  fail(`web/ update e2e crashed: ${err.stack || err.message}`);
+}
+
+rmSync(base, { recursive: true, force: true, maxRetries: 3 });

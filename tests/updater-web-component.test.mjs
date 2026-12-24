@@ -1220,6 +1220,30 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       pass('a file written in web/ after its files were listed for the carry, before the swap: the update finishes and the previous tree holding it is kept, not deleted');
     } else fail(`file written before the carry: ${JSON.stringify({ result: beforeCarry.result, warnings: beforeCarry.warnings, runs: runDirs() })}`);
 
+    // The same late write, under install output and declared as the user's
+    // own: output is deleted with its tree, a declared path in it is not. The
+    // file is written as the old tree is renamed away, after both listings.
+    seed();
+    const realRename = fsCjs.renameSync;
+    let lateWrites = 0;
+    fsCjs.renameSync = function (from) {
+      if (String(from) === join(repo, 'web') && lateWrites++ === 0) write('web/node_modules/mine.json', '{"mine":true}\n');
+      return realRename.apply(this, arguments);
+    };
+    syncBuiltinESMExports();
+    let declaredLate;
+    try {
+      declaredLate = await txn({ service: 'running', prepare: (c) => { c.userPaths = () => ['web/node_modules/mine.json']; } });
+    } finally {
+      fsCjs.renameSync = realRename;
+      syncBuiltinESMExports();
+    }
+    if (declaredLate.result.status === 'updated' && lateWrites > 0 && keptHas('previous/node_modules/mine.json')
+      && declaredLate.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w))
+      && read(join(repo, 'web', 'node_modules', '.installed')) === '2.0.0') {
+      pass('a declared file written under web/node_modules after the last listing: the previous tree holding it is kept and named, not deleted with its install output');
+    } else fail(`declared file written late under install output: ${JSON.stringify({ result: declaredLate.result, lateWrites, warnings: declaredLate.warnings, runs: runDirs() })}`);
+
     seed();
     const clean = await txn({ service: 'running', npmFail: 'ci' });
     if (clean.result.status === 'rolled-back' && runDirs().length === 0 && !clean.warnings.some((w) => /Kept/.test(w))) {
@@ -1424,20 +1448,23 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     let during;
     try {
       seed();
+      // Staged after web/ was looked at for the last time: staged any earlier,
+      // the second listing refuses it before the handoff takes index.lock, and
+      // nothing below would be reached.
       during = await txn({
         service: 'running',
-        onStop: () => {
+        prepare: afterSecondListing(() => {
           write('web/staged-meanwhile.ts', 'mine\n');
           git(repo, 'add', 'web/staged-meanwhile.ts');
-        },
+        }),
       });
     } finally {
       fsCjs.rmSync = realRm;
       syncBuiltinESMExports();
     }
-    const linked = namesAtRetry >= 0;
-    if (!linked && refusals === 0) console.log('  (no hard links in the fixture folder: the kept second name is not checked)');
-    else if (during.result.status === 'rolled-back' && refusals >= 2 && namesAtRetry === 1 && !existsSync(lockFile) && secondNames().length === 0
+    // Hard links work here (the probe above), so the handoff must have got as
+    // far as removing index.lock: a run that never did checked nothing.
+    if (during.result.status === 'rolled-back' && refusals >= 2 && namesAtRetry === 1 && !existsSync(lockFile) && secondNames().length === 0
       && repoHead() === v1Sha && git(repo, 'ls-files', '--', 'web/staged-meanwhile.ts') !== '' && webLib.readWebJournal(ctx) === null) {
       pass('an index.lock that could not be removed as the handoff gave up: its second name is kept, and the undo removes both');
     } else fail(`index.lock cleanup failure: ${JSON.stringify({ result: during.result, refusals, namesAtRetry, lock: existsSync(lockFile), names: secondNames() })}`);
