@@ -13,11 +13,12 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { listTree } from '../lib/walk-tree.mjs';
 import { ROOT, NODE } from './helpers.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
@@ -49,7 +50,7 @@ globalThis.fetch = async (url, init) => {
   const cut = room < spec.answer;
   const text = cut ? spec.text.slice(0, Math.floor(spec.text.length * room / spec.answer)) : spec.text;
   return Response.json({
-    candidates: [{ index: 0, finishReason: spec.finishReason ?? (cut ? 'MAX_TOKENS' : 'STOP'), content: { role: 'model', parts: text ? [{ text }] : [] } }],
+    candidates: [{ index: 0, ...(spec.noReason ? {} : { finishReason: spec.finishReason ?? (cut ? 'MAX_TOKENS' : 'STOP') }), content: { role: 'model', parts: text ? [{ text }] : [] } }],
     usageMetadata: { promptTokenCount: 10, thoughtsTokenCount: Math.min(cap, spec.thinking), candidatesTokenCount: Math.min(room, spec.answer), totalTokenCount: 10 + Math.min(cap, spec.thinking + spec.answer) },
   });
 };
@@ -82,7 +83,7 @@ function evaluate(script, reply, cap) {
   });
   const args = script === 'gemini-eval.mjs' ? ['--file', join(dir, 'jd.txt')] : [];
   const run = spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, script), ...args], { cwd: dir, encoding: 'utf8', timeout: 90_000, env });
-  const list = (sub) => (existsSync(join(dir, sub)) ? readdirSync(join(dir, sub), { recursive: true }).map(String) : []);
+  const list = (sub) => (existsSync(join(dir, sub)) ? listTree(join(dir, sub)) : []);
   return {
     run,
     out: run.stdout + run.stderr,
@@ -95,11 +96,14 @@ function evaluate(script, reply, cap) {
 
 for (const script of ['gemini-eval.mjs', 'batch-evaluate-gemini.mjs']) {
   test(`${script}: a 9,000-token report after 3,000 tokens of thinking is saved`, () => {
-    const r = evaluate(script, { thinking: 3000 });
-    assert.equal(r.run.status, 0, describeSpawn(r.run));
-    assert.deepEqual(r.caps, [32768]);
-    assert.equal(r.reports.length, 1, r.out);
-    assert.equal(r.rows.length, 1, r.out);
+    // The second reply names no finishReason: only a reason other than STOP refuses a reply.
+    for (const noReason of [false, true]) {
+      const r = evaluate(script, { thinking: 3000, noReason });
+      assert.equal(r.run.status, 0, describeSpawn(r.run));
+      assert.deepEqual(r.caps, [32768]);
+      assert.equal(r.reports.length, 1, r.out);
+      assert.equal(r.rows.length, 1, r.out);
+    }
   });
 
   test(`${script}: CAREER_OPS_MAX_TOKENS sets the cap, and a cut-off reply names it`, () => {
