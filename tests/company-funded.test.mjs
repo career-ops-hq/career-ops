@@ -87,6 +87,12 @@ try {
     ['Acme in talks to raise up to about $50M', 'Acme'],
     ['Acme in talks to raise up to an estimated $50M', 'Acme'],
     ['Acme in advanced talks to raise wages, but funding remains tight', ''],
+    ['Acme in advanced talks to raise wages. Funding remains tight', ''],
+    ['Acme plans to raise $15. Funding remains tight', ''],
+    ['Acme in talks to raise approx. $50M', 'Acme'],
+    ['Acme in talks to raise U.S. funding', 'Acme'],
+    ['Acme in talks to raise $50,000 from angel investors', 'Acme'],
+    ['Acme plans to raise $50,000 salaries from Monday', ''],
   ];
   for (const [title, expected] of cases) {
     const got = mod.extractCompanyFromFundingTitle(title);
