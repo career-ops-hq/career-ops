@@ -193,21 +193,28 @@ export function refusalScope(status, bodyText) {
   // "openrouter_key_limit", "openrouter_free_tier_per_minute": one limit for all models.
   const ownLimit = String(meta.limit_source ?? '').startsWith('openrouter_');
   if (status === 401 || status === 402) {
-    // The in-flight budget frees up again as soon as running requests end.
-    return meta.provider_name || meta.limit_source === 'openrouter_in_flight_budget' ? 'request' : 'account';
+    // "openrouter_credits" is about the size of one request, and the in-flight budget frees up again
+    // as running requests end. The next posting can still fit.
+    return meta.provider_name || /^openrouter_(?:credits|in_flight_budget)$/.test(meta.limit_source) ? 'request' : 'account';
   }
   if (status === 403) {
     if (ownLimit || (!meta.provider_name && /\blimit exceeded\b/i.test(error?.message))) return 'account';
-    // A content filter or a guardrail declined this posting, or a proxy's page answered.
+    // A content filter or a guardrail declined this posting, a proxy's page answered, or the body was lost.
     const declined = /^(?:content_policy_violation|refusal)$/.test(meta.error_type) || meta.flagged_input !== undefined
       || meta.patterns !== undefined || /^request blocked/i.test(error?.message);
-    return declined || !error ? 'request' : 'model';
+    return declined || /^\s*(?:<|$)/.test(bodyText) ? 'request' : 'model';
   }
   return status === 429 && ownLimit ? 'request' : 'model';
 }
 
 /** The error for a request that OpenRouter answered with an HTTP error status. */
-function requestError(status, bodyText) {
+async function requestError(resp) {
+  const { status } = resp;
+  // The status is known when the body breaks off, and it can be enough to end the run.
+  const bodyText = await resp.text().catch((e) => {
+    if (e.name === 'AbortError') throw e;
+    return '';
+  });
   if (isDailyQuotaExhausted(status, bodyText)) {
     return new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(bodyText).slice(0, 120)})`);
   }
@@ -215,7 +222,7 @@ function requestError(status, bodyText) {
   if (scope !== 'account') return Object.assign(new Error(`HTTP ${status}: ${redactKey(bodyText).slice(0, 120)}`), { scope });
   // OpenRouter's own sentence names the limit and when it resets.
   const reason = redactKey(String(errorIn(bodyText)?.message || bodyText)).slice(0, 240);
-  return new AccountRefusedError(`OpenRouter refused the account or the key (HTTP ${status}: ${reason})`);
+  return new AccountRefusedError(`OpenRouter refused the account or the key (HTTP ${status}${reason && `: ${reason}`})`);
 }
 
 export function validateEvaluationResponse(content) {
@@ -557,7 +564,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
         signal: ctrl.signal,
       });
       if (!resp.ok) {
-        throw requestError(resp.status, await resp.text());
+        throw await requestError(resp);
       }
       const data = await resp.json();
       if (data.error) throw new Error(redactKey(data.error.message));
@@ -624,7 +631,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
           signal: controller.signal,
         });
         if (!resp.ok) {
-          throw requestError(resp.status, await resp.text());
+          throw await requestError(resp);
         }
         data = await resp.json();
       } catch (e) {
@@ -657,12 +664,10 @@ async function callOpenRouter(systemPrompt, userMessage) {
 
       // A refusal that is not about the model never puts it on the blacklist.
       const aboutModel = e.scope !== 'request';
-      const is403 = msg.includes('HTTP 403');
+      const is403 = aboutModel && msg.includes('HTTP 403');
       const isTimeout = msg.startsWith('Timeout');
       const is429 = aboutModel && (msg.includes('HTTP 429') || msg.includes('rate-li') || msg.includes('rate limit') || msg.includes('temporarily rate'));
-      if (is403 && !aboutModel) {
-        console.log(`FAILED (${msg})`);
-      } else if (is403) {
+      if (is403) {
         blacklistedModels.add(model);
         saveBlacklist(blacklistedModels);
         console.log(`SKIP (blacklisted: ${msg})`);
@@ -1372,6 +1377,8 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
 }
 
 // -- PIPELINE --
+// Returns false when the quota or the account ended the run with listings left, so that a script which
+// checks the exit status knows to run it again.
 async function cmdPipeline(ctx, options = {}) {
   // Resolved once, before the pending rows are read, and the same path is used
   // for each completion: readPipeline() and markPipelineDone() each resolved it
@@ -1406,8 +1413,8 @@ async function cmdPipeline(ctx, options = {}) {
     } catch (e) {
       if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
         console.error(`\n🛑 ${e instanceof AccountRefusedError ? '' : 'OpenRouter daily quota exhausted: '}${e.message}`);
-        console.error('Stopping pipeline immediately to avoid wasting requests.');
-        break;
+        console.error('Stopping pipeline immediately to avoid wasting requests. The listings that are left stay pending.');
+        return false;
       }
       console.error(`  Error: ${e.message}`);
     }
@@ -1537,7 +1544,7 @@ if (invokedDirectly) switch (command) {
 
   case 'pipeline':
     const isOneJob = args.includes('--one') || args.includes('-1') || args.includes('--limit=1');
-    await cmdPipeline(ctx, { one: isOneJob });
+    if (await cmdPipeline(ctx, { one: isOneJob }) === false) process.exitCode = 1;
     break;
 
   case 'apply':

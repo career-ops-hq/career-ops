@@ -719,7 +719,7 @@ node openrouter-runner.mjs help              # Show this help
 3. Free API key: https://openrouter.ai
 ```
 
-A free model that refuses access (HTTP 403) or answers three requests in a row with HTTP 429 is written to `data/model-blacklist.json` and skipped from then on. Delete the file to try those models again. A spent budget, missing credit or an unknown key ends the run instead, because every model would give the same answer.
+A free model that refuses access (HTTP 403) or answers three requests in a row with HTTP 429 is written to `data/model-blacklist.json` and skipped from then on. Delete the file to try those models again. A spent budget, missing credit or an unknown key ends the run instead, because every model would give the same answer. `pipeline` then exits with status 1, as it does for the daily quota, and leaves the remaining listings pending.
 
 ### Path B: Fully Local with Ollama (`ollama:eval`)
 

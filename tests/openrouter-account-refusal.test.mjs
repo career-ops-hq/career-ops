@@ -36,10 +36,14 @@ const DECLINED = {
   'a content filter': [403, body(403, 'Blocked', { error_type: 'content_policy_violation', provider_name: 'Acme' })],
   'a guardrail': [403, body(403, 'Request blocked: prompt injection patterns detected', { patterns: ['ignore all previous instructions'] })],
   'a proxy\'s page': [403, '<html><title>Blocked</title></html>'],
+  'a body that breaks off': [403, null],
 };
 const PER_MINUTE = [429, body(429, 'Rate limit exceeded: free-models-per-min. ', { limit_source: 'openrouter_free_tier_per_minute', provider_name: null })];
 const UPSTREAM = [429, body(429, 'Provider returned error', { limit_source: 'upstream_provider_shared_pool', provider_name: 'Acme' })];
 const REGION = [403, body(403, 'This model is not available in your region.')];
+const TOO_BIG = [402, body(402, 'This request would exceed your available credits.', { reason: 'weight_exceeds_budget', limit_source: 'openrouter_credits' })];
+
+const brokenBody = () => new ReadableStream({ pull: (controller) => controller.error(new TypeError('terminated')) });
 
 let loads = 0;
 /**
@@ -48,8 +52,10 @@ let loads = 0;
  */
 async function withRunner(use, { listed, pinned } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'co-or-account-'));
-  const names = ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_MODEL', 'OPENROUTER_API_KEY'];
-  const before = names.map((name) => process.env[name]);
+  // Settings of the developer's own shell, a privacy file among them, change what is sent.
+  const isSetting = (name) => /^(?:CAREER_OPS_|OPENROUTER_|PRIVACY_)/i.test(name);
+  const clearSettings = () => Object.keys(process.env).filter(isSetting).forEach((name) => delete process.env[name]);
+  const before = Object.entries(process.env).filter(([name]) => isSetting(name));
   const { fetch, setTimeout } = globalThis;
   const file = join(dir, 'data', 'model-blacklist.json');
   try {
@@ -57,7 +63,7 @@ async function withRunner(use, { listed, pinned } = {}) {
       mkdirSync(join(dir, 'data'));
       writeFileSync(file, JSON.stringify(listed));
     }
-    for (const name of names) delete process.env[name];
+    clearSettings();
     Object.assign(process.env, { CAREER_OPS_ROOT: dir, OPENROUTER_API_KEY: 'test-key', ...(pinned && { CAREER_OPS_MODEL: pinned }) });
     const asked = [];
     const answers = {};
@@ -68,7 +74,7 @@ async function withRunner(use, { listed, pinned } = {}) {
       const { model } = JSON.parse(init.body);
       asked.push(model);
       const [status, text] = answers[model]?.shift() ?? [200];
-      return status === 200 ? Response.json({ choices: [{ message: { content: `answer from ${model}` }, finish_reason: 'stop' }] }) : new Response(text, { status });
+      return status === 200 ? Response.json({ choices: [{ message: { content: `answer from ${model}` }, finish_reason: 'stop' }] }) : new Response(text ?? brokenBody(), { status });
     };
     const runner = await import(`${pathToFileURL(join(ROOT, 'openrouter-runner.mjs')).href}?account=${loads++}`);
     await use({
@@ -78,7 +84,8 @@ async function withRunner(use, { listed, pinned } = {}) {
     });
   } finally {
     Object.assign(globalThis, { fetch, setTimeout });
-    names.forEach((name, i) => { if (before[i] === undefined) delete process.env[name]; else process.env[name] = before[i]; });
+    clearSettings();
+    Object.assign(process.env, Object.fromEntries(before));
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
@@ -101,8 +108,14 @@ for (const [name, answer] of Object.entries(ACCOUNT)) {
 
 test('a pinned model reports the account the same way', async () => {
   await withRunner(async ({ answers, call }) => {
-    answers['acme/paid'] = [ACCOUNT['the credit is gone']];
+    answers['acme/paid'] = [ACCOUNT['the credit is gone'], [401, null], TOO_BIG];
     assert.equal((await call()).name, 'AccountRefusedError');
+    // The status says enough when the body breaks off.
+    const lost = await call();
+    assert.equal(lost.name, 'AccountRefusedError', String(lost));
+    assert.match(lost.message, /\(HTTP 401\)$/);
+    // One request that costs more than the balance allows says nothing about the next, smaller one.
+    assert.equal((await call()).name, 'Error');
   }, { pinned: 'acme/paid' });
 });
 
@@ -130,6 +143,13 @@ test('the limit on all free models is not counted against a model, a provider\'s
     for (let i = 0; i < 3; i++) await call();
     assert.deepEqual(saved(), [MODELS[0]]);
   });
+  // Three in a row: a declined posting in between starts the count again.
+  await withRunner(async ({ answers, call, saved }) => {
+    answers[MODELS[0]] = [UPSTREAM, UPSTREAM, DECLINED.moderation, UPSTREAM];
+    Object.assign(answers, { [MODELS[1]]: Array(4).fill(PER_MINUTE), [MODELS[2]]: Array(4).fill(PER_MINUTE) });
+    for (let i = 0; i < 4; i++) await call();
+    assert.deepEqual(saved(), []);
+  });
 });
 
 test('a 403 about the model itself still blacklists it', async () => {
@@ -148,7 +168,7 @@ test('when every model is on the list, the error names the file', async () => {
   }, { listed: MODELS });
 });
 
-test('the pipeline stops at the first posting, and evaluate exits 1 without a stack trace', () => {
+test('the pipeline stops at the first posting and exits 1, and so does evaluate, without a stack trace', () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-or-account-cli-'));
   try {
     mkdirSync(join(dir, 'data'));
@@ -165,7 +185,7 @@ test('the pipeline stops at the first posting, and evaluate exits 1 without a st
         if (String(url).endsWith('/chat/completions')) return new Response(${JSON.stringify(ACCOUNT['the key is unknown'][1])}, { status: 401 });
         return new Response(${JSON.stringify(posting)}, { headers: { 'content-type': 'text/html; charset=utf-8' } });
       };`);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CAREER_OPS_|OPENROUTER_|DOTENV_|NODE_OPTIONS$)/i.test(key)));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CAREER_OPS_|OPENROUTER_|PRIVACY_|DOTENV_|NODE_OPTIONS$)/i.test(key)));
     Object.assign(env, { CAREER_OPS_ROOT: dir, OPENROUTER_API_KEY: 'test-key', CAREER_OPS_NO_PLAYWRIGHT: '1', DOTENV_CONFIG_QUIET: 'true' });
     const cli = (...args) => {
       const run = spawnSync(NODE, ['--import', pathToFileURL(preload).href, join(ROOT, 'openrouter-runner.mjs'), ...args], { cwd: dir, encoding: 'utf8', timeout: 60_000, env });
@@ -175,6 +195,8 @@ test('the pipeline stops at the first posting, and evaluate exits 1 without a st
     assert.equal(pipeline.out.split('[model]').length - 1, 1, pipeline.out);
     assert.match(pipeline.out, /OpenRouter refused the account or the key \(HTTP 401: User not found\.\)/);
     assert.match(pipeline.out, /Stopping pipeline/);
+    assert.doesNotMatch(pipeline.out, /finished/);
+    assert.equal(pipeline.run.status, 1, describeSpawn(pipeline.run));
     assert.equal(readFileSync(join(dir, 'data', 'pipeline.md'), 'utf8').split('- [ ]').length - 1, 3, 'the postings stay pending');
 
     const one = cli('evaluate', posting);
