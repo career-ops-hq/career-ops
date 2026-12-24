@@ -30,8 +30,8 @@
  * An invite in which the employer also says no to a call ("we cannot set up a
  * phone screen with you") stays an invite, because an interview may still stand,
  * but `refusedCall` holds that sentence as a warning. --apply then needs --id,
- * and no clarification draft is made. An email that also gives another time, a booking
- * link or a meeting link gets no warning.
+ * and no clarification draft is made. An email whose own text has another
+ * interview time, a booking link or a meeting link gets no warning.
  *
  * Run: node invite-match.mjs < invite.txt          (JSON to stdout)
  *      node invite-match.mjs --file invite.txt
@@ -1400,6 +1400,24 @@ export function buildClarificationDraft(analysis, text, options = {}) {
 }
 
 /**
+ * Whether an email that says no to a call has another interview on: a booking or
+ * meeting link in the new message (a quoted email keeps the old one), or a time
+ * outside every refusal. Next to a refused time, any other time is the new one.
+ * Otherwise it must be about an interview: "the role was filled on 8 January at
+ * 15:00" is not.
+ */
+function stillInvites({ refused, rest }, { bookingLink, meetingLink }) {
+  // A link counts in the refusing sentence too: "we cannot book it for you, please use <link>".
+  const links = [rest, ...refused].join(' ');
+  if ([bookingLink, meetingLink].some(link => link && links.includes(link))) return true;
+  const refusedTimes = refused.map(clause => formatWallTime(parseProposedTime(clause))).filter(Boolean);
+  const time = refusedTimes.length
+    ? formatWallTime(parseProposedTime(rest))
+    : inviteEvidence({ subject: 'Interview', text: rest }).when;
+  return Boolean(time) && !refusedTimes.includes(time);
+}
+
+/**
  * End-to-end: parse invite text, load the tracker, return ranked candidates
  * plus the signals that were extracted (so the caller/CLI can show what was
  * understood from the email, not just the result).
@@ -1448,13 +1466,8 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // the evidence pass, so a promoted invite still gets length-not-stated.
   const constraints = extractConstraints(text, { classification });
   const result = { signals, classification, matchedPhrases, phraseStrength, candidates, constraints };
-  // A booking link, a meeting link or a time is a live interview of its own, but
-  // not the time that is refused: "we cannot hold the interview on 12 January at 10:00".
-  const no = classification === 'invite' && !evidence.bookingLink && !evidence.meetingLink ? findRefusedCall(text) : null;
-  const refusedTime = no ? formatWallTime(parseProposedTime(no.sentence)) : '';
-  const otherTime = no ? formatWallTime(parseProposedTime(no.rest)) : '';
-  const live = evidence.when && (evidence.when !== refusedTime || (otherTime && otherTime !== refusedTime));
-  const refusedCall = no && !live ? no.shown : null;
+  const no = classification === 'invite' ? findRefusedCall(body) : null;
+  const refusedCall = no && !stillInvites(no, evidence) ? no.shown : null;
   // Additive (#6092): appended last so every existing key keeps its position.
   // null unless the text is an invite and the draft was not suppressed.
   let clarificationDraft = null;

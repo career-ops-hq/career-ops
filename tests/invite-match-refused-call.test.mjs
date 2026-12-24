@@ -50,7 +50,7 @@ for (const text of [
   'We cannot set up a phone screen with you, as the role was filled before we reached your application.',
   'We will not be scheduling interviews over the coming months.',
   'Thank you for applying, but it is not possible to schedule a phone screen with you.',
-]) check(`says no: ${text.replace('\n', ' / ')}`, refusedCallSentence(`Hi Sam,\n\n${text}\n\nThanks,\nJordan`) === text.replace('\n', ' ').replace('\u2019', "'"), refusedCallSentence(`Hi Sam,\n\n${text}`));
+]) check(`says no: ${text.replaceAll('\n', ' / ')}`, refusedCallSentence(`Hi Sam,\n\n${text}\n\nThanks,\nJordan`) === text.replaceAll('\n', ' ').replaceAll('\u2019', "'"), refusedCallSentence(`Hi Sam,\n\n${text}`));
 
 for (const text of [
   'We would like to invite you to an interview.',
@@ -77,6 +77,7 @@ for (const text of [
   "We can't schedule the interview for Tuesday, so please send me your availability.",
   'Sorry we were not able to schedule an interview sooner.',
   "We can't schedule your interview yet.",
+  'We are not yet able to set up a phone screen with you.',
   '-----Original Message-----\nI cannot schedule a call this month, sorry. We cannot schedule an interview.',
   'On Tue, 5 Jan 2027, Sam Taylor wrote:\nI cannot schedule a call.',
   '> We cannot schedule an interview with you.',
@@ -108,6 +109,19 @@ const analyze = (text) => analyzeInvite(text, [], { });
   check('a new time beside a refused one is a live interview', analyze(`${subject}We cannot hold the interview on ${day}. Can we do ${later} instead?`).refusedCall === null);
   check('... also on a "When:" line', analyze(`${subject}We cannot hold the interview on ${day}.\nWhen: ${later}`).refusedCall === null);
   check('a "When:" line with the refused time is no new time', analyze(`${subject}We cannot hold the interview on ${day}.\nWhen: ${day}`).refusedCall !== null);
+  check('... also in the refusing sentence', analyze(`${subject}We cannot hold the interview on ${day}, but can meet on ${later}.`).refusedCall === null);
+  check('two refused times are no new time', analyze(`${subject}We cannot hold the interview on ${day}. We cannot hold the interview on ${later}.`).refusedCall !== null);
+  check('a time about something else is no interview', analyze(`${subject}We cannot set up a phone screen. The role was filled on ${day}.`).refusedCall !== null);
+  check("the subject's time is no new time", analyze(`Subject: Re: Invitation to interview on ${day}\n\nWe cannot set up a phone screen.`).refusedCall !== null);
+  const link = 'https://calendly.com/acme/interview';
+  check('a booking link in the new message is a live interview', analyze(`${subject}We cannot set up a phone screen, but you can book an interview here: ${link}`).refusedCall === null);
+  check('... also in the refusing sentence', analyze(`${subject}We are not able to book your interview for you, please pick a time at ${link}`).refusedCall === null);
+  check('... also with an HTML-escaped query', analyze(`${subject}We cannot offer an onsite interview, please book a video interview: ${link}?month=2027-01&amp;name=Sam`).refusedCall === null);
+  check('a cancelled time after "so" is no new time', analyze(`${subject}We cannot hold your interview, so the call on ${day} is cancelled.`).refusedCall !== null);
+  for (const [name, old] of [['>', `On Mon, 4 Jan 2027, Jordan wrote:\n> Book your interview here: ${link}`],
+    ['Original Message', `-----Original Message-----\nBook your interview here: ${link}`], ['time', `On Mon, 4 Jan 2027, Jordan wrote:\n> Your interview is on ${day}.`]]) {
+    check(`the quoted invitation is no live interview (${name})`, analyze(`${subject}We cannot set up a phone screen with you.\n\n${old}`).refusedCall !== null);
+  }
   check('a Date: header is no new time', analyze(`From: Jordan Reyes <jordan@acme.example>\nDate: ${later}\n${subject}We cannot hold the interview on ${day} because the role was filled.`).refusedCall !== null);
   check('another time is a live interview', analyze(`${subject}We cannot set up a phone screen. Your interview is on ${later}.`).refusedCall === null);
 }
