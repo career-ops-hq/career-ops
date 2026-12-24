@@ -8,10 +8,7 @@
 /** Working hours per year used to annualize hourly pay (40 h x 52 weeks). */
 export const HOURS_PER_YEAR = 2080;
 
-/**
- * Minimum fit score for "fit yes". Mirrors rescore.mjs WEIGHTS.APPLY_BAR and
- * shortlist.mjs DEFAULT_MIN_FIT (the PURSUE cutoff).
- */
+/** Minimum fit score for "fit yes". */
 export const FIT_THRESHOLD = 3.5;
 
 /**
