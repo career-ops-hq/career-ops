@@ -23,14 +23,13 @@ function tempRoot(prefix) {
 }
 
 test("pipeline input keeps the stored steps when omitted and clears them on null", () => {
-  const base = { verify: true, searchQueries: false, detectReposts: false, liveness: false, archivePostings: false, refresh: false };
+  const base = { verify: true, detectReposts: false, liveness: false, archivePostings: false, refresh: false };
   assert.equal(cleanPipeline(undefined, base), base);
   assert.equal(cleanPipeline(null, base), undefined);
   assert.throws(() => cleanPipeline([], base), /Invalid pipeline steps/);
   assert.throws(() => cleanPipeline({ score: { model: "a b" } }), /Invalid scoring model/);
   assert.deepEqual(cleanPipeline({ verify: true, verifyx: true, score: { model: "claude-haiku-5-5", limit: 9999, livenessGate: true } }), {
     verify: true,
-    searchQueries: false,
     detectReposts: true,
     liveness: false,
     archivePostings: false,
@@ -41,9 +40,9 @@ test("pipeline input keeps the stored steps when omitted and clears them on null
 });
 
 test("scan flags reach scan.mjs and leave the full-board scan alone", () => {
-  const pipeline = cleanPipeline({ verify: true, searchQueries: true });
+  const pipeline = cleanPipeline({ verify: true });
   assert.deepEqual(buildScanCommand({ engine: "portals", filters: { sinceDays: 3 }, pipeline }).args,
-    ["--since", "3", "--quiet", "--verify", "--search-queries"]);
+    ["--since", "3", "--quiet", "--verify"]);
   assert.equal(buildScanCommand({ engine: "full", filters: {}, pipeline }).args.includes("--verify"), false);
 });
 
@@ -58,21 +57,47 @@ test("follow-up steps run in pipeline order with their flags", () => {
       score: { model: "claude-haiku-5-5", limit: 40, livenessGate: true, resumePaused: true },
     });
     const steps = postScanSteps({ pipeline }, codeRoot);
-    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "scoring", "paused rows", "archive", "refresh", "refresh", "refresh", "refresh"]);
-    assert.deepEqual(steps[2].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--liveness-gate"]);
-    assert.equal(steps[3].args.at(-1), "--resume-paused");
+    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "batch input", "scoring", "paused rows", "archive"]);
+    assert.deepEqual(steps[3].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--liveness-gate"]);
+    assert.equal(steps[4].args.at(-1), "--resume-paused");
     assert.deepEqual(steps.filter((step) => step.scanLock).map((step) => step.name), ["liveness"]);
     assert.deepEqual(steps[1].args.slice(-2), ["--uncertain-ok", "--expired-ok"]);
     assert.deepEqual(steps.find((step) => step.name === "archive").args, ["archive-posting.mjs", "--pipeline", "--failures-ok"]);
-    assert.deepEqual(steps.filter((step) => !step.optional).map((step) => step.name), ["scoring", "refresh", "refresh", "refresh", "refresh"]);
+    assert.deepEqual(steps.filter((step) => !step.optional).map((step) => step.name), ["batch input", "scoring"]);
 
     fs.mkdirSync(path.join(codeRoot, "batch"));
     fs.writeFileSync(path.join(codeRoot, "batch", "pipeline-to-batch-input.mjs"), "", "utf8");
-    assert.deepEqual(postScanSteps({ pipeline }, codeRoot).slice(2, 4).map((step) => step.name), ["batch input", "scoring"]);
+    assert.deepEqual(steps[2].args, ["sync-batch-input.mjs"]);
+    assert.deepEqual(postScanSteps({ pipeline }, codeRoot)[2].args, ["batch/pipeline-to-batch-input.mjs"]);
+
+    const refreshScripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"];
+    for (const script of refreshScripts) fs.writeFileSync(path.join(codeRoot, script), "", "utf8");
+    const refresh = postScanSteps({ pipeline }, codeRoot).filter((step) => step.name === "refresh");
+    assert.deepEqual(refresh.map((step) => step.args[0]), refreshScripts);
+    assert.equal(refresh.every((step) => !step.optional), true);
     assert.deepEqual(postScanSteps({}, codeRoot), []);
   } finally {
     fs.rmSync(codeRoot, { recursive: true, force: true });
   }
+});
+
+test("with every option on, the scan flags and step scripts exist in this repository", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../../..");
+  const pipeline = cleanPipeline({
+    verify: true,
+    searchQueries: true,
+    detectReposts: true,
+    liveness: true,
+    archivePostings: true,
+    refresh: true,
+    score: { livenessGate: true, resumePaused: true },
+  });
+  const steps = postScanSteps({ pipeline }, repoRoot);
+  assert.deepEqual([...new Set(steps.map((step) => step.name))], ["reposts", "liveness", "batch input", "scoring", "paused rows", "archive", "refresh"]);
+  assert.deepEqual(steps.map((step) => step.args[0]).filter((script) => !fs.existsSync(path.join(repoRoot, script))), []);
+  const scanSource = fs.readFileSync(path.join(repoRoot, "scan.mjs"), "utf8");
+  const scanFlags = buildScanCommand({ engine: "portals", filters: {}, pipeline }).args.filter((arg) => arg.startsWith("--"));
+  assert.deepEqual(scanFlags.filter((flag) => !scanSource.includes(`'${flag}'`)), []);
 });
 
 test("a job runs its steps after a good scan, skips past optional failures and stops at a required one", () => {
