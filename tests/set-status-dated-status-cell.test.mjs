@@ -286,3 +286,11 @@ test('a slash between Applied and its date keeps that date', t => {
   const ledger = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8').trim().split('\n').at(-1).split('\t');
   assert.equal(ledger[1], '2026-12-05');
 });
+
+test('an alias with its accent typed apart keeps the date written after it', t => {
+  const f = fixture(t, 'Applied 2026-12-05, postulé 2026-12-05'.normalize('NFD'));
+  const r = setStatus(f, ['--row', '42', 'Applied']);
+  assert.equal(r.status, 0, describeSpawn(r));
+  const ledger = readFileSync(join(f.dir, 'data', 'status-log.tsv'), 'utf-8').trim().split('\n').at(-1).split('\t');
+  assert.equal(ledger[1], '2026-12-05');
+});
