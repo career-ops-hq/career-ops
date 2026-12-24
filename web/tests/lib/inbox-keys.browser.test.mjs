@@ -98,10 +98,11 @@ test("x on the last row keeps the cursor row in view", { skip: liveServerSkip("I
   const pipeline = path.join(root, "data/pipeline.md");
   const original = fs.readFileSync(pipeline, "utf8");
   const rows = Array.from({ length: 8 }, (_, i) => `- [ ] https://example.com/last-row-${i} | Fixture Row ${i} | Engineer`);
+  t.after(() => fs.writeFileSync(pipeline, original));
   fs.writeFileSync(pipeline, `## Pending\n\n${rows.join("\n")}\n`);
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel: "chrome", headless: true });
-  t.after(async () => { fs.writeFileSync(pipeline, original); await browser.close(); });
+  t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 400 } });
   await page.goto(`${origin.origin}/pipeline`);
   const items = page.locator("li").filter({ hasText: "Fixture Row" });
