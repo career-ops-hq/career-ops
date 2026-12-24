@@ -73,7 +73,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = __dirname;
 
 export function createReexecMarker() {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-reexec-')));
+  const projectTmp = process.env.CAREER_OPS_TMP || join(__dirname, 'target', 'tmp');
+  mkdirSync(projectTmp, { recursive: true });
+  const directory = realpathSync(mkdtempSync(join(projectTmp, 'career-ops-reexec-')));
   const path = join(directory, 'marker');
   const token = randomBytes(32).toString('hex');
   writeFileSync(path, token, { encoding: 'utf8', mode: 0o600 });
