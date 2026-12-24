@@ -39,6 +39,10 @@ test('an "or equivalent" that belongs to something else leaves the bar hard', ()
     '5+ years of experience\n- High school diploma or equivalent',
     '5+ years of experience, CPA or equivalent',
     '5+ years of experience and fluent English or equivalent',
+    '5+ years of experience, including 6 months of experience or equivalent',
+    '5+ years of experience in finance and a CPA or equivalent',
+    '5+ years of experience in finance, plus an MBA or equivalent',
+    '5+ years of experience in finance with a CPA or equivalent',
   ]) assert.deepEqual(bar(text), hard, text);
 });
 

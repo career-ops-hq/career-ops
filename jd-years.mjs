@@ -194,8 +194,9 @@ const EQUIVALENT_COMBINATION = /\bequivalent combination\b|\bor (?:an? )?equival
 // "Bachelor's degree or equivalent, 5+ years" stays a hard bar.
 const EQUIVALENT_TAIL = /^((?:[^.;:()]{0,60}?\bexp(?:erience)?\b)?[^,.;:()]{0,60}?)[,(]?\s*\bor\s+(?:an?\s+|the\s+)?equivalent(?:\s+(?:(?:work|professional|practical|industry|relevant|related)\s+){0,2}(?:experience|education|training|qualifications?))?\s*(?:[.,;:)]|$)/i;
 // Something else named in between owns the tail: a second requirement ("5+ years
-// of experience and fluent English or equivalent") or another figure's years.
-const TAIL_OF_ANOTHER = /(?:^|\bexp(?:erience)?\b)\s*(?:and|plus|with|[&+])\s|\b(?:years?|yrs?)\b/i;
+// of experience and fluent English or equivalent", "... in finance and a CPA or
+// equivalent") or another figure's years or months ("including 6 months of ...").
+const TAIL_OF_ANOTHER = /(?:^|\bexp(?:erience)?\b)\s*(?:and|plus|with|[&+])\s|\s(?:and|plus|with|[&+])\s+an?\s|\b(?:years?|yrs?|months?|mos?)\b/i;
 
 /** @param {string} trail The sentence after the figure and its unit. */
 function offersEquivalent(trail) {
