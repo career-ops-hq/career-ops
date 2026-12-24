@@ -389,7 +389,9 @@ export function executeJob(root, job, options = {}) {
               attempt,
               rolesFound,
               durationMs: Date.now() - startedAt,
-              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.${
+                parsed.reportError ? ` The digest was not written: ${parsed.reportError}` : ""
+              }`,
             };
           }
           if (parsed?.stoppedEarly === true) {

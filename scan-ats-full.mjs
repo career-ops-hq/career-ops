@@ -3231,6 +3231,7 @@ async function main() {
 
   // Persist (unless dry-run, or nothing to save).
   let saved = false;
+  let reportError = null;
   if (offers.length && !opts.dryRun) {
     await appendToPipeline(offers);
     await appendToScanHistory(offers, date);
@@ -3256,6 +3257,7 @@ async function main() {
         writeFileAtomic(mdFile, digest);
         log(`Markdown digest saved to ${mdFile}`);
       } catch (err) {
+        reportError = err.message;
         console.error(`⚠️  Could not write markdown digest: ${err.message}`);
       }
     }
@@ -3277,6 +3279,7 @@ async function main() {
       date,
       sources: opts.ats,
       resumed: Boolean(checkpoint),
+      ...(reportError ? { reportError } : {}),
       sinceDays: opts.sinceDays,
       companiesAvailable: totalCompaniesAvailable,
       companiesScanned: totalCompaniesScanned,

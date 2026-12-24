@@ -95,3 +95,17 @@ test("each job writes its digest to its own directory", () => {
   const args = buildScanCommand({ id: JOB_ID, engine: "full", filters: {}, fullScan: { report: true } }, root).args;
   assert.equal(args[args.indexOf("--md-out") + 1], path.join(root, "reverse-ats-digests", JOB_ID));
 });
+
+test("a digest the sweep could not write is named in the scheduled result", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-fullscan-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive:\n    - Platform\n", "utf8");
+    const result = executeJob(temp, { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC", fullScan: { report: true } }, {
+      spawnFn: () => ({ status: 0, stdout: JSON.stringify({ postingsKept: 2, reportError: "EEXIST: file already exists" }), stderr: "" }),
+    });
+    assert.equal(result.state, "success");
+    assert.match(result.message, /2 matching roles.*digest was not written: EEXIST/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
