@@ -4,7 +4,7 @@ import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
 import { isSubmitControl, snapshotLabel } from "./submit-guard.mjs";
-import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, stillHeld, takeDrive, takeLateStops, type DriveRun } from "./drive-action.mjs";
+import { endDrive, executeAction, factsOf, listedFieldLabel, snapshotChoiceLine, stillHeld, takeDrive, takeLateStops, type DriveRun, type FrameWatch } from "./drive-action.mjs";
 import { listedDriveClick, listedDriveText } from "./blank-unknown.mjs";
 import { driveGoalText } from "./drive-goal.mjs";
 import type { DriveStep } from "./issue";
@@ -36,7 +36,7 @@ export type { DriveStep };
 // apply.handoff_hosts); the drive stopped there and its window is closed.
 // held: the page was still trying to submit when the drive ended, or could not be
 // read, so it is blocked. unblockable: it could not be blocked, so the drive stopped.
-export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string }; held?: boolean; unblockable?: boolean };
+export type DriveResult = { reached: boolean; turns: number; reason: string; steps: DriveStep[]; unsupported?: { vendor: string; label: string; postingUrl: string }; held?: boolean; unblockable?: boolean; /** Another fill or drive has started on the page since. */ takenOver?: () => boolean };
 
 /** Controls tagged per turn. The planner reads every one of them. */
 const MAX_REFS = 70;
@@ -202,6 +202,7 @@ export async function driveSession(page: Page, ...rest: DriveArgs): Promise<Driv
     rest[3](s);
   }
   if (run.held) result.held = true;
+  result.takenOver = () => run.ended;
   // Checked once here, after every way out of the loop and after the cleanup: a
   // drive that lost the page has no result to finalize, whatever it last saw.
   return run.ended ? { ...result, reached: false, reason: "ended" } : result;
@@ -222,6 +223,7 @@ async function driveLoop(
   budget = 10,
   answers?: { label: string; value: string }[],
   refused?: () => Promise<{ vendor: string; label: string; postingUrl: string } | null>,
+  watch?: FrameWatch,
 ): Promise<DriveResult> {
   const steps: DriveStep[] = [];
   // A page on a refused host is never driven: checked before the first step,
@@ -349,10 +351,12 @@ Reply ONE action JSON.`;
     if (goal === "full" && act.action === "click" && (control?.kind === "radio" || control?.kind === "checkbox")) {
       act.ensureChecked = true;
     }
+    if (watch && act.ref) watch.pressed = act.action === "click" && (control?.kind === "button" || control?.kind === "link");
     if (run.ended) return ended(turn - 1);
     const acting = executeAction(page, frame, act, snap.actionable);
     run.acting = acting;
     const { detail, note, refusal } = await acting;
+    if (watch && refusal) watch.pressed = false;
     await page.waitForTimeout(700);
     const s: DriveStep = { turn, action: act.action, detail, thumb: await shot(), note: note || undefined, refusal };
     steps.push(s);

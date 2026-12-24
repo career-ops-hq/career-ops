@@ -22,12 +22,13 @@
 //
 // Run (from web/):  node --test tests/lib/apply-drive.test.mjs
 
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { endDrive, executeAction, factsOf, handOver, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops } from "../../src/lib/apply/drive-action.mjs";
+import { endDrive, executeAction, factsOf, handOver, listedFieldLabel, releaseSubmitBlock, snapshotChoiceLine, takeDrive, takeLateStops, watchFrame } from "../../src/lib/apply/drive-action.mjs";
 import { isSubmitControl, snapshotLabel } from "../../src/lib/apply/submit-guard.mjs";
 
 // ── The fake page ──
@@ -1243,6 +1244,85 @@ test("driveSession lifts the submit block on every way out", () => {
   assert.match(DRIVE_CODE, /if \(run\.ended\) return ended\(turn - 1\);\s*const acting = executeAction\(/);
   const session = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/lib/apply/session.ts"), "utf8");
   assert.match(session, /await handOver\(s\.page, async \(\) => \{\s*try \{\s*const cdp[\s\S]*?bringToFront\(\)\.catch\(\(\) => \{\}\);\s*\}\);/, "the human gets the page only once the drive is off it");
+});
+
+test("the watcher tells a page that moved from one that only changed its address", () => {
+  const FORM = "https://jobs.example.test/form";
+  /** Plays the browser's events in its order: the request, its answer, the new address. */
+  const play = (steps, start = FORM) => {
+    const page = new EventEmitter();
+    let url = start;
+    const frame = { url: () => url };
+    page.mainFrame = () => frame;
+    const watch = watchFrame(page);
+    const events = page.eventNames();
+    steps({
+      watch,
+      request(from = null) {
+        const request = { answer: null, isNavigationRequest: () => true, frame: () => frame, redirectedFrom: () => from, existingResponse: () => request.answer };
+        page.emit("request", request);
+        return request;
+      },
+      fail: (request) => page.emit("requestfailed", request),
+      lands(next) {
+        url = next;
+        page.emit("framenavigated", frame);
+      },
+      emit: (name) => page.emit(name, name === "framedetached" ? frame : page),
+    });
+    watch.stop();
+    assert.equal(events.reduce((left, name) => left + page.listenerCount(name), 0), 0, "stop() leaves no listener");
+    return [watch.replaced, watch.moved];
+  };
+  const answered = (request) => { request.answer = {}; };
+  /** [what happens, new document, moved, how, where it starts] */
+  const CASES = [
+    ["reloads itself, or posts back to its own address", true, true, ({ request, lands }) => { answered(request()); lands(FORM); }],
+    ["changes only its fragment or query", false, false, ({ lands }) => { lands(`${FORM}#a`); lands(`${FORM}?step=2`); }],
+    ["changes its path without a new document", false, true, ({ lands }) => lands("https://jobs.example.test/thanks")],
+    ["cancels a load, then changes its fragment", false, false, ({ request, fail, lands }) => { fail(request()); lands(`${FORM}#a`); }],
+    ["starts a download, then changes its fragment", false, false, ({ request, fail, lands }) => { const file = request(); answered(file); fail(file); lands(`${FORM}#a`); }],
+    ["changes its fragment while a page still loads", false, false, ({ request, lands }) => { request(); lands(`${FORM}#a`); }],
+    ["changes its fragment, and then the page comes", true, true, ({ request, lands }) => { const next = request(); lands(`${FORM}#a`); answered(next); lands(FORM); }],
+    ["lands on an error page", true, true, ({ request, fail, lands }) => { fail(request()); lands("chrome-error://chromewebdata/"); }],
+    ["goes blank, without a request", true, true, ({ lands }) => lands("about:blank")],
+    ["is a frame with its form in srcdoc, and gets a new one", true, true, ({ lands }) => lands("about:srcdoc"), "about:srcdoc"],
+    ["is such a frame and changes its fragment", false, false, ({ lands }) => lands("about:srcdoc#a"), "about:srcdoc"],
+    ["is closed", true, true, ({ emit }) => emit("close")],
+    ["loses its frame", true, true, ({ emit }) => emit("framedetached")],
+    ["opens the page that the AI's press asked for", true, false, ({ watch, request, lands }) => { watch.pressed = true; answered(request()); lands("https://jobs.example.test/2"); }],
+    ["opens it only after the AI typed again", true, false, ({ watch, request, lands }) => {
+      watch.pressed = true;
+      const next = request();
+      lands(`${FORM}#loading`);
+      watch.pressed = false;
+      answered(next);
+      lands("https://jobs.example.test/2");
+    }],
+    ["opens it by way of a redirect", true, false, ({ watch, request, lands }) => {
+      watch.pressed = true;
+      const first = request();
+      watch.pressed = false;
+      answered(first);
+      answered(request(first));
+      lands("https://jobs.example.test/2");
+    }],
+    ["moves by itself after the AI pressed a download", false, true, ({ watch, request, fail, lands }) => {
+      watch.pressed = true;
+      const file = request();
+      watch.pressed = false;
+      fail(file);
+      lands("https://jobs.example.test/thanks");
+    }],
+    ["moves by itself while the AI's next page loads", true, true, ({ watch, request, lands }) => {
+      watch.pressed = true;
+      request();
+      watch.pressed = false;
+      answered(request());
+      lands("https://jobs.example.test/thanks");
+    }],
+  ];
+  for (const [name, replaced, moved, how, start] of CASES) assert.deepEqual(play(how, start), [replaced, moved], `a page that ${name}`);
 });
 
 test("drive.ts does nothing to an element itself", () => {

@@ -27,8 +27,8 @@ const { POST } = await import("../../src/app/api/apply/fill/route.ts");
 const { POST: drivePost } = await import("../../src/app/api/apply/drive/route.ts");
 
 // A stand-in for the planner CLI: it types each listed answer into the field of that
-// name, one per turn, and then says it is done, or stuck when there is no such field. No
-// model runs.
+// name, one per turn, and then says it is done. With no such field it presses Next, or is
+// stuck when there is no Next. No model runs.
 const bin = join(root, "bin");
 mkdirSync(bin);
 writeFileSync(join(bin, "claude"), `#!${process.execPath}
@@ -39,9 +39,11 @@ const prompt = args[again < 0 ? args.indexOf("-p") + 1 : again + 2] || "";
 const memory = ${JSON.stringify(join(bin, "turns-"))} + id;
 const todo = again < 0 ? [...prompt.matchAll(/^- "(.+?)": (.+)$/gm)].map((m) => [m[1], m[2]]) : JSON.parse(readFileSync(memory, "utf8"));
 const next = todo.shift();
+const find = (name) => [...prompt.matchAll(/^\\[(.+?)\\] \\S+ "(.+?)"/gm)].find((m) => m[2] === name)?.[1];
+const ref = next && find(next[0]), onward = next && !ref && find("Next");
+if (onward) todo.unshift(next);
 writeFileSync(memory, JSON.stringify(todo));
-const ref = next && [...prompt.matchAll(/^\\[(.+?)\\] \\S+ "(.+?)"/gm)].find((m) => m[2] === next[0])?.[1];
-const act = ref ? { action: "type", ref, text: next[1] } : { action: next ? "stuck" : "done" };
+const act = ref ? { action: "type", ref, text: next[1] } : onward ? { action: "click", ref: onward } : { action: next ? "stuck" : "done" };
 console.log(JSON.stringify({ result: JSON.stringify(act), session_id: id }));
 `, { mode: 0o755 });
 process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
@@ -78,6 +80,19 @@ const REWRITE = ({ attributes = `method="post"`, within = false, by = "open and 
     document.close();
     ${within ? "" : press}
   }</script>`;
+};
+
+/** Runs `then` in place of the first read of the page after the block came off, and
+ *  before that read. */
+const afterRelease = (frame, then) => {
+  const evaluate = frame.evaluate.bind(frame);
+  let off = false;
+  frame.evaluate = async (fn, arg) => {
+    if (off) await then();
+    const result = await evaluate(fn, arg);
+    if (typeof result?.left === "number" && result.left <= 0) off = true;
+    return result;
+  };
 };
 
 /** For the human's own actions: a busy CI machine can take long over a click. */
@@ -133,11 +148,11 @@ test("a form that submits itself during a fill is not sent, and the human can st
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessionId: id, answers, fields, handoff: true }),
       }))).json(),
-      aiFills: async () => {
+      aiFills: async (more = []) => {
         const response = await drivePost(new Request("http://fixture.invalid/api/apply/drive", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionId: id, cliId: "claude", goal: "full", answers: fields.map((f) => ({ id: f.id, label: f.label, value: answers[f.id] ?? "" })) }),
+          body: JSON.stringify({ sessionId: id, cliId: "claude", goal: "full", answers: [...fields.map((f) => ({ id: f.id, label: f.label, value: answers[f.id] ?? "" })), ...more] }),
         }));
         const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
         return { steps: events.filter((event) => event.t === "step"), done: events.at(-1) };
@@ -359,6 +374,86 @@ test("a form that submits itself during a fill is not sent, and the human can st
     await form.close();
   });
 
+  add("a form that keeps trying and changes only its fragment is not said to have moved", async () => {
+    const form = await open(`${NAME}${CITY}<script>setInterval(() => {
+      if (!document.forms[0].name.value) return;
+      history.replaceState(null, "", "#" + Date.now());
+      document.forms[0].requestSubmit();
+    }, 300)</script>`);
+    const result = await form.post();
+    assert.equal(form.seen.posts, 0);
+    assert.deepEqual(codes(result), ["submit-held"]);
+    assert.equal(result.navigated, false);
+    await form.close();
+  });
+
+  add("a form that moves while it is read back may have been sent, and the result says so", async () => {
+    const form = await open(NAME + CITY);
+    let once = false;
+    afterRelease(form.frame, async () => {
+      if (once) return;
+      once = true;
+      await form.page.reload();
+    });
+    const result = await form.post();
+    assert.deepEqual(codes(result), ["page-moved"]);
+    assert.equal(result.navigated, true);
+    await form.close();
+  });
+
+  add("a load that comes to nothing is not a move, and the rest is still filled", async () => {
+    const form = await open(`${NAME}${CITY}<script>document.forms[0].name.addEventListener("input", () => {
+      const file = URL.createObjectURL(new Blob(["x"], { type: "application/octet-stream" }));
+      location.href = file;
+      setTimeout(() => { location.hash = "saved"; }, 100);
+    })</script>`);
+    const result = await form.post();
+    assert.deepEqual(codes(result), []);
+    assert.equal(result.handedOff, true);
+    assert.equal(await form.frame.inputValue("[name=city]"), "Springfield");
+    await form.close();
+  });
+
+  add("a page that closes may have sent the application, and the result says so", async () => {
+    const form = await open(NAME + CITY);
+    const filling = form.post();
+    await form.frame.waitForFunction(() => document.forms[0].city.value);
+    await form.page.close();
+    const result = await filling;
+    assert.deepEqual(codes(result), ["page-moved"]);
+    await form.close();
+  });
+
+  add("a page that can't be read at the end is not said to have moved", async () => {
+    const form = await open(NAME + CITY);
+    afterRelease(form.frame, () => { throw new Error("fixture: the page cannot be read"); });
+    const result = await form.fill();
+    assert.deepEqual(codes(result), ["fill-unverified"]);
+    assert.equal(result.navigated, false);
+    await form.close();
+  });
+
+  for (const how of ["post", "aiFills"]) {
+    if (how === "aiFills" && process.platform === "win32") continue;
+    add(`a fill that starts while an older one reads the form back is not ended by it (${how})`, async () => {
+      const form = await open(NAME + CITY);
+      let newer;
+      afterRelease(form.frame, async () => {
+        if (newer) return;
+        newer = form.post();
+        while (!globalThis.__coApplyDrives.has(form.page)) await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      const older = await form[how]();
+      const issues = how === "post" ? older.issues : older.done.gaps;
+      assert.ok(codes({ issues }).includes("fill-ended"), JSON.stringify(codes({ issues })));
+      assert.equal(how === "post" ? older.handedOff : older.done.filled, false);
+      const result = await newer;
+      assert.deepEqual(codes(result), []);
+      assert.equal(result.handedOff, true);
+      await form.close();
+    });
+  }
+
   add("a fill that ends because the form is being opened says when that form is still blocked", async () => {
     const form = await open(`${NAME}${CITY}<script>setInterval(() => { if (document.forms[0].name.value) document.forms[0].submit(); }, 300);</script>`);
     const filling = form.fill();
@@ -446,6 +541,45 @@ test("a form that submits itself during a fill is not sent, and the human can st
       await form.humanSubmits();
       await form.close();
     });
+
+    for (const [how, more, expected] of [
+      ["", "", ["page-moved"]],
+      [" and then keeps trying to submit", `<script>if (sessionStorage.moved) setInterval(() => { if (document.forms[0].city.value) document.forms[0].requestSubmit(); }, 300)</script>`, ["page-moved", "submit-held"]],
+    ]) {
+      add(`a page that moves by itself during an AI fill${how} may have been sent, and the result says so`, async () => {
+        const form = await open(`${NAME}${CITY}<script>document.forms[0].name.addEventListener("input", () => {
+          if (sessionStorage.moved) return;
+          sessionStorage.moved = 1;
+          setTimeout(() => location.reload(), 200);
+        })</script>${more}`);
+        const { done } = await form.aiFills();
+        assert.equal(done.filled, false);
+        // The first answer went with the old page.
+        assert.deepEqual(codes({ issues: done.gaps }).filter((code) => !["ai-navigated", "fill-mismatch"].includes(code)), expected, JSON.stringify(done));
+        // Later fills repeat it.
+        assert.ok(codes(await form.fill()).includes("page-moved"));
+        await form.close();
+      });
+    }
+
+    for (const [how, onward] of [
+      ["loads", "location.href = '/form?page=2'"],
+      ["shows", "history.pushState(null, '', '/form/2'); document.getElementById('two').hidden = false; this.remove()"],
+    ]) {
+      add(`an AI that presses Next is not warned about the page that Next ${how}`, async () => {
+        const second = `<div id="two">${CITY}</div>`;
+        const form = await open(`${NAME}${second}<button type="button" onclick="${onward}">Next</button><script>
+          if (location.search) document.querySelector("button[type=button]").remove();
+          else document.getElementById("two").hidden = true;
+        </script>`);
+        const { steps, done } = await form.aiFills([{ label: "City", value: "Springfield" }]);
+        assert.equal(await form.frame.inputValue("[name=city]"), "Springfield", JSON.stringify(steps.map((step) => step.detail)));
+        assert.ok(steps.some((step) => step.action === "click"));
+        assert.equal(done.filled, true, JSON.stringify(done));
+        await form.humanSubmits();
+        await form.close();
+      });
+    }
 
     add("the AI fills a form that keeps trying to submit, and it is neither sent nor opened", async () => {
       const form = await open(NAME + CITY + WHEN_COMPLETE(false));

@@ -72,9 +72,7 @@ export async function POST(req: Request) {
       if (!issues.some((issue) => issue.message === gap.message)) issues.push(gap as ApplyIssue);
     }
     const opening = !!handoff && decision.handoff;
-    // Only `false` means the form stayed closed. A window that could not be raised
-    // has no block on it.
-    const handedOff = opening && (await handoffSession(sessionId).catch(() => true)) !== false;
+    const handedOff = opening && (await handoffSession(sessionId)) !== false;
     if (opening && !handedOff) issues.push(fillIssue("submit-held"));
     return Response.json({ ...result, issues, handedOff, cvAttached: !!cvPath });
   } catch (e) {

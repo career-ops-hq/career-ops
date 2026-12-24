@@ -530,6 +530,85 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
   }
 }
 
+/** Follow where a frame goes, as the browser reports it. The page itself is not asked:
+ *  it may never answer, and one that can't be read need not have moved.
+ *
+ *  `replaced` means a new document came, or the frame or its page went away. `moved`
+ *  means that, or another path in the same document: the application may have been
+ *  sent then. In the same document, a change of the query or the fragment alone is no
+ *  move. Set `pressed` while a link
+ *  or button that the AI pressed is the last thing it did: where that leads is the
+ *  next page of the form, so it does not count as moved.
+ *
+ *  @typedef {{ replaced: boolean, moved: boolean, pressed: boolean, stop: () => void }} FrameWatch
+ *  @param {import("playwright-core").Page} page
+ *  @param {import("playwright-core").Frame} [frame]
+ *  @returns {FrameWatch} */
+export function watchFrame(page, frame = page.mainFrame()) {
+  const placeNow = () => {
+    try {
+      const { protocol, host, pathname, href } = new URL(frame.url());
+      return { site: `${protocol}//${host}`, path: pathname, href };
+    } catch {
+      return { site: "", path: frame.url(), href: frame.url() };
+    }
+  };
+  let place = placeNow();
+  /** The latest request for a new document, until that comes or the request fails. The
+   *  old document can still change its own address meanwhile.
+   *  @type {{ request: import("playwright-core").Request, pressed: boolean } | null} */
+  let loading = null;
+  const onRequest = (/** @type {import("playwright-core").Request} */ request) => {
+    if (!request.isNavigationRequest() || request.frame() !== frame) return;
+    // A redirect belongs to the request that it answers.
+    const redirected = loading && request.redirectedFrom() === loading.request;
+    loading = { request, pressed: redirected && loading ? loading.pressed : watch.pressed };
+  };
+  // Cancelled, or answered with a download: the document stays.
+  const onFailed = (/** @type {import("playwright-core").Request} */ request) => {
+    if (loading?.request === request) loading = null;
+  };
+  const onNavigated = (/** @type {import("playwright-core").Frame} */ navigated) => {
+    if (navigated !== frame) return;
+    const next = placeNow();
+    // A new document comes after the answer to its request. An error page or a blank
+    // one has no answer, but no document can give itself another site. A blank frame,
+    // or one with its form in `srcdoc`, is filled anew at the same address. If its page
+    // only calls history.replaceState() there, that looks the same and counts too.
+    const answered = loading?.request.existingResponse() ? loading : null;
+    const again = next.site === "about://" && next.href === place.href;
+    const arrived = !!answered || next.site !== place.site || again;
+    if (arrived) watch.replaced = true;
+    if ((arrived || next.path !== place.path) && !(answered ?? watch).pressed) watch.moved = true;
+    place = next;
+    if (arrived) loading = null;
+  };
+  const onDetached = (/** @type {import("playwright-core").Frame} */ detached) => {
+    if (detached === frame) onGone();
+  };
+  const onGone = () => {
+    watch.replaced = watch.moved = true;
+  };
+  const watch = {
+    replaced: false,
+    moved: false,
+    pressed: false,
+    stop() {
+      page.off("request", onRequest);
+      page.off("requestfailed", onFailed);
+      page.off("framenavigated", onNavigated);
+      page.off("framedetached", onDetached);
+      page.off("close", onGone);
+    },
+  };
+  page.on("request", onRequest);
+  page.on("requestfailed", onFailed);
+  page.on("framenavigated", onNavigated);
+  page.on("framedetached", onDetached);
+  page.on("close", onGone);
+  return watch;
+}
+
 /** The drive or fill that owns each page. On globalThis for the reason session.ts keeps
  *  its sessions there: the drive and fill routes can load separate copies of this
  *  module.
@@ -542,6 +621,12 @@ export async function releaseSubmitBlock(frame, settleMs = SETTLE_MS) {
  *  @typedef {{ ended: boolean, held: boolean, frames: Set<import("playwright-core").Frame | null>, acting: Promise<unknown>, released?: Promise<Release> }} DriveRun
  *  @type {WeakMap<object, DriveRun>} */
 const RUNS = (/** @type {any} */ (globalThis).__coApplyDrives ??= new WeakMap());
+
+/** The latest run on each page, also once it no longer owns the page: `ended` then
+ *  still tells it that a newer one has started.
+ *
+ *  @type {WeakMap<object, DriveRun>} */
+const LATEST = (/** @type {any} */ (globalThis).__coApplyLatest ??= new WeakMap());
 
 /** How many handoffs are putting each page in front of the human right now.
  *
@@ -567,7 +652,9 @@ export async function takeDrive(page, frame = null) {
   // The older one may leave its block on, in a frame this one never touches.
   const run = { ended: false, held: false, frames: new Set(previous?.frames).add(frame), acting: previous?.released ?? previous?.acting ?? Promise.resolve() };
   RUNS.set(page, run);
-  if (previous) previous.ended = true;
+  const latest = LATEST.get(page);
+  if (latest) latest.ended = true;
+  LATEST.set(page, run);
   await run.acting;
   return run;
 }

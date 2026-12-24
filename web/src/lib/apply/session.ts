@@ -7,7 +7,7 @@ import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, blockedAfterAction, waitForBlankPopup, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, LOGIN_WALL_MESSAGE, type ApplyIssue } from "./diagnose";
 import { interpretFormWithAgent, type AgentInterpretation } from "./agent-interpret";
-import { armSubmitBlock, endDrive, handOver, stillHeld, takeDrive } from "./drive-action.mjs";
+import { armSubmitBlock, endDrive, handOver, stillHeld, takeDrive, watchFrame } from "./drive-action.mjs";
 import { fillIssue } from "./handoff-gate.mjs";
 import { pickComboboxOption } from "./option-match.mjs";
 import { checkboxOptionWanted, checkboxSelections, confirmCheckbox } from "./checkbox-options.mjs";
@@ -785,31 +785,16 @@ export async function fillSession(
   if (formHasPassword({ title: s.title, url: s.url, fields: fieldsMeta }) || await pageHasPassword(s.page)) {
     return { steps: [], navigated: !!s.moved, movedNow: false, issues: [{ level: "block", code: "login-wall", message: LOGIN_WALL_MESSAGE }, ...aboutMove()] };
   }
+  // One fill or drive at a time on this page: the first to finish would take the
+  // block off under the other.
+  const run = await takeDrive(s.page, s.frame);
   // Belt-and-suspenders: if the page moves on during the fill, something may have
   // been submitted after all. The URL path shows it, or the document, which is a
   // new one even when the form posts back to its own address. We report it so the
   // caller can flag it instead of silently "succeeding". `moved` keeps it for
   // every later fill, by the AI too: the application may still have been sent.
   // `navigated` is that memory, `movedNow` is about this fill alone.
-  const documentId = () => s.frame.evaluate(() => performance.timeOrigin).catch(() => null);
-  const pathNow = () => {
-    try {
-      return new URL(s.frame.url()).pathname;
-    } catch {
-      return s.frame.url();
-    }
-  };
-  // Playwright tells of a navigation without asking the page.
-  let wentAway = false;
-  const onNavigated = (frame: Frame) => { if (frame === s.frame) wentAway = true; };
-  s.page.on("framenavigated", onNavigated);
-  const startPath = pathNow();
-  const startDocument = await documentId();
-  const replaced = async () => typeof startDocument === "number" && (await documentId()) !== startDocument;
-
-  // One fill or drive at a time on this page: the first to finish would take the
-  // block off under the other.
-  const run = await takeDrive(s.page, s.frame);
+  const watch = watchFrame(s.page, s.frame);
   let finished = () => {};
   run.acting = new Promise<void>((resolve) => { finished = resolve; });
   let blockable = true;
@@ -817,38 +802,45 @@ export async function fillSession(
   // block's listeners. False leaves the rest of the form alone. A new document has
   // none of these fields, and each would wait out its timeout.
   const mayFill = async () => {
-    if (run.ended || !blockable || (await replaced())) return false;
+    if (run.ended || !blockable || watch.replaced) return false;
     blockable = await s.frame.evaluate(armSubmitBlock, null).then(() => true, () => false);
-    return blockable && !run.ended;
+    return blockable && !run.ended && !watch.replaced;
   };
   let steps: FillStep[];
   let late = 0;
+  let readback: ApplyIssue[] = [];
   try {
-    steps = await fillFields(s, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
-    // The settling time runs from the end of the last field, not from its start.
-    if (steps.length) await mayFill();
+    try {
+      steps = await fillFields(s, answers, fieldsMeta, mayFill, cvPath, cvUploadName);
+      // The settling time runs from the end of the last field, not from its start.
+      if (steps.length) await mayFill();
+    } finally {
+      // The human submits from this page next, so the block never outlives the fill,
+      // unless the page is still trying to submit.
+      finished();
+      late = await endDrive(s.page, run);
+    }
+    // Read the real form back: did every answer actually land? any validation
+    // error? — so we warn the user about silent divergence before the handoff.
+    // A page that is still blocked is not opened, and it may never answer.
+    if (!run.ended && !run.held && !watch.replaced) {
+      readback = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
+        { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
+      ] as ApplyIssue[]);
+    }
   } finally {
-    // The human submits from this page next, so the block never outlives the fill,
-    // unless the page is still trying to submit.
-    finished();
-    late = await endDrive(s.page, run);
-    s.page.off("framenavigated", onNavigated);
+    watch.stop();
   }
-  // A page that is still blocked may never answer, so from here on nothing reads it.
-  // It is not opened either, so there is nothing to read back for the human.
-  const newDocument = run.held ? wentAway : await replaced();
-  const movedNow = newDocument || pathNow() !== startPath;
+  // Only now: the page can also move while it is read.
+  const movedNow = watch.moved;
   const navigated = (s.moved ||= movedNow);
-  if (run.ended) return { steps, navigated, movedNow, issues: [...aboutMove(), fillIssue("fill-ended"), ...(run.held ? [fillIssue("submit-held")] : [])] };
-  // Read the real form back: did every answer actually land? any validation
-  // error? — so we warn the user about silent divergence before the handoff.
-  // A new document has none of the fields to read back.
-  const issues: ApplyIssue[] = newDocument || run.held ? [] : await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
-    { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
-  ] as ApplyIssue[]);
-  issues.push(...aboutMove());
+  // A new document has none of the fields that were filled.
+  const issues: ApplyIssue[] = [...(watch.replaced ? [] : readback), ...aboutMove()];
   // A page that moved could not be blocked because it was on its way out.
   if (!blockable && !movedNow) issues.push(fillIssue("submit-unblockable"));
+  // Another fill started, perhaps only while this one read the form back: handing the
+  // page over would end that one.
+  if (run.ended) issues.push(fillIssue("fill-ended"));
   if (run.held) issues.push(fillIssue("submit-held"));
   else if (late && !movedNow) issues.push(fillIssue("submit-stopped"));
   return { steps, navigated, movedNow, issues };
@@ -860,7 +852,7 @@ export async function fillSession(
  *  the form keeps trying to submit itself: it stays blocked, and off-screen. */
 export async function handoffSession(id: string): Promise<boolean> {
   const s = SESSIONS.get(id);
-  if (!s) throw new Error("apply session not found");
+  if (!s) throw new Error("apply session not found (it may have expired)");
   // A drive that is still running would act on the human's page and stop their
   // submit. A client that lost its stream can get here through a plain fill.
   return await handOver(s.page, async () => {
