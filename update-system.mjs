@@ -899,9 +899,18 @@ export function parseLocalPaths(text) {
  */
 export function localUserPaths(root = ROOT) {
   const file = join(root, LOCAL_PATHS_FILE);
-  if (!existsSync(file)) return [];
+  // Only a file that is known not to be there means "no declarations". One
+  // that cannot be reached (an unreadable config/, say) throws like one that
+  // cannot be read: taking it for absent would lift every protection it holds.
+  let text;
+  try {
+    text = readFileSync(file, 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return [];
+    throw err;
+  }
 
-  const declared = parseLocalPaths(readFileSync(file, 'utf-8'));
+  const declared = parseLocalPaths(text);
   const reject = (path, why) => {
     throw new Error(`${LOCAL_PATHS_FILE}: refusing "${path}" — ${why}`);
   };
@@ -6512,8 +6521,9 @@ export function reportWebResult(result) {
       }
       listed(`Paths declared as yours (${LOCAL_PATHS_FILE}) that the update would delete or replace`, result.plan?.userOwned);
       if (result.plan?.userOwned?.length) {
-        console.error("Install and build output under web/ is deleted with the old tree, and an ignored file is replaced where the target ships one.");
-        console.error('Move these out of there, then run the same command again.');
+        console.error('web/ is replaced as one unit: a tracked file becomes the target\'s (or goes where the target has none), install and build');
+        console.error('output is deleted with the old tree, and an ignored file is replaced where the target ships one.');
+        console.error('Move these out of there, or remove the declaration of a file the target ships, then run the same command again.');
       }
       if (result.serviceError) {
         // A start an earlier run still owed, tried here and failed: it stays on
