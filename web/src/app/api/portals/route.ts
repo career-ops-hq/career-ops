@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
-import { atomicWriteWithBackup } from "@/lib/core/safe-write";
+import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { PortalsConfigError, savePortalFilters } from "@/lib/portals-config.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -37,7 +37,7 @@ export async function POST(req: Request) {
   let result;
   try {
     result = await savePortalFilters(file, path.join(codeRoot, "templates", "portals.example.yml"), roles, locations, {
-      write: atomicWriteWithBackup,
+      write: (target, text) => atomicWriteWithBackup(resolveUserFileWriteTarget(target), text),
       lockModule: fs.existsSync(lockModule) ? lockModule : undefined,
     });
   } catch (error) {

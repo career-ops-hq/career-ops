@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
+import { fileURLToPath } from "node:url";
 import "../helpers/web-ts-alias-loader.mjs";
 
 // Core CI installs root dependencies only. Use the real route handlers and
@@ -19,6 +20,9 @@ register(`data:text/javascript,${encodeURIComponent(`
 const { POST: saveCv } = await import("../../src/app/api/cv/route.ts");
 const { POST: saveProfile } = await import("../../src/app/api/profile/route.ts");
 const { POST: saveCadence } = await import("../../src/app/api/followups/cadence/route.ts");
+const { POST: savePageFormat } = await import("../../src/app/api/page-format/route.ts");
+const { POST: savePortals } = await import("../../src/app/api/portals/route.ts");
+const { POST: savePersonalization } = await import("../../src/app/api/personalization/route.ts");
 const { resolveUserFileWriteTarget } = await import("../../src/lib/core/safe-write.ts");
 
 function fixture(t) {
@@ -141,3 +145,78 @@ test("a first CV save through a dangling file link creates its target", async (t
   assert.ok(fs.lstatSync(alias).isSymbolicLink(), "first save replaced the CV link");
   assert.equal(fs.readFileSync(target, "utf8"), created);
 });
+
+const CODE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
+
+// The settings saves read rules and templates from the engine checkout.
+function settingsFixture(t) {
+  const { folder, root } = fixture(t);
+  const before = { ...process.env };
+  t.after(() => {
+    for (const name of ["CAREER_OPS_CODE_ROOT", "CAREER_OPS_PORTALS", "CAREER_OPS_WEB_LOCK_TIMEOUT_MS"]) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+  });
+  process.env.CAREER_OPS_CODE_ROOT = CODE_ROOT;
+  delete process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS;
+  return { root, shared: path.join(folder, "shared") };
+}
+
+const settingsSaves = [
+  {
+    name: "the page format",
+    file: "config/profile.yml",
+    original: "# shared settings\ncandidate:\n  full_name: Fictional Candidate\n",
+    save: () => savePageFormat(request("page-format", { page_format: "letter" })),
+    saved: /^page_format: "?letter"?$/m,
+  },
+  {
+    name: "the scan targets",
+    file: "portals.yml",
+    original: "# shared targets\ntitle_filter:\n  positive:\n    - \"Old Title\"\ntracked_companies: []\n",
+    save: () => savePortals(request("portals", { roles: ["New Title"] })),
+    saved: /^ {4}- "New Title"$/m,
+  },
+  {
+    name: "the personalization",
+    file: "modes/_profile.md",
+    original: "# Shared profile\n\n## Your Target Roles\n\nOld roles.\n\n## My own notes\n\nKept.\n",
+    save: () => savePersonalization(request("personalization", { targetRoles: [{ archetype: "New Role", axes: "Research", buys: "Clarity" }] })),
+    saved: /New Role/,
+  },
+];
+
+for (const { name, file, original, save, saved } of settingsSaves) {
+  test(`saving ${name} updates the shared file without replacing its link`, async (t) => {
+    const { root, shared } = settingsFixture(t);
+    const alias = path.join(root, file);
+    const target = path.join(shared, path.basename(file));
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.mkdirSync(shared);
+    fs.writeFileSync(target, original);
+    if (!link(t, target, alias)) return;
+
+    const reply = await save();
+    assert.equal(reply.status, 200, await reply.clone().text());
+    assert.ok(fs.lstatSync(alias).isSymbolicLink(), `save replaced the link at ${file}`);
+    assert.match(fs.readFileSync(target, "utf8"), saved);
+    const backups = fs.readdirSync(shared).filter((entry) => entry.startsWith(`${path.basename(file)}.bak-`));
+    assert.equal(backups.length, 1);
+    assert.equal(fs.readFileSync(path.join(shared, backups[0]), "utf8"), original);
+  });
+
+  test(`a first save of ${name} through a dangling link creates its target`, async (t) => {
+    const { root, shared } = settingsFixture(t);
+    const alias = path.join(root, file);
+    const target = path.join(shared, path.basename(file));
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    if (!link(t, path.relative(path.dirname(alias), target), alias)) return;
+
+    const reply = await save();
+    assert.equal(reply.status, 200, await reply.clone().text());
+    assert.ok(fs.lstatSync(alias).isSymbolicLink(), `first save replaced the link at ${file}`);
+    assert.match(fs.readFileSync(target, "utf8"), saved);
+  });
+}

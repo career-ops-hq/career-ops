@@ -147,7 +147,7 @@ export function readPersonalizationState(dataRoot, codeRoot, core) {
  * or is not sure how to splice.
  *
  * @param {{ dataRoot: string, codeRoot: string, patch: Record<string, unknown>, dryRun?: boolean, write: (file: string, content: string) => unknown, core: { scanHeadings: Function, SECTIONS: Array<{ id: string, heading: string }> } }} opts
- *   `patch` is already coerced (coercePersonalization); `write` is atomicWriteWithBackup.
+ *   `patch` is already coerced (coercePersonalization); `write` follows a linked file, then is atomicWriteWithBackup.
  * @returns {{ ids: string[], merged: string }}
  */
 export function savePersonalization({ dataRoot, codeRoot, patch, dryRun = false, write, core }) {

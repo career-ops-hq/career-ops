@@ -6,7 +6,7 @@ import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { normalizeChosenPageFormat, readPageFormatSetting } from "@/lib/core/page-format.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
-import { atomicWriteWithBackup } from "@/lib/core/safe-write";
+import { atomicWriteWithBackup, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 import { DEFAULT_PAGE_FORMAT, PAGE_FORMATS } from "@/lib/page-formats.mjs";
 import { isMapping } from "@/lib/portals-config.mjs";
@@ -104,7 +104,7 @@ export async function POST(req: Request) {
     // A shape the line edit cannot place falls back to yaml.dump; the backup
     // holds the prior bytes either way.
     const text = patchTopLevelKey(source, KEY, chosen ?? undefined, merged) ?? yaml.dump(merged, { lineWidth: 100, noRefs: true });
-    atomicWriteWithBackup(file, text);
+    atomicWriteWithBackup(resolveUserFileWriteTarget(file), text);
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : "write failed" }, { status: 500 });
   }
