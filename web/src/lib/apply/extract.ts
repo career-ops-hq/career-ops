@@ -1,4 +1,5 @@
 import type { Page, Frame } from "playwright-core";
+import { askedAs } from "./asked-as.mjs";
 
 export type ApplyField = {
   id: string; // our stable handle, also set as data-co-field on the live element
@@ -25,48 +26,10 @@ export type ExtractedForm = {
  *  has from an earlier read. */
 export type Question = { type: string; label: string; name: string; tag: string; site: string };
 /** `lost`: its control asks something else now, or it could be either of two. Its
- *  answer goes nowhere from then on, also when the same words turn up elsewhere.
+ *  answer goes nowhere from then on, also when the same words turn up elsewhere
+ *  (a slower read that began before this keeps its own list, where it is not lost).
  *  `file`: the name of the file that a fill put there. */
 export type Asked = Question & { id: string; lost?: boolean; file?: string };
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __coFieldIds: number | undefined;
-}
-
-/** Give each question of a read its id. An id belongs to a question, not to a
- *  place on the page: a question in `known`, from earlier reads, keeps its id
- *  only while the same site asks it, and its name and every word are the same. The
- *  one exception is an upload that is still there and whose label now shows the name
- *  of the file that a fill put there. Any other question gets an id that was never
- *  given out, also by a read that runs at the same time. Only a first read, without
- *  `known`, counts from 0. The answer to a question that is not found again is
- *  reported as not filled. */
-export function askedAs(questions: Question[], known: Asked[] | undefined, prefix: string): { ids: string[]; asked: Asked[] } {
-  const same = (a: Question, b: Question) => a.type === b.type && a.name === b.name && a.label === b.label && a.site === b.site;
-  const showsFile = (a: Asked, b: Question) => !!a.file && b.label.includes(a.file) && same({ ...a, label: b.label }, b);
-  const others = questions.filter((q) => !known?.some((k) => k.id === q.tag));
-  const gone = (known ?? []).filter((k) => !questions.some((q) => q.tag === k.id && same(k, q)));
-  const ids = new Map<Question, string>();
-  const asked: Asked[] = (known ?? []).map((was) => {
-    if (was.lost) return was;
-    const tagged = questions.filter((q) => q.tag === was.id);
-    const found = tagged.length ? tagged : others.filter((q) => same(was, q));
-    if (!found.length) return was;
-    // Two questions had these words and neither has its box now: this could be either's.
-    const either = !tagged.length && gone.filter((k) => same(k, was)).length > 1;
-    if (found.length > 1 || either || !(same(was, found[0]) || showsFile(was, found[0]))) return { ...was, lost: true };
-    ids.set(found[0], was.id);
-    return was;
-  });
-  for (const q of questions) {
-    if (ids.has(q)) continue;
-    if (known) globalThis.__coFieldIds = (globalThis.__coFieldIds ?? 0) + 1;
-    ids.set(q, `${prefix}${known ? `-${globalThis.__coFieldIds}` : asked.length}`);
-    asked.push({ ...q, id: ids.get(q)! });
-  }
-  return { ids: questions.map((q) => ids.get(q)!), asked };
-}
 
 // Extract the application form's STRUCTURE (not pixels) and TAG each control with
 // a stable `data-co-field` id on the LIVE page (which the session keeps open), so
@@ -76,7 +39,10 @@ export function askedAs(questions: Question[], known: Asked[] | undefined, prefi
 // `known` holds the questions of earlier reads (askedAs). `tag: false` only
 // looks, and leaves the page alone.
 export async function extractForm(ctx: Page | Frame, { tag = true, known }: { tag?: boolean; known?: Asked[] } = {}): Promise<ExtractedForm> {
-  const data = await ctx.evaluate((tagging) => {
+  // This read's own mark on each control. When a later read has marked them since, this
+  // one leaves that read's ids alone: the form may have changed.
+  const read = tag ? crypto.randomUUID() : "";
+  const data = await ctx.evaluate((read) => {
     const normalize = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
     // The shown label stays short. A trailing star is read on the full text,
     // before this cut, so a star past 160 characters is not lost and a star
@@ -415,9 +381,9 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       });
     }
     // Written below, once each question has its id.
-    if (tagging) {
+    if (read) {
       for (const stale of Array.from(document.querySelectorAll("[data-co-read]"))) stale.removeAttribute("data-co-read");
-      tags.forEach(({ el }, i) => el.setAttribute("data-co-read", String(i)));
+      tags.forEach(({ el }, i) => el.setAttribute("data-co-read", `${read} ${i}`));
     }
     const questions = fields.map(({ words, ...f }) => {
       // A radio without a name attribute has no group, so no control either.
@@ -425,13 +391,15 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
       return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
-  }, tag);
+  }, read);
 
   const { ids, asked } = askedAs(data.questions ?? [], known, "co");
   const idOf = new Map(ids.map((id, i) => [data.fields[i].id as string, id]));
   const fields = (data.fields as Array<ApplyField & { words?: string }>).map(({ words: _, ...f }) => ({ ...f, id: idOf.get(f.id) ?? f.id }));
   if (tag && data.tags) {
-    await ctx.evaluate((tags) => {
+    await ctx.evaluate(({ tags, read }) => {
+      const marked = document.querySelector("[data-co-read]")?.getAttribute("data-co-read");
+      if (marked && !marked.startsWith(read)) return;
       // Tags from an earlier pass would point at controls this pass no longer
       // offers, or at one that asks another question now.
       for (const stale of Array.from(document.querySelectorAll("[data-co-field], [data-co-option], [data-co-consent]"))) {
@@ -440,12 +408,12 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
         stale.removeAttribute("data-co-consent");
       }
       tags.forEach(({ id, option, consent }, i) => {
-        const el = document.querySelector(`[data-co-read="${i}"]`);
+        const el = document.querySelector(`[data-co-read="${read} ${i}"]`);
         el?.setAttribute("data-co-field", id);
         if (option !== undefined) el?.setAttribute("data-co-option", option);
         if (consent) el?.setAttribute("data-co-consent", "1");
       });
-    }, data.tags.map(({ fid, option, consent }) => ({ id: idOf.get(fid) ?? fid, option, consent })));
+    }, { read, tags: data.tags.map(({ fid, option, consent }) => ({ id: idOf.get(fid) ?? fid, option, consent })) });
   }
   return { title: data.title, url: ctx.url(), fields, asked };
 }

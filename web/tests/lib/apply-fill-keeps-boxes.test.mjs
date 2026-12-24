@@ -271,6 +271,26 @@ describe("a fill puts each answer in the box it was given for", () => {
     assert.equal(getSession(s.id), undefined);
   });
 
+  browserTest("a form that changes between two reads that overlap", async (t) => {
+    for (const ai of [true, false]) {
+      const s = await open(t, SEARCH + NAME + CITY, { ai });
+      const { frame } = getSession(s.id);
+      const evaluate = frame.evaluate;
+      frame.evaluate = async (...args) => {
+        const seen = await evaluate.apply(frame, args);
+        frame.evaluate = evaluate;
+        // Before this read writes its ids, there is one more question and another request reads the form.
+        await s.page.evaluate((more) => document.forms[0].insertAdjacentHTML("afterbegin", more), text("boss", "Your manager"));
+        await restoreTags(s.id, s.fields);
+        return seen;
+      };
+      const result = await s.fill(ANSWERS);
+      // The other request's ids are still there, on the right boxes.
+      assert.deepEqual(await s.values(), { boss: "", search: "", name: "Jane Doe", city: "Springfield" }, `ai: ${ai}`);
+      assert.deepEqual(result.issues, []);
+    }
+  });
+
   browserTest("a form that moved to another site", async (t) => {
     for (const ai of [true, false]) {
       const s = await open(t, SEARCH + NAME + CITY, { ai });

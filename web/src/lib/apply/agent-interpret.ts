@@ -1,7 +1,8 @@
 import type { Frame } from "playwright-core";
 import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { askedAs, type ApplyField, type Asked } from "./extract";
+import { askedAs } from "./asked-as.mjs";
+import type { ApplyField, Asked } from "./extract";
 import { runPlanner } from "./planner";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13,13 +14,15 @@ import { runPlanner } from "./planner";
 // the LLM interprets, never blind-clicks. Robust to any markup change.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string; site: string };
+type Cand = { n: number; mark: string; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string; site: string };
 
 /** Tag + capture every interactive control in the frame as a browser_snapshot-style
- *  text list the LLM can reason over. Radio groups collapse to one candidate. */
+ *  text list the LLM can reason over. Radio groups collapse to one candidate. Each
+ *  control gets a `mark` of this pass alone, so that a pass that a later one
+ *  overtook leaves the tags alone (as in extractForm). */
 async function captureCandidates(frame: Frame): Promise<Cand[]> {
   return frame.evaluate(() => {
-    // An older number would share its control with one of this pass's.
+    const pass = Math.random();
     for (const stale of Array.from(document.querySelectorAll("[data-co-cand]"))) stale.removeAttribute("data-co-cand");
     const clean = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim().slice(0, 220);
     const cands: Cand[] = [];
@@ -60,16 +63,16 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
         // An aria-label names the option only when each has its own.
         const named = new Set(group.map((r) => r.getAttribute("aria-label"))).size === group.length;
         const opts = group.map((r) => clean((document.querySelector(`label[for="${CSS.escape((r as HTMLElement).id)}"]`)?.textContent) || r.closest("label")?.textContent || (named && r.getAttribute("aria-label")) || (r as HTMLInputElement).value)).filter(Boolean);
-        group.forEach((r) => r.setAttribute("data-co-cand", String(n)));
+        group.forEach((r) => r.setAttribute("data-co-cand", `${pass} ${n}`));
         // The group's question: its legend, or the aria-label that every option repeats.
         const set = el.closest("fieldset");
         const alone = set && Array.from(set.querySelectorAll("input, textarea, select")).every((e) => group.includes(e));
         const said = (alone && text(set.querySelector("legend"))) || (group.length > 1 && group.every((r) => r.getAttribute("aria-label") === aria) ? aria : "");
-        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(said, opts.join(" ")), site: location.origin });
+        cands.push({ n, mark: `${pass} ${n}`, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(said, opts.join(" ")), site: location.origin });
         n++;
         continue;
       }
-      el.setAttribute("data-co-cand", String(n));
+      el.setAttribute("data-co-cand", `${pass} ${n}`);
       let opts: string[] = [];
       if (tag === "select") opts = Array.from((el as HTMLSelectElement).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
       // Without what can change inside the label: a select's or textarea's text, and
@@ -79,7 +82,7 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
         copy.querySelectorAll("select, textarea, [class*='dropdown-' i][class*='-results' i]").forEach((e) => e.remove());
         return (copy.textContent || "").replace(/\s+/g, " ").trim();
       }).join(" ");
-      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)), site: location.origin });
+      cands.push({ n, mark: `${pass} ${n}`, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)), site: location.origin });
       n++;
     }
     return cands;
@@ -142,11 +145,13 @@ const askedOf = (cands: Cand[], known: Asked[]) =>
 async function tagControls(frame: Frame, cands: Cand[], ids: string[]): Promise<void> {
   await frame
     .evaluate((tags) => {
+      const marked = document.querySelector("[data-co-cand]")?.getAttribute("data-co-cand");
+      if (marked && !tags.some((t) => t.mark === marked)) return;
       for (const el of Array.from(document.querySelectorAll("[data-co-field], [data-co-agent], [data-co-option], [data-co-consent]"))) {
         for (const name of ["data-co-field", "data-co-agent", "data-co-option", "data-co-consent"]) el.removeAttribute(name);
       }
       for (const t of tags) {
-        const els = Array.from(document.querySelectorAll(`[data-co-cand="${t.n}"]`));
+        const els = Array.from(document.querySelectorAll(`[data-co-cand="${t.mark}"]`));
         const named = new Set(els.map((el) => el.getAttribute("aria-label"))).size === els.length;
         els.forEach((el, i) => {
           el.setAttribute("data-co-field", t.id);
@@ -157,7 +162,7 @@ async function tagControls(frame: Frame, cands: Cand[], ids: string[]): Promise<
           el.setAttribute("data-co-option", lbl || String(i));
         });
       }
-    }, cands.map((c, i) => ({ n: c.n, id: ids[i] })))
+    }, cands.map((c, i) => ({ mark: c.mark, id: ids[i] })))
     .catch(() => {});
 }
 
