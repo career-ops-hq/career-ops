@@ -254,7 +254,7 @@ export function hiredRows(trackerText) {
   const colmap = resolveColumns(lines, options);
   const out = [];
   for (const line of lines) {
-    if (!line.trimStart().startsWith('|') || isSeparatorRow(line) || isHeaderRow(line)) continue;
+    if (!line.trimStart().startsWith('|') || isSeparatorRow(line) || isHeaderRow(line, options)) continue;
     const row = parseTrackerRow(line, colmap, options);
     // Exact canonical state, never a substring: `/hired/i` used to count any
     // future state containing "hired" (NotHired, PreHired) as a landed job.

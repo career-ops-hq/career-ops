@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { loadTrackerRows as calibrateRows } from '../calibrate.mjs';
 import { loadTrackerRows as companyHistoryRows } from '../company-history.mjs';
@@ -25,6 +25,8 @@ import { computeClosingSoon } from '../closing-soon.mjs';
 import { hiredRows } from '../hired-share.mjs';
 import { classifyRows } from '../interview-jd-terms.mjs';
 import { parseTrackerTargets } from '../linkedin-join.mjs';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |';
 const SEPARATOR = '|---|---|---|---|---|---|---|---|---|---|';
@@ -192,4 +194,45 @@ test('check-jd-archive reads an indented tracker', async () => {
     assert.equal(unarchived(indentedFile).length, 2, 'both applications are read from an indented tracker');
 
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// doctor --check-data composes the row count and the Report link inspection, so
+// teaching one of them a layout and not the other gives a healthy verdict on a
+// tracker full of dead links: the row count saw the rows, the inspection read a
+// pipe-only file with no rows in it, and the dead-link list stayed empty.
+const deadRow = (n) => `| ${n} | 2026-12-0${n} | Co${n} | Dev | 4.2/5 | Evaluated | yes | [${n}](../reports/999-dead-${n}.md) | note${n} | https://x.test/${n} |`;
+const trackerIn = {
+  flush: [HEADER, SEPARATOR, deadRow(1), deadRow(2)].join('\n'),
+  indented: [HEADER, SEPARATOR, deadRow(1), deadRow(2)].map((line) => `  ${line}`).join('\n'),
+  tabbed: [HEADER, SEPARATOR, deadRow(1), deadRow(2)].map((line) => line.replace(/ \| /g, '\t')).join('\n'),
+};
+
+test('doctor --check-data inspects Report links in every layout it counts rows in', () => {
+  for (const [layout, tracker] of Object.entries(trackerIn)) {
+    const root = mkdtempSync(join(tmpdir(), `co-doctor-${layout}-`));
+    mkdirSync(join(root, 'data'), { recursive: true });
+    mkdirSync(join(root, 'reports'), { recursive: true });
+    writeFileSync(join(root, 'data/applications.md'), `${tracker}\n`);
+    try {
+      const r = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--check-data', '--json'], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        timeout: 60_000,
+        env: {
+          ...process.env,
+          CAREER_OPS_ROOT: root,
+          CAREER_OPS_DATA_DIR: '',
+          CAREER_OPS_TRACKER: '',
+          CAREER_OPS_PROFILE: '',
+        },
+      });
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.tracker.rows, 2, `${layout}: the row count must see the rows`);
+      assert.equal(out.ok, false, `${layout}: two dead links cannot pass`);
+      assert.equal(out.reportLinks.dead.length, 2, `${layout}: both dead links must be inspected`);
+      assert.equal(r.status, 1, `${layout}: a dead link is a hard failure`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 });

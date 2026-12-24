@@ -245,7 +245,7 @@ export function loadTrackerRows(appsFile) {
   const colmap = resolveColumns(lines, options);
   const rows = [];
   for (const line of lines) {
-    if (!line.trim().startsWith('|') || isHeaderRow(line) || isSeparatorRow(line)) continue;
+    if (!line.trim().startsWith('|') || isHeaderRow(line, options) || isSeparatorRow(line)) continue;
     const row = parseTrackerRow(line, colmap, options);
     if (!row || !Number.isFinite(row.num)) continue;
     // The shared reader: `4,4/5`, `４.４/5` and `**4.4/5**` are all 4.4 (#9272).

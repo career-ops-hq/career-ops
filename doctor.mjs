@@ -2268,7 +2268,10 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
     // A numbered row the shared parser rejects (cut off before its Notes cell,
     // say) is invisible to both the row count and the link inspection, so the
     // command would report success while a real application went unchecked.
-    if (/^\|\s*\d+\s*\|/.test(line)) {
+    // The same layouts the row count reads: an indented or tab-separated
+    // numbered row is a row, so a leading pipe alone misses exactly the rows
+    // this check exists to catch.
+    if (/^\s*\|\s*\d+\s*\|/.test(line) || (options.allowTabs && /^\s*\d+\t/.test(line))) {
       result.tracker.malformedRows.push({ line: i + 1, text: line.trim().slice(0, 160) });
     }
   }
@@ -2277,7 +2280,7 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
   const linkDirs = ignoreTrackerOverride
     ? [...new Set([dirname(trackerPath), dirname(rawTracker)])]
     : trackerLinkDirsFor(dataRoot);
-  const inspected = fixReportLinks(lines, linkDirs, dataRoot);
+  const inspected = fixReportLinks(lines, linkDirs, dataRoot, options);
   result.reportLinks.dead = inspected.changed.map(({ num, company, role, link, line }) => ({ num, company, role, link, line }));
   // fixReportLinks reports an inspection failure as `{ link, errors: [{ path, error }] }`.
   // Serialize the nested causes; reading a flat `error` yields "undefined". This
