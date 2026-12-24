@@ -60,3 +60,12 @@ test('long hostile lines stay fast', () => {
   for (const unit of ['applying to ', 'interest in Acme ', 'application for a at ', 'applying to A', "interest in A's "]) extractCompany(unit.repeat(4000));
   assert.ok(performance.now() - started < 2000);
 });
+
+test('"for" inside a company name does not end it, "for" before the role does', () => {
+  for (const [text, company] of [
+    ['Thank you for your interest in Business for Social Responsibility.', 'Business for Social Responsibility'],
+    ['Thank you for applying to Acme for the Data Engineer role.', 'Acme'],
+    ['Thank you for applying to Acme for our Data Engineer opening.', 'Acme'],
+    ['Thank you for applying to Acme for Data Engineer.', 'Acme'],
+  ]) assert.equal(extractCompany(text), company, text);
+});
