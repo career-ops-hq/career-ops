@@ -37,6 +37,8 @@ test('a floor word about something else leaves the pay exact', () => {
   assert.deepEqual(read('Work from home: $150,000'), exact(150000));
   assert.deepEqual(read('$150,000 per year, 401(k) from day one'), exact(150000));
   assert.deepEqual(read('£45,000, minimum 2 years experience'), exact(45000));
+  assert.deepEqual(read('£45,000, at least five years of experience'), exact(45000));
+  assert.deepEqual(read('£45,000 a year\nAt least a degree'), exact(45000));
   assert.deepEqual(read('£45,000 minimum term 12 months'), exact(45000));
   assert.deepEqual(read('$55/hr minimum 6 months'), exact(55));
   assert.deepEqual(read('£45,000 min. 2 years experience'), exact(45000));
@@ -69,6 +71,7 @@ test('a cap said of the pay is still a cap', () => {
     '($150,000) max', '($150,000 a year) maximum', '$150,000 a year maximum', '$150,000 a year (max)', 'up to a potential $150,000',
     '$150,000 max', '$150,000 per year (maximum)', '$150,000 is the maximum',
     '$150,000 (the absolute maximum)', '$150,000 a year (hard maximum)', '$150,000 is our absolute maximum',
+    '$150,000 an annum maximum', '$150,000 per financial year maximum',
     // The code between the figure and its label is cut before the label is read.
     '150000 (USD) maximum', '$150,000 (USD) max', '€150,000 (euros) maximum',
     // What follows does not change it.
@@ -83,7 +86,7 @@ test('a floor said of the pay is still a floor', () => {
     'from $120,000', 'Starting salary from $120,000', 'starting at a base salary of $120,000',
     'at least $120,000', 'a minimum of $120,000', 'min. $120,000', 'from only $120,000',
     'from a yearly base of $120,000', '120,000 euros minimum', '120,000 euros (min)', '$120,000 minimum. 10% bonus',
-    '$120,000 a year minimum', '$120,000 yearly minimum', 'Starting at a guaranteed base salary of $120,000',
+    '$120,000 a year minimum', '$120,000 yearly minimum', '$120,000 a fiscal year minimum', '$120,000 at least', '$120,000 a year at least, plus bonus', '$120,000 at least plus bonus', 'Starting at a guaranteed base salary of $120,000',
     '$120,000 minimum', '$120,000 minimum before bonus', '$120,000 per year (min)', '$120,000+', '$120,000+ per year', '$120k +',
     'from US $120,000', 'at least AU $120,000', '$120,000 + p.a.', '$120,000 + p.a. plus equity',
     '$120,000 + a year', '$120,000 + per year', '$120,000 + DOE', '$120,000+DOE', '$120k + doe', '$120k + A YEAR',
@@ -123,6 +126,8 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
   assert.deepEqual(read('$150,000 up to 25 days holiday'), exact(150000));
   // The first figure has to be money as well: a grade or a headcount opens no range.
   for (const text of ['Grade 7 up to $150K per year', 'Team of 40 up to $150K', 'Level 5 up to $150,000']) assert.deepEqual(read(text), cap(150000), text);
+  // Nor does a year, or a figure on the line above.
+  for (const text of ['Start date: 2026\nUp to $150K per year', 'Start 2026 up to $150K per year', 'Job 4512\nUp to $150K']) assert.deepEqual(read(text), cap(150000), text);
   assert.deepEqual(read('£400pd up to £500pd'), [104000, 130000, false, false]);
   // A figure can be money by its ISO code alone.
   for (const text of ['GBP 400pd up to £500pd', 'GBP 400 up to GBP 500 per day']) assert.deepEqual(read(text), [104000, 130000, false, false], text);
@@ -147,4 +152,5 @@ test('the pay record keeps both sides, so a floor above the pay is a clear no', 
   assert.equal(record('$150,000, up to 25 days holiday').pay_min, 150000);
   // An open-ended floor stays unknown.
   assert.equal(clearsFloor(record('$150,000+'), 160000), null);
+  assert.equal(clearsFloor(record('$150,000 a year at least'), 160000), null);
 });
