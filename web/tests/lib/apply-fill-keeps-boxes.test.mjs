@@ -22,13 +22,16 @@ delete process.env.CAREER_OPS_PROFILE;
 
 // A stand-in for the user's CLI: it leaves out the search box and names every other
 // control by its aria-label, its placeholder or the text around it. It lists
-// the options of a question last one first. No model runs.
+// the options of a question last one first. No model runs. Windows cannot start the
+// script itself: there the app starts the file that claude.ps1 names (cli-launch.mjs).
 const bin = join(root, "bin");
 mkdirSync(bin);
-writeFileSync(join(bin, "claude"), `#!${process.execPath}
+const cli = `#!${process.execPath}
 const { controls } = JSON.parse(process.argv.join("\\n").split("\\n").find((line) => line.startsWith('{"title"')));
 console.log(JSON.stringify(controls.map((c) => ({ n: c.n, skip: /search/i.test(c.placeholder || ""), label: c.aria || c.placeholder || (c.options ? c.name : c.context), type: c.type === "select-one" ? "select" : c.type, options: c.options?.reverse() }))));
-`, { mode: 0o755 });
+`;
+for (const file of ["claude", "claude.cjs"]) writeFileSync(join(bin, file), cli, { mode: 0o755 });
+writeFileSync(join(bin, "claude.ps1"), '& "node$exe" "$basedir/claude.cjs" $args\n');
 process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 
 const { setHostResolver } = await import("../../../liveness-browser.mjs");
@@ -143,6 +146,186 @@ describe("a fill puts each answer in the box it was given for", () => {
       assert.deepEqual(result.steps.map((step) => step.ok), [false, false]);
       assert.match(unread(result), /Full name, City/);
     }
+  });
+
+  browserTest("another question under the same name after a reload", async (t) => {
+    const ask = (words, ai) => `<div><label for="far">${words}</label></div><div><input id="far" name="far"></div>`
+      // The page reader has no words for this one but its name.
+      + (ai ? `<div>${words}</div><div><input name="why"></div>` : "")
+      + `<fieldset><legend>${words}</legend>${["Yes", "No"].map((v) => `<div><input type="radio" name="car" value="${v}" aria-label="${v}"></div>`).join("")}</fieldset>`;
+    const asked = "Can you travel";
+    for (const ai of [true, false]) {
+      const s = await open(t, NAME + ask(asked, ai), { ai });
+      const [name, ...both] = s.fields.map((f) => f.id);
+      for (const [words, far] of [[asked, "Yes"], ["Do you own a car", ""], [`${asked} without a car`, ""]]) {
+        html = NAME + ask(words, ai);
+        await s.page.reload();
+        const result = await s.fillById({ [name]: "Jane Doe", ...Object.fromEntries(both.map((id) => [id, "Yes"])) });
+        assert.deepEqual(await s.values(), { name: "Jane Doe", far, ...(ai ? { why: far } : {}), ...(far ? { car: "Yes" } : {}) }, `ai: ${ai}, ${words}`);
+        assert.deepEqual(result.steps.map((step) => step.ok), [true, ...both.map(() => !!far)]);
+        assert.equal(!unread(result), !!far);
+      }
+    }
+  });
+
+  browserTest("a form the AI read whose boxes stay while the text around them changes", async (t) => {
+    // One div around all of it. Two boxes have a label, one has no name.
+    const s = await open(t, `<div><p><label for="who">Your name</label> <input id="who" name="who"></p><p id="top">Town <input name="town"></p>
+      <p>Color <b id="shown">Choose</b> <input id="shade"></p><p><select name="state"><option>Choose</option></select></p>
+      <fieldset><legend>Shift</legend>${["Day", "Night"].map((v) => `<label><input type="radio" name="shift" value="${v}">${v}</label>`).join("")}<p id="why"></p></fieldset>
+      <p><label for="start">Start</label> <input id="start" name="start"></p></div>`, { ai: true });
+    const [who, town, shade, state, shift, start] = s.fields.map((f) => f.id);
+    await s.fillById({ [who]: "Jane", [town]: "Springfeld", [shift]: "Day" });
+    await s.page.evaluate(() => {
+      document.querySelector("#top").insertAdjacentHTML("afterbegin", "<b>Please check this. </b>");
+      document.querySelector("#top").insertAdjacentHTML("afterend", '<p>Street <input name="street"></p>');
+      document.querySelector("#shown").textContent = "Green";
+      document.querySelector("#why").innerHTML = 'Please explain <input name="why">';
+      document.forms[0].state.innerHTML = "<option>Choose</option><option>Oregon</option>";
+      document.forms[0].start.type = "date";
+    });
+    const result = await s.fillById({ [who]: "Jane Doe", [town]: "Springfield", [shade]: "Dark", [state]: "Oregon", [shift]: "Night", [start]: "2030-01-02" });
+    assert.deepEqual(await s.values(), { who: "Jane Doe", town: "Springfield", street: "", state: "Oregon", shift: "Night", why: "", start: "2030-01-02" });
+    assert.equal(await s.page.locator("#shade").inputValue(), "Dark");
+    assert.deepEqual(result.issues, []);
+  });
+
+  browserTest("a box whose error message is a label, and one that counts down in its label", async (t) => {
+    for (const ai of [true, false]) {
+      const s = await open(t, NAME + '<div>Mail <input id="mail" name="mail" placeholder="Your address"></div><div><label>About you <i>500 characters left</i><input name="about"></label></div>', { ai });
+      const [name, mail, about] = s.fields.map((f) => f.id);
+      await s.fillById({ [name]: "Jane Doe", [mail]: "jane@x", [about]: "Hello" });
+      await s.page.evaluate(() => {
+        document.querySelector("#mail").insertAdjacentHTML("afterend", '<label class="error" for="mail">Please enter a valid address</label>');
+        document.querySelector("i").textContent = "495 characters left";
+      });
+      const result = await s.fillById({ [name]: "Jane Doe", [mail]: "jane@x.example", [about]: "Hello there" });
+      assert.deepEqual(await s.values(), { name: "Jane Doe", mail: "jane@x.example", about: "Hello there" }, `ai: ${ai}`);
+      assert.equal(unread(result), "");
+    }
+  });
+
+  browserTest("a second entry with the same words, once the first one counts down", async (t) => {
+    const job = '<div><label>Describe this job <input name="job[]"> <i>500 characters left</i></label></div>';
+    // The page adds a new row, or a copy of the first one, our tag included.
+    for (const [ai, copied] of [[true, false], [true, true], [false, false], [false, true]]) {
+      const s = await open(t, NAME + job, { ai });
+      const [name, first] = s.fields.map((f) => f.id);
+      await s.fillById({ [name]: "Jane Doe", [first]: "Hello" });
+      await s.page.evaluate(([more, copied]) => {
+        const copy = document.querySelector("i").closest("div").cloneNode(true);
+        copy.querySelector("input").value = "";
+        document.querySelector("i").textContent = "495 characters left";
+        if (copied) document.forms[0].append(copy);
+        else document.forms[0].insertAdjacentHTML("beforeend", more);
+      }, [job, copied]);
+      // It could be either one, so neither gets the new answer. Nor on a second
+      // try, or once there is a third one.
+      for (const more of ["", "", job]) {
+        await s.page.evaluate((html) => document.forms[0].insertAdjacentHTML("beforeend", html), more);
+        const result = await s.fillById({ [name]: "Jane Doe", [first]: "Hello there" });
+        assert.deepEqual(await s.page.locator('[name="job[]"]').evaluateAll((els) => els.map((el) => el.value).join()), more ? "Hello,," : "Hello,", `ai: ${ai}, copied: ${copied}`);
+        assert.match(unread(result), /Describe this job/);
+      }
+    }
+  });
+
+  browserTest("a second entry on a page that numbers its entries by name", async (t) => {
+    const job = (name) => `<div><label>Describe this job <input name="${name}"> <i>500 characters left</i></label></div>`;
+    // Either the copy gets a new name, or the first entry does.
+    for (const ai of [true, false]) for (const [before, after] of [["job0", ["job0", "job1"]], ["job[]", ["job[0]", "job[]"]]]) {
+      const s = await open(t, NAME + job(before), { ai });
+      const [name, first] = s.fields.map((f) => f.id);
+      await s.fillById({ [name]: "Jane Doe", [first]: "Hello" });
+      await s.page.evaluate((names) => {
+        const row = document.querySelector("i").closest("div");
+        const copy = row.cloneNode(true);
+        copy.querySelector("input").value = "";
+        document.querySelector("i").textContent = "495 characters left";
+        [row, copy].forEach((el, i) => { el.querySelector("input").name = names[i]; });
+        document.forms[0].append(copy);
+      }, after);
+      const result = await s.fillById({ [name]: "Jane Doe", [first]: "Hello there" });
+      assert.deepEqual(await s.values(), { name: "Jane Doe", [after[0]]: "Hello", [after[1]]: "" }, `ai: ${ai}`);
+      assert.match(unread(result), /Describe this job/);
+    }
+  });
+
+  browserTest("two entries that count down to the same number", async (t) => {
+    const job = '<div><label>Describe this job <input name="job[]"> <i>500 characters left</i></label></div>';
+    for (const ai of [true, false]) {
+      const s = await open(t, NAME + job, { ai });
+      const add = (n) => s.page.evaluate(([html, n]) => {
+        document.querySelectorAll("i")[n].textContent = "495 characters left";
+        document.forms[0].insertAdjacentHTML("beforeend", html);
+      }, [job, n]);
+      const [name, first] = s.fields.map((f) => f.id);
+      await s.fillById({ [name]: "Jane Doe", [first]: "Hello" });
+      await add(0);
+      const { fields } = await finalizeDrivenSession(s.id, "claude");
+      const second = fields[2].id;
+      await s.fillById({ [second]: "World" }, fields);
+      await add(1);
+      const result = await s.fillById({ [second]: "Earth" }, fields);
+      assert.deepEqual(await s.page.locator('[name="job[]"]').evaluateAll((els) => els.map((el) => el.value)), ["Hello", "World", ""], `ai: ${ai}`);
+      assert.match(unread(result), /Describe this job/);
+    }
+  });
+
+  browserTest("boxes without a name that move on to other questions and back", async (t) => {
+    const ask = (...all) => all.map((words) => `<p><input aria-label="${words}"></p>`).join("");
+    for (const ai of [true, false]) {
+      const s = await open(t, ask("City", "Phone"), { ai });
+      const [city, phone] = s.fields.map((f) => f.id);
+      for (const all of [["City", "Phone"], ["Country", "City", "Phone"], ["City", "Phone"]]) {
+        await s.page.evaluate((all) => {
+          const boxes = document.forms[0].querySelectorAll("p");
+          boxes.forEach((p, i) => { if (all[i]) p.firstChild.value = ""; else p.remove(); });
+          for (let i = boxes.length; i < all.length; i += 1) document.forms[0].insertAdjacentHTML("beforeend", "<p><input></p>");
+          document.querySelectorAll("p input").forEach((el, i) => el.setAttribute("aria-label", all[i]));
+        }, all);
+        const result = await s.fillById({ [city]: "Springfield", [phone]: "555 0100" });
+        const values = await s.page.locator("p input").evaluateAll((els) => els.map((el) => el.value));
+        assert.deepEqual(values, all.map((words) => ({ City: "Springfield", Phone: "555 0100" })[words] ?? ""), `ai: ${ai}`);
+        assert.equal(unread(result), "");
+      }
+    }
+  });
+
+  browserTest("a question above others that differ from it in a number only", async (t) => {
+    const pay = (year) => [`pay${year}`, `Pay in ${year}`];
+    for (const ai of [true, false]) {
+      const s = await open(t, NAME + text(...pay(2024)) + text(...pay(2025)), { ai });
+      const [name, first, second] = s.fields.map((f) => f.id);
+      // The page keeps its boxes and moves the words on, as a list without keys does.
+      await s.page.evaluate((rows) => {
+        document.forms[0].insertAdjacentHTML("beforeend", "<p><input></p>");
+        rows.forEach(([name, label], i) => {
+          const el = document.forms[0].elements[i + 1];
+          el.name = name;
+          el.setAttribute("aria-label", label);
+        });
+      }, [2023, 2024, 2025].map(pay));
+      const result = await s.fillById({ [name]: "Jane Doe", [first]: "100", [second]: "200" });
+      assert.deepEqual(await s.values(), { name: "Jane Doe", pay2023: "", pay2024: "100", pay2025: "200" }, `ai: ${ai}`);
+      assert.deepEqual(result.issues, []);
+    }
+  });
+
+  browserTest("a form the AI read with one more question, and ids that go by place", async (t) => {
+    const ask = (...all) => all.map((words, i) => `<div>${words}<div><input id="r${i}"></div></div>`).join("");
+    const s = await open(t, NAME + ask("Town", "Street"), { ai: true });
+    const [name, town, street] = s.fields.map((f) => f.id);
+    html = NAME + ask("County", "Town", "Street");
+    await s.page.reload();
+    await s.fillById({ [name]: "Jane Doe", [town]: "Springfield", [street]: "Main" });
+    assert.deepEqual(await s.page.evaluate(() => [...document.querySelectorAll("input")].map((el) => el.value)), ["Jane Doe", "", "Springfield", "Main"]);
+  });
+
+  browserTest("a form with a radio button that has no name", async (t) => {
+    const s = await open(t, '<p><label><input type="radio" value="a"> Remote</label></p>' + NAME + CITY);
+    await s.fill(ANSWERS);
+    assert.deepEqual(await s.values(), { name: "Jane Doe", city: "Springfield" });
   });
 
   browserTest("the same question asked twice, and then once", async (t) => {
@@ -281,6 +464,16 @@ describe("a fill puts each answer in the box it was given for", () => {
     assert.notDeepEqual(fields.map((f) => f.id), s.fields.map((f) => f.id));
     await s.fill(ANSWERS);
     assert.deepEqual(await s.values(), { search: "", name: "Jane Doe", city: "Springfield", email: "" });
+  });
+
+  browserTest("a label that counts down on a form the AI read, after an AI fill", async (t) => {
+    const s = await open(t, NAME + CITY + '<div><label>Email <input name="email"> <i>50 characters left</i></label></div>', { ai: true });
+    const email = s.fields[2].id;
+    await finalizeDrivenSession(s.id, "claude");
+    await s.page.evaluate(() => { document.querySelector("i").textContent = "35 characters left"; });
+    const result = await s.fillById({ [email]: "jane@x.example" });
+    assert.deepEqual(await s.values(), { name: "", city: "", email: "jane@x.example" });
+    assert.equal(unread(result), "");
   });
 
   browserTest("a form the AI helper reached and the AI read", async (t) => {

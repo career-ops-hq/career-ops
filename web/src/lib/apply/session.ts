@@ -488,7 +488,12 @@ export async function restoreTags(id: string, fields: ApplyField[]): Promise<voi
   const s = SESSIONS.get(id);
   if (!s) return;
   const byAgent = s.agentAsked && fields.some((f) => f.id.startsWith("ai"));
-  await (byAgent ? restoreAgentTags(s.frame, s.agentAsked!) : extractForm(s.frame, { known: s.asked })).catch(() => {});
+  try {
+    if (byAgent) s.agentAsked = await restoreAgentTags(s.frame, s.agentAsked!);
+    else s.asked = (await extractForm(s.frame, { known: s.asked })).asked;
+  } catch {
+    /* the page is moving on: the fill finds no controls and says so */
+  }
 }
 
 /** Extract+enrich the current page (the drive loop asks whether it is a form yet). */
