@@ -651,8 +651,8 @@ export function runBackup({ dataRoot, dest, dryRun = false, includeContacts = fa
   let skippedAgentFiles = 0;
   // The pack files are listed from templates.lock, and templates.lock is copied
   // with them. A reinstall in between would leave the copy half old and half new.
-  // A reinstall deletes the old pack files before it writes the new lock, so the
-  // lock is held from listing to the last copy: no install, replace or remove can
+  // A reinstall changes the pack files under a lock file that names old and new, so
+  // the lock is held from listing to the last copy: no install, replace or remove can
   // run meanwhile. A dry run writes nothing and takes none, and a data root with
   // no templates.lock takes none either, so a read-only one can still be copied.
   // This one read decides both: with no file here the run expects none at the end,

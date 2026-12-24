@@ -1197,9 +1197,13 @@ function scanRequests(doc, depth = 0, inheritedBase = new URL(DOCUMENT_URL), sha
     try {
       const declared = new URL(urlValue(baseTag.raw, 'href'), inheritedBase);
       // The browser ignores a data: or javascript: base and keeps the document's own. It takes
-      // a vbscript: one, and then no relative file loads, so that file is reported too (probed).
-      if (declared.protocol !== 'data:' && declared.protocol !== 'javascript:' && declared.protocol !== 'vbscript:') base = declared;
-    } catch { /* an unparsable base is ignored */ }
+      // any other, and under one no relative URL resolves against (vbscript:, about:blank, urn:)
+      // no relative file loads (probed). Keeping the document's own reports that file too.
+      if (declared.protocol !== 'data:' && declared.protocol !== 'javascript:' && declared.protocol !== 'vbscript:') {
+        new URL('file', declared); // throws for such a base
+        base = declared;
+      }
+    } catch { /* an unparsable or unusable base is ignored */ }
   }
   // Classify the resolved URL rather than pattern-match the text, so every
   // spelling the URL parser accepts counts: `https:example.com`, `https:/x`,

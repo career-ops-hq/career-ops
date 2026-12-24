@@ -7670,9 +7670,6 @@ async function apply() {
       throw violation;
     }
 
-    // Nothing below writes under templates/ again.
-    releaseTemplateInstalls();
-
     // 5. Install any new dependencies, then the Playwright browser
     const dependencies = refreshDependencies();
 
@@ -7860,6 +7857,9 @@ async function apply() {
       remoteSystemPaths.filter((path) => !refusedSet.has(path)),
       targetCommit,
     );
+    // Held until here: a pack changed before the commit and this check would be
+    // staged as the update's, or reported as missing from it.
+    releaseTemplateInstalls();
     if (unmaterialized.length > 0) {
       console.error(`\nUpdate incomplete: v${local} → v${remote}`);
       console.error(`${unmaterialized.length} path(s) from the target manifest were not checked out:`);

@@ -94,7 +94,7 @@ All scripts live in the project root as `.mjs` modules. Most are exposed via
 | `npm run build:dashboard` | `build-dashboard.mjs` | Build the Go TUI dashboard binary cross-platform |
 | `npm run manifesto` | `manifesto.mjs` | Print the manifesto couplet and open the signing page in a browser |
 | `node community-asks.mjs next` | `community-asks.mjs` | The one-time community asks (star, then manifesto): prints at most one line, never in CI or headless runs; `off` turns them off |
-| `node upgrade-tests.mjs --pr-gate` | `upgrade-tests.mjs` | Upgrade an install seeded from the newest old release to this commit and prove user data survived (CI gate; `--canary` proves the gate can fail) |
+| `node upgrade-tests.mjs --pr-gate` | `upgrade-tests.mjs` | Upgrade an install seeded from the pinned baseline release to this commit and prove user data survived (CI gate; `--canary` proves the gate can fail) |
 | `node linkedin-join.mjs` | `linkedin-join.mjs` | Warm-intro finder — join a LinkedIn `Connections.csv` export against tracker + `portals.yml` companies to answer "do I know anyone here?" (offline, zero-token, read-only; see [LINKEDIN_JOIN.md](LINKEDIN_JOIN.md)) |
 
 ---
@@ -244,12 +244,13 @@ one the PR ships, not the one already installed.
 Two modes:
 
 ```bash
-node upgrade-tests.mjs --pr-gate    # newest release tag that is an ancestor of HEAD -> this commit
+node upgrade-tests.mjs --pr-gate    # BASELINE_TAG -> this commit
 node upgrade-tests.mjs --canary     # plant a user-file clobber; the harness MUST report it
 ```
 
-`--pr-gate` picks the newest release tag that is an ancestor of `HEAD`, seeds an
-install from that era's fixture state, and upgrades it to the commit under
+`--pr-gate` starts from `BASELINE_TAG` in `upgrade-tests.mjs`, a pinned release
+tag, so cutting a release does not change what an open PR tests. It seeds an
+install from that era's fixture state and upgrades it to the commit under
 review. The leg is red unless all of it holds: `apply` exits 0; a system file
 that genuinely changed between the two revisions now carries the target's blob
 (the non-vacuity oracle — VERSION is never used, since `apply` has no version
@@ -266,8 +267,9 @@ report that clobber. A canary that comes back green means the harness detected
 the planted damage; a red canary means the gate is incapable of failing and its
 green runs are worthless.
 
-Both modes run on every PR that changes more than docs, as the `upgrade-gate`
-job in `.github/workflows/test.yml`.
+Both modes run on every PR that changes more than docs and in the merge queue,
+as the `upgrade-gate` job in `.github/workflows/test.yml`. Move `BASELINE_TAG`
+forward in a PR of its own.
 
 ---
 
@@ -2102,7 +2104,7 @@ These have no `npm run` binding — modes and agents call them with
 | `node install-latex-engine.mjs [--check] [--force] [--json] [--help]` | Opt-in local LaTeX engine: downloads a pinned tectonic release for this platform, verifies its SHA-256 before extracting, and places it in the repo root (gitignored) where `generate-latex.mjs` looks first. Downloads are bounded by a timeout and a size cap. No-op when tectonic is already available (a pdflatex-only host still gets tectonic, which the CJK template needs); `--check` never downloads |
 | `node warm-latex-cache.mjs [--check] [--json] [--help]` | Prepares the LaTeX engine before the template checks: builds a probe CV from `lib/latex-bundle.mjs` for each template the engine can render (standard, plus CJK for tectonic), compiles it through `generate-latex.mjs` with the setup budget (`LATEX_SETUP_TIMEOUT_MS`, 10 minutes), and leaves the engine's TeX bundle cache filled. A failure is reported as the template, the network, a timeout, or neither, so a stalled bundle download is not read as a broken template. `--check` reports the plan and compiles nothing. CI runs it in the `Browser and LaTeX suites` job before `test-all.mjs --needs browser,latex` (#8904) |
 | `node classify-tier.mjs` | Classify a job title into intern / entry / mid / senior |
-| `node templates.mjs [list \| available \| add <id> [--force] \| add <owner/repo> --sha <commit> --confirm [--force] \| remove <id> [--force]]` | List, install and remove community template packs: a registered pack installs at its pinned SHA after `validate-template-pack.mjs` passes, into `templates/<id>/`, with a sha256 per file in `templates.lock`. `add` refuses to run in a Claude Code plugin copy, whose `templates/` an update replaces |
+| `node templates.mjs [list \| available \| add <id> [--force] \| add <owner/repo> --sha <commit> --confirm [--force] \| remove <id> [--force]]` | List, install and remove community template packs: a registered pack installs at its pinned SHA after `validate-template-pack.mjs` passes, into `templates/<id>/`, with a sha256 per file in `templates.lock`. The record is written before the files, so if `add` is killed partway, the same `add` with `--force` finishes it and `remove <id> --force` clears it; a file it had not finished copying, or one you put at that name since, is kept with a `.bak` ending. `add` refuses to run in a Claude Code plugin copy, whose `templates/` an update replaces |
 | `node validate-template-pack.mjs <pack-dir>` | Structural gate for a template pack: `pack.json` shape, declared files and previews inside the pack, placeholders, `renderLint` (any finding fails), no local file beside the template (the shipped fonts excepted), no section partials, and `atsLint` for a template that claims `ats: true` |
 | `node ats-payload.mjs <payload.json> [--summary]` | ATS payload transform: folds `competencies[]` into `skills[]` (one safe, idempotent transform) and reports three judgement calls it deliberately does not apply. Payload on stdout, findings on stderr |
 | `node evidence-freshness.mjs` | Opt-in. Before Block A in `oferta` and `auto-pipeline`, once per run in batch: says whether the GitHub evidence behind `cv.md` is stale (age of the newest `github-evidence-*.json` in `output/diagnostics/`, or in `output/` for scans written before #7006, plus PRs authored and merged since in repos the user does not own, from one metadata-only `gh search prs`). Read-only, always exit 0, JSON on stdout. See [evidence-freshness.mjs](#evidence-freshnessmjs) |
@@ -2377,7 +2379,7 @@ Exit status: `0` success, `1` invalid option or write error, `2` missing tracker
 
 ## backup.mjs
 
-Copies the User Layer to a backup folder. The file list is `USER_PATHS` in `update-system.mjs` (the updater's own list of what is yours: CV, profile, `portals.yml`, everything under `data/`, `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/`, `writing-samples/`, the web app's `.career-ops-web/` stores and more), plus any paths a fork declares in `config/local-paths.txt`, plus the files under `templates/` that are yours (generated per-application CVs and cover letters, the template variant `config/profile.yml` selects, and the files `templates.lock` records for installed template packs when they sit inside the data root; the shipped templates are not copied). Packs installed in a checkout outside the data root are not copied: the run warns, and that checkout's `templates/` needs its own backup. While it lists and copies, a run holds the same install lock a `templates.mjs` command holds (the data root's, and one for each checkout `templates.lock` names), so an add, replace or remove started meanwhile fails with "try again in a moment"; if one is already running, or another backup or an update that has the lock is, the backup copies nothing and fails the same way. A dry run takes no lock, and neither does a data root with no `templates.lock` yet. A run also fails if `templates.lock` changes while it copies without being held off (a hand edit, say, or a first install), since the lock and the pack files would no longer match; run it again. It reads `CAREER_OPS_ROOT` / `.career-ops-data` like every other script. Files are copied whole, and nothing is ever deleted at the destination. Unchanged files (same size and modification time) are skipped, so a repeat run is cheap.
+Copies the User Layer to a backup folder. The file list is `USER_PATHS` in `update-system.mjs` (the updater's own list of what is yours: CV, profile, `portals.yml`, everything under `data/`, `reports/`, `output/`, `jds/`, `interview-prep/`, `documents/`, `writing-samples/`, the web app's `.career-ops-web/` stores and more), plus any paths a fork declares in `config/local-paths.txt`, plus the files under `templates/` that are yours (generated per-application CVs and cover letters, the template variant `config/profile.yml` selects, and the files `templates.lock` records for installed template packs when they sit inside the data root; the shipped templates are not copied). Packs installed in a checkout outside the data root are not copied: the run warns, and that checkout's `templates/` needs its own backup. While it lists and copies, a run holds the same install lock a `templates.mjs` command holds (the data root's, and one for each checkout inside it that `templates.lock` names), so an add, replace or remove started meanwhile fails with "try again in a moment"; if one is already running, or another backup or an update that has the lock is, the backup copies nothing and fails the same way. A dry run takes no lock, and neither does a data root with no `templates.lock` yet. A run also fails if `templates.lock` changes while it copies without being held off (a hand edit, say, or a first install), since the lock and the pack files would no longer match; run it again. It reads `CAREER_OPS_ROOT` / `.career-ops-data` like every other script. Files are copied whole, and nothing is ever deleted at the destination. Unchanged files (same size and modification time) are skipped, so a repeat run is cheap.
 
 Never copied: `.env` files, `data/cache/`, lock and temp files (except `plugins.lock` and `templates.lock`, which are yours), editor swap and autosave files of any file (vim `.name.swp`/`.swo`/`.swn`, emacs `#name#` and `.#name`, and `name~`), `.git/` and `node_modules/` folders inside nested checkouts, symlinks and anything under a symlinked folder, and anything outside the User Layer. `data/Connections.csv` (a LinkedIn export), `data/contacts.tsv` and `data/reply-candidates.json` and `output/contacts.vcf` (and any other `.vcf` file) and their `.bak`/`.orig`/`.old`/`.save` copies such as `contacts.tsv.bak` (other people's contact details), are copied only with `--include-contacts` (their editor swap, autosave and lock files stay excluded even then), which is refused with `--provider` or with a `--dest` inside a provider folder at its default location, because a sync client would upload other people's contact details. Add `--allow-synced-contacts` to say they may be uploaded there; the run then still prints a warning. A synced folder moved elsewhere is not detected, so keep contact exports out of any synced folder.
 

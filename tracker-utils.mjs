@@ -939,7 +939,9 @@ export function replaceUserFile(path, content) {
   // file the user made read-only. The in-place write refused; so does this
   // (throws EACCES/EPERM).
   if (exists) accessSync(target, fsConstants.W_OK);
-  const mode = exists ? statSync(target).mode & 0o777 : undefined;
+  // 0o7777, not 0o777: the setuid/setgid/sticky bits are part of the mode the
+  // user set, and followup-seed used to carry them over by hand (#9790 review).
+  const mode = exists ? statSync(target).mode & 0o7777 : undefined;
   writeFileAtomic(target, content, { mode });
 }
 

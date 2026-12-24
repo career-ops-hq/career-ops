@@ -37,20 +37,24 @@ check(directive.includes('Write all human-facing output in fr'), 'directive name
 check(directive.includes('regardless of the language of these instructions or the job description'), 'directive overrides instruction and JD language');
 check(directive.includes('explain them in fr when needed'), 'directive preserves and explains market terms');
 
+// lib/eval-context.mjs resolves the instruction once for every engine;
+// tests/eval-context.test.mjs checks that each engine's prompt carries it.
+check(
+  readFileSync(join(ROOT, 'lib', 'eval-context.mjs'), 'utf-8').includes('outputLanguageInstruction(parseOutputLanguage(profileYml))'),
+  'lib/eval-context.mjs resolves the shared output-language instruction',
+);
 const engines = [
+  'batch-evaluate-gemini.mjs',
+  'gemini-eval.mjs',
   'ollama-eval.mjs',
   'openai-eval.mjs',
-  'gemini-eval.mjs',
   'openrouter-runner.mjs',
 ];
 for (const engine of engines) {
   const source = readFileSync(join(ROOT, engine), 'utf-8');
   check(
-    source.includes('parseOutputLanguage')
-      && source.includes('outputLanguageInstruction')
-      && source.includes('outputLanguageInstruction(parseOutputLanguage(')
-      && source.includes('languageInstruction'),
-    `${engine} injects the shared output-language instruction`,
+    source.includes('loadEvalContext({') && !source.includes('outputLanguageInstruction('),
+    `${engine} takes the output-language instruction from lib/eval-context.mjs`,
   );
 }
 
@@ -60,6 +64,8 @@ const openrouterPrompt = buildSystemPrompt('MODE', {
   profileMode: 'PROFILE MODE',
   profile: 'language:\n  output: ja\n',
   cv: 'CV',
+  custom: '',
+  languageInstruction: outputLanguageInstruction('ja'),
 });
 check(openrouterPrompt.includes(outputLanguageInstruction('ja')), 'OpenRouter system prompt contains the resolved language instruction');
 
@@ -87,6 +93,25 @@ const jdLanguageRules = listTree(modesDir, { match: /\.md$/ })
   .filter((path) => OLD_JD_LANGUAGE_RULE.test(readFileSync(path, 'utf-8')))
   .map(rel);
 check(jdLanguageRules.length === 0, `no mode tells the agent to write in the JD's language${jdLanguageRules.length ? `: ${jdLanguageRules.join(', ')}` : ''}`);
+
+// Two rules of the same lists still said something else (#9454): mode _shared.md
+// rule 8 asked for "Native tech English" while rule 6 above it asked for
+// {language.output}, and modes/email.md's Language section followed the JD
+// ("Match the JD/report language", "If the JD is Chinese, use Simplified
+// Chinese") instead of the router's authoritative language.output.
+const OLD_ENGLISH_RULE_8 = /^8\..*Native tech English/m;
+const englishRule8 = listTree(modesDir, { match: /\.md$/ })
+  .filter((path) => OLD_ENGLISH_RULE_8.test(readFileSync(path, 'utf-8')))
+  .map(rel);
+check(englishRule8.length === 0, `no mode's rule 8 asks for English only${englishRule8.length ? `: ${englishRule8.join(', ')}` : ''}`);
+const baseShared = readFileSync(join(modesDir, '_shared.md'), 'utf-8');
+check(/^8\. .*\{language\.output\}.*rule 6/m.test(baseShared), "modes/_shared.md rule 8 defers to rule 6's {language.output}");
+const emailMode = readFileSync(join(modesDir, 'email.md'), 'utf-8');
+check(emailMode.includes('labels and preference line into `language.output`'), 'localize contact labels and preference');
+const trEmail = readFileSync(join(modesDir, 'tr', 'email.md'), 'utf-8');
+check(trEmail.includes('etiketleri ve tercih satırını `language.output`'), 'localize Turkish contact labels and preference');
+check(emailMode.includes('`language.output` from `config/profile.yml`'), 'modes/email.md writes the email in language.output');
+check(!/Match the JD\/report language|use Simplified Chinese/.test(emailMode), 'modes/email.md no longer follows the JD/report language for the email');
 
 // ── language.modes_dir as a list (#3793) ─────────────────────────────────
 //
