@@ -294,7 +294,10 @@ export function computeWaiting(rows, timelines, benchmarks, todayStr) {
     if (normalizeStatus(row.status) !== 'applied') continue;
     const timeline = timelines.get(row.num) || [];
     const ledgerApplied = timeline.filter(o => o.to === 'Applied' && o.dayMath).pop();
-    const appliedDate = ledgerApplied?.date ?? parseAppliedDate(row.notes) ?? null;
+    // An impossible date in the notes ("Applied 2026-02-30") is not an applied
+    // date: requireValidCalendarDate degrades it to unknown, the way
+    // followup-cadence.mjs and close-stale.mjs read the same note.
+    const appliedDate = ledgerApplied?.date ?? parseAppliedDate(row.notes, { requireValidCalendarDate: true }) ?? null;
     if (!appliedDate) { unknownDates++; items.push({ num: row.num, company: row.company, appliedDate: null, elapsedDays: null, beyondTypicalWindow: false, dateSource: 'unknown' }); continue; }
     const elapsed = daysBetween(appliedDate, todayStr);
     items.push({
