@@ -140,7 +140,12 @@ function assertJobstreetUrl(url) {
   }
   if (parsed.protocol !== "https:")
     throw new Error(`jobstreet: URL must use HTTPS: ${url}`);
-  if (!ALLOWED_JOBSTREET_HOSTS.has(parsed.hostname))
+  if (parsed.username || parsed.password)
+    throw new Error(`jobstreet: URL must not include credentials: ${url}`);
+  if (parsed.port && parsed.port !== "443")
+    throw new Error(`jobstreet: unexpected port "${parsed.port}" in ${url}`);
+  const hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+  if (!ALLOWED_JOBSTREET_HOSTS.has(hostname))
     throw new Error(
       `jobstreet: untrusted hostname "${parsed.hostname}" — must be one of: ${[...ALLOWED_JOBSTREET_HOSTS].join(", ")}`,
     );
@@ -156,7 +161,8 @@ function assertJobstreetUrl(url) {
 function deriveOrigin(apiUrl) {
   try {
     const parsed = new URL(apiUrl);
-    return `${parsed.protocol}//${parsed.hostname}`;
+    const hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+    return `${parsed.protocol}//${hostname}`;
   } catch {
     return "https://id.jobstreet.com";
   }
@@ -239,7 +245,16 @@ export function parseJobstreetItem(
   // Validate URL hostname belongs to allowed set
   try {
     const parsed = new URL(url);
-    if (!ALLOWED_JOBSTREET_HOSTS.has(parsed.hostname)) return null;
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      (parsed.port && parsed.port !== "443")
+    ) {
+      return null;
+    }
+    const hostname = parsed.hostname.replace(/\.$/, "").toLowerCase();
+    if (!ALLOWED_JOBSTREET_HOSTS.has(hostname)) return null;
   } catch {
     return null;
   }

@@ -87,6 +87,29 @@ function withStoredTakeHome(deadline, fn) {
 }
 const submitArgs = ['submit', '--company', 'ExampleCorp', '--report', '42', '--subject', 'Exercise'];
 const legacyDeadlines = offsets.map(offset => '2026-11-27T12:30.5' + offset);
+
+check('open lists readable deadlines before unreadable or missing ones', () => {
+  const ledger = [
+    ['Later', '2026-11-29T12:30:00Z'],
+    ['Legacy', legacyDeadlines[0]],
+    ['Soon', '2026-11-27T12:00:00+01:00'],
+    ['No deadline', '-'],
+    ['Same instant', '2026-11-27T11:00:00Z'],
+    ['Unreadable', 'TBD'],
+  ].map(([company, deadline]) =>
+    ['2026-11-26', company, '-', base.platform, base.subject, '-', '-', '', base.kind, deadline].join('\t'),
+  ).join('\n');
+  const { rows, malformed } = parseAssessments(ledger);
+  assert.deepEqual(malformed, []);
+  const open = openTakeHomes(rows, { tz: 'UTC', now });
+
+  assert.deepEqual(open.map(r => r.company), ['Soon', 'Same instant', 'Later', 'Legacy', 'No deadline', 'Unreadable']);
+  assert.deepEqual(open.map(r => r.deadlineLocal), ['2026-11-27 11:00 UTC', '2026-11-27 11:00 UTC',
+    '2026-11-29 12:30 UTC', null, null, null]);
+  assert.deepEqual(open.map(r => r.warn), [true, true, false, false, false, false]);
+  assert.equal(open[3].deadline, legacyDeadlines[0]);
+});
+
 for (const deadline of [...legacyDeadlines, '2026-11-27T12:30Z', '2026-11-27T12:30:00.125Z', null]) {
   check('CLI submit preserves the stored deadline (' + (deadline ?? 'none') + ')', () => {
     withStoredTakeHome(deadline, ({ log, cli }) => {

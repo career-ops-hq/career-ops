@@ -144,5 +144,7 @@ test('detail enrichment stops once the tenant is skipped for the run', async () 
   };
   await scan(ctx, 'detail');
   assert.ok(logs.some((l) => l.includes('skipped for the rest of this run')));
-  assert.equal(sleeps.filter((ms) => ms === 250).length, 1);
+  // 150 is INTER_PAGE_DELAY_MS in workday.mjs: enrichment pauses once between
+  // detail requests and then stops, because the tenant is skipped.
+  assert.equal(sleeps.filter((ms) => ms === 150).length, 1);
 });

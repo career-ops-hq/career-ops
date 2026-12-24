@@ -37,7 +37,8 @@ import { createAdmissionGate, formatSkipCounts } from './lib/admission-gate.mjs'
 import { localToday } from './lib/local-today.mjs';
 import { canonicalJobKey } from './url-key.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath, resolveTrackerPath } from './path-resolver.mjs';
+import { entryLocalRef, entryUrl, pipelineEntries, pipelineUrls } from './lib/pipeline-md.mjs';
 import { resolveColumns, parseTrackerRow, isHeaderRow, isSeparatorRow } from './tracker-parse.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
@@ -50,7 +51,7 @@ const APPLICATIONS_PATH = resolveTrackerPath(DATA_ROOT);
 // lane is honored by the de-dup read, the export snapshot, the write and the
 // log line alike (#6353). Passed to appendToPipeline() explicitly rather than
 // left to its default, so all four always agree on one file.
-const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data', 'pipeline.md');
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 const PIPELINE_LABEL = process.env.CAREER_OPS_PIPELINE ? PIPELINE_PATH : 'data/pipeline.md';
 
 // A misbehaving plugin's stray rejection should be attributed and not silently
@@ -113,11 +114,7 @@ function trackerSnapshotRows(md) {
 
 /** URLs already present in the pipeline (data/pipeline.md or the CAREER_OPS_PIPELINE lane), for additive de-duplication. */
 function existingPipelineUrls() {
-  const urls = new Set();
-  if (!existsSync(PIPELINE_PATH)) return urls;
-  const text = readFileSync(PIPELINE_PATH, 'utf8');
-  for (const m of text.matchAll(/- \[[ xX]\]\s+(\S+)/g)) urls.add(m[1]);
-  return urls;
+  return new Set(existsSync(PIPELINE_PATH) ? pipelineUrls(readFileSync(PIPELINE_PATH, 'utf8')) : []);
 }
 
 /** portals.yml, for its title_filter and location_filter. An unreadable file stops the run, as in scan.mjs. */
@@ -183,8 +180,10 @@ function buildSnapshot() {
     ? trackerSnapshotRows(readFileSync(APPLICATIONS_PATH, 'utf8')) : [];
   // pipeline.md uses a checklist format (`- [ ] url`), not a markdown table.
   const pipeline = existsSync(PIPELINE_PATH)
-    ? [...readFileSync(PIPELINE_PATH, 'utf8').matchAll(/- \[[ xX]\]\s+(\S+)/g)]
-        .map(m => Object.freeze({ url: m[1] }))
+    ? pipelineEntries(readFileSync(PIPELINE_PATH, 'utf8'))
+        .map(entry => entryUrl(entry) ?? entryLocalRef(entry))
+        .filter(Boolean)
+        .map(url => Object.freeze({ url }))
     : [];
   return Object.freeze({
     applications: Object.freeze(applications),

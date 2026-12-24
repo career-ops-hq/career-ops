@@ -1,3 +1,4 @@
+// @ts-check
 // lib/dir-lock.mjs — the one cross-process directory lock.
 //
 // Every core lock (data/pipeline.md, the applications tracker, follow-ups.md,
@@ -43,6 +44,34 @@ import { mkdirSync, rmSync, statSync, existsSync, writeFileSync, readFileSync } 
 import { join, dirname } from 'path';
 import { randomUUID } from 'crypto';
 
+/** @typedef {import('fs').Stats} Stats */
+/** @typedef {{dev?: number, ino?: number, birthtimeMs?: number}} DirIdentity */
+/**
+ * What one caller carries across acquisition passes (see attemptDirLock).
+ * @typedef {{token: string, attempts: number, staleRecovered: boolean,
+ *   lastContentionError: NodeJS.ErrnoException | null,
+ *   created: Stats | typeof GONE | null, onContention: () => void}} AttemptState
+ */
+/**
+ * The options one acquisition pass and its handle read.
+ * @typedef {{staleMs: number, owner?: object, onRecoverGuard?: () => void,
+ *   removeLock?: (lockDir: string) => void}} AttemptOptions
+ */
+/**
+ * @typedef {{lockDir: string, token: string, attempts: number, waitMs: number,
+ *   staleRecovered: boolean, release: () => void}} DirLockHandle
+ */
+
+/**
+ * The errno code of a caught value, or undefined when it carries none.
+ *
+ * @param {unknown} err
+ * @returns {string | undefined}
+ */
+function errnoCode(err) {
+  return /** @type {NodeJS.ErrnoException | null | undefined} */ (err)?.code;
+}
+
 // Env-overridable like the timing knobs each caller reads (staleMs, timeoutMs,
 // retryMs) for the same reason: a test that backdates a lock by a small,
 // fixed amount to stay just past a tiny staleMs needs the OTHER side of that
@@ -70,9 +99,11 @@ export const OWNERLESS_GRACE_MS = Number.isFinite(configuredOwnerlessGraceMs) &&
 // of timeoutMs rather than a constant, so a caller that tunes one tunes both.
 const DEFAULT_MAX_WAIT_FACTOR = 10;
 
+/** @param {number} ms */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The same pause for tryAcquireDirLockSync, which has no event-loop turn to
 // give back. It only ever waits out an inconclusive stamp read-back, below.
+/** @param {number} ms */
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // How long acquisition keeps re-reading its own stamp when the read fails
@@ -104,13 +135,17 @@ const READBACK_RETRY_MS = 10;
  * here (the web's assistant chat store did, #5358). Reading it as "could not
  * look" would pin it LIVE for ever and wedge every acquirer; reading it as
  * ownerless hands it to the age rule, which reclaims it once it is old enough.
+ *
+ * @param {string} lockDir
+ * @returns {{inspected: boolean, owner: any}} `owner` is the parsed stamp, unvalidated.
  */
 export function readLockOwner(lockDir) {
   let raw;
   try {
     raw = readFileSync(join(lockDir, 'owner.json'), 'utf-8');
   } catch (err) {
-    return { inspected: err?.code === 'ENOENT' || err?.code === 'ENOTDIR', owner: null };
+    const code = errnoCode(err);
+    return { inspected: code === 'ENOENT' || code === 'ENOTDIR', owner: null };
   }
   try {
     return { inspected: true, owner: JSON.parse(raw) };
@@ -124,6 +159,7 @@ export function readLockOwner(lockDir) {
 // stat, or null when the path is gone or unreadable. Callers that are deciding
 // whether to DELETE something need "I could not establish this" and "it is not
 // there" to arrive as the same cautious answer.
+/** @param {string} dir */
 function statOrNull(dir) {
   try {
     return statSync(dir);
@@ -136,16 +172,22 @@ function statOrNull(dir) {
 // not exist (ENOENT is a fact), or null when it could not be looked at — no
 // evidence either way, the same distinction lockRecoveryVerdict draws.
 const GONE = Symbol('gone');
+/** @param {string} dir */
 function statForIdentity(dir) {
   try {
     return statSync(dir);
   } catch (err) {
-    return err?.code === 'ENOENT' ? GONE : null;
+    return errnoCode(err) === 'ENOENT' ? GONE : null;
   }
 }
 
 // Whether `now` is the directory `created` was taken from: true, false, or
 // null when either look failed and the question cannot be answered.
+/**
+ * @param {Stats | typeof GONE | null} created
+ * @param {Stats | typeof GONE | null} now
+ * @returns {boolean | null}
+ */
 function sameAsCreated(created, now) {
   if (now === GONE) return false;
   if (created === GONE || created === null || now === null) return null;
@@ -154,6 +196,11 @@ function sameAsCreated(created, now) {
 
 // Identity of a directory, so a lock that was removed and recreated by another
 // process is never mistaken for the one this caller created.
+/**
+ * @param {DirIdentity} left
+ * @param {DirIdentity} right
+ * @returns {boolean}
+ */
 export function sameLockDirectory(left, right) {
   return left.dev === right.dev && left.ino === right.ino
     && (left.ino !== 0 || left.birthtimeMs === right.birthtimeMs);
@@ -177,8 +224,13 @@ export function sameLockDirectory(left, right) {
 // A genuine permissions problem still surfaces: it simply stops being an
 // instant throw and becomes a timeout that names the last error it saw, which
 // is the correct trade when the alternative is silent data loss.
+/**
+ * @param {unknown} err
+ * @returns {err is NodeJS.ErrnoException}
+ */
 export function isMkdirContention(err) {
-  return err?.code === 'EEXIST' || err?.code === 'EPERM' || err?.code === 'EACCES';
+  const code = errnoCode(err);
+  return code === 'EEXIST' || code === 'EPERM' || code === 'EACCES';
 }
 
 // rm's Windows answer under contention mirrors mkdir's. Removing a directory
@@ -189,8 +241,13 @@ export function isMkdirContention(err) {
 // `EPERM … agent-inbox.md.lock.recover` thrown by a bare rmSync of the recover
 // guard, and their items were never appended — the same loss the mkdir half of
 // this handling removed, resurfacing one call later.
+/**
+ * @param {unknown} err
+ * @returns {err is NodeJS.ErrnoException}
+ */
 export function isRmContention(err) {
-  return err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY' || err?.code === 'ENOTEMPTY';
+  const code = errnoCode(err);
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'ENOTEMPTY';
 }
 
 // Best-effort removal of a lock artifact (the lock dir or the recover guard).
@@ -200,6 +257,10 @@ export function isRmContention(err) {
 // reclaimed by lockRecoveryVerdict on a later attempt, so the worst case of
 // leaving one behind is one extra retry for some caller. Killing the writer
 // loses its item; waiting does not.
+/**
+ * @param {string} dir
+ * @returns {boolean} false when the rm met contention and left it in place.
+ */
 export function rmLockArtifactSync(dir) {
   try {
     rmSync(dir, { recursive: true, force: true });
@@ -210,13 +271,14 @@ export function rmLockArtifactSync(dir) {
   }
 }
 
+/** @param {number} pid */
 function processIsAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err?.code === 'EPERM'; // exists, just not signalable by this user
+    return errnoCode(err) === 'EPERM'; // exists, just not signalable by this user
   }
 }
 
@@ -266,8 +328,14 @@ export const RECOVER_LIVE = 'live';
 // a worker thread, a dev-server reload) holds tokens this one cannot see. Its
 // lock is reclaimable only once it is older than staleMs, which no critical
 // section in this repo approaches.
+/** @type {Set<string>} */
 const activeTokens = new Set();
 
+/**
+ * @param {string} lockDir
+ * @param {number} staleMs
+ * @returns {typeof RECOVER_STALE | typeof RECOVER_VANISHED | typeof RECOVER_LIVE}
+ */
 export function lockRecoveryVerdict(lockDir, staleMs) {
   const { inspected, owner } = readLockOwner(lockDir);
   // Unreadable is not ownerless. A stamp this process could not read proves
@@ -290,7 +358,7 @@ export function lockRecoveryVerdict(lockDir, staleMs) {
     // "recoverable" to that hands the caller an rmSync of a LIVE lock created
     // microseconds ago: its winner then dies with ENOENT writing owner.json
     // (#2777, third face — measured after the rm-contention fix exposed it).
-    return err?.code === 'ENOENT' ? RECOVER_VANISHED : RECOVER_LIVE;
+    return errnoCode(err) === 'ENOENT' ? RECOVER_VANISHED : RECOVER_LIVE;
   }
 }
 
@@ -323,6 +391,7 @@ export function lockRecoveryVerdict(lockDir, staleMs) {
  */
 export function createLockWaitPolicy(lockDir, { timeoutMs, retryMs, deadline, hardDeadline }) {
   let perHolderDeadline = deadline;
+  /** @type {string | null | undefined} */
   let lastFingerprint;
 
   // The ceiling is the policy's, not each caller's (#3895). Three lock modules
@@ -417,6 +486,10 @@ export function createLockWaitPolicy(lockDir, { timeoutMs, retryMs, deadline, ha
 // tell a lock that is CHANGING HANDS (the system is making progress; this
 // caller is merely unlucky) from one that is WEDGED (a single holder is not
 // letting go, which is what the timeout exists to escape).
+/**
+ * @param {string} lockDir
+ * @returns {string | null}
+ */
 function lockFingerprint(lockDir) {
   try {
     const st = statSync(lockDir);
@@ -434,6 +507,10 @@ function lockFingerprint(lockDir) {
  * Callers with an established error type of their own pass a factory instead.
  */
 export class DirLockTimeoutError extends Error {
+  /**
+   * @param {string} lockDir
+   * @param {number} expiredMs
+   */
   constructor(lockDir, expiredMs) {
     super(`lock timeout: ${lockDir} held > ${expiredMs}ms`);
     this.name = 'DirLockTimeoutError';
@@ -471,6 +548,11 @@ const SYNC_MAX_PASSES = 3;
  * as contention, the identity of the directory this pass created, and
  * `onContention`, the waiting caller's hook for sampling the lock it started
  * waiting on.
+ *
+ * @param {string} lockDir
+ * @param {AttemptState} state
+ * @param {AttemptOptions} options
+ * @returns {string} One of the PASS_* outcomes.
  */
 function attemptDirLock(lockDir, state, options) {
   const { staleMs } = options;
@@ -599,7 +681,8 @@ function attemptDirLock(lockDir, state, options) {
     // what keeps us from overwriting that holder's stamp: a plain write would
     // put our token in its lock, our read-back would then accept it, and two
     // processes would enter the critical section (#5389 review).
-    if (ownerErr?.code === 'ENOENT' || ownerErr?.code === 'EEXIST') return PASS_LOST_RACE;
+    const ownerCode = errnoCode(ownerErr);
+    if (ownerCode === 'ENOENT' || ownerCode === 'EEXIST') return PASS_LOST_RACE;
     // Best-effort: a contended rm here must not mask ownerErr, and an
     // orphaned owner-less lock ages out via lockRecoveryVerdict anyway.
     //
@@ -650,6 +733,10 @@ function attemptDirLock(lockDir, state, options) {
  * Identity is the fallback, not the rule, because a filesystem can reuse
  * an inode number for a directory recreated at once, which only the stamp
  * can tell apart.
+ *
+ * @param {string} lockDir
+ * @param {AttemptState} state
+ * @returns {Generator<number, boolean, void>} Yields pauses in ms; returns whether the lock is ours.
  */
 function* confirmStamp(lockDir, state) {
   let readBack = readLockOwner(lockDir);
@@ -669,6 +756,10 @@ function* confirmStamp(lockDir, state) {
     : identity === true;
 }
 
+/**
+ * @param {Generator<number, boolean, void>} steps
+ * @returns {Promise<boolean>}
+ */
 async function settleAsync(steps) {
   let step = steps.next();
   while (!step.done) {
@@ -678,6 +769,10 @@ async function settleAsync(steps) {
   return step.value;
 }
 
+/**
+ * @param {Generator<number, boolean, void>} steps
+ * @returns {boolean}
+ */
 function settleSync(steps) {
   let step = steps.next();
   while (!step.done) {
@@ -687,10 +782,21 @@ function settleSync(steps) {
   return step.value;
 }
 
+/**
+ * @param {() => void} [onContention]
+ * @returns {AttemptState}
+ */
 function newAttemptState(onContention = () => {}) {
   return { token: randomUUID(), attempts: 0, staleRecovered: false, lastContentionError: null, created: null, onContention };
 }
 
+/**
+ * @param {string} lockDir
+ * @param {AttemptState} state
+ * @param {number} startedAt
+ * @param {AttemptOptions} options
+ * @returns {DirLockHandle}
+ */
 function lockHandle(lockDir, state, startedAt, options) {
   activeTokens.add(state.token);
   return {
@@ -715,7 +821,7 @@ function lockHandle(lockDir, state, startedAt, options) {
  * @param {number} [options.maxWaitMs] - Absolute ceiling on waiting, however much progress the lock makes. Omitted: the policy's default, DEFAULT_MAX_WAIT_FACTOR x timeoutMs.
  * @param {object} [options.owner] - Extra owner.json fields, recorded for diagnostics.
  * @param {boolean} [options.createParent=false] - mkdir -p the lock's parent first.
- * @param {(info: {lockDir: string, expiredMs: number, owner: object, lastMkdirError: string|null, diagnosis: string}) => Error} [options.timeoutError]
+ * @param {(info: {lockDir: string, expiredMs: number, owner: object|null, lastMkdirError: string|null, diagnosis: string}) => Error} [options.timeoutError]
  *   Builds the error thrown when the wait gives up. `expiredMs` is the bound that
  *   actually ran out; `diagnosis` is a ready-made " — owner=…" suffix.
  * @param {() => void} [options.onRecoverGuard] - Called each time this caller takes the recover guard (test ordering hook).
@@ -756,6 +862,7 @@ export async function acquireDirLock(lockDir, options) {
   // limit that was applied. Reporting timeoutMs when the CEILING expired states
   // a number that was never in force.
   const buildTimeoutError = (expiredMs = timeoutMs) => {
+    /** @type {{lockDir: string, expiredMs: number, owner: object | null, lastMkdirError: string | null, diagnosis: string}} */
     const info = { lockDir, expiredMs, owner: null, lastMkdirError: null, diagnosis: '' };
     try {
       const { inspected, owner } = readLockOwner(lockDir);
@@ -775,7 +882,7 @@ export async function acquireDirLock(lockDir, options) {
       info.diagnosis = ` — owner=${JSON.stringify(info.owner)}`;
       const lastContentionError = state.lastContentionError;
       if (lastContentionError && lastContentionError.code !== 'EEXIST') {
-        info.lastMkdirError = lastContentionError.code;
+        info.lastMkdirError = lastContentionError.code ?? null;
         info.diagnosis += `, last mkdir error=${lastContentionError.code} on ${lastContentionError.path ?? '?'}`;
       }
     } catch { /* diagnosis must never mask the timeout it describes */ }
@@ -884,9 +991,15 @@ export function tryAcquireDirLockSync(lockDir, options) {
  * so a contended rm (EPERM/EBUSY while another process stats the directory)
  * must not fail a caller whose work already succeeded; the orphan ages out via
  * lockRecoveryVerdict.
+ *
+ * @param {string} lockDir
+ * @param {string} token
+ * @param {(lockDir: string) => void} [removeLock]
+ * @returns {() => void}
  */
 function createRelease(lockDir, token, removeLock = (path) => rmSync(path, { recursive: true, force: true })) {
   let released = false;
+  /** @type {Stats | null} */
   let verifiedDir = null;
   // Released, whether or not the rm below succeeded: the handle no longer
   // holds the lock, so its token stops counting as live (see activeTokens).
@@ -904,7 +1017,7 @@ function createRelease(lockDir, token, removeLock = (path) => rmSync(path, { rec
       try {
         currentDir = statSync(lockDir);
       } catch (err) {
-        if (err?.code === 'ENOENT') {
+        if (errnoCode(err) === 'ENOENT') {
           finish();
           return;
         }
@@ -927,7 +1040,7 @@ function createRelease(lockDir, token, removeLock = (path) => rmSync(path, { rec
       try {
         beforeRead = statSync(lockDir);
       } catch (err) {
-        if (err?.code === 'ENOENT') {
+        if (errnoCode(err) === 'ENOENT') {
           finish();
           return;
         }
@@ -969,12 +1082,14 @@ function createRelease(lockDir, token, removeLock = (path) => rmSync(path, { rec
  * leftover LIVE until this process exits — a chat answering 409, a store
  * timing out, until the web server restarts. Dropped, the leftover goes to the
  * age rule like any other stamp of ours with no handle behind it.
+ *
+ * @param {DirLockHandle} lock
  */
 export function releaseOrWarn(lock) {
   try {
     lock.release();
   } catch (err) {
     activeTokens.delete(lock.token);
-    console.error(`Warning: lock cleanup failed at ${lock.lockDir}: ${err.message}`);
+    console.error(`Warning: lock cleanup failed at ${lock.lockDir}: ${/** @type {Error} */ (err).message}`);
   }
 }

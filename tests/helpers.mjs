@@ -10,6 +10,7 @@ import { isNestedCheckout, trackedFiles } from '../lib/mjs-files.mjs';
 import { localToday } from '../lib/local-today.mjs';
 import { getCareerOpsRoot } from '../path-resolver.mjs';
 import { describeDrift, diffSnapshots, snapshotDataRoot } from './data-root-guard.mjs';
+import { refused } from './helpers/refusal.mjs';
 import { REQUIRED_TOOL_ENV, toolRequired } from './required-tools.mjs';
 import { annotations, recapLines, stepSummary } from './failure-recap.mjs';
 import { formatManifest, looseManifest } from '../seeds/employers-fold.mjs';
@@ -52,6 +53,10 @@ process.env.CAREER_OPS_BROWSER_AUTODETECT = '';
 // attach to that painter or start one. Blanked rather than deleted, same as
 // the tracker override above. A test that wants the painter sets it itself.
 process.env.CAREER_OPS_PDF_SHARED = '';
+
+// The PDF index outranks a fixture's own root too. With it set in the shell,
+// the render suites appended their fixture rows to the developer's index.
+process.env.CAREER_OPS_PDF_INDEX = '';
 
 // The same rule for the data root itself, which is where everything else a
 // script reads and writes is resolved from (#5113). Left alone, the suite ran
@@ -280,9 +285,13 @@ export const NODE_TEST_BUDGET_FACTOR = process.platform === 'win32' ? 8 : 4;
 /**
  * Suites whose own work is slow, as a multiple of the default node:test budget.
  * employers-fold validates copies of the whole employer registry (about 50s
- * alone), so a pool of busy cores pushes it past 120s.
+ * alone), so a pool of busy cores pushes it past 120s. scan-career-ops-index
+ * runs scan.mjs in a child process for each of its 35 cases (about 60s alone).
  */
-const SLOW_NODE_TEST_MULTIPLIER = new Map([['tests/employers-fold.test.mjs', 3]]);
+const SLOW_NODE_TEST_MULTIPLIER = new Map([
+  ['tests/employers-fold.test.mjs', 3],
+  ['tests/scan-career-ops-index.test.mjs', 3],
+]);
 
 /**
  * The budget in ms for one node:test suite.
@@ -836,37 +845,29 @@ export function describeRunEnd(failure, budgetMs) {
   return `exit ${failure?.status ?? '?'}`;
 }
 
-// A V8 stack frame as Node prints it for an uncaught exception:
-// `    at fn (/path/file.mjs:12:5)`, `    at /path/file.mjs:12:5`.
-const STACK_FRAME_RE = /^ {4}at \S.*:\d+:\d+\)?$/m;
-
 /**
  * Run a command that is expected to refuse its input, and report whether it
  * refused it the intended way.
  *
- * `run(...) === null` is not that check. run() returns null for every failure:
- * the intended rejection, but also an uncaught TypeError (Node exits 1 for that
- * too), a signal, and the 30 s timeout. A script that crashed on the bad input
- * therefore read as "correctly rejected". This requires the expected exit
- * status, no signal, the expected message on stderr, and no stack trace there,
- * so a crash whose text happens to contain the message still fails.
+ * `run(...) === null` is not that check: run() returns null for every failure,
+ * a crash and a timeout included. This applies refused() from
+ * helpers/refusal.mjs to the failed run: the expected exit status, no signal,
+ * the expected message on stderr and/or stdout, and no stack trace on stderr.
  *
  * @param {string} cmd - Executable, resolved through the run() allowlist.
  * @param {string[]} args - Argument vector.
- * @param {{stderr: string|RegExp, status?: number|null}} expected - The rejection:
- *   a substring (or pattern) stderr must contain, and the exit status (default 1).
- *   A signal-killed child has status null; it still never passes, since any
- *   signal is refused.
+ * @param {{stderr?: string|RegExp, stdout?: string|RegExp, status?: number}} expected -
+ *   The rejection, as refused() takes it. At least one message is required.
  * @param {object} [opts={}] - Passed through to run().
  * @returns {boolean} True only for the intended rejection. On false,
  *   formatRunFailure() describes what the child actually did.
  */
-export function runRejects(cmd, args, { stderr, status = 1 }, opts = {}) {
+export function runRejects(cmd, args, expected, opts = {}) {
+  if (expected.stderr === undefined && expected.stdout === undefined) {
+    throw new Error('runRejects() needs an expected stderr or stdout message');
+  }
   if (run(cmd, args, opts) !== null) return false;
-  const f = lastFailure;
-  if (!f || f.signal !== null || f.status !== status) return false;
-  if (STACK_FRAME_RE.test(f.stderr)) return false;
-  return typeof stderr === 'string' ? f.stderr.includes(stderr) : stderr.test(f.stderr);
+  return refused(lastFailure, expected);
 }
 
 /**

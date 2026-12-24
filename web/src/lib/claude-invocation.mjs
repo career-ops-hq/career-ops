@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * claude-invocation.mjs — how a headless `claude` run is invoked: which tools each
  * web worker kind may use, and the argv that carries that decision (#2185).

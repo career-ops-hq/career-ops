@@ -74,6 +74,23 @@ export function recordBoardResult(rows, ats, board, status, now = Date.now()) {
 }
 
 /**
+ * Remember a board's row so a result recorded after this call can be taken
+ * back: a sweep that is going to fetch the board again must not count the same
+ * 404 twice toward retiring it.
+ *
+ * @returns {(target?: Map<string, any>) => void} Puts the row back as it is now,
+ *   in `rows` or in a copy of it.
+ */
+export function boardRestorer(rows, ats, board) {
+  const rowKey = key(ats, board);
+  const previous = rows.get(rowKey);
+  return (target = rows) => {
+    if (previous) target.set(rowKey, previous);
+    else target.delete(rowKey);
+  };
+}
+
+/**
  * Record a failed fetch, given the error instead of a status picked off it.
  *
  * A provider that walks several pages marks its errors with `firstPage`

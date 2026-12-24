@@ -535,6 +535,13 @@ export function dedupeAgainstPortals(matches, existingEntries) {
  */
 export function insertIntoTrackedCompanies(fileText, snippets) {
   if (!snippets.length) return fileText;
+  // The splice and the snippets work on "\n". A portals.yml saved with CRLF
+  // (Windows editors) would get LF lines in the middle, so splice it as LF and
+  // give the CRLF back, as fix-slugs does (#8278). A file that already mixes
+  // the two is left as it is.
+  if (/\r\n/.test(fileText) && !/(?<!\r)\n/.test(fileText)) {
+    return insertIntoTrackedCompanies(fileText.replace(/\r\n/g, '\n'), snippets).replace(/\n/g, '\r\n');
+  }
   let block = snippets.join('');
 
   // The header line as a user can legitimately write it: bare, with a trailing

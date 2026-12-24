@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 // Comment-preserving writes to config/profile.yml (#5662). js-yaml never emits
 // comments, so a parse → merge → yaml.dump round trip drops every one of them,
@@ -208,7 +209,7 @@ export function patchProfileText(source, patch, expected) {
   if (lines[lines.length - 1] !== "") lines.push("");
   const text = lines.join(eol);
   try {
-    return isDeepStrictEqual(yaml.load(text), expected) ? text : null;
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
   } catch {
     return null;
   }
@@ -248,7 +249,7 @@ export function patchTopLevelKey(source, key, value, expected) {
   if (lines[lines.length - 1] !== "") lines.push("");
   const text = lines.join(eol);
   try {
-    return isDeepStrictEqual(yaml.load(text), expected) ? text : null;
+    return isDeepStrictEqual(loadYaml(text), expected) ? text : null;
   } catch {
     return null;
   }
@@ -274,7 +275,7 @@ const EXAMPLE_PERSON = {
  * @returns {string}
  */
 export function firstProfileText(template) {
-  const seed = yaml.load(template);
+  const seed = loadYaml(template);
   if (!seed || typeof seed !== "object" || Array.isArray(seed)) return template;
   /** @type {Record<string, unknown>} */
   const expected = { ...seed };

@@ -57,3 +57,10 @@ test('a parse error keeps its line number after a block comment with \\r\\n line
     (err) => /line 5/.test(err.message),
   );
 });
+
+test('a block comment between two values separates them like whitespace', () => {
+  // `[1/*x*/2]` is two numbers with no comma: JSON.parse must reject it, not read `12`.
+  assert.throws(() => parseJsonc('[1/*x*/2]'), SyntaxError);
+  assert.throws(() => parseJsonc('{"a": tru/**/e}'), SyntaxError);
+  assert.deepEqual(parseJsonc('{"a": /* note */ 1, "b": [1, /**/ 2]}'), { a: 1, b: [1, 2] });
+});

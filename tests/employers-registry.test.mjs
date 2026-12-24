@@ -79,6 +79,8 @@ import adpMyjobs from '../providers/adp-myjobs.mjs';
 import successfactorsClassic from '../providers/successfactors-classic.mjs';
 import oraclecloud from '../providers/oraclecloud.mjs';
 import csod from '../providers/csod.mjs';
+import paylocity from '../providers/paylocity.mjs';
+import pageup from '../providers/pageup.mjs';
 import phenom from '../providers/phenom.mjs';
 import successfactors from '../providers/successfactors.mjs';
 import peoplesoft from '../providers/peoplesoft.mjs';
@@ -86,7 +88,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
   recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
-  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, phenom, successfactors, peoplesoft, workday,
+  prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday,
 };
 
 const VALIDATOR = join(ROOT, 'seeds', 'employers-validate.mjs');
@@ -134,6 +136,19 @@ const COMMITTED = checkout();
 process.on('exit', () => rmSync(COMMITTED, { recursive: true, force: true }));
 /** The one warning a contribution waiting in the inbox may bring. */
 const ALREADY_LISTED = /^warning: employers\/inbox\/[^:]+:\d+: \d+ boards? (?:is|are) already in the registry and will be skipped when the inbox is folded in \(lines? [^)]*\)$/;
+/**
+ * The one aggregate warning the committed registry legitimately carries:
+ * board slugs shared across ATSes under different employer names (see
+ * seeds/employers-validate.mjs, "Cross-ATS slug collisions"). Assertions
+ * that used to demand a warning-free committed registry now demand exactly
+ * this one — any OTHER warning still fails them, so new findings cannot
+ * hide behind the slug signal.
+ */
+const SLUG_COLLISION_WARNING = /^warning: employers\/boards\/[^:]+:\d+: \d+ board slug\(s\) appear on more than one ATS under different employer names/;
+const onlySlugCollision = (stderrText) => {
+  const lines = stderrText.split('\n').filter(Boolean);
+  return lines.length === 0 || (lines.length === 1 && SLUG_COLLISION_WARNING.test(lines[0]));
+};
 const reg = (dir, ...p) => join(dir, 'employers', ...p);
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 const writeJson = (p, v) => writeFileSync(p, `${JSON.stringify(v, null, 2)}\n`);
@@ -158,13 +173,17 @@ test('the committed registry passes the validator', () => {
   const r = run(COMMITTED);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /employer registry is valid: \d+ rows/);
-  assert.equal(r.stderr, '', 'no warnings either');
+  assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
 });
 
 test('the tree as it is, inbox included, passes the validator, and warns only of inbox boards the registry already lists', () => {
   const r = run(ROOT);
   assert.equal(r.status, 0, r.stderr);
-  for (const line of r.stderr.split('\n').filter(Boolean)) assert.match(line, ALREADY_LISTED);
+  // Inbox-known warnings, plus the one known slug-collision aggregate —
+  // nothing else may warn on the tree as it is.
+  for (const line of r.stderr.split('\n').filter(Boolean)) {
+    assert.ok(ALREADY_LISTED.test(line) || SLUG_COLLISION_WARNING.test(line), line);
+  }
 });
 
 test('a contribution waiting in the inbox with a board the registry already lists: a warning, and the registry still passes', () => {
@@ -195,8 +214,8 @@ test('every admitted ATS has the provider that reads it, and that provider reads
   assert.deepEqual(Object.keys(PROVIDERS).sort(), [...BOARD_ATS].sort());
   for (const ats of BOARD_ATS) {
     assert.equal(PROVIDERS[ats].id, ats);
-    // A ClearCompany board is its career site's GUID, not a slug.
-    const board = ats === 'workday' ? 'acme/wd5/External' : ats === 'clearcompany' ? '0f8fad5b-d9cb-469f-a165-70867728950e' : ats === 'successfactors-classic' ? 'career5/eu/ACME001' : ats === 'oraclecloud' ? 'acme.fa.us2.oraclecloud.com/CX_1001' : ats === 'csod' ? 'acme/4/acme' : ats === 'peoplesoft' ? 'recruit.acme.example/acme1' : OWN_DOMAIN_ATS.includes(ats) ? 'careers.acme.example' : 'acme';
+    // ClearCompany and Paylocity boards use GUIDs.
+    const board = ats === 'workday' ? 'acme/wd5/External' : ['clearcompany', 'paylocity'].includes(ats) ? '0f8fad5b-d9cb-469f-a165-70867728950e' : ats === 'successfactors-classic' ? 'career5/eu/ACME001' : ats === 'oraclecloud' ? 'acme.fa.us2.oraclecloud.com/CX_1001' : ats === 'csod' ? 'acme/4/acme' : ats === 'pageup' ? '1045/cw/en-us' : ats === 'peoplesoft' ? 'recruit.acme.example/acme1' : OWN_DOMAIN_ATS.includes(ats) ? 'careers.acme.example' : 'acme';
     const regions = Object.hasOwn(REGIONAL_BOARD_URL_BUILDERS, ats) ? regionsOf(ats) : [undefined, ...regionsOf(ats)];
     for (const region of regions) {
       const url = buildBoardUrl({ ats, region, board, workday_host: ats === 'workday' ? 'jobs' : undefined });
@@ -362,7 +381,7 @@ test('sourceProblem: web-index:<name>@<date> needs a lowercase name and a real d
   ]) {
     assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
   }
-  assert.match(sourceProblem('scraped'), /web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>$/);
+  assert.match(sourceProblem('scraped'), /web-index:<name>@<YYYY-MM-DD>, user-submissions@<YYYY-MM-DD>, public-inbox@<YYYY-MM-DD>$/);
 });
 
 test('sourceProblem: user-submissions@<date> needs a real date and nothing else', () => {
@@ -370,6 +389,16 @@ test('sourceProblem: user-submissions@<date> needs a real date and nothing else'
   for (const bad of [
     'user-submissions', 'user-submissions@', 'user-submissions@2026-11', 'user-submissions@2026-02-30', 'user-submissions@2025-02-29',
     'User-submissions@2026-11-23', 'user-submissions:acme@2026-11-23', 'user-submissions@2026-11-23 ', 'user_submissions@2026-11-23',
+  ]) {
+    assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
+  }
+});
+
+test('sourceProblem: public-inbox@<date> needs a real date and nothing else', () => {
+  for (const ok of ['public-inbox@2026-12-21', 'public-inbox@2024-02-29']) assert.equal(sourceProblem(ok), null, ok);
+  for (const bad of [
+    'public-inbox', 'public-inbox@', 'public-inbox@2026-12', 'public-inbox@2026-02-30', 'public-inbox@2025-02-29',
+    'Public-inbox@2026-12-21', 'public-inbox:web@2026-12-21', 'public-inbox@2026-12-21 ', 'public_inbox@2026-12-21',
   ]) {
     assert.match(sourceProblem(bad) ?? '', /^source .* (is not one of|does not end in a real calendar date)/, bad);
   }
@@ -434,7 +463,7 @@ test('--base: a contribution with its own manifest passes on top of the real reg
     assert.equal(readFileSync(reg(head, 'CHANGELOG.md'), 'utf8'), readFileSync(join(REGISTRY, 'CHANGELOG.md'), 'utf8'));
     const r = run(head, ['--base', COMMITTED]);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stderr, '', 'no warnings either');
+    assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
   } finally { rmSync(head, { recursive: true, force: true }); }
 });
 
@@ -584,6 +613,45 @@ function addRows(dir, rows) {
   }
 }
 
+test('Paylocity registry rows require a lowercase GUID and its canonical URL', () => {
+  const ats = 'paylocity';
+  const board = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const careers_url = 'https://recruiting.paylocity.com/Recruiting/Jobs/All/0f8fad5b-d9cb-469f-a165-70867728950e';
+  const valid = pr((head) => addRows(head, [{ ats, board, careers_url }]));
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const mismatch = pr((head) => addRows(head, [{ ats, board, careers_url: `${careers_url}/` }]));
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.ok(mismatch.stderr.includes(`is not the canonical URL for this board; expected "${careers_url}"`), mismatch.stderr);
+
+  const uppercase = pr((head) => addRows(head, [{ ats, board: board.toUpperCase(), careers_url }]));
+  assert.equal(uppercase.status, 1, uppercase.stdout);
+  assert.match(uppercase.stderr, /paylocity boards are the tenant's id, a lowercase GUID/);
+});
+
+test('PageUp registry rows require a production site, lowercase id and canonical listing URL', () => {
+  const ats = 'pageup';
+  const board = '1045/cw/en-us';
+  const careers_url = 'https://careers.pageuppeople.com/1045/cw/en-us/listing/';
+  const valid = pr((head) => addRows(head, [{ ats, board, careers_url }]));
+  assert.equal(valid.status, 0, valid.stderr);
+
+  const mismatch = pr((head) => addRows(head, [{ ats, board, careers_url: `${careers_url}?page=1` }]));
+  assert.equal(mismatch.status, 1, mismatch.stdout);
+  assert.ok(mismatch.stderr.includes(`is not the canonical URL for this board; expected "${careers_url}"`), mismatch.stderr);
+
+  for (const [invalid, reason] of [
+    [board.toUpperCase(), /must be tenant\/site\/lang/],
+    ['01045/cw/en-us', /without leading zeros/],
+    ['1045/demo/en-us', /is a test site/],
+    ['1045/cwuat/en-us', /is a test site/],
+  ]) {
+    const result = pr((head) => addRows(head, [{ ats, board: invalid, careers_url }]));
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, reason);
+  }
+});
+
 test('--base: rows of the new subdomain ATS pass, and one Zoho Recruit tenant on two data-centre domains is two boards', () => {
   const zoho = 'fixture-co';
   const r = pr((head) => addRows(head, [
@@ -592,7 +660,7 @@ test('--base: rows of the new subdomain ATS pass, and one Zoho Recruit tenant on
     { ats: 'zoho-recruit', region: 'au', board: zoho },
   ]));
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, '', 'no warnings either');
+  assert.ok(onlySlugCollision(r.stderr), `no warnings other than the known slug-collision aggregate, got:\n${r.stderr}`);
   for (const [ats, region] of [['teamtailor'], ['personio'], ['personio', 'com'], ['trakstar'], ['hibob']]) {
     const one = pr((head) => addRows(head, [{ ats, region, board: 'fixture-co' }]));
     assert.equal(one.status, 0, `${ats} ${region ?? ''}: ${one.stderr}`);
@@ -681,11 +749,18 @@ test('boards/ has no hard size limit: above 25 MB it is a warning, never an erro
 });
 
 test('boards/ under the warning size is quiet, and the threshold is the only trigger', () => {
+  // "Quiet" now means: nothing but the known slug-collision aggregate. The
+  // size threshold remains the only *size* trigger — lowering it adds
+  // exactly the boards/ size warning on top of that one aggregate.
   const quiet = validateRegistry({ root: COMMITTED });
-  assert.deepEqual(quiet.warnings, []);
+  assert.equal(quiet.warnings.length, 1, JSON.stringify(quiet.warnings, null, 2));
+  assert.match(quiet.warnings[0].message, /board slug\(s\) appear on more than one ATS/);
   const tight = validateRegistry({ root: COMMITTED, boardsWarnBytes: 1024 });
   assert.deepEqual(tight.errors, []);
-  assert.deepEqual(tight.warnings.map((w) => w.file), ['employers/boards']);
+  assert.deepEqual(
+    tight.warnings.map((w) => w.file).sort(),
+    ['employers/boards', quiet.warnings[0].file].sort(),
+  );
 });
 
 test('CHANGELOG.md is generated by --write-changelog and not compared with the manifests', () => {
@@ -764,12 +839,20 @@ test('in GitHub Actions, a valid registry passes with no ::error and a summary o
     writeFileSync(summary, '# an earlier step\n');
     const r = run(COMMITTED, [], { GITHUB_ACTIONS: 'true', GITHUB_STEP_SUMMARY: summary });
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(!r.stdout.includes('::error') && !r.stdout.includes('::warning'), r.stdout);
+    // The known slug-collision aggregate warns (it is a warning, so the run
+    // still passes); every other annotation must stay absent.
+    assert.ok(!r.stdout.includes('::error'), r.stdout);
+    const warningCommands = r.stdout.split('\n').filter((l) => l.startsWith('::warning '));
+    assert.equal(warningCommands.length, 1, r.stdout);
+    assert.match(warningCommands[0], /board slug\(s\) appear on more than one ATS/);
     const md = readFileSync(summary, 'utf8');
     assert.ok(md.startsWith('# an earlier step\n## Employer registry\n'), 'the summary is appended, not overwritten');
     const n = readdirSync(join(REGISTRY, 'contributions')).filter((f) => f.endsWith('.json')).length;
-    assert.match(md, new RegExp(`\\*\\*Valid\\*\\*: \\d+ rows in \\d+ files, ${n} contribution${n === 1 ? '' : 's'}; 0 errors, 0 warnings\\.`));
-    assert.ok(!md.includes('| Level |'), 'no table without findings');
+    assert.match(md, new RegExp(`\\*\\*Valid\\*\\*: \\d+ rows in \\d+ files, ${n} contribution${n === 1 ? '' : 's'}; 0 errors, 1 warning\\.`));
+    // Exactly one findings-table row: the slug-collision aggregate.
+    const tableRows = md.split('\n').filter((l) => /^\| warning \|/.test(l));
+    assert.equal(tableRows.length, 1, md);
+    assert.match(tableRows[0], /board slug/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
