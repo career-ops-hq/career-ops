@@ -34,13 +34,13 @@ function sandbox() {
 }
 
 // Atomic: a child process may be reading the tracker at the same moment.
-function writeRow(box, { company, role }, status, { date = '2026-11-02', score = '4.4/5', notes = 'notes' } = {}) {
+function writeRow(box, { company, role }, status, { date = '2026-11-02', score = '4.4/5', notes = 'notes', report = '—', url } = {}) {
   writeFileAtomic(box.trackerPath, [
     '# Applications Tracker',
     '',
-    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
-    '|---|------|---------|------|-------|--------|-----|--------|-------|',
-    ...(company ? [`| 7 | ${date} | ${company} | ${role} | ${score} | ${status} | — | — | ${notes} |`] : []),
+    `| # | Date | Company | Role | Score | Status | PDF | Report | Notes |${url ? ' URL |' : ''}`,
+    `|---|------|---------|------|-------|--------|-----|--------|-------|${url ? '---|' : ''}`,
+    ...(company ? [`| 7 | ${date} | ${company} | ${role} | ${score} | ${status} | — | ${report} | ${notes} |${url ? ` ${url} |` : ''}`] : []),
     '',
   ].join('\n'));
 }
@@ -120,6 +120,47 @@ test('the same job with a new note, score and date still gets its follow-up', ()
   assert.equal(value.appliedDate, '2026-12-10');
   assert.equal(pins(box).length, 1);
 }));
+
+// merge-tracker.mjs writes a new title, date and report when it re-evaluates a
+// posting, which it recognizes by its URL: the row's cell, else its report's.
+const POSTING = 'https://jobs.example.test/p/123456';
+const RETITLED = { company: 'First Co', role: 'Senior Analyst' };
+const linkedBy = {
+  'URL cell': (box, url) => ({ url }),
+  'report': (box, url, num) => {
+    mkdirSync(join(box.dir, 'reports'), { recursive: true });
+    writeFileSync(join(box.dir, 'reports', `${num}-job.md`), `# Eval\n\n**URL:** ${url}\n`);
+    return { report: `[${num}](../reports/${num}-job.md)` };
+  },
+};
+for (const [where, link] of Object.entries(linkedBy)) {
+  for (const [what, seed, next] of [
+    ['a given date', (box) => seedFollowup(7, { ...box, date: '2026-12-10' }), '2026-12-17'],
+    ['only a number', (box) => seedFollowup(7, box), '2026-11-09'],
+    ['backfill', (box) => seedBackfill(box), '2026-11-09'],
+  ]) {
+    test(`the same posting under a new title keeps its follow-up: ${where}, ${what}`, () => inSandbox(async (box) => {
+      writeRow(box, FIRST, 'Applied', link(box, POSTING, '012'));
+      const { error } = await changedWhileWaiting(box, () => seed(box), () => writeRow(box, RETITLED, 'Applied', { date: '2026-12-01', ...link(box, `${POSTING}?utm_source=x`, '013') }));
+      assert.equal(error, undefined);
+      assert.deepEqual(pins(box).map((line) => line.split(' ').slice(0, 4).join(' ')), [`- next #7 ${next}`]);
+    }));
+  }
+
+  for (const [what, was, is] of [
+    ['another posting', POSTING, 'https://jobs.example.test/p/999999'],
+    ['the same list of openings', 'https://jobs.example.test/', 'https://jobs.example.test/'],
+    ['no posting', 'N/A', 'N/A'],
+  ]) {
+    test(`a number taken over by another job gets no follow-up: ${where}, ${what}`, () => inSandbox(async (box) => {
+      for (const seed of [seedNumber(box), () => seedBackfill(box)]) {
+        writeRow(box, FIRST, 'Applied', link(box, was, '012'));
+        await changedWhileWaiting(box, seed, () => writeRow(box, SECOND, 'Applied', link(box, is, '013')));
+        assert.deepEqual(pins(box), []);
+      }
+    }));
+  }
+}
 
 test('a shared number is still seeded for the row that was expected', () => inSandbox(async (box) => {
   writeFileSync(box.trackerPath, `${readFileSync(box.trackerPath, 'utf-8').trimEnd()}\n| 7 | 2026-11-03 | Second Co | Engineer | 4.0/5 | Applied | — | — | notes |\n`);

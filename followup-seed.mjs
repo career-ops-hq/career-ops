@@ -43,7 +43,7 @@
  *   1 usage or validation error (incl. impossible --date, non-Applied row
  *     without --force, unknown flag)
  *   2 row not found (or tracker missing)
- *   3 the row's company or role changed while waiting for the lock
+ *   3 the number went to another job while waiting for the lock
  *   4 lock timeout
  *
  * Env overrides (mirroring merge-tracker.mjs / followup-cadence.mjs):
@@ -68,9 +68,10 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // mode preserved) shared by every user-layer writer. A local mirror here
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
-import { makeCliFailWith, replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
+import { containedReportFile, makeCliFailWith, replaceUserFile, reportUrlToken, resolveWorkspaceRoot, userFileWriteTarget } from './tracker-utils.mjs';
+import { isLossyPostingKey, postingUrlRelation } from './url-key.mjs';
 import { tmpdir } from 'os';
-import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { isUnsetUrlCell, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
 import {
   resolveCadenceConfig,
@@ -246,6 +247,26 @@ function readTrackerRows(trackerPath) {
   return rows;
 }
 
+/**
+ * Whether two reads of one row number found the same job: the same company and
+ * role, or the same posting. merge-tracker.mjs writes a new title when it
+ * re-evaluates a posting, so the title alone does not make it another job.
+ *
+ * @param {object} a - Tracker row.
+ * @param {object} b - Tracker row.
+ * @param {string} trackerPath
+ * @returns {boolean}
+ */
+function isSameJob(a, b, trackerPath) {
+  if (a.company === b.company && a.role === b.role) return true;
+  // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A page
+  // that lists openings names no single one.
+  const [urlA, urlB] = [a, b].map(({ url, report }) => (isUnsetUrlCell(url)
+    ? reportUrlToken(containedReportFile(report, resolveWorkspaceRoot(trackerPath)))
+    : url));
+  return !isLossyPostingKey(urlA) && !isLossyPostingKey(urlB) && postingUrlRelation(urlA, urlB) === 'same';
+}
+
 // --- Idempotency: pin OR an existing follow-up for appNum -----------------
 
 function isAlreadySeeded(content, appNum, liveNums) {
@@ -346,7 +367,7 @@ function appendPins(existingContent, pinLines) {
  *
  * @param {number} appNum
  * @param {object} [options]
- * @param {{company: string, role: string}} [options.expectRow] - The row the number stood for when the caller chose it. If no row #appNum has that company and role any more, throws ROW_CHANGED.
+ * @param {object} [options.expectRow] - The tracker row the number stood for when the caller chose it. If no row #appNum is that job any more (isSameJob), throws ROW_CHANGED.
  * @param {string} [options.date] - Explicit apply date (YYYY-MM-DD), already validated.
  * @param {string} [options.authoredNotes] - Notes to read for an apply date instead of the row. Set-status passes the text the user wrote, plus --note, because the row also holds status text it moved in.
  * @param {string} [options.statusChangeDate] - The day the row moved to Applied, see resolveAppliedDate.
@@ -683,8 +704,7 @@ export async function seedFollowup(appNum, options = {}) {
     if (!row) {
       throw new SeedError('ROW_NOT_FOUND', `Application #${appNum} not found in ${trackerPath}`);
     }
-    // Company and role only: a new note, score or report is still the same job.
-    if (expected && !rows.some(r => r.num === appNum && r.company === expected.company && r.role === expected.role)) {
+    if (expected && !rows.some(r => r.num === appNum && isSameJob(r, expected, trackerPath))) {
       throw new SeedError('ROW_CHANGED', `Application #${appNum} is now ${row.company} — ${row.role}, not ${expected.company} — ${expected.role}`);
     }
 
@@ -696,7 +716,8 @@ export async function seedFollowup(appNum, options = {}) {
     // appDateSource travels with the result so a caller can tell a measured apply
     // date from a proxy or a guess — the same contract followup-cadence.mjs and
     // company-history.mjs already expose.
-    const datedRow = options.authoredNotes != null ? { ...row, notes: options.authoredNotes } : row;
+    // A re-evaluation during the wait does not change when the application went out.
+    const datedRow = { ...row, date: expected?.date ?? row.date, notes: options.authoredNotes ?? row.notes };
     const { appliedDate, appDateSource } = resolveAppliedDate(datedRow, options.date, options.statusChangeDate);
     const cadence = resolveCadenceConfig({ profilePath: options.profilePath });
     const nextDate = addDays(parseDate(appliedDate), cadence.applied_first);
@@ -800,8 +821,11 @@ export async function seedBackfill(options = {}) {
     const { rows, appliedRows: appliedNow } = readRows();
     // Only the jobs that were Applied before the wait. One marked Applied since
     // is left to the run that marked it, which knows the apply date the user gave.
-    const appliedRows = appliedNow.filter(row => before.appliedRows.some(b =>
-      b.num === row.num && b.company === row.company && b.role === row.role));
+    // Each keeps the evaluation date it had, for the reason in seedFollowup.
+    const appliedRows = appliedNow.flatMap(row => {
+      const was = before.appliedRows.find(b => b.num === row.num && isSameJob(b, row, trackerPath));
+      return was ? [{ ...row, date: was.date }] : [];
+    });
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
     const checkContent = existingContent ?? '';
     const seeded = [];
