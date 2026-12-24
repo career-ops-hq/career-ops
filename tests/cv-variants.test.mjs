@@ -1305,3 +1305,31 @@ test('a later role dated in another language is its own role (#6792)', () => {
   }
   assert.equal(parseCvExperience(`${acmeOnly('Led work')}\n**Migration**\n2021 - Built the pipeline\n`).length, 1);
 });
+
+// main reads `### Title — Employer` with bold dates as a swapped heading (#9637); the roles after it share that employer.
+test('a swapped heading binds its bullets, and a later role, to the employer (#6792)', () => {
+  const cv = `## Work Experience
+
+### Delivery Manager — Acme Agency
+
+**Lyon | January 2021 – December 2025**
+
+- Managed 4 engineers
+
+**Engineer**
+2018-2020
+
+- Built billing tools
+
+### Beta Ltd -- Remote
+
+**Analyst**
+2015-2017
+
+- Reported on churn
+`;
+  assert.deepEqual(parseCvExperience(cv).map((e) => [e.company, e.title]),
+    [['Acme Agency', 'Delivery Manager'], ['Acme Agency', 'Engineer'], ['Beta Ltd', 'Analyst']]);
+  assert.deepEqual(attributionProblems(cv, cv), []);
+  assert.notDeepEqual(attributionProblems(cv, cv.replace('- Reported on churn', '- Managed 4 engineers')), []);
+});
