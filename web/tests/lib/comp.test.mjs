@@ -272,3 +272,9 @@ test("payRange and postedPay reject pay that is not posted, and accept it once i
   assert.equal(payRange({ ...row, comp_source: "jd_stated" }).mid, 110000);
   assert.equal(postedPay({ ...row, comp_source: "jd_stated" }).max, 120000);
 });
+
+test("posted pay that cannot be compared is not counted as unposted", () => {
+  const out = compAnalytics([row({ comp_currency: null }), row({ comp_min: null, comp_max: null, comp_source: null })], profileComp(null));
+  assert.equal(out.notCompared, 1);
+  assert.equal(out.noPay, 1);
+});

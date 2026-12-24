@@ -344,11 +344,13 @@ export function compAnalytics(rows, profile, opts = {}) {
   const scored = rows.filter((r) => !Number.isNaN(scoreOf(r)));
   const withPay = [];
   let noPay = 0;
+  let notCompared = 0;
   let otherCurrency = 0;
   for (const r of scored) {
     const range = payRange(r);
     if (!range) {
-      noPay++;
+      if (postedPay(r)) notCompared++;
+      else noPay++;
       continue;
     }
     if ((range.currency || "USD") !== currency) {
@@ -404,6 +406,7 @@ export function compAnalytics(rows, profile, opts = {}) {
     scored: scored.length,
     withPay: withPay.length,
     noPay,
+    notCompared,
     otherCurrency,
     bySource,
     buckets,

@@ -88,6 +88,7 @@ function CompensationSection({
         Annualized pay midpoints for {comp.withPay} of {comp.scored} scored roles ({comp.currency}; hourly x 2080 h).
         {" "}Only pay ranges stated in the posting are used; pay is never estimated.
         {comp.noPay > 0 && ` ${comp.noPay} not posted, left out of every pay figure.`}
+        {comp.notCompared > 0 && ` ${comp.notCompared} posted without a currency or period, so not compared.`}
         {comp.otherCurrency > 0 && ` ${comp.otherCurrency} in a currency that could not be converted are left out.`}
         {comp.floor != null && ` Floor ${money(comp.floor)} from the ${floorSrc} in config/profile.yml.`}
       </p>
@@ -162,7 +163,7 @@ function CompensationSection({
                 Fit yes, pay no: score ≥ {comp.fitThreshold}, top of range below {money(comp.floor)}
               </h3>
               {comp.fitYesPayNo.length === 0 ? (
-                <p className="mt-3 text-sm text-muted">None. Every role at or above the fit bar can reach the floor.</p>
+                <p className="mt-3 text-sm text-muted">No comparable posted ranges at or above the fit bar fall below the floor.</p>
               ) : (
                 <ul className="mt-3 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">
                   {comp.fitYesPayNo.map((r) => (
