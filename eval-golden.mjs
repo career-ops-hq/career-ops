@@ -137,8 +137,8 @@ const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slic
   && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(text.slice(end, end + 20));
 // A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
 // A line that opens another block ends the search: the first one was never closed, and the tag
-// behind it is the real one.
-const FENCE_RE = /^[ \t]*(([`~])\2{2,})[^`\n]*\n(?:(?![ \t]*\1)[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
+// behind it is the real one. A fence with the other mark behind it ("```~") opens and closes nothing.
+const FENCE_RE = /^[ \t]*(([`~])\2{2,})[^`\n]*\n(?:(?![ \t]*\1\2*(?![`~]))[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
 const withoutShownTags = (text) => text
   .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? '' : code))
   .replace(QUOTED_TAG_RE, '');

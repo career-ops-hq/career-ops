@@ -69,6 +69,8 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['the same, with a longer closing fence', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`xml\n</think>\n\`\`\`\`\``],
     ['the same, with tildes', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n~~~\n</think>\n~~~~`],
     ['the same, behind a line of both marks', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`\n\`\`\`~\n</think>\n\`\`\``],
+    ['the same, with a tag on both sides of that line', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`\n</think>\n\`\`\`~\n</think>\n\`\`\``],
+    ['the same, in a block of tildes', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n~~~\n</think>\n~~~\`\n</think>\n~~~`],
     ['a draft in a fence left open, and a fenced example before the block', `<think>\n${WRONG}\n\`\`\`\nNotes\n</think>\n\n\`\`\`yaml\na: 1\n\`\`\`\n${RIGHT}`],
     ['a closing tag after a colon', `${RIGHT}\n\nThe closing tag is: </think> here.`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
