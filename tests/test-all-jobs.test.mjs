@@ -153,19 +153,20 @@ try {
   // ── whose-import/: a test-runner import the runner may misread ───────────
   // Text for a child process sent a pass/fail suite to node's test runner,
   // where its failure counted as a pass. A suite's own import that is missed
-  // loses its result too, so what cannot be told apart is refused.
+  // loses its result too, so what cannot be told apart is refused. In c, the
+  // comment stripper loses track of the nested backticks and drops the import.
   const fails = (name) => [helpers(1), `fail('${name}: a real failure');`];
   suite('whose-import/a-child-text.test.mjs', [...fails('a'), 'const script = `', RUNNER_IMPORT, '`;']);
   suite('whose-import/b-own-indented.test.mjs', [`  ${RUNNER_IMPORT}`, "test('b fails', () => { throw new Error('b'); });"]);
-  suite('whose-import/c-comment.test.mjs', ['/*', RUNNER_IMPORT, '*/', ...fails('c')]);
+  suite('whose-import/c-own-stripped.test.mjs', ['const script = `', '${`', '/* text', '`}', '`;', RUNNER_IMPORT, '/* a comment */', "test('c fails', () => { throw new Error('c'); });"]);
   suite('whose-import/d-own.test.mjs', ['// `node --test` runs this one', 'import {', '  test,', RUNNER_IMPORT.replace('import { test ', ''), "test('d', () => {});"]);
   for (const jobs of ['1', '4']) {
     const r = runner(['--only', 'whose-import/', '--jobs', jobs]);
-    const [a = '', b = '', c, d] = r.verdicts;
-    check(`--jobs ${jobs}: a test-runner import that may be text for a child is refused, not guessed`,
-      r.status === 1 && /^❌ .*a-child-text\.test\.mjs names node:test/.test(a) && /^❌ .*b-own-indented\.test\.mjs names node:test/.test(b), r.all);
-    check(`--jobs ${jobs}: one in a comment is ignored, and a multi-line one is the suite's own`,
-      c === '❌ c: a real failure' && d === '✅ tests/whose-import/d-own.test.mjs — node:test suite passed (1 tests)', r.all);
+    const d = r.verdicts.pop();
+    check(`--jobs ${jobs}: a test-runner import that may not be the suite's own is refused, not guessed`,
+      r.status === 1 && r.verdicts.length === 3 && r.verdicts.every((line) => /^❌ .*[abc]-.*\.test\.mjs names node:test/.test(line)), r.all);
+    check(`--jobs ${jobs}: a multi-line import under a comment is the suite's own`,
+      d === '✅ tests/whose-import/d-own.test.mjs — node:test suite passed (1 tests)', r.all);
   }
 
   // ── same/: the failures a serial run survives, compared line for line ─────

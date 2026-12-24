@@ -38,9 +38,8 @@ try {
 
     // Real child: a node --test that outlives the run() timeout.
     const slow = join(tmp, 'slow.test.mjs');
-    // Dynamic imports in the fixtures: a raw static node:test import anywhere in
-    // this file makes test-all.mjs dispatch it under `node --test`, whose runner
-    // counts the suite as passed whatever fail() says here.
+    // Dynamic imports in the fixtures: test-all.mjs refuses this file if it holds
+    // the text of a static node:test import, since it cannot tell whose it is.
     writeFileSync(slow, "const { test } = await import('node:test');\ntest('sleeps', async () => { await new Promise((r) => setTimeout(r, 5000)); });\n");
     // An inherited NODE_TEST_CONTEXT (this file run under an outer `node --test`)
     // makes the child report upward and return at once instead of timing out.
