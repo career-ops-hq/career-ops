@@ -430,7 +430,9 @@ const APPLICATION_COMPANY = /([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\
 // unlike in the patterns below: a name opens with a capital, so "the role at this
 // time" names no company. It ends where the sentence goes on ("Acme and the ...",
 // "Acme on January 5") or at the possessive of a role ("Acme's Data Engineer role").
-const NAMED_COMPANY = String.raw`([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&'’ -]{1,60}?)(?:\.(?=\s|$)|[!?;:()\r\n]|,?[ \t]+(?:(?:and|but)[ \t]+(?:the|a|an|your|our|we|you|they|it|will|have|has|are|is|would)|on|for|has|have|is|was|will|[Ww]e|[Uu]nfortunately|[Hh]owever|this|next|via|after)\b|['’]s[ \t]+[^\r\n.!?]{0,80}?\b(?:role|position|opening|opportunity|team|job)\b|$)`;
+// "For" ends it only ahead of a lowercase word or a job title: "Business for Social
+// Responsibility" is one name.
+const NAMED_COMPANY = String.raw`([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&'’ -]{1,60}?)(?:\.(?=\s|$)|[!?;:()\r\n]|,?[ \t]+(?:(?:and|but)[ \t]+(?:the|a|an|your|our|we|you|they|it|will|have|has|are|is|would)|on|for(?=[ \t]+(?:\p{Ll}|[^\r\n.!?]{0,60}?\b(?:[Rr]ole|[Pp]osition|[Oo]pening|[Ee]ngineer|[Dd]eveloper|[Mm]anager|[Aa]nalyst|[Ss]cientist|[Dd]esigner|[Cc]onsultant)\b))|has|have|is|was|will|[Ww]e|[Uu]nfortunately|[Hh]owever|this|next|via|after)\b|['’]s[ \t]+[^\r\n.!?]{0,80}?\b(?:role|position|opening|opportunity|team|job)\b|$)`;
 const APPLICATION_WORDS = String.raw`(?:[Ii]nterest[ \t]+in|[Aa]ppl(?:y|ying|ied|ication)[ \t]+(?:to|for)|[Ii]nterview(?:ing)?[ \t]+for)`;
 const APPLICATION_COMPANY_PATTERNS = [
   new RegExp(String.raw`\b${APPLICATION_WORDS}[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${NAMED_COMPANY}`, 'u'),
