@@ -70,6 +70,8 @@ try {
     ['Acme plans to raise $15 minimum wage after $50M funding round', ''],
     ['Acme in talks to raise $50,000 in pre-seed funding', 'Acme'],
     ['Acme in talks to raise $50,000', 'Acme'],
+    ['Acme in talks to raise $50,000.', 'Acme'],
+    ['Acme plans to raise $50,000. It sells anvils', 'Acme'],
     ['Acme plans to raise funding', 'Acme'],
     ['Acme plans to raise $25M Series A', 'Acme'],
     ['Acme in talks to raise Series A-1', 'Acme'],
