@@ -266,3 +266,8 @@ public commit with a stated reason.
 - @CodeRitzy | 2026-12-16 | "Makes job hunting 10 times easier" | id:136943053 | src:https://github.com/career-ops-hq/career-ops/discussions/9374 | n:218
 - @parththakkar06 | 2026-12-16 | "Fewer applications, and every line on my CV is true." | id:246076620 | src:https://github.com/career-ops-hq/career-ops/discussions/9376 | n:219
 - @Haberdashery1234 | Christian | 2026-12-18 | id:5752178 | src:https://github.com/career-ops-hq/career-ops/discussions/9476 | n:220
+- @wencong0421 | 2026-12-20 | "Signing as Ivan, a Business Analytics graduate from Malaysia looking for a data role in Singapore. The line that matters most to me is 'apply better to fewer'. career-ops lets me check each role…" | id:244738921 | src:https://github.com/career-ops-hq/career-ops/discussions/9623 | n:221
+- @Ruscemp | Jaanek Kerma | 2026-12-21 | id:55872778 | src:https://github.com/career-ops-hq/career-ops/discussions/9653 | n:222
+- @sinouw | Yassine El Ouni | 2026-12-21 | "I test my code before it ships, so I started testing jobs before I apply. Fewer applications, more peace of mind." | id:45340239 | src:https://github.com/career-ops-hq/career-ops/discussions/9678 | n:223
+- @Abdull0100 | Abdullah Tahir | 2026-12-23 | id:92032514 | src:https://github.com/career-ops-hq/career-ops/discussions/9926 | n:224
+- @yahya09206 | Yahya Hussein | 2026-12-24 | "This has become a game on both sides and I want to win it!" | id:10914845 | src:https://github.com/career-ops-hq/career-ops/discussions/9964 | n:225

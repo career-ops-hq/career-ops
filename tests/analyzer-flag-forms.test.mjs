@@ -53,7 +53,9 @@ try {
   const run = (script, ...args) => {
     const r = spawnSync(NODE, [join(ROOT, script), ...args], {
       cwd: dir, encoding: 'utf-8', timeout: 30000,
-      env: { ...process.env, CAREER_OPS_ROOT: empty, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' },
+      // TZ is pinned: --since counts each discard on its local day, and the
+      // log's 2026-08-26T09:00Z row is still 2026-08-25 west of UTC-9.
+      env: { ...process.env, TZ: 'UTC', CAREER_OPS_ROOT: empty, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' },
     });
     return { status: r.status, out: r.stdout, err: r.stderr };
   };

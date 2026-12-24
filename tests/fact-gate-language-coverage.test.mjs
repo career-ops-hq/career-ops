@@ -220,9 +220,10 @@ test('German counts are read by the lexicon, so an inflation blocks', () => {
   assert.deepEqual([...ok.invented], []);
 });
 
-test('unlisted noun next to a listed one remains unreported — remaining gap (#5125)', () => {
+test('unlisted noun next to a listed one is a note, not a block — remaining gap (#5125)', () => {
   // When a line mixes an unlisted noun with a listed one, the listed match
   // silences the coverage warning while the unlisted noun stays unchecked (#5125).
+  // The unchecked count is said out loud since #9684: a warn, never a block.
   const r = verifyFacts('Leitete 45 Spezialisten in 3 Standorten.', BARE);
   assert.equal(r.verdict, 'block');
   assert.deepEqual([...r.invented], ['3 locations']);
@@ -232,8 +233,9 @@ test('unlisted noun next to a listed one remains unreported — remaining gap (#
   const source = join(dir, 'cv.md');
   writeFileSync(source, 'Managed 45 specialists in 3 locations.');
   const ok = verifyFacts('Leitete 45 Spezialisten in 3 Standorten.', { ...BARE, sourcePaths: [source] });
-  assert.equal(ok.verdict, 'pass');
+  assert.equal(ok.verdict, 'warn');
   assert.deepEqual([...ok.invented], []);
+  assert.deepEqual(ok.unverifiableCounts, ['45 spezialisten']);
   assert.equal(ok.coverage, null);
 });
 
