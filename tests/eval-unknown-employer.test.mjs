@@ -34,6 +34,8 @@ test('a company of the CV that the posting does not name is taken out of the blo
   for (const [line, left] of [
     ['COMPANY: Acme Systems', 'COMPANY: ?'], ['**COMPANY:** Acme Systems Ltd.', '**COMPANY:** ?'],
     ['- **COMPANY**: **ACME Systems**', '- **COMPANY**: **?**'], ['COMPANY: Acme Systems\r', 'COMPANY: ?\r'],
+    ['** COMPANY:** Acme Systems', '** COMPANY:** ?'], ['+ __ Company __ : __Acme Systems__ ', '+ __ Company __ : __?__ '],
+    ['COMPANY:\nCOMPANY: Acme Systems', 'COMPANY:\nCOMPANY: ?'],
   ]) {
     const { text, removed } = markUndisclosedEmployer(reply('', '4.2', line), posting, CV);
     assert.equal(text, reply('', '4.2', left), line);
@@ -46,6 +48,8 @@ test('any other company is left alone', () => {
     ['the posting names it, and the candidate worked there before', 'Acme Systems', 'Acme Systems needs a backend engineer.'],
     ['without its corporate form', 'Acme Systems Inc.', 'About Acme Systems: we build tools.'],
     ['only its URL names it', 'Acme Systems', 'https://jobs.example.com/acme-systems/42\nWe need a backend engineer.'],
+    ['only its URL names it, with the corporate form', 'Acme Systems Inc.', 'https://acmesystemsinc.example/jobs/42\nWe need a backend engineer.'],
+    ['only its URL names it, with an escaped space', 'Acme Systems', 'https://jobs.example.com/Acme%20Systems/42\nWe need a backend engineer.'],
     ['it is not in the CV', 'Globex', 'Our client needs a backend engineer.'],
     ['no company', '', 'Our client needs a backend engineer.'],
   ]) assert.deepEqual(markUndisclosedEmployer(reply(company), posting, CV), { text: reply(company), removed: '' }, name);
@@ -58,6 +62,8 @@ test('a name counts only as words of its own', () => {
   for (const [text, company, named] of [
     ['We make metal parts.', 'Meta', false], ['Meta\u2019s team is hiring.', 'Meta', true], ['We make metal parts.', '-', false],
     ['CAFE\u0301 NORD is hiring.', 'Caf\u00e9 Nord', true], ['https://acmelabs.example.com/42', 'Acme Labs', true],
+    ['https://metalinc.example/42', 'Meta Inc.', false], ['https://jobs.example/Caf%C3%A9-Nord/42', 'Caf\u00e9 Nord', true],
+    ['https://jobs.example/acme-labs/42?q=100%&ref=%E9%', 'Acme Labs', true], ['Up 100% at Acme Labs', 'Acme Labs', true],
     ['\u6211\u4eec\u662f\u5b57\u8282\u8df3\u52a8\u516c\u53f8', '\u5b57\u8282\u8df3\u52a8', true],
   ]) assert.equal(namesCompany(text, company), named, `${company} / ${text}`);
 });
@@ -67,7 +73,8 @@ test('a company the model gives as undisclosed becomes "?"', () => {
   for (const company of ['Unknown', 'unknown', '(Unknown)', 'Unknown company', 'Confidential', 'Not specified', 'N/A']) {
     assert.deepEqual(markUndisclosedEmployer(reply(company), posting, CV), { text: reply('?'), removed: '' }, company);
   }
-  for (const company of ['Unknown Worlds', 'Confidential Records', '?']) assert.equal(markUndisclosedEmployer(reply(company), posting, CV).text, reply(company), company);
+  assert.equal(markUndisclosedEmployer(reply('', '4.2', '** COMPANY:** Unknown'), posting, CV).text, reply('', '4.2', '** COMPANY:** ?'));
+  for (const company of ['Unknown Worlds', 'Confidential Records', 'Unknown\u516c\u53f8', '?']) assert.equal(markUndisclosedEmployer(reply(company), posting, CV).text, reply(company), company);
 });
 
 const STREAMS = {
