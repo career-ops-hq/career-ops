@@ -46,6 +46,15 @@ test("status keys do nothing while typing or with a modifier", () => {
   assert.equal(trackerCommand({ key: "a" }), null);
 });
 
+test("status and navigation shortcuts do nothing in kanban and timeline views", () => {
+  for (const displayMode of ["kanban", "timeline"]) {
+    for (const key of ["1", "2", "3", "4", "5", "6", "7", "8", "j", "k"]) {
+      assert.equal(trackerCommand({ key, displayMode }), null);
+    }
+  }
+  assert.deepEqual(trackerCommand({ key: "2", displayMode: "table" }), { name: "status", status: "Applied" });
+});
+
 test("shift-click selects the inclusive range between two rows", () => {
   const keys = ["a", "b", "c", "d", "e"];
   assert.deepEqual(rangeKeys(keys, "b", "d"), ["b", "c", "d"]);

@@ -87,6 +87,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { SLUG_RE } from './lib/ats-board-url.mjs';
 import { parseBoardUrl } from './seeds/employers-import.mjs';
 import { dedupeAgainstPortals } from './discover-ats.mjs';
+import { parseComeetCareersPage } from './providers/comeet.mjs';
 
 const SITEMAP_URL = 'https://buildlist.xyz/sitemaps/companies.xml';
 const SITE_ORIGIN = 'https://buildlist.xyz';
@@ -213,16 +214,28 @@ const LOCAL_VENDORS = [
     ok: (b) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.teamtailor\.com$/.test(b) && !VENDOR_SUBDOMAINS.has(firstLabel(b)),
     url: (b) => `https://${b}`,
   },
+  {
+    vendor: 'comeet',
+    // www.comeet.co/jobs/... is Comeet's documented posting host and 301s to .com.
+    test: (h) => h === 'www.comeet.com' || h === 'comeet.com' || h === 'www.comeet.co',
+    // The tenant part of the path (/jobs/<company>/<uid>), not the posting,
+    // which would otherwise make every posting a separate "board".
+    // providers/comeet.mjs reads the careers-api token off that page.
+    board: (u) => {
+      const tenant = parseComeetCareersPage(`https://www.comeet.com${u.pathname}`);
+      return tenant ? `${tenant.slug}/${tenant.uid}` : null;
+    },
+    ok: (b) => typeof b === 'string',
+    url: (b) => `https://www.comeet.com/jobs/${b}`,
+  },
 ];
 
 /**
  * Hint-only: recognizable, but no board can be built from what the link says.
- * Comeet's provider needs a careers-api URL carrying a secret ?token= the
- * public page never exposes; a Workday link parseBoardUrl cannot read lacks a
- * site. Both are carried as manual follow-up, never emitted as entries.
+ * A Workday link parseBoardUrl cannot read lacks a site. It is carried as
+ * manual follow-up, never emitted as an entry.
  */
 const HINT_HOSTS = [
-  { vendor: 'comeet', test: (h) => h === 'www.comeet.com' || h === 'comeet.com' || h === 'www.comeet.co' },
   { vendor: 'workday', test: (h) => /\.myworkdayjobs\.com$|\.myworkdaysite\.com$/.test(h) },
 ];
 
@@ -379,8 +392,6 @@ export function boardFromUrl(raw) {
 
   for (const v of HINT_HOSTS) {
     if (!v.test(host)) continue;
-    // Dedup on the tenant part of the path (Comeet: /jobs/<company>/<uid>), not
-    // the posting, which would otherwise make every posting a separate "board".
     return { vendor: v.vendor, slug: null, url: oneLine(`${u.origin}/${pathSegments(u).slice(0, 3).join('/')}`), hintOnly: true };
   }
   return null;
@@ -653,7 +664,7 @@ export async function harvest(opts = {}) {
         const profile = extractProfile(html, name);
         const boards = extractAtsBoards(html);
         // A wirable board always beats a hint-only one, however often the
-        // hint-only vendor is referenced: a Comeet link that wins on count
+        // hint-only vendor is referenced: a hint link that wins on count
         // would otherwise mask a scannable board on the page.
         const best = boards.find(b => !b.hintOnly) || boards[0];
         if (best && !best.hintOnly) {
@@ -866,8 +877,7 @@ export function renderPortalsYaml(result, opts = {}) {
   const hints = result.hintOnly || [];
   if (hints.length) {
     lines.push(`  # -- ${hints.length} companies need a manual coordinate --`);
-    lines.push('  # Comeet needs a careers-api URL with its ?token=, which the public page never');
-    lines.push('  # exposes; a Workday link without a site names no board. The link is a starting point.');
+    lines.push('  # A Workday link without a site names no board. The link is a starting point.');
     for (const c of hints) lines.push(`  #   ${oneLine(c.name)} (${oneLine(c.vendor)}): ${oneLine(c.board)}`);
     lines.push('');
   }
@@ -1196,12 +1206,12 @@ export function selfTest() {
     'https://acme.wd1.myworkdayjobs.com/en-US/careers/job/123').map(b => [b.vendor, b.slug, b.url, b.hintOnly]),
     [['workday', 'acme/wd1/careers', 'https://acme.wd1.myworkdayjobs.com/careers', false]]);
 
-  // Comeet's provider needs a careers-api URL carrying a secret ?token=, which
-  // the public page never exposes — so it is a hint, never an entry.
-  eq('boards: comeet is hint-only and dedups on the tenant, not the posting', board(
+  // providers/comeet.mjs reads the careers-api token off the tenant's careers
+  // page, so a Comeet link is a board, keyed on the tenant, not the posting.
+  eq('boards: comeet resolves to its tenant page and dedups on the tenant, not the posting', board(
     'https://www.comeet.com/jobs/covenantindustries/3B.00F/comms-engineer/94.F6D ' +
     'https://www.comeet.com/jobs/covenantindustries/3B.00F/contracts/A4.F60'),
-    [['comeet', null, 'https://www.comeet.com/jobs/covenantindustries/3B.00F', true, 2]]);
+    [['comeet', 'covenantindustries/3B.00F', 'https://www.comeet.com/jobs/covenantindustries/3B.00F', false, 2]]);
 
   eq('boards: non-ATS links are ignored', board('<a href="https://x.com/buildlistxyz">Follow</a>'), []);
 
@@ -1234,7 +1244,7 @@ export function selfTest() {
   };
   const portals = renderPortalsYaml({
     resolved: [waymo],
-    hintOnly: [{ name: 'Covenant', vendor: 'comeet', board: 'https://www.comeet.com/jobs/covenantindustries/3B.00F' }],
+    hintOnly: [{ name: 'Covenant', vendor: 'workday', board: 'https://covenant.wd1.myworkdayjobs.com' }],
     unresolved: [{ name: 'Meta', buildlistSlug: 'meta', reason: 'custom careers site', profile: { openRoles: 955 } }],
   });
   eq('portals: emits careers_url + api + notes + enabled',
@@ -1262,7 +1272,7 @@ export function selfTest() {
 
   eq('portals: groups under a sector heading', portals.includes('  # -- Transportation (1) --'), true);
   eq('portals: hint-only and unresolved stay comments, never entries',
-    portals.includes('  #   Covenant (comeet):') && portals.includes('  #   Meta (/meta)') &&
+    portals.includes('  #   Covenant (workday):') && portals.includes('  #   Meta (/meta)') &&
     !portals.includes('- name: Covenant') && !portals.includes('- name: Meta'), true);
 
   eq('portals: --disabled stages entries without widening the scan',

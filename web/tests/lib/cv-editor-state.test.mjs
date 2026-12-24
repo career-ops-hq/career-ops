@@ -182,12 +182,11 @@ test("reverting to the saved text during a conflict does not look saved", () => 
   assert.equal(draftToStore(loaded), null);
 });
 
-test("keepalive measures the saved file and the new text together", () => {
-  const prior = "A".repeat(35_000);
-  const next = `${prior}\nTuesday review.`;
-  const payload = { content: next, backup: false, expected: { content: prior, exists: true } };
+test("keepalive measures the whole body, escaping included", () => {
+  const hash = "0".repeat(64);
+  const payload = { content: "\n".repeat(35_000), backup: false, expected: { hash, exists: true } };
   assert.equal(cvSaveUsesKeepalive(true, payload), false);
-  assert.equal(cvSaveUsesKeepalive(true, { content: "Jane Doe\n", backup: true, expected: { content: "", exists: false } }), true);
+  assert.equal(cvSaveUsesKeepalive(true, { content: "Jane Doe\n", backup: true, expected: { hash: "", exists: false } }), true);
   assert.equal(cvSaveUsesKeepalive(false, payload), false);
 });
 
@@ -200,10 +199,23 @@ test("an exit flush keeps keepalive when an ordinary save finishes first", () =>
 test("a follow-up save expects the write that just landed", () => {
   let state = editorReducer(ready("A"), { type: "edit", content: "B" });
   state = editorReducer(state, { type: "save-start", content: "B" });
-  assert.equal(saveFollowUp(state, "B"), null);
+  assert.equal(saveFollowUp(state, "B", "hash-of-B"), null);
   state = editorReducer(state, { type: "edit", content: "C" });
-  assert.deepEqual(saveFollowUp(state, "B"), { text: "C", expected: { content: "B", exists: true } });
-  assert.equal(saveFollowUp(state, "A"), null);
+  assert.deepEqual(saveFollowUp(state, "B", "hash-of-B"), { text: "C", expected: { content: "B", exists: true, hash: "hash-of-B" } });
+  assert.equal(saveFollowUp(state, "A", "hash-of-A"), null);
+});
+
+test("the hash a save names follows the load, each save and an import", () => {
+  let state = editorReducer(initialEditor(), { type: "loaded", content: "A", exists: true, hash: "hash-of-A", draft: null });
+  assert.equal(state.savedHash, "hash-of-A");
+  state = editorReducer(state, { type: "edit", content: "B" });
+  state = editorReducer(state, { type: "save-start", content: "B" });
+  state = editorReducer(state, { type: "save-ok", content: "B", hash: "hash-of-B" });
+  assert.equal(state.savedHash, "hash-of-B");
+  state = editorReducer(state, { type: "save-ok", content: "late", hash: "hash-of-late" });
+  assert.equal(state.savedHash, "hash-of-B", "a save result for text not in flight changes nothing");
+  state = editorReducer(state, { type: "imported", content: "# Imported\n", hash: "hash-of-import" });
+  assert.equal(state.savedHash, "hash-of-import");
 });
 
 test("a newer edit keeps the in-flight text as a draft base", () => {

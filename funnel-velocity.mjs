@@ -113,10 +113,17 @@ const CLAIM_MIN_N = 20;
 const HOP_MIN_N = 3;
 
 // --- Date helpers ---
+// The shape check alone is not enough: V8 rolls an impossible day over instead
+// of failing (`new Date('2026-02-30T00:00:00Z')` is 2026-03-02), so a status-log
+// row dated 2026-02-30 used to count as a real observation while 2026-13-01 was
+// reported as a bad date. The round trip rejects the rolled-over day; a leap
+// day that exists (2024-02-29) still parses (#9547).
 export function parseISODate(s) {
-  if (!DATE_RE.test(String(s ?? '').trim())) return null;
-  const d = new Date(`${String(s).trim()}T00:00:00Z`);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const str = String(s ?? '').trim();
+  if (!DATE_RE.test(str)) return null;
+  const d = new Date(`${str}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== str) return null;
+  return d;
 }
 
 export function daysBetween(fromStr, toStr) {
@@ -199,6 +206,49 @@ export function foldObservations(observations) {
     timeline.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   }
   return byNum;
+}
+
+/**
+ * Ledger lines that give a merged row's history to the row that kept its place
+ * (dedup-tracker). The ledger is append-only, so the removed row's lines stay as
+ * written and these copies go under the kept number: each surviving observation
+ * of the removed row (retractions and corrections already applied), with its
+ * date and source and a `moved from #N` note. A corrected observation is copied
+ * as `set-status`, a day-math source that accumulates: copied as `correction`,
+ * it would be applied again on read and replace an earlier observation of the
+ * same state. The note keeps the provenance. Moves are applied in order, so a
+ * chain (#12 → #9, then #9 → #7) carries #12's history on to #7.
+ *
+ * Every reader takes the last line as the change a retraction removes, so the
+ * kept row's own last change is retracted and restated after the copies.
+ * Otherwise `set-status --undo` would act on the removed row's last change.
+ *
+ * @param {string} logContent - status-log.tsv as it is now.
+ * @param {Array<{from:number,to:number}>} moves
+ * @param {object[]} states - loadCanonicalStates() output.
+ * @returns {string} Lines to append, each ending in `\n`; '' when none.
+ */
+export function movedLedgerLines(logContent, moves, states) {
+  const { observations } = parseStatusLog(logContent, states);
+  const timelines = foldObservations(observations);
+  const ownLast = new Map([...replayObservations(observations)].map(([num, timeline]) => [num, timeline.at(-1)]));
+  // A copied or restated `correction` would correct again on read.
+  const line = (num, o, note) =>
+    `${num}\t${o.date}\t${o.from ?? '-'}\t${o.to}\t${o.source === 'correction' ? 'set-status' : o.source}\t${note}\n`;
+  const copies = new Map();
+  for (const { from, to } of moves) {
+    const lines = (timelines.get(from) ?? [])
+      .map(o => line(to, o, `moved from #${from}${o.source === 'correction' ? ' (a correction there)' : ''}`));
+    if (lines.length === 0) continue;
+    copies.set(to, (copies.get(to) ?? '') + lines.join(''));
+    timelines.set(to, [...(timelines.get(to) ?? []), ...timelines.get(from)]);
+  }
+  return [...copies].map(([num, text]) => {
+    const last = ownLast.get(num);
+    if (!last) return text;
+    return `${num}\t${last.date}\t-\t-\tdedup-tracker\trestated below the merged history\n${text}`
+      + line(num, last, 'restated after the merged history');
+  }).join('');
 }
 
 // --- Percentiles ---
@@ -350,7 +400,10 @@ export function computeWaiting(rows, timelines, benchmarks, todayStr) {
     if (normalizeStatus(row.status) !== 'applied') continue;
     const timeline = timelines.get(row.num) || [];
     const ledgerApplied = timeline.filter(o => o.to === 'Applied' && o.dayMath).pop();
-    const appliedDate = ledgerApplied?.date ?? parseAppliedDate(row.notes) ?? null;
+    // An impossible date in the notes ("Applied 2026-02-30") is not an applied
+    // date: requireValidCalendarDate degrades it to unknown, the way
+    // followup-cadence.mjs and close-stale.mjs read the same note.
+    const appliedDate = ledgerApplied?.date ?? parseAppliedDate(row.notes, { requireValidCalendarDate: true }) ?? null;
     if (!appliedDate) { unknownDates++; items.push({ num: row.num, company: row.company, appliedDate: null, elapsedDays: null, beyondTypicalWindow: false, dateSource: 'unknown' }); continue; }
     const elapsed = daysBetween(appliedDate, todayStr);
     items.push({
@@ -407,7 +460,10 @@ export function analyze({ trackerContent, logContent, benchmarks, states, todayS
   const coveredRows = [...timelines.keys()].filter(n => trackerNums.has(n)).length;
   const newestObs = observations.reduce((max, o) => (o.date > max ? o.date : max), '');
 
-  const velocity = computeVelocity(timelines, todayStr);
+  // Only rows in the tracker. A deleted row's lines stay in the ledger, and a
+  // merged row's history is also copied under the row that kept its place, so
+  // counting orphans would count a deleted application, or a merged one twice.
+  const velocity = computeVelocity(new Map([...timelines].filter(([n]) => trackerNums.has(n))), todayStr);
   // The one hop with a candidate-side day benchmark gets it attached, so the
   // renderer can show market context next to the own-median (same denominator:
   // per-successful-process). Gated on an existing median: with insufficientData

@@ -10,7 +10,7 @@ import {
   interpolate as coreInterpolate,
 } from "./core.mjs";
 
-export type Locale = "en";
+export type Locale = "en" | "nb";
 export type Vars = Record<string, string | number>;
 
 export type T = ((key: string, vars?: Vars) => string) & {

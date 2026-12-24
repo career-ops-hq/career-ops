@@ -985,6 +985,135 @@ func TestParseApplicationsKeepsPipeRowWithTabInNotes(t *testing.T) {
 	}
 }
 
+// A legacy tab-delimited row with nothing in Notes ends in a tab. That tab is
+// the delimiter before the empty cell, so the row is complete and must not be
+// dropped, with LF and with CRLF line endings.
+func TestParseApplicationsKeepsTabRowWithEmptyNotes(t *testing.T) {
+	for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, strings.Join([]string{
+				"# Applications Tracker",
+				"",
+				"| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+				"|---|------|---------|------|-------|--------|-----|--------|-------|",
+				"| 1\t2026-09-01\tExample Co\tEngineer\t4.2/5\tApplied\t❌\t—\tvia referral",
+				"| 2\t2026-09-02\tSample Inc\tEngineer\t4.0/5\tInterview\t❌\t—\t",
+				"",
+			}, eol))
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 2 {
+				t.Fatalf("expected 2 applications, got %d", len(apps))
+			}
+			got := apps[1]
+			if got.Number != 2 || got.Company != "Sample Inc" || got.Status != "Interview" || got.Notes != "" {
+				t.Errorf("row 2 parsed as #%d %q %q notes %q, want #2 Sample Inc / Interview with empty notes",
+					got.Number, got.Company, got.Status, got.Notes)
+			}
+		})
+	}
+}
+
+func TestParseApplicationsKeepsNumberOfTabRowWithOddOpening(t *testing.T) {
+	for name, open := range map[string]string{
+		"tab after the opening pipe":        "|\t",
+		"no-break space before the opening": "\u00a0| ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, _ := writeTracker(t, strings.Join([]string{
+				"| # | Date | Company | Role | Score | Status | PDF | Report | Notes |",
+				"|---|------|---------|------|-------|--------|-----|--------|-------|",
+				open + "7\t2026-09-01\tExample Co\tEngineer\t4.2/5\tApplied\t❌\t—\tvia referral",
+				"",
+			}, "\n"))
+			apps := mustParseApplications(t, tempDir)
+			if len(apps) != 1 {
+				t.Fatalf("expected 1 application, got %d", len(apps))
+			}
+			got := apps[0]
+			if got.Number != 7 || got.TrackerNumberMissing || got.Company != "Example Co" || got.Status != "Applied" {
+				t.Errorf("row parsed as #%d (missing %v) %q %q, want #7 Example Co / Applied",
+					got.Number, got.TrackerNumberMissing, got.Company, got.Status)
+			}
+		})
+	}
+}
+
+// The number of a row that opens with a pipe and a tab is one tracker-parse.mjs
+// does not read, so such a row is read as it always was: at its place under any
+// column order, and not at all when it is a cell short. A tab at the end
+// does not make up for a missing cell in a row with a second pipe either.
+func TestParseApplicationsReadsTabRowThatOpensWithATabAsBefore(t *testing.T) {
+	tempDir, _ := writeTracker(t, strings.Join([]string{
+		"| Company | # | Role | Score | Status |",
+		"|---------|---|------|-------|--------|",
+		"|\tExample Co\t7\tEngineer\t4/5\tApplied",
+		"|\u00a0\tOther Ltd\t9\tEngineer\t4/5\tApplied",
+		"|\tSample Inc\t8\tEngineer\t4/5\t",
+		"| Closed Corp\t10\tEngineer\t4/5|\t",
+		"| Stray Corp\t|11\tEngineer\t4/5\t",
+		"",
+	}, "\n"))
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 2 {
+		t.Fatalf("expected 2 applications, got %d: %+v", len(apps), apps)
+	}
+	if got := apps[1]; got.Number != 9 || got.Company != "Other Ltd" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d %q %q, want #9 Other Ltd / Applied", got.Number, got.Company, got.Status)
+	}
+	if got := apps[0]; got.Number != 7 || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d %q %q %q, want #7 Example Co / Engineer / Applied", got.Number, got.Company, got.Role, got.Status)
+	}
+}
+
+// A stray tab in Notes moves every column to its right, so a row that is complete
+// only with its empty last cells is left out rather than shown under a number, or
+// a status, that tracker-parse.mjs reads elsewhere.
+func TestParseApplicationsSkipsTabRowWithAMovedColumn(t *testing.T) {
+	for _, header := range []string{
+		"| Notes | # | Company | Role | Score | Status | Report | URL |",
+		"| # | Company | Role | Score | Notes | Status | Report | URL |",
+	} {
+		cells := map[string]string{"Notes": "called\t12", "#": "7", "Company": "Example Co", "Role": "Engineer", "Score": "4/5", "Status": "Applied"}
+		row := func(notes string) string {
+			var out []string
+			for _, name := range strings.Split(strings.Trim(header, "| "), " | ") {
+				if name == "Notes" {
+					out = append(out, notes)
+				} else {
+					out = append(out, cells[name])
+				}
+			}
+			return "| " + strings.Join(out, "\t")
+		}
+		tempDir, _ := writeTracker(t, strings.Join([]string{
+			header, "|---|---|---|---|---|---|---|---|", row("called"), row(cells["Notes"]), "",
+		}, "\n"))
+		apps := mustParseApplications(t, tempDir)
+		if len(apps) != 1 || apps[0].Number != 7 || apps[0].Status != "Applied" || apps[0].Notes != "called" {
+			t.Errorf("%s: got %+v, want only #7 Applied with its own note", header, apps)
+		}
+	}
+}
+
+// A pipe row with an empty # cell keeps its columns, also when the header has a
+// column of the user's own and the cell after # holds a number.
+func TestParseApplicationsKeepsColumnsOfPipeRowWithEmptyNumber(t *testing.T) {
+	tempDir, _ := writeTracker(t, strings.Join([]string{
+		"| # | Score | Company | Role | Status | Contact |",
+		"|---|-------|---------|------|--------|---------|",
+		"|  | 4 | Example Co | Engineer | Applied | Sam |",
+		"",
+	}, "\n"))
+	apps := mustParseApplications(t, tempDir)
+	if len(apps) != 1 {
+		t.Fatalf("expected 1 application, got %d", len(apps))
+	}
+	if got := apps[0]; !got.TrackerNumberMissing || got.Company != "Example Co" || got.Role != "Engineer" || got.Status != "Applied" {
+		t.Errorf("row parsed as #%d (missing %v) %q %q %q, want no number, Example Co / Engineer / Applied",
+			got.Number, got.TrackerNumberMissing, got.Company, got.Role, got.Status)
+	}
+}
+
 // describeTrackerLock reports whether a lock directory is still present, and
 // who owns it if so.
 //
@@ -1065,5 +1194,54 @@ func TestParseApplicationsReadsOnlyTheReportHeaderForURLs(t *testing.T) {
 	}
 	if got := apps[1].JobURL; got != "" {
 		t.Errorf("a URL past the header must not be used, got %q", got)
+	}
+}
+
+func TestNormalizeStatusNegatedEvaluadoIsNotEvaluated(t *testing.T) {
+	if got := NormalizeStatus("Evaluado"); got != "evaluated" {
+		t.Fatalf("Evaluado = %q, want evaluated", got)
+	}
+	if got := NormalizeStatus("No evaluado"); got == "evaluated" {
+		t.Fatalf("No evaluado normalized to evaluated")
+	}
+}
+
+// A date joined by a hyphen is the form normalize-statuses.mjs accepts
+// (`Contestada-2026-01-02`, tests/normalize-statuses-dated-cells.test.mjs), and
+// tracker cells carry it. Left whole, the cell reached the alias match as
+// "contestada-2026-01-02" and came back unknown, so the dashboard dropped it
+// from the responded and active counts.
+func TestNormalizeStatusHyphenJoinedDate(t *testing.T) {
+	cases := map[string]string{
+		"Contestada-2026-01-02":    "responded",
+		"Respondida-2026-01-02":    "responded",
+		"Evaluado-2026-01-02":      "evaluated",
+		"**Interview**-2026-01-02": "interview",
+		"Rechazado-2026-01-02":     "rejected",
+	}
+	for in, want := range cases {
+		if got := NormalizeStatus(in); got != want {
+			t.Fatalf("%q = %q, want %q", in, got, want)
+		}
+	}
+	// The negated form still reads as no state at all, as it does undated.
+	if got := NormalizeStatus("No evaluado-2026-05-01"); got == "evaluated" {
+		t.Fatalf("No evaluado-2026-05-01 = evaluated")
+	}
+}
+
+func TestNormalizeStatusDatedSpanishAliases(t *testing.T) {
+	cases := map[string]string{
+		"Contestada - 2026-05-01": "responded",
+		"Respondida - 2026-05-01": "responded",
+		"Evaluado - 2026-05-01":   "evaluated",
+	}
+	for in, want := range cases {
+		if got := NormalizeStatus(in); got != want {
+			t.Fatalf("%q = %q, want %q", in, got, want)
+		}
+	}
+	if got := NormalizeStatus("No evaluado - 2026-05-01"); got == "evaluated" {
+		t.Fatalf("No evaluado - date = evaluated")
 	}
 }

@@ -34,6 +34,7 @@ export const GUARDED_PATHS = [
   'voice-dna.md',
   'portals.yml',
   'config/profile.yml',
+  'config/privacy.yml',
   'config/plugins.yml',
   'modes/_profile.md',
   'modes/_custom.md',

@@ -257,15 +257,107 @@ var regionCodes = map[string]bool{
 	"YT": true,
 }
 
+// regionCodeSegment reports a dash segment that names a region code rather
+// than a city ("Boise - ID", "Remote - US"). isFalseCityState rejects a bare
+// "id" as a request id, so a two-letter code is recognised before it (#8831).
+func regionCodeSegment(segment string) bool {
+	s := strings.TrimSpace(segment)
+	runes := []rune(s)
+	if len(runes) != 2 {
+		return false
+	}
+	for _, r := range runes {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return regionCodes[strings.ToUpper(s)] || locationAcronym(strings.ToLower(s))
+}
+
+// emptyDashSegment reports a dash segment that names nothing: an empty one, a
+// bare hyphen, or one that still opens with a hyphen because strings.Split took
+// the space two separators share ("Boise - - ID" splits into "Boise" and
+// "- ID"). Such a value names no place (#8831).
+func emptyDashSegment(segment string) bool {
+	s := strings.TrimSpace(segment)
+	return s == "" || s == "—" || s == "-" || strings.HasPrefix(s, "- ")
+}
+
+// hasEmptyDashSegment reports an empty dash segment in the value as written,
+// before the whitespace pass below would erase the evidence: "Remote - " keeps
+// only a trailing hyphen once trimmed, and "Boise -  - ID" loses the empty
+// segment between the separators (#8831).
+func hasEmptyDashSegment(raw string) bool {
+	if !strings.Contains(raw, " - ") {
+		return strings.HasSuffix(strings.TrimSpace(raw), " -") || strings.HasSuffix(strings.TrimSpace(raw), " - ")
+	}
+	for _, segment := range strings.Split(raw, " - ") {
+		if emptyDashSegment(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+// locationNoisePart reports a comma-separated part that names no place, the
+// same strings the whole-label filter rejects, including one that only a dash
+// segment of the part names ("TX - N/A"). A noise component rejects the whole
+// location: "Berlin, TX - N/A" is not a location with a state (#8831).
+func locationNoisePart(part string) bool {
+	for _, segment := range strings.Split(part, " - ") {
+		if emptyDashSegment(segment) {
+			return true
+		}
+		s := strings.TrimSpace(segment)
+		if strings.EqualFold(s, "n/a") {
+			return true
+		}
+	}
+	return false
+}
+
 // CanonicalizeLocation normalizes casing and eliminates noise strings from location data.
 func CanonicalizeLocation(raw string) string {
-	loc := strings.TrimSpace(raw)
+	// One pass of whitespace normalization, so a non-breaking space around a
+	// dash or between words is the ASCII space the rules below look for. A
+	// value that skipped this stored "Remote, Tx - Usa" while the statistics
+	// label, canonicalized again, showed "Remote, TX - USA" (#8831).
+	loc := strings.Join(strings.Fields(raw), " ")
+	// A dash segment with nothing in it rejects the whole value. Checked as
+	// written, because the pass above erases the evidence, and again after it,
+	// because a non-breaking space only becomes a separator here (#8831).
+	if hasEmptyDashSegment(raw) || hasEmptyDashSegment(loc) {
+		return ""
+	}
 	if loc == "" || loc == "—" || loc == "-" || strings.EqualFold(loc, "n/a") {
 		return ""
 	}
 
 	parts := strings.Split(loc, ",")
 	if len(parts) == 1 {
+		// "Remote - USA" is one comma-free component but two words of casing.
+		if strings.Contains(loc, " - ") {
+			segments := strings.Split(loc, " - ")
+			for i, segment := range segments {
+				if emptyDashSegment(segment) {
+					return ""
+				}
+				// A dash segment can name a region code rather than a city
+				// ("Boise - ID"). The city-only filter below rejects a bare
+				// "id" as a request id, so a code is recognised first (#8831).
+				if regionCodeSegment(segment) {
+					segments[i] = canonicalRegionPart(segment)
+					continue
+				}
+				segments[i] = CanonicalizeLocation(segment)
+				// A component the whole-label filter rejects rejects the
+				// location: "Department of CS - USA" is not a place.
+				if segments[i] == "" {
+					return ""
+				}
+			}
+			return strings.Join(segments, " - ")
+		}
 		c := strings.ToLower(strings.TrimSpace(parts[0]))
 		if isFalseCityState(c, "") {
 			return ""
@@ -337,6 +429,9 @@ func CanonicalizeLocation(raw string) string {
 		if state == "" {
 			return city
 		}
+		if locationNoisePart(state) {
+			return ""
+		}
 		return city + ", " + canonicalRegionPart(state)
 	}
 
@@ -359,6 +454,9 @@ func CanonicalizeLocation(raw string) string {
 			normalized = append(normalized, city)
 			cityDone = true
 		} else {
+			if locationNoisePart(trimmed) {
+				return ""
+			}
 			normalized = append(normalized, canonicalRegionPart(trimmed))
 		}
 	}
@@ -369,6 +467,58 @@ func CanonicalizeLocation(raw string) string {
 		return ""
 	}
 	return strings.Join(normalized, ", ")
+}
+
+// isDollarPay reports whether a pay range is in dollars. PayMax is the top of
+// the range as written, so a yen, euro or "A$" figure is not a dollar amount
+// and must not be averaged or bucketed with them. A range with no currency
+// symbol ("150-200K") is kept, as before.
+func isDollarPay(payRange string) bool {
+	for _, tok := range currencyTokens {
+		if tok == "$" || tok == "USD" {
+			continue
+		}
+		if strings.Contains(payRange, tok) {
+			return false
+		}
+	}
+	for i := 0; i < len(payRange); i++ {
+		if payRange[i] != '$' || i == 0 {
+			continue
+		}
+		// The letter run right before the "$" (skipping spaces) names the
+		// currency. "US$", "USD$" and "US $" are dollars; a foreign-dollar
+		// prefix, glued or spaced ("A$", "HK$", "AU $"), is not. A longer
+		// word that merely ends in one ("AUS$", "Salary $") is neither.
+		j := i - 1
+		for j >= 0 && payRange[j] == ' ' {
+			j--
+		}
+		k := j
+		for k >= 0 && ((payRange[k] >= 'A' && payRange[k] <= 'Z') || (payRange[k] >= 'a' && payRange[k] <= 'z')) {
+			k--
+		}
+		run := payRange[k+1 : j+1]
+		if run == "" || len(run) > 3 {
+			continue
+		}
+		up := strings.ToUpper(run)
+		if up == "US" || up == "USD" {
+			continue
+		}
+		if foreignDollarPrefixes[up] {
+			return false
+		}
+	}
+	return true
+}
+
+// foreignDollarPrefixes are the country letters that turn "$" into another
+// dollar currency, from the same set derive.go reads after a range.
+var foreignDollarPrefixes = map[string]bool{
+	"A": true, "AU": true, "AUS": true, "AUD": true,
+	"C": true, "CA": true, "CAN": true, "CAD": true, "NZ": true, "NZD": true, "S": true,
+	"SG": true, "SGD": true, "HK": true, "HKD": true, "MX": true, "MXN": true, "R": true, "NT": true,
 }
 
 // ScoreTierLabels names the fit-quality tiers, best first. ComputeStatsMetrics
@@ -489,7 +639,7 @@ func ComputeStatsMetrics(apps []model.CareerApplication, archetypes []string) mo
 	}
 
 	for _, app := range apps {
-		if app.PayMax <= 0 {
+		if app.PayMax <= 0 || !isDollarPay(app.PayRange) {
 			continue
 		}
 		payValues = append(payValues, app.PayMax)

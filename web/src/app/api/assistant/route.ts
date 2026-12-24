@@ -6,6 +6,7 @@ import { cliSubstitutionNotice, cliUnavailableError, resolveCliOrFallback } from
 import { careerOpsRoot, readMemory, doctorState, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { profileRef } from "@/lib/core/profile-path.mjs";
+import { readFollowupsEnabled } from "@/lib/followups-server";
 import { buildSystemPreamble } from "@/lib/assistant-preamble.mjs";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
@@ -80,7 +81,7 @@ export async function POST(req: Request) {
   // (doctorState), so it never re-asks for a file that already exists (disc#7) —
   // the home was correctly nudging for the missing PROFILE while the assistant,
   // given no state, restarted its onboarding script and asked for the CV again.
-  const { hasCv, onboardingNeeded, missing } = doctorState();
+  const { hasCv, onboardingNeeded, missing, sampleProfile } = doctorState();
   // Personalization sections still on the shipped template: the fourth
   // prerequisite is "present" the moment doctor auto-copies the template, so
   // doctorState alone would call a generic file "done". Section state is what
@@ -92,9 +93,9 @@ export async function POST(req: Request) {
       ? `\n- Personalization still on the template (ask about these, then setPersonalization): ${generic.join(", ")}`
       : "\n- Personalization: filled";
   const setupLine = onboardingNeeded || generic === null || generic.length
-    ? `\n\nSETUP STATE (authoritative — the SAME signal the home screen uses; trust it over guessing, and do NOT re-ask for anything already on file):\n- CV on file (cv.md): ${hasCv ? "YES — do NOT ask for it again; read it to be concrete" : "NO — this is the first thing to collect"}\n- Still missing: ${missing.length ? missing.join(", ") : "nothing"}${personalizationLine}\nWhen onboarding, START at the first item actually missing. If the CV is already on file, SKIP step 1 entirely and go straight to the next missing prerequisite (usually the profile — target roles, comp, location), then the personalization sections still on the template.`
+    ? `\n\nSETUP STATE (authoritative — the SAME signal the home screen uses; trust it over guessing, and do NOT re-ask for anything already on file):\n- CV on file (cv.md): ${hasCv ? "YES — do NOT ask for it again; read it to be concrete" : "NO — this is the first thing to collect"}\n- Still missing: ${missing.length ? missing.join(", ") : "nothing"}${sampleProfile ? "\n- config/profile.yml still carries the example's sample email (copied from config/profile.example.yml): it is not the user's profile yet. Tell them why setup is still needed and ask for their own name, email and location. Put email in setProfile only together with their own name and location; if they decline either, leave email out so setup stays open" : ""}${personalizationLine}\nWhen onboarding, START at the first item actually missing. If the CV is already on file, SKIP step 1 entirely and go straight to the next missing prerequisite (usually the profile — target roles, comp, location), then the personalization sections still on the template.`
     : `\n\nSETUP STATE: this user is fully set up (CV + profile + scanner + personalization all on file). Do NOT run onboarding or ask for a CV — just help them with what they actually asked.`;
-  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()))}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
+  const prompt = `${buildSystemPreamble(profileRef(careerOpsRoot()), readFollowupsEnabled())}${setupLine}${memoryLine}${pageLine}\n\n--- Conversation ---\n${convo}\nUser: ${message}\nAssistant:`;
 
   // Claude Code streams token-level deltas via stream-json + partial messages.
   // Other CLIs: pass their stdout through raw.

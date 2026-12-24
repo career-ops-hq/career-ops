@@ -45,8 +45,14 @@ var reLedgerDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 // ReadStatusLedger reads only the ledger beside the active tracker, including
 // tracker overrides and the legacy root layout. Missing history is harmless;
 // other read failures must not silently erase previously reached stages.
+// A symlinked tracker is resolved first: set-status.mjs writes the ledger
+// beside the tracker's real file, not beside the link (#5374).
 func ReadStatusLedger(root string) (StatusLedger, error) {
-	content, err := os.ReadFile(filepath.Join(filepath.Dir(resolveTrackerPath(root)), "status-log.tsv"))
+	tracker := resolveTrackerPath(root)
+	if canonical, err := canonicalPath(tracker); err == nil {
+		tracker = canonical
+	}
+	content, err := os.ReadFile(filepath.Join(filepath.Dir(tracker), "status-log.tsv"))
 	if errors.Is(err, os.ErrNotExist) {
 		return StatusLedger{}, nil
 	}
@@ -77,7 +83,9 @@ type ledgerTransition struct {
 // non-empty date/from/to is a transition, in any date format. A `to` of "-"
 // retracts the row's latest surviving transition, and when the row's next
 // line restates a retracted stage as its `from`, that `from` proves nothing.
-// A `correction` line replaces the latest transition with the same `to`.
+// Undoing a same-stage rewrite (Interview to Interview) retracts no stage. A
+// `correction` line stands in for the latest transition with the same `to` and
+// keeps that transition's `from`.
 // Only the transitions that survive count, by both their from and to ranks,
 // so a stage undone with set-status --undo leaves the funnel.
 //
@@ -116,11 +124,16 @@ func parseStatusLedger(content string) StatusLedger {
 		tr := transitions[num]
 		if c[3] == "-" {
 			if len(tr) > 0 {
-				if retracted[num] == nil {
-					retracted[num] = make(map[string]bool)
-				}
-				retracted[num][strings.ToUpper(tr[len(tr)-1].to)] = true
+				dropped := tr[len(tr)-1]
 				tr = tr[:len(tr)-1]
+				// A same-stage rewrite proves the stage either way, so undoing
+				// it retracts nothing.
+				if from, to := strings.ToUpper(dropped.from), strings.ToUpper(dropped.to); from != to {
+					if retracted[num] == nil {
+						retracted[num] = make(map[string]bool)
+					}
+					retracted[num][to] = true
+				}
 			}
 		} else {
 			step := ledgerTransition{from: c[2], to: c[3]}
@@ -132,7 +145,8 @@ func parseStatusLedger(content string) StatusLedger {
 			if source == "correction" {
 				for i := len(tr) - 1; i >= 0; i-- {
 					if tr[i].to == step.to {
-						tr[i] = step
+						// A correction restates the date, not the history. Its
+						// own from is ignored, so the corrected line keeps its.
 						corrected = true
 						break
 					}

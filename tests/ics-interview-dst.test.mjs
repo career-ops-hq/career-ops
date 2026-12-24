@@ -73,3 +73,45 @@ test('UTC summary includes the end date only when the interview crosses midnight
   assert.match(sameDay, /^ *In UTC: +2026-11-05 23:00 UTC - 23:45$/m);
   assert.ok(sameDay.includes('| 2026-11-05 23:00-23:45 UTC |'));
 });
+
+for (const [label, zone, start, duration, endUtc, endTime, minutes] of [
+  ['spring calendar day', 'America/New_York', '20260307T090000', 'P1D', '2026-03-08T13:00:00Z', '09:00', 1380],
+  ['fall calendar day', 'America/New_York', '20261031T090000', 'P1D', '2026-11-01T14:00:00Z', '09:00', 1500],
+  ['calendar week', 'America/New_York', '20260302T090000', 'P1W', '2026-03-09T13:00:00Z', '09:00', 10020],
+  ['half-hour shift', 'Australia/Lord_Howe', '20261003T090000', 'P1D', '2026-10-03T22:00:00Z', '09:00', 1410],
+  ['calendar day then elapsed hours', 'America/New_York', '20260307T013000', 'P1DT2H', '2026-03-08T08:30:00Z', '04:30', 1560],
+  ['24 elapsed hours', 'America/New_York', '20260307T090000', 'PT24H', '2026-03-08T14:00:00Z', '10:00', 1440],
+]) {
+  test(`DURATION across a clock change: ${label}`, () => {
+    const input = [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT',
+      `DTSTART;TZID=${zone}:${start}`, `DURATION:${duration}`,
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const { event, warnings } = parseIcs(input, { displayZone: zone });
+    assert.deepEqual(warnings, []);
+    assert.equal(event.end.utc, endUtc);
+    assert.equal(event.display.end.time, endTime);
+    assert.equal(event.durationMinutes, minutes);
+    assert.ok(buildRow(event).includes(`${minutes} min`));
+  });
+}
+
+for (const [start, duration] of [
+  ['America/New_York:20260307T090000', 'P99979480D'],
+  ['America/New_York:20260307T090000', '-P99979480D'],
+  // Ends in year 99, which Date.UTC would read as 1999.
+  ['UTC:10000101T090000', '-P328719D'],
+]) {
+  test(`DURATION past the readable years is unreadable, not a crash: ${start} ${duration}`, () => {
+    const input = [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'SUMMARY:Interview',
+      `DTSTART;TZID=${start}`, `DURATION:${duration}`,
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const { event, warnings } = parseIcs(input, { displayZone: 'UTC' });
+    assert.deepEqual(warnings.map((w) => w.code), ['bad-duration']);
+    assert.equal(event.summary, 'Interview');
+    assert.equal(event.durationMinutes, null);
+  });
+}

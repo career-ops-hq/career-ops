@@ -1,5 +1,8 @@
+import os from "node:os";
+import path from "node:path";
 import { fenceArgs } from "./cli-fencing.mjs";
 import { prepareCliLaunch } from "./cli-launch.mjs";
+import { geminiPolicyParentDir } from "./gemini-fence.mjs";
 import { writeEvaluationInstructions } from "./evaluation-instructions-file.mjs";
 
 // Plain .mjs so tests/lib/oversized-prompt.test.mjs can import it directly
@@ -67,9 +70,25 @@ export function launchIsOversized(command, args, platform = process.platform) {
   return args.some(a => Buffer.byteLength(a, "utf8") > POSIX_ARG_LIMIT);
 }
 
+/**
+ * Stands in for the per-run folder gemini-fence.mjs creates, which does not
+ * exist yet when the launch is measured. Same parent and name length.
+ */
+function measuredGeminiPolicyDir() {
+  return path.join(geminiPolicyParentDir(os.tmpdir()), "career-ops-gemini-policy-XXXXXX");
+}
+
+/**
+ * Stands in for the random agent name opencode-fence.mjs picks for each run.
+ * Same length, and the same shape, which fenceOpencodeArgs checks.
+ */
+const MEASURED_OPENCODE_AGENT = "career-ops-0000000000000000";
+
 /** The launch spawnHeadlessCli would make: fenced, then resolved to the real entrypoint. */
 function realLaunch(binPath, args, fencing, platform) {
-  const { args: fenced } = fenceArgs({ ...fencing, args });
+  const geminiPolicyDir = fencing.cliId === "gemini" ? measuredGeminiPolicyDir() : undefined;
+  const opencodeAgent = fencing.cliId === "opencode" ? MEASURED_OPENCODE_AGENT : undefined;
+  const { args: fenced } = fenceArgs({ ...fencing, args, geminiPolicyDir, opencodeAgent });
   try {
     return prepareCliLaunch(binPath, fenced, platform);
   } catch {

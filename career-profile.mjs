@@ -61,6 +61,9 @@ function entityEvidenceKey(entry) {
 }
 
 function classifyHeading(heading) {
+  // A trailing colon ("## Experience:") is punctuation, not part of the name,
+  // as lib/cv-markdown.mjs's isExperienceHeading() reads it.
+  heading = heading.trim().replace(/\s*[:\uFF1A]$/, '');
   const text = heading.toLowerCase();
   if (/^(experience|work experience|employment|employment history|work history|professional experience|pengalaman kerja|pengalaman)$/.test(text)) return 'experiences';
   if (/^(projects?|selected projects|portfolio|proyek|proyek pilihan)$/.test(text)) return 'projects';
@@ -114,6 +117,30 @@ function levelLabelledSkill(label, payload) {
   return `${name} (${value})`;
 }
 
+// A skill list follows a plain label when no item is a duration, a level word,
+// a first-person clause (`I use Python`) or a `Name: value` pair of its own. A
+// single item counts only under a category word (`Cloud: AWS`), so `Rust: 3
+// Jahre` keeps its skill name. Each item is a short name (at most four words
+// outside brackets), except in a list under a category word.
+const FIRST_PERSON = /^(?:i|i'm|i've|my|we|our)\b/i;
+function isSkillList(label, payload) {
+  const parts = splitSkills(payload);
+  const category = CATEGORY_LABEL.test(label.trim());
+  if (parts.length === 0 || (parts.length === 1 && !category)) return false;
+  return parts.every((p) => {
+    if (LEVEL_DETAIL.test(p) || FIRST_PERSON.test(p)) return false;
+    let depth = 0;
+    let outside = '';
+    for (const ch of p) {
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      else if (depth === 0) outside += ch;
+    }
+    if (/:\s/.test(outside)) return false;
+    return (category && parts.length > 1) || outside.trim().split(/\s+/).length <= 4;
+  });
+}
+
 function parseCv(text, source) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const result = { candidate: {}, summary: [], experiences: [], projects: [], education: [], certifications: [], skills: [] };
@@ -141,12 +168,17 @@ function parseCv(text, source) {
     }
   };
 
+  // Indentation in columns, with a tab advancing to the next 4-column stop
+  // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
+  const columns = (raw) => [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+  const BULLET = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/;
+
   lines.forEach((raw, index) => {
     const lineNo = index + 1;
     // Pandoc's hard break (a trailing `\`) and `[text]{.class}` spans come off,
     // so `**Title**\` reads as a title. Its `--` stays as written: a plain cv.md
     // uses it too, and the ids built from that text must not change.
-    const line = unwrapPandocLine(raw).trim();
+    let line = unwrapPandocLine(raw).trim();
     if (!line) return;
     // The `#` prefix is read from the line as written, so a body span that
     // wraps it (`[## Honors]{.smallcaps}`) stays text.
@@ -168,6 +200,20 @@ function parseCv(text, source) {
       return;
     }
     if (!section) return;
+    if (['experiences', 'projects', 'education'].includes(section) && BULLET.test(raw)) {
+      // A bullet soft-wrapped onto indented lines is one item: each line under
+      // it that sits deeper and opens no bullet or heading joins it with a
+      // space, and is then skipped as a line of its own.
+      const bulletIndent = columns(raw);
+      for (let next = index + 1; next < lines.length; next++) {
+        const cont = lines[next];
+        if (!cont.trim() || columns(cont) <= bulletIndent || BULLET.test(cont) || /^#{1,6}\s/.test(cont.trim())) break;
+        line = `${line} ${unwrapPandocLine(cont).trim()}`.trim();
+        raw = `${lines[index].trimEnd()} ${cont.trim()}`;
+        lines[index] = raw;
+        lines[next] = '';
+      }
+    }
     const unbulleted = line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '');
     // A line that is one bold span from end to end (`**Senior ML Engineer**`) is
     // a title, not a `**Label:** value` pair, so it gets no trailing colon. A
@@ -180,18 +226,25 @@ function parseCv(text, source) {
       // `**Category:** a, b` lists skills under a label. Each skill is its own
       // fact, so the label is dropped rather than glued to the first one, and a
       // separator inside brackets belongs to its skill: `Measurement (a, b)`.
-      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/);
-      // Bold markers come off the chosen payload, labelled or not, before it is split.
-      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1');
+      // A plain `Category: a, b` label is a label too: a label holds no
+      // separator or bracket, and a colon with no space after it (`C++:20`,
+      // a URL) is not one. A plain label counts only when a skill list follows
+      // it: a level (`Rust: advanced`) or a skill list (isSkillList), so `Rust:
+      // 3 years` and a sentence (`Tools: I use Python`) keep their words.
+      const plain = unbulleted.match(/^([^,;|:()[\]{}*]{1,60}):\s+(\S.*)$/);
+      const plainPayload = plain?.[2].replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
+      const plainLabelled = plain && (levelLabelledSkill(plain[1], plainPayload) || isSkillList(plain[1], plainPayload)) ? plain : null;
+      const labelled = unbulleted.match(/^\*\*(.+?)(?::\*\*|\*\*:)\s*(.*)$/) ?? plainLabelled;
+      // Bold markers come off the chosen payload, labelled or not, before it is
+      // split, and so does a period that ends the line (`AWS, GCP.`).
+      const payload = (labelled ? labelled[2] : unbulleted).replace(/\*\*(.+?)\*\*/g, '$1').replace(/(?<!\.)\.\s*$/, '');
       const levelled = labelled ? levelLabelledSkill(labelled[1], payload) : null;
       if (levelled) addFact(section, levelled, lineNo);
       else for (const skill of splitSkills(payload)) addFact(section, skill, lineNo);
     } else if (section === 'certifications') addFact(section, value, lineNo);
     else if (['experiences', 'projects', 'education'].includes(section)) {
-      const isBullet = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(raw);
-      // Indentation in columns, with a tab advancing to the next 4-column stop
-      // as in CommonMark, so `\t- Detail` sits deeper than `  - Project A`.
-      const indent = [...raw.match(/^[ \t]*/)[0]].reduce((col, ch) => (ch === '\t' ? col + 4 - (col % 4) : col + 1), 0);
+      const isBullet = BULLET.test(raw);
+      const indent = columns(raw);
       // An entry opened by a heading owns every line under it: the title and
       // dates lines become its facts, not entries of their own (#6782). A
       // bullet never adopts the bullets after it, so a section with no entry

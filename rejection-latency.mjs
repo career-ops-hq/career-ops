@@ -691,8 +691,8 @@ if (isMainModule(import.meta.url)) {
   // ran at the default 30, and `--courtesy-days 2.5` / `--courtesy-days 10x`
   // silently became 2 and 10 — a threshold the caller never set, reported as
   // fact at exit 0. Same class as interview-jd-terms' --top (#8260).
-  if (cliCourtesyDays !== null && (!/^\d+$/.test(cliCourtesyDays) || Number(cliCourtesyDays) < 1)) {
-    console.error(`--courtesy-days must be a positive integer, got "${cliCourtesyDays}".`);
+  if (cliCourtesyDays !== null && (!/^\d+$/.test(cliCourtesyDays) || !Number.isSafeInteger(Number(cliCourtesyDays)) || Number(cliCourtesyDays) < 1)) {
+    console.error(`--courtesy-days must be a positive integer no larger than ${Number.MAX_SAFE_INTEGER}, got "${cliCourtesyDays}".`);
     process.exit(2);
   }
   const profile = loadProfile();

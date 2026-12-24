@@ -46,7 +46,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { LEGAL_SUFFIXES, GENERIC_DESCRIPTORS, CJK_LEGAL_FORMS, foldCompanyText, foldLatin1Accents, stripNationalAssociation } from './tracker-utils.mjs';
-import { inviteEvidence } from './lib/invite-evidence.mjs';
+import { inviteEvidence, outsideSpans, refusedInviteSpans } from './lib/invite-evidence.mjs';
 import { parseDate } from './lib/parse-date.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -221,6 +221,41 @@ export function stripCjkEdgeForms(rawKey, collected = null) {
   return key;
 }
 
+// Each dotted initialism as written ("s.a.", "n.a.s.a.", "g.m.b.h."), its
+// letters joined. The dots say which letters belong together, and the key
+// loses them: by the strip loop every dot is a space.
+const DOTTED_GROUP_RE = /(?<![\p{L}\p{N}])(?:\p{L}\.)+\p{L}?(?![\p{L}\p{N}])/gu;
+
+function dottedGroups(text) {
+  return [...text.matchAll(DOTTED_GROUP_RE)].map((match) => match[0].replace(/\./g, ''));
+}
+
+// The key without a dotted legal form at its end, or the key itself. A dotted
+// form reaches the strip loop as single letters ("acme s a"). It is stripped
+// only as whole groups from the end, the longest first: "Plan B S.A." keeps its
+// undotted "b", "Acme S.A.S." strips "sas" rather than "as", and "Acme
+// N.A.S.A." keeps every letter, since "nasa" spells no form and "S.A." is only
+// part of its group. A name made only of initials ("S.A.S.", "G.m.b.H.") is a
+// name, not a form, and stays.
+function stripDottedForm(key, groups) {
+  const tokens = key.split(' ');
+  if (tokens.every((token) => [...token].length === 1)) return key;
+  let run = 0;
+  while (run < tokens.length && [...tokens[tokens.length - 1 - run]].length === 1) run++;
+  const letters = tokens.slice(tokens.length - run).join('');
+  const tails = [];
+  let tail = '';
+  for (let i = groups.length - 1; i >= 0; i--) {
+    tail = groups[i] + tail;
+    if (!letters.endsWith(tail)) break;
+    tails.push(tail);
+  }
+  for (const form of tails.reverse()) {
+    if ([...form].length >= 2 && LEGAL_SUFFIXES.includes(form)) return tokens.slice(0, -[...form].length).join(' ');
+  }
+  return key;
+}
+
 function stripEdgeFormsAndCollect(name) {
   const folded = foldCompanyText(name);
   const articleFolded = /^the(?:\s+|[^\p{L}\p{N}\p{Ps}]+)(?=\S)/iu.test(foldLatin1Accents(name));
@@ -241,7 +276,9 @@ function stripEdgeFormsAndCollect(name) {
     if (pre.startsWith(abbr) || pre.endsWith(abbr)) cjkForms.push(full);
   }
 
-  let key = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '))
+  const unparenthesized = stripNationalAssociation(pre.replace(/\([^)]*\)/g, ' '));
+  const groups = dottedGroups(unparenthesized);
+  let key = unparenthesized
     .replace(/&/g, ' and ')
     // Letters and digits of ANY script, not just [a-z0-9]: the Latin-only
     // class DELETED every non-Latin name, so アクメ株式会社 and Яндекс both
@@ -262,6 +299,7 @@ function stripEdgeFormsAndCollect(name) {
   // one loop, so a mixed name ("Acme 株式会社 Inc", "株式会社ABC Co") strips
   // whichever end form is exposed next until none is left.
   let changed = true;
+  let dottedStripped = false;
   while (changed) {
     changed = false;
     const afterCjk = stripCjkEdgeForms(key, cjkForms);
@@ -276,6 +314,16 @@ function stripEdgeFormsAndCollect(name) {
         key = key.replace(re, '').trim();
         changed = true;
       }
+    }
+    // The dotted spelling of a form, once per name. companiesMatchIgnoringCorporateForm()
+    // joins the whole dotted tail into one word through collapseInitialisms(),
+    // so "Acme S.A. S.A." ("sasa") is no form there, and it is not stripped
+    // down to "acme" here either.
+    const undotted = dottedStripped ? key : stripDottedForm(key, groups);
+    if (undotted !== key) {
+      key = undotted;
+      dottedStripped = true;
+      changed = true;
     }
     // A legal form can expose "N.A." (already punctuation-folded to "n a").
     const afterNa = key.replace(/(?<=\b(?:bank|trust))\s+(?:n a|na)$/, '');
@@ -362,11 +410,7 @@ export function companySimilarity(a, b) {
 
 // --- Extract signals from invite text ---
 
-// Matches the first "Company: X" / "at X" / "with X" style line, and falls
-// back to the invite subject-style first line otherwise. Invite emails vary
-// too much for one regex to be authoritative, so this is a best-effort
-// extraction — the fuzzy match against the tracker is what actually decides
-// the result, not this heuristic alone.
+// Prefer explicit company lines, then common interview and application phrases.
 //
 // The name class is Unicode, not `[A-Z][\w…]`: `\w` is ASCII-only in JS, so a
 // lazy `[\w…]{1,60}?` cannot cross the `é` in Nestlé and the terminator it is
@@ -380,16 +424,20 @@ export function companySimilarity(a, b) {
 // terminator fails the whole pattern, not just the one character) for any
 // ASCII company name that happens to contain an underscore. The first
 // pattern captures `(.+)` and was never script-bound.
+const APPLICATION_COMPANY = /([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\.(?=\s|$)|[!?;:\r\n]|,(?=[ \t]+(?:we|unfortunately|however|(?:and|but)[ \t]+(?:we|you|they|i|it|this|that|the|our|unfortunately|however))\b)|$)/u;
 const COMPANY_LINE_PATTERNS = [
   /(?:^|\n)\s*company\s*[:\-]\s*(.+)/i,
-  /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+for\s|\s+regarding\s|$)/iu,
+  /interview(?:ing)?\s+(?:with|at)\s+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:[.,\n]|\s+(?:for|regarding|is|has|will|was)\s|$)/iu,
   /(?:phone screen|screening|interview)\s*[-–—:]\s*([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)(?:\s+opportunity)?(?:[.,\n]|$)/iu,
   /schedule your (?:phone screen|interview)\s*(?:[-–—:]\s*)?([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)\s*opportunity/iu,
+  new RegExp(String.raw`\bapplying[ \t]+to[ \t]+(?![ \t])[^\r\n.!?]{1,120}?(?<![ \t])[ \t]+at[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
+  new RegExp(String.raw`\b(?:interest[ \t]+in|application[ \t]+(?:to|at|with))[ \t]+${APPLICATION_COMPANY.source}`, 'iu'),
+  /\bthe[ \t]+([\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}_.,&' -]{1,60}?)[ \t]+(?:recruiting|talent)[ \t]+team\b/iu,
 ];
 
 /**
- * Best-effort extraction of the company name from raw invite email text.
- * Tries a handful of common invite phrasings; returns null if nothing
+ * Best-effort extraction of the company name from raw invite or rejection email text.
+ * Tries common email phrasings; returns null if nothing
  * plausible is found (caller should surface that to the user rather than
  * guessing further).
  *
@@ -412,16 +460,28 @@ const ENGLISH_MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june',
   'july', 'august', 'september', 'october', 'november', 'december',
 ];
-const ENGLISH_MONTH_PATTERN = ENGLISH_MONTHS.join('|');
+// A full month name or its short form, with an optional dot: "December",
+// "Dec", "Dec.", "Sept". The same spellings closing-soon.mjs reads.
+const ENGLISH_MONTH_NAME = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember|t)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+const ENGLISH_MONTH_PATTERN = String.raw`${ENGLISH_MONTH_NAME}\.?`;
+const ORDINAL_DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
 const NAMED_INVITE_DATE_RE = new RegExp(
-  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+(\d{1,2}),?|(\d{1,2})\s+(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  String.raw`\b(?:(${ENGLISH_MONTH_PATTERN})\s+${ORDINAL_DAY},?|${ORDINAL_DAY}\s+(?:of\s+)?(${ENGLISH_MONTH_PATTERN}))\s+(\d{4})\b`,
+  'gi',
+);
+// "Dec. 16, 2026" and "16th of Dec. 2026": the dot ends the abbreviation, not
+// the sentence. Only inside a complete date, month first (a day and a year
+// follow) or day first (a day before, a year after), so "... in May.
+// 2026-05-01 is the deadline" still ends at "May.".
+const MONTH_ABBREVIATION_DOT_RE = new RegExp(
+  String.raw`\b(${ENGLISH_MONTH_NAME})\.(?:(?=[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}\b(?!-\d))|(?<=\b\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_NAME}\.)(?=[ \t]+\d{4}\b(?!-\d)))`,
   'gi',
 );
 
 /**
  * Best-effort extraction of a date mentioned in the invite (interview date
- * or email send date). Matches ISO dates and English dates with a full
- * month name in either order.
+ * or email send date). Matches ISO dates and English dates with a full or
+ * short month name in either order, with or without an ordinal day ("16th").
  *
  * A date that does not exist on the calendar ("February 31, 2026",
  * "2026-13-45") is skipped rather than reported: it is a typo or not a date,
@@ -437,8 +497,8 @@ export function extractDate(text) {
   }
 
   for (const [, leadingMonth, trailingDay, leadingDay, trailingMonth, year] of text.matchAll(NAMED_INVITE_DATE_RE)) {
-    const monthName = (leadingMonth ?? trailingMonth).toLowerCase();
-    const month = String(ENGLISH_MONTHS.indexOf(monthName) + 1).padStart(2, '0');
+    const monthName = (leadingMonth ?? trailingMonth).toLowerCase().slice(0, 3);
+    const month = String(ENGLISH_MONTHS.findIndex((name) => name.startsWith(monthName)) + 1).padStart(2, '0');
     const day = (trailingDay ?? leadingDay).padStart(2, '0');
     const date = `${year}-${month}-${day}`;
     if (parseDate(date)) return date;
@@ -446,20 +506,21 @@ export function extractDate(text) {
   return null;
 }
 
+// Look ahead for the candidate so it cannot consume another cue on the same line.
 const SCHEDULE_DATE_PATTERNS = [
-  /(?:interview|round|screen|session|call|chat|meeting)\s+(?:scheduled\s+)?(?:for|on|at|is\s+on)\s+([^\n\r;]{1,60})/i,
-  /scheduled\s+(?:our\s+)?(?:interview|call|conversation|meeting|chat\s+)?(?:for|on)\s+([^\n\r;]{1,60})/i,
-  /see\s+you\s+(?:on\s+)?([^\n\r;]{1,60})/i,
-  /(?:speaking|meeting|chatting)\s+(?:with\s+[^\n,;]+\s+)?(?:on\s+)([^\n\r;]{1,60})/i,
-  /confirmed\s+for\s+([^\n\r;]{1,60})/i,
-  /(?:interview|appointment)\s+date\s*[:\-]\s*([^\n\r;]{1,60})/i,
-  /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*([^\n\r;]{1,60})/i,
-  /(?:taking\s+place|holding)\s+on\s+([^\n\r;]{1,60})/i,
-  /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?([^\n\r;]{1,60})/i,
-];
+  /(?:interview|round|screen|session|call|chat|meeting)\s+(?:scheduled\s+)?(?:for|on|at|is\s+on)\s+/i,
+  /scheduled\s+(?:our\s+)?(?:interview|call|conversation|meeting|chat\s+)?(?:for|on)\s+/i,
+  /see\s+you\s+(?:on\s+)?/i,
+  /(?:speaking|meeting|chatting)\s+(?:with\s+[^\n,;]+\s+)?(?:on\s+)/i,
+  /confirmed\s+for\s+/i,
+  /(?:interview|appointment)\s+date\s*[:\-]\s*/i,
+  /(?:date\s+(?:and|&)\s+time|time\s+(?:and|&)\s+date)\s*[:\-]\s*/i,
+  /(?:taking\s+place|holding)\s+on\s+/i,
+  /look(?:ing)?\s+forward\s+to\s+(?:meeting|speaking|interviewing|seeing\s+you)\s+(?:on\s+)?/i,
+].map((cue) => new RegExp(String.raw`${cue.source}(?=([^\n\r;]{1,60}))`, 'i'));
 
 const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
-  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}[ \t]+(?:${ENGLISH_MONTH_PATTERN})[ \t]+\d{4}\b))`,
+  String.raw`\b([ap])\.m\.(?=[ \t]+(?:on\b|${ENGLISH_MONTH_PATTERN}[ \t]+\d|[a-z]+[ \t]+\d|\d{4}-|\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?${ENGLISH_MONTH_PATTERN}[ \t]+\d{4}\b))`,
   'gi',
 );
 
@@ -467,15 +528,103 @@ const SCHEDULE_TIME_ABBREVIATION_RE = new RegExp(
 // written to the tracker, which must be tied to the interview schedule.
 export function extractInterviewDate(text) {
   const body = String(text ?? '').replace(/^(?:sent|date|received|from|to|subject|cc|bcc)[ \t]*:[^\r\n]*/gim, '');
+  // The first match of each cue, in cue order.
   for (const pattern of SCHEDULE_DATE_PATTERNS) {
     const match = body.match(pattern);
-    // Keep a time abbreviation from ending a schedule phrase before its date.
-    const schedule = match?.[1].replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
-      .split(/[.!?](?=\s|$)/, 1)[0];
-    const date = extractDate(schedule);
+    // A mention the email calls off is not the interview date here either.
+    const date = match && !calledOff(body, match.index) && scheduleDate(match[1]);
+    if (date) return date;
+  }
+  // A vague first cue ("an interview on a weekday") can be followed by a dated
+  // one. Try the later matches in body order, so a later mention, such as a
+  // cancelled date, cannot outrank an earlier confirmation.
+  const later = SCHEDULE_DATE_PATTERNS
+    .flatMap((pattern) => [...body.matchAll(new RegExp(pattern.source, 'gi'))].slice(1))
+    .sort((a, b) => a.index - b.index);
+  for (const match of later) {
+    // The first pass never read these later mentions, so one the email calls
+    // off ("... December 7 was cancelled.") must not become the interview date.
+    if (calledOff(body, match.index)) continue;
+    const date = scheduleDate(match[1]);
     if (date) return date;
   }
   return null;
+}
+
+// "cancelled", "postponed", "called off", or "rescheduled". "rescheduled from
+// December 7" names the old date and keeps the one at the cue, unless a date
+// follows "to", with or without a weekday: "rescheduled from December 7 to
+// (Wednesday,) December 16" moves the date away, while "... to accommodate the
+// panel" does not.
+const CALLED_OFF = /\b(?:cancell?ed|postponed|called\s+off|rescheduled(?!\s+from\b(?![^.!?;\n]*\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d))))\b/i;
+// The negation covers a whole list: "not postponed or cancelled".
+const CALL_OFF_TERM = String.raw`(?:cancell?ed|postponed|called\s+off|rescheduled)`;
+const NOT_CALLED_OFF = new RegExp(
+  String.raw`(?:\bnot|n't|\bnever)\s+(?:been\s+)?${CALL_OFF_TERM}(?:(?:\s*,\s*|\s+)(?:(?:or|nor|and)\s+)?${CALL_OFF_TERM})*\b`,
+  'gi',
+);
+const CALLED_OFF_ALL = new RegExp(CALLED_OFF.source, 'gi');
+// "... on December 3 to December 5": the date at the cue is the old one. The
+// target has to be a date, so a move to another time ("from 9 a.m. to 10 a.m.")
+// keeps the date.
+const MOVED_TO_DATE = new RegExp(
+  String.raw`\bto\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:${ENGLISH_MONTH_NAME}\.?\s+\d|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${ENGLISH_MONTH_NAME}\b|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)(?=\s*(?:[.,;!?)]|$)|\s+(?:at|from|between|in|by|@)\b|\s+\d)|\d{1,2}\/\d{1,2}\b|\d{4}-\d{1,2}-\d{1,2}\b)`,
+  'i',
+);
+// A contrast can start a clause about another appointment: "We cancelled the
+// old appointment, but your interview on ... is confirmed."
+const CONTRAST = /\b(?:but|however|whereas|while|although|though|yet|and)\b/gi;
+// A later clause is about another appointment only if it has its own subject
+// ("but the old appointment was cancelled", "but we cancelled the old one") and
+// does not point back with "it". "but has been cancelled" and "but we
+// cancelled it" are still about this one.
+const OWN_SUBJECT = /^\W*\w+[\s,]+(?:the|that|this|our|your|their|an?|another|other|we|they|i|he|she)\b/i;
+const REFERS_BACK = /\b(?:it|this\s+one)\b/i;
+// Before the cue, "and" starts an independent clause only if a subject and a
+// verb follow it ("and your interview is on ..."). "and your interview on ..."
+// is a second object of the verb before it.
+const AND_CLAUSE = /^and\s+(?:the|that|this|our|your|their|an?|another|we|they|i|he|she|it)\b[^;]*?\b(?:is|are|was|were|will|has|have|had|remains?|stays?|starts?|takes?|\w+ed)\b/i;
+
+// Whether the clause holding the cue at `index` calls the interview off. The
+// whole clause is read, so "We cancelled your interview on ..." counts, and
+// "a.m." and "p.m." do not end it.
+function calledOff(body, index) {
+  // Same length, so the offsets into body stay valid.
+  const text = body.replace(/\b([ap])\.m\./gi, '$1m  ').replace(MONTH_ABBREVIATION_DOT_RE, '$1 ');
+  const sentenceStart = text.slice(0, index).search(/[^.!?;\n]*$/);
+  let start = sentenceStart;
+  let end = text.slice(index).search(/[.!?](?=\s|$)|[;\n]/);
+  end = end === -1 ? text.length : index + end;
+  for (const contrast of text.slice(sentenceStart, end).matchAll(CONTRAST)) {
+    const at = sentenceStart + contrast.index;
+    // Before the cue, "and" starts a new clause ("We cancelled the old
+    // appointment and your interview is on ...") unless it joins a call-off
+    // to the cue ("...and cancelled your interview on ...") or adds a second
+    // object ("We cancelled your screening and your interview on ...").
+    if (at < index) {
+      const between = text.slice(at, index);
+      if (!/^and$/i.test(contrast[0]) || (AND_CLAUSE.test(text.slice(at, end)) && !CALLED_OFF.test(between))) start = at;
+    }
+    else if (OWN_SUBJECT.test(text.slice(at, end)) && !REFERS_BACK.test(text.slice(at, end))) { end = at; break; }
+  }
+  // Blanked rather than removed, so offsets in the clause still match body.
+  const clause = text.slice(start, end).replace(NOT_CALLED_OFF, (m) => ' '.repeat(m.length));
+  for (const term of clause.matchAll(CALLED_OFF_ALL)) {
+    // "We rescheduled your interview for December 16": a "rescheduled" before
+    // the cue introduces the new date rather than withdrawing it.
+    if (/^rescheduled/i.test(term[0]) && start + term.index < index
+      && !MOVED_TO_DATE.test(text.slice(index, end))) continue;
+    return true;
+  }
+  return false;
+}
+
+function scheduleDate(candidate) {
+  // Keep a time abbreviation intact when it leads into a date.
+  const schedule = candidate.replace(SCHEDULE_TIME_ABBREVIATION_RE, '$1m')
+    .replace(MONTH_ABBREVIATION_DOT_RE, '$1')
+    .split(/[.!?](?=\s|$)/, 1)[0];
+  return extractDate(schedule.split(/\breply[ \t]+by\b/i, 1)[0]);
 }
 
 const INTERVIEWER_PATTERNS = [
@@ -489,6 +638,28 @@ const NON_INTERVIEWER_WORDS = new Set([
   'us', 'me', 'our team', 'the team', 'the hiring team', 'the interview panel',
   'the recruiter', 'a recruiter', 'someone', 'everyone', 'hr', 'talent acquisition',
 ]);
+
+// Scripts written without spaces between words, where a company name has no
+// word boundary to test and a substring is the only usable signal. The kana
+// marks U+30FC, U+FF70, U+FF9E, U+FF9F, U+3099 and U+309A have Script=Common or
+// Inherited but end kana words, as in jd-similarity.mjs and scan.mjs.
+const UNSPACED_SCRIPTS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F\u3099\u309A\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
+const UNSPACED_SCRIPT_RE = new RegExp(`[${UNSPACED_SCRIPTS}]`, 'u');
+
+// A letter, mark or digit that continues a word. A letter of an unspaced
+// script is a word edge, not a continuation, so "Acme" still stands alone in
+// "Acme採用チーム" (the same rule as WORD_CHAR in title-keywords.mjs).
+const WORD_CHAR = String.raw`(?:(?![${UNSPACED_SCRIPTS}])[\p{L}\p{M}\p{N}])`;
+
+// Whether an interviewer candidate is (or contains) the company name. The name
+// must stand as whole words: a plain substring test read "Robert Chen" as the
+// company "Ro" and "Steven Park" as "Eve", and dropped the interviewer.
+function candidateNamesCompany(lower, compNorm) {
+  if (lower === compNorm) return true;
+  if (UNSPACED_SCRIPT_RE.test(compNorm)) return lower.includes(compNorm);
+  const escaped = compNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<!${WORD_CHAR})${escaped}(?!${WORD_CHAR})`, 'u').test(lower);
+}
 
 /**
  * Best-effort extraction of an interviewer name from raw invite email text (#1960).
@@ -508,7 +679,7 @@ export function extractInterviewer(text, company = null) {
       if (candidate.length >= 2 && candidate.length <= 50) {
         const lower = candidate.toLowerCase();
         if (NON_INTERVIEWER_WORDS.has(lower)) continue;
-        if (compNorm && (lower === compNorm || lower.includes(compNorm))) continue;
+        if (compNorm && candidateNamesCompany(lower, compNorm)) continue;
         return candidate;
       }
     }
@@ -823,6 +994,31 @@ const INVITE_PHRASES_WEAK = [
   'book a time',
 ];
 
+/** Every invite-phrase match in `text`, with its span. */
+const invitePhraseHits = (text) => [...INVITE_PHRASES_STRONG, ...INVITE_PHRASES_WEAK].flatMap(phrase =>
+  [...text.matchAll(new RegExp(`\\b${phrase}\\b`, 'gi'))].map(m => ({ phrase, start: m.index, end: m.index + m[0].length })));
+
+// A reply keeps the thread's "Subject: Invitation to interview" after the body
+// refuses it, so a phrase only in the subject does not outvote that refusal.
+const subjectSpan = (text) => {
+  const m = /^[ \t]*(?:subject|betreff|тема)[ \t]*:.*$/im.exec(text);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+};
+const within = (span, h) => Boolean(span) && h.start >= span.start && h.end <= span.end;
+
+/** The invite phrases that occur in `text` at least once as an actual invite. */
+function invitePhrasesIn(text) {
+  const hits = invitePhraseHits(text);
+  // A phrase inside a refusal's clause is refused with it: "not able to invite
+  // you to a phone screen" also contains "phone screen".
+  const refused = refusedInviteSpans(text, hits);
+  const subject = subjectSpan(text);
+  const bodyRefuses = refused.some(r => !within(subject, r));
+  return new Set(outsideSpans(hits, refused)
+    .filter(h => !(bodyRefuses && within(subject, h)))
+    .map(h => h.phrase));
+}
+
 /**
  * Classify pasted email text as `invite`, `rejection`, or `unknown`, and
  * report which phrase(s) drove the call — so a human/agent can sanity-check
@@ -864,8 +1060,9 @@ export function classifyEmail(text) {
     };
   }
 
-  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
-  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => new RegExp(`\\b${p}\\b`, 'i').test(text));
+  const invitePhrases = invitePhrasesIn(text);
+  const strongInviteMatches = INVITE_PHRASES_STRONG.filter(p => invitePhrases.has(p));
+  const weakInviteMatches = INVITE_PHRASES_WEAK.filter(p => invitePhrases.has(p));
   const isStrongInvite = strongInviteMatches.length > 0;
   const isInvite = isStrongInvite || weakInviteMatches.length > 0;
   if (isInvite) {
@@ -1227,7 +1424,12 @@ export function analyzeInvite(text, trackerRows = null, options = {}) {
   // stops a confirmation reading as one. A rejection stays a rejection.
   // A pasted email often keeps its headers: the Subject line is evidence too.
   const subject = (String(text || '').match(/^[ \t]*(?:subject|betreff|тема)[ \t]*:[ \t]*(.+)$/im) || [])[1] || '';
-  const evidence = inviteEvidence({ subject: subject.trim(), text });
+  // The evidence pass reads this module's invite phrases for refusals too: a
+  // body that refuses the interview and invites nowhere else stays a refusal,
+  // whatever the subject or calendar markers promote ("Subject: Invitation to
+  // interview" over "we have decided not to move you forward to the next round").
+  const body = String(text || '');
+  const evidence = inviteEvidence({ subject: subject.trim(), text: body, refusalHits: invitePhraseHits(body) });
   let classification = phrases.classification;
   if (classification !== 'rejection') {
     if (evidence.invite) classification = 'invite';
