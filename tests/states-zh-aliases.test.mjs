@@ -30,6 +30,8 @@ const ALIASES = [
   ['已放弃', 'Discarded'], ['放弃', 'Discarded'], ['已关闭', 'Discarded'],
   ['已放棄', 'Discarded'], ['放棄', 'Discarded'], ['已關閉', 'Discarded'],
   ['不投', 'SKIP'], ['跳过', 'SKIP'], ['跳過', 'SKIP'],
+  ['已超时', 'Timeout'], ['已超時', 'Timeout'], ['超时', 'Timeout'], ['超時', 'Timeout'],
+  ['已下线', 'Offline'], ['已下線', 'Offline'], ['下线', 'Offline'], ['下線', 'Offline'],
   ['已入职', 'Hired'], ['已入職', 'Hired'],
 ];
 
