@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import * as yaml from "js-yaml";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { resolveCvTemplate, resolveUserTemplatesDir } from "@/lib/core/cv-template.mjs";
@@ -10,8 +9,7 @@ import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { inlineDisposition } from "@/lib/content-disposition.mjs";
 import { readJsonObject } from "@/lib/json-body";
-import { KIT_ID_RE, kitCvPdfPaths, renderKitCvPdf } from "@/lib/kit-cv-pdf.mjs";
-import { slugify } from "@/lib/pdf-paths.mjs";
+import { KIT_ID_RE, candidateSlugFromProfile, kitCvPdfPaths, renderKitCvPdf } from "@/lib/kit-cv-pdf.mjs";
 import { withKitLock } from "../route";
 
 export const runtime = "nodejs";
@@ -48,8 +46,7 @@ function candidateSlug(root: string): { slug: string } | { error: string } {
     return { error: `Your profile could not be read: ${err?.message || err}` };
   }
   try {
-    const name = (yaml.load(text) as any)?.candidate?.full_name;
-    return { slug: typeof name === "string" && slugify(name) ? slugify(name) : "candidate" };
+    return { slug: candidateSlugFromProfile(text) };
   } catch (err: any) {
     return { error: `Your profile is not valid YAML, so the PDF was not generated: ${err?.message || err}` };
   }

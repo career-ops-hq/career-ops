@@ -19,6 +19,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { kitMarkdownToPayload } from "./kit-cv-payload.mjs";
+import { loadYaml } from "./core/yaml-document.mjs";
+import { slugify } from "./pdf-paths.mjs";
 import { materializeTailoredCv } from "./cv-from-json.mjs";
 import { failureReason, spawnGeneratePdf, undeliveredRenderError } from "./pdf-render.mjs";
 
@@ -28,6 +30,21 @@ export const KIT_ID_RE = /^[a-z0-9-]{1,120}$/;
 /** The start of the error for a kit CV the builder cannot read; the reason follows. */
 export const UNREADABLE_KIT_CV =
   "This tailored CV is not in a layout the PDF builder can read without leaving something out.";
+
+/**
+ * The candidate's name from config/profile.yml text, slugged for the PDF file
+ * name. Goes through loadYaml(), so a BOM-prefixed profile parses and an empty
+ * or comment-only one is an empty profile ("candidate"), not an error.
+ * Malformed YAML still throws: that profile is the user's to fix.
+ * @param {string} text
+ * @returns {string}
+ */
+export function candidateSlugFromProfile(text) {
+  const doc = /** @type {any} */ (loadYaml(text));
+  const name = doc?.candidate?.full_name;
+  const slug = typeof name === "string" ? slugify(name) : "";
+  return slug || "candidate";
+}
 
 /**
  * Where a kit's PDF and its scratch HTML go. One PDF per kit, so Regenerate

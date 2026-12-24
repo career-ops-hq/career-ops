@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { UNREADABLE_KIT_CV, kitCvPdfPaths, renderKitCvPdf } from "../../src/lib/kit-cv-pdf.mjs";
+import { UNREADABLE_KIT_CV, candidateSlugFromProfile, kitCvPdfPaths, renderKitCvPdf } from "../../src/lib/kit-cv-pdf.mjs";
 
 const CORE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -166,4 +166,21 @@ test("kitCvPdfPaths keeps one PDF per kit and refuses an id that could leave out
   const paths = kitCvPdfPaths({ dataRoot: "/data", kitId: "2026-12-11t20-00-00-000z-globex", candidateSlug: "jane-doe" });
   assert.equal(paths.finalPdf, path.join("/data", "output", "cv-jane-doe-kit-2026-12-11t20-00-00-000z-globex.pdf"));
   assert.throws(() => kitCvPdfPaths({ dataRoot: "/data", kitId: "../../etc", candidateSlug: "x" }), /Invalid application kit id/);
+});
+
+test("candidateSlugFromProfile reads a BOM-prefixed profile", () => {
+  assert.equal(candidateSlugFromProfile("\uFEFFcandidate:\n  full_name: Jane Doe\n"), "jane-doe");
+  assert.equal(candidateSlugFromProfile("\uFEFFcandidate:\r\n  full_name: Jane Doe\r\n"), "jane-doe");
+});
+
+test("candidateSlugFromProfile treats an empty or comment-only profile as no name", () => {
+  for (const text of ["", "\uFEFF", "# just comments\n", "\uFEFF# comment\n\n"]) {
+    assert.equal(candidateSlugFromProfile(text), "candidate", JSON.stringify(text));
+  }
+  assert.equal(candidateSlugFromProfile("candidate:\n  email: x@example.com\n"), "candidate");
+  assert.equal(candidateSlugFromProfile("candidate:\n  full_name: \"!!!\"\n"), "candidate");
+});
+
+test("candidateSlugFromProfile still rejects malformed YAML", () => {
+  assert.throws(() => candidateSlugFromProfile("candidate: [unclosed\n"));
 });
