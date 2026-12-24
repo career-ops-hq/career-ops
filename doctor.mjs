@@ -2234,14 +2234,17 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
   // empty or unrelated file yields zero rows and zero findings, and the command
   // reports success for a root that holds no tracker at all. A header with no
   // rows stays acceptable: that is a fresh tracker, not a missing one.
-  result.tracker.hasHeader = lines.some((line) => isHeaderRow(line));
+  // The same layouts the readers below accept: an indented or tab-separated
+  // tracker is a tracker, and asking the plain form first stopped the check at
+  // "no recognisable header" before it reached them.
+  const options = { allowTabs: true, allowIndentation: true };
+  result.tracker.hasHeader = lines.some((line) => isHeaderRow(line, options));
   if (!result.tracker.hasHeader) {
     result.tracker.schemaError = 'no recognisable tracker table header';
     result.ok = false;
     return result;
   }
 
-  const options = { allowTabs: true, allowIndentation: true };
   const cols = resolveColumns(lines, options);
   result.tracker.hasReportColumn = cols.report != null;
   // All three checks this command composes need somewhere to put a report link.
@@ -2257,7 +2260,7 @@ export async function checkDataRoot(root, { ignoreTrackerOverride = false } = {}
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (isHeaderRow(line) || isSeparatorRow(line)) continue;
+    if (isHeaderRow(line, options) || isSeparatorRow(line)) continue;
     if (parseTrackerRow(line, cols, options)) {
       result.tracker.rows += 1;
       continue;

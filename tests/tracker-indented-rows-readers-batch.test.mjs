@@ -46,9 +46,23 @@ test('calibrate reads the same rows from an indented tracker', () => {
   assert.equal(calibrateRows(indentedFile).length, 2);
 });
 
+// company-history resolves the tracker through CAREER_OPS_TRACKER before it
+// falls back to the root it was given, so a shell that sets the variable sent
+// this test to someone else's tracker. Cleared for the call, put back after.
+const withoutTrackerOverride = (fn) => {
+  const saved = process.env.CAREER_OPS_TRACKER;
+  delete process.env.CAREER_OPS_TRACKER;
+  try {
+    return fn();
+  } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_TRACKER;
+    else process.env.CAREER_OPS_TRACKER = saved;
+  }
+};
+
 test('company-history reads the same rows from an indented tracker', () => {
   const shape = (root) => {
-    const { rows, loaded } = companyHistoryRows(root);
+    const { rows, loaded } = withoutTrackerOverride(() => companyHistoryRows(root));
     assert.equal(loaded, true);
     return rows.map((r) => [r.num, r.company, r.role, r.status]);
   };
@@ -60,6 +74,24 @@ test('company-history reads the same rows from an indented tracker', () => {
   writeFileSync(join(b, 'data', 'applications.md'), indented);
   assert.deepEqual(shape(b), shape(a));
   assert.equal(shape(b).length, 2);
+});
+
+test('doctor reads a fully indented tracker instead of stopping at no header', () => {
+  // doctor.mjs runs its onboarding pass at import time, so this one runs as a
+  // child process on a fixture checkout, like the analyze-patterns case.
+  const script = fileURLToPath(new URL('../doctor.mjs', import.meta.url));
+  const root = join(tmp, 'doctor-indented');
+  mkdirSync(join(root, 'data'), { recursive: true });
+  writeFileSync(join(root, 'data', 'applications.md'), indented);
+  const res = spawnSync(process.execPath, [script, '--check-data', '--json', '--target', root], {
+    encoding: 'utf-8',
+    timeout: 60000,
+    env: { ...process.env, CAREER_OPS_TRACKER: '' },
+  });
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.tracker.hasHeader, true, 'the indented header is recognised');
+  assert.equal(out.tracker.rows, 2, 'both rows are counted');
+  assert.equal(out.tracker.malformedRows.length, 0, 'the header is not read as a malformed row');
 });
 
 test('liveness targets see the same rows in an indented tracker', () => {

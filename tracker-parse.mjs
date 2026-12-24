@@ -168,9 +168,10 @@ function headerSchemaMap(cells) {
  * @param {string} line - One line from applications.md.
  * @returns {boolean}
  */
-export function isHeaderRow(line) {
-  if (typeof line !== 'string' || !line.startsWith('|')) return false;
-  return headerSchemaMap(line.split('|').map(s => s.trim().toLowerCase())) !== null;
+export function isHeaderRow(line, { allowTabs = false, allowIndentation = false } = {}) {
+  if (typeof line !== 'string' || !(allowIndentation ? line.trimStart() : line).startsWith('|')) return false;
+  const cells = allowTabs ? splitTrackerCells(line) : line.split('|');
+  return headerSchemaMap(cells.map(s => s.trim().toLowerCase())) !== null;
 }
 
 /**
