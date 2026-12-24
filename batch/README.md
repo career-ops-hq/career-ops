@@ -149,7 +149,7 @@ If the result cannot be saved in `batch-state.tsv`, or the worker is killed firs
 
 Before an offer that failed or was cut off runs again, the report and tracker row its last attempt left unmerged move to `batch/logs/quarantine/`. Files named after a report number that another offer also holds stay where they are.
 
-A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. If a previous run crashed, the stale lock is detected and removed automatically.
+A PID-based lock file (`batch-runner.pid`) prevents concurrent batch runs. It is created as a hard link, so the filesystem holding `batch/` must support hard links. If a previous run crashed, the stale lock is detected and removed automatically. Only one run at a time can replace a stale lock. If a run is force-killed while doing so, the `batch-runner.pid.recover` directory stays behind. Before removing it, stop all other batch runs and make sure none starts until it is gone.
 
 ## Prerequisites
 

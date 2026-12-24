@@ -370,22 +370,90 @@ if ! is_decimal_number "$MIN_SCORE"; then
 fi
 
 # Lock file to prevent double execution
-# noclobber makes the create atomic, so two runners started together cannot
-# both own the lock (and both stop the shared PDF painter on exit).
-acquire_lock() {
-  if ! (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null; then
-    local old_pid
-    old_pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
-    if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
-      echo "ERROR: Another batch-runner is already running (PID $old_pid)"
-      echo "If this is stale, remove $LOCK_FILE"
-      exit 1
+# The PID is written to a per-run file, which is then hard-linked to the lock
+# name. ln fails when the target exists, so two runners started together cannot
+# both own the lock (and both stop the shared PDF painter on exit), and the lock
+# never appears without its PID. Replacing a stale lock is remove-then-create,
+# which is not atomic: without a guard, the second of two runners removes the
+# lock the first one has just created. mkdir is atomic, so only the runner that
+# makes LOCK_GUARD_DIR may replace a lock.
+LOCK_TEMP_FILE="$LOCK_FILE.$MAIN_PID"
+LOCK_GUARD_DIR="$LOCK_FILE.recover"
+LOCK_GUARD_OWNED=0
+
+# Returns 1 when the lock already exists. Exits when it cannot be created at all.
+create_lock() {
+  # A leftover temp file may be a second name for a lock: unlink, don't rewrite.
+  # set -e is off here (every caller tests the result), so check the write: a
+  # linked temp file without a PID would be an empty lock that reads as stale.
+  if ! rm -f "$LOCK_TEMP_FILE" || ! printf '%s\n' "$MAIN_PID" > "$LOCK_TEMP_FILE"; then
+    rm -f "$LOCK_TEMP_FILE"
+    echo "ERROR: Cannot create $LOCK_FILE: writing $LOCK_TEMP_FILE failed"
+    exit 1
+  fi
+  local result=0
+  if ! ln "$LOCK_TEMP_FILE" "$LOCK_FILE" 2>/dev/null; then
+    result=1
+    # The holder may have just released the lock, so test ln on an unused name.
+    if [[ ! -e "$LOCK_FILE" ]]; then
+      if ! ln "$LOCK_TEMP_FILE" "$LOCK_TEMP_FILE.probe" 2>/dev/null; then
+        rm -f "$LOCK_TEMP_FILE"
+        echo "ERROR: Cannot create $LOCK_FILE: hard links do not work in its directory"
+        exit 1
+      fi
+      rm -f "$LOCK_TEMP_FILE.probe"
     fi
-    echo "WARN: Stale lock file found (PID $old_pid not running). Removing."
+  fi
+  rm -f "$LOCK_TEMP_FILE"
+  return "$result"
+}
+
+# Sets LOCK_HOLDER_PID. Exits when that process is still running.
+refuse_if_lock_held() {
+  LOCK_HOLDER_PID=$(cat "$LOCK_FILE" 2>/dev/null || true)
+  if [[ -n "$LOCK_HOLDER_PID" ]] && kill -0 "$LOCK_HOLDER_PID" 2>/dev/null; then
+    echo "ERROR: Another batch-runner is already running (PID $LOCK_HOLDER_PID)"
+    echo "If this is stale, remove $LOCK_FILE"
+    exit 1
+  fi
+}
+
+acquire_lock() {
+  create_lock && return 0
+  refuse_if_lock_held
+
+  if ! mkdir "$LOCK_GUARD_DIR" 2>/dev/null; then
+    echo "ERROR: Another batch-runner is replacing a stale lock"
+    echo "If none is running, remove the directory $LOCK_GUARD_DIR"
+    exit 1
+  fi
+  LOCK_GUARD_OWNED=1
+
+  # Read again under the guard: another runner may have replaced the lock since.
+  refuse_if_lock_held
+
+  # The holder may have released the lock, and another runner taken it, between
+  # that read and the liveness test. Remove it only if it still names the same
+  # dead holder: nothing but the guard holder can change it from here.
+  local current
+  if current=$(cat "$LOCK_FILE" 2>/dev/null) && [[ "$current" == "$LOCK_HOLDER_PID" ]]; then
+    echo "WARN: Stale lock file found (PID $LOCK_HOLDER_PID not running). Removing."
     rm -f "$LOCK_FILE"
-    if ! (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null; then
-      echo "ERROR: Another batch-runner took the lock first"
-      exit 1
+  fi
+  if ! create_lock; then
+    echo "ERROR: Another batch-runner took the lock first"
+    exit 1
+  fi
+  release_lock_guard
+}
+
+release_lock_guard() {
+  if (( LOCK_GUARD_OWNED )); then
+    # Stay the owner when removal fails, so the EXIT trap tries again.
+    if rmdir "$LOCK_GUARD_DIR" 2>/dev/null || [[ ! -d "$LOCK_GUARD_DIR" ]]; then
+      LOCK_GUARD_OWNED=0
+    else
+      echo "WARN: Could not remove $LOCK_GUARD_DIR. If it stays, remove it by hand once no batch run is active." >&2
     fi
   fi
 }
@@ -394,6 +462,9 @@ release_lock() {
   if [[ "${BASHPID:-$$}" != "$MAIN_PID" ]]; then
     return
   fi
+  # A run that exits while replacing a stale lock must not leave its guard.
+  release_lock_guard
+  rm -f "$LOCK_TEMP_FILE"
   # Stop the painter this run started. A copied runner in a fixture has no
   # lib/pdf-server.mjs, and a run that never painted has no pid file. Either
   # miss must not fail the batch.
