@@ -336,7 +336,7 @@ function appendPins(existingContent, pinLines) {
     return `${FOLLOWUPS_HEADER}\n${joined}\n`;
   }
   const eol = eolOf(existingContent);
-  return existingContent + (existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
+  return existingContent + (!existingContent || existingContent.endsWith('\n') ? '' : eol) + pinLines.join(eol) + eol;
 }
 
 // --- Core: seed one application --------------------------------------------
@@ -427,7 +427,7 @@ export async function withFollowupsLock(followupsPath, fn, options = {}) {
 const PIN_LINE = /^-\s+next\s+#(\d+)\s+(\d{4}-\d{2}-\d{2})(?:\s+\(set\s+(\d{4}-\d{2}-\d{2})\))?(?:\s*[—–-]\s*(.*))?\s*$/i;
 
 function pinLinePattern(appNum) {
-  return new RegExp(`^-\\s+next\\s+#${appNum}\\s`, 'i');
+  return new RegExp(`^-\\s+next\\s+#0*${appNum}\\s`, 'i'); // PIN_LINE reads #007 as 7 too
 }
 
 function lastPin(content, appNum) {
@@ -438,6 +438,11 @@ function lastPin(content, appNum) {
     found = { date: match[2], setDate: match[3] || match[2], why: (match[4] || '').trim() };
   }
   return found;
+}
+
+function pinLines(content, appNum) {
+  const pattern = pinLinePattern(appNum);
+  return String(content ?? '').split(/\r?\n/).filter((line) => pattern.test(line));
 }
 
 function withoutPins(content, appNum) {
@@ -576,8 +581,8 @@ export async function clearNextPin(appNum, options = {}) {
  *
  * Under the followups lock it re-reads the row and keeps the pin when the row
  * is Applied again: a concurrent move back into Applied may already have
- * counted on it. A dry run skips that check, since the tracker still shows the
- * status the undo has not written.
+ * counted on it. A dry run and `beforeWrite` skip that check, since the tracker
+ * still shows the status the undo has not written.
  *
  * @param {number} appNum
  * @param {object} options
@@ -586,10 +591,11 @@ export async function clearNextPin(appNum, options = {}) {
  * @param {string} [options.trackerPath]
  * @param {string} [options.followupsPath]
  * @param {string} [options.profilePath] - profile.yml with cadence overrides.
+ * @param {boolean} [options.beforeWrite] - The undo has not written the row yet, and holds the tracker lock.
  * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
  * @param {number} [options.lockTimeoutMs]
  * @param {string} [options.lockDir]
- * @returns {Promise<{retracted: boolean, pins: string[], reason?: string}>}
+ * @returns {Promise<{retracted: boolean, pins: string[], before?: string[], reason?: string}>} `before`: all pins of the row before a removal, for restorePins.
  */
 export async function retractSeededPin(appNum, options = {}) {
   if (!Number.isInteger(appNum) || appNum <= 0) {
@@ -623,10 +629,31 @@ export async function retractSeededPin(appNum, options = {}) {
   return withFollowupsLock(followupsPath, () => {
     if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
     const row = readTrackerRows(trackerPath).find((r) => r.num === appNum);
-    if (row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
-    const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
-    if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
-    return { retracted: pins.length > 0, pins };
+    if (!options.beforeWrite && row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
+    const content = readFileSync(followupsPath, 'utf8');
+    const { pins, next } = plan(content);
+    if (!pins.length) return { retracted: false, pins };
+    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    return { retracted: true, pins, before: pinLines(content, appNum) };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
+/**
+ * Put a row's pins back as they were before retractSeededPin removed some. The
+ * last pin counts, so they keep their order, and pins that changed since the
+ * removal are newer and stay.
+ *
+ * @param {number} appNum
+ * @param {{pins: string[], before: string[]}} retracted - What retractSeededPin returned.
+ * @param {object} [options] - followupsPath, lockTimeoutMs, lockDir.
+ */
+export async function restorePins(appNum, { pins, before }, options = {}) {
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  await withFollowupsLock(followupsPath, () => {
+    const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf8') : null;
+    const left = before.filter((line) => !pins.includes(line));
+    if (pinLines(content, appNum).join('\n') !== left.join('\n')) return;
+    writeFileAtomic(followupsPath, appendPins(content && withoutPins(content, appNum), before), { mode: existingMode(followupsPath) });
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 

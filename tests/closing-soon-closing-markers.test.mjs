@@ -29,6 +29,17 @@ test('the same deadline written as last date, apply before, due by or open until
   assert.deepEqual(dates('open until 2026-12-31'), ['2026-12-31']);
 });
 
+test('a colon after the lead-in word does not hide the date', () => {
+  assert.deepEqual(dates('The application window is expected to close on: 12/25/2026'), ['2026-12-25']);
+  assert.deepEqual(dates('Applications close on: December 25, 2026'), ['2026-12-25']);
+  assert.deepEqual(dates('closes on: 2026-12-25'), ['2026-12-25']);
+  assert.deepEqual(dates('Closing date is: Fri, Dec 25'), ['2026-12-25']);
+  assert.deepEqual(dates('closes 2026-12-18 (extended to: 2026-12-25)'), ['2026-12-25']);
+  // An ambiguous date is still reported, not dropped.
+  assert.deepEqual(unparsed('expected to close on: 04/05/2027'), ['ambiguous MM/DD vs DD/MM']);
+  assert.deepEqual(unparsed('close on: the shared call'), []);
+});
+
 test('these phrasings read the same date forms the existing markers do', () => {
   assert.deepEqual(dates('applications close Jan 5, 2027'), ['2027-01-05']);
   assert.deepEqual(dates('last date to apply: Dec 20'), ['2026-12-20']);
