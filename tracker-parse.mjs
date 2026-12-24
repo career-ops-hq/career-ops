@@ -365,7 +365,7 @@ const COLMAP_WIDTH = new WeakMap();
 const isTick = (v) => v === '✅' || v === '❌';
 const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
 // Two words or more, with nothing in them that looks like an address or a link.
-const isProse = (v) => v.split(/\s+/).slice(0, -1).some((w) => /\p{L}/u.test(w)) && !/[/<>[\]]|:\S|\w\.\w/.test(v);
+const isProse = (v) => !/[/<>[\]]|:\S|\w\.\w/.test(v) && /\p{L}/u.test(v.split(/\s+/).slice(0, -1).join(' '));
 // A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
 const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
 // Whether a filled cell looks like a value of its column. A company or a role can
