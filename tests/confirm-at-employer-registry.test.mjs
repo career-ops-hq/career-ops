@@ -168,9 +168,20 @@ for (const [name, listed, guess] of [
   ['letter case', 'https://jobs.ashbyhq.com/Acme', 'https://jobs.ashbyhq.com/acme'],
   ['Personio domain', 'https://acme.jobs.personio.com', 'https://acme.jobs.personio.de'],
 ]) {
-  test(`confirm: a guess differing from a registry board by ${name} is not read`, async () => {
-    const { calls } = await confirm({ [listed]: other(listed) }, { registryBoards: () => [{ url: listed }], candidates: () => [guess, GUESS] });
-    assert.deepEqual(calls, [listed, GUESS]);
+  test(`confirm: a guess that respells a registry board by ${name} and answers the same is one board`, async () => {
+    const { r } = await confirm({ [listed]: pm(listed), [guess]: pm(guess) }, { registryBoards: () => [{ url: listed }], candidates: () => [guess] });
+    assert.equal(r.board, listed);
+    assert.deepEqual(r.alternates, []);
+  });
+}
+
+const UPPER = 'https://jobs.ashbyhq.com/Acme';
+const LOWER = 'https://jobs.ashbyhq.com/acme';
+for (const [name, boards] of [['is silent', {}], ['holds other postings', { [UPPER]: other(UPPER) }]]) {
+  test(`confirm: a respelled guess is read and kept when the registry board ${name}`, async () => {
+    const { r } = await confirm({ ...boards, [LOWER]: pm(LOWER) }, { registryBoards: () => [{ url: UPPER }], candidates: () => [LOWER] });
+    assert.equal(r.verdict, 'found');
+    assert.equal(r.board, LOWER);
   });
 }
 
@@ -185,4 +196,40 @@ test('confirm: no_board names a registry board that did not answer', async () =>
   const { r } = await confirm({}, { candidates: () => [] });
   assert.equal(r.verdict, 'no_board');
   assert.equal(r.evidence, `no ATS board found for "Acme"; the registry lists ${REG}, which gave no usable answer`);
+});
+
+test('confirm: a portals.yml board is read with its whole entry, so absence is not established', async () => {
+  const seen = [];
+  const portalsText = `tracked_companies:\n  - name: Acme\n    enabled: true\n    provider: phenom\n    phenom: {lang: de_de, selectedFields: {country: [Germany]}}\n    max_pages: 1\n    careers_url: ${BRANDED}\n`;
+  const r = await confirmAtEmployer(posting, { portalsText, listBoard: async (...args) => { seen.push(args); return other(BRANDED); } });
+  assert.deepEqual(seen, [[BRANDED, 'Acme', 'phenom', { phenom: { lang: 'de_de', selectedFields: { country: ['Germany'] } }, max_pages: 1 }]]);
+  assert.equal(r.verdict, 'board_without_role');
+  assert.equal(r.complete, false);
+});
+
+test('confirm: a plain portals.yml entry still establishes absence', async () => {
+  const portalsText = `tracked_companies:\n  - name: Acme\n    enabled: true\n    provider: phenom\n    careers_url: ${BRANDED}\n`;
+  const r = await confirmAtEmployer(posting, { portalsText, listBoard: async () => other(BRANDED) });
+  assert.equal(r.complete, true);
+});
+
+test('lister: the config reaches the provider, so posting links use its prefix', async () => {
+  const listBoard = makeBoardLister({
+    fetchJson: async () => ({ refineSearch: { totalHits: 1, data: { jobs: [{ jobId: '7', title: 'Product Manager' }] } } }),
+  });
+  const jobs = await listBoard(BRANDED, 'Branded Co', 'phenom', { phenom: { lang: 'de_de', urlPrefix: 'de/de' } });
+  assert.equal(jobs[0].url, `${BRANDED}/de/de/job/7/Product-Manager`);
+});
+
+test('confirm: close titles on a board with no single pick are kept in near', async () => {
+  const at = (title, board, n) => ({ title, url: `${board}/p/${n}` });
+  const r = await confirmAtEmployer({ ...posting, title: 'Senior Product Manager Payments Platform' }, {
+    listBoard: async (url) => (url === REG
+      ? [at('Senior Product Manager Payments', REG, 1), at('Senior Product Manager Platform', REG, 2)]
+      : [at('Senior Product Manager Payments Risk Platform', GUESS, 1)]),
+    registryBoards: () => [{ url: REG }], candidates: () => [GUESS],
+  });
+  assert.equal(r.verdict, 'found');
+  assert.equal(r.board, GUESS);
+  assert.deepEqual(r.near.map((n) => n.url), [`${REG}/p/1`, `${REG}/p/2`]);
 });

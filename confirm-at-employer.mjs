@@ -25,12 +25,13 @@
  *        only board title that contains ours or is contained in it (three
  *        content words or more) → `found` with `match` saying which; a board
  *        title match is a candidate the agent compares with the listing. The
- *        strongest board's posting wins; `alternates` holds the other boards';
+ *        strongest board's posting wins; `alternates` holds the other boards',
+ *        and `near` the close titles of a board with no single such posting;
  *      - otherwise → `board_without_role` with the three nearest titles, so the
  *        agent decides between "renamed" and "stale" (AGENTS.md step 3).
- *        `complete: false` when a board was read only in part or was found by
- *        registry name match or slug probing alone: then the absence is not
- *        established.
+ *        `complete: false` when a board was read only in part, was read with
+ *        portals.yml settings (they can narrow it), or was found by registry
+ *        name match or slug probing alone: then the absence is not established.
  *
  * Read-only: it writes nothing. Untrusted strings (URL, company, title come
  * from the posting) never go through a shell: they are read from a JSON file.
@@ -241,13 +242,18 @@ export function registryBoards(company, { boardsDir = REGISTRY_DIR } = {}) {
     { url: r.careers_url, ...(OWN_DOMAIN_ATS.includes(r.ats) ? { provider: r.ats } : {}) }])).values()];
 }
 
-/** careers_url → provider for the company's portals.yml entries that name one. */
-function knownProviders(company, portalsText) {
+/**
+ * careers_url → the company's portals.yml entry for that board, so the board is read as the
+ * scanner reads it. `settings` says the entry holds more than a name, a URL and a provider:
+ * such a read may be narrowed, so it does not establish that a role is absent.
+ */
+function knownEntries(company, portalsText) {
   const key = companyKey(company);
   try {
     return new Map((loadYaml(portalsText)?.tracked_companies || [])
-      .filter((e) => e?.careers_url && e.provider && e.enabled !== false && companyKey(e.name) === key)
-      .map((e) => [e.careers_url, e.provider]));
+      .filter((e) => e?.careers_url && e.enabled !== false && companyKey(e.name) === key)
+      .map(({ name, careers_url, provider, enabled, ...rest }) =>
+        [careers_url, { provider, config: rest, settings: Object.keys(rest).length > 0 }]));
   } catch { return new Map(); }
 }
 
@@ -291,9 +297,9 @@ function strictCtx(ctx) {
 export function makeBoardLister(httpCtx = makeHttpCtx()) {
   let providers = null;
   const ctx = strictCtx(httpCtx);
-  return async (careersUrl, company, provider) => {
+  return async (careersUrl, company, provider, config) => {
     providers ||= await loadProviders(fileURLToPath(new URL('./providers', import.meta.url)));
-    const entry = { name: company, careers_url: careersUrl, ...(provider ? { provider } : {}) };
+    const entry = { ...config, name: company, careers_url: careersUrl, ...(provider ? { provider } : {}) };
     const resolved = resolveProvider(entry, providers, { skipIds: ['local-parser'] });
     if (!resolved?.provider) return null;
     try {
@@ -397,15 +403,17 @@ export async function confirmAtEmployer(posting, deps = {}) {
   let listed = new Map();
   if (!boards.length) {
     listed = new Map(lookupRegistry(company).map((b) => [b.url, b.provider]));
-    // A guess that only respells a registry board (letter case, Personio's two domains) is that board.
-    // The registry's spelling is the one read: some vendors answer no other.
-    const same = (u) => u.toLowerCase().replace(/\.jobs\.personio\.com$/, '.jobs.personio.de');
-    const seen = new Set([...listed.keys()].map(same));
-    const all = [...listed.keys(), ...new Set(candidates(company).filter((u) => !seen.has(same(u))))];
+    const all = [...new Set([...listed.keys(), ...candidates(company)])];
     const probed = await Promise.all(all.map(async (c) => [c, await listBoard(c, company, listed.get(c))]));
+    // A guess that only respells a registry board (letter case, Personio's two domains) and answers
+    // the same postings is that board. Both are read: some vendors tell spellings apart.
+    const respelled = (u) => u.toLowerCase().replace(/\.jobs\.personio\.com(?=\/|$)/, '.jobs.personio.de');
+    const answer = (c, jobs) => JSON.stringify([respelled(c), jobs.map((j) => respelled(j.url)).sort()]);
+    const fromRegistry = new Set(probed.filter(([c, jobs]) => listed.has(c) && Array.isArray(jobs)).map(([c, jobs]) => answer(c, jobs)));
     for (const [c, jobs] of probed) {
       // An empty SmartRecruiters answer comes back for any slug, so it is no board (#4179).
       if (!Array.isArray(jobs) || (!jobs.length && emptyProbeProvesNothing(c))) continue;
+      if (!listed.has(c) && fromRegistry.has(answer(c, jobs))) continue;
       boards.push({ url: c, source: listed.has(c) ? 'registry' : 'probe' }); lists.set(c, jobs);
     }
   }
@@ -415,15 +423,15 @@ export async function confirmAtEmployer(posting, deps = {}) {
   }
 
   // 5. Match the title across the boards.
-  const providers = knownProviders(company, portalsText);
+  const entries = knownEntries(company, portalsText);
   const jobs = [];
   const read = [];
   let complete = boards.every((b) => b.source === 'known');
   for (const b of boards) {
-    const list = lists.has(b.url) ? lists.get(b.url) : await listBoard(b.url, company, providers.get(b.url));
+    const list = lists.has(b.url) ? lists.get(b.url) : await listBoard(b.url, company, entries.get(b.url)?.provider, entries.get(b.url)?.config);
     if (!Array.isArray(list)) { complete = false; continue; }
     read.push(b.url);
-    if (boardTruncation(list)) complete = false;
+    if (boardTruncation(list) || entries.get(b.url)?.settings) complete = false;
     for (const j of list) jobs.push({ ...j, board: b.url, s: titleSimilarity(title, j.title), c: titleContains(title, j.title) });
   }
   if (!read.length) return out({ verdict: 'no_board', evidence: `the board did not answer: ${boards[0].url}` });
@@ -447,16 +455,24 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const picks = read.map((board) => pick(jobs.filter((j) => j.board === board))).filter(([j]) => j)
     .sort((a, b) => RANK.indexOf(a[1]) - RANK.indexOf(b[1]) || b[0].s - a[0].s);
   const [hit, match] = picks[0] || [null, ''];
+  // The first three distinct titles; `jobs` is sorted, most similar first.
+  const nearestOf = (list) => {
+    const found = [];
+    for (const j of list) if (found.length < 3 && !found.some((n) => n.title === j.title)) found.push({ title: j.title, url: j.url });
+    return found;
+  };
   if (hit) {
     // Another board's pick can be the right one (a namesake employer, another requisition).
     const alternates = picks.slice(1).map(([j]) => ({ title: j.title, url: j.url, board: j.board }));
+    // A board with no single pick can still hold the right posting: keep its close titles.
+    const picked = new Set(picks.map(([j]) => j.board));
+    const near = nearestOf(jobs.filter((j) => !picked.has(j.board) && (j.s >= TITLE_MATCH || j.c)));
     const also = alternates.length ? `; candidates are also listed on ${alternates.map((a) => a.board).join(', ')}` : '';
-    return out({ verdict: 'found', match, employerUrl: hit.url, board: hit.board, live: 'open', alternates,
+    return out({ verdict: 'found', match, employerUrl: hit.url, board: hit.board, live: 'open', alternates, near,
       evidence: `"${hit.title}" is listed on ${hit.board} today (${match} title match): compare it with the listing before treating it as the same role${also}` });
   }
-  const nearest = [];
-  for (const j of jobs) if (nearest.length < 3 && !nearest.some((n) => n.title === j.title)) nearest.push({ title: j.title, url: j.url });
-  const why = complete ? '' : '; the absence is not established (a board was read in part, did not answer, or was found by registry name match or slug probing only)';
+  const nearest = nearestOf(jobs);
+  const why = complete ? '' : '; the absence is not established (a board was read in part or with its portals.yml settings, did not answer, or was found by registry name match or slug probing only)';
   return out({ verdict: 'board_without_role', board: read[0], near: nearest, complete,
     evidence: `${read.join(', ')} list${read.length > 1 ? '' : 's'} ${jobs.length} roles today, none with this title${why}` });
 }
