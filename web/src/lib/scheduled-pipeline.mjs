@@ -138,6 +138,7 @@ export function postScanSteps(job, codeRoot) {
   const pipeline = job.pipeline;
   if (!pipeline) return [];
   const node = process.execPath;
+  const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
@@ -147,10 +148,9 @@ export function postScanSteps(job, codeRoot) {
   }
   if (pipeline.score) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;
-    // Installs that build batch-input.tsv from pipeline.md carry this script.
-    if (fs.existsSync(path.join(codeRoot, "batch", "pipeline-to-batch-input.mjs"))) {
-      steps.push({ name: "batch input", command: node, args: ["batch/pipeline-to-batch-input.mjs"], optional: false, scanLock: false });
-    }
+    // An install with its own batch-input builder keeps using it.
+    const ownBuilder = "batch/pipeline-to-batch-input.mjs";
+    steps.push({ name: "batch input", command: node, args: [hasScript(ownBuilder) ? ownBuilder : "sync-batch-input.mjs"], optional: false, scanLock: false });
     const args = [
       "batch/batch-runner.sh",
       ...(model ? ["--model", model] : []),
@@ -165,7 +165,8 @@ export function postScanSteps(job, codeRoot) {
     steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false });
   }
   if (pipeline.refresh) {
-    for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"]) {
+    // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
+    for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
     }
@@ -197,7 +198,7 @@ export function acquireScanLock(env = process.env, spawnFn) {
   if (result.status === 0) return fd;
   fs.closeSync(fd);
   if (result.error) throw new Error(`Could not take the shared scan lock: ${result.error.message}`);
-  throw new Error(`Another scan held the shared scan lock for ${Math.round(waitSeconds / 60)} minutes.`);
+  throw Object.assign(new Error(`Another scan held the shared scan lock for ${Math.round(waitSeconds / 60)} minutes.`), { code: "SCAN_LOCK_TIMEOUT" });
 }
 
 export function releaseScanLock(fd) {
