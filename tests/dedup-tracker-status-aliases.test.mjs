@@ -122,7 +122,9 @@ ok('a bold alias with a trailing date ("**Entrevista** 2026-06-01") is still rea
 // not delete that row or replace the rejection.
 const IN_MOTION = ['applied', 'responded', 'assessment', 'interview', 'offer', 'hired'];
 const KEPT_ON_TITLE = ['rejected'];
-const NOT_IN_MOTION = ['evaluated', 'speculative', 'rejected', 'discarded', 'skip'];
+// Timeout and Offline (#9470) are terminal dead ends, like Discarded: the
+// application is over, so a duplicate row for the same role keeps no status.
+const NOT_IN_MOTION = ['evaluated', 'speculative', 'rejected', 'discarded', 'timeout', 'offline', 'skip'];
 
 const { loadCanonicalStates } = await import(pathToFileURL(join(ROOT, 'tracker-utils.mjs')).href);
 const states = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));
