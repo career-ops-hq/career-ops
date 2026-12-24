@@ -407,6 +407,20 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // A Getro board on its own domain: the numeric job ID, as for getro.com.
+  'jobs.anitab.org': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // jobs4women.net/jobs/{title-and-place}-{id}-job.html
+  'jobs4women.net': (u) => /^\/jobs\/[^/]+-(\d+)-job\.html$/i.exec(u.pathname)?.[1] ?? null,
+  // randstadusa.com/jobs/{brand}/{id}/{title}_{place}/ and its apply page,
+  // /jobs/apply/{brand}/{id}/.
+  'randstadusa.com': (u) => /^\/jobs\/(?:apply\/)?\d+\/(\d+(?:-\d+)?)(?:\/|$)/.exec(u.pathname)?.[1] ?? null,
+  // No separate posting number is known for these two, so the posting path is
+  // the identity: two paths stay two postings.
+  'passwp.com': (u) => /^\/job-listing\/job\/([^/]+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  'jobsinforex.com': (u) => /^\/job\/(.+?)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // Google Jobs: htidocid names the focused posting. A jobs search without it
+  // is a results page and stays UNKNOWN.
+  'google.com': (u) => u.searchParams.get('htidocid') || null,
 };
 
 /**
