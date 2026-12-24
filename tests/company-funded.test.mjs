@@ -89,6 +89,11 @@ try {
     ['Acme in advanced talks to raise wages, but funding remains tight', ''],
     ['Acme in advanced talks to raise wages. Funding remains tight', ''],
     ['Acme plans to raise $15. Funding remains tight', ''],
+    // The end of a sentence can be inside a quote or a bracket.
+    ...['."', ".'", '.\u201d', '.\u2019', '.)', '!"', '?")'].map((end) => [`Acme in talks to raise wages${end} Funding remains tight`, '']),
+    ['Acme in talks to raise $50,000." It sells anvils', 'Acme'],
+    ['Acme in talks to raise "growth" funding', 'Acme'],
+    ['Acme in talks to raise Web3.0 funding', 'Acme'],
     ['Acme in talks to raise approx. $50M', 'Acme'],
     ['Acme in talks to raise U.S. funding', 'Acme'],
     ['Acme in talks to raise $50,000 from angel investors', 'Acme'],
