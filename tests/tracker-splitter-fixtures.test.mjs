@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveColumns, parseTrackerRow, splitTrackerCells, separatorForColmap } from '../tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, splitTrackerCells, separatorForColmap, widthForColmap, rowSeparatorFor } from '../tracker-parse.mjs';
 import { loadTrackerRows as calibrateRows } from '../calibrate.mjs';
 import { computeClosingSoon } from '../closing-soon.mjs';
 import { trackerLivenessTargets } from '../liveness-core.mjs';
@@ -206,6 +206,95 @@ test('tracker.mjs sync and export write the same row it read, in every layout', 
       assert.match(out, /Designer/, `${label}: its role survived`);
       assert.match(out, /2-beta\.md/, `${label}: its report link survived`);
       assert.doesNotMatch(out, /apply \| follow up.*\n.*\| 3 \|/, `${label}: no mangled row was written`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+// Mixed layouts: the header and the rows disagree about the separator. The
+// reader supports both directions (a pipe header over tab rows, and the other
+// way round), so the repair writer has to as well - and it has to prove the
+// change it reports.
+const MIXED = {
+  'pipe header, tab rows': { header: ' | ', row: '\t' },
+  'tab header, pipe rows': { header: '\t', row: ' | ' },
+};
+
+for (const [label, shape] of Object.entries(MIXED)) {
+  const head = `| ${HEADER.join(shape.header)} |`;
+  const sep = SEP;
+  const dead = (n, extra = {}) => {
+    const cells = cell(n, n === 1 ? 'Acme' : 'Beta', 'Engineer', '4.2/5', 'Applied', '—', 'note');
+    cells[7] = '[9](reports/999-dead.md)';
+    if (extra.alsoInNotes) cells[8] = '[9](reports/999-dead.md)';
+    return `| ${cells.join(shape.row)} |`;
+  };
+
+  test(`repair writes through the row's own layout: ${label}`, () => {
+    const lines = [head, sep, dead(1), dead(2)];
+    const missing = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
+    const out = fixReportLinks(lines, '.', ROOT, { ...OPTIONS, stat: missing });
+    assert.equal(out.changed.length, 2, `${label}: both dead links are reported`);
+    assert.equal(out.inspectionErrors.length, 0, `${label}: no row fails to rewrite`);
+    for (const line of out.lines.slice(2)) {
+      assert.doesNotMatch(line, /999-dead\.md/, `${label}: the dead link is gone from the file the tool would write`);
+      assert.match(line, /\| — \||\t—\t|\t— \|/, `${label}: the Report cell now says there is no report`);
+    }
+    const again = fixReportLinks(out.lines, '.', ROOT, { ...OPTIONS, stat: missing });
+    assert.equal(again.changed.length, 0, `${label}: re-reading the written file finds nothing to repair`);
+  });
+
+  test(`repair leaves the other cell alone when the same link is in two: ${label}`, () => {
+    const lines = [head, sep, dead(1, { alsoInNotes: true })];
+    const missing = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
+    const out = fixReportLinks(lines, '.', ROOT, { ...OPTIONS, stat: missing });
+    assert.equal(out.changed.length, 1, `${label}: one repair`);
+    const row = out.lines[2];
+    const cols = resolveColumns(lines, OPTIONS);
+    const cells = splitTrackerCells(row, rowSeparatorFor(row, separatorForColmap(cols), widthForColmap(cols))).map((c) => c.trim());
+    assert.doesNotMatch(cells[cols.report], /999-dead/, `${label}: Report blanked`);
+    assert.match(cells[cols.notes], /999-dead/, `${label}: Notes keeps its own link`);
+  });
+
+  test(`a clean row is not reported as repaired: ${label}`, () => {
+    const clean = `| ${cell(1, 'Acme', 'Engineer', '4.2/5', 'Applied', '—', 'note').join(shape.row)} |`;
+    const lines = [head, sep, clean];
+    const out = fixReportLinks(lines, '.', ROOT, { ...OPTIONS, stat: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } });
+    assert.equal(out.changed.length, 0, `${label}: nothing to repair`);
+    assert.deepEqual(out.lines, lines, `${label}: the file is untouched`);
+  });
+}
+
+// The whole repair path, end to end: locate, replace, rejoin, write, re-read,
+// re-check. The tool's report is only worth anything if the file shows it.
+test('repair, then read the file back: the report matches what is on disk', () => {
+  for (const [label, shape] of Object.entries(MIXED)) {
+    const root = mkdtempSync(join(tmpdir(), 'co-repair-e2e-'));
+    try {
+      mkdirSync(join(root, 'data'), { recursive: true });
+      mkdirSync(join(root, 'reports'), { recursive: true });
+      const head = `| ${HEADER.join(shape.header)} |`;
+      const mk = (n, notes) => {
+        const cells = cell(n, n === 1 ? 'Acme' : 'Beta', 'Engineer', '4.2/5', 'Applied', '—', notes);
+        cells[7] = '[9](reports/999-dead.md)';
+        return `| ${cells.join(shape.row)} |`;
+      };
+      const before = [head, SEP, mk(1, 'keep me'), mk(2, 'keep me too')].join('\n') + '\n';
+      writeFileSync(join(root, 'data', 'applications.md'), before);
+      const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_DATA_DIR: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '' };
+      const repair = spawnSync(process.execPath, [join(ROOT, 'fix-report-links.mjs')], { cwd: ROOT, encoding: 'utf-8', timeout: 60000, env });
+      assert.equal(repair.status, 0, `${label}: repair exit ${repair.status}: ${repair.stderr}`);
+      const after = readFileSync(join(root, 'data', 'applications.md'), 'utf-8');
+      assert.doesNotMatch(after, /999-dead/, `${label}: the dead links are gone from the file the tool wrote`);
+      assert.match(after, /keep me/, `${label}: the Notes cell is untouched`);
+      assert.match(after, /keep me too/, `${label}: the second row's Notes cell is untouched`);
+      const doctor = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--check-data', '--json'], { cwd: ROOT, encoding: 'utf-8', timeout: 60000, env });
+      const report = JSON.parse(doctor.stdout);
+      assert.equal(report.tracker.rows, 2, `${label}: both rows still read`);
+      assert.equal(report.reportLinks.dead.length, 0, `${label}: nothing dead left to report`);
+      assert.equal(report.reportLinks.inspectionErrors.length, 0, `${label}: nothing failed to rewrite`);
+      const again = spawnSync(process.execPath, [join(ROOT, 'fix-report-links.mjs')], { cwd: ROOT, encoding: 'utf-8', timeout: 60000, env });
+      assert.equal(again.status, 0, `${label}: second repair exit ${again.status}`);
+      assert.equal(readFileSync(join(root, 'data', 'applications.md'), 'utf-8'), after, `${label}: a second repair changes nothing`);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });

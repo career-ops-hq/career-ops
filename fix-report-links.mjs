@@ -23,7 +23,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { openTrackerTransaction, findDeadReportLink, trackerLinkDirsFor } from './tracker-utils.mjs';
-import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, separatorForColmap, replaceTrackerCell } from './tracker-parse.mjs';
+import { resolveColumns, parseTrackerRow, firstLinkTarget, soleMarkdownLink, separatorForColmap, widthForColmap, rowSeparatorFor, replaceTrackerCell } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -86,9 +86,22 @@ export function fixReportLinks(lines, trackerDir, dataRoot, options = {}) {
     // Replace just this cell, located by its column rather than by its text:
     // the same link can sit in another cell (a custom layout with Notes before
     // Report, the same dead link in both), and searching for the text would
-    // blank the wrong one. replaceTrackerCell keeps the separator the file uses
-    // and every other byte of the line.
-    out[i] = replaceTrackerCell(lines[i], COLS.report, NO_REPORT, separatorForColmap(COLS));
+    // blank the wrong one. The separator is the ROW's, resolved the same way the
+    // reader resolved it: a pipe header over tab-separated rows is a layout the
+    // reader supports, and writing it with the header's separator would change
+    // nothing while still reporting a repair.
+    const separator = rowSeparatorFor(lines[i], separatorForColmap(COLS), widthForColmap(COLS));
+    const next = replaceTrackerCell(lines[i], COLS.report, NO_REPORT, separator);
+    // A repair that reports itself must have happened. Anything else tells the
+    // user a dead link is fixed while the file still holds it.
+    if (next === lines[i]) {
+      inspectionErrors.push({
+        num: row.num, company: row.company, role: row.role, cell: row.report, line: i + 1, link,
+        errors: [{ path: row.report, error: 'the Report cell could not be rewritten in this row\'s layout' }],
+      });
+      continue;
+    }
+    out[i] = next;
     changed.push(info);
   }
   return { lines: out, changed, skipped, inspectionErrors, hasReportColumn: true };
@@ -140,7 +153,10 @@ if (!DRY_RUN) {
 }
 try {
 const content = trackerTransaction ? trackerTransaction.read() : readFileSync(APPS_FILE, 'utf-8');
-const result = fixReportLinks(content.split('\n'), trackerLinkDirsFor(CAREER_OPS), CAREER_OPS);
+// The same layout options every other reader takes: this CLI is the repair
+// half of the check, and a tracker it cannot read is one it cannot repair.
+const LAYOUT_OPTIONS = { allowTabs: true, allowIndentation: true };
+const result = fixReportLinks(content.split('\n'), trackerLinkDirsFor(CAREER_OPS), CAREER_OPS, LAYOUT_OPTIONS);
 
 if (!result.hasReportColumn) {
   console.log('The tracker has no Report column. Nothing to fix.');

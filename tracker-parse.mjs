@@ -350,6 +350,19 @@ export function separatorForColmap(colmap) {
 }
 
 /**
+ * The header's cell count behind a column map, or null when the map has no
+ * header. A writer needs it for the same reason the reader does: the row being
+ * written may use the other layout (a pipe header over tab-separated rows), and
+ * only the count says which split yields a complete row.
+ *
+ * @param {Object<string,number>} colmap
+ * @returns {number|null}
+ */
+export function widthForColmap(colmap) {
+  return COLMAP_WIDTH.get(colmap) ?? null;
+}
+
+/**
  * Replace one cell of a row, keeping every other byte of the line.
  *
  * `index` is in the same index space as `splitTrackerCells`: cell 0 is the text

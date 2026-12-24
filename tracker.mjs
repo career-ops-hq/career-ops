@@ -65,6 +65,8 @@ import {
   resolveColumns, detectColumns, isHeaderRow, isSeparatorRow, LEGACY_COLMAP, firstLinkTarget,
   splitTrackerCells,
   separatorForColmap,
+  widthForColmap,
+  rowSeparatorFor,
 } from './tracker-parse.mjs';
 import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic, loadCanonicalStates,
@@ -611,7 +613,9 @@ function parseMarkdownRows(text, diag) {
   for (let index = 0; index < lines.length; index++) {
     const t = lines[index];
     if (!t.startsWith('|')) continue;
-    let parts = splitTrackerCells(t, fileSeparator).map(c => c.trim());
+    // Per row, exactly as the shared reader resolves it: a pipe header over
+    // tab-separated rows is a layout this tracker supports.
+    let parts = splitTrackerCells(t, rowSeparatorFor(t, fileSeparator, widthForColmap(colmap))).map(c => c.trim());
     if (parts.length < 3) continue; // needs at least one real cell
     // A hand-edited row need not end with a pipe. The stray-pipe fold below and
     // the extras loop both count the trailing empty part a closed row carries,
@@ -746,7 +750,7 @@ export function removeRowByNum(content, num) {
   const kept = lines.filter((line) => {
     const t = line.trim();
     if (!t.startsWith('|')) return true; // non-table line — keep verbatim
-    const parts = splitTrackerCells(t, separatorForColmap(colmap)).map((c) => c.trim());
+    const parts = splitTrackerCells(t, rowSeparatorFor(t, separatorForColmap(colmap), widthForColmap(colmap))).map((c) => c.trim());
     const numCell = parts[colmap.num] ?? '';
     if (numCell === '#' || /^[-: ]*$/.test(parts.join(''))) return true; // header / separator
     if (numCell === target) {
