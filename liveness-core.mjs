@@ -704,6 +704,25 @@ export function reissuedPostingId(requestedUrl, finalUrl, jobId = jobIdToken(req
     || (NUMERIC_ID_ONLY.test(jobId) && UUID_ONLY.test(reissued));
 }
 
+// A job board's own apply link (/jobs/{slug}/apply) exists to send the reader
+// to the employer's application page on another site. That page's address
+// never carried the board's id and need not repeat the board's wording of the
+// title, so neither absence says the posting closed (LaraJobs, #8320). A
+// closed ad's link that 404s, or lands back on the board (its www host or
+// another of its subdomains included), is not a handoff.
+export function applicationHandoff(requestedUrl, finalUrl) {
+  try {
+    const from = new URL(requestedUrl);
+    const to = new URL(finalUrl);
+    if (from.pathname.replace(/\/+$/, '').split('/').pop()?.toLowerCase() !== 'apply') return false;
+    const board = from.hostname.toLowerCase().replace(/^www\./, '');
+    const landed = to.hostname.toLowerCase().replace(/^www\./, '');
+    return landed !== board && !landed.endsWith(`.${board}`) && !board.endsWith(`.${landed}`);
+  } catch {
+    return false;
+  }
+}
+
 function firstMatch(patterns, text = '') {
   return patterns.find((pattern) => pattern.test(text));
 }
@@ -1051,7 +1070,11 @@ export function classifyLiveness({ status = 0, requestedUrl = '', finalUrl = '',
     // careers page that never names the role is the dead posting's redirect
     // (a 302 to the careers home), not a migrated copy of it. A migrated
     // posting keeps its title, so a page that shows the title stays uncertain.
-    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)) {
+    // An application handoff is the exception: the employer's form is where
+    // the link was meant to go, so it stays uncertain. A closure stated on
+    // that page was already read above.
+    if (expectedTitle && bodyText.trim().length >= MIN_CONTENT_CHARS && !pageNamesTitle(bodyText, expectedTitle)
+      && !applicationHandoff(requestedUrl, finalUrl)) {
       return {
         result: 'expired',
         code: 'redirected_to_landing',

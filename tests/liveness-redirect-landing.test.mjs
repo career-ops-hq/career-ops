@@ -127,3 +127,40 @@ const consent = signIn({ bodyText: `${landing} You need to sign a consent form b
 consent.code === 'redirected_to_landing'
   ? pass('"You need to sign a consent form" is not a sign-in prompt')
   : fail(`consent wording classified ${consent.result} (${consent.code})`);
+
+// A board's apply link hands the reader to the employer's own form (LaraJobs,
+// #8320). The id in the link is the board's, so its loss is not a closure.
+const employerForm = 'Join Acme. Tell us about yourself. First name. Last name. Email. Upload your resume. Submit application. '.repeat(4);
+const handoff = (extra) => classifyLiveness({
+  status: 200,
+  requestedUrl: 'https://board.example.test/jobs/acme-php-developer-01m9012345dk6hyjydk6zfmzq1/apply',
+  finalUrl: 'https://careers.acme.test/openings/php',
+  bodyText: employerForm,
+  applyControls: ['Submit application'],
+  expectedTitle: 'PHP Developer',
+  ...extra,
+});
+const handedOff = handoff();
+handedOff.result === 'uncertain' && handedOff.code === 'redirected_off_posting'
+  ? pass('an apply link that lands on the employer\'s form, title unnamed -> uncertain, not expired')
+  : fail(`application handoff classified ${handedOff.result} (${handedOff.code})`);
+
+const handoffClosed = handoff({ bodyText: `${employerForm} This position has been filled.` });
+handoffClosed.result === 'expired' && handoffClosed.code === 'expired_body'
+  ? pass('a closure stated on the employer\'s page still expires the posting')
+  : fail(`closed handoff classified ${handoffClosed.result} (${handoffClosed.code})`);
+
+const backOnBoard = handoff({ finalUrl: 'https://board.example.test/', bodyText: landing });
+backOnBoard.result === 'expired' && backOnBoard.code === 'redirected_to_landing'
+  ? pass('an apply link that lands back on the board is not a handoff')
+  : fail(`apply link back on the board classified ${backOnBoard.result} (${backOnBoard.code})`);
+
+const onBoardWww = handoff({ finalUrl: 'https://www.board.example.test/jobs', bodyText: landing });
+onBoardWww.result === 'expired' && onBoardWww.code === 'redirected_to_landing'
+  ? pass('an apply link that lands on the board\'s www host is not a handoff')
+  : fail(`apply link on the board's www host classified ${onBoardWww.result} (${onBoardWww.code})`);
+
+const notApplyLink = handoff({ requestedUrl: 'https://board.example.test/jobs/acme-php-developer-01m9012345dk6hyjydk6zfmzq1', bodyText: landing });
+notApplyLink.result === 'expired' && notApplyLink.code === 'redirected_to_landing'
+  ? pass('a posting page that leaves its site is not a handoff')
+  : fail(`off-site posting redirect classified ${notApplyLink.result} (${notApplyLink.code})`);
