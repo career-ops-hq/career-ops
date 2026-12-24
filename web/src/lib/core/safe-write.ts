@@ -12,7 +12,8 @@ import { randomUUID } from "node:crypto";
 //     overwriting, so a bad write is recoverable even though user files are gitignored.
 //     The snapshot goes through atomicWrite too, so a backup is whole or not there.
 //   - private: both take the permission bits of the file they stand in for, so one set
-//     to 600 stays 600. Owner, group and access lists are those of a new file.
+//     to 600 stays 600. The umask can narrow them further. Owner, group and access
+//     lists are those of a new file.
 //
 // Both intermediate files carry the SAME content as the user-layer file they
 // stand in for, so both have to stay unstageable: see .gitignore's `*.bak*` and
@@ -74,7 +75,10 @@ export function atomicWrite(file: string, content: string | Uint8Array, mode?: n
   // in the destination's own directory, `.tmp` suffixed. It used to be
   // `${file}.tmp-${pid}-${uuid}`, a SECOND shape that .gitignore's atomic-write
   // rule then had to cover separately — and did not.
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+  // The name is cut short because a backup's own name is already 29 characters
+  // longer than the file's, and most file systems stop at 255 bytes.
+  const name = path.basename(file).slice(0, 60);
+  const tmp = path.join(path.dirname(file), `.${name}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
     // Set at creation, where the umask can only narrow it, so a file set to 600
     // is never readable by others, not even as the temp file.

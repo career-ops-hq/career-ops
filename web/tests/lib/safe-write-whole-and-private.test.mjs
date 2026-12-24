@@ -90,17 +90,31 @@ test("a failed backup leaves an earlier backup alone, even one with the same nam
   assert.equal(fs.readFileSync(path.join(dir, BACKUP), "utf8"), "EARLIER BACKUP");
 });
 
-test("a run note cut off by a full disk leaves the earlier note whole", async (t) => {
+test("a file with a long name can still be backed up and saved", (t) => {
+  const file = path.join(scratch(t), `${"a".repeat(170)}.md`);
+  fs.writeFileSync(file, ORIGINAL);
+  const backup = atomicWriteWithBackup(file, "REPLACED");
+  assert.equal(fs.readFileSync(backup, "utf8"), ORIGINAL);
+  assert.equal(fs.readFileSync(file, "utf8"), "REPLACED");
+});
+
+/** A saved run note, and the request that saves it again. */
+async function runNoteFixture(t) {
   const root = scratch(t);
   setEnv(t, { CAREER_OPS_ROOT: root });
-  const post = (output) => saveRun(new Request("http://fixture.invalid/api/runs/save", { method: "POST", body: JSON.stringify({ id: "fixture", output }) }));
+  const save = (output) => saveRun(new Request("http://fixture.invalid/api/runs/save", { method: "POST", body: JSON.stringify({ id: "fixture", output }) }));
   const dir = path.join(root, ".career-ops-web", "runs");
-  assert.equal((await post("First output.")).status, 200);
-  const note = fs.readFileSync(path.join(dir, "fixture.md"), "utf8");
+  assert.equal((await save("First output.")).status, 200);
+  const file = path.join(dir, "fixture.md");
+  return { root, dir, file, save, note: fs.readFileSync(file, "utf8") };
+}
+
+test("a run note cut off by a full disk leaves the earlier note whole", async (t) => {
+  const { dir, file, save, note } = await runNoteFixture(t);
   fillDisk(t, /fixture\.md/);
-  assert.equal((await post("Second output.")).status, 500);
+  assert.equal((await save("Second output.")).status, 500);
   assert.deepEqual(fs.readdirSync(dir), ["fixture.md"]);
-  assert.equal(fs.readFileSync(path.join(dir, "fixture.md"), "utf8"), note);
+  assert.equal(fs.readFileSync(file, "utf8"), note);
 });
 
 /** A report to save answers on, and the request that saves them. */
@@ -145,6 +159,25 @@ for (const mode of [0o600, 0o640, 0o644]) {
     assert.deepEqual([modeOf(file), modeOf(backup)], [mode, mode]);
   });
 }
+
+test("saving a linked run note updates the file it points to", posix, async (t) => {
+  const { root, file, save } = await runNoteFixture(t);
+  const target = path.join(root, "kept-elsewhere.md");
+  fs.renameSync(file, target);
+  fs.symlinkSync(target, file);
+  assert.equal((await save("Second output.")).status, 200);
+  assert.ok(fs.lstatSync(file).isSymbolicLink());
+  assert.match(fs.readFileSync(target, "utf8"), /Second output\./);
+});
+
+const notRoot = { skip: posix.skip || (process.getuid() === 0 && "root can write to a read-only file") };
+test("a run note that was made read-only is not replaced", notRoot, async (t) => {
+  const { dir, file, save, note } = await runNoteFixture(t);
+  fs.chmodSync(file, 0o444);
+  assert.equal((await save("Second output.")).status, 500);
+  assert.deepEqual(fs.readdirSync(dir), ["fixture.md"]);
+  assert.equal(fs.readFileSync(file, "utf8"), note);
+});
 
 test("a save through a link to a private file opens neither copy to others", posix, (t) => {
   umask(t, 0o022);
