@@ -236,16 +236,19 @@ function trackerRows(root, coreRoot) {
 }
 
 /**
- * The report files a row links, oldest first: the ones in its Report cell, or in
+ * The reports a row links, oldest first: the ones in its Report cell, or in
  * Notes when that has none, where merge-tracker.mjs writes the link of a tracker
- * without a Report column. A web address is not a report.
+ * without a Report column. Each starts with the report's number: a file name, or
+ * only the number for a link's label. A web address is not a report.
  */
 function rowReports({ report, notes }) {
+  const inReports = /\breports[\\/]+(\d+[-.][^\\/\s()<>|]*)/gi;
   // A Report cell can leave out the folder. In Notes, only reports/ says it is one.
-  for (const [cell, link] of [[report, /(?:^|[\\/(])(\d+-[^\\/\s()]+\.md)/gi], [notes, /\breports[\\/](\d+-[^\\/\s()]+\.md)/gi]]) {
-    const local = cell.replace(/(?:[a-z][a-z\d+.-]*:)?\/\/[^\s)]*/gi, " ");
-    const files = [...local.matchAll(link)].map((match) => match[1]);
-    if (files.length) return files;
+  const bare = /(?:^|[\\/(<[])(\d+(?:[-.][^\\/\s()<>|]*|(?=\]\()))/g;
+  for (const [cell, link] of [[report, inReports], [report, bare], [notes, inReports]]) {
+    const local = cell.replace(/(?:[a-z][a-z\d+.-]*:|(?<=^|[\s(<]))\/\/[^\s)>]*/gi, " ");
+    const reports = [...local.matchAll(link)].map((match) => match[1]);
+    if (reports.length) return reports;
   }
   return [];
 }
@@ -373,7 +376,7 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // was not interrupted. A row without the posting's URL does not say whose it
   // is. Only merge-tracker.mjs knows, so it is asked before it writes anything.
   const rows = waiting.length ? trackerRows(root, coreRoot) : [];
-  const asNew = (row, num) => rowReports(row).some((file) => Number.parseInt(file, 10) >= Number(num));
+  const asNew = (row, num) => rowReports(row).some((linked) => Number.parseInt(linked, 10) >= Number(num));
   const planned = waiting.length ? (await merge(["--dry-run"])).stdout : "";
   const interrupted = waiting.filter(({ num, reportFile, company, role }) => !rows.some((row) =>
     rowReports(row).includes(reportFile) || (asNew(row, num)
@@ -393,8 +396,11 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
     // The merge takes every waiting addition, and a later one for this posting
     // (another scope, a batch run) takes the row. Then, or when the report is
     // gone, there is nothing to finish, and this run's report is saved below.
+    // The same goes for a row that held a newer report, when the dry run failed.
     const after = trackerRows(root, coreRoot);
-    const finished = interrupted.find(({ reportFile, meta }) => meta && after.some((row) => rowReports(row).at(-1) === reportFile));
+    const finished = interrupted.find(({ num, reportFile, meta }) => meta && after.some((row) =>
+      rowReports(row).at(-1) === reportFile
+        && !rows.some((before) => Number(before.n) === Number(row.n) && asNew(before, num))));
     if (finished) {
       const { num, reportFile, tsvPath, date, meta: { score } } = finished;
       warnings.unshift(
