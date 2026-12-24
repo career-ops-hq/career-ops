@@ -169,16 +169,13 @@ for (const [editOn, when] of [['reserve', 'its report number is reserved'], ['bl
   });
 }
 
-test('a hold an earlier run could not write does not go to the posting that got the id', () => {
+test('a hold an earlier run could not write is kept when its row is missing from the queue for a moment', () => {
   const recovery = `2\t${url('b')}\tneeds_confirmation\t-\t-\t-\t-\tblacklist\t0\n`;
-  withFixture('', { offers: ['a', 'c'], recovery }, (f) => {
+  withFixture(`queue(${JSON.stringify(queue('a', 'b'))});`, { offers: ['a'], recovery }, (f) => {
     f.run();
-    assert.deepEqual(f.workers(), ['1 a', '2 c']);
-    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('c'), 'completed'] });
-  });
-  withFixture('', { offers: ['a', 'b'], recovery }, (f) => {
-    f.run();
-    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('b'), 'needs_confirmation'] }, 'an offer still queued keeps its hold');
+    assert.match(f.run(), /^HOLD #2: /m);
+    assert.deepEqual(f.workers(), ['1 a']);
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('b'), 'needs_confirmation'] });
   });
 });
 

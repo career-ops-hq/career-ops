@@ -1145,8 +1145,6 @@ STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
 # Every write is checked: on a full disk an unchecked one renamed a cut-off
 # copy over the state file, and the offers behind the cut were forgotten. Set -e
 # does not help, as callers run this in an `if`.
-# Status 3: the offer has no row yet and was taken out of the queue. Nothing is
-# written, and trying again does not help.
 update_state_unlocked() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
 
@@ -1160,7 +1158,6 @@ update_state_unlocked() {
   error=${error//$'\n'/ }
   error=${error//$'\t'/ }
 
-  if taken_out "$id" "$url"; then return 3; fi
   init_state || return 1
 
   # A tmp file of its own per rewrite, beside the state file so mv stays a
@@ -1212,8 +1209,17 @@ update_state_unlocked() {
   fi
 }
 
+# The same for an offer this run works on. Status 3: it has no row yet and was
+# taken out of the queue. Nothing is written, and trying again does not help.
+# Not for a recovery record: its caller deletes it, and the hold would be lost
+# if the row is only missing for a moment (a file saved in pieces).
+update_offer_state_unlocked() {
+  if taken_out "$1" "$2"; then return 3; fi
+  update_state_unlocked "$@"
+}
+
 update_state() {
-  run_with_state_lock update_state_unlocked "$@"
+  run_with_state_lock update_offer_state_unlocked "$@"
 }
 
 # Durable last-resort records of state transitions that could NOT be written
@@ -1280,10 +1286,9 @@ recovery_record_is_superseded() {
 # over $STATE_FILE), so calling it here does not re-enter the non-reentrant
 # mkdir lock.
 #
-# Exit codes: 0 merged · 3 superseded, or its offer was taken out of the queue
-# (record is stale, caller should drop it) · anything else is a real failure. 3
-# avoids colliding with the 1 that acquire_state_lock returns when the lock
-# itself is unreachable.
+# Exit codes: 0 merged · 3 superseded (record is stale, caller should drop
+# it) · anything else is a real failure. 3 avoids colliding with the 1 that
+# acquire_state_lock returns when the lock itself is unreachable.
 reconcile_one_unlocked() {
   local id="$1"
   local current
@@ -1292,12 +1297,7 @@ reconcile_one_unlocked() {
     echo "    Superseded: offer id=$id already '$current' in state — discarding stale recovery record (would have rolled it back to '$3')."
     return 3
   fi
-  local rc=0
-  update_state_unlocked "$@" || rc=$?
-  if (( rc == 3 )); then
-    echo "    Dropped: offer id=$id was taken out of batch-input.tsv, so its recovery record ('$3') is not used."
-  fi
-  return "$rc"
+  update_state_unlocked "$@"
 }
 
 reconcile_one() {
@@ -1308,7 +1308,7 @@ reconcile_one() {
 # single-threaded at the very start of main(), before any worker is spawned,
 # so there is no lock contention here — this is the one place these records
 # are guaranteed a clean shot at the lock. Each record file is deleted only
-# after its transition lands in $STATE_FILE (or is found to be stale);
+# after its transition lands in $STATE_FILE (or is found to be superseded);
 # genuine failures leave the file in place for the run after that.
 reconcile_recovery_records() {
   [[ -d "$RECOVERY_DIR" ]] || return 0
@@ -1351,8 +1351,8 @@ reconcile_recovery_records() {
       merged=$((merged + 1))
     elif (( rc == 3 )); then
       # Stale by definition, not a failure — the row it targets already
-      # finished, or its offer was taken out of the queue. Dropping the file is
-      # correct; keeping it would retry the same rollback on every subsequent run.
+      # finished. Dropping the file is correct; keeping it would retry the
+      # same rollback on every subsequent run.
       rm -f "$f"
       superseded=$((superseded + 1))
     else
@@ -1520,7 +1520,7 @@ reserve_report_num_unlocked() {
   # A worker whose number is not in the state file is not found again if the
   # run stops, so do not start one.
   local rc=0
-  update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries" || rc=$?
+  update_offer_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries" || rc=$?
   if (( rc != 0 )); then
     release_report_num "$report_num"
     return "$rc"
