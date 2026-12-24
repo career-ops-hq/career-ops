@@ -143,7 +143,10 @@ function matchesSpacedUppercaseCompany(text, company) {
 
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
-  company = company.trim();
+  // An accented letter can arrive precomposed (NFC) or decomposed (NFD); some
+  // mail clients send NFD while the tracker usually holds NFC. Compare one form.
+  text = text.normalize('NFC');
+  company = company.trim().normalize('NFC');
 
   // Count marks and supplementary-plane characters as word material when
   // deciding whether to allow spacing variants or an attached suffix.
