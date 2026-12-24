@@ -64,7 +64,9 @@ test('"pm" is monthly pay and "pw" weekly pay', () => {
 test('a job title or a time of day is not read as "pm" pay', () => {
   assert.deepEqual(read('$180k PM role'), [180000, 180000, 'USD', 'year', false]);
   assert.deepEqual(read('$150,000 - $180,000 PM'), [150000, 180000, 'USD', 'year', false]);
-  assert.deepEqual(read('$22 - $25 p.m. shift'), [22, 25, 'USD', 'hour', true]);
+  for (const text of ['$22 - $25 p.m. shift', '$22 - $25 p.m. Shift', '$22 - $25 pm SHIFT']) {
+    assert.deepEqual(read(text), [22, 25, 'USD', 'hour', true], text);
+  }
   assert.deepEqual(read('$25 an hour, 9 a.m. - 5 p.m.'), [25, 25, 'USD', 'hour', false]);
 });
 
