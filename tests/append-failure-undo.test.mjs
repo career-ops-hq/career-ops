@@ -8,8 +8,9 @@
 // posting that counted as logged because its link was in the half line. The same
 // happened to the header of a file being created.
 //
-// Undoing an append cuts the file back to its old size, which is only safe when
-// every writer takes turns, so the last cases check that the two logs do.
+// Undoing an append cuts the file back to its old size. The commands take turns
+// through a lock, but a person or an agent may add a line by hand meanwhile, so
+// the undo must only ever take away what the failed command itself wrote.
 import { pass, fail, ROOT, NODE, rmSync } from './helpers.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,8 @@ const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !
 
 // Write number HALF_WRITE_AT (0 is the first) to the file named HALF_WRITE stops
 // halfway with ENOSPC. appendFileSync calls writeFileSync inside Node, so a write
-// already being handled is passed through.
+// already being handled is passed through. OTHER_LINE is what someone without the
+// lock adds to the file right before or right after that half (OTHER_WHEN).
 const hook = join(tmp, 'half-write.cjs');
 writeFileSync(hook, `
 const fs = require('node:fs');
@@ -39,11 +41,30 @@ for (const name of ['writeFileSync', 'appendFileSync']) {
     if (inside || typeof file !== 'string' || basename(file) !== process.env.HALF_WRITE) return real.call(this, file, data, ...rest);
     const stop = seen++ === Number(process.env.HALF_WRITE_AT);
     const bytes = Buffer.from(data);
+    const other = (when) => { if (stop && process.env.OTHER_WHEN === when) fs.appendFileSync(file, process.env.OTHER_LINE); };
     inside = true;
-    try { real.call(this, file, stop ? bytes.subarray(0, bytes.length >> 1) : data, ...rest); } finally { inside = false; }
+    try {
+      other('before');
+      real.call(this, file, stop ? bytes.subarray(0, bytes.length >> 1) : data, ...rest);
+      other('after');
+    } finally { inside = false; }
     if (stop) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
   };
 }
+require('node:module').syncBuiltinESMExports();
+`);
+
+// What another command left in the file before this one got the lock: THEN_FILE
+// gets the text THEN_TEXT when this process first makes the lock folder.
+const lockHook = join(tmp, 'changed-before-lock.cjs');
+writeFileSync(lockHook, `
+const fs = require('node:fs');
+const mkdir = fs.mkdirSync;
+let done = false;
+fs.mkdirSync = function (path, ...rest) {
+  if (!done && String(path).endsWith('.lock')) { done = true; fs.writeFileSync(process.env.THEN_FILE, process.env.THEN_TEXT); }
+  return mkdir.call(this, path, ...rest);
+};
 require('node:module').syncBuiltinESMExports();
 `);
 
@@ -82,7 +103,7 @@ function workspace(command, before) {
   return {
     file,
     run,
-    runTorn: (at) => run({ HALF_WRITE: basename(file), HALF_WRITE_AT: String(at) }, ['--require', hook]),
+    runTorn: (at, env = {}) => run({ HALF_WRITE: basename(file), HALF_WRITE_AT: String(at), ...env }, ['--require', hook]),
     text: () => (existsSync(file) ? readFileSync(file, 'utf-8') : ''),
   };
 }
@@ -132,6 +153,61 @@ try {
       assert.equal(undated(torn.text()), undated(clean.text()), 'the retry gives what one clean run gives');
     });
   }
+
+  for (const [label, command, before, line] of [
+    ['batch queue', 'queue', `${QUEUE}\n`, '9\thttps://jobs.example.com/roles/9\tmanual\tGamma\n'],
+    ['agent inbox', 'inbox', `${INBOX}\n`, '- [ ] 2026-01-02 09:00 — run a scan\n'],
+    ['assessment log', 'assessments', `${ASSESSMENTS}\n`, '2026-01-02\tGamma\t-\tFictional Tests\tLogic\t-\t-\t\n'],
+    ['missed-jobs log', 'misses', `${MISSES}\n`, '2026-01-02\thttps://jobs.example.com/roles/9\tGamma\tEngineer\tfilter\t-\tn\n'],
+  ]) {
+    for (const when of ['before', 'after']) {
+      await ok(`${label}: a line someone else added right ${when} the failed write is kept`, () => {
+        const ws = workspace(command, before);
+        const failed = ws.runTorn(0, { OTHER_WHEN: when, OTHER_LINE: line });
+        assert.ok(exitedNonZero(failed), describeSpawn(failed));
+        assert.ok(ws.text().startsWith(before), 'what was there stays');
+        assert.ok(ws.text().includes(line), `the other line is gone:\n${ws.text()}`);
+        assert.match(failed.stderr, /ENOSPC/);
+        assert.match(failed.stderr, /changed meanwhile/, 'the user is told that the file needs a look');
+      });
+    }
+  }
+
+  const TAKE_HOME = ['--company', 'Acme', '--report', '12', '--subject', 'Case study'];
+  const submitAfter = (change) => {
+    const ws = workspace('assessments', null);
+    const cli = (args, env = {}, preload = []) => spawnSync(NODE, [...preload, join(ROOT, 'assessment-log.mjs'), ...args], {
+      cwd: tmp, encoding: 'utf-8', timeout: 60_000, env: { ...baseEnv, CAREER_OPS_ROOT: dirname(dirname(ws.file)), ...env },
+    });
+    const add = (deadline) => {
+      const added = cli(['add', ...TAKE_HOME, '--platform', 'Email', '--kind', 'take-home', '--deliverable', 'file', '--deadline', deadline]);
+      assert.equal(added.status, 0, describeSpawn(added));
+    };
+    add('2030-01-05T17:00Z');
+    const first = ws.text();
+    const then = change({ add, text: ws.text, header: first.slice(0, first.lastIndexOf('\n', first.length - 2) + 1) });
+    writeFileSync(ws.file, first);
+    const submitted = cli(['submit', ...TAKE_HOME, '--submitted-at', '2030-01-04T10:00Z', '--proof', 'sent.txt'],
+      { THEN_FILE: ws.file, THEN_TEXT: then }, ['--require', lockHook]);
+    return { ws, submitted, then };
+  };
+
+  await ok('assessment log: submit uses the deadline another command saved while it waited for the lock', () => {
+    const { ws, submitted, then } = submitAfter(({ add, text }) => { add('2030-02-09T17:00Z'); return text(); });
+    assert.equal(submitted.status, 0, describeSpawn(submitted));
+    assert.ok(ws.text().startsWith(then));
+    const row = ws.text().slice(then.length);
+    assert.match(row, /2030-02-09/, `the old deadline came back: ${row}`);
+    assert.doesNotMatch(row, /2030-01-05/);
+  });
+
+  await ok('assessment log: submit is refused when the take-home was undone while it waited for the lock', () => {
+    const { ws, submitted, then } = submitAfter(({ header }) => header);
+    assert.ok(exitedNonZero(submitted), describeSpawn(submitted));
+    assert.match(submitted.stderr, /no logged take-home matches/);
+    assert.equal(ws.text(), then, 'nothing is written');
+    assert.equal(existsSync(`${ws.file}.lock`), false, 'the lock is given back');
+  });
 
   for (const [label, command, before] of [
     ['assessment log', 'assessments', `${ASSESSMENTS}\n`],

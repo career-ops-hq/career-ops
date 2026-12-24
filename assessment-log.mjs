@@ -356,9 +356,8 @@ async function addEntry(args, mode = 'add') {
   // and the UTC day stamped a user record with a day that had not happened yet
   // for anyone west of Greenwich (#3070).
   const today = localToday();
-  let row;
-  let existingDeadline;
-  try {
+  const build = () => {
+    let existingDeadline;
     if (mode === 'submit') {
       // Append-only: record a submission as a NEW row for an existing take-home,
       // never by rewriting the original. Platform/deadline/etc. come from the
@@ -375,24 +374,34 @@ async function addEntry(args, mode = 'add') {
       fields.deliverable = prior.deliverable ?? '';
       fields['requirements-url'] = prior.requirementsUrl ?? '';
     }
-    row = buildRow(fields, today, { existingDeadline });
-  } catch (e) {
+    return buildRow(fields, today, { existingDeadline });
+  };
+  const refuse = (e) => {
     console.error(`assessment-log: ${e.message}`);
     console.error(USAGE);
     process.exit(1);
-  }
+  };
+  let row;
+  try { row = build(); } catch (e) { refuse(e); }
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
   mkdirSync(dirname(LOG_PATH), { recursive: true });
-  // Under the lock, because a failed append is cut back to the size the file had:
-  // without it, that could remove a row another command added meanwhile.
-  await withPipelineLock(LOG_PATH, () => {
+  // Under the lock, because a failed append is cut back to the size the file had.
+  // A submission copies the earlier rows, so it is built again from what the log
+  // holds now: another command may have changed or undone them during the wait.
+  // Refuse only after the lock is released, since process.exit() would strand it.
+  const refusal = await withPipelineLock(LOG_PATH, () => {
+    if (mode === 'submit') {
+      try { row = build(); } catch (e) { return e; }
+    }
     const existing = existsSync(LOG_PATH) ? readFileSync(LOG_PATH, 'utf-8') : '';
     // A CRLF log gets CRLF rows, so an added row does not leave a bare LF among them.
     const eol = existing.includes('\r\n') ? '\r\n' : '\n';
     // An empty file is what a failed first write leaves, so it gets the header too.
     const header = existing === '' ? HEADER_COMMENT + '\n' : '';
     appendLedgerRows(LOG_PATH, header + row + eol, { eol });
+    return null;
   }, { maxWaitMs: 8_000 });
+  if (refusal) refuse(refusal);
   console.log(JSON.stringify({ added: true, row: row.split('\t') }, null, 2));
 }
 

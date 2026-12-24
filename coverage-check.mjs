@@ -419,8 +419,8 @@ export function loadDatasets(dir) {
 
 const clean = (s) => String(s ?? '').replace(/[\t\r\n]+/g, ' ').trim();
 
-// Call it with the lock on `file` held: a failed append is cut back to the size
-// the file had, which could otherwise remove a row another command added.
+// Call it with the lock on `file` held, so that the check for a logged URL and the
+// append (or the undo of a failed one) see the same file.
 export function appendMiss(file, posting, result, note, date) {
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const key = seenJobKey(posting.url);
