@@ -1203,7 +1203,7 @@ test("a resolver stop and a scan-lock timeout exit 0, and any other failure stil
 
     const lockFile = path.join(temp, "scan.lock");
     const lockEnv = { CAREER_OPS_SCAN_LOCK_FILE: lockFile, CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "90" };
-    const lockTimeout = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 1, stdout: "", stderr: "" }) });
+    const lockTimeout = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 75, stdout: "", stderr: "" }) });
     assert.equal(lockTimeout.state, "failed");
     assert.match(lockTimeout.message, /held the shared scan lock/);
     const busy = completionOutput(claim, lockTimeout);
@@ -1213,6 +1213,10 @@ test("a resolver stop and a scan-lock timeout exit 0, and any other failure stil
     const lockBroken = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: null, error: new Error("flock missing"), stdout: "", stderr: "" }) });
     assert.match(lockBroken.message, /Could not take the shared scan lock/);
     assert.throws(() => completionOutput(claim, lockBroken), /Could not take/);
+
+    const lockFailed = executeJob(temp, job, { env: lockEnv, spawnFn: () => ({ status: 66, stdout: "", stderr: "" }) });
+    assert.match(lockFailed.message, /flock exited with 66/);
+    assert.throws(() => completionOutput(claim, lockFailed), /Could not take/);
 
     assert.equal(completionOutput(claim, { state: "success", message: "ok", rolesFound: 1 }).status, "success");
   } finally {
