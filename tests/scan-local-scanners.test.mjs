@@ -278,7 +278,7 @@ test('seek page parsing reads SEEK_REDUX_DATA, dedups ids, decodes text', () => 
     salary: '$110k - $130k',
     teaser: 'Join our "insights" team',
     workTypes: ['Full time'],
-    postedAt: '2026-11-02',
+    postedAt: Date.UTC(2026, 10, 2),
     source: 'seek-nz',
   });
   assert.strictEqual(offers[1].postedAt, '');
