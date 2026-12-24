@@ -14,6 +14,8 @@ const page = (cards, total) => `<html><body><h1>Našli jsme <span>${total}</span
 const EMPTY = '<html><body><h2>Nenašli jsme žádné nabídky práce odpovídající zadání</h2></body></html>';
 const BROKEN = '<html><body><div>maintenance</div></body></html>';
 const NOW = new Date(2026, 9, 20, 12).getTime();
+// Midnight here, but not before the day starts in UTC, the day the scan stores.
+const dayMs = (y, m, d) => Math.max(new Date(y, m, d).getTime(), Date.UTC(y, m, d));
 
 const fullPage = (total) => (url) => {
   const n = new URL(url).searchParams.get('page') || '1';
@@ -102,7 +104,7 @@ try {
   }
 
   for (const [text, now, want] of [
-    ['16. října', NOW, new Date(2026, 9, 16).getTime()],
+    ['16. října', NOW, dayMs(2026, 9, 16)],
     ['Přidáno dnes', NOW, NOW],
     ['Přidáno včera', NOW, NOW - 86_400_000],
     ['Aktualizováno před 3 hodinami', NOW, NOW - 3 * 3_600_000],
@@ -110,7 +112,7 @@ try {
     ['Příležitost dne', NOW, undefined],
     ['Končí za 3 dny', NOW, undefined],
     ['', NOW, undefined],
-    ['24. prosince', new Date(2026, 0, 5).getTime(), new Date(2025, 11, 24).getTime()],
+    ['24. prosince', new Date(2026, 0, 5).getTime(), dayMs(2025, 11, 24)],
   ]) {
     const got = parsePostedAt(text, now);
     if (got === want) pass(`parsePostedAt(${JSON.stringify(text)}) → ${want}`);
@@ -118,7 +120,7 @@ try {
   }
 
   {
-    const posted = new Date(2026, 9, 16).getTime();
+    const posted = dayMs(2026, 9, 16);
     const got = parseJobsCzPage(page([card(), card({ id: '2', title: 'Java &amp; Python Developer' })], 281), NOW);
     const want = {
       total: 281,

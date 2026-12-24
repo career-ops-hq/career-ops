@@ -4,6 +4,7 @@
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
+import { postedDateMs } from './_posted-date.mjs';
 
 // ClearCompany (ClearCo) provider — a single-company ATS adapter
 // (→ tracked_companies:). A ClearCompany tenant embeds its job list on its
@@ -98,13 +99,6 @@ export function resolveMaxPages(entry) {
   return DEFAULT_MAX_PAGES;
 }
 
-/** @param {unknown} value @returns {number | undefined} */
-function toEpochMs(value) {
-  if (typeof value !== 'string' || !value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
 /** @param {unknown} raw @returns {string | null} */
 function httpsUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
@@ -150,7 +144,7 @@ export function parseClearCompanyPage(json, company) {
     if (!title || !url) continue;
     /** @type {import('./_types.js').Job} */
     const job = { title, url, company, location: jobLocation(row) };
-    const postedAt = toEpochMs(row.postedDate) ?? toEpochMs(row.openDate);
+    const postedAt = postedDateMs(row.postedDate) ?? postedDateMs(row.openDate);
     if (postedAt !== undefined) job.postedAt = postedAt;
     const requisitionId = coerceId(row.userDefinedId);
     if (requisitionId !== undefined) job.requisitionId = requisitionId;

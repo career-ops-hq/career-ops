@@ -170,7 +170,7 @@ try {
   }
   if (d.company === 'BigCo') pass('parseJobindexFeed falls back to the logo ALT for the employer');
   else fail(`parseJobindexFeed fourth row: ${JSON.stringify(d)}`);
-  if (a.postedAt === Date.parse('Mon, 23 Nov 2026 00:00:00 +0100') && !('description' in a)) {
+  if (a.postedAt === Date.UTC(2026, 10, 23) && !('description' in a)) {
     pass('parseJobindexFeed sets postedAt and does not pass the teaser off as a description');
   } else {
     fail(`parseJobindexFeed postedAt/description: ${JSON.stringify(a)}`);

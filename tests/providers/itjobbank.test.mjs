@@ -164,7 +164,7 @@ try {
   } else {
     fail(`parseItJobbankFeed listingIdentity: ${JSON.stringify(id)}`);
   }
-  if (a.postedAt === Date.parse('Mon, 23 Nov 2026 00:00:00 +0100') && !('description' in a)) {
+  if (a.postedAt === Date.UTC(2026, 10, 23) && !('description' in a)) {
     pass('parseItJobbankFeed sets postedAt and does not pass the teaser off as a description');
   } else {
     fail(`parseItJobbankFeed postedAt/description: ${JSON.stringify(a)}`);
