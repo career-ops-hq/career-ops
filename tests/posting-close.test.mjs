@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeDateForUrl, closeDatesByUrl, closesAtIso } from '../lib/posting-close.mjs';
 import { SCAN_HISTORY_COLUMNS } from '../lib/scan-history-columns.mjs';
+import { normalizeUrl, postingUrlRelation } from '../url-key.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -293,4 +294,65 @@ test('a non-observational later row can still replace an added close day', () =>
     historyRow({ url, status: 'skipped_expired', closes_at: '2026-10-04' }),
   ].join('\n');
   assert.equal(closeDatesByUrl(text).get(url), '2026-10-04');
+});
+
+test('every link the URL relation calls the same posting finds the close day', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  const shapes = [
+    ['https://boards.greenhouse.io/acme/jobs/4001', 'https://job-boards.greenhouse.io/acme/jobs/4001',
+      'https://boards.greenhouse.io/embed/job_app?for=acme&token=4001', 'https://careers.acme.example/open?gh_jid=4001'],
+    [`https://jobs.lever.co/acme/${id}`, `https://jobs.lever.co/acme/${id}/apply`, `https://jobs.lever.co/acme/${id}?lever-source[]=LinkedIn`],
+    [`https://jobs.ashbyhq.com/acme/${id}`, `https://jobs.ashbyhq.com/acme/${id}/application`],
+    ['https://acme.wd5.myworkdayjobs.com/External/job/Remote/Analyst_R1', 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Remote/Analyst_R1/apply'],
+    ['https://jobs.smartrecruiters.com/Acme/744000001-analyst', 'https://api.smartrecruiters.com/v1/companies/acme/postings/744000001'],
+    ['https://acme.jobs.personio.de/job/12', 'https://acme.jobs.personio.com/job/12'],
+    ['https://acme.peopleforce.io/careers/v/12-analyst', 'https://acme.peopleforce.io/careers/v/12/a/new'],
+    ['https://careers-acme.icims.com/jobs/12/analyst/job', 'https://careers-acme.icims.com/jobs/12/analyst/job?in_iframe=1'],
+    ['https://apply.workable.com/acme/j/ABC123', 'https://apply.workable.com/j/ABC123/apply'],
+    ['https://www.linkedin.com/jobs/view/4000000001', 'https://www.linkedin.com/jobs/view/analyst-at-acme-4000000001'],
+    ['https://jobs.careers.microsoft.com/global/en/job/12', 'https://apply.careers.microsoft.com/careers?pid=12'],
+    ['https://jobs.example/a/12', 'https://jobs.example/A/12', 'http://jobs.example./a/12/#top'],
+    ['https://spa.example/#/job/12', 'https://spa.example/#/jobs/12', 'https://spa.example/#/job/12?lang=de'],
+  ];
+  const languages = ['', 'lang=de', 'language=de-AT', 'locale=zh-Hant', 'lang=zh-CN', 'lang=zh'];
+  const withLanguage = (url, param) => {
+    const [page, hash] = url.split('#');
+    return `${page}${param && `${page.includes('?') ? '&' : '?'}${param}`}${hash === undefined ? '' : `#${hash}`}`;
+  };
+  let byRelation = 0;
+  for (const shape of shapes) {
+    const urls = shape.flatMap((url) => languages.map((param) => withLanguage(url, param)));
+    for (const dated of urls) {
+      const index = closeDatesByUrl(historyRow({ url: dated, closes_at: '2026-12-01' }));
+      for (const url of urls) {
+        const exact = normalizeUrl(dated) === normalizeUrl(url);
+        const same = postingUrlRelation(dated, url) === 'same';
+        if (same && !exact) byRelation += 1;
+        assert.equal(closeDateForUrl(index, url), exact || same ? '2026-12-01' : '', `${dated} -> ${url}`);
+      }
+    }
+  }
+  assert.ok(byRelation > 100, `${byRelation} pairs matched by the relation only`);
+});
+
+test('a lookup does not read every dated row again', () => {
+  const RealURL = globalThis.URL;
+  const parsesForOneLookup = (rows) => {
+    const index = closeDatesByUrl(Array.from({ length: rows }, (_, i) => (
+      historyRow({ url: `https://jobs.example/role/${i}`, closes_at: '2026-12-01' })
+    )).join('\n'));
+    let parses = 0;
+    globalThis.URL = class extends RealURL {
+      constructor(...args) { super(...args); parses += 1; }
+    };
+    try {
+      assert.equal(closeDateForUrl(index, 'https://jobs.example/not-dated'), '');
+    } finally {
+      globalThis.URL = RealURL;
+    }
+    return parses;
+  };
+  const few = parsesForOneLookup(2);
+  assert.ok(few > 0);
+  assert.equal(parsesForOneLookup(200), few);
 });
