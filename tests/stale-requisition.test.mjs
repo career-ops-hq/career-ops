@@ -434,6 +434,8 @@ test('a stale skip that was recorded nowhere is not logged as a discard', () => 
     return spawnSync(getBash(), ['-c', script, 'bash', join(dir, 'jd.txt')], { encoding: 'utf8' }).stdout.includes('discarded 1');
   });
   for (const block of blocks) {
+    // The form the full suite's log_discard check looks for.
+    assert.match(block, /"skipped".*\n(?:.*\n){0,2} *log_discard /);
     assert.equal(logged(block, 2), false, 'nothing recorded the skip');
     assert.equal(logged(block, 0), true, 'the state row was written');
     assert.equal(logged(block, 1), true, 'a recovery record was written');

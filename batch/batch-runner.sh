@@ -1958,7 +1958,9 @@ process_offer() {
       quarantine_attempt_artifacts stale-requisition
       local skip_rc=0
       update_state_retrying "$id" "$url" "skipped" "$started_at" "$early_stale_now" "-" "-" "$early_stale_out" "$retries" || skip_rc=$?
-      (( skip_rc == 2 )) || log_discard "$id" "$url" "$early_stale_out"
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$early_stale_out"
+      fi
       # 2: nothing recorded the skip, so the processing row still names the number
       # and a resume moves its unlinked files aside. Keep it reserved.
       (( skip_rc == 2 )) || release_report_num "$report_num"
@@ -2115,7 +2117,9 @@ process_offer() {
       quarantine_attempt_artifacts stale-requisition
       local skip_rc=0
       update_state_retrying "$id" "$url" "skipped" "$started_at" "$stale_now" "-" "-" "$stale_out" "$retries" || skip_rc=$?
-      (( skip_rc == 2 )) || log_discard "$id" "$url" "$stale_out"
+      if (( skip_rc != 2 )); then
+        log_discard "$id" "$url" "$stale_out"
+      fi
       # 2: nothing recorded the skip, so the processing row still names the number
       # and a resume moves its unlinked files aside. Keep it reserved.
       (( skip_rc == 2 )) || release_report_num "$report_num"
