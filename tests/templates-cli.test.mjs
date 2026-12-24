@@ -496,13 +496,13 @@ function killedInstall(r, { at, pack, version = '0.1.0', force = false }) {
     import { syncBuiltinESMExports } from 'node:module';
     const real = fs.copyFileSync;
     let copies = 0;
-    fs.copyFileSync = (...a) => { if (++copies === ${at}) process.kill(process.pid, 'SIGKILL'); return real(...a); };
+    fs.copyFileSync = (...a) => { if (++copies === ${at}) { fs.writeSync(1, 'killed at copy ' + copies); process.kill(process.pid, 'SIGKILL'); } return real(...a); };
     syncBuiltinESMExports();
     const { installPack } = await import(${JSON.stringify(pathToFileURL(join(ROOT, 'lib/templates-install.mjs')).href)});
-    installPack(${JSON.stringify(r)}, { entry: ${JSON.stringify(reg({ version }))}, clone: () => ${JSON.stringify(pack)}, force: ${force} });`;
+    installPack(${JSON.stringify(r)}, { entry: ${JSON.stringify(reg({ version }))}, clone: () => ${JSON.stringify(pack)}, force: ${force} });
+    fs.writeSync(1, ' and went on');`;
   const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf-8' });
-  assert.notEqual(res.status, 0, 'the child was killed');
-  assert.equal(res.stderr, '');
+  assert.equal(res.stdout, `killed at copy ${at}`, res.stderr);
 }
 
 test('a first install killed partway can be finished with add --force, or removed', () => {
@@ -542,6 +542,36 @@ test('a forced replacement killed partway can be finished or removed, and keeps 
     }
     assert.equal(readFileSync(mine, 'utf-8'), 'mine');
   }
+});
+
+test('a file that turned up at a name a killed install had not copied yet is set aside, not deleted', async () => {
+  const rel = 'templates/demo/cover-letter-template.plain.html';
+  for (const command of ['add', 'remove']) {
+    const e = addEnv();
+    killedInstall(e.r, { at: 2, pack: packDir() });
+    writeFileSync(join(e.r, rel), 'mine');
+    writeFileSync(join(e.r, `${rel}.bak`), 'an older backup');
+    assert.throws(() => removePack(e.r, 'demo'), /modified since install/);
+    assert.equal(await runCommand(e.r, command, ['demo', '--force'], { clone: e.clone, log: e.log }), 0, e.out.join('\n'));
+    assert.equal(readFileSync(join(e.r, `${rel}.bak`), 'utf-8'), 'an older backup');
+    assert.equal(readFileSync(join(e.r, `${rel}.bak.1`), 'utf-8'), 'mine');
+    assert.match(e.out.join('\n'), /cover-letter-template\.plain\.html\.bak\.1/);
+    if (command === 'add') assert.deepEqual(installedPacks(e.r)[0].modified, []);
+    else assert.deepEqual(installedPacks(e.r), []);
+  }
+});
+
+test('a replacement does not change the mode of a pack folder that already has the right one', (t) => {
+  if (process.platform === 'win32') return t.skip('no POSIX modes on Windows');
+  const r = root();
+  installPack(r, { entry: reg(), clone: cloner(() => packDir()) });
+  writeFileSync(join(r, 'templates/demo/notes.txt'), 'mine');
+  const real = fs.chmodSync;
+  // As for a group-writable folder that belongs to another user.
+  fs.chmodSync = (p, ...rest) => { if (String(p) === join(r, 'templates/demo')) throw Object.assign(new Error('EPERM: chmod'), { code: 'EPERM' }); return real(p, ...rest); };
+  syncBuiltinESMExports();
+  try { installPack(r, { entry: reg(), clone: cloner(() => packDir()), force: true }); } finally { fs.chmodSync = real; syncBuiltinESMExports(); }
+  assert.deepEqual(installedPacks(r)[0].modified, []);
 });
 
 test('a replaced pack folder keeps its permissions, whether the replacement works or fails', (t) => {

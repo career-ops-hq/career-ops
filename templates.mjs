@@ -67,6 +67,11 @@ function cmdAvailable(root, log, lockRoot) {
   return 0;
 }
 
+// After an install that was killed partway, a file at one of its names may be the user's.
+function reportKept(kept, log) {
+  for (const rel of kept) log.log(`  kept a file that may be yours as ${rel}`);
+}
+
 async function cmdAdd(root, args, { clone, log, lockRoot }) {
   const parsed = parseArgs(args, ['--sha', '--confirm', '--force']);
   if ('error' in parsed) { log.error(`${parsed.error}\n${USAGE}`); return 2; }
@@ -95,6 +100,7 @@ async function cmdAdd(root, args, { clone, log, lockRoot }) {
     return 1;
   }
   log.log(`✓ installed ${result.id} v${result.version} (${result.source}, ${result.sha.slice(0, 10)}): ${result.files.length} file(s) in templates/${result.id}/`);
+  reportKept(result.kept, log);
   return 0;
 }
 
@@ -104,7 +110,8 @@ function cmdRemove(root, args, { log, lockRoot }) {
   const id = parsed.positional[0];
   if (!id || parsed.positional.length > 1) { log.error(USAGE); return 2; }
   const res = removePack(root, id, { force: parsed.flags.has('--force'), lockRoot });
-  log.log(`✓ removed ${res.id}: ${res.removed.length} file(s)`);
+  log.log(`✓ removed ${res.id}: ${res.removed.length - res.kept.length} file(s)`);
+  reportKept(res.kept, log);
   return 0;
 }
 
