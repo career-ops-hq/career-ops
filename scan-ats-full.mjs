@@ -1086,7 +1086,12 @@ export function drainOrFailure(gzip, out) {
 export function stagingOwner() {
   let ns = '';
   try { ns = readlinkSync('/proc/self/ns/pid'); } catch { /* not Linux */ }
-  return createHash('sha256').update(`${hostname()}\0${ns}`).digest('hex').slice(0, 8);
+  return ownerMarker(hostname(), ns);
+}
+
+/** The marker for a host name and a pid namespace link ('' off Linux). */
+export function ownerMarker(host, ns) {
+  return createHash('sha256').update(`${host}\0${ns}`).digest('hex').slice(0, 8);
 }
 
 /**

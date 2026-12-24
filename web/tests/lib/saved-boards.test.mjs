@@ -5,8 +5,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadYaml } from "../../src/lib/core/yaml-document.mjs";
@@ -17,6 +17,7 @@ import {
   enabledSavedBoards,
   exploreTempName,
   processOwner,
+  ownerMarker,
   reapAbandonedExploreFiles,
   mergeSavedBoardsSummary,
   offersFromReceipt,
@@ -133,6 +134,14 @@ test("an Explore temp file a dead web process left is reclaimed, a live one's ne
   assert.deepEqual(readdirSync(dir).sort(), [names.foreign, names.unmarked, names.legacy, names.legacyDigits, names.live, names.other, names.own].sort());
   assert.deepEqual(checked.sort(), [dead, live].sort(), "only this namespace's pids are checked");
   assert.match(processOwner(), /^[0-9a-f]{8}$/);
+  // The marker depends on both inputs, and processOwner() reads the real ones.
+  const base = ownerMarker("host-a", "pid:[4026531836]");
+  assert.notEqual(ownerMarker("host-b", "pid:[4026531836]"), base, "another host, another marker");
+  assert.notEqual(ownerMarker("host-a", "pid:[4026532001]"), base, "another pid namespace, another marker");
+  assert.equal(ownerMarker("host-a", "pid:[4026531836]"), base, "stable for the same inputs");
+  let ns = "";
+  try { ns = readlinkSync("/proc/self/ns/pid"); } catch { /* not Linux */ }
+  assert.equal(processOwner(), ownerMarker(hostname(), ns));
   assert.equal(names.own, `career-ops-explore-${processOwner()}-${process.pid}-${uuid}.yml`);
   reapAbandonedExploreFiles(join(dir, "missing")); // not an error
   // The real liveness check fails closed: a pid process.kill cannot even take is kept.

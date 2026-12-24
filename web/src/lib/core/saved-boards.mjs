@@ -113,7 +113,12 @@ export function processOwner() {
   } catch {
     /* not Linux */
   }
-  return createHash("sha256").update(`${os.hostname()}\0${ns}`).digest("hex").slice(0, 8);
+  return ownerMarker(os.hostname(), ns);
+}
+
+/** The marker for a host name and a pid namespace link ("" off Linux). */
+export function ownerMarker(hostname, ns) {
+  return createHash("sha256").update(`${hostname}\0${ns}`).digest("hex").slice(0, 8);
 }
 
 /** The name writeTempPortals gives a file, owned by this process. */

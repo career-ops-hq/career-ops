@@ -1,16 +1,16 @@
 // tests/scan-ats-full-workable-cache.test.mjs — the copy of Workable's job
 // feed: kept only after a complete read, revalidated with If-Modified-Since
 // on every run, read as stale when a request is refused before it started.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pass, fail, ROOT } from './helpers.mjs';
 
 console.log('\nscan-ats-full — Workable feed copy');
 
-const { workableFeedCache, drainOrFailure, reapAbandonedDownloads, stagingOwner } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
+const { workableFeedCache, drainOrFailure, reapAbandonedDownloads, stagingOwner, ownerMarker } = await import(pathToFileURL(join(ROOT, 'scan-ats-full.mjs')).href);
 const { createGzip } = await import('node:zlib');
 const { Writable } = await import('node:stream');
 const { loadWorkableFeed } = await import(pathToFileURL(join(ROOT, 'providers/workable.mjs')).href);
@@ -252,6 +252,16 @@ try {
     reapAbandonedDownloads(dir, P);
     check(readdirSync(dir).includes(huge), 'only ESRCH proves a process is gone: an unusable pid keeps its file');
     check(/^[0-9a-f]{8}$/.test(stagingOwner()) && stagingOwner() === stagingOwner(), 'the pid namespace marker is 8 hex characters and stable');
+    {
+      const base = ownerMarker('host-a', 'pid:[4026531836]');
+      let ns = '';
+      try { ns = readlinkSync('/proc/self/ns/pid'); } catch { /* not Linux */ }
+      check(
+        ownerMarker('host-b', 'pid:[4026531836]') !== base && ownerMarker('host-a', 'pid:[4026532001]') !== base
+          && stagingOwner() === ownerMarker(hostname(), ns),
+        'the marker changes with the host or the pid namespace, and is made from the real ones',
+      );
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
