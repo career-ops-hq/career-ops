@@ -37,6 +37,7 @@ import {
   constants as fsConstants,
   fstatSync,
   openSync,
+  lstatSync,
   readSync,
   realpathSync,
   statSync,
@@ -44,7 +45,7 @@ import {
   rmSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
-import { dirname, join, resolve } from 'path';
+import { dirname, join, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { renameSyncWithRetry } from './tracker-utils.mjs';
@@ -72,6 +73,29 @@ import { BOARD_URL_BUILDERS, SLUG_RE } from './lib/ats-board-url.mjs';
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
+
+// A linked portals.yml is followed and written through, but only inside the
+// workspace the file belongs to: a link that resolves outside DATA_ROOT would
+// let `--write` replace a file anywhere the process can reach, which is a path
+// escape rather than a private copy of the tracker. A plain (unlinked) path is
+// the user's own choice and is left alone.
+function linkEscapeTarget(linkPath, resolvedPath) {
+  let linked = false;
+  try {
+    linked = lstatSync(linkPath).isSymbolicLink();
+  } catch {
+    return null;
+  }
+  if (!linked) return null;
+  let root = DATA_ROOT;
+  try {
+    root = realpathSync(DATA_ROOT);
+  } catch {
+    // A workspace root that does not resolve is compared lexically.
+  }
+  const within = resolvedPath === root || resolvedPath.startsWith(root.endsWith(sep) ? root : root + sep);
+  return within ? null : root;
+}
 const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
 
 // Safe charset for a slug that will be interpolated into an ATS URL. Consistent
@@ -1425,11 +1449,19 @@ async function main() {
         // same way.
         let writePath = PORTALS_PATH;
         let writeMode = 0o600;
+        let escapedRoot = null;
         try {
           writePath = realpathSync(PORTALS_PATH);
           writeMode = statSync(writePath).mode & 0o7777;
+          escapedRoot = linkEscapeTarget(PORTALS_PATH, writePath);
         } catch {
           // Not resolvable: fall back to the lexical path and the default mode.
+        }
+        if (escapedRoot !== null) {
+          // The link leads out of the workspace: keep the file as it is and
+          // print the entries, rather than writing through the link.
+          warnings.push(`--write skipped — ${PORTALS_PATH} is a symlink to ${writePath}, which is outside ${escapedRoot}; the link is followed for reading only and the file is unchanged, so the entries are shown in pendingEntries to add by hand`);
+          return { fresh, duplicates, snippets, written };
         }
         // Write-to-temp-then-rename: exclusive UUID temp on the same filesystem
         // prevents predictable-path races and ensures cleanup on failure.

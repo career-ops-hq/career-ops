@@ -51,3 +51,65 @@ test('--write through a linked portals.yml keeps the target mode', (t) => {
     assert.equal(statSync(target).mode & 0o777, 0o664, 'the linked file lost its own mode');
   }
 });
+
+test('--write refuses a linked portals.yml that resolves outside the workspace', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-linked-portals-escape-'));
+  const outside = mkdtempSync(join(tmpdir(), 'career-ops-linked-portals-target-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    rmSync(outside, { recursive: true, force: true, maxRetries: 10 });
+  });
+  const target = join(outside, 'real-portals.yml');
+  const link = join(dir, 'portals.yml');
+  writeFileSync(target, initial);
+  try {
+    symlinkSync(target, link);
+  } catch (err) {
+    if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES')) {
+      t.skip('symlink creation requires elevated privilege on Windows');
+      return;
+    }
+    throw err;
+  }
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `
+    import greenhouse from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers/greenhouse.mjs')).href)};
+    greenhouse.fetch = async () => [{ title: 'Engineer', url: 'https://example.test/job' }];
+  `);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
+  const r = spawnSync(NODE, ['--import', pathToFileURL(preload).href,
+    join(ROOT, 'discover-ats.mjs'), 'Alpha', '--vendors', 'gh', '--write'], {
+    cwd: dir, encoding: 'utf-8', timeout: 30000,
+    env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: link },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const said = r.stdout + r.stderr;
+  assert.match(said, /--write skipped/);
+  assert.ok(said.includes(link), `the warning must name the link: ${said}`);
+  assert.ok(said.includes(target), `the warning must name the target: ${said}`);
+  assert.ok(said.includes(dir), `the warning must name the workspace: ${said}`);
+  assert.equal(readFileSync(target, 'utf8'), initial, 'the file outside the workspace was written');
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'the link was replaced');
+});
+
+test('--write to a plain portals.yml still writes in place', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-plain-portals-write-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const portals = join(dir, 'portals.yml');
+  writeFileSync(portals, initial);
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `
+    import greenhouse from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers/greenhouse.mjs')).href)};
+    greenhouse.fetch = async () => [{ title: 'Engineer', url: 'https://example.test/job' }];
+  `);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CAREER_OPS_')));
+  const r = spawnSync(NODE, ['--import', pathToFileURL(preload).href,
+    join(ROOT, 'discover-ats.mjs'), 'Alpha', '--vendors', 'gh', '--write'], {
+    cwd: dir, encoding: 'utf-8', timeout: 30000,
+    env: { ...env, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout + r.stderr, /--write skipped/);
+  assert.match(readFileSync(portals, 'utf8'), /- name: Alpha/);
+  assert.equal(lstatSync(portals).isSymbolicLink(), false, 'the plain file became a link');
+});
