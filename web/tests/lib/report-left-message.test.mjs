@@ -77,3 +77,20 @@ test("the reason names the report that was asked for, and the other reports get 
   assert.equal(otherReportsMessage(), "Other reports from this row are still on disk: {file}.");
   assert.doesNotMatch(otherReportsMessage(), /removed|deleted/, "the secondary sentence reports no failure");
 });
+
+test("two links in one Report cell reach the panel as one real file", async () => {
+  // From the script's line to the sentence the panel shows: the cell holds two
+  // links, so the dialog must ask about a file that exists rather than a joined
+  // path that names none.
+  const { parseOrphanReport } = await import("../../src/lib/tracker-delete-output.mjs");
+  const line = "Note: report file may now be orphaned — [1](../reports/001-acme.md) [2](../reports/002-acme.md)";
+  const orphan = parseOrphanReport(line);
+  assert.equal(orphan, "reports/001-acme.md");
+
+  const outcome = deleteOutcome({ removeReport: true, reportRemoved: false, reportRemoveReason: "in-use", reportsKept: [orphan], orphan });
+  assert.ok("panel" in outcome, "the panel is shown, not the pipeline");
+  // The sentence is an i18n key with {file}; the panel fills it with these.
+  assert.deepEqual(outcome.panel.files, ["reports/001-acme.md"], "the panel names the file that exists");
+  assert.deepEqual(outcome.panel.others, [], "nothing else is claimed as kept");
+  assert.match(reportLeftMessage(outcome.panel.reason, outcome.panel.files), /\{file\}/);
+});
