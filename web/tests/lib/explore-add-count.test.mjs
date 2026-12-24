@@ -104,9 +104,23 @@ test("trying the scan history again never adds an Inbox row, also for a role fin
 
   assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
   assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
-  // Pressed twice, it is still recorded once.
+  // Pressed again with a portals.yml that can't be read: still recorded once.
+  writeFileSync(join(root, "portals.yml"), "location_filter: [\n");
   assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
   assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
+});
+
+test("a role that was never saved is not recorded as seen, and doesn't hold up the others", async () => {
+  const history = () => readFileSync(join(dataRoot, "data", "scan-history.tsv"), "utf8");
+  await addOffersToPipeline([offer("8888")]);
+  // The saved one lost its record.
+  writeFileSync(join(dataRoot, "data", "scan-history.tsv"), history().split("\n").filter((line) => !line.includes("/acme/8888")).join("\n"));
+  const { historyError, ...result } = await addOffersToPipeline([offer("8888"), offer("9999")], true);
+  assert.deepEqual(result, { added: 0 });
+  assert.ok(historyError);
+  assert.match(history(), /\/acme\/8888/);
+  assert.doesNotMatch(history(), /\/acme\/9999/);
+  assert.equal(rows("/acme/9999"), 0);
 });
 
 test("an add whose pipeline write fails is still an error", async (t) => {
