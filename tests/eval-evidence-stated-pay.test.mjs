@@ -66,6 +66,11 @@ test('the figure is compared by value, not by spelling', () => {
     ['NZ$90,000 plus super', '$90,000'],
     ['Paid to us $90,000 a year', 'CAD 90,000'],
     ['US $90,000 annually', 'USD 90,000 per year'],
+    ['Contact Us $90,000 a year', 'CAD 90,000'],
+    ['ca$120,000 a year', '120,000 CAD'],
+    ['Support Engineer (35-40k) plus benefits', '£35,000 - £40,000'],
+    ['Full time\n45k\nChesterfield', '£45,000'],
+    ['£25k basic salary (40k OTE)', '£40,000 OTE'],
     ['£31,000 - £41,000 per annum, paid monthly', '£31,000/yr - £41,000/yr'],
   ]) assertKept(posting, bullet(figure));
 });
@@ -95,6 +100,10 @@ test('a number of a thousand or more without a currency is pay only behind a pay
   assertUnknown('We have 120,000 employees. Competitive salary.', bullet('$120K'));
   assertUnknown('Competitive salary for our 12,000 staff.', bullet('$12,000'));
   assertUnknown('Leipzig office, 04552 Borna', bullet('€4,552'));
+  // A "k" on its own can count anything as well.
+  assertUnknown('We support 120k users.', bullet('$120k'));
+  assertUnknown('From 100k to 120k lines of code.', bullet('$100k'));
+  assertUnknown('Benefits: 401k, dental.', bullet('$401k'));
   assertKept('Salaris tussen 2500-2900 bruto per maand', bullet('€2,500 - €2,900 per month'));
   assertKept('Salary: from 95000 up to 120000', bullet('$95,000 - $120,000'));
 });
@@ -107,14 +116,19 @@ test('another currency, or money of another kind, does not confirm a pay figure'
   // A dollar with its country is that dollar.
   assertUnknown('Package A$90,000 annually', bullet('USD 90,000'));
   assertUnknown('Package USD 90,000 annually', bullet('A$90,000'));
+  assertUnknown('Package ca$120,000 annually', bullet('US$120,000'));
+  assertUnknown('Package US$120,000 annually', bullet('ca$120,000'));
   // What is said of a range is said of both its ends.
   assertUnknown('$1,500 - $2,000 sign-on bonus', bullet('$1,500'));
   assertUnknown('Budget: $1,500 - $2,000', bullet('$2,000'));
+  assertUnknown('You will manage a $1,500 - $2,000/month budget.', bullet('$1,500/month'));
 });
 
 test('another pay period does not confirm a pay figure', () => {
   assertUnknown('£10.72 p/h which is paid weekly', bullet('£10.72 per year'));
   assertUnknown('£400 - £500 per day', bullet('£400 - £500 a week'));
+  // The period behind the first bound is the second one's too.
+  assertUnknown('£400 p/h - £500', bullet('£400/hour - £500/year'));
 });
 
 test('both ends of a range are looked up, with a period behind the first one too', () => {
