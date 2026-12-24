@@ -60,18 +60,7 @@ export function resolveUserFileWriteTarget(file: string): string {
   throw new Error(`${file}: too many levels of symbolic links`);
 }
 
-/** Permission bits of the regular file at `file`. Undefined when there is none,
- *  or for a symlink: the rename replaces the link, not what it points at. */
-function existingFileMode(file: string): number | undefined {
-  try {
-    const stat = fs.lstatSync(file);
-    return stat.isFile() ? stat.mode & 0o777 : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function atomicWrite(file: string, content: string | Uint8Array): void {
+export function atomicWrite(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // Same shape as the core's writeFileAtomic (tracker-utils.mjs): dot-prefixed,
   // in the destination's own directory, `.tmp` suffixed. It used to be
@@ -79,14 +68,7 @@ export function atomicWrite(file: string, content: string | Uint8Array): void {
   // rule then had to cover separately — and did not.
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
   try {
-    // As in the core's writeFileAtomic: keep the mode of the file this replaces,
-    // or one set to 600 comes back readable by others, and flush before the
-    // rename, so a crash cannot leave the new name on missing content.
-    const mode = existingFileMode(file);
-    fs.writeFileSync(tmp, content, { encoding: "utf8", mode, flush: true });
-    // Creation honours the umask, so it can only narrow `mode`. Only then chmod:
-    // some drives (exFAT) give every file one mode and can refuse a chmod.
-    if (mode !== undefined && (fs.statSync(tmp).mode & 0o777) !== mode) fs.chmodSync(tmp, mode);
+    fs.writeFileSync(tmp, content, "utf8");
     fs.renameSync(tmp, file);
   } catch (err) {
     // MANDATORY, and the core does the same. The temp file holds a byte-for-byte

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
+import { atomicWrite } from "@/lib/core/safe-write";
 import { CHANNELS, isRealISODate, localISODate } from "@/lib/followups";
 import { parseFollowupId } from "@/lib/followup-id.mjs";
 import { followupsLogPath, withFollowupsWrite, followupsWriteError } from "@/lib/followups-server";
@@ -28,6 +28,37 @@ function cell(v: unknown, max?: number): string {
 }
 
 const TABLE_HEADER = "| num | appNum | date | company | role | channel | contact | notes |\n|---|---|---|---|---|---|---|---|\n";
+
+/** After a failed append: cut the log back to `before`, how it was read (null: no
+ *  log). True when nothing of `text` is left. Only while the log is `before` plus
+ *  the start of `text`, which is what this save leaves. Otherwise someone else
+ *  changed the log, and cutting could take that with it. */
+function takeBack(file: string, before: Buffer | null, text: string): boolean {
+  const old = before ?? Buffer.alloc(0);
+  try {
+    const now = fs.readFileSync(file);
+    const whole = Buffer.concat([old, Buffer.from(text, "utf8")]);
+    if (now.length < old.length || !now.equals(whole.subarray(0, now.length))) return false;
+    if (now.length > old.length) fs.truncateSync(file, old.length);
+    return true;
+  } catch (e) {
+    return !before && (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+/** Add `text` to the end of the log, or nothing of it: a full disk would leave
+ *  half a row, and logging again would add a second one. Never by replacing the
+ *  file. modes/followup.md has the assistant add rows by hand without the lock,
+ *  and a replacement would drop one written since the log was read. */
+function appendWhole(file: string, before: Buffer | null, text: string): void {
+  try {
+    fs.appendFileSync(file, text, "utf8");
+  } catch (cause) {
+    if (takeBack(file, before, text)) throw cause;
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`Check the end of the follow-up log before you try again. Saving failed (${reason}), and part of this row may be in it.`, { cause });
+  }
+}
 
 export async function POST(req: Request) {
   const body = await readJsonObject<{
@@ -79,17 +110,12 @@ export async function POST(req: Request) {
   try {
     return await withFollowupsWrite(file, () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      // The save replaces the file, so write the one a linked log points at.
-      const target = resolveUserFileWriteTarget(file);
       let current: Buffer | null = null;
       try {
-        current = fs.readFileSync(target);
+        current = fs.readFileSync(file);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
       }
-      // Replacing needs only a writable folder. Refuse a read-only log, and a
-      // link into a missing folder (a drive that is not connected).
-      fs.accessSync(current ? target : path.dirname(target), fs.constants.W_OK);
       const existing = current?.toString("utf8") ?? "";
 
       // Auto-increment num = max existing TABLE num + 1 (legacy bullets carry none).
@@ -107,16 +133,14 @@ export async function POST(req: Request) {
       }
       const num = maxNum + 1;
 
-      let out = current ? "" : "# Follow-ups\n\n";
+      // An empty log is a new one: a failed first save leaves it that way.
+      let out = existing ? "" : "# Follow-ups\n\n";
       // CLI-created files may lack a trailing newline — guard regardless of
       // whether we're also inserting the header, or the row glues to the last line.
       if (existing && !existing.endsWith("\n")) out += "\n";
       if (!hasHeader) out += TABLE_HEADER;
       out += `| ${num} | ${appNum} | ${date} | ${company} | ${role} | ${channel} | ${contact} | ${notes} |\n`;
-      // Whole file, never an append: a full disk or a stopped server would leave
-      // half a row, and logging again would add a second one. The old bytes go
-      // back as they were read, since decoding them could change them.
-      atomicWrite(target, Buffer.concat([current ?? Buffer.alloc(0), Buffer.from(out, "utf8")]));
+      appendWhole(file, current, out);
       return Response.json({ ok: true, num, appNum, date, channel });
     });
   } catch (e) {
