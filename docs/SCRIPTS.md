@@ -167,7 +167,7 @@ npm run dedup             # apply changes
 npm run dedup -- --dry-run  # preview without writing
 ```
 
-A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, or when its Status or job link may be another cell. The run names it: remove the extra `|` and run it again.
+A row with a cell too many (an extra `|`) stays out of a merge when that would drop text, when its Status may be another cell, or when it may have a job link that is read as part of the note. The run names it: remove the extra `|` and run it again.
 
 Creates a `.bak` backup before writing.
 

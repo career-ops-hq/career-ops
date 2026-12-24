@@ -365,7 +365,7 @@ const COLMAP_WIDTH = new WeakMap();
 const isTick = (v) => v === '✅' || v === '❌';
 const isLink = (v) => /^https?:\/\/[^\s/?#]\S*$/i.test(extractCellUrl(v));
 // Two words or more, with nothing in them that looks like an address or a link.
-const isProse = (v) => /\p{L}\S*\s+\S/u.test(v) && !/[/<>[\]]|:\S|\w\.\w/.test(v);
+const isProse = (v) => v.split(/\s+/).slice(0, -1).some((w) => /\p{L}/u.test(w)) && !/[/<>[\]]|:\S|\w\.\w/.test(v);
 // A score, also spelled as parseScore reads it: `4.2`, `4,2/5`.
 const isScore = (v) => looksLikeScoreCell(v) && !isUnsetUrlCell(v) || /^\**\d+(?:[.,]\d+)?(?:\s*\/\s*5)?\**$/.test(v);
 // Whether a filled cell looks like a value of its column. A company or a role can
@@ -426,7 +426,8 @@ function readExtraCells(parts, line, colmap) {
       && isLink(String(parts[last + n - 1]).trim());
     return wrong.length + (words ? 1 : 0);
   });
-  const possible = counts.filter((n) => odd[n] < 2 || !odd.includes(0));
+  const fits = odd.includes(0);
+  const possible = counts.filter((n) => odd[n] < 2 || !fits);
   const joined = possible.length === 1 && possible[0] === extra - 1 ? extra - 1 : extra;
   return { joined, extra, last, others: possible.filter((n) => n !== joined), odd: odd[joined] };
 }
@@ -446,15 +447,16 @@ function joinNotes(parts, notesAt, joined, joiner) {
  * separator that was typed: joined by the row's separator, the cells are the line.
  *
  * Null when the row has a cell too many and one of `columns` may be another
- * cell than the one parseTrackerRow reads. Writing it could replace something the
- * user typed, so the caller leaves the row as it is and says so
- * (EXTRA_CELL_NOTICE). Notes are only added to, so they never stop a write: when
- * their end is not certain, they end where every way to read the row has them,
- * and a new entry can't land in another cell.
+ * cell than the one parseTrackerRow reads, whatever is in them. Writing it could
+ * replace something the user typed, or go where no reader looks, so the caller
+ * leaves the row as it is and says so (EXTRA_CELL_NOTICE). Notes are only added to,
+ * so they never stop a write: when their end is not certain, they end where every
+ * way to read the row has them, and a new entry can't land in another cell.
  *
  * dedup-tracker, which removes rows, passes no `columns`. Then it is null when text
  * right of Notes would be dropped, because it doesn't fit its column or no field
- * reads it, and when the Status or the job link may be another cell.
+ * reads it, when the Status may be another cell, and when the row reads as having no
+ * job link but may have one.
  *
  * @param {string} line - One line from applications.md.
  * @param {Object<string,number>} colmap - The map the row was parsed with.
@@ -468,21 +470,18 @@ export function splitTrackerRow(line, colmap, columns, { allowTabs = false } = {
   const joinedBy = (n) => joinNotes(parts, colmap.notes, n, allowTabs ? trackerRowSeparator(line) : '|');
   if (extra === 0) return joinedBy(0);
 
-  // Whether another possible row has this column in another cell, with text in
-  // either, or a PDF flag in both.
-  const flag = (at) => isTick(String(parts[at] ?? '').trim());
-  const moves = (at) => others.some((n) => hasText(parts[at + joined]) || hasText(parts[at + n])
-    || (flag(at + joined) && flag(at + n)));
+  // Right of Notes, every possible reading has the column in another cell.
+  const unsure = (at) => at > colmap.notes && others.length > 0;
   if (columns !== null) {
-    return columns.some((k) => colmap[k] > colmap.notes && moves(colmap[k])) ? null : joinedBy(Math.min(joined, ...others));
+    return columns.some((k) => unsure(colmap[k])) ? null : joinedBy(Math.min(joined, ...others));
   }
 
   const carried = new Set([...Object.keys(FITS), 'company', 'role'].map((k) => colmap[k]));
   const dropped = parts.some((v, at) => at > (colmap.notes ?? last) + joined && !carried.has(at - joined) && hasText(v));
   // A job link that may have gone into Notes tells this posting from another one.
   const link = (n) => colmap.url > colmap.notes && isLink(String(parts[colmap.url + n] ?? '').trim());
-  const unsure = (colmap.status > colmap.notes && moves(colmap.status)) || (!link(joined) && others.some(link));
-  return odd > 0 || dropped || unsure ? null : joinedBy(joined);
+  const missed = !link(joined) && others.some(link);
+  return odd > 0 || dropped || unsure(colmap.status) || missed ? null : joinedBy(joined);
 }
 
 /** What a script says about a row splitTrackerRow() returned null for. */

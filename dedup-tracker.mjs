@@ -734,7 +734,8 @@ for (const [company, companyEntries] of groups) {
 
     // Merging rewrites the kept row and deletes the others. A row with a cell too
     // many stays out of it when that could drop text, which no column would carry
-    // over, or when its Status or job link may be another cell.
+    // over, when its Status may be another cell, or when it may have a job link that
+    // is read as part of the note.
     if (cluster.length > 1) {
       for (const row of cluster.filter(r => !rowCells(r))) {
         console.warn(`⚠️  Not merging #${row.num}: it ${EXTRA_CELL_NOTICE}`);

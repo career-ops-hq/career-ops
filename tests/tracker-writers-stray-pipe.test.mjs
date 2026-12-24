@@ -194,6 +194,14 @@ describe('the other tracker writers on a row whose note holds a pipe', () => {
     assert.deepEqual(run('dedup-tracker.mjs', [], SHIPPED, lines).rows, lines);
   });
 
+  test('dedup-tracker still merges a row with one link in the note and one behind it', () => {
+    const { rows } = run('dedup-tracker.mjs', [], SHIPPED, [
+      `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | see|https://acme.test/faq | ${JOB} |`,
+      `| 8 | 2026-12-02 | Acme | Engineer | 4.4/5 | Evaluated | ❌ | — | later | ${JOB} |`,
+    ]);
+    assert.deepEqual(rows, [`| 8 | 2026-12-02 | Acme | Engineer | 4.4/5 | Evaluated | ❌ | — | later; see | https://acme.test/faq | ${JOB} |`]);
+  });
+
   test('dedup-tracker merges a row whose split note loses nothing', () => {
     const { rows } = run('dedup-tracker.mjs', [], SHIPPED, [
       `| 7 | 2026-12-01 | Acme | Engineer | 4/5 | Evaluated | ❌ | — | early | ${JOB} |`,
@@ -275,6 +283,12 @@ describe('a tracker writer leaves a cell alone that may be another one', () => {
       assert.equal(log, '');
       assert.match(out, NOTICE);
     }
+  });
+
+  test('when both cells are empty, where no reader would find the value', () => {
+    const row = '| 7 | 2026-12-01 | Acme | Engineer | 4/5 | ❌ | — | early | — | |';
+    assert.deepEqual(run('normalize-statuses.mjs', [], STATUS_LAST, [row]).rows, [row]);
+    assert.deepEqual(run('set-status.mjs', ['--row', '7', 'Applied'], STATUS_LAST, [row], { status: 3 }).rows, [row]);
   });
 
   test('when one odd value makes the wrong reading look right', () => {
