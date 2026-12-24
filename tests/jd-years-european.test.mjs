@@ -41,6 +41,10 @@ const STATED = [
   ['5 Jahre Berufserfahrung sind erforderlich.', '5+'],
   ["5 ans d'expérience, diplôme non exigé", '5+'],
   ["Vous avez 5 ans d'expérience", '5+'],
+  ["5 ans d'expérience requis mais diplôme non exigé", '5+'],
+  ["Treize ans d'expérience.", '13+'], ["Seize ans d'expérience", '16+'], ["Vingt ans d'expérience", '20+'],
+  ['Elf Jahre Berufserfahrung.', '11+'], ['Zwanzig Jahre Berufserfahrung', '20+'],
+  ['Trece años de experiencia.', '13+'], ['Dieciséis años de experiencia', '16+'],
   ["Notre équipe recherche un comptable avec 5 ans d'expérience", '5+'],
   ["Pour rejoindre l'équipe, vous avez 5 ans d'expérience", '5+'],
   ["Management d'équipe : minimum 5 ans d'expérience", '5+'],
@@ -63,6 +67,8 @@ const NOT_READ = [
   '5 Jahre Berufserfahrung sind nicht erforderlich.', '5 Jahre Berufserfahrung, aber nicht zwingend erforderlich', "5 ans d'expérience ne sont pas exigés", '5 años de experiencia no son necesarios',
   "Vous rejoignez une équipe d'experts avec 10 ans d'expérience.", "Vous rejoignez une entreprise qui a 15 ans d'expérience.", 'Sie arbeiten in einem Team mit 10 Jahren Erfahrung.',
   "Avec 15 ans d'expérience, nous vous accompagnons.", "Avec 15 ans d'expérience, Acme vous accompagne.", 'Mit 15 Jahren Erfahrung bieten wir Ihnen Sicherheit.',
+  "Vingt et un ans d'expérience", "Vingt ans et une expérience solide", 'Veintidós años de experiencia', 'Einundzwanzig Jahre Berufserfahrung',
+  'Une expérience acquise au cours des 5 années précédentes est requise.', "5 ans d'expérience souhaités mais non exigés",
   "Vingt-cinq ans d'expérience", 'Treinta y cinco años de experiencia',
   "6 mois à 1 an d'expérience", "Bac +5 ans d'expérience",
   'Seit über 15 Jahren entwickeln wir Software', 'Mit 15 Jahren Erfahrung ist Acme Marktführer.', 'Wir haben 15 Jahre Erfahrung', 'Unser Team hat 12 Jahre Erfahrung',
@@ -104,4 +110,16 @@ test('a section the parser does not know shows its bar but never drops', () => {
 
 test('a clear bar out of reach is out', () => {
   assert.equal(classifyYears(parseYearsRequirement('Mindestens 8 Jahre Berufserfahrung'), { years: 2, stretchYears: 1 }), 'out');
+});
+
+test('"Qualifications souhaitées" is a preferred heading', () => {
+  const read = parseYearsRequirement("Qualifications souhaitées :\n- 5 ans d'expérience");
+  assert.equal(read.confident && read.min >= 5, false, JSON.stringify(read));
+});
+
+test('an alternative on the next line keeps the bar from dropping a job', () => {
+  for (const text of ["5 ans d'expérience\nOu diplôme équivalent", '5 Jahre Berufserfahrung\noder ein gleichwertiger Abschluss', '5 años de experiencia\nO título equivalente']) {
+    assert.equal(parseYearsRequirement(text).confident, false, text);
+  }
+  assert.equal(parseYearsRequirement("5 ans d'expérience\nAnglais courant").confident, true);
 });
