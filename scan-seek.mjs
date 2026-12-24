@@ -390,7 +390,7 @@ export function parseSeekPage(html, site = SEEK_SITES.nz) {
       teaser: decodeHtml(j.teaser ?? ''),
       workTypes: toArray(j.workTypes).map(String),
       ...seekWorkArrangement(j),
-      postedAt: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+      postedAt: /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00Z`) : '',
       source: `seek-${site.label.toLowerCase()}`,
     });
   }
