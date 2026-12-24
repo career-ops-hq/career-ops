@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { formatRunCostEstimate } from "@/lib/run-cost-estimate.mjs";
 import { EvaluationOptions } from "@/components/evaluation-options";
 import { useT } from "@/components/i18n-provider";
+import { inboxName } from "@/lib/inbox-name.mjs";
 
 export type ShortItem = { url: string; company: string; role: string };
 
@@ -58,22 +59,25 @@ export function ShortlistTray({
           {/* expandable saved-items list */}
           {open && (
             <ul className="max-h-64 divide-y divide-border overflow-y-auto px-3 py-1">
-              {items.map((it) => (
+              {items.map((it) => {
+                const name = inboxName(it);
+                return (
                 <li key={it.url} className="flex items-center gap-2.5 py-2">
                   <CompanyLogo name={it.company} size={18} />
                   <span className="min-w-0 flex-1 truncate text-sm">
-                    <span className="font-medium">{it.company}</span> <span className="text-muted">· {it.role}</span>
+                    <span className="font-medium">{name.company}</span>{name.role ? <> <span className="text-muted">· {name.role}</span></> : null}
                   </span>
                   <button
                     type="button"
                     onClick={() => onRemove(it.url)}
-                    aria-label={t("Remove {company}", { company: it.company })}
+                    aria-label={t("Remove {company}", { company: name.company })}
                     className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
                   >
                     <X className="size-4" />
                   </button>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
 
