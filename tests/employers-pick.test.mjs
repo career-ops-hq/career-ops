@@ -11,9 +11,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { setTimeout } from 'node:timers/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadYaml } from '../lib/yaml-document.mjs';
+import { withPipelineLock } from '../pipeline-lock.mjs';
 import { run, nameMatches, parseArgs, backupStamp, EXCLUDED_ATS, USAGE } from '../employers-pick.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../employers-pick.mjs', import.meta.url));
@@ -241,6 +243,66 @@ test('--write through a linked portals.yml changes the file it leads to and keep
     assert.ok(r.stdout.includes(bak), r.stdout);
     assert.deepEqual(readdirSync(fx.dir).sort(), ['boards', 'portals.yml', 'second-link.yml'], 'nothing new beside the link');
   } finally { fx.done(); rmSync(shared, { recursive: true, force: true }); }
+});
+
+test('a link that changes while the command waits: the lock and the write are both for the file it led to', async (t) => {
+  const fx = fixture({ portals: null });
+  try {
+    const first = join(fx.dir, 'first.yml');
+    const second = join(fx.dir, 'second.yml');
+    for (const f of [first, second]) writeFileSync(f, PORTALS);
+    if (!linkPortals(t, first, fx.portalsPath)) return;
+    let going;
+    await withPipelineLock(first, async () => {
+      going = fx.go('acme', '--write');
+      rmSync(fx.portalsPath);
+      symlinkSync(second, fx.portalsPath, 'file');
+      // Time for a command that does not wait for this lock to finish its write.
+      await setTimeout(500);
+      assert.equal(readFileSync(first, 'utf8'), PORTALS, 'it waits for the lock on the first file');
+      writeFileSync(first, `${PORTALS}# Added by the lock holder.\n`);
+    });
+    const r = await going;
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(readFileSync(first, 'utf8'), /- name: Acme Robotics/);
+    assert.match(readFileSync(first, 'utf8'), /# Added by the lock holder\./);
+    assert.equal(readFileSync(second, 'utf8'), PORTALS);
+  } finally { fx.done(); }
+});
+
+// Windows drops the ".." before it follows a link, so both spellings name one file there.
+test('a path with ".." after a linked folder: the file the system opens is changed, not the one the text names', { skip: process.platform === 'win32' }, async () => {
+  const fx = fixture();
+  try {
+    mkdirSync(join(fx.dir, 'shared', 'child'), { recursive: true });
+    const opened = join(fx.dir, 'shared', 'portals.yml');
+    writeFileSync(opened, PORTALS);
+    symlinkSync(join(fx.dir, 'shared', 'child'), join(fx.dir, 'linked'));
+    const r = await run(['acme', '--write'], { ...fx.deps, portalsPath: `${fx.dir}/linked/../portals.yml` });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(readFileSync(opened, 'utf8'), /- name: Acme Robotics/);
+    assert.equal(readFileSync(fx.portalsPath, 'utf8'), PORTALS);
+  } finally { fx.done(); }
+});
+
+const modeDenies = process.platform !== 'win32' && process.getuid?.() !== 0;
+test('--write refuses a read-only file, linked or not, and leaves no copy', { skip: !modeDenies && 'mode bits do not deny the write here' }, async () => {
+  for (const linked of [true, false]) {
+    const fx = fixture({ portals: null });
+    try {
+      const file = linked ? join(fx.dir, 'real.yml') : fx.portalsPath;
+      writeFileSync(file, PORTALS);
+      if (linked) symlinkSync(file, fx.portalsPath);
+      chmodSync(file, 0o444);
+      const before = readdirSync(fx.dir);
+      const r = await fx.go('acme', '--write');
+      assert.equal(r.code, 1);
+      assert.equal(r.stdout, '');
+      assert.match(r.stderr, /is not writable, so nothing was added/);
+      assert.equal(readFileSync(file, 'utf8'), PORTALS);
+      assert.deepEqual(readdirSync(fx.dir), before);
+    } finally { fx.done(); }
+  }
 });
 
 test('a portals.yml that links to a missing file is an error, and nothing is created', async (t) => {

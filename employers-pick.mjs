@@ -20,7 +20,7 @@
  * through: the link stays. Before replacing the file it leaves a copy next to
  * it (portals.yml.bak-<time>, or the linked file's own name).
  */
-import { constants as fsConstants, copyFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { accessSync, constants as fsConstants, copyFileSync, existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -29,7 +29,7 @@ import { asciiFold } from './lib/ascii-fold.mjs';
 import { buildBoardUrl, OWN_DOMAIN_ATS } from './lib/ats-board-url.mjs';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { userFileWriteTarget, writeFileAtomic } from './tracker-utils.mjs';
+import { replaceUserFile } from './tracker-utils.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { normalizeWebsite } from './seeds/employers-import.mjs';
 import { readBoard } from './employers-gap.mjs';
@@ -317,15 +317,18 @@ export async function run(args, deps = {}) {
     return { code: 1, stdout: '', stderr: `Error: portals.yml not found at ${portalsPath}. Run onboarding first: it creates portals.yml, then pick boards into it.\n` };
   }
 
+  // With --write, the file a linked portals.yml leads to, looked up once: the
+  // lock, the read, the copy and the write are all for that file, also when the
+  // link changes meanwhile. `.native` follows a linked folder before a "..", as
+  // opening the file does.
+  const target = write ? realpathSync.native(portalsPath) : portalsPath;
+
   const { loadProviders, resolveProvider } = await import('./providers/_registry.mjs');
   const providers = await loadProviders(deps.providersDir ?? join(HERE, 'providers'));
   const blacklist = loadBlacklist(blacklistPath);
 
   /** @returns {{result?: ReturnType<typeof plan>, error?: string, written: boolean, refused: boolean, backup: string|null, pending: string}} */
   const step = () => {
-    // Resolved once, under the lock: the read, the copy and the write are all
-    // for the file a linked portals.yml leads to, and the link is never replaced.
-    const target = userFileWriteTarget(portalsPath);
     const text = readFileSync(target, 'utf8');
     let doc;
     try { doc = text.trim() ? loadYaml(text) : {}; } catch (e) {
@@ -338,15 +341,18 @@ export async function run(args, deps = {}) {
     const before = Array.isArray(doc?.tracked_companies) ? doc.tracked_companies.length : 0;
     const next = insertIntoTrackedCompanies(text, snippets);
     if (!splicedCorrectly(next, before + result.fresh.length)) return { result, written: false, refused: false, backup: null, pending: snippets.join('') };
+    try { accessSync(target, fsConstants.W_OK); } catch {
+      return { error: `${target} is not writable, so nothing was added. Make it writable, then run again.`, written: false, refused: false, backup: null, pending: '' };
+    }
     let backup = null;
     if (text.length) {
       backup = `${target}.bak-${backupStamp(now())}`;
       copyFileSync(target, backup, fsConstants.COPYFILE_EXCL);
     }
-    writeFileAtomic(target, next);
+    replaceUserFile(target, next);
     return { result, written: true, refused: false, backup, pending: '' };
   };
-  const res = write ? await withPipelineLock(portalsPath, step) : step();
+  const res = write ? await withPipelineLock(target, step) : step();
   if (res.error || !res.result) return { code: 1, stdout: '', stderr: `Error: ${res.error}\n` };
   const r = res.result;
   const termsAts = Object.keys(r.termsByAts).sort();
