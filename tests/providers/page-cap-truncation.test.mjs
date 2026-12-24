@@ -117,6 +117,16 @@ try {
     else fail(`tkms last page flagged = ${JSON.stringify(boardTruncation(jobs))}`);
   }
   {
+    // Exactly MAX_JOBS postings on the real last page: the row loop stops on
+    // the job cap, but nextPage is null, so nothing was left unread.
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ data: { id: String(i + 1), title: `Engineer ${i + 1}` } }));
+    const entry = { name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en', tkms: { subclient: 'tkms', locale: 'en' }, max_pages: 3 };
+    const ctx = { fetchJson: async () => ({ jobs: rows, nextPage: null, totalHits: 1000 }) };
+    const jobs = await tkms.fetch(entry, ctx);
+    if (jobs.length === 1000 && boardTruncation(jobs) === null) pass('tkms does not flag a 1,000-posting board that ends on its last page');
+    else fail(`tkms exactly-at-cap board: ${jobs.length} jobs, ${JSON.stringify(boardTruncation(jobs))}`);
+  }
+  {
     const entry = { name: 'TKMS', api: 'https://jobs.tkmsgroup.com/en', tkms: { subclient: 'tkms', locale: 'en' } };
     const ctx = { fetchJson: async () => ({ jobs: [{ data: { id: '1', title: 'Engineer' } }], nextPage: 1, totalHits: 330 }), maxPages: 1 };
     const jobs = await tkms.fetch(entry, ctx);

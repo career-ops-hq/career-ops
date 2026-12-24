@@ -193,8 +193,11 @@ export default {
         if (jobs.length >= MAX_JOBS) break;
       }
       if (fresh === 0) { atCap = false; break; } // server looped / ignored page
-      if (jobs.length >= MAX_JOBS) break;
+      // The page just read says whether another one follows. Asked before the
+      // job cap, so a board with exactly MAX_JOBS postings ends here as a
+      // complete read instead of being marked job-cap.
       if (nextPage === null) { atCap = false; break; } // last page
+      if (jobs.length >= MAX_JOBS) break;
     }
     // A probe (verify-portals passes maxPages) reads one page on purpose.
     if (atCap && !(Number(ctx?.maxPages) > 0)) {
