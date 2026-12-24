@@ -216,14 +216,17 @@ const KEPT_STATUSES = new Set(["Responded", "Assessment", "Interview", "Offer", 
 /**
  * Add the kit's marker to its row, and mark the row Applied unless it is
  * already past that stage or closed: saving a kit must not take it back.
+ * `finishing` is for a row an earlier save of this kit may have marked before it
+ * was cut off: set-status then adds the history line and follow-up it lacks.
  */
-async function markKitRow(row: TrackerRow, marker: string, day: string) {
+async function markKitRow(row: TrackerRow, marker: string, day: string, finishing = false) {
   const { stripStatusDecoration } = await loadTrackerParse();
   const kept = KEPT_STATUSES.has(canonicalizeStatus(stripStatusDecoration(row.status)) ?? "");
   return runSetStatus([
     "--row",
     String(row.number),
     ...(kept ? ["--keep-status"] : ["Applied", "--on", day, "--source", "web", "--detach-jd-archive"]),
+    ...(finishing && !kept ? ["--repair-status-log", "--repair-followup"] : []),
     // The row was read without the tracker lock: refuse if another row has its
     // number now, or if one of its cells or its status has changed.
     "--expect-row",
@@ -389,6 +392,10 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
   }
   let selected = await findRow();
   if (!selected && additionsError) throw additionsError;
+  // An unsaved kit whose marker is already on the row: an earlier save was cut
+  // off. Without the marker the user may have set Applied, and may have removed
+  // the follow-up, so nothing is added there.
+  const finishing = !kit.appliedAt && !!selected && hasKitMarker(selected.notes, kit.id);
   if (!selected && waiting.length) {
     // Finish the save that was cut short. A second report and addition would
     // merge as a re-evaluation of the first. An addition the merge refuses
@@ -423,7 +430,7 @@ export async function syncKitToTracker(kit: any, kitFile?: string) {
       .filter((field: { reportNumber: unknown }) => field.reportNumber != null).at(-1)?.link || "";
     const reportLink = waiting.find(({ link }) => report.includes(link))?.link ?? report;
 
-    const statusRes = await markKitRow(selected, marker, day);
+    const statusRes = await markKitRow(selected, marker, day, finishing);
     if (statusRes.code !== 0) {
       throw new Error(`Status update failed for row #${rowNum}: ${statusRes.stderr || statusRes.stdout}`);
     }

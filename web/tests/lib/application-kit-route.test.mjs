@@ -1097,6 +1097,71 @@ test("the first of several stopped saves gives the applied date, also on a row a
   });
 });
 
+const LEDGER_HEADER = "num\tdate\tfrom\tto\tsource\tnote\n";
+const FIRST_MOVE = "1\t2026-02-03\tEvaluated\tApplied\tweb\t\n";
+for (const [stopped, ledger, pin] of [
+  ["the history line", null, null],
+  ["the follow-up", FIRST_MOVE, null],
+  ["the kit was stored", FIRST_MOVE, "- next #1 2026-02-10 (set 2026-02-03)\n"],
+]) {
+  test(`a save cut off before ${stopped} is finished with nothing missing or doubled`, async () => {
+    const kit = { ...initialKit, id: "kit-cut", company: "Retry Co", matchScore: 4 };
+    await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, trackerPath }) => {
+      execFileSync(process.execPath, [join(repoRoot, "merge-tracker.mjs")], { env: process.env });
+      const tracker = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, tracker.replace("| Evaluated |", "| Applied |"));
+      if (ledger) await writeFile(join(altRoot, "data", "status-log.tsv"), LEDGER_HEADER + ledger);
+      if (pin) await writeFile(join(altRoot, "data", "follow-ups.md"), pin);
+      const saved = await saveLate(altRoot, kit);
+      assert.equal(saved.status, 200);
+      assert.equal(saved.applied, "2026-02-03");
+      assert.deepEqual(saved.ledger, ["2026-02-03"]);
+      assert.deepEqual(saved.followups.match(/next #1 \S+/g), ["next #1 2026-02-10"]);
+
+      // Once the kit is saved, a follow-up the user removes stays removed.
+      await writeFile(join(altRoot, "data", "follow-ups.md"), "");
+      const again = await patch({ id: kit.id, coverLetter: "Edited." });
+      assert.equal(again.status, 200);
+      assert.equal(await readFile(join(altRoot, "data", "follow-ups.md"), "utf8"), "");
+    });
+  });
+}
+
+test("a cut-off save is finished on a row that has moved to Interview since", async () => {
+  const kit = { ...initialKit, id: "kit-cut-stage", company: "Retry Co", matchScore: 4 };
+  await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, trackerPath, rows }) => {
+    execFileSync(process.execPath, [join(repoRoot, "merge-tracker.mjs")], { env: process.env });
+    const tracker = await readFile(trackerPath, "utf8");
+    await writeFile(trackerPath, tracker.replace("| Evaluated |", "| Interview |"));
+    const saved = await saveLate(altRoot, kit);
+    assert.equal(saved.status, 200);
+    assert.match((await rows())[0], /\| Interview \|/);
+    assert.deepEqual(saved.ledger, []);
+    assert.doesNotMatch(saved.followups, /next #/);
+  });
+});
+
+for (const [name, title, waiting] of [
+  ["its own", "Engineer", false],
+  ["a similar-title", "Customer Success Manager (Remote)", true],
+]) {
+  test(`a first save adds no history or follow-up when the user had set ${name} row to Applied`, async () => {
+    const kit = { ...initialKit, id: "kit-own", company: "Retry Co", role: waiting ? "Customer Success Manager" : "Engineer", matchScore: 4 };
+    await withInterruptedSave({ ...kit, appliedAt: "2026-02-03" }, async ({ altRoot, additionsDir, trackerPath, rows }) => {
+      if (!waiting) await rm(additionsDir, { recursive: true });
+      const header = await readFile(trackerPath, "utf8");
+      await writeFile(trackerPath, `${header}| 7 | 2026-01-05 | Retry Co | ${title} | 4/5 | Applied | ❌ | — | Mine |\n`);
+      const saved = await saveLate(altRoot, kit);
+      assert.equal(saved.status, 200);
+      const [row, ...others] = await rows();
+      assert.equal(others.length, 0);
+      assert.match(row, /^\| 7 \|.*\| Applied \|.*Application kit: kit-own/);
+      assert.deepEqual(saved.ledger, []);
+      assert.doesNotMatch(saved.followups, /next #/);
+    });
+  });
+}
+
 test("a kit uses today when nothing tells the day of its first click", async () => {
   const kit = { ...initialKit, id: "kit-today", company: "Retry Co", matchScore: 4 };
   for (const [name, addition] of [
