@@ -40,6 +40,7 @@ const readAll = (subject, text) => {
 };
 
 const CALLED_OFF = [
+  ['a slot that may open', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. If a slot opens on ${later} at 10:00, we will let you know.`],
   ['passive', 'Invitation to interview', `Your interview scheduled for ${day} at 14:00 has been cancelled.`],
   ['American spelling', 'Your interview with Acme', `Your interview on ${day} at 14:00 was canceled.`],
   ['active', 'Re: Invitation to interview', `We have to cancel your interview on ${day} at 14:00. The position is on hold.`],
@@ -69,6 +70,9 @@ for (const [name, subject, text] of CALLED_OFF) {
 }
 
 const STILL_ON = [
+  ['another meeting cancelled', 'Invitation to interview', `Your interview on ${day} at 14:00 is confirmed, but our internal planning meeting was cancelled.`],
+  ['"has to be", on a condition', 'Your interview with Acme', `Your interview on ${day} at 14:00 has to be cancelled, if you cannot make it.`],
+  ['"we have to", on a condition', 'Invitation to interview', `Your interview is on ${day} at 14:00. We have to cancel your interview, if you cannot make it.`],
   ['not cancelled', 'Your interview with Acme', `Your interview on ${day} at 14:00 has not been cancelled.`],
   ['how to cancel', 'Invitation to interview', `Your interview is on ${day} at 14:00. If you need to cancel your interview, let us know.`],
   ['a cancellation that did not happen yet', 'Invitation to interview', `Your interview is on ${day} at 14:00. If your interview is cancelled, we will call you.`],
@@ -127,4 +131,23 @@ test('--apply leaves the tracker alone on a cancellation', () => {
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test('another interview offered before the cancellation still invites', () => {
+  const text = 'We would like to invite you to an interview with another team, but your interview with sales was cancelled.';
+  assert.equal(inviteEvidence({ subject: 'Invitation to interview', text, from }).invite, true);
+});
+
+test('a new time on the line after its label still invites', () => {
+  const text = `Your interview on ${day} at 14:00 was cancelled.\nThe new time is:\n${later} at 10:00.`;
+  const evidence = inviteEvidence({ subject: 'Invitation to interview', text, from });
+  assert.equal(evidence.invite, true, evidence.reasons.join('; '));
+  assert.equal(evidence.when.slice(0, 10), later.split('.').reverse().join('-'));
+});
+
+test('a new booking link after the old one still invites, and is the one returned', () => {
+  const text = 'Your interview was cancelled.\nOld link: https://calendly.com/acme/old\nUse this new booking link: https://calendly.com/acme/new';
+  const evidence = inviteEvidence({ subject: 'Invitation to interview', text, from });
+  assert.equal(evidence.invite, true, evidence.reasons.join('; '));
+  assert.equal(evidence.bookingLink, 'https://calendly.com/acme/new');
 });
