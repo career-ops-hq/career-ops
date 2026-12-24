@@ -123,3 +123,16 @@ test('lister: an explicit provider reads a board its URL does not identify', asy
   assert.ok(requested.length > 0);
   assert.ok(requested.every((u) => new URL(u).origin === BRANDED));
 });
+
+test('confirm: the same title on a second board is reported, not dropped', async () => {
+  const { r } = await confirm({ [REG]: pm(REG), [GUESS]: pm(GUESS) });
+  assert.equal(r.employerUrl, `${REG}/p/1`);
+  assert.deepEqual(r.alternates, [{ title: 'Product Manager', url: `${GUESS}/p/1`, board: GUESS }]);
+  assert.match(r.evidence, /also/);
+});
+
+test('confirm: one board listing the role per location has no alternates', async () => {
+  const twice = [...pm(REG), { title: 'Product Manager', url: `${REG}/p/3` }];
+  const { r } = await confirm({ [REG]: twice, [GUESS]: other(GUESS) });
+  assert.deepEqual(r.alternates, []);
+});

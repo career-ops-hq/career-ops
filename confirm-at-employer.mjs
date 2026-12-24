@@ -24,7 +24,8 @@
  *        title (token Dice ≥ 0.8) when both have three words or more, or the
  *        only board title that contains ours or is contained in it (three
  *        content words or more) → `found` with `match` saying which; a board
- *        title match is a candidate the agent compares with the listing;
+ *        title match is a candidate the agent compares with the listing, and
+ *        `alternates` holds the same title found on other boards;
  *      - otherwise → `board_without_role` with the three nearest titles, so the
  *        agent decides between "renamed" and "stale" (AGENTS.md step 3).
  *        `complete: false` when a board was read only in part or was found by
@@ -345,7 +346,7 @@ const unknownEmployer = (c) => !c || c === '?' || /^(confidential|undisclosed|un
 /**
  * @param {{url: string, company?: string, title?: string, origin?: string}} posting
  * @param {{listBoard?: Function, checkLiveness?: Function, portalsText?: string, historyText?: string, historyPath?: string, candidates?: Function, registryBoards?: Function}} [deps]
- * @returns {Promise<{verdict: string, match: ''|'origin'|'exact'|'near'|'contained', employerUrl: string, board: string, live: 'open'|'closed'|'unknown', complete: boolean, near: Array<{title: string, url: string}>, evidence: string}>}
+ * @returns {Promise<{verdict: string, match: ''|'origin'|'exact'|'near'|'contained', employerUrl: string, board: string, live: 'open'|'closed'|'unknown', complete: boolean, near: Array<{title: string, url: string}>, alternates: Array<{title: string, url: string, board: string}>, evidence: string}>}
  */
 export async function confirmAtEmployer(posting, deps = {}) {
   const {
@@ -361,7 +362,7 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const title = String(posting?.title || '').trim();
   const origin = String(posting?.origin || '').trim();
   const configuredHosts = configuredBoardHosts(portalsText);
-  const out = (o) => ({ employerUrl: '', board: '', live: 'unknown', match: '', complete: false, near: [], evidence: '', ...o });
+  const out = (o) => ({ employerUrl: '', board: '', live: 'unknown', match: '', complete: false, near: [], alternates: [], evidence: '', ...o });
 
   // 1. Already the employer's posting.
   if (url && !isAggregator(url, configuredHosts)) {
@@ -421,8 +422,16 @@ export async function confirmAtEmployer(posting, deps = {}) {
     : near && words(title) >= 3 && words(near.title) >= 3 ? [near, 'near']
     : contained ? [contained, 'contained'] : [null, ''];
   if (hit) {
-    return out({ verdict: 'found', match, employerUrl: hit.url, board: hit.board, live: 'open',
-      evidence: `"${hit.title}" is listed on ${hit.board} today (${match} title match): compare it with the listing before treating it as the same role` });
+    // Another board can carry the same title (a namesake employer, another requisition), and board
+    // order alone picked `hit`: give the first such posting of every other board to compare too.
+    const alternates = [];
+    for (const j of jobs) {
+      if (j.board === hit.board || alternates.some((a) => a.board === j.board)) continue;
+      if (match === 'exact' ? j.s === 1 : key(j) === key(hit)) alternates.push({ title: j.title, url: j.url, board: j.board });
+    }
+    const also = alternates.length ? `; the title is also listed on ${alternates.map((a) => a.board).join(', ')}` : '';
+    return out({ verdict: 'found', match, employerUrl: hit.url, board: hit.board, live: 'open', alternates,
+      evidence: `"${hit.title}" is listed on ${hit.board} today (${match} title match): compare it with the listing before treating it as the same role${also}` });
   }
   const nearest = [];
   for (const j of jobs) if (nearest.length < 3 && !nearest.some((n) => n.title === j.title)) nearest.push({ title: j.title, url: j.url });
@@ -461,6 +470,7 @@ async function main(argv) {
   console.log(`live:     ${r.live}`);
   if (r.verdict === 'board_without_role') console.log(`complete: ${r.complete}`);
   for (const n of r.near) console.log(`nearest:  ${n.title} — ${n.url}`);
+  for (const a of r.alternates) console.log(`also:     ${a.title} — ${a.url}`);
   console.log(`evidence: ${r.evidence}`);
   return 0;
 }
