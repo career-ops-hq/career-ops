@@ -232,7 +232,9 @@ function closeOutputAfterExit(child, stopRequested) {
   child.once?.("exit", () => {
     // After a stop, the process that exited can be a launcher whose CLI is still
     // writing. The run route keeps the tracker locked until "close" for that
-    // case, so leave it to the real one.
+    // case, so leave it to the real one. A stop that comes after
+    // this exit does not count: closing the tab sends one, and a helper outside the
+    // CLI's group would hold the tracker again.
     if (stopRequested()) return;
     const outputs = [child.stdout, child.stderr];
     const end = () => {
@@ -243,6 +245,8 @@ function closeOutputAfterExit(child, stopRequested) {
     let quiet;
     /** @type {ReturnType<typeof setImmediate> | undefined} */
     let last;
+    /** @type {ReturnType<typeof setImmediate> | undefined} */
+    let forced;
     const wait = () => {
       clearTimeout(quiet);
       clearImmediate(last);
@@ -250,13 +254,15 @@ function closeOutputAfterExit(child, stopRequested) {
       // output that arrived while the event loop was busy be read first.
       quiet = setTimeout(() => { last = setImmediate(end); }, CLI_OUTPUT_QUIET_MS);
     };
-    const max = setTimeout(end, CLI_OUTPUT_MAX_MS);
+    // The same extra step, with its own handle: new output must not call this off.
+    const max = setTimeout(() => { forced = setImmediate(end); }, CLI_OUTPUT_MAX_MS);
     for (const output of outputs) output?.on("data", wait);
     wait();
     child.once("close", () => {
       clearTimeout(max);
       clearTimeout(quiet);
       clearImmediate(last);
+      clearImmediate(forced);
     });
   });
 }

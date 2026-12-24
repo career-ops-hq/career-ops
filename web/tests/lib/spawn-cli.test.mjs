@@ -314,8 +314,9 @@ const skipHelpers = process.platform === "win32" ? "needs a helper that outlives
 /**
  * Spawn a stand-in CLI that starts a helper on its own stdout and stderr and runs
  * `then` once the helper is up. The CLI prints the helper's pid first. The helper
- * ends by itself after 15 s, so a failed test cannot leave it behind. By default
- * it leads its own process group, out of reach of a signal to the CLI's group.
+ * ends by itself after 15 s, so a failed test cannot leave it behind. A test that
+ * must not wait for it has a shorter limit. By default it leads its own process
+ * group, out of reach of a signal to the CLI's group.
  */
 function spawnWithHelper(t, { helper = "", then, detached = true }) {
   const helperScript = [
@@ -342,7 +343,7 @@ function spawnWithHelper(t, { helper = "", then, detached = true }) {
   return run;
 }
 
-test("a CLI that exits by itself closes while its helper still holds the output", { timeout: 20_000, skip: skipHelpers }, async (t) => {
+test("a CLI that exits by itself closes while its helper still holds the output", { timeout: 12_000, skip: skipHelpers }, async (t) => {
   // The long last answer checks that nothing written before the exit is lost.
   const run = spawnWithHelper(t, { then: "process.stdout.write('x'.repeat(300000) + 'END', () => process.exit(3));" });
   assert.equal(await run.close, 3, "close must carry the CLI's own exit code");
@@ -350,7 +351,7 @@ test("a CLI that exits by itself closes while its helper still holds the output"
   assert.ok(run.out.endsWith("END"), "the whole answer must be read before the output is closed");
 });
 
-test("a helper that keeps printing cannot hold the run open", { timeout: 20_000, skip: skipHelpers }, async (t) => {
+test("a helper that keeps printing cannot hold the run open", { timeout: 12_000, skip: skipHelpers }, async (t) => {
   const run = spawnWithHelper(t, {
     helper: "setInterval(() => process.stdout.write('.'), 100);",
     then: "process.stdout.write('', () => process.exit(0));",
@@ -372,9 +373,9 @@ test("output that arrives while the server is busy is read before the output is 
     helper: "setTimeout(() => process.stdout.write('LATE'), 200);",
     then: "process.stdout.write('', () => process.exit(0));",
   });
-  // Longer than the quiet wait: its timer is already due when the loop resumes,
+  // Longer than both waits: their timers are already due when the loop resumes,
   // and Node runs due timers before it reads the pipe.
-  run.child.once("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000));
+  run.child.once("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5_500));
   await run.close;
   assert.match(run.out, /LATE/);
 });
@@ -391,6 +392,14 @@ test("a stopped CLI still waits for every process that holds its output", { time
   assert.equal(run.closed, false, "the run must stay open while the helper can still write");
   process.kill(run.helperPid(), "SIGKILL");
   await run.close;
+});
+
+test("a stop after the CLI has exited does not make the run wait for its helper", { timeout: 12_000, skip: skipHelpers }, async (t) => {
+  // Closing the tab stops the run, also when the CLI has just finished.
+  const run = spawnWithHelper(t, { then: "process.stdout.write('', () => process.exit(0));" });
+  run.child.once("exit", () => run.child.kill("SIGTERM"));
+  assert.equal(await run.close, 0);
+  assert.equal(pidAlive(run.helperPid()), true, "the run must not wait for the helper to end");
 });
 
 /**
