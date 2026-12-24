@@ -88,3 +88,33 @@ test("an unscored needs-review row keeps its review link and row-level Skip", { 
   await row.waitFor({ state: "hidden" });
   assert.match(fs.readFileSync(path.join(root, "data/pipeline.md"), "utf8"), /\[x\] https:\/\/example\.com\/fixture-alpha/);
 });
+
+test("x on the last row keeps the cursor row in view", { skip: liveServerSkip("INBOX_KEYS_TEST_URL", "INBOX_KEYS_TEST_ROOT"), timeout: 60_000 }, async (t) => {
+  const origin = new URL(url);
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+  assert.equal(fs.readFileSync(path.join(root, ".inbox-undo-fixture"), "utf8").trim(), "fictional-only");
+  const pipeline = path.join(root, "data/pipeline.md");
+  const original = fs.readFileSync(pipeline, "utf8");
+  const rows = Array.from({ length: 8 }, (_, i) => `- [ ] https://example.com/last-row-${i} | Fixture Row ${i} | Engineer`);
+  fs.writeFileSync(pipeline, `## Pending\n\n${rows.join("\n")}\n`);
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  t.after(async () => { fs.writeFileSync(pipeline, original); await browser.close(); });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 400 } });
+  await page.goto(`${origin.origin}/pipeline`);
+  const items = page.locator("li").filter({ hasText: "Fixture Row" });
+  await items.nth(7).waitFor();
+  await page.locator("h1").first().click();
+  for (let i = 0; i < 8; i++) await page.keyboard.press("j");
+  await page.locator('li.ring-2[data-triage-index="7"]').waitFor();
+  await page.evaluate(() => document.querySelector("h1").scrollIntoView());
+  await page.keyboard.press("x");
+  await items.nth(7).waitFor({ state: "detached" });
+  const cursorRow = page.locator('li.ring-2[data-triage-index="6"]');
+  await cursorRow.waitFor();
+  await page.waitForTimeout(500);
+  const box = await cursorRow.boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= 400, `cursor row is off screen at y=${box.y}`);
+});

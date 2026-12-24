@@ -224,14 +224,16 @@ export function InboxTriage({
   })), sortMode), [filtered, sortMode]);
 
   const anyFacet = within != null || sources.size > 0 || seniorities.size > 0 || locQ.trim() !== "" || kw.trim() !== "";
-  // Keep the batch cap with filters on too: filters sit under the list, so an
-  // uncapped match set pushes what the filter did off screen.
+  // Keep the batch cap with filters on too: an uncapped match set buries
+  // the rows after the list, the LinkedIn paste box included.
   const capped = !showAll;
   const visible = capped ? ordered.slice(0, BATCH) : ordered;
   const hiddenCount = hidden.length;
   const listTopRef = useRef<HTMLDivElement>(null);
   // Set by keyboard navigation only; clamp-driven cursor changes leave it false.
   const scrollToCursor = useRef(false);
+  // Set when x removes the last row: the clamp that follows is the keyboard's own move.
+  const scrollThroughClamp = useRef(false);
 
   useEffect(() => {
     setShowAll(false);
@@ -244,7 +246,8 @@ export function InboxTriage({
   }, [within, sources, seniorities]);
   useEffect(() => {
     // A clamp after filtering must not scroll the page away from the filters.
-    scrollToCursor.current = false;
+    scrollToCursor.current = scrollThroughClamp.current;
+    scrollThroughClamp.current = false;
     setCursor((index) => (visible.length === 0 ? -1 : index < 0 ? index : Math.min(index, visible.length - 1)));
   }, [visible.length]);
   useEffect(() => {
@@ -426,6 +429,8 @@ export function InboxTriage({
       if (command === "skip") {
         current.skip(row.job);
         scrollToCursor.current = true;
+        // Only when the list will shrink. A capped list refills the slot, and no clamp runs.
+        scrollThroughClamp.current = index === current.visible.length - 1 && current.orderedLength === current.visible.length;
         setCursor(cursorAfterRemoval(index, index));
       }
     };
