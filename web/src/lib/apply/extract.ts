@@ -20,12 +20,14 @@ export type ExtractedForm = {
   asked?: Asked[]; // the questions of this read and the ones before it, with their ids
 };
 
-/** A question on the page. `name` is its control's name, and `tag` the field id
- *  the control still has from an earlier read. */
-export type Question = { type: string; label: string; name: string; tag: string };
+/** A question on the page. `name` is its control's name (an upload without one goes
+ *  by its id), `site` the site that asks it, and `tag` the field id the control still
+ *  has from an earlier read. */
+export type Question = { type: string; label: string; name: string; tag: string; site: string };
 /** `lost`: its control asks something else now, or it could be either of two. Its
- *  answer goes nowhere from then on, also when the same words turn up elsewhere. */
-export type Asked = Question & { id: string; lost?: boolean };
+ *  answer goes nowhere from then on, also when the same words turn up elsewhere.
+ *  `file`: the name of the file that a fill put there. */
+export type Asked = Question & { id: string; lost?: boolean; file?: string };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -34,23 +36,26 @@ declare global {
 
 /** Give each question of a read its id. An id belongs to a question, not to a
  *  place on the page: a question in `known`, from earlier reads, keeps its id
- *  only while its name and every word are the same. The one exception is an upload
- *  that is still there: its label can become the name of its file, but not the
- *  words of another upload. Any other question gets an id that was never given
- *  out, also by a read that runs at the same time. Only a first read, without
+ *  only while the same site asks it, and its name and every word are the same. The
+ *  one exception is an upload that is still there and whose label now shows the name
+ *  of the file that a fill put there. Any other question gets an id that was never
+ *  given out, also by a read that runs at the same time. Only a first read, without
  *  `known`, counts from 0. The answer to a question that is not found again is
  *  reported as not filled. */
 export function askedAs(questions: Question[], known: Asked[] | undefined, prefix: string): { ids: string[]; asked: Asked[] } {
-  const same = (a: Question, b: Question) => a.type === b.type && a.name === b.name && a.label === b.label;
-  const showsFile = (a: Question, b: Question) => a.type === "file" && same({ ...a, label: b.label }, b) && !known!.some((k) => k.type === b.type && k.label === b.label);
+  const same = (a: Question, b: Question) => a.type === b.type && a.name === b.name && a.label === b.label && a.site === b.site;
+  const showsFile = (a: Asked, b: Question) => !!a.file && b.label.includes(a.file) && same({ ...a, label: b.label }, b);
   const others = questions.filter((q) => !known?.some((k) => k.id === q.tag));
+  const gone = (known ?? []).filter((k) => !questions.some((q) => q.tag === k.id && same(k, q)));
   const ids = new Map<Question, string>();
   const asked: Asked[] = (known ?? []).map((was) => {
     if (was.lost) return was;
     const tagged = questions.filter((q) => q.tag === was.id);
     const found = tagged.length ? tagged : others.filter((q) => same(was, q));
     if (!found.length) return was;
-    if (found.length > 1 || ids.has(found[0]) || !(same(was, found[0]) || showsFile(was, found[0]))) return { ...was, lost: true };
+    // Two questions had these words and neither has its box now: this could be either's.
+    const either = !tagged.length && gone.filter((k) => same(k, was)).length > 1;
+    if (found.length > 1 || either || !(same(was, found[0]) || showsFile(was, found[0]))) return { ...was, lost: true };
     ids.set(found[0], was.id);
     return was;
   });
@@ -417,7 +422,7 @@ export async function extractForm(ctx: Page | Frame, { tag = true, known }: { ta
     const questions = fields.map(({ words, ...f }) => {
       // A radio without a name attribute has no group, so no control either.
       const el = tags.find((t) => t.fid === f.id)?.el as HTMLInputElement | undefined;
-      return { type: String(f.type), label: normalize(words as string), name: el?.name || "", tag: el?.getAttribute("data-co-field") || "" };
+      return { type: String(f.type), label: normalize(words as string), name: el?.name || (f.type === "file" && el?.id) || "", tag: el?.getAttribute("data-co-field") || "", site: location.origin };
     });
     return { title: document.title, fields, questions, tags: tags.map(({ fid, option, consent }) => ({ fid, option, consent })) };
   }, tag);

@@ -483,7 +483,8 @@ export function getSession(id: string): Session | undefined {
 /** Put the ids of these fields on the controls that ask their questions now. The
  *  page may have changed since they were read: reloaded, a question more, or
  *  another question in the same box. A field whose question is gone finds no
- *  control, and is reported as not filled. */
+ *  control, and is reported as not filled. Check refusedDestination after this:
+ *  it can put an id on a page that was not there before. */
 export async function restoreTags(id: string, fields: ApplyField[]): Promise<void> {
   const s = SESSIONS.get(id);
   if (!s) return;
@@ -569,7 +570,6 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   if (!looksLikeApplicationForm(form)) return null;
   s.frame = frame;
   s.fields = form.fields;
-  await restoreTags(id, s.fields);
   if (form.title) s.title = form.title;
   const issues: ApplyIssue[] = [{ level: "info", code: "ai-navigated", message: "AI navigated to reach this application form on your machine — review the fields before submitting." }];
   if (aiInterpreted) issues.push({ level: "info", code: "ai-interpreted", message: "AI also read the fields live (uncommon layout) — give them an extra check." });
@@ -659,6 +659,9 @@ export async function fillSession(
       try {
         await s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
         ok = true;
+        // The label may now become this name (askedAs).
+        const { asked = [], agentAsked = [] } = SESSIONS.get(s.id) ?? {};
+        for (const q of [...asked, ...agentAsked]) if (q.id === meta.id) q.file = cvUploadName || path.basename(cvPath);
       } catch {
         // A replaced/missing resume control does not identify another upload.
         // The first file input may be a cover letter or portfolio: leave it for

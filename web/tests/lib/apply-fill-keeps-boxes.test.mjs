@@ -40,7 +40,7 @@ writeFileSync(join(bin, "claude.ps1"), '& "node$exe" "$basedir/claude.cjs" $args
 process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 
 const { setHostResolver } = await import("../../../liveness-browser.mjs");
-const { openSession, closeSession, finalizeDrivenSession, getSession } = await import("../../src/lib/apply/session.ts");
+const { openSession, closeSession, fillSession, finalizeDrivenSession, getSession, refusedDestination, restoreTags } = await import("../../src/lib/apply/session.ts");
 const { POST } = await import("../../src/app/api/apply/fill/route.ts");
 
 const text = (name, label) => `<p><input name="${name}" aria-label="${label}"></p>`;
@@ -52,6 +52,8 @@ const SHIFT = `<p>${["Day", "Night"].map((v) => `<label><input type="radio" name
 const TRAVEL = `<p><select name="travel" aria-label="Travel"><option>No</option><option>Yes</option></select></p><p id="more"></p>
   <script>document.forms[0].travel.onchange = () => { more.innerHTML ||= '<input name="far" aria-label="How far">'; };</script>`;
 const ANSWERS = { "Full name": "Jane Doe", City: "Springfield" };
+const PDF = join(root, "jane-doe.pdf");
+writeFileSync(PDF, "%PDF-1.4 made up");
 
 describe("a fill puts each answer in the box it was given for", () => {
   let browser;
@@ -232,12 +234,17 @@ describe("a fill puts each answer in the box it was given for", () => {
     const go = join(root, "go");
     process.env.TEST_CLI_WAITS = root;
     const reads = [finalizeDrivenSession(s.id, "claude")];
-    while (!existsSync(asked)) await s.page.waitForTimeout(20);
-    await s.page.evaluate(() => { document.forms[0].box1.placeholder = "Type your employer"; });
-    delete process.env.TEST_CLI_WAITS;
-    reads.push(finalizeDrivenSession(s.id, "claude"));
-    await reads[1];
-    writeFileSync(go, "");
+    try {
+      for (let left = 1500; !existsSync(asked) && left > 0; left--) await s.page.waitForTimeout(20);
+      assert.ok(existsSync(asked), "the CLI did not start");
+      await s.page.evaluate(() => { document.forms[0].box1.placeholder = "Type your employer"; });
+      delete process.env.TEST_CLI_WAITS;
+      reads.push(finalizeDrivenSession(s.id, "claude"));
+      await reads[1];
+    } finally {
+      delete process.env.TEST_CLI_WAITS;
+      writeFileSync(go, "");
+    }
     const [first, second] = await Promise.all(reads);
     const [city, employer] = [first, second].map((r) => r.fields[1]);
     assert.deepEqual([city.label, employer.label], ["Type your city", "Type your employer"]);
@@ -262,6 +269,32 @@ describe("a fill puts each answer in the box it was given for", () => {
     const result = await s.fill(ANSWERS, fields);
     assert.ok(result.unsupported, JSON.stringify(result));
     assert.equal(getSession(s.id), undefined);
+  });
+
+  browserTest("a form that moved to another site", async (t) => {
+    for (const ai of [true, false]) {
+      const s = await open(t, SEARCH + NAME + CITY, { ai });
+      await s.page.goto("https://careers.other.test/form");
+      const result = await s.fill(ANSWERS);
+      assert.deepEqual(await s.values(), { search: "", name: "", city: "" }, `ai: ${ai}`);
+      assert.match(unread(result), /Full name, City/);
+    }
+  });
+
+  browserTest("a page that moved to a site that is never filled, right after the AI helper's form was checked", async (t) => {
+    const s = await open(t, NAME + text("mail", "Email") + '<p><label>Resume <input type="file" name="resume"></label></p>');
+    // Greenhouse's list of questions is fetched between that check and the upload.
+    getSession(s.id).url = "https://boards.greenhouse.io/acme/jobs/1";
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => {
+      await s.page.goto("https://acme.wd1.myworkdayjobs.com/form");
+      return new Response("", { status: 404 });
+    };
+    const { fields } = await finalizeDrivenSession(s.id).finally(() => { globalThis.fetch = real; });
+    const { steps } = await fillSession(s.id, {}, fields, PDF);
+    assert.equal(new URL(s.page.url()).host, "acme.wd1.myworkdayjobs.com");
+    assert.equal(await s.page.evaluate(() => document.forms[0].resume.files.length), 0);
+    assert.deepEqual(steps.map((step) => step.ok), [false]);
   });
 
   browserTest("a second entry with the same words, once the first one counts down", async (t) => {
@@ -344,34 +377,75 @@ describe("a fill puts each answer in the box it was given for", () => {
     assert.match(unread(result), /Full name/);
   });
 
-  browserTest("a second upload with the same words, once the first one shows its file", async (t) => {
-    const upload = '<p><label><span>Attach</span><input type="file" name="file"></label></p>';
-    const s = await open(t, NAME + upload + '<div id="more"></div>');
-    const { id } = s.fields.find((f) => f.type === "file");
-    await s.page.evaluate((more) => {
-      document.querySelector("span").textContent = "jane-doe.pdf";
-      document.querySelector("#more").innerHTML = more;
-    }, upload);
-    await s.fill({ "Full name": "Jane Doe" });
-    const tags = await s.page.locator("[type=file]").evaluateAll((els) => els.map((el) => el.getAttribute("data-co-field")));
-    assert.equal(tags[0], id);
-    assert.notEqual(tags[1], id);
+  browserTest("two boxes with the same words, once one is gone and the other is drawn again", async (t) => {
+    const job = text("job[]", "Employer");
+    const s = await open(t, NAME + job + job + CITY);
+    const [name, one, two, city] = s.fields.map((f) => f.id);
+    const answers = { [name]: "Jane Doe", [one]: "Acme", [two]: "Globex", [city]: "Springfield" };
+    await s.fillById(answers);
+    html = NAME + text("note", "Note") + job + CITY;
+    await s.page.evaluate((next) => { document.forms[0].innerHTML = next; }, html);
+    const result = await s.fillById(answers);
+    assert.deepEqual(await s.page.evaluate(() => [...document.querySelectorAll("input")].map((el) => el.value)), ["Jane Doe", "", "", "Springfield"]);
+    assert.match(unread(result), /Employer.*Employer/);
+  });
+
+  // The Fill route's steps, with a CV. The names stand in for the ones Greenhouse's list gives two "Attach" boxes.
+  const attach = async (s, names = []) => {
+    const files = s.fields.filter((f) => f.type === "file");
+    const fields = s.fields.map((f) => ({ ...f, label: names[files.indexOf(f)] ?? f.label }));
+    await restoreTags(s.id, fields);
+    await refusedDestination(s.id);
+    await fillSession(s.id, {}, fields, PDF, "Jane-Doe-Engineer.pdf");
+    return s.page.evaluate(() => [...document.querySelectorAll("[type=file]")].map((el) => el.files.length));
+  };
+  const upload = (what, more = 'name="file"') => `<p><label><span>${what}</span><input type="file" ${more}></label></p>`;
+  const redraw = (s, next) => s.page.evaluate((next) => { document.forms[0].innerHTML = next; }, next);
+  const relabel = (s, what) => s.page.evaluate((what) => { document.querySelector("span").textContent = what; }, what);
+
+  browserTest("two uploads with the same words, once the one for the résumé is gone", async (t) => {
+    const names = ["Resume", "Cover letter"];
+    for (const ai of [false, true]) {
+      const two = await open(t, NAME + upload("Attach", "") + upload("Attach", ""), { ai });
+      assert.deepEqual(await attach(two, names), [1, 0]);
+      await redraw(two, NAME + text("note", "Note") + upload("Attach", ""));
+      assert.deepEqual(await attach(two, names), [0], `ai: ${ai}`);
+      // The other one was not on the form when it was read, but it has its own id.
+      const one = await open(t, NAME + upload("Attach", 'id="resume"'), { ai });
+      assert.deepEqual(await attach(one, names), [1]);
+      await redraw(one, NAME + text("note", "Note") + upload("Attach", 'id="cover_letter"'));
+      assert.deepEqual(await attach(one, names), [0], `ai: ${ai}`);
+    }
+  });
+
+  browserTest("an upload whose label became the name of the file", async (t) => {
+    for (const [ai, shown] of [[false, "Jane-Doe-Engineer.pdf"], [true, "Resume Jane-Doe-Engineer.pdf120 KB"]]) {
+      const s = await open(t, NAME + upload("Resume") + '<div id="more"></div>', { ai });
+      assert.deepEqual(await attach(s, ["Resume"]), [1]);
+      // The page cleared the box after the upload, and may add another one.
+      await s.page.locator("[type=file]").evaluate((el) => { el.value = ""; });
+      await relabel(s, shown);
+      await s.page.evaluate((more) => { document.querySelector("#more").innerHTML = more; }, upload("Resume"));
+      assert.deepEqual(await attach(s, ["Resume"]), [1, 0], shown);
+    }
   });
 
   browserTest("an upload box that the page uses for the next document", async (t) => {
-    const upload = (what, name = "file") => `<p><label><span>${what}</span><input type="file" name="${name}"></label></p>`;
-    const reused = (page) => page.evaluate(() => { document.querySelector("span").textContent = "Cover letter"; document.querySelectorAll("p")[2].remove(); });
-    for (const [form, change] of [
-      // The box that is left asks for the other document, which was on the form before.
-      [upload("Resume") + upload("Cover letter"), reused],
-      [upload("Resume", "file1") + upload("Cover letter", "file2"), reused],
-      [upload("Resume"), (page) => { html = NAME + upload("Cover letter"); return page.reload(); }],
-    ]) {
-      const s = await open(t, NAME + form);
-      const { id } = s.fields.find((f) => f.label === "Resume");
-      await change(s.page);
-      await s.fill({ "Full name": "Jane Doe" });
-      assert.notEqual(await s.page.locator("[type=file]").getAttribute("data-co-field"), id);
+    for (const what of ["Cover letter", "Cover letter (e.g. cover-letter.pdf)", "Signed form.pdf"]) {
+      for (const [form, next] of [
+        [upload("Resume")],
+        // The box that is left asks for the other document, which was on the form before.
+        [upload("Resume") + upload(what), (s) => s.page.evaluate(() => document.querySelectorAll("p")[2].remove())],
+        [upload("Resume"), (s) => redraw(s, NAME + upload(what))],
+      ]) {
+        const s = await open(t, NAME + form);
+        const { id } = s.fields.find((f) => f.label === "Resume");
+        await attach(s);
+        await relabel(s, what);
+        await next?.(s);
+        await attach(s);
+        assert.notEqual(await s.page.locator("[type=file]").getAttribute("data-co-field"), id, what);
+      }
     }
   });
 
@@ -453,14 +527,6 @@ describe("a fill puts each answer in the box it was given for", () => {
     const result = await s.fill(ANSWERS);
     assert.deepEqual(await s.values(), want);
     assert.deepEqual(result.issues, []);
-  });
-
-  browserTest("an upload whose label became the name of the file", async (t) => {
-    const s = await open(t, NAME + CITY + '<p><label><span id="shown">Resume</span><input type="file" name="resume"></label></p>');
-    const { id } = s.fields.find((f) => f.type === "file");
-    await s.page.evaluate(() => { document.getElementById("shown").textContent = "jane-doe.pdf"; });
-    await s.fill(ANSWERS);
-    assert.equal(await s.page.locator("[type=file]").getAttribute("data-co-field"), id);
   });
 
   browserTest("a form the AI read whose text and ids change by themselves", async (t) => {

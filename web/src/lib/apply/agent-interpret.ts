@@ -13,7 +13,7 @@ import { runPlanner } from "./planner";
 // the LLM interprets, never blind-clicks. Robust to any markup change.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string };
+type Cand = { n: number; tag: string; type: string; name: string; placeholder: string; aria: string; req: boolean; ctx: string; opts: string[]; ownName: string; tagged: string; asks: string; site: string };
 
 /** Tag + capture every interactive control in the frame as a browser_snapshot-style
  *  text list the LLM can reason over. Radio groups collapse to one candidate. */
@@ -40,7 +40,7 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
       const name = (el as HTMLInputElement).name || (el as HTMLElement).id || "";
       const aria = el.getAttribute("aria-label") || "";
       const placeholder = (el as HTMLInputElement).placeholder || "";
-      const ownName = (el as HTMLInputElement).name || "";
+      const ownName = (el as HTMLInputElement).name || (itype === "file" && el.id) || "";
       const tagged = el.getAttribute("data-co-agent") || "";
       // The words askedOf knows the question by: the control's own label. Without one,
       // its placeholder and the text of the nearest box that says more than the control
@@ -65,7 +65,7 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
         const set = el.closest("fieldset");
         const alone = set && Array.from(set.querySelectorAll("input, textarea, select")).every((e) => group.includes(e));
         const said = (alone && text(set.querySelector("legend"))) || (group.length > 1 && group.every((r) => r.getAttribute("aria-label") === aria) ? aria : "");
-        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(said, opts.join(" ")) });
+        cands.push({ n, tag: "radiogroup", type: "radio", name: rname || "", placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(said, opts.join(" ")), site: location.origin });
         n++;
         continue;
       }
@@ -79,7 +79,7 @@ async function captureCandidates(frame: Frame): Promise<Cand[]> {
         copy.querySelectorAll("select, textarea, [class*='dropdown-' i][class*='-results' i]").forEach((e) => e.remove());
         return (copy.textContent || "").replace(/\s+/g, " ").trim();
       }).join(" ");
-      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)) });
+      cands.push({ n, tag, type: itype || role || tag, name, placeholder, aria, req, ctx, opts, ownName, tagged, asks: asks(aria || label, text(el)), site: location.origin });
       n++;
     }
     return cands;
@@ -133,7 +133,7 @@ export type AgentInterpretation = { fields: ApplyField[]; spawned: boolean; refu
 /** The ids of these controls (askedAs). Not the page reader's co0, co1, ...: the
  *  two readers take their words from different places. */
 const askedOf = (cands: Cand[], known: Asked[]) =>
-  askedAs(cands.map((c) => ({ type: c.type, label: c.asks, name: c.ownName, tag: c.tagged })), known, "ai");
+  askedAs(cands.map((c) => ({ type: c.type, label: c.asks, name: c.ownName, tag: c.tagged, site: c.site })), known, "ai");
 
 /** Tag the controls with data-co-field (+ per-option data-co-option for radios) so
  *  fillSession can locate them deterministically, and with data-co-agent, which
