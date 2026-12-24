@@ -74,6 +74,22 @@ test('a trailing remote marker is the work mode, and the place is still read', (
   assert.deepEqual(normalizeLocation('Austin, TX; (Remote)'), { location: 'Austin, TX', workMode: 'remote', metro: 'Austin, TX' });
 });
 
+test('"Fully remote" and "100% Remote" are remote, alone or after a place', () => {
+  for (const raw of ['Fully Remote', 'fully remote', '100% Remote', '100 % remote', 'Full Remote', 'Completely remote', 'Totalmente remoto', '100% remoto']) {
+    assert.deepEqual(normalizeLocation(raw), { location: 'Remote', workMode: 'remote', metro: '' }, raw);
+  }
+  assert.deepEqual(normalizeLocation('Fully Remote - US'), { location: 'Remote (US)', workMode: 'remote', metro: '' });
+  assert.deepEqual(normalizeLocation('Germany - Fully Remote'), { location: 'Remote (Germany)', workMode: 'remote', metro: '' });
+  for (const raw of ['Round Rock, TX (Fully Remote)', 'Round Rock, TX - 100% Remote']) {
+    assert.deepEqual(normalizeLocation(raw), { location: 'Round Rock, TX', workMode: 'remote', metro: 'Austin, TX' }, raw);
+    assert.equal(buildLocationFilter({ allow: ['Austin, TX'] })(raw), true, raw);
+  }
+  // The word has to lead into the remote marker.
+  assert.deepEqual(normalizeLocation('Full-time'), { location: 'Full-time', workMode: '', metro: '' });
+  assert.deepEqual(normalizeLocation('Full Time - Austin, TX'), { location: 'Full Time - Austin, TX', workMode: '', metro: '' });
+  assert.equal(normalizeLocation('Fully Remote Sensing Lab').workMode, '');
+});
+
 test('a suburb has the metro of its area, across a state line too', () => {
   const metro = (raw) => normalizeLocation(raw).metro;
   assert.equal(metro('Round Rock, Texas, United States'), 'Austin, TX');

@@ -77,3 +77,11 @@ test('an unknown flag is a usage error even alongside --help', () => {
   assert.match(r.stderr, /unrecognized flag.*--jds-dri/);
   assert.equal(r.stdout, '');
 });
+
+test('a report directory override pointing to a file fails cleanly', () => {
+  const result = run('--reports-dir', tracker);
+  assert.equal(result.status, 2, describeSpawn(result));
+  assert.match(result.stderr, /--reports-dir is not a directory/);
+  assert.ok(result.stderr.includes(tracker));
+  assert.equal(result.stdout, '');
+});

@@ -11,7 +11,7 @@
 import { departmentTeamFields, sourceLabels } from './_department-team.mjs';
 import { htmlToText } from './_html-to-text.mjs';
 import { coerceId } from './_ids.mjs';
-import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep } from './_http.mjs';
+import { fetchJsonWithRetry, isCloudflareChallenge, isRetryableError, sleep, providerInfo } from './_http.mjs';
 import { intInRange } from './_config-utils.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
 
@@ -263,19 +263,13 @@ export function buildOfficeMap(json) {
 // tags are gone. That pipeline (and its rationale) now lives in
 // _html-to-text.mjs, shared with the providers added in #3175's phase 2;
 // this wrapper keeps greenhouse's tested export name.
-//
-// The body is kept whole (no DESCRIPTION_CAP), like ashby, lever, gem and
-// join, because the description filters read the end of a JD too, where visa
-// wording usually sits. Measured on 7,933 public Greenhouse postings (2026-11-26),
-// 6,959 ran past 4,000 characters (median 6,161), and the cut hid 106
-// sponsorship refusals from visa_filter and 538 offers from strict mode.
 
 /**
  * Entity-decoded markup → stripped plain text. Exported for tests.
  * @param {unknown} content
  */
 export function contentToText(content) {
-  return htmlToText(content, { cap: Infinity });
+  return htmlToText(content);
 }
 
 /** @type {Provider} */
@@ -390,7 +384,7 @@ export default {
             // posting without it rather than lose it, and never the board.
           }
         }
-        console.error(`ℹ️  greenhouse: ${entry.name} board too large to read with bodies inline; read the plain list (${usable.length} jobs) and fetched bodies for ${filled} of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}`);
+        providerInfo(ctx, `ℹ️  greenhouse: ${entry.name} board too large to read with bodies inline; read the plain list (${usable.length} jobs) and fetched bodies for ${filled} of ${wanted.length} title-matched${wanted.length > detailLimit ? ` (capped at detailLimit ${detailLimit})` : ''}`);
       }
     }
 

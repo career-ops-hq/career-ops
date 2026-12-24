@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { checkLivenessViaApi, isAtsPosting, resolveAtsApi } from './liveness-api.mjs';
 import { isAggregatorUrl } from './url-key.mjs';
 import { normalizeCompany } from './tracker-utils.mjs';
-import { atsVendorOf } from './ats-vendor.mjs';
+import { atsVendorOf, KNOWN_ATS_VENDORS } from './ats-vendor.mjs';
 import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
@@ -113,6 +113,16 @@ const HISTORY_SEED_VENDORS = new Set([
   'keka', 'oraclecloud', 'polymer', 'schoolspring', 'teamtailor', 'trakstar', 'turbohire',
 ]);
 
+// An Ashby board id may hold a space or another character outside the
+// registry's slug set (jobs.ashbyhq.com/Acme%20Labs/<id>), which buildBoardUrl
+// refuses. providers/ashby.mjs reads the board from the careers URL's first
+// path segment as written, percent-encoding included, so the board URL keeps
+// the posting's segment unchanged.
+function ashbyBoardUrl(org) {
+  try { if (!decodeURIComponent(org).trim()) return ''; } catch { return ''; }
+  return `https://jobs.ashbyhq.com/${org}`;
+}
+
 /**
  * The careers URL of the board a posting URL belongs to, or '' when the URL is
  * not a posting on a board the providers can list.
@@ -125,7 +135,7 @@ export function boardOfPosting(url) {
     switch (api.ats) {
       case 'greenhouse': return buildBoardUrl({ ats: 'greenhouse', region: /\.eu\.greenhouse\.io$/.test(host) ? 'eu' : 'us', board: p.board }) || '';
       case 'lever': return buildBoardUrl({ ats: 'lever', region: /\.eu\./.test(p.apiHost || host) ? 'eu' : 'us', board: p.slug }) || '';
-      case 'ashby': return buildBoardUrl({ ats: 'ashby', board: p.org }) || '';
+      case 'ashby': return buildBoardUrl({ ats: 'ashby', board: p.org }) || ashbyBoardUrl(p.org);
       case 'smartrecruiters': return buildBoardUrl({ ats: 'smartrecruiters', board: p.company }) || '';
       case 'workable': return buildBoardUrl({ ats: 'workable', board: p.account }) || '';
       case 'workday':
@@ -264,10 +274,41 @@ const liveOf = (v) => (v?.result === 'active' ? 'open' : v?.result === 'expired'
 // AGENTS.md (Aggregator Listings) also names boards the shared list lacks. They are
 // added here only: the shared list also drives dedup in merge-tracker and scan.
 const EXTRA_AGGREGATORS = ['instahyre.com', 'cutshort.io', 'internshala.com', 'naukri.com'];
-const isAggregator = (u) => {
+// A board configured under `job_boards` in portals.yml lists other employers'
+// postings: Getro's vanity domains (#8844), and every other board the scanner
+// reads there (Senjob, Just Join IT, Kalibrr, a Consider VC board, ...). Use
+// the configured board hosts, not discovery provenance: a board result may
+// already link to an employer's ATS. An entry whose URL or provider is an
+// employer's own ATS (Ashby, Greenhouse, Teamtailor, ...) stays an employer board.
+function configuredBoardHosts(portalsText) {
+  const hosts = new Set();
+  try {
+    const entries = loadYaml(portalsText)?.job_boards;
+    if (!Array.isArray(entries)) return hosts;
+    for (const entry of entries) {
+      try {
+        const url = new URL(entry?.careers_url);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
+        const host = url.hostname.toLowerCase().replace(/\.$/, '');
+        // An employer ATS on a branded domain ("careers.example.com" for a
+        // Teamtailor tenant) is unknown to atsVendorOf(), so the entry's
+        // provider is checked too. Leaving out an entry here never hides a
+        // recognized board: isAggregator() matches a known aggregator, an
+        // EXTRA_AGGREGATORS host or a Built In host whatever its provider says.
+        // On any other host the provider is the only signal there is.
+        if (entry.provider !== 'getro'
+          && (KNOWN_ATS_VENDORS.includes(entry.provider) || atsVendorOf(url.href) !== host)) continue;
+        hosts.add(host.replace(/^www\./, ''));
+      } catch { /* one malformed board must not hide the other hosts */ }
+    }
+  } catch { /* unreadable config supplies no dynamic host hints */ }
+  return hosts;
+}
+const isAggregator = (u, configuredHosts = new Set()) => {
   try { if (isAggregatorUrl(u)) return true; } catch { /* fall through */ }
   const h = hostOf(u).replace(/\.$/, '');
   if (!h) return false;
+  if (configuredHosts.has(h.replace(/^www\./, ''))) return true;
   if (EXTRA_AGGREGATORS.some((d) => h === d || h.endsWith(`.${d}`))) return true;
   return builtinHost(h) !== null;
 };
@@ -289,16 +330,17 @@ export async function confirmAtEmployer(posting, deps = {}) {
   const company = String(posting?.company || '').trim();
   const title = String(posting?.title || '').trim();
   const origin = String(posting?.origin || '').trim();
+  const configuredHosts = configuredBoardHosts(portalsText);
   const out = (o) => ({ employerUrl: '', board: '', live: 'unknown', match: '', complete: false, near: [], evidence: '', ...o });
 
   // 1. Already the employer's posting.
-  if (url && !isAggregator(url)) {
+  if (url && !isAggregator(url, configuredHosts)) {
     const v = isAtsPosting(url) ? await checkLiveness(url) : null;
     return out({ verdict: 'employer_url', employerUrl: url, board: boardOfPosting(url), live: liveOf(v),
       evidence: v ? `employer posting; ATS API: ${v.result}${v.reason ? ` (${v.reason})` : ''}` : 'employer posting; no ATS API for this host' });
   }
   // 2. The posting links to the employer.
-  if (origin && !isAggregator(origin)) {
+  if (origin && !isAggregator(origin, configuredHosts)) {
     const v = isAtsPosting(origin) ? await checkLiveness(origin) : null;
     return out({ verdict: 'found', match: 'origin', employerUrl: origin, board: boardOfPosting(origin), live: liveOf(v),
       evidence: `employer link given by the posting${v ? `; ATS API: ${v.result}` : ''}` });

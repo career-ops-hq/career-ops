@@ -142,9 +142,10 @@ test("a stock phrase from another CV bullet is allowed and a metric from that bu
   }
 });
 
-test("grok rewrites with the unfenced warning, claude without one, and other unfenced CLIs do not run", () => {
+test("grok rewrites with the unfenced warning, fenced CLIs without one, and other unfenced CLIs do not run", () => {
   const gate = (cliId, cliName) => rewriteGate(cliId, fencingReport({ cliId, cliName, capabilities: CAPS.localReadOnly }));
   assert.deepEqual(gate("grok", "Grok Build CLI"), { run: true, warning: "Grok Build CLI cannot be permission-restricted — this agent runs with its default access" });
   assert.deepEqual(gate("claude", "Claude Code"), { run: true, warning: null });
-  assert.deepEqual(gate("gemini", "Gemini CLI"), { run: false, warning: null });
+  assert.deepEqual(gate("gemini", "Gemini CLI"), { run: true, warning: null });
+  assert.deepEqual(gate("qwen", "Qwen CLI"), { run: false, warning: null });
 });
