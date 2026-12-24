@@ -63,6 +63,7 @@ test('a name counts only as words of its own', () => {
     ['We make metal parts.', 'Meta', false], ['Meta\u2019s team is hiring.', 'Meta', true], ['We make metal parts.', '-', false],
     ['CAFE\u0301 NORD is hiring.', 'Caf\u00e9 Nord', true], ['https://acmelabs.example.com/42', 'Acme Labs', true],
     ['https://metalinc.example/42', 'Meta Inc.', false], ['https://jobs.example/Caf%C3%A9-Nord/42', 'Caf\u00e9 Nord', true],
+    ['https://jobs.example/Caf%E9-Nord/42', 'Caf\u00e9 Nord', true], ['https://orsted.example/42', '\u00d8rsted', true], ['Gro\u00dfmann sucht', 'GROSSMANN', true],
     ['https://jobs.example/acme-labs/42?q=100%&ref=%E9%', 'Acme Labs', true], ['Up 100% at Acme Labs', 'Acme Labs', true],
     ['\u6211\u4eec\u662f\u5b57\u8282\u8df3\u52a8\u516c\u53f8', '\u5b57\u8282\u8df3\u52a8', true],
   ]) assert.equal(namesCompany(text, company), named, `${company} / ${text}`);
@@ -74,6 +75,9 @@ test('a company the model gives as undisclosed becomes "?"', () => {
     assert.deepEqual(markUndisclosedEmployer(reply(company), posting, CV), { text: reply('?'), removed: '' }, company);
   }
   assert.equal(markUndisclosedEmployer(reply('', '4.2', '** COMPANY:** Unknown'), posting, CV).text, reply('', '4.2', '** COMPANY:** ?'));
+  // The parser reads no field from a line with a line separator in it, so the next one counts.
+  const two = reply('', '4.2', 'COMPANY: Unknown\u2028 company\nCOMPANY: Globex');
+  assert.equal(markUndisclosedEmployer(two, posting, CV).text, two);
   for (const company of ['Unknown Worlds', 'Confidential Records', 'Unknown\u516c\u53f8', '?']) assert.equal(markUndisclosedEmployer(reply(company), posting, CV).text, reply(company), company);
 });
 
