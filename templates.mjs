@@ -68,8 +68,8 @@ function cmdAvailable(root, log, lockRoot) {
 }
 
 // After an install that was killed partway, a file at one of its names may be the user's.
-function reportKept(kept, log) {
-  for (const rel of kept) log.log(`  kept a file that may be yours as ${rel}`);
+function reportKept(kept, log, hint = '') {
+  for (const rel of kept) log.log(`  kept a file that may be yours as ${rel}${hint}`);
 }
 
 async function cmdAdd(root, args, { clone, log, lockRoot }) {
@@ -111,7 +111,7 @@ function cmdRemove(root, args, { log, lockRoot }) {
   if (!id || parsed.positional.length > 1) { log.error(USAGE); return 2; }
   const res = removePack(root, id, { force: parsed.flags.has('--force'), lockRoot });
   log.log(`✓ removed ${res.id}: ${res.removed.length - res.kept.length} file(s)`);
-  reportKept(res.kept, log);
+  reportKept(res.kept, log, `; move it out of templates/${res.id}/ before you add the pack again`);
   return 0;
 }
 
