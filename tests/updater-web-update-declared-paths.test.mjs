@@ -11,7 +11,7 @@
  * then `apply --include-web --confirm` end to end on the fixture
  * updater-web-update-apply.test.mjs uses (tests/helpers/web-update-fixture.mjs).
  */
-import { rmSync, existsSync, mkdirSync, writeFileSync, chmodSync } from 'fs';
+import { rmSync, existsSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from 'fs';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { pass, fail } from './helpers.mjs';
@@ -108,6 +108,12 @@ try {
   put('web/src/changed.ts', 'export const v = 1;\n');
   put('web/src/dropped.ts', 'export const gone = true;\n');
   put('web/node_modules/.keep', '');
+  // A tracked symlink whose target is missing, where symlinks can be made.
+  let linked = false;
+  try {
+    symlinkSync('missing-target', join(repo, 'web', 'src', 'link'));
+    linked = true;
+  } catch { /* no symlinks here (Windows without the privilege): that case is skipped */ }
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'add', '-A');
   git(repo, 'add', '-f', 'web/node_modules/.keep');
@@ -116,12 +122,15 @@ try {
   put('web/package.json', '{"name":"career-ops-web","version":"0.2.0"}\n');
   put('web/src/changed.ts', 'export const v = 2;\n');
   git(repo, 'rm', '-q', 'web/src/dropped.ts');
+  if (linked) git(repo, 'rm', '-q', 'web/src/link');
   git(repo, 'commit', '-q', '-am', 'target');
   const target = git(repo, 'rev-parse', 'HEAD');
   git(repo, 'reset', '-q', '--hard', installed);
   put('web/node_modules/notes.txt', 'mine, beside a tracked file\n');
   put('web/node_modules/pkg/index.js', 'module.exports = 1;\n');
   put('web/.next/BUILD_ID', '0.1.0\n');
+  // Build output no ignore rule covers: untracked, not ignored.
+  put('web/dist/notes.txt', 'mine, in output git does not ignore\n');
 
   let declared = [];
   const ctx = webLib.createWebUpdateContext({
@@ -137,6 +146,30 @@ try {
     && nested.action === 'blocked' && JSON.stringify(nested.userOwned) === '["web/node_modules/notes.txt"]') {
     pass('an ignored file beside a tracked one in web/node_modules stays with the old tree, not carried into the tree npm ci clears; declared, it blocks the plan');
   } else fail(`nested install output: ${JSON.stringify({ free: [free.action, free.retained, free.carried], nested: [nested.action, nested.userOwned] })}`);
+
+  // Output is output whether git ignores it or not, and whether the file in
+  // it is tracked or not: none of it is carried, and the install clears it.
+  const unignored = planFor(['web/dist/notes.txt']);
+  const trackedOutput = planFor(['web/node_modules/.keep']);
+  if (free.retained.includes('dist/') && !free.carried.some((entry) => entry.startsWith('dist'))
+    && unignored.action === 'blocked' && JSON.stringify(unignored.userOwned) === '["web/dist/notes.txt"]'
+    && trackedOutput.action === 'blocked' && JSON.stringify(trackedOutput.userOwned) === '["web/node_modules/.keep"]') {
+    pass('install and build output git does not ignore is not carried either, and a declared file in it, or a tracked one the target ships unchanged, blocks the plan');
+  } else fail(`unignored and tracked output: ${JSON.stringify({ free: [free.retained, free.carried], unignored: [unignored.action, unignored.userOwned], trackedOutput: [trackedOutput.action, trackedOutput.userOwned] })}`);
+
+  // A symlink whose target is missing is on disk all the same: declared, it
+  // blocks the plan when the target drops it; edited, it is a local change.
+  if (linked) {
+    const dangling = planFor(['web/src/link']);
+    rmSync(join(repo, 'web', 'src', 'link'));
+    symlinkSync('another-missing-target', join(repo, 'web', 'src', 'link'));
+    const edited = planFor([]);
+    git(repo, 'checkout', '-q', '--', 'web/src/link');
+    if (dangling.action === 'blocked' && JSON.stringify(dangling.userOwned) === '["web/src/link"]'
+      && edited.action === 'blocked' && JSON.stringify(edited.localChanges) === '["web/src/link"]') {
+      pass('a tracked symlink whose target is missing counts as on disk: declared, it blocks the plan, and edited, it is a local change');
+    } else fail(`dangling symlink: ${JSON.stringify({ dangling: [dangling.action, dangling.userOwned], edited: [edited.action, edited.localChanges] })}`);
+  }
 
   const slashless = planFor(['web/.next']);
   if (slashless.action === 'blocked' && JSON.stringify(slashless.userOwned) === '["web/.next/"]') pass('a directory declared without a trailing slash is that directory: web/.next blocks the plan');
