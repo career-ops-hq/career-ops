@@ -154,6 +154,41 @@ test('retry loop records actual waits, enforces retry budget, and ignores stale 
   assert.match(exhausted, /END:1:0:false:1/);
 }));
 
+// A session pause stops the whole batch and keeps the retry count. If a
+// failure that only mentions a limit counted, every --resume-paused would
+// pause on it again. Only Claude Code's own limits count.
+test('only a Claude Code session or usage limit counts as a session limit', () => fixture(({ invoke }) => {
+  const cases = [
+    ['Claude AI usage limit reached|1767225600', true],
+    ['5-hour limit reached ∙ resets 3pm', true],
+    ["You've hit your session limit · resets 12:30pm (Asia/Taipei)", true],
+    ["You've hit your usage limit", true],
+    ['API Error: 429 {"type":"error","error":{"type":"billing_error","message":"spend limit reached (daily; resets 2026-08-08 00:00 UTC)"}}', true],
+    ["Error: the role owns disputes when a customer's credit limit reached zero", false],
+    ['Error: context limit reached', false],
+    ['Error: rate limit reached for the posting page, retrying with the API', false],
+  ];
+  const output = invoke(`${functions}
+    while IFS= read -r line; do
+      printf '%s' "$line" > worker.log
+      if is_session_limit_log worker.log; then echo yes; else echo no; fi
+    done <<'EOF'
+${cases.map(([log]) => log).join('\n')}
+EOF`);
+  assert.deepEqual(
+    output.split('\n').map((verdict, i) => [cases[i][0], verdict === 'yes']),
+    cases,
+  );
+}));
+
+test('a failed worker whose log only mentions a limit does not pause the batch', () => fixture(ctx => {
+  for (const log of ['Error: context limit reached', 'The posting says: before the credit limit reached notice.\nError: tool crashed']) {
+    const out = runLoop(ctx, { log });
+    assert.doesNotMatch(out, /paused_rate_limit|SLEEP:/, log);
+    assert.match(out, /END:1:0:false:1/, log);
+  }
+}));
+
 test('zero, over-cap and session pauses preserve retries and use the existing pause marker', () => fixture(ctx => {
   for (const options of [{ cap: 0 }, { log: '429\nRetry-After: 301' }, { log: 'session limit' }]) {
     const out = runLoop(ctx, { ...options, retries: 1 });

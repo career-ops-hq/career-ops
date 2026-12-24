@@ -38,8 +38,9 @@ import { verifyClaudeArgs } from "./claude-invocation.mjs";
 import { cliSubcommand } from "./core/headless-launch.mjs";
 import { PARTIAL_MARKER, UNFENCED_MARKER } from "./fencing-notice.mjs";
 
-/** The subcommand Codex's sandbox flags anchor on (core/headless-launch.mjs). */
+/** The subcommands the Codex and OpenCode fences anchor on (core/headless-launch.mjs). */
 const CODEX_EXEC = cliSubcommand("codex");
+const OPENCODE_RUN = cliSubcommand("opencode");
 
 /** Codex sandbox policies, in the spelling `sandbox_mode` accepts. */
 const CODEX_READ_ONLY = "read-only";
@@ -987,14 +988,14 @@ function assertOpencodeArgvUnfenced(args) {
  * refuses to start while any plugin or custom tool is configured. `--` ends
  * the options, so a prompt that starts with a dash stays a prompt.
  *
- * @param {string[]} args - `["run", ..., prompt]`, as clis.ts spells it.
+ * @param {string[]} args - `["run", ..., prompt]`, as core/headless-launch.mjs spells it.
  * @param {import("./worker-capabilities.mjs").Capabilities} _capabilities - Applied through the agent's config.
  * @param {{opencodeAgent?: string}} [context]
  * @returns {string[]}
  */
 function fenceOpencodeArgs(args, _capabilities, { opencodeAgent } = {}) {
-  if (args.length < 2 || args[0] !== "run") {
-    throw new Error('cli-fencing: opencode is fenced only as `opencode run <prompt>`, and this argv does not start with "run".');
+  if (args.length < 2 || args[0] !== OPENCODE_RUN) {
+    throw new Error(`cli-fencing: opencode is fenced only as \`opencode ${OPENCODE_RUN} <prompt>\`, and this argv does not start with "${OPENCODE_RUN}".`);
   }
   assertOpencodeArgvUnfenced(args);
   if (!opencodeAgent || !OPENCODE_AGENT_NAME.test(opencodeAgent)) {
@@ -1003,7 +1004,7 @@ function fenceOpencodeArgs(args, _capabilities, { opencodeAgent } = {}) {
         "Spawn it through spawnHeadlessCli, which defines that agent before the run.",
     );
   }
-  return ["run", "--pure", "--agent", opencodeAgent, ...args.slice(1, -1), "--", args[args.length - 1]];
+  return [OPENCODE_RUN, "--pure", "--agent", opencodeAgent, ...args.slice(1, -1), "--", args[args.length - 1]];
 }
 
 /**
