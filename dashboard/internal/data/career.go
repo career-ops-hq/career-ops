@@ -209,6 +209,23 @@ func readFileHead(path string, n int) ([]byte, error) {
 	return buf[:read], nil
 }
 
+// foldScoreText turns a score's fullwidth digits, dot and comma (a CJK keyboard,
+// or a paste from Word) into ASCII: the characters foldScoreText() in
+// tracker-parse.mjs folds, and no others. NFKC would also read "4²/5" as 42.
+func foldScoreText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= '\uFF10' && r <= '\uFF19':
+			return r - '\uFF10' + '0'
+		case r == '\uFF0E':
+			return '.'
+		case r == '\uFF0C':
+			return ','
+		}
+		return r
+	}, s)
+}
+
 // ParseApplications reads applications.md and returns parsed applications.
 //
 // The error is returned rather than folded into a nil slice because absent and
@@ -312,10 +329,10 @@ func ParseApplications(careerOpsPath string) ([]model.CareerApplication, error) 
 			Location:             CanonicalizeLocation(at("location")),
 		}
 
-		// Parse score from the Score column. A decimal comma is read as a dot,
-		// as parseScore() in tracker-parse.mjs does.
+		// Parse score from the Score column. A decimal comma is read as a dot and
+		// fullwidth digits as ASCII, as parseScore() in tracker-parse.mjs does.
 		app.ScoreRaw = at("score")
-		if sm := reScoreValue.FindStringSubmatch(at("score")); sm != nil {
+		if sm := reScoreValue.FindStringSubmatch(foldScoreText(at("score"))); sm != nil {
 			if score, err := strconv.ParseFloat(strings.Replace(sm[1], ",", ".", 1), 64); err == nil {
 				app.Score = score
 				app.HasScore = true
