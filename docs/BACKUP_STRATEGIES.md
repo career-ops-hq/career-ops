@@ -45,7 +45,7 @@ dest="$HOME/career-data"
   fi
   # Move the User Layer files and folders you actually have, skipping any that
   # don't exist. Stop at the first move that fails.
-  for p in cv.md article-digest.md voice-dna.md portals.yml \
+  for p in .env cv.md article-digest.md voice-dna.md portals.yml \
            data reports output jds interview-prep documents writing-samples \
            config/profile.yml config/cv-facts.json config/benchmarks.yml config/plugins.yml \
            modes/_profile.md modes/_custom.md modes/_brief.md batch/tracker-additions; do
@@ -114,6 +114,9 @@ Versioned history, works across machines, and you already have Git.
 ```bash
 cd ~/career-data
 git init -b main
+# Keep your API keys out of Git: they live in this folder's .env.
+printf '\n.env\n' >> .gitignore
+git check-ignore -q -- .env || exit 1
 # Keep referee details out of Git, including private remote history.
 printf '\n/data/**/*[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*\n' >> .gitignore
 git check-ignore -q -- data/references.md || exit 1
@@ -165,8 +168,12 @@ git clone https://github.com/career-ops-hq/career-ops.git ~/career-ops
 gh repo clone career-data ~/career-data
 cd ~/career-ops && npm install && npx playwright install chromium
 echo "$HOME/career-data" > .career-ops-data
+cp -n .env.example ~/career-data/.env   # the backup leaves .env out; -n keeps one you already filled in
 node doctor.mjs
 ```
+
+The repository holds no `.env`, so the clone arrives without your API keys. Copy them back
+into `~/career-data/.env` from wherever you keep them safe, such as a password manager.
 
 The code is a fresh clone, so `node update-system.mjs` keeps working normally. Your data
 never passes through it.
@@ -175,13 +182,43 @@ In a [web session](SETUP.md#browser-only--claude-code-on-the-web), the VM starts
 every time, so clone the data repository at the start and push before you finish. The
 session's GitHub access must include the data repository.
 
-Keep secrets out of it: API keys belong in `.env` / `.career-ops.env` in the checkout,
-not in the data folder. The `git grep --cached` line in the first block checks what you
-staged before anything is committed or pushed. Run it again after `git add -A` whenever
+Keep secrets out of it. Your API keys sit in the data folder's `.env`, which is where
+career-ops reads them, so the first block adds it to the folder's own `.gitignore` before
+the first `git add -A`. The `git grep --cached` line checks what you staged before
+anything is committed or pushed. Run it again after `git add -A` whenever
 you add files you did not write yourself. The later backup commands stop without committing
 if any staged path that still exists contains `references` (deleting a file is allowed), anywhere in the repository (the check is deliberately
 broad, so a harmless file with that word in its name also stops it); if that happens, run
 `git status`, then move a referee copy out of the folder, or rename a harmless file, and unstage it.
+
+If `~/career-data` was already a repository before your `.env` moved into it, open its
+`.gitignore` and add `.env` on a line of its own before you move the file. A global ignore
+rule is not enough, since a clone on another machine does not have it. Then stop tracking
+any copy Git already has:
+
+```bash
+cd ~/career-data
+if git check-ignore -q --no-index -- .env; then
+  git rm --cached --ignore-unmatch .env && git add .gitignore && git status --short
+else
+  echo 'Stop: .gitignore does not ignore .env yet.' >&2
+fi
+```
+
+The block checks that `.gitignore` ignores `.env` before `git rm` runs. If it prints the
+stop message, something cancels the rule, such as a later `!.env` line: fix `.gitignore`
+and run the block again. If `git rm` fails, the block stops there: fix what it reports
+before you go on, or the next commit keeps your keys. Otherwise the status should show
+`.gitignore` staged, `D  .env` if Git was tracking the file, and nothing else staged. Then
+commit:
+
+```bash
+git commit -m "Ignore .env"
+```
+
+`git rm --cached` keeps the file on disk but leaves earlier commits untouched. If any
+earlier commit holds `.env`, pushed or not, its keys are in that history and the next push
+sends them: revoke them with each provider and issue new ones before you push.
 
 ---
 
@@ -193,12 +230,19 @@ encrypts file names and contents before they leave your machine.
 
 ```bash
 rclone config                         # create a remote, e.g. "gdrive"; optionally a crypt remote on top
-rclone sync ~/career-data gdrive:career-data --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*/**' --progress
+rclone sync ~/career-data gdrive:career-data --exclude .env --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*' --exclude '/data/**[rR][eE][fF][eE][rR][eE][nN][cC][eE][sS]*/**' --progress
 ```
+
+`--exclude .env` stops later syncs from uploading the file, but it does not delete a copy an
+earlier sync already put on the remote: `rclone sync` leaves excluded files alone there.
+Delete it with `rclone deletefile gdrive:career-data/.env`, and if that remote is not a
+`crypt` remote, revoke the keys with each provider and issue new ones.
 
 `rclone sync` makes the destination match the source, deletions included. Run it in the
 same direction every time, and use `rclone copy` if you would rather never delete on the
 remote. To restore, swap the arguments: `rclone copy gdrive:career-data ~/career-data`.
+The remote holds no `.env`, so put your keys back in `~/career-data/.env` yourself, as in
+Pattern 1.
 
 The example excludes the reference list and consent records, including hidden copies, editor wrappers and backup suffixes such as `.bak`, `.orig`, `.old` and `.save` (also repeated suffixes and case variants). These deliberately broad filename patterns can exclude unrelated files containing `references` anywhere in their name (for example `references-guide.md`); review the exclusions before use. Remove that exclusion only after explicitly choosing to copy third-party details to that destination; encryption alone is not an inclusion decision. An exclusion does not remove copies already uploaded: manage those separately through the provider. Apply the same exclusion to any scheduled sync.
 
@@ -222,6 +266,10 @@ restic -r /Volumes/Backup/career-data restore latest --target ~/restore
 
 `restore` recreates the folder's full original path inside the target directory, so
 find `career-data` under `~/restore` and move it into place afterwards.
+
+Snapshots include the folder's `.env`, encrypted with the rest, so a restore brings back
+the API keys you had on that day. If you have rotated a key since, keep your current `.env`
+when you move the restored folder into place.
 
 If you already run a restic command from an earlier version of this guide, replace it with the command above before you create `data/references.md`; snapshots already written keep any earlier copy. The default example uses the same broad, case-insensitive `references` substring pattern to exclude the list, hidden copies, editor wrappers and backup suffixes. Remove the exclusion only after explicitly choosing to include them in that repository; encryption does not replace that choice. Existing snapshots may already contain the list, so a new exclusion does not remove historical copies.
 

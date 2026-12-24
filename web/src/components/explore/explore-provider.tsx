@@ -457,8 +457,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
         return 0;
       }
       setError(null);
+      // A posting the core's dedup skipped is already in the pipeline, so the
+      // card is marked either way; only a real write needs a refresh.
+      setAdded((s) => new Set([...s, ...fresh.map((o) => o.url)]));
       if (d.added && d.added > 0) {
-        setAdded((s) => new Set([...s, ...fresh.map((o) => o.url)]));
         // The new inbox rows were written server-side. Invalidate the Next router
         // cache so the (server-rendered) Pipeline view shows them instead of a stale
         // snapshot, and ping live listeners (today's dashboard, pipeline provider) —
