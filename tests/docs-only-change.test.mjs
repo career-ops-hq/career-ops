@@ -393,6 +393,17 @@ test('the optional jobs skip on a docs-only PR, and a failed classifier runs the
   }
 });
 
+test('upgrade-gate and tool-suites run in the merge queue', () => {
+  // The only jobs that run the real updater, Chromium and a TeX engine. The
+  // queue's merge commit is what lands on main, so skipping them there let PRs
+  // merge with them red.
+  for (const name of ['tool-suites', 'upgrade-gate']) {
+    assert.doesNotMatch(jobs[name].if, /merge_group/, `${name} is excluded from the merge queue`);
+  }
+  assert.ok(jobs['upgrade-gate'].steps.some((step) => step.run === 'node upgrade-tests.mjs --pr-gate'),
+    'upgrade-gate runs the harness, whose BASELINE_TAG pins the release it upgrades from');
+});
+
 test('the classifier runs in the merge queue too, and is told the base', () => {
   assert.equal(jobs.changes.if, undefined, 'a condition here could leave the queue on the full matrix unnoticed');
   const step = jobs.changes.steps.find((s) => s.id === 'classify');

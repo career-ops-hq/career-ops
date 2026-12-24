@@ -58,6 +58,21 @@ function fixture({ stateRows = null, cli = '#!/usr/bin/env bash\nexit 0\n', merg
   };
 }
 
+test('a failure from an earlier run does not count against this one', () => {
+  // A hard failure stays in batch-state.tsv with its reason, so counting every
+  // failed row made a later clean run exit 1. Only the rows this run wrote
+  // decide the status; the older one is still listed in Total.
+  const oldRow = '9\thttp://localhost/jobs/9\tfailed\t2020-01-01T00:00:00Z\t2020-01-01T00:05:00Z\t-\t-\tworker exited cleanly but wrote no report file for this report number\t3\n';
+  const f = fixture({ stateRows: HEADER + oldRow });
+  try {
+    const r = f.run();
+    assert.match(r.stdout, /Total: 2 \| Completed: 0 \| Skipped: 0 \| Failed: 2/);
+    assert.match(r.stdout, /Hard failures: 1 — this run failed/);
+    assert.doesNotMatch(r.stdout, /Hard failures: 2/);
+    assert.match(r.stderr, /1 offer\(s\) failed hard/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('a hard failure in the run makes the exit status non-zero', () => {
   const f = fixture();
   try {

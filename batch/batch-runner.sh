@@ -370,22 +370,90 @@ if ! is_decimal_number "$MIN_SCORE"; then
 fi
 
 # Lock file to prevent double execution
-# noclobber makes the create atomic, so two runners started together cannot
-# both own the lock (and both stop the shared PDF painter on exit).
-acquire_lock() {
-  if ! (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null; then
-    local old_pid
-    old_pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
-    if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
-      echo "ERROR: Another batch-runner is already running (PID $old_pid)"
-      echo "If this is stale, remove $LOCK_FILE"
-      exit 1
+# The PID is written to a per-run file, which is then hard-linked to the lock
+# name. ln fails when the target exists, so two runners started together cannot
+# both own the lock (and both stop the shared PDF painter on exit), and the lock
+# never appears without its PID. Replacing a stale lock is remove-then-create,
+# which is not atomic: without a guard, the second of two runners removes the
+# lock the first one has just created. mkdir is atomic, so only the runner that
+# makes LOCK_GUARD_DIR may replace a lock.
+LOCK_TEMP_FILE="$LOCK_FILE.$MAIN_PID"
+LOCK_GUARD_DIR="$LOCK_FILE.recover"
+LOCK_GUARD_OWNED=0
+
+# Returns 1 when the lock already exists. Exits when it cannot be created at all.
+create_lock() {
+  # A leftover temp file may be a second name for a lock: unlink, don't rewrite.
+  # set -e is off here (every caller tests the result), so check the write: a
+  # linked temp file without a PID would be an empty lock that reads as stale.
+  if ! rm -f "$LOCK_TEMP_FILE" || ! printf '%s\n' "$MAIN_PID" > "$LOCK_TEMP_FILE"; then
+    rm -f "$LOCK_TEMP_FILE"
+    echo "ERROR: Cannot create $LOCK_FILE: writing $LOCK_TEMP_FILE failed"
+    exit 1
+  fi
+  local result=0
+  if ! ln "$LOCK_TEMP_FILE" "$LOCK_FILE" 2>/dev/null; then
+    result=1
+    # The holder may have just released the lock, so test ln on an unused name.
+    if [[ ! -e "$LOCK_FILE" ]]; then
+      if ! ln "$LOCK_TEMP_FILE" "$LOCK_TEMP_FILE.probe" 2>/dev/null; then
+        rm -f "$LOCK_TEMP_FILE"
+        echo "ERROR: Cannot create $LOCK_FILE: hard links do not work in its directory"
+        exit 1
+      fi
+      rm -f "$LOCK_TEMP_FILE.probe"
     fi
-    echo "WARN: Stale lock file found (PID $old_pid not running). Removing."
+  fi
+  rm -f "$LOCK_TEMP_FILE"
+  return "$result"
+}
+
+# Sets LOCK_HOLDER_PID. Exits when that process is still running.
+refuse_if_lock_held() {
+  LOCK_HOLDER_PID=$(cat "$LOCK_FILE" 2>/dev/null || true)
+  if [[ -n "$LOCK_HOLDER_PID" ]] && kill -0 "$LOCK_HOLDER_PID" 2>/dev/null; then
+    echo "ERROR: Another batch-runner is already running (PID $LOCK_HOLDER_PID)"
+    echo "If this is stale, remove $LOCK_FILE"
+    exit 1
+  fi
+}
+
+acquire_lock() {
+  create_lock && return 0
+  refuse_if_lock_held
+
+  if ! mkdir "$LOCK_GUARD_DIR" 2>/dev/null; then
+    echo "ERROR: Another batch-runner is replacing a stale lock"
+    echo "If none is running, remove the directory $LOCK_GUARD_DIR"
+    exit 1
+  fi
+  LOCK_GUARD_OWNED=1
+
+  # Read again under the guard: another runner may have replaced the lock since.
+  refuse_if_lock_held
+
+  # The holder may have released the lock, and another runner taken it, between
+  # that read and the liveness test. Remove it only if it still names the same
+  # dead holder: nothing but the guard holder can change it from here.
+  local current
+  if current=$(cat "$LOCK_FILE" 2>/dev/null) && [[ "$current" == "$LOCK_HOLDER_PID" ]]; then
+    echo "WARN: Stale lock file found (PID $LOCK_HOLDER_PID not running). Removing."
     rm -f "$LOCK_FILE"
-    if ! (set -C; printf '%s\n' "$MAIN_PID" > "$LOCK_FILE") 2>/dev/null; then
-      echo "ERROR: Another batch-runner took the lock first"
-      exit 1
+  fi
+  if ! create_lock; then
+    echo "ERROR: Another batch-runner took the lock first"
+    exit 1
+  fi
+  release_lock_guard
+}
+
+release_lock_guard() {
+  if (( LOCK_GUARD_OWNED )); then
+    # Stay the owner when removal fails, so the EXIT trap tries again.
+    if rmdir "$LOCK_GUARD_DIR" 2>/dev/null || [[ ! -d "$LOCK_GUARD_DIR" ]]; then
+      LOCK_GUARD_OWNED=0
+    else
+      echo "WARN: Could not remove $LOCK_GUARD_DIR. If it stays, remove it by hand once no batch run is active." >&2
     fi
   fi
 }
@@ -394,6 +462,9 @@ release_lock() {
   if [[ "${BASHPID:-$$}" != "$MAIN_PID" ]]; then
     return
   fi
+  # A run that exits while replacing a stale lock must not leave its guard.
+  release_lock_guard
+  rm -f "$LOCK_TEMP_FILE"
   # Stop the painter this run started. A copied runner in a fixture has no
   # lib/pdf-server.mjs, and a run that never painted has no pid file. Either
   # miss must not fail the batch.
@@ -412,9 +483,9 @@ release_lock() {
 trap release_lock EXIT
 
 # The prompt, JD and task files an offer writes hold the scoring manual, the
-# profile and the posting. Ctrl+C and SIGTERM leave process_offer through
-# `exit 130` inside run_worker, past the rm at the end of process_offer, so the
-# files are registered here and run_worker removes them on that path.
+# profile and the posting. A stop leaves process_offer through stop_offer, past
+# the rm at the end of process_offer, so the files are registered here and
+# stop_offer removes them.
 OFFER_TEMP_FILES=()
 track_offer_file() {
   OFFER_TEMP_FILES+=("$@")
@@ -658,7 +729,20 @@ release_state_lock() {
   STATE_LOCK_OWNED=0
 }
 
+# A stop waits until the state file is written and the lock is free again. In
+# between it could leave a lock directory without an owner, which no later run
+# removes.
 run_with_state_lock() {
+  # A caller that holds the stop itself acts on it when it is done.
+  local status=0 held="${HOLD_STOP:-0}"
+  HOLD_STOP=1
+  run_state_locked "$@" || status=$?
+  HOLD_STOP="$held"
+  if [[ "$held" == "0" && "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
+  return "$status"
+}
+
+run_state_locked() {
   if [[ "$STATE_LOCK_FLOCK" == "1" ]]; then
     run_with_state_flock "$@" || return $?
     return 0
@@ -801,11 +885,63 @@ spend_tier_to_model() {
   esac
 }
 
+# Send TERM to the given processes and wait until they are gone. What is left
+# after the given number of seconds gets KILL.
+end_processes() {
+  local ticks=$(( $1 * 10 )) pid alive
+  shift
+  kill -TERM "$@" 2>/dev/null || true
+  while :; do
+    alive=()
+    for pid in "$@"; do
+      if kill -0 "$pid" 2>/dev/null; then alive+=("$pid"); fi
+    done
+    (( ${#alive[@]} > 0 )) || return 0
+    if (( ticks-- <= 0 )); then
+      kill -KILL "${alive[@]}" 2>/dev/null || true
+      return 0
+    fi
+    sleep 0.1
+  done
+}
+
+# What a signal does while an offer is processed. Leave only once the CLI is
+# gone: the lock is released on the way out, and a new run must not start beside
+# a worker that still writes.
+stop_offer() {
+  if [[ "${HOLD_STOP:-0}" == "1" ]]; then
+    STOP_WANTED=1
+    return 0
+  fi
+  trap '' INT TERM HUP
+  end_processes 10 $(jobs -p)
+  remove_offer_files
+  exit 130
+}
+
+# Ctrl+C or a TERM reaches the coordinator of a parallel run, not its workers:
+# they are background jobs, which ignore SIGINT. Without this, they kept running
+# and writing after the lock was released. Each gets longer than stop_offer
+# gives its CLI.
+stop_parallel_workers() {
+  trap '' INT TERM HUP
+  local -a workers=()
+  local pid
+  for pid in $(jobs -p); do workers+=("$pid"); done
+  if (( ${#workers[@]} > 0 )); then
+    # With `| tee log`, Ctrl+C has ended tee as well. In a subshell, so that the
+    # broken pipe ends only that, and bash 3.2 keeps no unsent text.
+    ( echo "=== Stopping: waiting for the running workers to end. Their offers are evaluated again on the next run. ===" >&2 ) 2>&1 || true
+    end_processes 20 "${workers[@]}"
+  fi
+  exit 130
+}
+
 # Run one worker CLI with stdin closed, so a CLI that waits for input reads EOF
 # instead of hanging on the runner's terminal. With WORKER_TIMEOUT > 0 a
 # watchdog sends TERM at the limit and KILL 10 s later, and the worker exits
-# 124. Background jobs ignore SIGINT in a non-interactive shell, so Ctrl+C is
-# forwarded to the worker by hand.
+# 124. The CLI is a background job, so that a signal can end the wait:
+# stop_offer then ends the CLI.
 run_worker() {
   "$@" </dev/null &
   local pid=$!
@@ -826,10 +962,8 @@ run_worker() {
     ) &
     watchdog=$!
   fi
-  trap 'kill -TERM "$pid" 2>/dev/null; if declare -F remove_offer_files >/dev/null; then remove_offer_files; fi; exit 130' INT TERM
   local rc=0
   wait "$pid" || rc=$?
-  trap - INT TERM
   if [[ -n "$watchdog" ]]; then
     local watchdog_rc=0
     wait "$watchdog" || watchdog_rc=$?
@@ -1210,26 +1344,36 @@ reconcile_recovery_records() {
 # succeeded, so a human gate must stop and surface the persistence failure
 # (found under --parallel 5 on Git Bash/Windows: ~47 of 50 jobs silently
 # dropped in one run from exactly this before the retry+recovery-log fix).
+# A stop waits for it: a finished evaluation whose write failed still gets its
+# recovery record, or the next run would pay for the offer again.
 update_state_retrying() {
-  local attempt=0
+  local attempt=0 status=1 held="${HOLD_STOP:-0}"
   local max_attempts=3
+  HOLD_STOP=1
   while (( attempt < max_attempts )); do
     if update_state "$@"; then
-      return 0
+      status=0
+      break
     fi
     attempt=$((attempt + 1))
-    if (( attempt < max_attempts )); then
+    if (( attempt < max_attempts )) && [[ "${STOP_WANTED:-0}" != "1" ]]; then
       echo "    ⚠️  State update failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
-      sleep 2
+      sleep 2 || true
     fi
+    # No time to retry once a stop is waiting: go straight to the record.
+    if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
   done
-  if append_recovery_record "$@"; then
-    echo "    ⚠️  State update failed after $max_attempts attempts — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
-  else
-    echo "    ❌ State update failed after $max_attempts attempts AND recovery-record write also failed — offer id=$1 status=$3 was NOT recorded anywhere. It will be retried as pending next run." >&2
-    return 2
+  if (( status != 0 )); then
+    if append_recovery_record "$@"; then
+      echo "    ⚠️  State update failed after $attempt attempt(s) — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
+    else
+      echo "    ❌ State update failed after $attempt attempt(s) AND recovery-record write also failed — offer id=$1 status=$3 was NOT recorded anywhere. It will be retried as pending next run." >&2
+      status=2
+    fi
   fi
-  return 1
+  HOLD_STOP="$held"
+  if [[ "$held" == "0" && "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
+  return "$status"
 }
 
 is_rate_limit_log() {
@@ -1392,6 +1536,60 @@ has_report_file() {
   return 1
 }
 
+# Why this offer's tracker addition will not reach the tracker, or nothing when
+# it has the shape batch-prompt.md Step 5 asks for: a header row that names
+# every required column once, and one data row with those cells filled. The
+# addition is {id}.tsv (the full prompt) or {report_num}-*.tsv (the match
+# prompt). The report-number name is read first: a failed attempt keeps its
+# {id}.tsv, and report numbers are never reused, so only {report_num}-*.tsv is
+# certain to be this attempt's. An {id}.tsv that links another report is an
+# earlier attempt's, so it gives this report no row.
+# merge-tracker.mjs stays the judge of the values; this only catches a file
+# that is missing or that the merge would refuse on its shape, so the offer is
+# not reported as a clean completion while its report never gets a row. The
+# header rules come from tracker-parse.mjs, the module the merge reads them
+# from. Prints nothing when node cannot run the check.
+tracker_addition_problem() {
+  local id="$1" report_num="$2" addition="" f
+  for f in "$TRACKER_DIR/$report_num-"*.tsv; do
+    [[ -f "$f" ]] && { addition="$f"; break; }
+  done
+  if [[ -z "$addition" && -f "$TRACKER_DIR/$id.tsv" ]]; then
+    addition="$TRACKER_DIR/$id.tsv"
+  fi
+  if [[ -z "$addition" ]]; then
+    echo "no tracker addition file ($id.tsv or $report_num-*.tsv)"
+    return 0
+  fi
+  node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { basename } from "node:path";
+  import { pathToFileURL } from "node:url";
+  const [file, parser, reportNum] = process.argv.slice(1);
+  const { extractTrackerReportLinks, looksLikeTsvHeaderRow, resolveTsvColumns, TSV_REQUIRED_FIELDS } = await import(pathToFileURL(parser).href);
+  // Splits a row as merge-tracker.mjs splitAdditionCells does.
+  const cells = (line) => line.startsWith("|")
+    ? line.split("|").map((s) => s.trim()).slice(1, line.trimEnd().endsWith("|") ? -1 : undefined)
+    : line.split("\t").map((s) => s.trim());
+  const lines = readFileSync(file, "utf8").split(/\r?\n/).filter((l) => l.trim() !== "");
+  const problem = (() => {
+    if (!lines.length) return "empty tracker addition";
+    if (!looksLikeTsvHeaderRow(cells(lines[0]))) return "tracker addition has no header row";
+    const { map, missing, duplicates } = resolveTsvColumns(cells(lines[0]));
+    if (duplicates.length) return `tracker addition header repeats ${[...new Set(duplicates)].join(", ")}`;
+    if (missing.length) return `tracker addition header lacks ${missing.join(", ")}`;
+    if (lines.length !== 2) return `tracker addition has ${lines.length - 1} data rows, not 1`;
+    const row = cells(lines[1]);
+    const empty = TSV_REQUIRED_FIELDS.filter((k) => !String(row[map[k]] ?? "").trim());
+    if (empty.length) return `tracker addition leaves ${empty.join(", ")} empty`;
+    // The link destination decides, not its label.
+    const linked = extractTrackerReportLinks(row[map.report])[0]?.target;
+    return linked && linked !== Number(reportNum) ? `tracker addition links report ${String(linked).padStart(3, "0")}, not ${reportNum}` : "";
+  })();
+  if (problem) console.log(`${problem} (${basename(file)})`);
+' "$addition" "$PROJECT_DIR/tracker-parse.mjs" "$report_num" 2>/dev/null || true
+}
+
 # Fill a report's comp_* fields from the scanner's ATS salary, which
 # sync-batch-input.mjs carries in the notes as `ats_comp=<cell>` (#3391), when
 # the report's own text states no pay (applyAtsComp in lib/comp-fields.mjs).
@@ -1535,6 +1733,7 @@ blacklist_hold_line() {
 
 # Process a single offer
 process_offer() {
+  trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
 
   local started_at
@@ -2195,7 +2394,7 @@ process_offer() {
     if [[ $exit_code -eq 127 ]] && grep -qE "(claude: command not found|claude:.*not found|cannot find.*claude)" "$log_file" && (( shim_retries < max_shim_retries )); then
       shim_retries=$((shim_retries + 1))
       echo "    ⏳ Claude command not found (shim swap detected). Retrying in 30s (attempt $shim_retries/$max_shim_retries)..."
-      sleep 30
+      sleep 30 & wait "$!" # a trap runs during a wait, not during a sleep
       continue
     fi
 
@@ -2230,10 +2429,12 @@ process_offer() {
       retries=$((retries + 1))
       local retry_completed_at
       retry_completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      # Aside first: a stop can end the worker right after the state is written,
+      # and a merge would then take what this attempt left.
+      quarantine_attempt_artifacts rate-retry
       update_state_retrying "$id" "$url" "rate_limited" "$started_at" "$retry_completed_at" "$report_num" "-" "rate-limit; retrying after ${retry_delay}s" "$retries" || true
       echo "    ⏳ Rate limited (attempt $retries/$MAX_RETRIES). Waiting ${retry_delay}s before retry..."
-      quarantine_attempt_artifacts rate-retry
-      sleep "$retry_delay"
+      sleep "$retry_delay" & wait "$!"
       continue
     fi
 
@@ -2514,9 +2715,20 @@ process_offer() {
       return 0
     fi
 
-    update_state_retrying "$id" "$url" "completed" "$started_at" "$completed_at" "$report_num" "$score" "-" "$retries" || true
+    # The report is real, so the offer is done and is not run again. When its
+    # tracker addition is missing or misshapen, say so here and in the state
+    # row, which print_summary lists: otherwise the only sign is a later
+    # "Orphan report" warning that does not name the offer.
+    local addition_problem completed_error="-"
+    addition_problem=$(tracker_addition_problem "$id" "$report_num")
+    [[ -n "$addition_problem" ]] && completed_error="no valid tracker addition: $addition_problem"
+    update_state_retrying "$id" "$url" "completed" "$started_at" "$completed_at" "$report_num" "$score" "$completed_error" "$retries" || true
     release_report_num "$report_num"
-    echo "    ✅ Completed (score: $score, report: $report_num)"
+    if [[ -n "$addition_problem" ]]; then
+      echo "    ⚠️  Completed (score: $score, report: $report_num), but $addition_problem: the tracker gets no row for it"
+    else
+      echo "    ✅ Completed (score: $score, report: $report_num)"
+    fi
   elif [[ "$terminal_failure_recorded" == "false" ]]; then
     if (( retries < MAX_RETRIES )); then
       retries=$((retries + 1))
@@ -2644,17 +2856,23 @@ print_summary() {
   local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
   local -a dead_lines=()
+  local -a rowless_lines=()
 
   while IFS= read -r sline || [[ -n "$sline" ]]; do
     [[ -z "$sline" ]] && continue
     # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
     # cell) collapses and every later field shifts. The writer preserves empty
     # cells on purpose, so the readers have to as well.
-    IFS=$'\x1f' read -r sid surl sstatus _ _ _ sscore serror _ <<< "${sline//$'\t'/$'\x1f'}"
+    IFS=$'\x1f' read -r sid surl sstatus _ scompleted sreport sscore serror _ <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
       completed) completed=$((completed + 1))
+        # This run's offers only: the cell keeps its reason after the user fixes
+        # the addition, and a run with nothing pending lists none.
+        if [[ "$serror" == "no valid tracker addition: "* && -n "${BATCH_STARTED_AT:-}" && ! "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+          rowless_lines+=("#$sid $surl — report $sreport: ${serror#no valid tracker addition: }")
+        fi
         if is_decimal_number "$sscore"; then
           score_sum=$(LC_ALL=C awk -v sum="$score_sum" -v score="$sscore" 'BEGIN{print sum + score}' 2>/dev/null || echo "$score_sum")
           score_count=$((score_count + 1))
@@ -2665,7 +2883,12 @@ print_summary() {
         [[ "$serror" == "posting closed (liveness)"* ]] && dead_lines+=("#$sid $surl — $serror")
         ;;
       failed) failed=$((failed + 1))
-        if is_resumable_failure "$serror"; then
+        # This run's failures only, the same way the rowless list above is this
+        # run's: a row that failed hard on an earlier run stays in the file
+        # with its reason, and counting it made a later clean run exit 1.
+        if [[ -n "${BATCH_STARTED_AT:-}" && -n "$scompleted" && "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+          :
+        elif is_resumable_failure "$serror"; then
           resumable=$((resumable + 1))
         else
           hard_failed=$((hard_failed + 1))
@@ -2698,6 +2921,14 @@ print_summary() {
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
+    done
+  fi
+
+  if (( ${#rowless_lines[@]} > 0 )); then
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    local rowless_line
+    for rowless_line in "${rowless_lines[@]}"; do
+      echo "  $rowless_line"
     done
   fi
 
@@ -3036,6 +3267,8 @@ main() {
 
   # Process offers
   BATCH_START=$SECONDS
+  # print_summary lists only this run's offers that completed without a tracker row.
+  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
@@ -3055,6 +3288,7 @@ main() {
     local parallel_rc=0 worker_rc=0
     local -a pids=()
     local -a pid_ids=()
+    trap stop_parallel_workers INT TERM HUP
 
     for i in "${!pending_ids[@]}"; do
       if [[ "$BATCH_PAUSED" == "true" || -f "$PAUSE_FILE" ]]; then
@@ -3129,6 +3363,8 @@ main() {
       return "$parallel_rc"
     fi
   fi
+
+  trap - INT TERM HUP
 
   # Merge tracker additions. A failed merge is a failed run: the rows are in
   # batch-state.tsv as completed, so the next run will not redo them, and the

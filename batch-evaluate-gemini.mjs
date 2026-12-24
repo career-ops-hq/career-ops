@@ -25,12 +25,11 @@ import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
-import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { parseModesDir, parseOutputLanguage } from './profile-language.mjs';
-import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
+import { parseOutputLanguage } from './profile-language.mjs';
+import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import {
-  normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
 import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
 const execFileAsync = promisify(execFile);
@@ -72,7 +71,6 @@ export const PATHS = {
   //
   // gemini-eval.mjs:89 and ollama-eval.mjs:56 both already use DATA_ROOT here.
   profile:     join(DATA_ROOT, 'modes', '_profile.md'),
-  custom:      join(DATA_ROOT, 'modes', '_custom.md'),
   profileYml:  getProfilePath(),
   reports:     join(DATA_ROOT, 'reports'),
   // DATA_ROOT, matching gemini-eval.mjs:93. These TSVs are the batch's OUTPUT —
@@ -318,22 +316,14 @@ LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
   const cvContent      = readFile(PATHS.cv, 'cv.md');
   const profileContent = readFile(PATHS.profile, '_profile.md');
   const profileYml     = readFile(PATHS.profileYml, 'profile.yml');
-  // language.modes_dir picks the market layers read on top of the English canon.
-  const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
-  for (const warning of modeFiles.warnings) console.warn(`⚠️ ${warning}`);
-  const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
-    modeFiles,
-    (rel) => readFile(join(ROOT, rel), rel),
-  );
-  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
-  // _custom.md is optional: an absent file is a valid end state, so no warning.
-  const customContent  = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
-  const customSection  = customContent ? `
-═══════════════════════════════════════════════════════
-USER HOUSE RULES & SCORING RULES (_custom.md)
-═══════════════════════════════════════════════════════
-${customContent}
-` : '';
+  // Mode files, _custom.md and the output language: lib/eval-context.mjs, as for every engine.
+  const evalContext = loadEvalContext({
+    codeRoot: ROOT,
+    dataRoot: DATA_ROOT,
+    profileYml,
+    readModeFile: (rel) => readFile(join(ROOT, rel), rel),
+  });
+  const customSection = customRulesSection(evalContext.customContent);
 
   systemPromptTemplate = `You are career-ops, an AI-powered job search assistant.
 You evaluate job offers against the user's CV using a structured A-G scoring system.
@@ -341,12 +331,12 @@ You evaluate job offers against the user's CV using a structured A-G scoring sys
 ═══════════════════════════════════════════════════════
 SYSTEM CONTEXT (_shared.md)
 ═══════════════════════════════════════════════════════
-${sharedContext}
+${evalContext.sharedContent}
 
 ═══════════════════════════════════════════════════════
 EVALUATION MODE (oferta.md)
 ═══════════════════════════════════════════════════════
-${ofertaLogic}
+${evalContext.evaluationContent}
 
 ═══════════════════════════════════════════════════════
 CANDIDATE RESUME (cv.md)
@@ -362,22 +352,8 @@ ${profileYml}
 USER ARCHETYPES & NARRATIVE (_profile.md)
 ═══════════════════════════════════════════════════════
 ${profileContent}
-${customSection}
-═══════════════════════════════════════════════════════
-IMPORTANT OPERATING RULES FOR THIS CLI SESSION
-═══════════════════════════════════════════════════════
-1. You do NOT have access to WebSearch, Playwright, or file writing tools.
-2. Generate Blocks A through G in full, in English.
-3. Output a machine-readable summary block in this exact format:
 
----SCORE_SUMMARY---
-COMPANY: <company name>
-ROLE: <role title>
-SCORE: <global score as decimal, e.g. 3.8>
-ARCHETYPE: <detected archetype>
-LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
----END_SUMMARY---
-`;
+${[customSection, evaluationRules(evalContext.languageInstruction)].filter(Boolean).join('\n\n')}`;
   return systemPromptTemplate;
 }
 
@@ -564,18 +540,24 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
 ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').trim(), posting.findings), jdText).trimEnd()}\n`;
 
     const trackerPath = join(PATHS.trackerAdditions, `${num}-${companySlug}.tsv`);
-    const trackerFields = [
-      String(parseInt(num, 10)), today, tsvSafe(company), tsvSafe(role),
-      'Evaluated', normalizedTrackerScore(score), '❌', `[${num}](reports/${filename})`,
-      'Batch Gemini evaluation'
-    ];
-    // Header row first: merge-tracker resolves the fields by name, so this row
-    // cannot be ingested into the wrong columns (#3517).
+    // The posting URL puts the row on merge-tracker's URL tier, the one that
+    // can tell two same-title openings apart (#3517). The report and the row
+    // are written as a pair: a failed second write rolls back the first (#7954).
     const saved = writeEvaluationArtifactPair({
       reportPath,
       markdown: reportContent,
       tsvPath: trackerPath,
-      tsv: `${TSV_ADDITION_HEADER}\n${trackerFields.join('\t')}\n`,
+      tsv: trackerTsvLine({
+        num,
+        today,
+        company: tsvSafe(company),
+        role: tsvSafe(role),
+        score: normalizedTrackerScore(score),
+        reportFile: filename,
+        notes: 'Batch Gemini evaluation',
+        via: null,
+        url: isPostingUrl(url) ? tsvSafe(url) : '',
+      }),
     });
     if (!saved.ok) throw new Error(saved.error);
 
