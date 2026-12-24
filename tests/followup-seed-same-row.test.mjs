@@ -78,6 +78,28 @@ for (const status of ['Applied', 'Evaluated']) {
   }));
 }
 
+// The command line passes only a number: it stands for the job it named when the
+// command started.
+const seedNumber = (box) => () => seedFollowup(7, { ...box, date: '2026-12-10' });
+
+test('a number given alone is not seeded for the job that takes it over', () => inSandbox(async (box) => {
+  const { error } = await changedWhileWaiting(box, seedNumber(box), () => writeRow(box, SECOND, 'Applied'));
+  assert.equal(error?.code, 'ROW_CHANGED');
+  assert.deepEqual(pins(box), []);
+}));
+
+for (const [what, before, code] of [
+  ['is not Applied', (box) => writeRow(box, FIRST, 'Evaluated'), 'NOT_APPLIED'],
+  ['is missing', (box) => writeRow(box, {}, ''), 'ROW_NOT_FOUND'],
+]) {
+  test(`a number whose row ${what} is refused before the wait`, () => inSandbox(async (box) => {
+    before(box);
+    const { error } = await changedWhileWaiting(box, seedNumber(box), () => writeRow(box, SECOND, 'Applied'));
+    assert.equal(error?.code, code);
+    assert.deepEqual(pins(box), []);
+  }));
+}
+
 test('a row deleted during the wait gets no follow-up', () => inSandbox(async (box) => {
   const { error } = await changedWhileWaiting(box, seedFirst(box), () => writeRow(box, {}, ''));
   assert.equal(error?.code, 'ROW_NOT_FOUND');

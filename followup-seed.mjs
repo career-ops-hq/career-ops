@@ -673,10 +673,10 @@ export async function seedFollowup(appNum, options = {}) {
   const trackerPath = resolveTrackerPath(options.trackerPath);
   const followupsPath = resolveFollowupsPath(options.followupsPath);
 
-  // Reads both files, so a real run calls it under the follow-ups lock: while
-  // this waited for the lock, the row may have left Applied, or its number may
+  // A real run calls this before it waits for the follow-ups lock and again
+  // under it: during the wait the row may have left Applied, or its number may
   // have gone to another job.
-  const plan = () => {
+  const plan = (expected) => {
     if (!existsSync(trackerPath)) {
       throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
     }
@@ -686,7 +686,6 @@ export async function seedFollowup(appNum, options = {}) {
       throw new SeedError('ROW_NOT_FOUND', `Application #${appNum} not found in ${trackerPath}`);
     }
     // Company and role only: a new note, score or report is still the same job.
-    const expected = options.expectRow;
     if (expected && !rows.some(r => r.num === appNum && r.company === expected.company && r.role === expected.role)) {
       throw new SeedError('ROW_CHANGED', `Application #${appNum} is now ${row.company} — ${row.role}, not ${expected.company} — ${expected.role}`);
     }
@@ -709,10 +708,11 @@ export async function seedFollowup(appNum, options = {}) {
     const alreadySeeded = isAlreadySeeded(content, appNum, new Set(rows.map(r => r.num))) && !options.force;
     const pin = alreadySeeded ? null : formatPinLine(appNum, nextDate, setDate);
     const result = { seeded: !alreadySeeded, appNum, pin, nextDate, appliedDate, appDateSource, setDate, ...(alreadySeeded ? { reason: 'already-seeded' } : {}) };
-    return { content, result };
+    return { row, content, result };
   };
 
-  if (options.dryRun) return { ...plan().result, dryRun: true };
+  const before = plan(options.expectRow);
+  if (options.dryRun) return { ...before.result, dryRun: true };
 
   const lockDir = resolveLockDir(options.lockDir, followupsPath);
   const lock = await acquireFollowupsLock(lockDir, followupsPath, {
@@ -722,7 +722,8 @@ export async function seedFollowup(appNum, options = {}) {
   });
 
   try {
-    const { content, result } = plan();
+    // A caller that gave only a number meant the job it stood for before the wait.
+    const { content, result } = plan(options.expectRow ?? before.row);
     if (result.seeded) {
       mkdirSync(dirname(followupsPath), { recursive: true });
       writeFileAtomic(followupsPath, appendPins(content, [result.pin]), { mode: existingMode(followupsPath) });
