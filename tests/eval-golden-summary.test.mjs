@@ -68,6 +68,8 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['a tag shown in a code block after the answer', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\nThe template:\n\`\`\`xml\n</think>\n\`\`\``],
     ['the same, with a longer closing fence', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`xml\n</think>\n\`\`\`\`\``],
     ['the same, with tildes', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n~~~\n</think>\n~~~~`],
+    ['the same, behind a line of both marks', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n\`\`\`\n\`\`\`~\n</think>\n\`\`\``],
+    ['a draft in a fence left open, and a fenced example before the block', `<think>\n${WRONG}\n\`\`\`\nNotes\n</think>\n\n\`\`\`yaml\na: 1\n\`\`\`\n${RIGHT}`],
     ['a closing tag after a colon', `${RIGHT}\n\nThe closing tag is: </think> here.`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
@@ -109,11 +111,17 @@ test('the failed checks of a recorded case are read from its block', () => {
     const failed = replay(`EXPECT_FAILURES: none\n\n${recorded('no archived posting')}`);
     assert.equal(failed.status, 1, failed.out);
     assert.match(failed.out, /1 case\(s\) failed/);
-    for (const line of ['  EXPECT_FAILURES: no pay', '- EXPECT_FAILURES: no pay', '**EXPECT_FAILURES:** no pay', '* **EXPECT_FAILURES**: **no pay**']) {
+    for (const line of ['  EXPECT_FAILURES: no pay', '- EXPECT_FAILURES: no pay', '**EXPECT_FAILURES:** no pay', '* **EXPECT_FAILURES**: **no pay**',
+      'EXPECT_FAILURES:\n  no pay', 'EXPECT_FAILURES:\n- no pay']) {
       assert.match(replay(RIGHT.replace('---END_SUMMARY---', `${line}\n---END_SUMMARY---`)).out, /1 case\(s\) failed/, line);
     }
     const passed = replay(`EXPECT_FAILURES: no archived posting\n\n${recorded('none')}`);
     assert.equal(passed.status, 0, passed.out);
+    // An empty value does not take the next line for one.
+    for (const next of ['', 'ROLE: Engineer\n', '**ROLE:** Engineer\n']) {
+      const empty = replay(RIGHT.replace('---END_SUMMARY---', `EXPECT_FAILURES:\n${next}---END_SUMMARY---`));
+      assert.equal(empty.status, 0, empty.out);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

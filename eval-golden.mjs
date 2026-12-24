@@ -136,7 +136,9 @@ const THINK_CLOSE_RE = /<\/think(?:ing)?>/gi;
 const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slice(Math.max(0, start - 3), start))
   && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(text.slice(end, end + 20));
 // A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
-const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^`\n]*\n(?:(?![ \t]*\1)[^\n]*\n)*[ \t]*\1[`~]*[ \t]*$/gm;
+// A line that opens another block ends the search: the first one was never closed, and the tag
+// behind it is the real one.
+const FENCE_RE = /^[ \t]*(([`~])\2{2,})[^`\n]*\n(?:(?![ \t]*\1)[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
 const withoutShownTags = (text) => text
   .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? '' : code))
   .replace(QUOTED_TAG_RE, '');
@@ -176,8 +178,9 @@ function answerBlock(text) {
 function parseSummary(text) {
   const block = answerBlock(text);
   const summary = parseScoreSummary(block);
-  // The marks parseScoreSummary() allows around its keys are allowed here too.
-  const expect = /^[ \t]*(?:[-+*\u2022][ \t]+)?[*_]*EXPECT_FAILURES[*_]*[ \t]*:[*_ \t]*(.+)$/m.exec(block)?.[1].replace(/[*_ \t\r]+$/, '') ?? '';
+  // The marks parseScoreSummary() allows around its keys are allowed here too. The value may start on
+  // the next line, unless that is another key or the end marker.
+  const expect = /^[ \t]*(?:[-+*\u2022][ \t]+)?[*_]*EXPECT_FAILURES[*_]*[ \t]*:[*_ \t]*(?:\r?\n(?!---|[^\w\n]*[A-Z_]+[*_ \t]*:)[-+*_\u2022 \t]*)?(.+)$/m.exec(block)?.[1].replace(/[*_ \t\r]+$/, '') ?? '';
   return {
     score:     parseFloat(summary?.score),
     archetype: (summary?.archetype || 'unknown').toLowerCase(),
