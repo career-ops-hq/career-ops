@@ -245,15 +245,29 @@ function trackerRows(root, coreRoot) {
 function rowReports({ report, notes }) {
   const inReports = /\breports[\\/]+(?!\d{4}-\d\d-\d\d)(\d+[-.][^\\/\s()<>|]*)/gi;
   // A Report cell can leave out the folder. In Notes, only reports/ says it is one.
-  const bare = /(?:^|[\\/(<[])(?!\d{4}-\d\d-\d\d)(\d+(?:[-.][^\\/\s()<>|]*\.md|(?=\]|$)))/gi;
+  const bare = /(?:^|[\\/(<[])(?!\d{4}-\d\d-\d\d)(\d+(?:[-.][^\\/\s()<>|]*\.md|(?=\])))/gi;
   for (const [cell, link] of [[report, inReports], [report, bare], [notes, inReports]]) {
+    // The label of a web link counts only when the address is that of a report.
     const local = cell
-      .replace(/\[[^\]]*\]\(\s*<?https?:[^)]*\)/gi, " ")
+      .replace(/\[[^\]]*\]\(\s*<?https?:(?![^)]*\/reports\/)[^)]*\)/gi, " ")
       .replace(/(?:[a-z][a-z\d+.-]*:|(?<=^|[\s(<]))\/\/[^\s)>]*/gi, " ");
     const reports = [...local.matchAll(link)].map((match) => match[1]);
     if (reports.length) return reports;
   }
   return [];
+}
+
+/**
+ * Every report the tracker links. merge-tracker.mjs also reads rows that
+ * parseApplications leaves out, such as one with fewer cells than the header, so
+ * the links to reports/ are read from the whole file as well.
+ */
+function trackerReports(root, coreRoot) {
+  let text = "";
+  try {
+    text = readTrackerFile(root) ?? "";
+  } catch {}
+  return [...trackerRows(root, coreRoot).flatMap(rowReports), ...rowReports({ report: "", notes: text })];
 }
 
 /** The highest report number among `reports`, 0 when there is none. */
@@ -284,7 +298,7 @@ function highestNumber(reports) {
  *
  * @param {string} root
  * @param {{url: string, notes: string}} evaluation
- * @param {string[]} linked the reports the tracker's rows link
+ * @param {string[]} linked the reports the tracker links
  * @returns {{file: string, num: string, reportFile: string, tsvPath: string, date: string, meta: {score: string} | null}[]}
  */
 function interruptedSaves(root, { url, notes }, linked) {
@@ -397,7 +411,7 @@ export async function persistEvaluation({ spawnFn, execPath, root, coreRoot = ro
   // that was cut short, and leave its report linked from nowhere. A URL the
   // save below refuses finishes nothing either.
   const interrupted = (postingUrl || jdReference) && !tsvUnsafe(String(url))
-    ? interruptedSaves(root, { url: postingUrl, notes: evaluationNotes }, trackerRows(root, coreRoot).flatMap(rowReports))
+    ? interruptedSaves(root, { url: postingUrl, notes: evaluationNotes }, trackerReports(root, coreRoot))
     : [];
   if (interrupted.length) {
     const warnings = [];

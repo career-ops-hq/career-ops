@@ -1021,6 +1021,7 @@ for (const [name, n, report, notes] of [
   ["a file name that is only the number", "1", "[Report](../reports/002.md)", ""],
   ["a full file address", "1", "[002](file:///data/reports/002-acme-ai-2026-08-04.md)", ""],
   ["only the number", "1", "[002]", ""],
+  ["a link to the report on the web", "1", "[002](https://example.com/me/reports/002-acme-ai-2026-08-04.md)", ""],
   ["a plain path", "1", "reports/002-acme-ai-2026-08-04.md", ""],
   ["the link in Notes", "1", "—", "Report: [002](../reports/002-acme-ai-2026-08-04.md)"],
 ]) {
@@ -1058,6 +1059,23 @@ test("persistEvaluation: when another report has the first one's number, this ru
   assert.deepEqual(run.waiting(), ["001-acme-ai.tsv"]);
 });
 
+test("persistEvaluation: a tracker row with fewer cells than the header still counts", { timeout: 60_000 }, async (t) => {
+  // merge-tracker.mjs advises adding a URL column. Rows written before that stay shorter, and it still reads them.
+  const run = interruptedSave(t);
+  await run.stop();
+  writeFileSync(join(run.root, "reports", "002-acme-ai-2026-08-04.md"), AGAIN);
+  writeFileSync(join(run.root, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n"
+    + "| 1 | 2026-08-04 | Acme AI | Senior Engineer | 3.1/5 | Applied | ❌ | [002](../reports/002-acme-ai-2026-08-04.md) |  |\n");
+  const before = run.rows();
+  const failed = await run.save({ markdown: AGAIN, reserve: () => ({ exitCode: 1, stderr: "disk full" }) });
+  assert.match(failed.error, /disk full/);
+  assert.deepEqual(run.rows(), before);
+  const again = await run.save({ markdown: AGAIN });
+  assert.equal(again.num, "003");
+  assert.equal(run.rows().length, 1);
+  assert.ok(run.rows()[0].includes(again.reportFile));
+});
+
 test("persistEvaluation: a batch run's newer addition, merged first, does not lose its row to an older save", { timeout: 60_000 }, async (t) => {
   const run = interruptedSave(t);
   mkdirSync(join(run.root, "reports"));
@@ -1069,7 +1087,7 @@ test("persistEvaluation: a batch run's newer addition, merged first, does not lo
   writeFileSync(join(run.root, "reports", "006-acme-ai-2026-08-04.md"), AGAIN);
   writeFileSync(join(dir, "1.tsv"), readFileSync(join(dir, "005-acme-ai.tsv"), "utf8").replaceAll("005", "006").replace("4.2/5", "2.0/5").replace(".md)\t", ".md)\tFrom a batch run"));
   const again = await run.save({ markdown: AGAIN });
-  assert.equal(again.num, "007", again.error);
+  assert.equal(again.num, "007");
   assert.equal(again.verdict, undefined);
   assert.equal(run.rows().length, 1);
   assert.ok(run.rows()[0].includes(again.reportFile));
@@ -1092,7 +1110,7 @@ test("persistEvaluation: a report another run adds in the meantime keeps its row
       return run.merge();
     },
   });
-  assert.equal(again.num, "003", again.error);
+  assert.equal(again.num, "003");
   assert.equal(again.verdict, undefined);
   assert.equal(run.rows().length, 1);
   assert.ok(run.rows()[0].includes(again.reportFile));
@@ -1128,6 +1146,7 @@ test("persistEvaluation: other numbers in a tracker row are not a newer report",
     [`${link} / [PDF](../output/2026-cv.pdf)`, ""],
     ["[PDF](../output/2026-cv.pdf)", link],
     ["[2026](https://acme.com/annual)", link],
+    ["8/4/2026", link],
     ["—", `${link} from the scan in ../reports/2026-08-01.md`],
   ]) {
     const run = interruptedSave(t);
