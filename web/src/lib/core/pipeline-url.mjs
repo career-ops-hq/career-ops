@@ -112,10 +112,11 @@ function linkedInId(href, core) {
 /**
  * The line the Pipeline page shows after an add.
  *
- * @param {{ added: boolean, linkedIn: boolean }} result
+ * @param {{ added: boolean, linkedIn: boolean, historyFailed?: boolean }} result
  * @returns {string}
  */
-export function addUrlMessage({ added, linkedIn }) {
-  const head = added ? "Added to your inbox." : "Already in your pipeline. Nothing was added.";
+export function addUrlMessage({ added, linkedIn, historyFailed = false }) {
+  const saved = added ? "Added to your inbox." : "Already in your pipeline. Nothing was added.";
+  const head = historyFailed ? `${saved} The scan history could not be updated.` : saved;
   return linkedIn ? `${head} ${ADD_URL_LINKEDIN_NOTE}` : head;
 }

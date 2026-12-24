@@ -946,6 +946,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "The real form is now in front, pre-filled.": "Det virkelige skjemaet ligger nå foran deg, forhåndsutfylt.",
   "The saved output records an evaluation stop. The earlier run's process exit could not be verified; its technical details are kept below.": "Den lagrede utdataen registrerer et evalueringsstopp. Det var ikke mulig å verifisere avslutningen av den tidligere kjøringen; de tekniske detaljene er angitt nedenfor.",
   "The scan is capped, so it only searched {companies} companies — not the whole network. Raise scan depth (Refine search) or narrow your roles, then re-cast to look deeper.": "Skanningen er begrenset, så den søkte bare hos {companies} bedrifter – ikke i hele nettverket. Øk skannedybden (Avgrens søket) eller snevr inn rollene dine, og skann på nytt for å lete dypere.",
+  "The scan history could not be updated.": "Skannehistorikken kunne ikke oppdateres.",
   "The scan ran, but couldn’t reach any sources.": "Skanningen ble kjørt, men klarte ikke å nå noen kilder.",
   "The scan searched {n} companies, but one or more sources didn’t respond — so this is a partial result, not “all caught up”. A retry usually clears it.": "Skanningen søkte i {n} selskaper, men én eller flere kilder svarte ikke – dette er derfor et delvis resultat, ikke «alt er hentet inn». Et nytt forsøk løser vanligvis problemet.",
   "The scanner isn't available.": "Skanneren er ikke tilgjengelig.",
