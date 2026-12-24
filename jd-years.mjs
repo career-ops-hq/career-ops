@@ -63,7 +63,7 @@ import {
 } from './browser-extract.mjs';
 import { JD_TEXT_API_ATS, throttleProviderRequest } from './liveness-api.mjs';
 import { fetchJsonWithRetry, makeHttpCtx } from './providers/_http.mjs';
-import { europeanHeadingKind, europeanMentionsIn, statesEuropeanYears } from './lib/jd-years-european.mjs';
+import { europeanHeadingKind, europeanMentionsIn, statesEuropeanYears, opensEuropeanAlternative } from './lib/jd-years-european.mjs';
 
 /**
  * @typedef {Object} YearsMention
@@ -387,7 +387,8 @@ function latinHeadingKind(line, item) {
   if (!/:$/.test(bare) && (words > 6 || /[.!?]$/.test(bare))) return null;
   // A digit only inside a parenthetical is allowed for a heading that names
   // its section; "Ability to travel (50%+)" is a bullet, not a heading.
-  const known = PREFERRED_HEADING.test(bare) ? 'preferred'
+  // "Qualifications souhaitées" holds an English required word: the French one decides.
+  const known = PREFERRED_HEADING.test(bare) || europeanHeadingKind(bare) === 'preferred' ? 'preferred'
     // "Additional Qualifications" may be required or preferred: unclear.
     : REQUIRED_HEADING.test(bare) && !/^additional\b/i.test(bare) ? 'required' : null;
   if (hasFigure(line) && !known) return null;
@@ -737,7 +738,8 @@ export function parseYearsRequirement(jd) {
   let previous = [];
   for (const { text: line, item } of lines) {
     if (NO_EXPERIENCE_RE.test(line)) noExperience = true;
-    const heading = headingKind(line, item);
+    // "Ou diplôme équivalent" is as short as a title, but goes on with the line before.
+    const heading = opensEuropeanAlternative(line) ? null : headingKind(line, item);
     if (heading) {
       section = heading === 'other' ? 'unclear' : heading;
       continue;
@@ -748,6 +750,8 @@ export function parseYearsRequirement(jd) {
         // Its own bars, or the ones just before it ("5+ years.\n- Or an
         // equivalent combination ...").
         for (const m of found.length ? found : previous) m.alternative = true;
+      } else if (!found.length && opensEuropeanAlternative(sentence)) {
+        for (const m of previous) m.alternative = true;
       }
       mentions.push(...found);
       if (found.length) previous = found;
