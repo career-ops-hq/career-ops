@@ -70,6 +70,10 @@ test('splitReasoning() takes the reasoning out of the reply', () => {
   ]) {
     assert.deepEqual(splitReasoning(`${reasoning}${gap}\`\`\`html\n<p>\n\`\`\``), { reasoning, answer: '```html\n<p>\n```' });
   }
+  // The tag stands between two sentences, not in one.
+  assert.deepEqual(splitReasoning(`${DRAFT} </think> ${ANSWER}`), { reasoning: DRAFT, answer: ANSWER });
+  assert.deepEqual(splitReasoning('Done. </think> The role fits.'), { reasoning: 'Done.', answer: 'The role fits.' });
+  assert.deepEqual(splitReasoning('<think>It`s `a`. Done.</think>`b` fits.'), { reasoning: 'It`s `a`. Done.', answer: '`b` fits.' });
   // Never closed: there is no answer.
   assert.deepEqual(splitReasoning('<think>Hm.'), { reasoning: 'Hm.', answer: '' });
   // Not reasoning: no tag, or tags the answer shows.
@@ -98,6 +102,11 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
   for (const fence of ['~~~', '```']) {
     const reasoning = `The template:\n${fence}xml\n</think>\n${fence}\n${DRAFT}`;
     assert.deepEqual(splitReasoning(`<think>\n${reasoning}`), { reasoning, answer: '' });
+  }
+  // The same in front of a fence of the other kind that stays open, and in a code span.
+  for (const shown of ['```xml\n</think>\n```\nThen:\n~~~', '~~~\n</think>\n~~~\nThen:\n```', 'It is `literal </think> example`.']) {
+    const reasoning = `${shown}\n${DRAFT}`;
+    assert.deepEqual(splitReasoning(`<think>\n${reasoning}`), { reasoning, answer: '' }, shown);
   }
   // A fence or a backtick the reasoning never closes does not hide the real tag, with or
   // without the opening one. So a fence is taken to be unclosed when another opens after it.
