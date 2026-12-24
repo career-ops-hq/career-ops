@@ -331,9 +331,9 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     writeFileSync(join(agentHome, 'Library', 'LaunchAgents', 'io.career-ops.web.plist'), `<dict>\n  <key>WorkingDirectory</key>\n  <string>${xmlEscape(winWeb)}</string>\n</dict>\n`);
     const launchdIn = (stdout) => webLib.dashboardServiceState({ platform: 'darwin', uid: 501, home: agentHome, env: {}, root: winRoot, run: () => ({ status: 0, stdout, stderr: '' }) });
     if (!queued.started && running.started && !linuxIn('activating\n', 3).started && linuxIn('active\n', 0).started
-      && launchdIn('io.career-ops.web = {\n\tstate = running\n}\n').started && !launchdIn('io.career-ops.web = {\n\tstate = not running\n}\n').started) {
+      && launchdIn(`io.career-ops.web = {\n\tstate = running\n\tworking directory = ${winWeb}\n}\n`).started && !launchdIn(`io.career-ops.web = {\n\tstate = not running\n\tworking directory = ${winWeb}\n}\n`).started) {
       pass('a start is confirmed only by a running state: systemd activating, a queued task or a loaded launchd job that is not running do not count');
-    } else fail(`started states: ${JSON.stringify({ queued, running, activating: linuxIn('activating\n', 3), notRunning: launchdIn('\tstate = not running\n') })}`);
+    } else fail(`started states: ${JSON.stringify({ queued, running, activating: linuxIn('activating\n', 3), notRunning: launchdIn(`\tstate = not running\n\tworking directory = ${winWeb}\n`) })}`);
     } else fail(`win32 task state: ${JSON.stringify({ running, ready, none, unreadable })}`);
   }
   if (process.platform === 'win32') {
@@ -770,6 +770,9 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   const resolverAnswer = (opts) => (resolverFails
     ? { status: 1, stdout: '', stderr: 'Cannot find module path-resolver.mjs' }
     : { status: 0, stdout: opts?.env?.CAREER_OPS_ROOT || opts?.env?.CAREER_OPS_DATA_DIR || markerRoot || repo, stderr: '' });
+  // What launchd prints for this checkout's dashboard job, loaded and running:
+  // the folder it runs in is how the updater knows the job is this checkout's.
+  const loadedHere = `\tstate = running\n\tworking directory = ${join(repo, 'web')}\n`;
   const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null, prepare = null } = {}) => {
     const warnings = [];
     const c = webLib.createWebUpdateContext({
@@ -792,7 +795,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       if (scanJobQuery(command, args)) return { status: 113, stdout: '', stderr: 'Could not find service' };
       if (command === c.execPath) return resolverAnswer(opts);
       events.push(`${command} ${args[0]}`);
-      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
+      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: loadedHere, stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; if (onStop) onStop(); return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'bootstrap') {
         if (startFail) return { status: 5, stdout: '', stderr: 'Bootstrap failed: 5' };
@@ -1784,7 +1787,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     Object.assign(c, { platform, uid: 501, home: home || (service ? withPlist : withoutPlist), sleep: () => {} });
     const answer = run || ((command, args) => {
       events.push(`${command} ${args[0]}`);
-      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: '\tstate = running\n', stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
+      if (args[0] === 'print') return state === 'running' ? { status: 0, stdout: loadedHere, stderr: '' } : { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') { state = 'stopped'; return { status: 0, stdout: '', stderr: '' }; }
       if (args[0] === 'bootstrap') { state = 'running'; return { status: 0, stdout: '', stderr: '' }; }
       return { status: 0, stdout: '', stderr: '' };
@@ -2204,7 +2207,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const { filesBefore, files } = interrupted();
     const r = recoverWith({
       service: 'running',
-      run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: '', stderr: '' } : { status: 5, stdout: '', stderr: 'Boot-out failed: 5' }),
+      run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: loadedHere, stderr: '' } : { status: 5, stdout: '', stderr: 'Boot-out failed: 5' }),
     });
     const owed = webLib.readWebJournal(ctx)?.service?.running === true;
     if (/could not stop the dashboard service/.test(r.error) && files() === filesBefore && owed) {
@@ -2488,7 +2491,7 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // no second start, and the record is kept.
     const stuck = recoverWith({
       service: 'stopped',
-      run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: '\tstate = not running\n', stderr: '' } : { status: 0, stdout: '', stderr: '' }),
+      run: (command, args) => (args[0] === 'print' ? { status: 0, stdout: loadedHere.replace('state = running', 'state = not running'), stderr: '' } : { status: 0, stdout: '', stderr: '' }),
     });
     if (stuck.result?.status === 'restarted' && /has not started/.test(stuck.result.serviceError || '') && existsSync(record)) {
       pass('a dashboard that stays about to run and never runs: reported, and the owed start is kept');
@@ -2796,6 +2799,17 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     const folderless = await txn({ service: 'running', prepare: launchdSays({ status: 0, stdout: '\tstate = running\n', stderr: '' }) });
     const folderlessOk = folderless.result.status === 'deferred' && /loaded but does not say which folder it runs in/.test(folderless.result.reason) && untouched();
     writeFileSync(plist, mine);
+    // The plist names this checkout, and launchd still does not give the
+    // loaded job's folder: the plist is what an install wrote, not what was
+    // loaded, so the job may be another checkout's, and a stop by label
+    // would reach it. Deferred, with nothing stopped.
+    seed();
+    const mineFolderless = await txn({ service: 'running', prepare: launchdSays({ status: 0, stdout: '\tstate = running\n', stderr: '' }) });
+    if (mineFolderless.result.status === 'deferred' && /loaded but does not say which folder it runs in, so whether/.test(mineFolderless.result.reason)
+      && /launchctl bootout gui\/501\/io\.career-ops\.web/.test(mineFolderless.result.reason) && untouched()
+      && !mineFolderless.events.some((e) => /bootout|bootstrap/.test(e)) && mineFolderless.state() === 'running') {
+      pass('this checkout\'s plist, and launchd does not give the loaded job\'s folder: deferred with the job left running, since the plist is not what was loaded');
+    } else fail(`own plist, loaded job's folder unknown: ${JSON.stringify({ result: mineFolderless.result, events: mineFolderless.events })}`);
     if (leftAlone) {
       pass('a dashboard service that runs another checkout\'s web/: neither stopped nor started by this update');
     } else fail(`other checkout's service in a run: ${JSON.stringify({ result, events, logged })}`);

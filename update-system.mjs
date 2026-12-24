@@ -9318,9 +9318,16 @@ async function rollback() {
       // have installed its own dashboard under it since. Its working folder
       // says whose it is, so that is checked before the start and before the
       // record goes; a manager's "running" alone says nothing about this debt.
+      // On macOS the plist is not that check while a job is loaded: launchd
+      // runs the job as it was when loaded, a restart and the status both act
+      // on that job by its label, and an interrupted install can leave this
+      // checkout's plist beside another checkout's loaded job. So the loaded
+      // job's own folder is read, and the plist only when none is loaded.
       const record = pendingDashboardRestart();
       const ownerCheck = {
-        darwin: '`plutil -extract WorkingDirectory raw ~/Library/LaunchAgents/io.career-ops.web.plist`',
+        darwin: '`launchctl print gui/$(id -u)/io.career-ops.web | sed -n \'s/^[[:space:]]*working directory = //p\'` '
+          + '(the job launchd has loaded, which is the one a restart and the status act on; only when launchctl answers that there is no such job, '
+          + 'the check is `plutil -extract WorkingDirectory raw ~/Library/LaunchAgents/io.career-ops.web.plist` instead)',
         linux: '`systemctl --user show -p WorkingDirectory career-ops-web.service`',
         win32: '`powershell -NoProfile -Command "(Get-ScheduledTask -TaskName \'career-ops web\').Actions[0].WorkingDirectory"`',
       }[process.platform] || 'the dashboard service definition\'s working folder';
@@ -9330,8 +9337,8 @@ async function rollback() {
         + `If it prints another checkout's web/, that dashboard is not this one's: do not start or restart it, and remove ${record}, since the start it records was for this checkout's dashboard. `
         + 'If it prints this checkout\'s web/, '
         + (process.platform === 'darwin'
-          ? 'start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` '
-            + '(or `node web/scripts/web-service.mjs restart` if `launchctl print gui/$(id -u)/io.career-ops.web` shows it is still loaded).'
+          ? 'start the dashboard with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.career-ops.web.plist` when no job is loaded, '
+            + 'or with `node web/scripts/web-service.mjs restart` when one is (the check then read that job\'s folder).'
           : 'start the dashboard with `node web/scripts/web-service.mjs restart`.')
         + ` Once \`node web/scripts/web-service.mjs status\` shows it running, and the check above still prints this checkout's web/, remove ${record}, so a later recover-web does not start it again.`);
     }

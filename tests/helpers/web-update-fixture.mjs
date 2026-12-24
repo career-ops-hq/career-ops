@@ -256,7 +256,16 @@ export function createUpstreamFixture(fb) {
     if (['print', 'is-active', '/Query'].includes(verb)) {
       if (command === 'schtasks') return state() ? result(0, 'Status: ' + (state() === 'running' ? 'Running' : 'Ready') + '\\n') : result(1, '', 'ERROR: not found');
       if (command === 'systemctl') return state() === 'running' ? result(0, 'active\\n') : result(3, 'inactive\\n');
-      return state() === 'running' ? result(0, 'state = running') : result(113, '', 'Could not find service');
+      if (state() !== 'running') return result(113, '', 'Could not find service');
+      // launchd reports the job as it loaded it, its folder included: the one
+      // the fixture's plist names. That line is how the updater knows whose
+      // dashboard the loaded job is.
+      let dir = '';
+      try {
+        dir = (/<key>WorkingDirectory<\\/key>\\s*<string>([^<]*)<\\/string>/.exec(fs.readFileSync(path.join(process.env.HOME || '', 'Library', 'LaunchAgents', 'io.career-ops.web.plist'), 'utf-8')) || [])[1] || '';
+      } catch { /* no plist: launchd names no folder */ }
+      dir = dir.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+      return result(0, '\\tstate = running\\n' + (dir ? '\\tworking directory = ' + dir + '\\n' : ''));
     }
     if (['bootout', 'stop', '/End'].includes(verb)) {
       // A commit of the user's own made while the dashboard is stopping.

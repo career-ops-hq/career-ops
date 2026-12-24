@@ -304,7 +304,11 @@ try {
         warning.slice(warning.indexOf('If it prints this checkout'), warning.indexOf('Once `node web')),
         warning.slice(warning.indexOf('Once `node web')),
       ];
-      if (applied.status === 0 && r.status === 0 && /WorkingDirectory/.test(check) && names(webDirs, check, /must print (.*)\. $/)
+      // On macOS a restart and the status act on the job launchd has loaded,
+      // so that job's folder is the check, ahead of the plist.
+      const loadedJobFirst = process.platform !== 'darwin'
+        || (/launchctl print [^`]*working directory/.test(check) && check.indexOf('launchctl print') < check.indexOf('plutil') && /when no job is loaded/.test(start));
+      if (applied.status === 0 && r.status === 0 && loadedJobFirst && /WorkingDirectory/.test(check) && names(webDirs, check, /must print (.*)\. $/)
         && names(records, unclear, /keep (.*) and run the check again later\. $/)
         && names(records, other, /do not start or restart it, and remove (.*), since the start it records /)
         && /start the dashboard with/.test(start) && !/remove /.test(start)
