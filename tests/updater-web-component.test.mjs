@@ -773,6 +773,17 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
   // What launchd prints for this checkout's dashboard job, loaded and running:
   // the folder it runs in is how the updater knows the job is this checkout's.
   const loadedHere = `\tstate = running\n\tworking directory = ${join(repo, 'web')}\n`;
+  // For txn's `prepare`: run `fn` once web/ has been listed for the second
+  // time, just before the carry, so what it writes is in neither listing. The
+  // plan reads the declared paths last, once per listing.
+  const afterSecondListing = (fn) => (c) => {
+    const declared = c.userPaths;
+    let listings = 0;
+    c.userPaths = () => {
+      if (++listings === 2) fn();
+      return declared();
+    };
+  };
   const txn = async ({ service = null, npmFail = '', startFail = false, duringNpm = null, scanPlist = null, hookRun = true, env = gitEnv, onStop = null, prepare = null } = {}) => {
     const warnings = [];
     const c = webLib.createWebUpdateContext({
@@ -865,6 +876,31 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       && events.lastIndexOf('launchctl bootstrap') > events.lastIndexOf('launchctl bootout') && state() === 'running' && !existsSync(join(webLib.webUpdateDir(ctx), result.run || 'none'))) {
       pass('npm ci fails: commit undone, previous tree back with its node_modules, service started again on it');
     } else fail(`failed install: ${JSON.stringify({ result, events })}`);
+  }
+  {
+    // The plan is made before the waits (the scan locks, the stop). A file
+    // written to web/ during them is in none of its lists, so web/ is read
+    // again before anything is carried: the file goes into the new tree, which
+    // is then built and started with it, instead of staying behind in the run
+    // folder.
+    seed();
+    const { result, state, warnings } = await txn({ service: 'running', onStop: () => write('web/late.local.md', 'written during the stop\n') });
+    if (result.status === 'updated' && repoWeb() === targetWeb && repoDiskIs(targetWeb, ['web/notes.md', 'web/late.local.md'])
+      && read(join(repo, 'web', 'late.local.md')) === 'written during the stop\n' && result.carried.includes('late.local.md')
+      && read(join(repo, 'web', '.env.local')) === 'SECRET=1\n' && state() === 'running'
+      && !warnings.some((w) => /^Kept /.test(w)) && readdirSync(webLib.webUpdateDir(ctx)).every((name) => !name.startsWith('run-'))) {
+      pass('a file written to web/ while the dashboard was being stopped: carried into the new web/ like the ones the plan saw');
+    } else fail(`file written during the stop: ${JSON.stringify({ result, warnings })}`);
+    // An edit to a tracked file made in that time is one the plan would have
+    // refused: the run is undone with nothing moved, and the edit stays.
+    seed();
+    const edited = await txn({ service: 'running', onStop: () => write('web/src/a.ts', 'edited during the stop\n') });
+    if (edited.result.status === 'rolled-back' && /web\/ changed while the update was starting \(1 file\(s\) under web\/ have local changes\)/.test(edited.result.reason)
+      && read(join(repo, 'web', 'src', 'a.ts')) === 'edited during the stop\n' && repoHead() === v1Sha
+      && read(join(repo, 'web', '.env.local')) === 'SECRET=1\n' && read(join(repo, 'web', 'node_modules', '.installed')) === '1.0.0'
+      && edited.state() === 'running' && !edited.events.some((e) => e.startsWith('npm')) && webLib.readWebJournal(ctx) === null) {
+      pass('a tracked file edited while the dashboard was being stopped: the update is undone before anything moves, the edit kept and the dashboard started again');
+    } else fail(`tracked edit during the stop: ${JSON.stringify({ result: edited.result, events: edited.events })}`);
   }
   {
     seed();
@@ -1178,9 +1214,10 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     } else fail(`files written during a failed build: ${JSON.stringify({ result: during.result, warnings: during.warnings, runs: runDirs() })}`);
 
     seed();
-    const beforeCarry = await txn({ service: 'running', onStop: () => write('web/late.env', 'WRITTEN=after-plan\n') });
-    if (beforeCarry.result.status === 'updated' && keptHas('previous/late.env') && beforeCarry.warnings.some((w) => /Kept .*previous\/late\.env/.test(w))) {
-      pass('a file written in web/ after the plan, before the swap: the update finishes and the previous tree holding it is kept, not deleted');
+    const beforeCarry = await txn({ service: 'running', prepare: afterSecondListing(() => write('web/late.env', 'WRITTEN=after-plan\n')) });
+    if (beforeCarry.result.status === 'updated' && !beforeCarry.result.carried.includes('late.env') && keptHas('previous/late.env')
+      && beforeCarry.warnings.some((w) => /Kept .*previous\/late\.env/.test(w))) {
+      pass('a file written in web/ after its files were listed for the carry, before the swap: the update finishes and the previous tree holding it is kept, not deleted');
     } else fail(`file written before the carry: ${JSON.stringify({ result: beforeCarry.result, warnings: beforeCarry.warnings, runs: runDirs() })}`);
 
     seed();
@@ -1346,18 +1383,18 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     git(repo, 'reset', '-q', '--', 'web');
   }
   {
-    // A file staged under web/ while the update runs (here, as the dashboard
-    // stops): the commit is not made over it, the update is undone, and the
-    // staged entry is still there.
+    // A file staged under web/ while the update runs (here, after web/ was
+    // looked at for the last time, just before the carry): the commit is not
+    // made over it, the update is undone, and the staged entry is still there.
     seed();
     let entriesAt = '';
     const during = await txn({
       service: 'running',
-      onStop: () => {
+      prepare: afterSecondListing(() => {
         write('web/staged-meanwhile.ts', 'mine\n');
         git(repo, 'add', 'web/staged-meanwhile.ts');
         entriesAt = git(repo, 'ls-files', '-s', '--', 'web/');
-      },
+      }),
     });
     if (during.result.status === 'rolled-back' && /staged while the update ran/.test(during.result.reason) && repoHead() === v1Sha
       && git(repo, 'ls-files', '-s', '--', 'web/') === entriesAt && entriesAt.includes('web/staged-meanwhile.ts') && webLib.readWebJournal(ctx) === null) {
@@ -2806,7 +2843,9 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     seed();
     const mineFolderless = await txn({ service: 'running', prepare: launchdSays({ status: 0, stdout: '\tstate = running\n', stderr: '' }) });
     if (mineFolderless.result.status === 'deferred' && /loaded but does not say which folder it runs in, so whether/.test(mineFolderless.result.reason)
-      && /launchctl bootout gui\/501\/io\.career-ops\.web/.test(mineFolderless.result.reason) && untouched()
+      && /launchctl bootout gui\/501\/io\.career-ops\.web/.test(mineFolderless.result.reason)
+      // The run after that bootout finds no job and starts none: the step that brings the dashboard back is named too.
+      && /does not start it, so start it afterwards with `node web\/scripts\/web-service\.mjs install`, run in this checkout$/.test(mineFolderless.result.reason) && untouched()
       && !mineFolderless.events.some((e) => /bootout|bootstrap/.test(e)) && mineFolderless.state() === 'running') {
       pass('this checkout\'s plist, and launchd does not give the loaded job\'s folder: deferred with the job left running, since the plist is not what was loaded');
     } else fail(`own plist, loaded job's folder unknown: ${JSON.stringify({ result: mineFolderless.result, events: mineFolderless.events })}`);
