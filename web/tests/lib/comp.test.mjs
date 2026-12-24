@@ -26,6 +26,7 @@ import {
   SOURCE_BADGES,
   sourceFilterKey,
 } from "../../src/lib/comp.mjs";
+import { parseProfileAmount as coreAmount, profileTarget } from "../../../lib/comp-fields.mjs";
 
 const row = (over = {}) => ({
   id: 1,
@@ -292,4 +293,12 @@ test("only a missing profile falls back silently", () => {
   assert.match(readCompensation(fail("EACCES")).error, /boom/);
   assert.match(readCompensation(() => { throw new Error("bad yaml"); }).error, /bad yaml/);
   assert.deepEqual(readCompensation(() => ({ compensation: { currency: "EUR" } })), { compensation: { currency: "EUR" }, error: null });
+});
+
+test("profile amounts and thresholds agree with the core", () => {
+  const amounts = [null, 120000, -1, "", "$180K-240K", "150000-200000", "$120K", "150-180K", "\u20ac90k to \u20ac110k", "negotiable", "4 weeks, $130,000"];
+  for (const text of amounts) assert.deepEqual(parseProfileAmount(text), coreAmount(text), String(text));
+  const profiles = [null, {}, { currency: "eur", target_range: "90k-110k" }, { target_range: "$150K-180K", minimum: "$140K" }, { currency: "dollars", minimum: "open", target_range: "$100K" }];
+  const shared = ({ currency, targetMin, targetMax, floor }) => ({ currency, targetMin, targetMax, floor });
+  for (const p of profiles) assert.deepEqual(shared(profileComp(p)), shared(profileTarget(p)), JSON.stringify(p));
 });
