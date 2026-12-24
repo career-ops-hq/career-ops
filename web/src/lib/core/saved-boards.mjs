@@ -16,9 +16,11 @@
 //     command. The entry falls back to the provider its careers_url detects,
 //     the rule audit-portals.mjs and confirm-at-employer.mjs follow with
 //     skipIds: ['local-parser'];
-//   • zero-key only: an explicit `provider:` is kept only when it names a core
-//     provider in providers/. A keyed plugin provider (apify runs paid actors)
-//     is never what a free search calls; the entry falls back to detection.
+//   • zero-key only: scan.mjs runs with --core-only, so a keyed plugin
+//     provider (apify runs paid actors) never loads. An explicit `provider:`
+//     is kept as the owner chose it: one the core does not have is refused as
+//     an unknown provider and counted unreachable, never swapped for a
+//     different provider whose read would pass for the board the owner picked.
 //
 // Plain .mjs so tests/lib/saved-boards.test.mjs can import it without a TS runner.
 
@@ -29,35 +31,15 @@ import { parseScanJsonStdout } from "./scan-json.mjs";
 import { stopChildOn } from "./child-stop.mjs";
 
 /**
- * The ids of the core, zero-key providers: the files loadProviders reads from
- * providers/ (`*.mjs`, not `_*`), whose ids are their file names. Keyed
- * plugin providers live in plugins/ and are not listed. Unreadable → none.
- *
- * @param {string} codeRoot
- * @returns {Set<string>}
- */
-export function coreProviderIds(codeRoot) {
-  try {
-    const dir = path.join(/* turbopackIgnore: true */ codeRoot, "providers");
-    return new Set(
-      fs.readdirSync(dir).filter((f) => f.endsWith(".mjs") && !f.startsWith("_")).map((f) => f.slice(0, -".mjs".length)),
-    );
-  } catch {
-    return new Set();
-  }
-}
-
-/**
  * The tracked_companies entries scan.mjs would read: a named mapping that is
  * not turned off. Only a real `false` turns an entry off, as in scan.mjs.
  * Each copy leaves out its own title gate and its local parser (see above).
- * With coreProviders, an explicit `provider:` not in it is left out as well.
+ * Any other explicit `provider:` stays (see above).
  *
  * @param {unknown} portals Parsed portals.yml.
- * @param {{ coreProviders?: Set<string> }} [opts]
  * @returns {Record<string, unknown>[]}
  */
-export function enabledSavedBoards(portals, { coreProviders } = {}) {
+export function enabledSavedBoards(portals) {
   const list =
     portals && typeof portals === "object" && Array.isArray(/** @type {any} */ (portals).tracked_companies)
       ? /** @type {any} */ (portals).tracked_companies
@@ -73,11 +55,7 @@ export function enabledSavedBoards(portals, { coreProviders } = {}) {
         entry.enabled !== false,
     )
     .map(({ title_filter: _ownFilter, filter_on: _ownFields, parser: _localParser, ...entry }) => {
-      if (
-        entry.provider !== undefined &&
-        (entry.provider === "local-parser" || (coreProviders && !coreProviders.has(String(entry.provider))))
-      )
-        delete entry.provider;
+      if (entry.provider === "local-parser") delete entry.provider;
       return entry;
     });
 }

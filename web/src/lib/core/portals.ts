@@ -8,8 +8,7 @@ import { DEFAULT_FILTERS, cleanChips, type ExploreFilters } from "@/lib/explore"
 import { profileTargetKeywords } from "@/lib/profile-keywords.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { workplacePolicyConfig } from "./workplace-policy.mjs";
-import { coreProviderIds, enabledSavedBoards, exploreTempName, reapAbandonedExploreFiles, savedBoardsPortalsYaml } from "./saved-boards.mjs";
-import { resolveCodeRoot } from "./code-root.mjs";
+import { enabledSavedBoards, exploreTempName, reapAbandonedExploreFiles, savedBoardsPortalsYaml } from "./saved-boards.mjs";
 
 /**
  * ACL for portals.yml — the core's scan-filter config (a CONTRACT entry-point,
@@ -97,13 +96,11 @@ export function readSavedBoardsSnapshot(): SavedBoardsSnapshot {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { boards: [] };
     throw new Error(`portals.yml could not be read (${file}): ${error instanceof Error ? error.message : String(error)}`);
   }
-  const doc = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
-  const boards = enabledSavedBoards(doc, {
-    coreProviders: coreProviderIds(resolveCodeRoot(process.cwd(), process.env)),
-  });
-  if (!doc) return { boards };
+  const boards = enabledSavedBoards(parsed);
+  // On the parsed value itself: a file that is not a mapping (a scalar, an
+  // empty file) fails the search, as the ATS path always failed it.
   try {
-    const policy = workplacePolicyConfig(doc) as Record<string, unknown> | undefined;
+    const policy = workplacePolicyConfig(parsed) as Record<string, unknown> | undefined;
     return policy ? { boards, policy } : { boards };
   } catch (error) {
     return { boards, policyError: error instanceof Error ? error.message : "location_filter is not valid" };

@@ -12,7 +12,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadYaml } from "../../src/lib/core/yaml-document.mjs";
 import { serializePortals } from "../../src/lib/core/portals-serialize.mjs";
 import {
-  coreProviderIds,
   datedOffers,
   receiptUndatedCount,
   enabledSavedBoards,
@@ -75,25 +74,16 @@ test("a saved board is copied without its own title gate or local parser", () =>
   assert.equal(otherProvider.provider, "lever", "a network provider stays");
 });
 
-test("an explicit provider is kept only when it is a core, zero-key provider", () => {
-  const core = coreProviderIds(join(HERE, "..", "..", ".."));
-  for (const id of ["greenhouse", "lever", "ashby", "workday", "local-parser"]) assert.ok(core.has(id), id);
-  for (const id of ["apify", "_http", "_registry"]) assert.equal(core.has(id), false, id);
-  assert.deepEqual([...coreProviderIds(join(HERE, "no-such-root"))], [], "unreadable → none");
-
-  const boards = enabledSavedBoards(
-    {
-      tracked_companies: [
-        // Apify is a keyed plugin that runs paid actors: never from a free search.
-        { name: "Paid", provider: "apify", careers_url: "https://job-boards.greenhouse.io/paid", apify: { actor: "x/y" } },
-        { name: "Lever co", provider: "lever", careers_url: "https://jobs.lever.co/co" },
-        { name: "Typo", provider: "greenhose", careers_url: "https://job-boards.greenhouse.io/typo" },
-      ],
-    },
-    { coreProviders: core },
-  );
-  assert.deepEqual(boards.map((b) => b.provider), [undefined, "lever", undefined]);
-  assert.equal(boards[0].careers_url, "https://job-boards.greenhouse.io/paid", "left to detection, which reads it for free");
+test("an explicit provider is kept as the owner chose it", () => {
+  const boards = enabledSavedBoards({
+    tracked_companies: [
+      // Apify is a keyed plugin: --core-only never loads it, so the core refuses the pin.
+      { name: "Paid", provider: "apify", careers_url: "https://job-boards.greenhouse.io/paid", apify: { actor: "x/y" } },
+      { name: "Lever co", provider: "lever", careers_url: "https://jobs.lever.co/co" },
+      { name: "Typo", provider: "greenhose", careers_url: "https://job-boards.greenhouse.io/typo" },
+    ],
+  });
+  assert.deepEqual(boards.map((b) => b.provider), ["apify", "lever", "greenhose"], "never swapped for the provider the URL detects");
 });
 
 test("a portals.yml without usable tracked_companies has no saved boards", () => {
@@ -373,6 +363,35 @@ globalThis.fetch = async (input) => {
   assert.equal(existsSync(unexpected), false, existsSync(unexpected) ? `unexpected hosts: ${readFileSync(unexpected, "utf8")}` : "");
 });
 
+test("a board pinned to a provider free Explore cannot run is unreachable, never read by another", async (t) => {
+  const root = workspace(t);
+  const hosts = join(root, "hosts.txt");
+  const preload = join(root, "fetch.mjs");
+  writeFileSync(preload, `import { appendFileSync } from "node:fs";
+globalThis.fetch = async (input) => {
+  appendFileSync(${JSON.stringify(hosts)}, new URL(input).hostname + "\\n");
+  return Response.json({ jobs: [], meta: { total: 0 } });
+};
+`);
+  const boards = enabledSavedBoards({
+    tracked_companies: [{ name: "Paid", provider: "apify", careers_url: "https://job-boards.greenhouse.io/paid", apify: { actor: "x/y" } }],
+  });
+  const portals = join(root, "explore-portals.yml");
+  writeFileSync(portals, savedBoardsPortalsYaml(serializePortals({ ...NO_FILTERS }), boards));
+  const run = await runSavedBoardsScan({
+    script: SCAN,
+    args: savedBoardsArgs(7, Date.now() - 36 * 3_600_000),
+    cwd: root,
+    env: env(root, portals, { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }),
+    timeoutMs: 60_000,
+  });
+  assert.ok(run.receipt, "scan.mjs returned its receipt");
+  const coverage = savedBoardsCoverage(run.receipt);
+  assert.equal(coverage.unreachable, 1, JSON.stringify(run.receipt.errors));
+  assert.equal(coverage.incomplete, true, "the saved boards are not all caught up");
+  assert.equal(existsSync(hosts), false, existsSync(hosts) ? `requested: ${readFileSync(hosts, "utf8")}` : "");
+});
+
 test("a scan that outlives its budget is stopped and reported as timed out", async (t) => {
   const root = workspace(t);
   const slow = join(root, "slow.mjs");
@@ -437,6 +456,9 @@ test("Explore runs the saved boards beside the ATS network and never writes from
   const snapFn = portals.slice(portals.indexOf("export function readSavedBoardsSnapshot("), portals.indexOf("export function cleanupTempPortals("));
   assert.match(snapFn, /if \(\(error as NodeJS\.ErrnoException\)\.code === "ENOENT"\) return \{ boards: \[\] \};\n    throw new Error\(`portals\.yml could not be read/);
   assert.doesNotMatch(snapFn, /readYamlMapping/, "the snapshot never swallows a read or parse error");
+  // A scalar or empty file is checked by the policy reader too, so it fails the search as before.
+  assert.match(snapFn, /const policy = workplacePolicyConfig\(parsed\)/);
+  assert.doesNotMatch(snapFn, /if \(!doc\) return/, "no early return skips the policy check");
   assert.match(portals, /if \(saved\) \{\n    if \(saved\.policyError\) throw new Error\(saved\.policyError\);\n    policy = saved\.policy;/, "with saved boards the policy is the snapshot's, never a second read");
   assert.match(portals, /reapAbandonedExploreFiles\(os\.tmpdir\(\)\);\n  const file = path\.join\(os\.tmpdir\(\), exploreTempName\(randomUUID\(\)\)\);/, "a crashed process's copy is reclaimed before each write");
   assert.match(readFileSync(SCAN, "utf8"), /added_offers:/, "the core scanner this web ships with lists its offers");
