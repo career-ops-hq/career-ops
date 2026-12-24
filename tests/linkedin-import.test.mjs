@@ -563,9 +563,13 @@ test('a pasted email source with a base64 part yields its jobs, with the title k
 test('a paste over the size limit is still refused as too large', () => {
   const root = sandbox();
   try {
-    const result = runCli(root, ['--json'], `https://www.linkedin.com/jobs/view/${A}\n${'x'.repeat(2_000_000)}`);
-    assert.equal(result.status, 1, result.stderr);
-    assert.equal(JSON.parse(result.stdout).error, 'too-large');
+    const link = `https://www.linkedin.com/jobs/view/${A}`;
+    // The second one is cut to its leading spaces before the size is checked.
+    for (const paste of [`${link}\n${'x'.repeat(2_000_000)}`, `${' '.repeat(2_000_001)}${link}`]) {
+      const result = runCli(root, ['--json'], paste);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(JSON.parse(result.stdout).error, 'too-large');
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
