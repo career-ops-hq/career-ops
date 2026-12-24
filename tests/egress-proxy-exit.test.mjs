@@ -1,0 +1,33 @@
+// The browser's egress proxy must not hold the process open once the browser is
+// gone. A site that never closes its side of a tunnel did: a Greenhouse CDN kept
+// prefetch-jds.mjs running for over a minute after its last line.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const PROXY = pathToFileURL(fileURLToPath(new URL('../lib/egress-proxy.mjs', import.meta.url))).href;
+
+test('a tunnel whose site never hangs up does not keep the process alive', async () => {
+  const sockets = [];
+  const site = createServer({ allowHalfOpen: true }, (socket) => { sockets.push(socket); socket.on('error', () => {}); socket.resume(); });
+  await new Promise((done) => site.listen(0, '127.0.0.1', done));
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { connect } from 'node:net';
+    import { startEgressProxy } from ${JSON.stringify(PROXY)};
+    const proxy = await startEgressProxy({ env: {}, vet: async () => ({ ok: true, addresses: ['127.0.0.1'] }) });
+    const browser = connect(proxy.port, '127.0.0.1', () => browser.write('CONNECT site.example:${site.address().port} HTTP/1.1\\r\\n\\r\\n'));
+    browser.once('data', (reply) => { console.log(String(reply).split('\\r')[0]); browser.end(); browser.unref(); });
+  `], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  const [code, signal] = await new Promise((done) => child.on('exit', (...result) => done(result)));
+  clearTimeout(timer);
+  sockets.forEach((socket) => socket.destroy());
+  site.close();
+  assert.match(out, /200 Connection Established/);
+  assert.deepEqual([code, signal], [0, null], `the process did not exit by itself: ${out}`);
+});
