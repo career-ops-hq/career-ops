@@ -535,6 +535,29 @@ test('index: with the state file locked by a running process, a no is not report
   }
 });
 
+test('index: the summary says the next scan goes on from where this one stopped only when that place was saved', () => {
+  const results = Array.from({ length: 50 }, (_, i) => card(`jc_${String(100 + i).padStart(24, '0')}`, 'Platform Engineer', `Company ${i}`, `https://jobs.example.com/c${i}/1`));
+  const page = { ...INDEX, result: { ...INDEX.result, structuredContent: { ...INDEX.result.structuredContent, results, next_cursor: 'go-on-here' } } };
+  const extraEnv = { FAKE_INDEX: JSON.stringify(page) };
+  const lock = 'data/.career-ops-index.json.lock';
+  const more = 'career-ops Map: 1 of 1 searches had more than this scan reads';
+  for (const [name, opts, cursor] of [
+    ['saved', { args: [] }, 'go-on-here'],
+    ['state file locked by a running process', {
+      args: [], dirs: [lock],
+      files: { [`${lock}/owner.json`]: JSON.stringify({ pid: process.pid, token: 'another-command', started_at: new Date().toISOString() }) },
+      extraEnv: { ...extraEnv, CAREER_OPS_PIPELINE_LOCK_TIMEOUT_MS: '200' },
+    }, undefined],
+    ['recheck list unreadable', { args: [], dirs: ['data/.career-ops-map-recheck.jsonl'] }, undefined],
+    ['dry run', { args: ['--dry-run'] }, undefined],
+  ]) {
+    const { result, savedState } = runScan({ index: 'on', extraEnv, ...opts });
+    assert.equal(result.status, 0, describeSpawn(result));
+    assert.equal(Object.values(savedState?.searches ?? {})[0]?.cursor, cursor, name);
+    assert.ok(result.stdout.split('\n').includes(`${more}${cursor ? '; the next scan goes on from where it stopped' : ''}.`), `${name}: ${result.stdout}`);
+  }
+});
+
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
   const dry = runScan({ index: 'on', args: ['--dry-run'] });
   const out = dry.result.stdout;
