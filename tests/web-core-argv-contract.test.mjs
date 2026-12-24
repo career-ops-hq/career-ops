@@ -344,6 +344,8 @@ export function runWebCoreArgvContract() {
       // CAREER_OPS_ROOT, so without this the probe would read and write the
       // developer's own tracker.
       CAREER_OPS_TRACKER: tracker,
+      // The tracker index has its own override, which the query probe would open.
+      CAREER_OPS_TRACKER_DB: join(sandbox, 'tracker.db'),
       // verify-portals.mjs reads portals.yml relative to the codebase root, and
       // a real one would put this probe on the network. Point it at a path that
       // does not exist: the script's documented no-op for a fresh setup.
