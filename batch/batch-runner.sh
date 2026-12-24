@@ -2699,8 +2699,21 @@ unstarted_offer_holding_merge() {
   done
 }
 
+# "$@" are the offers the run did not start.
 print_merge_held() {
-  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. Next, run batch-runner.sh with the same --max-retries and without --limit, --company, --start-from, --retry-failed or --resume-paused, so that it gets to offer #$MERGE_HELD_BY and can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs or a run that leaves that offer out: both can take the row of that attempt too. ==="
+  # Name options that select them: one that failed is skipped at a limit it has
+  # used up, and only --resume-paused takes a paused one.
+  local id retries limit=$MAX_RETRIES options
+  for id in "$@"; do
+    [[ "$(get_status "$id")" == "failed" ]] || continue
+    retries=$(get_retries "$id")
+    if (( retries >= limit )); then limit=$((retries + 1)); fi
+  done
+  options="with --max-retries $limit or higher and without --limit, --company, --start-from, --retry-failed or --resume-paused"
+  if [[ "$(get_status "$MERGE_HELD_BY")" == "paused_rate_limit" ]]; then
+    options="with --resume-paused and without --limit, --company or --start-from"
+  fi
+  echo "=== Results not merged yet: an earlier attempt at offer #$MERGE_HELD_BY was cut off or failed, and this run stopped before trying it again. They wait in $TRACKER_DIR. Next, instead of the same command, run batch-runner.sh $options, so that it gets to offer #$MERGE_HELD_BY and can merge them. Until then, keep $STATE_FILE and do not run merge-tracker.mjs or a run that leaves that offer out: both can take the row of that attempt too. ==="
 }
 
 # Merge tracker additions into applications.md
@@ -3259,7 +3272,7 @@ main() {
     MERGE_HELD_BY=$(unstarted_offer_holding_merge "${pending_ids[@]:$done_jobs}")
   fi
   if [[ -n "$MERGE_HELD_BY" ]]; then
-    print_merge_held
+    print_merge_held "${pending_ids[@]:$done_jobs}"
   else
     merge_tracker
   fi
@@ -3271,7 +3284,7 @@ main() {
   if [[ "$FAILURE_STREAK_STOPPED" == "true" ]]; then
     print_failure_streak_stop
     if [[ -n "$MERGE_HELD_BY" ]]; then
-      print_merge_held
+      print_merge_held "${pending_ids[@]:$done_jobs}"
     fi
   fi
 

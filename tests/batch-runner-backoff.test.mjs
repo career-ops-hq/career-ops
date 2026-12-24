@@ -317,6 +317,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
           pause)
             for _ in {1..600}; do [[ ! -f all-started ]] || break; command sleep 0.05; done
             echo "You've hit your session limit"; return 1 ;;
+          row) echo row > batch/tracker-additions/1.tsv; echo 'Login expired'; return 1 ;;
           finish)
             echo report > "reports/$(printf '%03d' "$(cat report-counter)")-role.md"
             echo finished > batch/tracker-additions/1.tsv
@@ -422,7 +423,7 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     const label = `${status} with ${files.join() || 'no row'} at --parallel ${parallel}`;
     const held = run({ ids: parallel > 1 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 5, 6], acts: Array(4).fill('outage'), args: `--parallel ${parallel}`, state: earlier(status, files) });
     assert.doesNotMatch(held.output, /merge sees/, `${label}\n${held.output}`);
-    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed.* same --max-retries and without --limit, .*--retry-failed or --resume-paused, .* keep .*batch-state\.tsv /g)?.length, 2, `${label}\n${held.output}`);
+    assert.equal(held.output.match(/=== Results not merged yet: .* offer #5 was cut off or failed.* with --max-retries 2 or higher and without --limit, .*--retry-failed or --resume-paused, .* keep .*batch-state\.tsv /g)?.length, 2, `${label}\n${held.output}`);
     assert.deepEqual(readdirSync(additions).sort(), [...files, '6.tsv'].sort(), label);
     assert.ok(existsSync(report) && !existsSync(quarantine), `${label}: nothing is moved`);
     assert.equal(held.rows.find(r => r[0] === '5')[2], status, label);
@@ -434,6 +435,11 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
     assert.match(next.output, /^merge sees: 6\.tsv$/m, `${label}\n${next.output}`);
     assert.doesNotMatch(next.output, /not merged yet/, label);
   }
+
+  // Only --resume-paused gets to a paused offer.
+  const paused = run({ ids: [1, 2, 3, 5], acts: Array(3).fill('outage'), args: '--parallel 1 --resume-paused',
+    state: [1, 2, 3].map(id => `${id}\thttps://example.com/job/${id}\tpaused_rate_limit\t-\t-\t-\t-\t-\t0`).concat(earlier('paused_rate_limit', ['5.tsv'])) });
+  assert.match(paused.output, /offer #5 was cut off or failed.* with --resume-paused and without --limit, --company or --start-from, /, paused.output);
 
   // A failed offer with no row waiting has nothing the merge could take.
   const rowless = run({ ids: [1, 2, 3, 5, 6], acts: Array(3).fill('outage'), args: '--parallel 1', state: earlier('failed', []) });
@@ -447,6 +453,22 @@ test('three offers in a row failing in the worker CLI stop the run; the rest sta
   assert.match(twice.output, /=== Stopped:/, twice.output);
   assert.equal(twice.rows.find(r => r[0] === '1')[2], 'completed', twice.output);
   assert.match(twice.output, /^merge sees: 1\.tsv$/m, twice.output);
+
+  // Here its first copy writes a row, fails and uses up its retries. The limit in
+  // the notice gets the next run to it; the same limit would skip it and merge the row.
+  rmSync(additions, { recursive: true, force: true });
+  mkdirSync(additions, { recursive: true });
+  const spent = run({ ids: [1, 2, 3, 1], acts: ['row', 'outage', 'outage'], args: '--parallel 1 --max-retries 1' });
+  assert.doesNotMatch(spent.output, /merge sees/, spent.output);
+  const limits = [...spent.output.matchAll(/offer #1 was cut off or failed.* with --max-retries (\d+) or higher /g)].map(m => m[1]);
+  assert.deepEqual(limits, ['2', '2'], spent.output);
+  const reached = run({ ids: [1, 2, 3, 1], acts: Array(4).fill('decline'), args: `--parallel 1 --max-retries ${limits[0]}`, state: spent.rows.map(r => r.join('\t')) });
+  assert.match(reached.output, /^merge sees: *$/m, reached.output);
+  assert.deepEqual(readdirSync(additions), [], reached.output);
+
+  // The limit covers every offer the run did not start, not only the named one.
+  const both = run({ ids: [1, 2, 3, 5, 1], acts: Array(3).fill('outage'), args: '--parallel 1 --max-retries 1', state: earlier('processing', ['5.tsv']) });
+  assert.match(both.output, /offer #5 was cut off or failed.* instead of the same command, .* with --max-retries 2 or higher /, both.output);
 }));
 
 test('a pause moves the attempt aside before the batch can merge it', () => fixture(ctx => {
