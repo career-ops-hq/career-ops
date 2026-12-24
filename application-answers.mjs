@@ -6,8 +6,9 @@ import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { tryAcquireDirLockSync, releaseOrWarn } from './lib/dir-lock.mjs';
+import { releaseOrWarn } from './lib/dir-lock.mjs';
 import { JD_HEADING_RE } from './lib/jd-archive-section.mjs';
+import { acquireReportLock } from './lib/report-lock.mjs';
 
 export const APPLICATION_ANSWERS_HEADING = '## Application Answers';
 
@@ -984,8 +985,7 @@ async function main() {
     state: args.state || input.state,
   };
   const reportPath = resolve(args.report);
-  const lock = tryAcquireDirLockSync(`${reportPath}.lock`, { staleMs: 30_000 });
-  if (!lock) throw new Error(`report is busy: ${reportPath}; retry saving the answers`);
+  const lock = await acquireReportLock(reportPath);
   try {
     const report = readFileSync(reportPath, 'utf-8');
     if (expected !== undefined && applicationAnswersSectionIdentity(report) !== expected) {

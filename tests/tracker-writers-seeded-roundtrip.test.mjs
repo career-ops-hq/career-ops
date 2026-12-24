@@ -17,7 +17,9 @@
 //     headerless TSVs, permuted header order (#3517), and a URL derived from
 //     the linked report when the TSV carries none
 //   - a re-evaluation under another spelling of the same URL updates its row
-//     instead of adding one, and keeps the row's status
+//     instead of adding one, and keeps the row's status; one dated before the
+//     row's evaluation leaves the row's evaluation and records its report as
+//     superseded
 //   - rows the batch does not touch keep every byte
 //   - merged TSVs are archived; a second merge with nothing pending writes
 //     identical bytes; replaying the whole batch adds no rows
@@ -336,6 +338,9 @@ for (const seed of SEEDS) {
       const link = `[${a.report}](../reports/${reportFileOf.get(a)})`;
       const hit = expected.get(a.key);
       if (hit) {
+        // Dated before the row's evaluation: the row keeps its own, and its
+        // Notes record the late report.
+        if (a.date < hit.date) { (hit.lateReports ??= []).push(a.report); continue; }
         Object.assign(hit, { touched: true, date: a.date, score: a.score, role: a.role, company: a.company, reportLink: link, lastNotes: a.notes });
       } else {
         let num = a.num;
@@ -378,17 +383,22 @@ for (const seed of SEEDS) {
       check(got.score === want.score, `${who}: score ${got.score}, want ${want.score}`, failures);
       check(got.status === want.status, `${who}: status ${got.status}, want ${want.status}`, failures);
       check(got.report === want.reportLink, `${who}: report ${got.report}, want ${want.reportLink}`, failures);
-      if (want.isNew && !want.touched) {
+      const late = want.lateReports ?? [];
+      if (want.isNew && !want.touched && late.length === 0) {
         check(got.notes === want.notes, `${who}: notes "${got.notes}", want "${want.notes}"`, failures);
-      } else if (want.touched) {
+      } else if (want.touched || late.length > 0) {
         // Re-evaluation notes: the existing cell is kept verbatim and first.
         const prev = (want.notes ?? '').replace(/\s*\.\s*$/, '');
-        check(got.notes.startsWith(prev) && got.notes.includes(`Re-eval ${want.date}`),
+        check(got.notes.startsWith(prev) && (!want.touched || got.notes.includes(`Re-eval ${want.date}`)),
           `${who}: re-eval notes "${got.notes}" dropped the earlier "${prev}"`, failures);
+        for (const n of late) {
+          check(got.notes.includes(`Superseded report [${n}] (older evaluation`),
+            `${who}: notes "${got.notes}" do not record the older report [${n}]`, failures);
+        }
       }
       // Rows the batch never touched keep every byte, whatever the sort did.
       const seedRow = seedByKey.get(key);
-      if (seedRow && !want.touched) {
+      if (seedRow && !want.touched && late.length === 0) {
         check(table.dataLines.includes(seedLineOf(seedRow)), `${who}: untouched row was rewritten`, failures);
       }
     }
