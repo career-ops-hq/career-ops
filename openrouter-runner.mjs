@@ -1347,6 +1347,10 @@ async function cmdPipeline(ctx, options = {}, deps = {}) {
   let processed = 0;
   let failed = 0;
   let stopped = false;
+  // A completion write can rename pipeline.md and then fail on the directory
+  // fsync (atomicWriteFile), so the row is already marked done when the error
+  // arrives. Those listings are not pending, and the summary must not say so.
+  let completionWriteFailed = 0;
   for (let i = 0; i < toProcess.length; i++) {
     const item = toProcess[i];
     console.log(`\n[${i + 1}/${toProcess.length}] ${item.company} — ${item.role}`);
@@ -1354,10 +1358,15 @@ async function cmdPipeline(ctx, options = {}, deps = {}) {
       const res = await evaluate(item.url, ctx);
       if (res && res.success === true) {
         processed++;
-        if (await markDone(item.url, { pipelinePath })) {
-          console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
-        } else {
-          console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+        try {
+          if (await markDone(item.url, { pipelinePath })) {
+            console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+          } else {
+            console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+          }
+        } catch (e) {
+          completionWriteFailed++;
+          throw e;
         }
       } else {
         failed++;
@@ -1384,7 +1393,9 @@ async function cmdPipeline(ctx, options = {}, deps = {}) {
   const exitCode = failed > 0 || stopped ? 1 : 0;
   const line = exitCode === 0
     ? `\n✅ Pipeline processing finished: ${processed} of ${toProcess.length} pending listing(s) evaluated.\n`
-    : `\n⚠️  Pipeline finished with failures: ${processed} of ${toProcess.length} pending listing(s) evaluated, ${failed} failed${stopped ? ' (stopped early)' : ''}. The failed listings stay pending in pipeline.md.\n`;
+    : `\n⚠️  Pipeline finished with failures: ${processed} of ${toProcess.length} pending listing(s) evaluated, ${failed} failed${stopped ? ' (stopped early)' : ''}. ${completionWriteFailed > 0
+      ? `${completionWriteFailed} of them were marked complete in pipeline.md before their write reported an error, so check those before rerunning.`
+      : 'The failed listings stay pending in pipeline.md.'}\n`;
   console.log(line);
   return { total: toProcess.length, processed, failed, stopped, exitCode, line };
 }

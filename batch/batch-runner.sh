@@ -1392,7 +1392,11 @@ is_resumable_failure() {
   # row, and the one it can write without one is a worker that died without
   # output, which is not something a rerun picks up by design.
   [[ -z "$error_text" || "$error_text" == "-" ]] && return 1
-  printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|retryable|timed out|timeout)'
+  # "playwright is not installed" is the one failure whose fix is a local
+  # install, and the browser-extract branch records it with jd_thin_retryable=1
+  # so a rerun after 'npx playwright install chromium' picks the offer up. Its
+  # message says "and retry" rather than "retryable", so it is named here.
+  printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|retryable|playwright is not installed|timed out|timeout)'
 }
 
 # True when the log shows a Claude Code session or usage limit, such as
@@ -2848,7 +2852,7 @@ print_summary() {
   fi
 
   local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0 hard_failed=0
-  local rate_limited=0 paused_rate_limit=0 resumable=0
+  local rate_limited=0 paused_rate_limit=0 resumable=0 resumable_exhausted=0
   # Read by the caller to decide the run's exit status: a hard failure and a
   # resumable one both leave the run unfinished, and only the first is a run
   # that failed.
@@ -2863,7 +2867,7 @@ print_summary() {
     # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
     # cell) collapses and every later field shifts. The writer preserves empty
     # cells on purpose, so the readers have to as well.
-    IFS=$'\x1f' read -r sid surl sstatus _ scompleted sreport sscore serror _ <<< "${sline//$'\t'/$'\x1f'}"
+    IFS=$'\x1f' read -r sid surl sstatus _ scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
@@ -2890,6 +2894,11 @@ print_summary() {
           :
         elif is_resumable_failure "$serror"; then
           resumable=$((resumable + 1))
+          # At the retry limit a normal run and --retry-failed both skip the
+          # row, so "picked up next run" would be untrue for it.
+          if [[ "$sretries" =~ ^[0-9]+$ ]] && (( sretries >= MAX_RETRIES )); then
+            resumable_exhausted=$((resumable_exhausted + 1))
+          fi
         else
           hard_failed=$((hard_failed + 1))
         fi
@@ -2913,6 +2922,12 @@ print_summary() {
       echo "Hard failures: $hard_failed — this run failed"
     else
       echo "Hard failures: $hard_failed — this run failed; $resumable resumable row(s) picked up next run"
+    fi
+    if (( resumable_exhausted > 0 )); then
+      echo "  $resumable_exhausted of them reached the retry limit: a normal run and --retry-failed both skip them, so rerun the offer by id or raise --max-retries"
+    fi
+    if (( paused_rate_limit > 0 )); then
+      echo "  $paused_rate_limit paused by a rate limit: rerun with --resume-paused"
     fi
   fi
 

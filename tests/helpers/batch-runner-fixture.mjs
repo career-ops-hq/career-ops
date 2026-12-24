@@ -84,6 +84,12 @@ export function runBatch({ offers, args = [], src = SRC, rateLimitFirst = true }
       encoding: 'utf8',
       timeout: 60000,
     });
+    // A timeout or a spawn failure returns the output produced so far, and a
+    // suite reading that would pass on a startup header alone. Fail here
+    // instead; the expected worker-failure exit status still comes through.
+    if (result.error || result.signal) {
+      throw new Error(`batch runner did not finish: ${result.error?.message || `signal ${result.signal}`}\n${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+    }
     const stdout = result.stdout ?? '';
     const starts = Object.fromEntries(readFileSync(join(dir, 'starts.log'), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([, id, , live]) => [id, Number(live)]));
     const launchLog = join(dir, 'launches.log');
