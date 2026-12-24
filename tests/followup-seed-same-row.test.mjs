@@ -109,7 +109,8 @@ test('backfill schedules from the rows as they are after the wait', () => inSand
   assert.deepEqual(pins(box), []);
 }));
 
-test('set-status keeps the saved status and says why nothing was scheduled', () => inSandbox(async (box) => {
+/** Run `set-status --row 7 Applied`, giving #7 to another job while it waits for the follow-ups lock. */
+async function setStatusWhileReplaced(box, ...args) {
   writeRow(box, FIRST, 'Evaluated');
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith('CAREER_OPS_')) env[name] = '';
@@ -122,7 +123,7 @@ test('set-status keeps the saved status and says why nothing was scheduled', () 
   });
   let run;
   await withFollowupsLock(box.followupsPath, async () => {
-    const child = spawn(process.execPath, [join(ROOT, 'set-status.mjs'), '--row', '7', 'Applied', '--on', '2026-12-10', '--json'], { cwd: ROOT, env });
+    const child = spawn(process.execPath, [join(ROOT, 'set-status.mjs'), '--row', '7', 'Applied', '--on', '2026-12-10', ...args], { cwd: ROOT, env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -138,12 +139,24 @@ test('set-status keeps the saved status and says why nothing was scheduled', () 
     assert.ok(existsSync(log), `set-status never saved the status: ${stderr}`);
     writeRow(box, SECOND, 'Applied');
   }, { lockDir: box.lockDir });
-  const { code, stdout, stderr } = await run;
+  return run;
+}
+
+test('set-status keeps the saved status and says why nothing was scheduled', () => inSandbox(async (box) => {
+  const { code, stdout, stderr } = await setStatusWhileReplaced(box, '--json');
   assert.equal(code, 0, stderr);
   const result = JSON.parse(stdout.slice(stdout.indexOf('{')));
   assert.equal(result.newStatus, 'Applied');
   assert.equal(result.followupSeeded.seeded, false);
   assert.match(result.followupSeeded.error, /#7 is now Second Co — Engineer, not First Co — Analyst/);
   assert.match(stderr, /follow-up seeding failed \(status change itself succeeded\)/);
+  assert.deepEqual(pins(box), []);
+}));
+
+test('set-status does not suggest scheduling one for the other job', () => inSandbox(async (box) => {
+  const { code, stderr } = await setStatusWhileReplaced(box);
+  assert.equal(code, 0, stderr);
+  assert.match(stderr, /#7 is now Second Co/);
+  assert.doesNotMatch(stderr, /consider seeding follow-ups/);
   assert.deepEqual(pins(box), []);
 }));
