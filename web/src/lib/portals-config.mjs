@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import * as yaml from "js-yaml";
 import { loadYaml } from "./core/yaml-document.mjs";
@@ -233,4 +234,42 @@ export function watchedCompanies(doc) {
     .filter((c) => isMapping(c) && typeof c.name === "string" && c.name.trim())
     .map((c) => ({ name: c.name.trim(), enabled: c.enabled !== false, host: hostOf(c) }))
     .sort((a, b) => Number(b.enabled) - Number(a.enabled));
+}
+
+/**
+ * Save the web-owned filters: read portals.yml, patch them in, write it back.
+ * With `lockModule` (the core's pipeline-lock.mjs) all three run under the
+ * lock `employers-pick --write` and `discover-ats --write` hold on
+ * portals.yml, so a board one of them adds between this read and this write
+ * is not lost. Without it (a code root with no pipeline-lock.mjs, where no
+ * core writer can run), the save runs unlocked, as before.
+ *
+ * @param {string} file portals.yml
+ * @param {string} templateFile the template seeded when portals.yml is absent
+ * @param {string[]} roles
+ * @param {string[] | undefined} locations
+ * @param {{ write: (file: string, text: string) => unknown, lockModule?: string, timeoutMs?: number }} options
+ * @returns {Promise<{ ok: true } | { ok: false, error: "busy" }>} Throws what
+ *   loadPortalsDocument() throws, and the write's own error.
+ */
+export async function savePortalFilters(file, templateFile, roles, locations, { write, lockModule, timeoutMs } = {}) {
+  const save = () => {
+    const { doc, source } = loadPortalsDocument(file, templateFile);
+    const text = patchPortalFiltersText(source, roles, locations)
+      ?? yaml.dump(mergePortalFilters(doc, roles, locations), { lineWidth: 100, noRefs: true });
+    write(file, text);
+    return /** @type {{ ok: true }} */ ({ ok: true });
+  };
+  if (!lockModule) return save();
+  const mod = await import(/* webpackIgnore: true */ pathToFileURL(lockModule).href);
+  if (typeof mod.withPipelineLock !== "function") throw new Error("pipeline-lock.mjs has no withPipelineLock");
+  try {
+    return await mod.withPipelineLock(file, save, {
+      timeoutMs: timeoutMs ?? (Number(process.env.CAREER_OPS_WEB_LOCK_TIMEOUT_MS) || 5_000),
+      retryMs: 50,
+    });
+  } catch (error) {
+    if (error && error.name === "LockTimeoutError") return { ok: false, error: "busy" };
+    throw error;
+  }
 }
