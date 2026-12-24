@@ -22,8 +22,10 @@ const queue = (...names) => `id\turl\tsource\tnotes\n${names.map((name, i) => `$
 const pipeline = (...names) => `## Pending\n\n${names.map((name) => `- [ ] ${url(name)} | Acme | Engineer\n`).join('')}\n## Processed\n`;
 
 // Each worker logs the offer it got. Offer 1's worker first applies `edit`, so
-// the queue changes while the later offers are still waiting.
-function fixture(edit, { offers = ['a', 'b'], state = '' } = {}) {
+// the queue changes while the later offers are still waiting. With `editOn:
+// 'reserve'`, the second report-number reservation applies it instead: offer 2
+// has then passed its first check and has no state row yet.
+function fixture(edit, { offers = ['a', 'b'], state = '', editOn = 'worker' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'batch-removed-offer-'));
   const file = (name) => join(root, name);
   for (const dir of ['batch', 'bin', 'data', 'reports']) mkdirSync(file(dir));
@@ -32,10 +34,13 @@ function fixture(edit, { offers = ['a', 'b'], state = '' } = {}) {
   writeFileSync(file('batch/batch-input.tsv'), queue(...offers));
   if (state) writeFileSync(file('batch/batch-state.tsv'), STATE_HEADER + state);
   writeFileSync(file('reserve-report-num.mjs'), [
-    "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
-    "if (!process.argv.includes('--release')) {",
+    "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';",
+    "if (process.argv.includes('--release')) {",
+    "  appendFileSync('released.log', `${process.argv.at(-1)}\\n`);",
+    '} else {',
     "  const n = (existsSync('counter.txt') ? Number(readFileSync('counter.txt', 'utf8')) : 0) + 1;",
     "  writeFileSync('counter.txt', String(n));",
+    ...(editOn === 'reserve' ? ["  if (n === 2) await import('./edit.mjs');"] : []),
     "  console.log(String(n).padStart(3, '0'));",
     '}',
     '',
@@ -43,7 +48,7 @@ function fixture(edit, { offers = ['a', 'b'], state = '' } = {}) {
   for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(file(`${name}.mjs`), '');
   writeFileSync(file('edit.mjs'), [
     "import { spawnSync } from 'node:child_process';",
-    "import { rmSync, writeFileSync } from 'node:fs';",
+    "import { mkdirSync, rmSync, writeFileSync } from 'node:fs';",
     "const queue = (text) => writeFileSync('batch/batch-input.tsv', text);",
     'const sync = (pending, ...args) => {',
     "  writeFileSync('data/pipeline.md', pending);",
@@ -62,7 +67,7 @@ function fixture(edit, { offers = ['a', 'b'], state = '' } = {}) {
     'name=$(grep -oE "jobs\\.example\\.com/roles/[a-z]+" <<< "$all" | head -1)',
     'echo "$id ${name##*/}" >> workers.log',
     'if [[ "$id" == 1 && ! -f edited ]]; then',
-    '  node edit.mjs || echo "edit failed" >> workers.log',
+    ...(editOn === 'worker' ? ['  node edit.mjs || echo "edit failed" >> workers.log'] : []),
     '  : > edited',
     'fi',
     // In a parallel run, the other worker holds its place until the edit is done.
@@ -87,6 +92,7 @@ function fixture(edit, { offers = ['a', 'b'], state = '' } = {}) {
     state: () => Object.fromEntries(readFileSync(file('batch/batch-state.tsv'), 'utf8').trim().split('\n').slice(1)
       .map((line) => line.split('\t')).map(([id, link, status]) => [id, [link, status]])),
     input: () => readFileSync(file('batch/batch-input.tsv'), 'utf8'),
+    released: () => (existsSync(file('released.log')) ? readFileSync(file('released.log'), 'utf8').trim().split('\n') : []),
   };
 }
 
@@ -109,6 +115,22 @@ test('a posting that got the id of a pruned offer is evaluated by the next run',
     assert.deepEqual(f.workers(), ['1 a']);
     assert.ok(out.includes(SKIPPED_B), out);
     assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
+
+    f.run();
+    assert.deepEqual(f.workers(), ['1 a', '2 c']);
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('c'), 'completed'] });
+  });
+});
+
+test('an offer pruned while its report number is reserved does not take the id either', () => {
+  const edit = `sync(${JSON.stringify(pipeline('a'))}, '--prune');\nsync(${JSON.stringify(pipeline('a', 'c'))});`;
+  withFixture(edit, { editOn: 'reserve' }, (f) => {
+    const out = f.run();
+    assert.match(f.input(), new RegExp(`^2\t${url('c')}\t`, 'm'), 'the sync gives id 2 to the new posting');
+    assert.deepEqual(f.workers(), ['1 a']);
+    assert.ok(out.includes(SKIPPED_B), out);
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
+    assert.ok(f.released().includes('002'), 'the reserved report number is given back');
 
     f.run();
     assert.deepEqual(f.workers(), ['1 a', '2 c']);
@@ -146,6 +168,8 @@ for (const [name, edit] of [
   ['only its id and link, with no newline at the end', `queue(${JSON.stringify(queue('a', 'b').replace(/\ttest\t-\n$/, ''))});`],
   ['an empty file', "queue('');"],
   ['no file', "rmSync('batch/batch-input.tsv');"],
+  // A folder opens like a file, and then every read fails.
+  ['nothing that can be read', "rmSync('batch/batch-input.tsv');\nmkdirSync('batch/batch-input.tsv');"],
 ]) {
   test(`a waiting offer still runs when the queue now has ${name}`, () => {
     withFixture(edit, {}, (f) => {

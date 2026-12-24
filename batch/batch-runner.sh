@@ -831,16 +831,25 @@ get_retries() {
   echo "${retries:-0}"
 }
 
-# Whether offer $1 still has its row, with link $2, in the queue. Read like the
-# list in main(), so an unchanged row compares equal. A queue that is missing,
-# empty or unreadable does not say the offer was removed.
-still_queued() {
-  local qid qurl
-  [[ -r "$INPUT_FILE" && -s "$INPUT_FILE" ]] || return 0
-  while IFS=$'\t' read -r qid qurl _ || [[ -n "$qid" ]]; do
-    [[ "$qid" == "$1" && "$qurl" == "$2" ]] && return 0
-  done < "$INPUT_FILE"
-  return 1
+# Whether waiting offer $1, with link $2, was taken out of the queue. The run
+# works from the queue as it was at the start. Once an offer is taken out,
+# sync-batch-input.mjs can give its id to another posting, and a state row
+# written for it would mark that one as done. An id that already has a state row
+# is never given out again, so that offer runs. The queue is read like the list
+# in main(), so an unchanged row compares equal. One that is missing, empty or
+# cannot be read to its end does not say the offer was removed.
+taken_out() {
+  local rows qid qurl lines=0
+  [[ "$(get_status "$1")" == "none" ]] || return 1
+  # Read it all first: `read` ends the same way on a read error as at the end of
+  # the file. The <<< needs a temp file, so it can fail and give no line as well.
+  rows=$(cat "$INPUT_FILE" 2>/dev/null) || return 1
+  [[ -n "$rows" ]] || return 1
+  while IFS=$'\t' read -r qid qurl _; do
+    [[ "$qid" == "$1" && "$qurl" == "$2" ]] && return 1
+    lines=1
+  done <<< "$rows"
+  (( lines ))
 }
 
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
@@ -1491,6 +1500,12 @@ reserve_report_num_unlocked() {
     echo "    ❌ reserve-report-num.mjs returned no report number for offer id=$id" >&2
     return 1
   fi
+  # process_offer checked this too, but the blacklist check, the wait for the
+  # lock and the reservation above leave time to take the offer out.
+  if taken_out "$id" "$url"; then
+    release_report_num "$report_num"
+    return 3
+  fi
   # A worker whose number is not in the state file is not found again if the
   # run stops, so do not start one.
   if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
@@ -1687,16 +1702,20 @@ report_in_tracker() {
 
 # Retry wrapper — same rationale as update_state_retrying above. A bare
 # `x=$(reserve_report_num ...)` under `set -e` kills the worker subshell
-# silently on a single lock-timeout; this retries and logs instead.
+# silently on a single lock-timeout; this retries and logs instead. Status 3,
+# the offer was taken out of the queue, is final.
 reserve_report_num_retrying() {
-  local attempt=0
+  local attempt=0 rc
   local max_attempts=3
   local result=""
   while (( attempt < max_attempts )); do
-    if result=$(reserve_report_num "$@"); then
+    rc=0
+    result=$(reserve_report_num "$@") || rc=$?
+    if (( rc == 0 )); then
       printf '%s\n' "$result"
       return 0
     fi
+    (( rc != 3 )) || return 3
     attempt=$((attempt + 1))
     if (( attempt < max_attempts )); then
       echo "    ⚠️  Report-number reservation failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
@@ -1733,12 +1752,9 @@ process_offer() {
   trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
 
-  # The run works from the queue as it was at the start. Once a waiting offer is
-  # taken out, sync-batch-input.mjs can give its id to another posting, and a
-  # state row written here would mark that one as done. An id that already has a
-  # state row is never given out again.
-  if [[ "$(get_status "$id")" == "none" ]] && ! still_queued "$id" "$url"; then
-    echo "SKIP #$id: no longer in batch-input.tsv with this id and link ($url)"
+  local taken_out_line="SKIP #$id: no longer in batch-input.tsv with this id and link ($url)"
+  if taken_out "$id" "$url"; then
+    echo "$taken_out_line"
     return 0
   fi
 
@@ -1795,9 +1811,13 @@ process_offer() {
     keep_report=false
   fi
 
-  if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
-    return 1
+  local reserve_rc=0
+  report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?
+  if (( reserve_rc == 3 )); then
+    echo "$taken_out_line"
+    return 0
   fi
+  (( reserve_rc == 0 )) || return 1
   local date
   date=$(date +%Y-%m-%d)
   # Use mktemp instead of a predictable path: a fixed name like
