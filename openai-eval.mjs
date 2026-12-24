@@ -4,8 +4,8 @@
  *
  * Evaluate job offers with ANY OpenAI-compatible chat endpoint instead of Claude.
  * Works with OpenAI, OpenRouter, Requesty, Cheaper Inference, API Route, Runcrate, CloudGPU, cheapaimodel, UberLLM, Standard Compute, onomeo, TrustedRouter, Straitly, IteraCompute, airub, Hopscotch, AtmoRouter, BullModel, Fluence Inference, Together, Groq, DeepSeek, Zhipu GLM,
- * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, llama.cpp,
- * vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
+ * MiniMax, Fireworks, and local servers that speak the OpenAI API (LM Studio, Rapid-MLX,
+ * llama.cpp, vLLM, Ollama's /v1). Point it at a base URL + model + key and go.
  *
  * Reads evaluation logic from modes/oferta.md + modes/_shared.md (plus the
  * market layers language.modes_dir selects, via lib/eval-mode-files.mjs), reads the
