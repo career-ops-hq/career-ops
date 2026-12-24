@@ -141,6 +141,28 @@ try {
     rmSync(blocked, { recursive: true, force: true });
   }
 
+  // 9b. Another process removed the staged download before commit(): a warning, not silence.
+  const removed = mkdtempSync(join(tmpdir(), 'career-ops-workable-cache-removed-'));
+  try {
+    const c = workableFeedCache({ cacheDir: removed, fetchStream: network({ text: feed(job('QA Engineer', 'R1')) }), stagingSuffix: () => 'feed01' });
+    const { companies } = await loadWorkableFeed({ cutoffMs: CUTOFF, titleFilter: () => true, fetchStream: c.fetchStream });
+    const staged = readdirSync(removed).filter((f) => f.includes('.tmp-'));
+    for (const name of staged) rmSync(join(removed, name));
+    const { warnings } = await quiet(async () => c.commit());
+    check(
+      companies.length === 1 && staged.length === 1 && warnings.some((w) => w.includes('removed before it could be kept')) && !existsSync(join(removed, 'workable.xml.gz')),
+      'a staged download removed before commit warns that the next run downloads again',
+      JSON.stringify({ staged, warnings }),
+    );
+    // A refused request staged nothing, so its commit stays quiet.
+    const none = workableFeedCache({ cacheDir: removed, fetchStream: network({ failWith: new Error('offline') }) });
+    await loadWorkableFeed({ cutoffMs: CUTOFF, titleFilter: () => true, fetchStream: none.fetchStream }).catch(() => {});
+    const quietCommit = await quiet(async () => none.commit());
+    check(quietCommit.warnings.length === 0, 'a commit with nothing staged warns about nothing', JSON.stringify(quietCommit.warnings));
+  } finally {
+    rmSync(removed, { recursive: true, force: true });
+  }
+
   // 10. The copy file fails while gzip waits for room: the read goes on and does not stall.
   const badFile = mkdtempSync(join(tmpdir(), 'career-ops-workable-cache-badfile-'));
   try {
@@ -210,13 +232,14 @@ try {
       'only pids from this pid namespace are checked: a foreign or unmarked staging file\'s pid never is',
       JSON.stringify(checked),
     );
-    // A day without a write ends any staging file but this process's own.
+    // A day without a write ends a staging file whose pid cannot be checked here;
+    // a live owner in this namespace keeps its file however old (it may be paused before commit).
     const later = () => Date.now() + ABANDONED_STAGING_MS + 60_000;
     reapAbandonedDownloads(dir, P, { owner, isAlive: () => true, now: later });
     const afterDay = readdirSync(dir).sort();
     check(
-      JSON.stringify(afterDay) === JSON.stringify([`other.tmp-${dead}`, 'workable.xml.gz', names.own].sort()),
-      'a staging file untouched for a day goes whoever made it; this process\'s own stays',
+      JSON.stringify(afterDay) === JSON.stringify([`other.tmp-${dead}`, 'workable.xml.gz', names.live, names.own].sort()),
+      'a staging file untouched for a day goes when its pid cannot be checked; a live owner\'s stays',
       JSON.stringify(afterDay),
     );
     reapAbandonedDownloads(join(dir, 'missing'), P);

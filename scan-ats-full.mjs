@@ -1104,9 +1104,9 @@ export function stagingOwner() {
  * container or another host sharing the folder cannot be checked here. A file
  * whose pid still runs is another scan's live download and stays; a later
  * process that reuses a dead pid stages under a name a delayed reaper never
- * saw. Any staging file but this process's own, a foreign owner's and one
- * from before the owner marker included, also goes once no write has touched
- * it for ABANDONED_STAGING_MS.
+ * saw. A staging file whose pid cannot be checked here, a foreign owner's or
+ * one from before the owner marker, goes once no write has touched it for
+ * ABANDONED_STAGING_MS.
  * A symlinked folder is skipped: the cache never writes through one either.
  * Best effort throughout: a folder or file it cannot read is left as it is.
  *
@@ -1128,7 +1128,11 @@ export function reapAbandonedDownloads(dir, prefix, { isAlive = processIsAlive, 
     const m = /^([0-9a-f]{8})-(\d+)-[0-9a-f]+$/.exec(name.slice(prefix.length));
     const pid = m && m[1] === owner ? Number(m[2]) : null;
     if (pid === process.pid) continue;
-    let abandoned = pid !== null && Number.isSafeInteger(pid) && pid > 0 && !isAlive(pid);
+    // A pid from this namespace decides alone: a live owner keeps its file at
+    // any age (it may be paused before commit()), a dead one's goes now.
+    const checkable = pid !== null && Number.isSafeInteger(pid) && pid > 0;
+    if (checkable && isAlive(pid)) continue;
+    let abandoned = checkable;
     if (!abandoned) {
       try {
         const st = lstatSync(file);
@@ -1173,6 +1177,8 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
   let from = 'network';
   /** Last-Modified of the download in `tmp`, written beside the copy on commit(). */
   let downloadedLastModified = null;
+  /** A complete download was written to `tmp`, so commit() expects to find it. */
+  let staged = false;
   const removeQuietly = (p) => { try { unlinkSync(p); } catch { /* not there */ } };
   reapAbandonedDownloads(cacheDir, `${WORKABLE_FEED_CACHE_FILE}.tmp-`);
   const copyLastModified = () => {
@@ -1235,6 +1241,7 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
         await finished(out).catch(() => {});
       }
       if (!keep || writeFailed) removeQuietly(tmp);
+      else staged = true;
     };
     let delivered = false;
     try {
@@ -1282,7 +1289,12 @@ export function workableFeedCache({ cacheDir = CACHE_DIR, fetchStream = fetchTex
      * about. A failure here costs the copy, not the feed already read.
      */
     commit() {
-      if (from !== 'network' || !existsSync(tmp)) return;
+      if (from !== 'network') return;
+      if (!existsSync(tmp)) {
+        // Written, then gone before commit: another process removed it.
+        if (staged) console.error('⚠️  workable: the downloaded feed was removed before it could be kept; the next run downloads the feed again');
+        return;
+      }
       try {
         assertNotSymlink(cacheDir);
         assertNotSymlink(file);
