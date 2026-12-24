@@ -20,9 +20,10 @@ function fixture(t) {
 function doctor(dir, args = ['--json']) {
   const result = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--target', dir, ...args], {
     cwd: dir, encoding: 'utf8',
-    // Only stops a hang. Below what test-all.mjs gives this whole file, so the
-    // first run that hangs is named.
-    timeout: 90_000,
+    // Only stops a hang. test-all.mjs gives this whole file 120 s (240 on
+    // Windows). This leaves 75 s for the other runs, so that even a hang in the
+    // last one fails here, under its test's name.
+    timeout: 45_000,
     // CAREER_OPS_PIPELINE names a specific pipeline file, so an inherited value
     // would have the run read or write outside this fixture.
     env: {

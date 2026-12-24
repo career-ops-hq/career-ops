@@ -56,7 +56,10 @@ function workspace(t, rows, { url = false } = {}) {
 
 function runScript(w, script, args = [], input = '') {
   const r = spawnSync(process.execPath, [join(ROOT, script), ...args], {
-    cwd: w.root, env: w.env, input, encoding: 'utf8', timeout: 90_000,
+    cwd: w.root, env: w.env, input, encoding: 'utf8',
+    // Longer than the archive limit above, so that one normally reports first, and
+    // short enough to leave the other tests 45 s of the file's 120.
+    timeout: 75_000,
   });
   assert.equal(r.error, undefined, r.error?.message);
   return { ...r, all: `${r.stdout}${r.stderr}` };

@@ -896,8 +896,9 @@ test('fetchJdFromPage visibleFallback does not return a hidden body as the JD', 
   } finally { net.restore(); }
 });
 
-// The timeout only stops a wait that never ends; the check below limits the scan.
-test('fetchJdFromPage visibleFallback scans hostile markup in linear time', { timeout: 90_000 }, async () => {
+// The timeout only stops a wait that never ends, within the 120 s this file gets
+// from test-all.mjs; the check below limits the scan.
+test('fetchJdFromPage visibleFallback scans hostile markup in linear time', { timeout: 60_000 }, async () => {
   const hostile = {
     'unclosed openers': '<a '.repeat(300_000),
     'distinct hidden names': Array.from({ length: 20_000 }, (_, i) => `<q${i} hidden></q${i}>`).join(''),
