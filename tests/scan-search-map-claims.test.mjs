@@ -1,6 +1,6 @@
 // tests/scan-search-map-claims.test.mjs — a --search-queries hit claims a
-// posting only after the career-ops Map, and a hit --verify sets aside leaves a
-// held Map row in place. No network and no browser.
+// posting only after the career-ops Map, and a hit --verify or experience_filter
+// sets aside leaves a held Map row in place. No network and no browser.
 import { pass, fail, ROOT, NODE } from './helpers.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -26,6 +26,12 @@ globalThis.fetch = async (input) => String(input?.url ?? input).startsWith('http
   : new Response('not found', { status: 404 });
 const data = (src) => 'data:text/javascript,' + encodeURIComponent(src);
 const stubs = {
+  // The JD read states a bar no small band reaches. Only used with experience_filter on.
+  '/jd-years.mjs': (real) => data(
+    'export * from ' + JSON.stringify(real + '?real') + ';' +
+    'import { applyExperienceFilter as apply } from ' + JSON.stringify(real + '?real') + ';' +
+    'export const applyExperienceFilter = (offers, filter, deps) =>' +
+    ' apply(offers, filter, { ...deps, fetchJd: async () => "Requires 15+ years of experience." });'),
   '/lib/hardened-chromium.mjs': () => data('export const chromium = { launch: async () => ({ close: async () => {} }) };'),
   '/liveness-api.mjs': (real) => data(
     'export * from ' + JSON.stringify(real + '?real') + '; export const checkLivenessViaApi = async () => null;'),
@@ -91,6 +97,13 @@ if (process.platform === 'win32') {
     if (!rejected) fail(`--verify did not set the hit aside: ${after}`);
     else if (held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) pass('a set-aside search hit leaves the held Map row');
     else fail('the held Map row was deleted for a search hit --verify set aside');
+
+    const dropped = scan({ portalsExtra: 'index: off\nexperience_filter:\n  years: 2\n  action: drop', args: [], files: { [HELD]: `${row}\n` } });
+    const tooSenior = dropped.history.split('\n').map((l) => l.split('\t'))
+      .some((c) => c[0] === URL_HIT && c[2] === 'websearch-api' && c[5] === 'skipped_experience');
+    if (!tooSenior) fail(`experience_filter did not drop the hit: ${dropped.history}`);
+    else if (dropped.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) pass('a search hit experience_filter drops leaves the held Map row');
+    else fail('the held Map row was deleted for a search hit experience_filter dropped');
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}\n${err.stderr ?? ''}`);
   }

@@ -7073,9 +7073,9 @@ async function main() {
     const stored = loadIndexHeld(DATA_ROOT);
     if (indexHeldJobs.length > 0 || stored.length > 0) {
       const added = new Set(verifiedOffers.flatMap((offer) => [offer.url, offerPostingUrl(offer)].filter(Boolean).map(seenJobKey)));
-      // A search hit --verify set aside claimed its URL for this run only:
-      // nothing took the held row's place.
-      const setAside = new Set(droppedOffers.filter((offer) => offer.source === 'websearch-api').map((offer) => seenJobKey(offer.url)));
+      // A search hit --verify or experience_filter set aside claimed its URL
+      // for this run only: nothing took the held row's place.
+      const setAside = new Set([...droppedOffers, ...experienceDropped].filter((offer) => offer.source === 'websearch-api').map((offer) => seenJobKey(offer.url)));
       const known = (url) => added.has(seenJobKey(url)) || (seenUrls.has(seenJobKey(url)) && !setAside.has(seenJobKey(url)));
       const rows = indexHeldJobs.map((job) => ({ company: job.company, title: job.title, url: offerPostingUrl(job) || job.url, location: job.location }));
       const next = mergeIndexHeld(stored, rows, date).filter((row) => !known(row.url));
