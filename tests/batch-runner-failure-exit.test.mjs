@@ -97,6 +97,24 @@ test('a failed row that a rerun can pick up keeps exit 0', () => {
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('a missing Playwright install reads as resumable in the summary', () => {
+  // The browser-extract branch records this row with jd_thin_retryable=1, so a
+  // rerun after `npx playwright install chromium` picks it up, but its message
+  // ends with "and retry" and the summary called it a hard failure. What the
+  // user reads is the summary, so this pins the summary and not only the flag.
+  const f = fixture();
+  writeFileSync(join(f.root, 'browser-extract.mjs'),
+    "console.error(JSON.stringify({ error: 'playwright not installed', code: 'no_playwright' }));\nprocess.exitCode = 1;\n");
+  try {
+    const r = f.run(['--thin-action', 'browser-extract']);
+    assert.match(f.state(), /Playwright is not installed/);
+    assert.match(r.stdout, /Failed: 1/);
+    assert.match(r.stdout, /Resumable rows: 1 \(rate limit, pause or retryable\) — picked up next run, this run did not fail/);
+    assert.doesNotMatch(r.stdout, /Hard failures/);
+    assert.equal(r.status, 0, `expected a missing Playwright install to keep exit 0, got ${r.status}\n${r.stdout}\n${r.stderr}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('a paused row is counted as paused, not as pending work', () => {
   const f = fixture({ stateRows: HEADER
     + '1\thttp://localhost/jobs/1\tpaused_rate_limit\t2026-12-23T00:00:00Z\t2026-12-23T00:01:00Z\t1\t-\trate limit; retrying\t0\n' });
