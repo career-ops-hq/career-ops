@@ -213,7 +213,7 @@ func hasLeadingZeroAmount(span string) bool {
 func isDotFragment(notes string, start, end int) bool {
 	digit := func(i int) bool { return i >= 0 && i < len(notes) && notes[i] >= '0' && notes[i] <= '9' }
 	return digit(start) && start > 0 && notes[start-1] == '.' && digit(start-2) ||
-		end < len(notes) && notes[end] == '.' && digit(end+1)
+		digit(end-1) && end < len(notes) && notes[end] == '.' && digit(end+1)
 }
 
 // payCeiling converts a matched pay span to its top dollar amount for sorting:
