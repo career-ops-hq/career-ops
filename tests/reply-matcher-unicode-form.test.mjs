@@ -35,3 +35,30 @@ if (!checkCompanyMatch('Thanks for applying to Nestléa'.normalize('NFD'), 'Nest
 } else {
   fail('NFD email matched "Nestlé" inside "Nestléa"');
 }
+
+// Case mapping can change how a letter composes. Greek capital Ϊ has no
+// precomposed form with an acute accent, so NFC keeps "Ϊ́" decomposed, while
+// the lowercase "ΐ" is a single code point. An uppercase mention must still
+// match a lowercase tracker name in every form, on the long-name path and on
+// the short-name path (three letters or fewer).
+const CASE_CASES = [
+  ['Μαΐου', 'Thanks for applying to ΜΑΪ́ΟΥ'],
+  ['αΐς', 'Your interview at ΑΪ́Σ is confirmed'],
+];
+
+for (const [company, email] of CASE_CASES) {
+  for (const [textForm, companyForm] of [['NFD', 'NFC'], ['NFC', 'NFD'], ['NFD', 'NFD'], ['NFC', 'NFC']]) {
+    const label = `${company}: uppercase ${textForm} email, ${companyForm} tracker`;
+    if (checkCompanyMatch(email.normalize(textForm), company.normalize(companyForm))) {
+      pass(label);
+    } else {
+      fail(`${label} — the uppercase mention was not matched`);
+    }
+  }
+}
+
+if (!checkCompanyMatch('Your interview at ΑΪ́ΣΑ is confirmed'.normalize('NFD'), 'αΐς'.normalize('NFC'))) {
+  pass('short-name caseless match still respects the word boundary');
+} else {
+  fail('short-name caseless match found "αΐς" inside "ΑΪ́ΣΑ"');
+}

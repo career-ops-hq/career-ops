@@ -141,6 +141,14 @@ function matchesSpacedUppercaseCompany(text, company) {
   return false;
 }
 
+// Lowercase, then recompose. Case mapping can change how an accented letter
+// composes: Greek capital Ϊ has no precomposed form with an acute accent, so
+// NFC keeps "Ϊ́" decomposed while its lowercase "ΐ" is one code point. Comparing
+// after lowercasing and recomposing puts both sides in the same form again.
+function caselessForm(s) {
+  return s.toLowerCase().normalize('NFC');
+}
+
 export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, allowUppercaseSpacing = true } = {}) {
   if (!company || !text || isPlaceholderCompany(company)) return false;
   // An accented letter can arrive precomposed (NFC) or decomposed (NFD); some
@@ -154,9 +162,9 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
   const isShortName = Array.from(wordMaterial).length <= SHORT_NAME_MAX;
   const isCjkName = CJK_NAME_RE.test(company);
   if (isCjkName || (!isShortName && JOINED_NAME_RE.test(company))) {
-    if (text.toLowerCase().includes(company.toLowerCase())) return true;
-    const compactCompany = normalizeStr(company);
-    if (compactCompany.length > 2 && normalizeStr(text).includes(compactCompany)) return true;
+    if (caselessForm(text).includes(caselessForm(company))) return true;
+    const compactCompany = normalizeStr(company).normalize('NFC');
+    if (compactCompany.length > 2 && normalizeStr(text).normalize('NFC').includes(compactCompany)) return true;
 
     const cjkStem = isCjkName ? normalizeChinese(company) : '';
     if (cjkStem.length >= 2 && text.includes(cjkStem)) return true;
@@ -170,9 +178,10 @@ export function checkCompanyMatch(text, company, { allowAttachedSuffix = true, a
       : '';
     const needle = isShortName ? company : company.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' ');
     if (matchesOnWordBoundary(text, needle, !isShortName, suffixPattern)) return true;
+    // Full lowercasing also covers mappings such as İ to i + combining dot, and
+    // recomposing afterwards keeps the case-insensitive match NFC-safe.
+    if (matchesOnWordBoundary(caselessForm(text), caselessForm(needle), !isShortName, suffixPattern)) return true;
     if (isShortName) return false;
-    // Full lowercasing also covers mappings such as İ to i + combining dot.
-    if (matchesOnWordBoundary(text.toLowerCase(), needle.toLowerCase(), true, suffixPattern)) return true;
     if (allowUppercaseSpacing && matchesSpacedUppercaseCompany(text, company)) return true;
   }
 
