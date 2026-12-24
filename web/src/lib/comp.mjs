@@ -560,3 +560,18 @@ export function withLocations(rows, applications) {
   const byId = new Map(applications.map((a) => [Number.parseInt(a.n, 10), a.location]));
   return rows.map((r) => ({ ...r, location: byId.get(Number(r.id)) || null }));
 }
+
+/**
+ * The `compensation` block of the parsed profile. A missing file is a fresh
+ * setup; any other read or parse failure is returned for the page to show.
+ */
+export function readCompensation(loadProfile) {
+  try {
+    const parsed = loadProfile();
+    const isMap = parsed && typeof parsed === "object" && !Array.isArray(parsed);
+    return { compensation: (isMap && parsed.compensation) || null, error: null };
+  } catch (err) {
+    if (err?.code === "ENOENT") return { compensation: null, error: null };
+    return { compensation: null, error: String(err?.message ?? err) };
+  }
+}

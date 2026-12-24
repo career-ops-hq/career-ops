@@ -5,7 +5,7 @@ import { loadYaml } from "@/lib/core/yaml-document.mjs";
 import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
-import { profileComp, withLocations } from "@/lib/comp.mjs";
+import { profileComp, readCompensation, withLocations } from "@/lib/comp.mjs";
 
 export type CompFields = {
   comp_min: number | null;
@@ -111,15 +111,7 @@ export function compFor(map: Map<string, CompFields>, n: string): CompFields | n
 }
 
 /** Comp target and floor from config/profile.yml `compensation`. */
-export function readProfileComp(): ReturnType<typeof profileComp> {
-  let compensation: unknown = null;
-  try {
-    const parsed = loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      compensation = (parsed as Record<string, unknown>).compensation ?? null;
-    }
-  } catch {
-    /* no profile yet, or malformed: no target, no floor */
-  }
-  return profileComp(compensation);
+export function readProfileComp(): ReturnType<typeof profileComp> & { error: string | null } {
+  const { compensation, error } = readCompensation(() => loadYaml(fs.readFileSync(getProfilePath(careerOpsRoot()), "utf8")));
+  return { ...profileComp(compensation), error };
 }

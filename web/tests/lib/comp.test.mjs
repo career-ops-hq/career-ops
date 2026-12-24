@@ -21,6 +21,7 @@ import {
   locationLabel,
   salaryView,
   withLocations,
+  readCompensation,
   SOURCE_FILTERS,
   SOURCE_BADGES,
   sourceFilterKey,
@@ -283,4 +284,12 @@ test("posted pay that cannot be compared is not counted as unposted", () => {
 test("tracker rows take their location from the application with the same number", () => {
   const rows = withLocations([row({ id: 7 }), row({ id: 8 })], [{ n: "007", location: "Berlin" }, { n: "8", location: "" }]);
   assert.deepEqual(rows.map((r) => r.location), ["Berlin", null]);
+});
+
+test("only a missing profile falls back silently", () => {
+  const fail = (code) => () => { throw Object.assign(new Error("boom"), { code }); };
+  assert.deepEqual(readCompensation(fail("ENOENT")), { compensation: null, error: null });
+  assert.match(readCompensation(fail("EACCES")).error, /boom/);
+  assert.match(readCompensation(() => { throw new Error("bad yaml"); }).error, /bad yaml/);
+  assert.deepEqual(readCompensation(() => ({ compensation: { currency: "EUR" } })), { compensation: { currency: "EUR" }, error: null });
 });

@@ -84,6 +84,7 @@ function CompensationSection({
           Ranges by role, company and location →
         </Link>
       </div>
+      {profile.error && <p className="mt-2 text-xs text-muted">config/profile.yml could not be read, so no floor or target applies: {profile.error}</p>}
       <p className="mt-2 text-xs text-faint">
         Annualized pay midpoints for {comp.withPay} of {comp.scored} scored roles ({comp.currency}; hourly x 2080 h).
         {" "}Only pay ranges stated in the posting are used; pay is never estimated.
