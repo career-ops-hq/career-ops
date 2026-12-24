@@ -16,7 +16,7 @@
 states:
   - id: evaluated
     label: Evaluated
-    aliases: [evaluada, evaluado, condicional, hold, evaluar, verificar, değerlendirildi, degerlendirildi, "değerlendi̇ri̇ldi̇", 已评估, 已評估, évalué, évaluée, evalue, evaluee]
+    aliases: [evaluada, evaluado, condicional, hold, evaluar, verificar, değerlendirildi, degerlendirildi, 已评估, 已評估, évalué, évaluée, evalue, evaluee]
     description: Offer evaluated with report, pending decision
     dashboard_group: evaluated
 
