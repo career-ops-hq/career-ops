@@ -2,7 +2,7 @@
 // Run: node --test web/tests/lib/status-save-hold.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, offscreenStatusRefusals, reduceHeldSave, refusedStatusRows } from "../../src/lib/status-save-hold.mjs";
+import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "../../src/lib/status-save-hold.mjs";
 
 const key = JSON.stringify(["12", "Fixture Beta", "Engineer", "2026-10-02", ""]);
 
@@ -76,21 +76,16 @@ test("a status key during another save is refused, unless the row has or is gett
   const keyOf = (row) => row.n;
   const saving = { n: "10", status: "Evaluated" };
   const other = { n: "11", status: "Applied" };
-  const running = { status: "Offer", keys: new Set(["10"]), refused: new Set() };
+  const running = { status: "Offer", keys: new Set(["10"]), refusedKeys: new Set(), note: "" };
   assert.deepEqual(refusedStatusRows([saving, other], "Rejected", running, keyOf), [saving, other]);
   assert.deepEqual(refusedStatusRows([saving], "Offer", running, keyOf), [], "the running save already writes Offer");
   assert.deepEqual(refusedStatusRows([saving], "Evaluated", running, keyOf), [saving], "the row is about to leave Evaluated");
   assert.deepEqual(refusedStatusRows([other], "Applied", running, keyOf), [], "the row already has that status");
 });
 
-test("refused keys for rows out of view share one line per message, apart from failed saves", () => {
-  let holds = new Map();
-  for (const n of ["11", "12", "13"]) holds = reduceHeldSave(holds, { type: "refuse", key: n, error: "Offer was not saved", n });
-  holds = reduceHeldSave(holds, { type: "refuse", key: "14", error: "SKIP was not saved", n: "14" });
-  holds = reduceHeldSave(holds, { type: "fail", key: "15", error: "Tracker is locked", n: "15" });
-  assert.deepEqual(offscreenStatusRefusals(holds, ["12"]), [
-    { error: "Offer was not saved", numbers: ["11", "13"] },
-    { error: "SKIP was not saved", numbers: ["14"] },
-  ]);
-  assert.deepEqual(offscreenStatusFailures(holds, ["12"]), [{ key: "15", n: "15", error: "Tracker is locked" }]);
+test("a refused key out of view is told apart from a failed save", () => {
+  let holds = reduceHeldSave(new Map(), { type: "refuse", key, error: "Offer was not saved for #12", n: "12" });
+  assert.deepEqual(offscreenStatusFailures(holds, []), [{ key, n: "12", error: "Offer was not saved for #12", refused: true }]);
+  holds = reduceHeldSave(holds, { type: "fail", key, error: "Tracker is locked", n: "12" });
+  assert.deepEqual(offscreenStatusFailures(holds, []), [{ key, n: "12", error: "Tracker is locked" }]);
 });

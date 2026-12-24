@@ -68,9 +68,10 @@ export function excludeInFlightStatusRows(rows, holds, keyOf) {
 
 /**
  * A tracker save started from a key or the bulk button, while it runs.
- * `keys` are the rows it writes. `refused` collects the rows that got a
- * different status key meanwhile, so the end of this save keeps their message.
- * @typedef {{ status: string, keys: ReadonlySet<string>, refused: Set<string> }} RunningStatusSave
+ * `keys` are the rows it writes. The end of this save must keep what a status
+ * key refused meanwhile was told: `refusedKeys` for messages on a row, `note`
+ * for the one above the table.
+ * @typedef {{ status: string, keys: ReadonlySet<string>, refusedKeys: Set<string>, note: string }} RunningStatusSave
  */
 
 /** Rows to mark "not saved" when a status key arrives during another save. A
@@ -90,31 +91,15 @@ export function refusedStatusRows(rows, status, running, keyOf) {
 /** Failures for rows that are not currently mounted. The mounted row shows its own alert.
  * @param {ReadonlyMap<string, HeldStatusSave>} holds
  * @param {Iterable<string>} mountedKeys
- * @returns {{ key: string, n: string, error: string }[]}
+ * @returns {{ key: string, n: string, error: string, refused?: true }[]}
  */
 export function offscreenStatusFailures(holds, mountedKeys) {
   const visible = new Set(mountedKeys);
   const failures = [];
   for (const [key, hold] of holds) {
-    if (hold.phase === "failed" && !hold.refused && !visible.has(key)) {
-      failures.push({ key, n: hold.n, error: hold.error });
+    if (hold.phase === "failed" && !visible.has(key)) {
+      failures.push({ key, n: hold.n, error: hold.error, ...(hold.refused ? { refused: true } : {}) });
     }
   }
   return failures;
-}
-
-/** Refused status keys for rows that are not currently mounted. One key can be
- * refused for every checked row, so rows with the same message share a line.
- * @param {ReadonlyMap<string, HeldStatusSave>} holds
- * @param {Iterable<string>} mountedKeys
- * @returns {{ error: string, numbers: string[] }[]}
- */
-export function offscreenStatusRefusals(holds, mountedKeys) {
-  const visible = new Set(mountedKeys);
-  const numbersByError = new Map();
-  for (const [key, hold] of holds) {
-    if (hold.phase !== "failed" || !hold.refused || visible.has(key)) continue;
-    numbersByError.set(hold.error, [...(numbersByError.get(hold.error) ?? []), hold.n]);
-  }
-  return [...numbersByError].map(([error, numbers]) => ({ error, numbers }));
 }

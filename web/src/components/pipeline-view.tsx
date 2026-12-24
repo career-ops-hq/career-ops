@@ -27,7 +27,7 @@ import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, offscreenStatusRefusals, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
+import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
 import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
@@ -558,9 +558,7 @@ export function PipelineView({
   // an error, or a save in flight is taller and does not set that height.
   const [rowPx, setRowPx] = useState(TRACKER_ROW_PX);
   const mountedRows = filtered.slice(span.start, span.end);
-  const mountedKeys = mountedRows.map((row) => applicationKey(row));
-  const offscreenFailures = offscreenStatusFailures(heldSaves, mountedKeys);
-  const offscreenRefusals = offscreenStatusRefusals(heldSaves, mountedKeys);
+  const offscreenFailures = offscreenStatusFailures(heldSaves, mountedRows.map((row) => applicationKey(row)));
   // The checkbox, the sortable columns, the commute column when the plugin is there, and the resume column.
   const columnCount = HEADER_SORT_KEYS.length + 2 + (commuteOn ? 1 : 0);
   // Same test as the selection bar's selectedRows.length > 0.
@@ -658,7 +656,7 @@ export function PipelineView({
   async function commitStatus(rows: Application[], status: string) {
     if (!status || rows.length === 0 || runningSave.current) return;
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
-    const running: RunningStatusSave = { status, keys: new Set(write.map((row) => applicationKey(row))), refused: new Set() };
+    const running: RunningStatusSave = { status, keys: new Set(write.map((row) => applicationKey(row))), refusedKeys: new Set(), note: "" };
     runningSave.current = running;
     setBulkBusy(true);
     setBulkError("");
@@ -672,17 +670,18 @@ export function PipelineView({
       const savedNums = new Set(saved);
       setSelected((current) => new Set(selectionAfterFailedSave([...current], rows, failedNums, applicationKey)));
       if (notSaved.length > 0) {
-        setBulkError(t("{count} not saved: {details}", {
+        const failure = t("{count} not saved: {details}", {
           count: notSaved.length,
           details: notSaved.map((f) => `#${f.n} (${f.error})`).join(", "),
-        }));
+        });
+        setBulkError(running.note ? `${failure} ${running.note}` : failure);
       }
       if (saved.length > 0 || failed.length > 0) {
         setAnnouncement(t.n(saved.length, "{n} application set to {status}.", "{n} applications set to {status}.", { status: translateStatus(t, status) }));
       }
       // A row that now has the chosen status no longer has an older failure to
       // show. A key refused during this save is newer, so its message stays.
-      const doneKeys = rows.filter((row) => !failedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refused.has(key));
+      const doneKeys = rows.filter((row) => !failedNums.has(row.n)).map((row) => applicationKey(row)).filter((key) => !running.refusedKeys.has(key));
       setHeldSaves((prev) => clearHeldSaves(prev, doneKeys));
       startTransition(() => {
         for (const row of write) {
@@ -700,19 +699,29 @@ export function PipelineView({
   // ends, so it could change rows nobody meant.
   function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
-    const error = t("Another save was still running, so {status} was not saved. Set it again.", { status: translateStatus(t, status) });
-    for (const row of refusedStatusRows(write, status, running, applicationKey)) {
-      const key = applicationKey(row);
-      running.refused.add(key);
-      onHeldSave(key, row.n, { type: "refuse", error });
+    const refused = refusedStatusRows(write, status, running, applicationKey);
+    const error = t("Another save was still running, so {status} was not saved for {rows}. Set it again there.", {
+      status: translateStatus(t, status),
+      rows: refused.map((row) => `#${row.n}`).join(", "),
+    });
+    if (rows.length === 1 && refused.length === 1) {
+      const key = applicationKey(refused[0]);
+      running.refusedKeys.add(key);
+      onHeldSave(key, refused[0].n, { type: "refuse", error });
+      return;
     }
-    // The row's own picker is saving. Its hold must stay, so say it above the table.
+    // Several checked rows share one line, like their other errors. So does a
+    // row whose own picker is saving, because its hold must stay.
+    const notes = refused.length > 0 ? [error] : [];
     if (inFlight.length > 0) {
-      setBulkError(t("{count} not saved: {details}", {
+      notes.push(t("{count} not saved: {details}", {
         count: inFlight.length,
         details: inFlight.map((row) => `#${row.n} (${t("a status save is already in progress")})`).join(", "),
       }));
     }
+    if (notes.length === 0) return;
+    running.note = notes.join(" ");
+    setBulkError(running.note);
   }
 
   function requestStatus(rows: Application[], status: string, confirmed = false) {
@@ -1252,16 +1261,11 @@ export function PipelineView({
         <p role="alert" className="mt-2 text-xs text-red-500">{bulkError}</p>
       )}
 
-      {visibleTab !== "INBOX" && offscreenFailures.length + offscreenRefusals.length > 0 && (
+      {visibleTab !== "INBOX" && offscreenFailures.length > 0 && (
         <div className="mt-3 space-y-1">
-          {offscreenRefusals.map((refusal) => (
-            <p key={refusal.error} role="alert" className="text-xs text-red-500">
-              {`${refusal.numbers.map((n) => `#${n}`).join(", ")}: ${refusal.error}`}
-            </p>
-          ))}
           {offscreenFailures.map((failure) => (
             <p key={failure.key} role="alert" className="text-xs text-red-500">
-              {t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}
+              {failure.refused ? failure.error : t("Application #{n} was not saved. {error}", { n: failure.n, error: failure.error })}
             </p>
           ))}
         </div>

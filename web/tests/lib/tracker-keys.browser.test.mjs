@@ -118,6 +118,8 @@ test("shift-click two rows, then a number key sets their status", { skip: liveSe
 test("a status key pressed during another save says on the row that it was not saved", { skip: liveServerSkip("TRACKER_KEYS_TEST_URL", "TRACKER_KEYS_TEST_ROOT"), timeout: 120_000 }, async (t) => {
   const origin = new URL(url);
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname));
+  const relative = path.relative(os.tmpdir(), fs.realpathSync(root));
+  assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
   assert.equal(fs.readFileSync(path.join(root, ".inline-status-fixture"), "utf8").trim(), "fictional-only");
   const tracker = path.join(root, "data/applications.md");
   const original = fs.readFileSync(tracker, "utf8");
@@ -139,13 +141,24 @@ test("a status key pressed during another save says on the row that it was not s
   const row = (n) => page.locator("tbody tr").filter({ has: page.getByRole("link", { name: `#${n}`, exact: true }) });
   const statusOf = (n) => fs.readFileSync(tracker, "utf8").split("\n").find((line) => line.startsWith(`| ${n} |`))?.split("|")[6]?.trim();
   const alertOn = (n) => row(n).locator('[role="alert"]');
-  const refusal = (status) => `Another save was still running, so ${status} was not saved. Set it again.`;
+  const refusal = (status, ...rows) => `Another save was still running, so ${status} was not saved for ${rows.map((n) => `#${n}`).join(", ")}. Set it again there.`;
   async function until(check, what) {
     const begun = Date.now();
     while (!await check()) {
       if (Date.now() - begun > 15_000) assert.fail(`did not happen: ${what}`);
       await page.waitForTimeout(25);
     }
+  }
+
+  const aboveTable = (text) => until(async () => (await page.locator('p[role="alert"]').allInnerTexts()).some((line) => line.includes(text)), `above the table: ${text}`);
+  // A key pressed before the page listens is lost, so press j until it moves.
+  async function firstRow(n) {
+    const cursor = page.locator('tr[data-tracker-cursor="true"]');
+    for (let tries = 0; tries < 20 && await cursor.count() === 0; tries += 1) {
+      await page.keyboard.press("j");
+      await cursor.waitFor({ timeout: 1_000 }).catch(() => {});
+    }
+    assert.equal(await row(n).getAttribute("data-tracker-cursor"), "true", `the cursor starts on #${n}`);
   }
 
   // Each save waits here until the test lets it go, so a key is pressed during
@@ -168,8 +181,7 @@ test("a status key pressed during another save says on the row that it was not s
   await row(13).getByRole("checkbox").waitFor();
 
   // Another row, and the same row again, while the first save runs.
-  await page.keyboard.press("j");
-  await until(async () => (await row(10).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #10");
+  await firstRow(10);
   await page.keyboard.press("5");
   await saveHeld();
   await page.keyboard.press("5");
@@ -178,7 +190,7 @@ test("a status key pressed during another save says on the row that it was not s
   assert.equal(await alertOn(10).count(), 0, "the same key again loses nothing, so #10 says nothing");
   await page.keyboard.press("7");
   await until(async () => (await alertOn(11).count()) === 1, "#11 says it was not saved");
-  assert.equal(await alertOn(11).innerText(), refusal("Discarded"));
+  assert.equal(await alertOn(11).innerText(), refusal("Discarded", 11));
   await page.keyboard.press("k");
   await until(async () => (await row(10).getAttribute("data-tracker-cursor")) === "true", "the cursor is back on #10");
   await page.keyboard.press("6");
@@ -186,8 +198,8 @@ test("a status key pressed during another save says on the row that it was not s
   letGo();
   await announced("1 application set to Offer.");
   await until(async () => (await row(10).innerText()).includes("Offer"), "#10 shows Offer");
-  assert.equal(await alertOn(10).innerText(), refusal("Rejected"), "the end of the save keeps the message");
-  assert.equal(await alertOn(11).innerText(), refusal("Discarded"));
+  assert.equal(await alertOn(10).innerText(), refusal("Rejected", 10), "the end of the save keeps the message");
+  assert.equal(await alertOn(11).innerText(), refusal("Discarded", 11));
   assert.deepEqual(posts, ["10 Offer"], "no refused key is saved later");
   assert.deepEqual([statusOf(10), statusOf(11)], ["Offer", "Evaluated"]);
 
@@ -206,7 +218,7 @@ test("a status key pressed during another save says on the row that it was not s
   await page.keyboard.press("j");
   await until(async () => (await row(11).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #11");
   await page.keyboard.press("8");
-  await until(async () => (await alertOn(11).innerText()) === refusal("SKIP"), "#11 names the newest status");
+  await until(async () => (await alertOn(11).innerText()) === refusal("SKIP", 11), "#11 names the newest status");
   letGo({ fail: true });
   await until(async () => (await page.locator('p[role="alert"]').allInnerTexts()).some((text) => text.includes("1 not saved: #10 (Fixture tracker busy)")), "the failed save is reported");
   assert.deepEqual([statusOf(10), statusOf(11)], ["Rejected", "Evaluated"]);
@@ -216,35 +228,32 @@ test("a status key pressed during another save says on the row that it was not s
   await until(async () => (await alertOn(11).count()) === 0, "#11 has no message left");
 
   // Checked rows. Applied is refused too, because its question would be about a
-  // status the rows are about to lose. The rows are unchecked as after any
-  // save, so a later key cannot reach them from another tab.
+  // status the rows are about to lose. A saved row is unchecked as before, so
+  // a later key cannot reach it from another tab.
   posts.length = 0;
   await row(12).getByRole("checkbox").click();
   await row(13).getByRole("checkbox").click();
   await page.keyboard.press("6");
   await saveHeld();
   await page.keyboard.press("2");
-  for (const n of [12, 13]) {
-    await until(async () => (await alertOn(n).count()) === 1, `#${n} says it was not saved`);
-    assert.equal(await alertOn(n).innerText(), refusal("Applied"));
-  }
+  await aboveTable(refusal("Applied", 12, 13));
+  assert.equal(await alertOn(12).count() + await alertOn(13).count(), 0, "one line for all checked rows");
   assert.equal(await page.getByRole("button", { name: "Yes, mark applied" }).count(), 0);
-  letGo();
+  letGo({ fail: true });
   await saveHeld();
   letGo();
-  await announced("2 applications set to Rejected.");
-  for (const n of [12, 13]) {
-    assert.equal(await alertOn(n).innerText(), refusal("Applied"), `#${n} keeps its message`);
-    await until(async () => !(await row(n).getByRole("checkbox").isChecked()), `#${n} is unchecked`);
-    await row(n).getByRole("checkbox").click();
-  }
+  await announced("1 application set to Rejected.");
+  await aboveTable(`1 not saved: #12 (Fixture tracker busy) ${refusal("Applied", 12, 13)}`);
+  await until(async () => !(await row(13).getByRole("checkbox").isChecked()), "#13 is unchecked");
+  assert.equal(await row(12).getByRole("checkbox").isChecked(), true, "a failed row stays checked, as before");
+  await row(13).getByRole("checkbox").click();
   await page.keyboard.press("5");
   await saveHeld();
   letGo();
   await saveHeld();
   letGo();
   await announced("2 applications set to Offer.");
-  await until(async () => (await alertOn(12).count()) + (await alertOn(13).count()) === 0, "the messages are gone");
+  assert.equal(await page.locator('p[role="alert"]').count(), 0, "the next save takes the line away");
   assert.deepEqual(posts, ["12 Rejected", "13 Rejected", "12 Offer", "13 Offer"]);
   assert.deepEqual([11, 12, 13].map(statusOf), ["Evaluated", "Offer", "Offer"]);
   for (const n of [12, 13]) assert.equal(await row(n).getByRole("checkbox").isChecked(), false, `#${n} is no longer checked`);
@@ -282,7 +291,7 @@ test("a status key pressed during another save says on the row that it was not s
   for (let n = 13; n > 10; n -= 1) await page.keyboard.press("k");
   await until(async () => (await row(10).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #10");
   await page.keyboard.press("7");
-  await until(async () => (await alertOn(10).innerText()) === refusal("Discarded"), "#10 shows the newer message");
+  await until(async () => (await alertOn(10).innerText()) === refusal("Discarded", 10), "#10 shows the newer message");
   letGo();
   await until(() => statusOf(13) === "Interview", "#13 is saved as Interview");
 
@@ -290,15 +299,14 @@ test("a status key pressed during another save says on the row that it was not s
   // table, and the row that takes its place gets neither message nor status.
   await page.goto(`${origin.origin}/pipeline?tab=INTERVIEW&sort=tracker&dir=1`);
   await row(13).getByRole("checkbox").waitFor();
-  await page.keyboard.press("j");
-  await until(async () => (await row(12).getAttribute("data-tracker-cursor")) === "true", "the cursor is on #12");
+  await firstRow(12);
   await page.keyboard.press("5");
   await saveHeld();
   await page.keyboard.press("6");
   await until(async () => (await alertOn(12).count()) === 1, "#12 says it was not saved");
   letGo();
   await until(async () => (await row(12).count()) === 0, "#12 leaves the tab");
-  await until(async () => (await page.locator('p[role="alert"]').allInnerTexts()).includes(`#12: ${refusal("Rejected")}`), "the message is above the table");
+  await aboveTable(refusal("Rejected", 12));
   assert.equal(await alertOn(13).count(), 0);
   assert.deepEqual([statusOf(12), statusOf(13)], ["Offer", "Interview"]);
 });
