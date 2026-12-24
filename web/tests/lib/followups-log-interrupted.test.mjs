@@ -1,0 +1,203 @@
+// POST /api/followups/log saves the whole follow-up or none of it. It used to
+// append to the live file, so a disk that filled up partway left half a row in
+// data/follow-ups.md, and logging the follow-up again put the full row under it.
+// The half row counted as a follow-up of its own once it reached the contact.
+//
+// Replacing the file instead must keep what the append kept: a linked log, its
+// permissions, and every byte already in it.
+//
+// Run:  node --experimental-strip-types --test tests/lib/followups-log-interrupted.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import "../helpers/web-ts-alias-loader.mjs";
+import { parseFollowups } from "../../../followup-cadence.mjs";
+
+const { POST } = await import("../../src/app/api/followups/log/route.ts");
+
+const HEADER = "| num | appNum | date | company | role | channel | contact | notes |\n|---|---|---|---|---|---|---|---|\n";
+const FIRST = "| 1 | 4 | 2026-11-20 | Example Corp | Engineer | Email | Sam | sent |\n";
+const EXISTING = `# Follow-ups\n\n${HEADER}${FIRST}`;
+const NEW_ROW = "| 7 | 2026-12-02 | Fixture Labs | Engineer | Email | Jo | asked about next steps |\n";
+
+const logFollowup = () =>
+  POST(new Request("http://fixture.invalid/api/followups/log", {
+    method: "POST",
+    body: JSON.stringify({
+      appNum: 7, date: "2026-12-02", company: "Fixture Labs", role: "Engineer",
+      channel: "Email", contact: "Jo", notes: "asked about next steps",
+    }),
+  }));
+
+/** A data root of its own. The real lock comes from this checkout's seeder. */
+function fixture(t) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "web-followups-interrupted-"));
+  const root = path.join(folder, "workspace");
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  const env = {
+    CAREER_OPS_CODE_ROOT: path.resolve(import.meta.dirname, "../../.."),
+    CAREER_OPS_ROOT: root,
+    CAREER_OPS_DATA_DIR: root,
+    CAREER_OPS_FOLLOWUPS: undefined,
+    CAREER_OPS_FOLLOWUPS_LOCK: undefined,
+    CAREER_OPS_WEB_FOLLOWUPS_LOCK_TIMEOUT_MS: undefined,
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  const apply = (values) => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  apply(env);
+  t.after(() => {
+    apply(previous);
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+  return { folder, log: path.join(root, "data", "follow-ups.md") };
+}
+
+/** Fill the disk: the write that carries the new row stops after `keep` of its
+ *  bytes, whichever way the route writes it. */
+async function onFullDisk(t, keep, run) {
+  const real = { writeFileSync: fs.writeFileSync, appendFileSync: fs.appendFileSync };
+  let full = false;
+  for (const name of Object.keys(real)) {
+    t.mock.method(fs, name, (file, data, ...rest) => {
+      const bytes = Buffer.from(data);
+      const rowAt = bytes.indexOf("Fixture Labs");
+      // appendFileSync writes through writeFileSync, so fail the outer call only.
+      if (rowAt === -1 || full) return real[name](file, data, ...rest);
+      full = true;
+      real[name](file, bytes.subarray(0, keep(bytes, rowAt)), ...rest);
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    });
+  }
+  try {
+    return await run();
+  } finally {
+    t.mock.restoreAll();
+    assert.ok(full, "the simulated full disk was never reached");
+  }
+}
+
+const upToContact = (bytes) => bytes.indexOf(" asked about");
+const insideTheRow = (_bytes, rowAt) => rowAt + 4;
+
+for (const [where, keep] of [["inside the row", insideTheRow], ["after the contact", upToContact]]) {
+  test(`a disk that fills ${where} leaves the log as it was, and a retry adds one row`, async (t) => {
+    const { log } = fixture(t);
+    fs.writeFileSync(log, EXISTING);
+
+    const failed = await onFullDisk(t, keep, logFollowup);
+    assert.equal(failed.status, 500);
+    assert.equal(fs.readFileSync(log, "utf8"), EXISTING, "the failed save changed the log");
+    assert.deepEqual(fs.readdirSync(path.dirname(log)), ["follow-ups.md"], "the failed save left a file behind");
+
+    const saved = await logFollowup();
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).num, 2);
+    assert.equal(fs.readFileSync(log, "utf8"), `${EXISTING}| 2 ${NEW_ROW}`);
+    assert.equal(parseFollowups(fs.readFileSync(log, "utf8")).filter((f) => f.appNum === 7).length, 1);
+  });
+}
+
+test("a disk that fills while the log is created leaves no log, and a retry creates a whole one", async (t) => {
+  const { log } = fixture(t);
+  assert.equal((await onFullDisk(t, insideTheRow, logFollowup)).status, 500);
+  assert.equal(fs.existsSync(log), false, "the failed save left a partial log");
+  assert.equal((await logFollowup()).status, 200);
+  assert.equal(fs.readFileSync(log, "utf8"), `# Follow-ups\n\n${HEADER}| 1 ${NEW_ROW}`);
+});
+
+test("a log that cannot be read is left alone, not taken for a new one", async (t) => {
+  const { log } = fixture(t);
+  fs.writeFileSync(log, EXISTING);
+  const readFileSync = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    if (path.basename(String(file)) !== "follow-ups.md") return readFileSync(file, ...rest);
+    throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+  });
+  const failed = await logFollowup();
+  t.mock.restoreAll();
+  assert.equal(failed.status, 500);
+  assert.equal(fs.readFileSync(log, "utf8"), EXISTING);
+});
+
+test("a save still works on a drive that refuses chmod", { skip: process.platform === "win32" && "POSIX permissions" }, async (t) => {
+  const { log } = fixture(t);
+  fs.writeFileSync(log, EXISTING);
+  fs.chmodSync(log, 0o600);
+  t.mock.method(fs, "chmodSync", () => {
+    throw Object.assign(new Error("EPERM: operation not permitted, chmod"), { code: "EPERM" });
+  });
+  assert.equal((await logFollowup()).status, 200);
+  assert.equal(fs.readFileSync(log, "utf8"), `${EXISTING}| 2 ${NEW_ROW}`);
+});
+
+test("bytes already in the log are kept, also when they are not valid UTF-8", async (t) => {
+  const { log } = fixture(t);
+  // "café" as Latin-1, CRLF line ends, and no newline at the end of the file.
+  const original = Buffer.concat([
+    Buffer.from(`${HEADER}| 1 | 4 | 2026-11-20 | caf`.replace(/\n/g, "\r\n")),
+    Buffer.from([0xe9]),
+    Buffer.from(" | Engineer | Email | Sam | sent |"),
+  ]);
+  fs.writeFileSync(log, original);
+  assert.equal((await logFollowup()).status, 200);
+  assert.deepEqual(fs.readFileSync(log), Buffer.concat([original, Buffer.from(`\n| 2 ${NEW_ROW}`)]));
+});
+
+test("a private log stays private", { skip: process.platform === "win32" && "POSIX permissions" }, async (t) => {
+  const { log } = fixture(t);
+  fs.writeFileSync(log, EXISTING);
+  fs.chmodSync(log, 0o600);
+  assert.equal((await logFollowup()).status, 200);
+  assert.equal(fs.statSync(log).mode & 0o777, 0o600);
+  // Wider than the umask allows a new file to be: kept exactly, not narrowed.
+  fs.chmodSync(log, 0o666);
+  assert.equal((await logFollowup()).status, 200);
+  assert.equal(fs.statSync(log).mode & 0o777, 0o666);
+});
+
+test("a read-only log is refused, not replaced", {
+  skip: (process.platform === "win32" || process.getuid?.() === 0) && "needs POSIX permissions and a non-root user",
+}, async (t) => {
+  const { log } = fixture(t);
+  fs.writeFileSync(log, EXISTING);
+  fs.chmodSync(log, 0o444);
+  assert.equal((await logFollowup()).status, 500);
+  assert.equal(fs.readFileSync(log, "utf8"), EXISTING);
+});
+
+function link(t, target, alias) {
+  try {
+    fs.symlinkSync(target, alias, "file");
+    return true;
+  } catch (error) {
+    if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+    t.skip("symlink creation requires Windows Developer Mode or elevation");
+    return false;
+  }
+}
+
+test("a linked log stays a link, and the row lands in the linked file", async (t) => {
+  const { folder, log } = fixture(t);
+  const target = path.join(folder, "private-follow-ups.md");
+  fs.writeFileSync(target, EXISTING);
+  if (!link(t, target, log)) return;
+  assert.equal((await logFollowup()).status, 200);
+  assert.ok(fs.lstatSync(log).isSymbolicLink(), "the save replaced the link");
+  assert.equal(fs.readFileSync(target, "utf8"), `${EXISTING}| 2 ${NEW_ROW}`);
+});
+
+test("a linked log whose folder is missing is refused, not started over", async (t) => {
+  const { folder, log } = fixture(t);
+  const away = path.join(folder, "unplugged-drive");
+  if (!link(t, path.join(away, "follow-ups.md"), log)) return;
+  assert.equal((await logFollowup()).status, 500);
+  assert.equal(fs.existsSync(away), false, "the save created the missing folder");
+});

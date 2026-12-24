@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { atomicWrite } from "@/lib/core/safe-write";
+import { atomicWrite, resolveUserFileWriteTarget } from "@/lib/core/safe-write";
 import { CHANNELS, isRealISODate, localISODate } from "@/lib/followups";
 import { parseFollowupId } from "@/lib/followup-id.mjs";
 import { followupsLogPath, withFollowupsWrite, followupsWriteError } from "@/lib/followups-server";
@@ -79,9 +79,18 @@ export async function POST(req: Request) {
   try {
     return await withFollowupsWrite(file, () => {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      let existing = "";
-      if (fs.existsSync(file)) existing = fs.readFileSync(file, "utf8");
-      else fs.writeFileSync(file, "# Follow-ups\n\n", "utf8");
+      // The save replaces the file, so write the one a linked log points at.
+      const target = resolveUserFileWriteTarget(file);
+      let current: Buffer | null = null;
+      try {
+        current = fs.readFileSync(target);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      }
+      // Replacing needs only a writable folder. Refuse a read-only log, and a
+      // link into a missing folder (a drive that is not connected).
+      fs.accessSync(current ? target : path.dirname(target), fs.constants.W_OK);
+      const existing = current?.toString("utf8") ?? "";
 
       // Auto-increment num = max existing TABLE num + 1 (legacy bullets carry none).
       let maxNum = 0;
@@ -98,13 +107,16 @@ export async function POST(req: Request) {
       }
       const num = maxNum + 1;
 
-      let out = "";
+      let out = current ? "" : "# Follow-ups\n\n";
       // CLI-created files may lack a trailing newline — guard regardless of
       // whether we're also inserting the header, or the row glues to the last line.
       if (existing && !existing.endsWith("\n")) out += "\n";
       if (!hasHeader) out += TABLE_HEADER;
       out += `| ${num} | ${appNum} | ${date} | ${company} | ${role} | ${channel} | ${contact} | ${notes} |\n`;
-      fs.appendFileSync(file, out, "utf8");
+      // Whole file, never an append: a full disk or a stopped server would leave
+      // half a row, and logging again would add a second one. The old bytes go
+      // back as they were read, since decoding them could change them.
+      atomicWrite(target, Buffer.concat([current ?? Buffer.alloc(0), Buffer.from(out, "utf8")]));
       return Response.json({ ok: true, num, appNum, date, channel });
     });
   } catch (e) {
