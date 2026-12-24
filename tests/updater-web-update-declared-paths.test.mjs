@@ -107,6 +107,7 @@ try {
   put('web/src/keep.ts', 'export const keep = 1;\n');
   put('web/src/changed.ts', 'export const v = 1;\n');
   put('web/src/dropped.ts', 'export const gone = true;\n');
+  put('web/src/locked/edited.ts', 'export const mine = 1;\n');
   put('web/node_modules/.keep', '');
   // A tracked symlink whose target is missing, where symlinks can be made.
   let linked = false;
@@ -191,6 +192,30 @@ try {
     && read(join(repo, 'web', 'node_modules', 'notes.txt')) === 'mine, beside a tracked file\n' && existsSync(join(repo, 'web', 'src', 'dropped.ts'))) {
     pass('the update defers on them and changes nothing: HEAD, the tracked files and the declared files are as they were');
   } else fail(`deferral through the transaction: ${JSON.stringify({ status: result.status, reason: result.reason })}`);
+
+  // A tracked file that cannot be looked at is not taken for a missing one:
+  // git still lists it as differing, and an edit to it must not be swapped away.
+  if (canLock) {
+    declared = [];
+    writeFileSync(join(repo, 'web', 'src', 'locked', 'edited.ts'), 'export const mine = 2; // my edit\n');
+    chmodSync(join(repo, 'web', 'src', 'locked'), 0o000);
+    let planned = '';
+    let hidden;
+    try {
+      planned = webLib.planWebUpdate(ctx, target).action;
+      hidden = await webLib.updateWebComponent(ctx, { source: target, label: 'test', message: () => 'web/ update' });
+    } catch (err) {
+      planned = `threw: ${err.message}`;
+      hidden = hidden || await webLib.updateWebComponent(ctx, { source: target, label: 'test', message: () => 'web/ update' });
+    } finally {
+      chmodSync(join(repo, 'web', 'src', 'locked'), 0o700);
+    }
+    if (/^threw: could not look at web\/src\/locked\/edited\.ts/.test(planned) && hidden.status === 'deferred' && /could not inspect web\//.test(hidden.reason)
+      && read(join(repo, 'web', 'src', 'locked', 'edited.ts')) === 'export const mine = 2; // my edit\n' && git(repo, 'rev-parse', 'HEAD') === installed) {
+      pass('a tracked file under web/ that cannot be looked at is not taken for a missing one: the plan throws, the update defers, and the edit stays');
+    } else fail(`unreadable tracked file: plan ${planned}, update ${JSON.stringify({ status: hidden?.status, reason: hidden?.reason })}`);
+    git(repo, 'checkout', '-q', '--', 'web/src/locked/edited.ts');
+  }
 
   // ── 3. the CLI, end to end ──────────────────────────────────────
   const fx = createUpstreamFixture(fb);
