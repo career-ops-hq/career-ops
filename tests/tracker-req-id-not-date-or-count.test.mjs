@@ -52,6 +52,7 @@ cases('ids that look like dates or counts but are not stay ids', [
   ['Req 1311, applied 2026-10-01', '1311'],
   ['Posting ID 5340', '5340'],
   ['Req 10423-A', '10423-A'],
+  ['Req 123-DAYS-456', '123-DAYS-456'],
 ]);
 
 // A count noun after an explicit id label (`Job ID`, `Req No.`, `Req #`) or an
@@ -68,6 +69,8 @@ cases('a count noun after an explicit id label keeps the id', [
   ['ReqNo: 1311 interviews', '1311'],
   ['Req #1311 interviews', '1311'],
   ['JR25919 weeks open', '25919'],
+  ['Req ID: REQ-1311 of the Berlin team', '1311'],
+  ['Req No. JOB-1311 of the Berlin team', '1311'],
 ]);
 
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |';
