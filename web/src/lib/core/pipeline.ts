@@ -68,7 +68,7 @@ export function addOffersToPipeline(offers: DiscoveredOffer[], historyOnly = fal
   const scanUrl = pathToFileURL(rootScript("scan")).href;
   const localTodayUrl = pathToFileURL(path.join(resolveCodeRoot(process.cwd(), process.env), "lib", "local-today.mjs")).href;
   const code = `
-import { appendToPipeline, appendToScanHistory, collectSeenUrls, localJdPostingUrl, PIPELINE_PATH, seenJobKey } from ${JSON.stringify(scanUrl)};
+import { appendToPipeline, appendToScanHistory } from ${JSON.stringify(scanUrl)};
 import { localToday } from ${JSON.stringify(localTodayUrl)};
 import { readFileSync } from "node:fs";
 import { loadYaml } from ${JSON.stringify(new URL("lib/yaml-document.mjs", scanUrl).href)};
@@ -82,6 +82,8 @@ process.stdin.on("end", async () => {
     const historyOnly = ${historyOnly === true};
     let offers, historyError;
     if (historyOnly) {
+      // Loaded here, so an older core without these exports can still do a plain add.
+      const { collectSeenUrls, localJdPostingUrl, PIPELINE_PATH, seenJobKey } = await import(${JSON.stringify(scanUrl)});
       const { seen } = collectSeenUrls({ pipelineText: readFileSync(PIPELINE_PATH, "utf8") }, {}, { resolveLocalRef: localJdPostingUrl });
       offers = requested.filter(o => seen.has(seenJobKey(o.url)));
       if (offers.length !== requested.length) historyError = "Some roles are not in the Inbox.";

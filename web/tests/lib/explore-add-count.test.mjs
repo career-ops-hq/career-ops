@@ -104,10 +104,12 @@ test("trying the scan history again never adds an Inbox row, also for a role fin
 
   assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
   assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
-  // Pressed again with a portals.yml that can't be read: still recorded once.
-  writeFileSync(join(root, "portals.yml"), "location_filter: [\n");
-  assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
-  assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
+  // Pressed again, also with a portals.yml that can't be read: still recorded once.
+  for (const portals of [null, "location_filter: [\n"]) {
+    if (portals) writeFileSync(join(root, "portals.yml"), portals);
+    assert.deepEqual(await addOffersToPipeline([role], true), { added: 0 });
+    assert.deepEqual([lines("pipeline.md"), lines("scan-history.tsv")], [1, 2]);
+  }
 });
 
 test("a role that was never saved is not recorded as seen, and doesn't hold up the others", async () => {
