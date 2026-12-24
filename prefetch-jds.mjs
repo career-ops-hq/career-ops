@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWrite, captureBody, captureName, deriveLabels, today } from './capture-jd.mjs';
-import { findCaptureForUrl } from './jd-capture.mjs';
+import { findCaptureForUrl, validateCaptureUrl } from './jd-capture.mjs';
 import { snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -79,7 +79,7 @@ function loadAttempts(dataRoot) {
 
 export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DEFAULT_LIMIT, browser = true, log = () => {}, browserOptions = {}, clock = Date.now }) {
   const jdsDir = join(dataRoot, 'jds');
-  const { jobs, saved: already } = pendingWithoutCapture(existsSync(pipelinePath) ? readFileSync(pipelinePath, 'utf-8') : '', jdsDir);
+  let { jobs, saved: already } = pendingWithoutCapture(existsSync(pipelinePath) ? readFileSync(pipelinePath, 'utf-8') : '', jdsDir);
   // Never-tried postings first, then the ones tried longest ago: postings that
   // keep failing must not fill every run and hide the rest.
   const attempts = loadAttempts(dataRoot);
@@ -98,6 +98,12 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
   const failed = [];
   const settle = (pass) => (job, read) => {
     if (read.ok) {
+      // Another run or a scan may have saved it since this run began: the first
+      // copy stays, so an evaluation never sees it change.
+      if (findCaptureForUrl(jdsDir, job.url)) {
+        already++;
+        return;
+      }
       let file;
       try {
         file = saveJd(jdsDir, job, read);
@@ -120,6 +126,13 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
 
   const missed = [];
   for (const job of batch) {
+    // A URL the lookup refuses would be saved where nothing finds it.
+    try {
+      validateCaptureUrl(job.url);
+    } catch (err) {
+      settle(1)(job, { ok: false, code: 'invalid_url', reason: err.message });
+      continue;
+    }
     const read = await readJdPlain(job.url);
     if (read.ok || !browser || !worthBrowser(read)) settle(1)(job, read);
     else missed.push(job);

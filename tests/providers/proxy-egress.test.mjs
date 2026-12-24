@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { listenOnSafePort } from '../helpers/listen-safe-port.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { fetchText, fetchResponse } from '../../providers/_http.mjs';
+import { OBSERVES_TRANSPORT, fetchText, fetchResponse, withDirectTransport } from '../../providers/_http.mjs';
 import { describeSpawn } from '../helpers/describe-spawn.mjs';
 
 async function listening(server) {
@@ -55,6 +55,25 @@ test(`opted-in provider request uses a scoped proxy (empty lowercase: ${emptyLow
 });
 
 }
+
+test('a marked observer of globalThis.fetch sees the request that goes through the proxy', async () => {
+  const proxy = http.createServer();
+  proxy.on('connect', (_req, socket) => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', () => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nPROXIED!'));
+  });
+  const proxyUrl = await listening(proxy);
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  const send = withDirectTransport(realFetch);
+  globalThis.fetch = Object.assign(async (url, init) => { const res = await send(url, init); seen.push([String(url), res.status]); return res; }, { [OBSERVES_TRANSPORT]: true });
+  try {
+    await withProxyEnv({ CAREER_OPS_TRUST_PROXY_EGRESS: '1', HTTP_PROXY: proxyUrl }, async () => {
+      assert.equal(await fetchText('http://unresolvable.invalid/job', { redirect: 'error' }), 'PROXIED!');
+    });
+    assert.deepEqual(seen, [['http://unresolvable.invalid/job', 200]]);
+  } finally { globalThis.fetch = realFetch; proxy.close(); }
+});
 
 test('unrelated fetch is never assigned the provider proxy', async () => {
   const server = http.createServer((_req, res) => res.end('LOCAL'));

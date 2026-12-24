@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserSession } from '../lib/browser-session.mjs';
-import { isRateLimitedError } from '../lib/deferred-board-retry.mjs';
+import { isRateLimitedError, isRetryableInBrowser } from '../lib/deferred-board-retry.mjs';
 
 /** A browser whose page answers in-page requests from `answers`, in order. */
 function fakeChromium({ answers = [], landsOn } = {}) {
@@ -76,13 +76,16 @@ test('a landing page on another site is not used', async () => {
 });
 
 test('a refusal in the browser reads as rate-limited, with Retry-After kept', async () => {
-  const fake = fakeChromium({ answers: [{ status: 429, ok: false, retryAfter: '45', cfMitigated: 'challenge', body: '<html>' }] });
-  await assert.rejects(session(fake).fetchJson(API), (err) => {
+  const fake = fakeChromium({ answers: [{ status: 429, ok: false, retryAfter: '45', body: '<html>' }, { status: 429, ok: false, cfMitigated: 'challenge', body: '' }] });
+  const s = session(fake);
+  await assert.rejects(s.fetchJson(API), (err) => {
     assert.equal(err.status, 429);
     assert.equal(err.retryAfter, '45');
     assert.equal(isRateLimitedError(err), true);
+    assert.equal(isRetryableInBrowser(err), true);
     return true;
   });
+  await assert.rejects(s.fetchJson(API), (err) => err.code === 'bot_challenge' && !isRetryableInBrowser(err), 'a challenge is not a rate limit');
 });
 
 test('one failed request does not stop the next one', async () => {
@@ -165,4 +168,49 @@ test('a 429 whose body never arrives still reads as rate-limited, with Retry-Aft
   const statuses = [];
   await assert.rejects(inPage(stalled, { timeoutMs: 20, onResponse: (r) => statuses.push(r.status) }), (err) => err.status === 429 && err.retryAfter === '45' && isRateLimitedError(err));
   assert.deepEqual(statuses, [429]);
+});
+
+/** A page that shows `titles` in turn, one per load, and may report a navigation. */
+function shownPage({ titles = [], text = '', goesTo } = {}) {
+  const seen = { gotos: 0, requests: 0 };
+  let url = 'about:blank';
+  let onRequest = () => {};
+  const page = {
+    url: () => url,
+    on: (_event, fn) => { onRequest = fn; },
+    mainFrame: () => page,
+    title: async () => titles[Math.min(seen.gotos, titles.length) - 1] ?? 'Jobs',
+    innerText: async () => text,
+    goto: async (target) => {
+      seen.gotos++;
+      if (goesTo) {
+        onRequest({ url: () => goesTo, isNavigationRequest: () => true, frame: () => page });
+        throw new Error('net::ERR_TUNNEL_CONNECTION_FAILED');
+      }
+      url = target;
+    },
+    evaluate: async () => { seen.requests++; return { status: 200, ok: true, body: '{}' }; },
+  };
+  const s = createBrowserSession({ paceMs: 0, loadChromium: async () => ({ launch: async () => ({ newContext: async () => ({ newPage: async () => page }), close: async () => {} }) }) });
+  return { s, seen };
+}
+
+test('a CAPTCHA on the landing page stops before the request, and the next read loads the page again', async () => {
+  const { s, seen } = shownPage({ titles: ['Access to this page has been denied', 'Jobs'] });
+  await assert.rejects(s.fetchJson(API), (err) => err.code === 'bot_challenge');
+  assert.equal(seen.requests, 0);
+  assert.deepEqual(await s.fetchJson(API), {});
+  assert.equal(seen.gotos, 2);
+  await s.close();
+  const held = shownPage({ text: 'Press & Hold to confirm you are a human' });
+  await assert.rejects(held.s.fetchJson(API), (err) => err.code === 'bot_challenge');
+  await held.s.close();
+});
+
+test('a site that sends the page to LinkedIn is named as that, for a request and for a page', async () => {
+  const { s, seen } = shownPage({ goesTo: 'https://www.linkedin.com/jobs/view/1' });
+  await assert.rejects(s.fetchJson(API), (err) => err.code === 'linkedin');
+  await assert.rejects(s.withPage(API, (tab) => tab.goto(API)), (err) => err.code === 'linkedin');
+  assert.equal(seen.requests, 0);
+  await s.close();
 });

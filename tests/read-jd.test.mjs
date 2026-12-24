@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 // Set in the caller's shell, either makes the page fetch miss before the stub.
 delete process.env.CAREER_OPS_NO_DNS_CACHE;
 delete process.env.NODE_USE_ENV_PROXY;
+// This one sends provider requests past the stub, to the caller's own proxy.
+delete process.env.CAREER_OPS_TRUST_PROXY_EGRESS;
 const { setHostResolver } = await import('../liveness-browser.mjs');
 setHostResolver(async () => ['93.184.216.34']);
 const { readJdPlain, readJdsInBrowser } = await import('../lib/read-jd.mjs');
@@ -43,7 +45,7 @@ function stubFetch(routes) {
  * of the visit number, returning { status, title, at: [[ms, text], ...], ld, frames }.
  */
 function fakeBrowser(sites) {
-  const seen = { launches: 0, visits: [], closed: 0 };
+  const seen = { launches: 0, visits: [], requests: [], closed: 0 };
   let clock = 0;
   let current = {};
   let url = 'about:blank';
@@ -60,7 +62,7 @@ function fakeBrowser(sites) {
     waitForTimeout: async (ms) => { clock += ms; },
     frames: () => (current.frames ?? []).map((address) => ({ url: () => address })),
     evaluate: async (fn, request) => {
-      if (request) return { retryAfter: null, cfMitigated: null, ...current.api };
+      if (request) { seen.requests.push(request); return { retryAfter: null, cfMitigated: null, ...current.api }; }
       if (String(fn).length < 60) return 1000; // performance.timeOrigin
       if (current.navigatesAt !== undefined && clock >= current.navigatesAt && clock <= 10_000) throw new Error('Execution context was destroyed, most likely because of a navigation');
       const text = (current.at ?? []).filter(([ms]) => ms <= clock).at(-1)?.[1] ?? '';
@@ -74,13 +76,13 @@ function fakeBrowser(sites) {
   return { session, seen };
 }
 
-async function inBrowser(urls, sites, raw) {
+async function inBrowser(urls, sites, raw, options = {}) {
   const { session, seen } = fakeBrowser(sites);
   const results = {};
   let clock = 0;
   const slept = [];
   await readJdsInBrowser(urls.map((url) => ({ url })), {
-    session, policy: resolveBrowserRetry(raw), now: () => clock,
+    session, policy: resolveBrowserRetry(raw), now: () => clock, ...options,
     sleep: async (ms) => { if (ms) slept.push(ms); clock += ms; },
     onResult: ({ url }, read) => { assert.equal(results[url], undefined, 'one result per posting'); results[url] = read; },
   });
@@ -91,7 +93,7 @@ const A = 'https://careers.alpha.example/jobs/100001';
 const B = 'https://careers.alpha.example/jobs/100002';
 const C = 'https://careers.gamma.example/jobs/100003';
 const readable = () => ({ at: [[0, JD]] });
-const refusedPage = () => ({ status: 429, title: 'Just a moment...', at: [[0, 'Checking']] });
+const refusedPage = () => ({ status: 429, title: 'Too Many Requests', at: [[0, 'Slow down']] });
 
 // ── pass 1 ──────────────────────────────────────────────────────────────────
 
@@ -152,6 +154,8 @@ test('a partial JobPosting gets the sections the page shows; a complete one is u
   assert.equal(oneLine(complete.text), oneLine(`# Engineer ${JD}`), 'nothing from the related job is added');
   const { withMissingSections } = await import('../lib/jd-page-fetch.mjs');
   assert.equal(withMissingSections(intro, `<main><p>${intro}</p></main>`), intro);
+  const repeated = `<main><p>${intro.slice(-200)}</p><h2>About this role</h2><p>${intro}</p></main>`;
+  assert.equal(withMissingSections(intro, repeated), intro, 'a summary that repeats the ending does not double the JD');
   assert.equal(withMissingSections(intro, '<main><h2>Requirements</h2><p>unrelated</p></main>'), intro, 'no overlap, nothing added');
 });
 
@@ -186,6 +190,25 @@ test('429 every time: four tries, then rate_limited; the other posting on the si
   assert.equal(seen.launches, 1);
 });
 
+test('a Cloudflare challenge in the browser is not retried, even with status 429: on a page or from the API', async () => {
+  const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  const { results, seen, slept } = await inBrowser([A, url], {
+    alpha: () => ({ status: 429, title: 'Just a moment...', at: [[0, 'Checking']] }),
+    myworkdayjobs: () => ({ api: { status: 429, ok: false, cfMitigated: 'challenge', body: '' } }),
+  });
+  assert.equal(results[A].code, 'bot_challenge');
+  assert.equal(results[url].code, 'bot_challenge');
+  assert.equal(seen.visits.length, 2);
+  assert.deepEqual(slept, []);
+});
+
+test('a plain 429 from the Workday API is waited out and tried again', async () => {
+  const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  const { results, seen } = await inBrowser([url], { myworkdayjobs: () => ({ api: { status: 429, ok: false, body: '' } }) });
+  assert.equal(results[url].code, 'rate_limited');
+  assert.equal(seen.requests.length, 4);
+});
+
 test('a CAPTCHA is not retried, and the site\'s other posting is still tried', async () => {
   const captcha = () => ({ status: 429, title: 'Access to this page has been denied', at: [[0, 'Press & Hold to confirm you are a human']] });
   const { results, seen, slept } = await inBrowser([A, B], { 100001: captcha, 100002: readable });
@@ -193,6 +216,21 @@ test('a CAPTCHA is not retried, and the site\'s other posting is still tried', a
   assert.equal(results[B].ok, true);
   assert.equal(seen.visits.length, 2);
   assert.deepEqual(slept, []);
+});
+
+test('a long CAPTCHA page that answers 200 is not a JD; a posting whose form has such a check is', async () => {
+  const wall = `Before we continue. Press & Hold to confirm you are a human and not a bot. ${'Reference and support details for this visit follow below here. '.repeat(15)}`;
+  const { results, seen } = await inBrowser([A, C], { 100001: () => ({ at: [[0, wall]] }), 100003: () => ({ at: [[0, `${JD}\nPlease verify that you are human before you apply`]] }) });
+  assert.equal(results[A].code, 'bot_challenge');
+  assert.equal(seen.visits.filter((v) => v === A).length, 1);
+  assert.equal(results[C].ok, true, JSON.stringify(results[C]));
+});
+
+test('pageOnly reads the page and does not ask the ATS API again', async () => {
+  const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  const { results, seen } = await inBrowser([url], { myworkdayjobs: readable }, undefined, { pageOnly: true });
+  assert.equal(results[url].method, 'browser:page');
+  assert.deepEqual(seen.requests, []);
 });
 
 test('a server error is http_error, a page that never fills is empty_text', async () => {
@@ -224,6 +262,13 @@ test('a JD inside a Greenhouse iframe is read from Greenhouse', async () => {
   assert.equal(calls.length, 1);
 });
 
+test('a closed posting that frames another Greenhouse job is closed, not that job', async () => {
+  const calls = stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 123, title: 'Another job', content: `<p>${JD}</p>`, location: { name: 'New York' } }), { status: 200 }) });
+  const { results } = await inBrowser([C], { gamma: () => ({ at: [[0, 'This job is no longer available']], frames: ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) });
+  assert.equal(results[C].code, 'closed', JSON.stringify(results[C]));
+  assert.equal(calls.length, 0);
+});
+
 test('a Greenhouse iframe with almost no text is not a JD', async () => {
   stubFetch({ 'boards-api.greenhouse.io/v1/boards/acme/jobs/123': () => new Response(JSON.stringify({ id: 123, title: 'Engineer', content: '<p>Build it.</p>', absolute_url: C, location: { name: 'New York' } }), { status: 200 }) });
   const { readPostingPage } = await import('../browser-extract.mjs');
@@ -236,6 +281,7 @@ test('a refused Workday posting is read from its API inside the browser', async 
   const url = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
   const { results, seen } = await inBrowser([url], { myworkdayjobs: () => ({ api: { status: 200, ok: true, body: JSON.stringify({ jobPostingInfo: { title: 'Engineer', jobDescription: `<p>${JD}</p>`, canApply: true } }) } }) });
   assert.equal(results[url].method, 'browser:workday');
+  assert.equal(seen.requests[0].redirect, 'error', 'a redirect could answer for another posting');
   assert.deepEqual(seen.visits, [url]);
 });
 
@@ -351,6 +397,27 @@ test('prefetch: a JD that cannot be written is reported, and the others are stil
     assert.deepEqual(r.failed.map((f) => [f.url, f.code]), [[site(1), 'save_failed']]);
     assert.deepEqual(r.saved.map((f) => f.url), [site(2)]);
     assert.ok(existsSync(join(dataRoot, 'jds', r.saved[0].file)));
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('prefetch: a copy saved meanwhile is kept, and a URL the lookup refuses is reported', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-race-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    const odd = 'https://careers.odd.example/jobs/100%zz';
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n- [ ] ${site(1)} | Company 1 | Engineer\n- [ ] ${odd} | Odd | Engineer\n`);
+    const { saveJd } = await import('../prefetch-jds.mjs');
+    const jds = join(dataRoot, 'jds');
+    const calls = stubFetch({ site: () => { saveJd(jds, { url: site(1), company: 'Company 1', role: 'Engineer' }, { text: 'The first copy.' }); return html(posting(JD)); } });
+    const r = await prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browser: false });
+    assert.equal(r.already, 1);
+    assert.deepEqual(r.saved, []);
+    assert.match(readFileSync(findCaptureForUrl(jds, site(1)).path, 'utf-8'), /The first copy\./);
+    assert.deepEqual(r.failed.map((f) => [f.url, f.code]), [[odd, 'invalid_url']]);
+    assert.equal(calls.some((c) => c.includes('odd')), false);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

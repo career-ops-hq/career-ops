@@ -46,6 +46,20 @@ test('save_descriptions: true saves the full description only, as text', () => {
   assert.doesNotMatch(files[0], /<h2>|<p>/);
 });
 
+test('a posting moved to a rediscovered URL does not take the old description along', async () => {
+  const { migrateOfferToUrl, saveListedDescriptions } = await import('../scan.mjs');
+  const jds = mkdtempSync(join(tmpdir(), 'save-descriptions-moved-'));
+  try {
+    const kept = job(1, FULL);
+    await saveListedDescriptions([kept, migrateOfferToUrl(job(2, FULL), 'https://builtin.com/job/role/3')], '2026-01-01', jds);
+    const files = readdirSync(jds).map((name) => readFileSync(join(jds, name), 'utf-8'));
+    assert.equal(files.length, 1);
+    assert.match(files[0], /job\/role\/1\n/);
+  } finally {
+    rmSync(jds, { recursive: true, force: true });
+  }
+});
+
 test('off by default, and never in a dry run', () => {
   assert.deepEqual(scan([]), []);
   assert.deepEqual(scan(['save_descriptions: true'], ['--dry-run']), []);

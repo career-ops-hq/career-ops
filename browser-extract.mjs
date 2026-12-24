@@ -54,6 +54,7 @@ import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
 import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
+import { isCaptchaPage } from './lib/jd-parse.mjs';
 import { fetchJson } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
@@ -1379,10 +1380,12 @@ export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) 
   if (/^access to this page has been denied\.?$/i.test(String(pageTitle).trim())) {
     return { error: `HTTP ${status} "Press & Hold" CAPTCHA page, not the posting`, code: 'bot_challenge', url };
   }
-  // A 429 is a refusal that may wear off, whatever page comes with it.
-  if (status === 429) return { error: 'HTTP 429: the site refused the browser too', code: 'rate_limited', url };
   const kind = cloudflareInterstitial(pageTitle);
-  if (!kind) return null;
+  if (!kind) {
+    // A plain 429 is a rate limit, which wears off. One that comes with a
+    // challenge page is a challenge: asking again only brings it back.
+    return status === 429 ? { error: 'HTTP 429: the site refused the browser too', code: 'rate_limited', url } : null;
+  }
   return { error: `HTTP ${status} Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
 }
 
@@ -1918,11 +1921,22 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   const wall = linkedInWallFailure(url, documentUrl)
     || challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
   if (wall) return { failure: wall };
+  // Before the length check below: a CAPTCHA page can be long, and can answer 200.
+  if (isCaptchaPage({ title: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}` })) {
+    return { failure: { error: 'the site served a CAPTCHA page, not the posting', code: 'bot_challenge', url: finalUrl } };
+  }
   const result = normalizeJd(raw, finalUrl, maxChars);
+
+  // Judged whenever the page loaded another document on its own, whether
+  // that landed during the hydration wait or mid-read, and whatever
+  // history.replaceState() did to its URL since.
+  const failure = (loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, documentUrl) : null)
+    || jdFailure(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
 
   // The careers page is a frame around the employer's Greenhouse board
   // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.
-  const embedded = embeddedGreenhouseJob(page);
+  // Not when the page itself says the posting is gone: the frame is then another job.
+  const embedded = !failure || failure.code === 'empty_text' ? embeddedGreenhouseJob(page) : null;
   if (embedded) {
     const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };
@@ -1933,11 +1947,6 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
     }
   }
 
-  // Judged whenever the page loaded another document on its own, whether
-  // that landed during the hydration wait or mid-read, and whatever
-  // history.replaceState() did to its URL since.
-  const failure = (loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, documentUrl) : null)
-    || jdFailure(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
   // The server's own error is the reason, not the rendering.
   if (failure?.code === 'empty_text' && documentStatus >= 400) {
     return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl } };

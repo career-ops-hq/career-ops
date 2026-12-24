@@ -4331,13 +4331,14 @@ const MIN_LISTED_JD_WORDS = 150;
  * returned in its list (TikTok, EPAM) to jds/, where the evaluation looks first.
  * No request. A posting that already has a capture keeps it.
  */
-async function saveListedDescriptions(offers, date) {
+export async function saveListedDescriptions(offers, date, jdsDir = path.join(DATA_ROOT, 'jds')) {
   const [{ jdHtmlToText }, { findCaptureForUrl }, { saveJd }] = await Promise.all([
     import('./browser-extract.mjs'), import('./jd-capture.mjs'), import('./prefetch-jds.mjs'),
   ]);
-  const jdsDir = path.join(DATA_ROOT, 'jds');
   let saved = 0;
   for (const offer of offers) {
+    // --rediscover-404 moved it: the description is the old posting's.
+    if (offer.previousUrl) continue;
     const url = offerPostingUrl(offer);
     const raw = typeof offer.description === 'string' ? offer.description : '';
     const text = (/<\/?[a-z][^>]*>/i.test(raw) ? jdHtmlToText(raw) : raw).trim();
@@ -6276,6 +6277,12 @@ async function main() {
             observation.lastStatus = response.status;
             if (response.status >= 200 && response.status < 300) observation.successfulResponses++;
           },
+        }).catch((/** @type {any} */ err) => {
+          // A board refused from its first request waits by browser_retry alone:
+          // the provider's own retries would multiply every one of those tries.
+          // Once it has answered, they stay, so a refusal midway loses no pages.
+          if (observation.successfulResponses === 0 && isRetryableInBrowser(err)) err.retriedByCaller = true;
+          throw err;
         });
       };
       ctx.fetchJson = observed(session.fetchJson);
@@ -6995,9 +7002,11 @@ async function main() {
   // it previews the offers with a URL the pipeline takes.
   let addedOffers = dryRun ? verifiedOffers.filter(offer => offerPostingUrl(offer)) : [];
   if (!dryRun && verifiedOffers.length > 0) {
+    // Before the rows: a scan stopped in between leaves a spare file, where the
+    // other order leaves a row whose listed JD no later scan would save.
+    if (config.save_descriptions === true) await saveListedDescriptions(verifiedOffers, date);
     pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     await appendToScanHistory(verifiedOffers, date);
-    if (config.save_descriptions === true) await saveListedDescriptions(addedOffers, date);
   }
   // The rest is a duplicate by now, or has no URL the pipeline takes.
   const unsafeOffers = verifiedOffers.filter(offer => !offerPostingUrl(offer));

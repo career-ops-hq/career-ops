@@ -47,7 +47,7 @@ const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget r
 const TIMEOUT_MS = 15_000;
 
 // Tier 3, only with --browser: the same reader prefetch-jds.mjs ends with.
-async function readInBrowser(url) {
+async function readInBrowser(url, pageOnly) {
   const { loadBrowserRetry, readJdsInBrowser } = await import('./lib/read-jd.mjs');
   const { snapshotBrowserProcessEnv } = await import('./lib/browser-launch.mjs');
   const { getDataRoot } = await import('./path-resolver.mjs');
@@ -58,6 +58,7 @@ async function readInBrowser(url) {
     policy: loadBrowserRetry(process.env.CAREER_OPS_PORTALS || join(dataRoot, 'portals.yml'), log),
     launchProbe: { projectRoot: dataRoot, processEnv: snapshotBrowserProcessEnv() },
     textCap: TEXT_CAP,
+    pageOnly,
     log,
     onResult: (_job, result) => { read = result; },
   });
@@ -115,7 +116,7 @@ Options:
   // HTML carries no JD at all.
   const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
     ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }))
-    ?? (args.includes('--browser') ? await readInBrowser(url) : null);
+    ?? (args.includes('--browser') ? await readInBrowser(url, args.includes('--page-only')) : null);
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.
