@@ -82,6 +82,7 @@ test('splitReasoning() takes the reasoning out of the reply', () => {
     'Answer\n```xml\n<think>\nexample\n</think>\n```\nTail', 'Answer\n~~~\n</think>\n~~~\nTail',
     'Answer: `literal\nclose </think> here\n`\nTail', 'Close it with ``</think> ` ``.',
     'Answer\n\n<think>\nOr not.\n</think>', 'Some models end with </think> here.\nTail', 'It ends with </think>.\nTail',
+    'The closing tag is: </think> here.\nTail',
   ]) {
     assert.deepEqual(splitReasoning(text), { reasoning: '', answer: text });
   }
@@ -103,8 +104,9 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
     const reasoning = `The template:\n${fence}xml\n</think>\n${fence}\n${DRAFT}`;
     assert.deepEqual(splitReasoning(`<think>\n${reasoning}`), { reasoning, answer: '' });
   }
-  // The same in front of a fence of the other kind that stays open, and in a code span.
-  for (const shown of ['```xml\n</think>\n```\nThen:\n~~~', '~~~\n</think>\n~~~\nThen:\n```', 'It is `literal </think> example`.']) {
+  // The same in front of another fence that stays open, in a code span and in a pair.
+  for (const shown of ['```xml\n</think>\n```\nThen:\n~~~', '~~~\n</think>\n~~~\nThen:\n```', '```xml\n</think>\n```\nThen:\n```html',
+    'It is `literal </think> example`.', 'It is `a\nliteral </think> example`.', 'I write <think>x</think> tags.']) {
     const reasoning = `${shown}\n${DRAFT}`;
     assert.deepEqual(splitReasoning(`<think>\n${reasoning}`), { reasoning, answer: '' }, shown);
   }
@@ -116,6 +118,10 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
       assert.deepEqual(splitReasoning(`${open}${reasoning}${gap}${answer}`), { reasoning, answer });
     }
   }
+  // The answer's fence may have no language either, and the template may have opened the tag as well.
+  const answer = '```\n<p>\n```';
+  assert.deepEqual(splitReasoning(`<think>\n\`\`\`\ndraft\n</think>\n\n${answer}`), { reasoning: '```\ndraft', answer });
+  assert.equal(splitReasoning('<think>\n<think>\nHm.\n</think>\nAnswer').answer, 'Answer');
 });
 
 for (const [name, engine, reply] of [
