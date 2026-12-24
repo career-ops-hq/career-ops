@@ -1,0 +1,156 @@
+// tests/batch-runner-removed-offer.test.mjs — a run does not start an offer that
+// was taken out of batch-input.tsv while it waited.
+//
+// The runner reads the whole queue when it starts. `sync-batch-input.mjs --prune`
+// can remove a waiting offer after that, and the next sync then gives its id to a
+// new posting. The run evaluated the removed offer and recorded the id as
+// completed, so the new posting was never evaluated.
+//
+// Run:  node --test tests/batch-runner-removed-offer.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ROOT, getBash, ownRootEnv, rmSync } from './helpers.mjs';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n';
+const url = (name) => `https://jobs.example.com/roles/${name}`;
+const queue = (...names) => `id\turl\tsource\tnotes\n${names.map((name, i) => `${i + 1}\t${url(name)}\ttest\t-\n`).join('')}`;
+const pipeline = (...names) => `## Pending\n\n${names.map((name) => `- [ ] ${url(name)} | Acme | Engineer\n`).join('')}\n## Processed\n`;
+
+// Each worker logs the offer it got. Offer 1's worker first applies `edit`, so
+// the queue changes while the later offers are still waiting.
+function fixture(edit, { offers = ['a', 'b'], state = '' } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'batch-removed-offer-'));
+  const file = (name) => join(root, name);
+  for (const dir of ['batch', 'bin', 'data', 'reports']) mkdirSync(file(dir));
+  copyFileSync(join(ROOT, 'batch/batch-runner.sh'), file('batch/batch-runner.sh'));
+  writeFileSync(file('batch/batch-prompt.md'), 'Test prompt');
+  writeFileSync(file('batch/batch-input.tsv'), queue(...offers));
+  if (state) writeFileSync(file('batch/batch-state.tsv'), STATE_HEADER + state);
+  writeFileSync(file('reserve-report-num.mjs'), [
+    "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+    "if (!process.argv.includes('--release')) {",
+    "  const n = (existsSync('counter.txt') ? Number(readFileSync('counter.txt', 'utf8')) : 0) + 1;",
+    "  writeFileSync('counter.txt', String(n));",
+    "  console.log(String(n).padStart(3, '0'));",
+    '}',
+    '',
+  ].join('\n'));
+  for (const name of ['merge-tracker', 'reconcile-pipeline', 'verify-pipeline']) writeFileSync(file(`${name}.mjs`), '');
+  writeFileSync(file('edit.mjs'), [
+    "import { spawnSync } from 'node:child_process';",
+    "import { rmSync, writeFileSync } from 'node:fs';",
+    "const queue = (text) => writeFileSync('batch/batch-input.tsv', text);",
+    'const sync = (pending, ...args) => {',
+    "  writeFileSync('data/pipeline.md', pending);",
+    `  const r = spawnSync(process.execPath, [${JSON.stringify(join(ROOT, 'sync-batch-input.mjs'))}, '--pipeline', 'data/pipeline.md', '--input', 'batch/batch-input.tsv', '--state', 'batch/batch-state.tsv', ...args], { encoding: 'utf8' });`,
+    '  if (r.status !== 0) throw new Error(`sync failed: ${r.stdout}${r.stderr}`);',
+    '};',
+    edit,
+    '',
+  ].join('\n'));
+  writeFileSync(file('bin/curl'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+  writeFileSync(file('bin/claude'), [
+    '#!/usr/bin/env bash',
+    'all="$*"',
+    'id=$(grep -oE "Batch ID: [0-9]+" <<< "$all" | head -1 | grep -oE "[0-9]+")',
+    'num=$(grep -oE "Report number: [0-9]+" <<< "$all" | head -1 | grep -oE "[0-9]+")',
+    'name=$(grep -oE "jobs\\.example\\.com/roles/[a-z]+" <<< "$all" | head -1)',
+    'echo "$id ${name##*/}" >> workers.log',
+    'if [[ "$id" == 1 && ! -f edited ]]; then',
+    '  node edit.mjs || echo "edit failed" >> workers.log',
+    '  : > edited',
+    'fi',
+    // In a parallel run, the other worker holds its place until the edit is done.
+    'for ((i = 0; i < 200; i++)); do [[ -f edited ]] && break; sleep 0.1; done',
+    'echo "# Fictional report" > "reports/$num-acme-2026-01-31.md"',
+    'printf \'{"status":"completed","id":"%s","report_num":"%s","company":"Acme","role":"Engineer","score":4.2,"error":null}\\n\' "$id" "$num"',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return {
+    root,
+    run(...args) {
+      const r = spawnSync(getBash(), [file('batch/batch-runner.sh'), '--model', 'test-model', '--parallel', '1', ...args], {
+        cwd: root, encoding: 'utf8', timeout: 90_000,
+        env: ownRootEnv({ PATH: file('bin') + delimiter + process.env.PATH, CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '', CAREER_OPS_BATCH_STATE: '' }),
+      });
+      assert.ifError(r.error);
+      assert.equal(r.status, 0, describeSpawn(r));
+      return r.stdout;
+    },
+    workers: () => (existsSync(file('workers.log')) ? readFileSync(file('workers.log'), 'utf8').trim().split('\n') : []),
+    // id -> [link, status]
+    state: () => Object.fromEntries(readFileSync(file('batch/batch-state.tsv'), 'utf8').trim().split('\n').slice(1)
+      .map((line) => line.split('\t')).map(([id, link, status]) => [id, [link, status]])),
+    input: () => readFileSync(file('batch/batch-input.tsv'), 'utf8'),
+  };
+}
+
+function withFixture(edit, options, check) {
+  const f = fixture(edit, options);
+  try {
+    check(f);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+}
+
+const SKIPPED_B = `SKIP #2: no longer in batch-input.tsv with this id and link (${url('b')})`;
+
+test('a posting that got the id of a pruned offer is evaluated by the next run', () => {
+  const edit = `sync(${JSON.stringify(pipeline('a'))}, '--prune');\nsync(${JSON.stringify(pipeline('a', 'c'))});`;
+  withFixture(edit, {}, (f) => {
+    const out = f.run();
+    assert.match(f.input(), new RegExp(`^2\t${url('c')}\t`, 'm'), 'the sync gives id 2 to the new posting');
+    assert.deepEqual(f.workers(), ['1 a']);
+    assert.ok(out.includes(SKIPPED_B), out);
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
+
+    f.run();
+    assert.deepEqual(f.workers(), ['1 a', '2 c']);
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'], 2: [url('c'), 'completed'] });
+  });
+});
+
+test('a waiting offer whose row is deleted by hand is not evaluated', () => {
+  withFixture(`queue(${JSON.stringify(queue('a'))});`, {}, (f) => {
+    assert.ok(f.run().includes(SKIPPED_B));
+    assert.deepEqual(f.workers(), ['1 a']);
+    assert.deepEqual(f.state(), { 1: [url('a'), 'completed'] });
+  });
+});
+
+test('a parallel run skips a removed offer too', () => {
+  withFixture(`queue(${JSON.stringify(queue('a', 'b'))});`, { offers: ['a', 'b', 'c'] }, (f) => {
+    const out = f.run('--parallel', '2');
+    assert.ok(out.includes(`SKIP #3: no longer in batch-input.tsv with this id and link (${url('c')})`), out);
+    assert.deepEqual(f.workers().sort(), ['1 a', '2 b']);
+  });
+});
+
+// Its id is in batch-state.tsv, so no sync gives it to another posting, and the
+// rerun is what sets aside the files the last attempt left.
+test('a removed offer that already has a state row still runs', () => {
+  const state = `2\t${url('b')}\tprocessing\t-\t-\t-\t-\t-\t0\n`;
+  withFixture(`queue(${JSON.stringify(queue('a'))});`, { state }, (f) => {
+    assert.doesNotMatch(f.run(), /no longer in/);
+    assert.deepEqual(f.workers(), ['1 a', '2 b']);
+  });
+});
+
+for (const [name, edit] of [
+  ['only its id and link, with no newline at the end', `queue(${JSON.stringify(queue('a', 'b').replace(/\ttest\t-\n$/, ''))});`],
+  ['an empty file', "queue('');"],
+  ['no file', "rmSync('batch/batch-input.tsv');"],
+]) {
+  test(`a waiting offer still runs when the queue now has ${name}`, () => {
+    withFixture(edit, {}, (f) => {
+      assert.doesNotMatch(f.run(), /no longer in/);
+      assert.deepEqual(f.workers(), ['1 a', '2 b']);
+    });
+  });
+}

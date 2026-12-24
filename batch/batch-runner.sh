@@ -831,6 +831,18 @@ get_retries() {
   echo "${retries:-0}"
 }
 
+# Whether offer $1 still has its row, with link $2, in the queue. Read like the
+# list in main(), so an unchanged row compares equal. A queue that is missing,
+# empty or unreadable does not say the offer was removed.
+still_queued() {
+  local qid qurl
+  [[ -r "$INPUT_FILE" && -s "$INPUT_FILE" ]] || return 0
+  while IFS=$'\t' read -r qid qurl _ || [[ -n "$qid" ]]; do
+    [[ "$qid" == "$1" && "$qurl" == "$2" ]] && return 0
+  done < "$INPUT_FILE"
+  return 1
+}
+
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
 # CAREER_OPS_PROFILE names). Defaults to "standard" if the key is absent or
 # invalid.
@@ -1720,6 +1732,15 @@ blacklist_hold_line() {
 process_offer() {
   trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
+
+  # The run works from the queue as it was at the start. Once a waiting offer is
+  # taken out, sync-batch-input.mjs can give its id to another posting, and a
+  # state row written here would mark that one as done. An id that already has a
+  # state row is never given out again.
+  if [[ "$(get_status "$id")" == "none" ]] && ! still_queued "$id" "$url"; then
+    echo "SKIP #$id: no longer in batch-input.tsv with this id and link ($url)"
+    return 0
+  fi
 
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
