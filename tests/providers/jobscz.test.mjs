@@ -113,6 +113,7 @@ try {
     ['Končí za 3 dny', NOW, undefined],
     ['', NOW, undefined],
     ['24. prosince', new Date(2026, 0, 5).getTime(), dayMs(2025, 11, 24)],
+    ['29. února', new Date(2029, 0, 5).getTime(), dayMs(2028, 1, 29)],
   ]) {
     const got = parsePostedAt(text, now);
     if (got === want) pass(`parsePostedAt(${JSON.stringify(text)}) → ${want}`);
