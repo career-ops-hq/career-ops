@@ -4566,12 +4566,14 @@ function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
 //
 // The read that decides "already here" happens inside the lock. Two scans can
 // both decide a posting is new before either writes; the second write sees the
-// first's row and skips that key.
+// first's row and skips that key. `onWritten` gets the offers that were written:
+// only this function knows which they are.
 export async function appendToPipeline(offers, {
   pipelinePath = PIPELINE_PATH,
   scanHistoryPath = SCAN_HISTORY_PATH,
   historyPolicy = null,
   resolveLocalRef = localJdPostingUrl,
+  onWritten = null,
 } = {}) {
   if (offers.length === 0) return 0;
 
@@ -4598,7 +4600,8 @@ export async function appendToPipeline(offers, {
     // filter is belt-and-braces: offersMissingFromPipeline already drops those
     // through sameJobWriteKey, but a row joined from an empty entry would be a
     // bare `- [ ]  | Company | Role` line the pipeline mode still parses.
-    const rows = fresh.map(formatPipelineOffer).filter(Boolean);
+    const written = fresh.filter(offer => formatPipelineOffer(offer));
+    const rows = written.map(formatPipelineOffer);
     if (rows.length === 0) return 0;
 
     const headings = [...text.matchAll(/^##[ \t].*$/gm)];
@@ -4623,6 +4626,7 @@ export async function appendToPipeline(offers, {
     }
 
     atomicWriteFile(pipelinePath, text);
+    onWritten?.(written);
     return rows.length;
   });
 }
@@ -5396,7 +5400,7 @@ export function printBoardStats(stats, { verify = false } = {}) {
       console.log(`  ${name}: ${Object.entries(st.sourceDetail).map(([reason, n]) => `${reason} ${n}`).join(', ')}`);
     }
   }
-  console.log('  other = tier, declared field, salary, employment type, content, country, visa, cooldown, blacklist and the Map per-company limit; seen = already in your history');
+  console.log('  other = tier, declared field, salary, employment type, content, country, visa, cooldown, blacklist, no safe URL and the Map per-company limit; seen = already in your history');
 }
 
 const VALUE_FLAGS = ['--company', '--posted-after', '--posted-before', '--since', '--index-consent', '--index-held-add'];
@@ -6881,9 +6885,23 @@ async function main() {
 
   // 6. Write results
   let pipelined = 0;
+  // What the run reports as new. Another scan may have written some of these
+  // offers since this one read the pipeline. A dry run has no write to ask, so
+  // it previews the offers with a URL the pipeline takes.
+  let addedOffers = dryRun ? verifiedOffers.filter(offer => offerPostingUrl(offer)) : [];
   if (!dryRun && verifiedOffers.length > 0) {
-    pipelined = await appendToPipeline(verifiedOffers);
+    pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     await appendToScanHistory(verifiedOffers, date);
+  }
+  // The rest is a duplicate by now, or has no URL the pipeline takes.
+  const unsafeOffers = verifiedOffers.filter(offer => !offerPostingUrl(offer));
+  const added = new Set(addedOffers);
+  for (const offer of verifiedOffers) {
+    if (added.has(offer)) continue;
+    const column = offerPostingUrl(offer) ? 'seen' : 'other';
+    if (column === 'seen') totalDupes++;
+    const owner = statOf(offer);
+    if (owner) { owner[column]++; owner.passed--; }
   }
   // Map offers --verify could not decide: checked again on the next scans
   // (lib/career-ops-index.mjs INDEX_RECHECK_FILE), as a portal's would be.
@@ -7110,7 +7128,7 @@ async function main() {
       console.log(`Blacklisted:           ${totalFilteredBlacklist} skipped (blacklist)`);
     }
   }
-  for (const offer of verifiedOffers) {
+  for (const offer of addedOffers) {
     const owner = statOf(offer);
     if (owner) owner.new++;
   }
@@ -7190,11 +7208,8 @@ async function main() {
     console.log(`No apply control:      ${droppedOffers.length} dropped`);
     console.log(`Invalid (guarded):     ${invalidOffers.length} dropped`);
   }
-  const unsafeCount = verifiedOffers.filter(offer => !offerPostingUrl(offer)).length;
-  // A dry run has no write to count, so it previews the number of offers this
-  // boundary would carry, minus the ones it refuses for the same reason.
-  const addedCount = dryRun ? verifiedOffers.length - unsafeCount : pipelined;
-  console.log(`New offers added:      ${addedCount}${unsafeCount > 0 ? ` (${unsafeCount} dropped: no safe http(s) URL)` : ''}`);
+  console.log(`New offers added:      ${addedOffers.length}${unsafeOffers.length > 0 ? ` (${unsafeOffers.length} dropped: no safe http(s) URL)` : ''}`);
+  for (const o of unsafeOffers) console.log(`  - ${o.company} | ${o.title}`);
   // What the Map added to this scan, only when it was read.
   const indexStat = boardStats.get(INDEX_TARGET_NAME);
   // One identity for the count and the names below: company_aliases first,
@@ -7202,7 +7217,7 @@ async function main() {
   const indexCompanyKey = (name) => normalizeCompanyName(canonicalizeCompany(name));
   let indexNewCompanyList = [];
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable') {
-    const fromMap = verifiedOffers.filter((offer) => statOf(offer) === indexStat && offerPostingUrl(offer));
+    const fromMap = addedOffers.filter((offer) => statOf(offer) === indexStat);
     const portalCompanies = (Array.isArray(config.tracked_companies) ? config.tracked_companies : []).map((c) => String(c?.name ?? ''));
     indexNewCompanyList = indexNewCompanies(fromMap, portalCompanies, indexCompanyKey);
     const value = indexValueLine(fromMap, portalCompanies, indexCompanyKey, { placeFilter: indexPlaceFilter });
@@ -7220,7 +7235,7 @@ async function main() {
   let shareLine = null;
   if (indexStat && indexOutcome && indexOutcome.state !== 'unavailable' && !dryRun && !jsonMode
     && process.env.CAREER_OPS_SCAN_TRIGGER !== 'schedule' && !process.env.CI
-    && verifiedOffers.some((offer) => statOf(offer) === indexStat)) {
+    && addedOffers.some((offer) => statOf(offer) === indexStat)) {
     try {
       const { shareSuggestion } = await import('./employers-gap.mjs');
       const share = shareSuggestion({ root: DATA_ROOT, portalsPath: process.env.CAREER_OPS_PORTALS });
@@ -7386,9 +7401,9 @@ async function main() {
   }
 
   const indexNewCompanyKeys = new Set(indexNewCompanyList.map((r) => indexCompanyKey(r.company)));
-  if (verifiedOffers.length > 0) {
+  if (addedOffers.length > 0) {
     console.log('\nNew offers:');
-    for (const o of verifiedOffers) {
+    for (const o of addedOffers) {
       const trustSuffix = o.trustScore != null && o.trustScore < 100
         ? ` [Trust: ${o.trustScore}/100${o.trustFlags?.length ? ' — ' + o.trustFlags.join(', ') : ''}]`
         : '';
@@ -7454,8 +7469,8 @@ async function main() {
       found: totalFound,
       filtered,
       duplicates: totalDupes,
-      added: verifiedOffers.length,
-      added_urls: verifiedOffers.map(offer => offer.url),
+      added: addedOffers.length,
+      added_urls: addedOffers.map(offer => offer.url),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
       failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),

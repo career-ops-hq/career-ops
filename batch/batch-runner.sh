@@ -486,9 +486,18 @@ check_status_prerequisites() {
 
 # Initialize state file if it doesn't exist
 init_state() {
-  if [[ ! -f "$STATE_FILE" ]]; then
-    printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$STATE_FILE"
+  # -s, not -f: a full disk can leave the file without its header.
+  [[ ! -s "$STATE_FILE" ]] || return 0
+  # Half a header would pass for a whole one in the next run, so write it beside
+  # the file.
+  local head_tmp
+  head_tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
+  if ( printf 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries\n' > "$head_tmp" ); then
+    chmod "${STATE_FILE_MODE:-644}" "$head_tmp" 2>/dev/null || true
+    if mv -f "$head_tmp" "$STATE_FILE"; then return 0; fi
   fi
+  rm -f "$head_tmp"
+  return 1
 }
 
 # Without its header, the rewrite in update_state_unlocked copies the first
@@ -973,6 +982,9 @@ STATE_FILE_MODE=$(printf '%o' "$(( 0666 & ~0$(umask) ))")
 
 # Update or insert state for an offer.
 # Caller must hold the state lock (run_with_state_lock) while this runs.
+# Every write is checked: on a full disk an unchecked one renamed a cut-off
+# copy over the state file, and the offers behind the cut were forgotten. Set -e
+# does not help, as callers run this in an `if`.
 update_state_unlocked() {
   local id="$1" url="$2" status="$3" started="$4" completed="$5" report_num="$6" score="$7" error="$8" retries="$9"
 
@@ -986,9 +998,7 @@ update_state_unlocked() {
   error=${error//$'\n'/ }
   error=${error//$'\t'/ }
 
-  if [[ ! -f "$STATE_FILE" ]]; then
-    init_state
-  fi
+  init_state || return 1
 
   # A tmp file of its own per rewrite, beside the state file so mv stays a
   # rename. With one shared $STATE_FILE.tmp, two rewrites that overlapped
@@ -996,37 +1006,44 @@ update_state_unlocked() {
   local tmp
   tmp=$(mktemp "$STATE_FILE.tmp.XXXXXX") || return 1
   chmod "$STATE_FILE_MODE" "$tmp" 2>/dev/null || true
-  local found=false
+  # In a subshell: after a failed write, bash 3.2 (macOS) keeps the text and
+  # puts it in front of the next thing it prints, which would be the first row
+  # of the retry.
+  if ! (
+    found=false
 
-  # Write header
-  head -1 "$STATE_FILE" > "$tmp"
+    # Write header
+    head -1 "$STATE_FILE" || exit 1
+    # Read it all first: `read` ends the same way on a read error as at the end
+    # of the file, and the rows behind the error would be dropped.
+    rows=$(cat "$STATE_FILE") || exit 1
 
-  # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
-  # whitespace, so the two tabs around an empty cell (an empty error from a
-  # worker that died without output, or an empty completed_at/score written by
-  # reconcile_recovery_records) collapse into one and every later cell shifts
-  # left -- `retries` became the error text and the retry counter was lost.
-  # Read the line raw and split on \x1f after translating the tabs, as
-  # reconcile_recovery_records does.
-  while IFS= read -r sline; do
-    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
-    [[ "$sid" == "id" ]] && continue  # skip header
-    if [[ "$sid" == "$id" ]]; then
+    # Process existing lines. Don't split a row with `IFS=$'\t' read`: tab is IFS
+    # whitespace, so the two tabs around an empty cell (an empty error from a
+    # worker that died without output, or an empty completed_at/score written by
+    # reconcile_recovery_records) collapse into one and every later cell shifts
+    # left -- `retries` became the error text and the retry counter was lost.
+    # Read the line raw and split on \x1f after translating the tabs, as
+    # reconcile_recovery_records does. The <<< needs a temp file, so a full disk
+    # can fail it as well.
+    while IFS= read -r sline; do
+      IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
+      [[ "$sid" == "id" ]] && continue  # skip header
+      if [[ "$sid" == "$id" ]]; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
+        found=true
+      else
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" || exit 1
+      fi
+    done <<< "$rows" || exit 1
+
+    if [[ "$found" == "false" ]]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
-      found=true
-    else
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$sid" "$surl" "$sstatus" "$sstarted" "$scompleted" "$sreport" "$sscore" "$serror" "$sretries" >> "$tmp"
+        "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
     fi
-  done < "$STATE_FILE"
-
-  if [[ "$found" == "false" ]]; then
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" >> "$tmp"
-  fi
-
-  if ! mv -f "$tmp" "$STATE_FILE"; then
+  ) > "$tmp" || ! mv -f "$tmp" "$STATE_FILE"; then
     rm -f "$tmp"
     return 1
   fi
@@ -1068,8 +1085,12 @@ append_recovery_record() {
   mkdir -p "$RECOVERY_DIR" || return 1
   local rec
   rec=$(mktemp "$RECOVERY_DIR/rec-XXXXXX") || return 1
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" > "$rec"
+  # In a subshell for the reason update_state_unlocked gives.
+  ( printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" > "$rec" ) && return 0
+  # A cut-off record would be read back as another offer, or another status.
+  rm -f "$rec"
+  return 1
 }
 
 # A recovery record is ALWAYS older than whatever $STATE_FILE holds for the
@@ -1216,9 +1237,17 @@ is_rate_limit_log() {
   grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
+# True when the log shows a Claude Code session or usage limit, such as
+# "Claude AI usage limit reached", "5-hour limit reached", "You've hit your
+# session limit · resets 3pm" or a gateway's "spend limit reached". These
+# clear when the limit resets, so the batch pauses. A bare "limit reached"
+# also matched errors such as "context limit reached" and quoted text such as
+# "credit limit reached". Those fail again on every --resume-paused, and a
+# pause keeps the retry count, so the offer paused the batch each time and
+# never failed.
 is_session_limit_log() {
   local log_file="$1"
-  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|limit[[:space:]]+reached)' "$log_file"
+  grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
 }
 
 # Print a delay or "pause". Only standalone delta-seconds headers are trusted;
@@ -1306,7 +1335,12 @@ reserve_report_num_unlocked() {
     echo "    ❌ reserve-report-num.mjs returned no report number for offer id=$id" >&2
     return 1
   fi
-  update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"
+  # A worker whose number is not in the state file is not found again if the
+  # run stops, so do not start one.
+  if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
+    release_report_num "$report_num"
+    return 1
+  fi
 
   printf '%s\n' "$report_num"
 }
@@ -1341,6 +1375,60 @@ has_report_file() {
     return 0
   done
   return 1
+}
+
+# Why this offer's tracker addition will not reach the tracker, or nothing when
+# it has the shape batch-prompt.md Step 5 asks for: a header row that names
+# every required column once, and one data row with those cells filled. The
+# addition is {id}.tsv (the full prompt) or {report_num}-*.tsv (the match
+# prompt). The report-number name is read first: a failed attempt keeps its
+# {id}.tsv, and report numbers are never reused, so only {report_num}-*.tsv is
+# certain to be this attempt's. An {id}.tsv that links another report is an
+# earlier attempt's, so it gives this report no row.
+# merge-tracker.mjs stays the judge of the values; this only catches a file
+# that is missing or that the merge would refuse on its shape, so the offer is
+# not reported as a clean completion while its report never gets a row. The
+# header rules come from tracker-parse.mjs, the module the merge reads them
+# from. Prints nothing when node cannot run the check.
+tracker_addition_problem() {
+  local id="$1" report_num="$2" addition="" f
+  for f in "$TRACKER_DIR/$report_num-"*.tsv; do
+    [[ -f "$f" ]] && { addition="$f"; break; }
+  done
+  if [[ -z "$addition" && -f "$TRACKER_DIR/$id.tsv" ]]; then
+    addition="$TRACKER_DIR/$id.tsv"
+  fi
+  if [[ -z "$addition" ]]; then
+    echo "no tracker addition file ($id.tsv or $report_num-*.tsv)"
+    return 0
+  fi
+  node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { basename } from "node:path";
+  import { pathToFileURL } from "node:url";
+  const [file, parser, reportNum] = process.argv.slice(1);
+  const { extractTrackerReportLinks, looksLikeTsvHeaderRow, resolveTsvColumns, TSV_REQUIRED_FIELDS } = await import(pathToFileURL(parser).href);
+  // Splits a row as merge-tracker.mjs splitAdditionCells does.
+  const cells = (line) => line.startsWith("|")
+    ? line.split("|").map((s) => s.trim()).slice(1, line.trimEnd().endsWith("|") ? -1 : undefined)
+    : line.split("\t").map((s) => s.trim());
+  const lines = readFileSync(file, "utf8").split(/\r?\n/).filter((l) => l.trim() !== "");
+  const problem = (() => {
+    if (!lines.length) return "empty tracker addition";
+    if (!looksLikeTsvHeaderRow(cells(lines[0]))) return "tracker addition has no header row";
+    const { map, missing, duplicates } = resolveTsvColumns(cells(lines[0]));
+    if (duplicates.length) return `tracker addition header repeats ${[...new Set(duplicates)].join(", ")}`;
+    if (missing.length) return `tracker addition header lacks ${missing.join(", ")}`;
+    if (lines.length !== 2) return `tracker addition has ${lines.length - 1} data rows, not 1`;
+    const row = cells(lines[1]);
+    const empty = TSV_REQUIRED_FIELDS.filter((k) => !String(row[map[k]] ?? "").trim());
+    if (empty.length) return `tracker addition leaves ${empty.join(", ")} empty`;
+    // The link destination decides, not its label.
+    const linked = extractTrackerReportLinks(row[map.report])[0]?.target;
+    return linked && linked !== Number(reportNum) ? `tracker addition links report ${String(linked).padStart(3, "0")}, not ${reportNum}` : "";
+  })();
+  if (problem) console.log(`${problem} (${basename(file)})`);
+' "$addition" "$PROJECT_DIR/tracker-parse.mjs" "$report_num" 2>/dev/null || true
 }
 
 # Fill a report's comp_* fields from the scanner's ATS salary, which
@@ -2465,9 +2553,20 @@ process_offer() {
       return 0
     fi
 
-    update_state_retrying "$id" "$url" "completed" "$started_at" "$completed_at" "$report_num" "$score" "-" "$retries" || true
+    # The report is real, so the offer is done and is not run again. When its
+    # tracker addition is missing or misshapen, say so here and in the state
+    # row, which print_summary lists: otherwise the only sign is a later
+    # "Orphan report" warning that does not name the offer.
+    local addition_problem completed_error="-"
+    addition_problem=$(tracker_addition_problem "$id" "$report_num")
+    [[ -n "$addition_problem" ]] && completed_error="no valid tracker addition: $addition_problem"
+    update_state_retrying "$id" "$url" "completed" "$started_at" "$completed_at" "$report_num" "$score" "$completed_error" "$retries" || true
     release_report_num "$report_num"
-    echo "    ✅ Completed (score: $score, report: $report_num)"
+    if [[ -n "$addition_problem" ]]; then
+      echo "    ⚠️  Completed (score: $score, report: $report_num), but $addition_problem: the tracker gets no row for it"
+    else
+      echo "    ✅ Completed (score: $score, report: $report_num)"
+    fi
   elif [[ "$terminal_failure_recorded" == "false" ]]; then
     if (( retries < MAX_RETRIES )); then
       retries=$((retries + 1))
@@ -2585,12 +2684,18 @@ print_summary() {
   local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
   local -a dead_lines=()
+  local -a rowless_lines=()
 
-  while IFS=$'\t' read -r sid surl sstatus _ _ _ sscore serror _; do
+  while IFS=$'\t' read -r sid surl sstatus _ scompleted sreport sscore serror _; do
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
       completed) completed=$((completed + 1))
+        # This run's offers only: the cell keeps its reason after the user fixes
+        # the addition, and a run with nothing pending lists none.
+        if [[ "$serror" == "no valid tracker addition: "* && -n "${BATCH_STARTED_AT:-}" && ! "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+          rowless_lines+=("#$sid $surl — report $sreport: ${serror#no valid tracker addition: }")
+        fi
         if is_decimal_number "$sscore"; then
           score_sum=$(LC_ALL=C awk -v sum="$score_sum" -v score="$sscore" 'BEGIN{print sum + score}' 2>/dev/null || echo "$score_sum")
           score_count=$((score_count + 1))
@@ -2613,6 +2718,14 @@ print_summary() {
     local dealbreaker_line
     for dealbreaker_line in "${dealbreaker_lines[@]}"; do
       echo "  $dealbreaker_line"
+    done
+  fi
+
+  if (( ${#rowless_lines[@]} > 0 )); then
+    echo "Completed without a tracker row: ${#rowless_lines[@]} (the report is kept; fix or write the offer's batch/tracker-additions/ file, then run node merge-tracker.mjs)"
+    local rowless_line
+    for rowless_line in "${rowless_lines[@]}"; do
+      echo "  $rowless_line"
     done
   fi
 
@@ -2779,11 +2892,8 @@ main() {
     acquire_lock
     rm -f "$PAUSE_FILE" "$THROTTLE_FILE"
     select_state_lock
-  fi
-
-  init_state
-
-  if [[ "$DRY_RUN" == "false" ]]; then
+    # Not in a dry run: that one holds no lock, so it must not touch the file.
+    init_state
     run_with_state_lock repair_state_header_unlocked
     reconcile_recovery_records
   fi
@@ -2944,6 +3054,8 @@ main() {
 
   # Process offers
   BATCH_START=$SECONDS
+  # print_summary lists only this run's offers that completed without a tracker row.
+  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing

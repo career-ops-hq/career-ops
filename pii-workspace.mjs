@@ -179,6 +179,15 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const METADATA_KEYS = new Set(['__files__', '__restored__']);
 const isTokenKey = (k) => !METADATA_KEYS.has(k);
+/** A token that ends in its number, so a digit right after it would read as part of it. */
+const isNumericToken = (k) => /^PRIVACY_VALUE_\d+$/.test(k);
+
+/** True when `token` itself stands in `text`, not a longer token that starts with it. */
+function holdsToken(text, token) {
+  if (isNumericToken(token)) return new RegExp(`${token}(?!\\d)`).test(text);
+  if (/^PRIVACY_VALUE_\d+_$/.test(token)) return text.includes(token);
+  return new RegExp(`\\b${escapeRe(token)}\\b`).test(text);
+}
 
 function loadTokenMap(explicitPath) {
   const mapPath = explicitPath ?? tokenMapPath;
@@ -214,7 +223,7 @@ function scrub(text, guard, map) {
       if (n > maxIndex) maxIndex = n;
     }
   }
-  for (const match of text.matchAll(/\bPRIVACY_VALUE_(\d+)\b/g)) {
+  for (const match of text.matchAll(/PRIVACY_VALUE_(\d+)/g)) {
     const n = Number(match[1]);
     if (n > maxIndex) maxIndex = n;
   }
@@ -317,7 +326,12 @@ function scrub(text, guard, map) {
   for (const span of taken.filter((sp) => sp.value).sort((a, b) => a.order - b.order)) {
     const matched = text.slice(span.start, span.end);
     // Reuse an existing token only when the spelling and casing match exactly.
-    const existing = Object.entries(map).find(([k, v]) => isTokenKey(k) && v === matched);
+    // Right before a digit a token ending in a number cannot be told from a
+    // longer one ("PRIVACY_VALUE_1" + "0"), so it gets a closing underscore there.
+    // rehydrate() matches such a key literally, ahead of the numeric tokens.
+    const beforeDigit = /\d/.test(text[span.end] ?? '');
+    const existing = Object.entries(map).find(([k, v]) =>
+      isTokenKey(k) && v === matched && !(beforeDigit && /\d$/.test(k)));
     if (existing) {
       span.token = existing[0];
     } else {
@@ -325,7 +339,7 @@ function scrub(text, guard, map) {
         throw new RangeError(`Cannot allocate token ID: token index ${index + 1} exceeds Number.MAX_SAFE_INTEGER`);
       }
       // Use an identifier valid as an unquoted YAML scalar (no braces).
-      span.token = `PRIVACY_VALUE_${++index}`;
+      span.token = `PRIVACY_VALUE_${++index}${beforeDigit ? '_' : ''}`;
       map[span.token] = matched;
     }
   }
@@ -454,9 +468,7 @@ async function main() {
           if (!map.__files__) map.__files__ = [];
           if (!map.__files__.includes(file)) map.__files__.push(file);
           if (Array.isArray(map.__restored__)) {
-            map.__restored__ = map.__restored__.filter(
-              (t) => !new RegExp(`\\b${escapeRe(t)}\\b`).test(scrubbed)
-            );
+            map.__restored__ = map.__restored__.filter((t) => !holdsToken(scrubbed, t));
           }
           // Persist the token map immediately before each rewritten file loses its real values.
           saveTokenMap(map);
@@ -495,7 +507,7 @@ async function main() {
         }
       } else {
         const mapTokens = Object.keys(map).filter(isTokenKey);
-        const hasMapToken = mapTokens.some((t) => new RegExp(`\\b${escapeRe(t)}\\b`).test(content));
+        const hasMapToken = mapTokens.some((t) => holdsToken(content, t));
         const hasTokens = hasMapToken || /PRIVACY_VALUE_|PRIVACY_REDACTED_|CANDIDATE_/.test(content);
         console.log(`[privacy] ${file}: ${hasTokens ? 'contains tokens' : 'no tokens detected'}`);
       }
