@@ -88,6 +88,22 @@ export function refusedStatusRows(rows, status, running, keyOf) {
   return rows.filter((row) => (running.keys.has(keyOf(row)) ? running.status : row.status) !== status);
 }
 
+/** The same for rows whose own picker is saving. One that is getting that
+ * status from its picker loses nothing.
+ * @template T
+ * @param {readonly T[]} inFlight
+ * @param {string} status
+ * @param {ReadonlyMap<string, HeldStatusSave>} holds
+ * @param {(row: T) => string} keyOf
+ * @returns {T[]}
+ */
+export function blockedStatusRows(inFlight, status, holds, keyOf) {
+  return inFlight.filter((row) => {
+    const hold = holds.get(keyOf(row));
+    return hold?.phase === "pending" && hold.status !== status;
+  });
+}
+
 /** Failures for rows that are not currently mounted. The mounted row shows its own alert.
  * @param {ReadonlyMap<string, HeldStatusSave>} holds
  * @param {Iterable<string>} mountedKeys

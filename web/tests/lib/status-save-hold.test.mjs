@@ -2,7 +2,7 @@
 // Run: node --test web/tests/lib/status-save-hold.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "../../src/lib/status-save-hold.mjs";
+import { blockedStatusRows, clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "../../src/lib/status-save-hold.mjs";
 
 const key = JSON.stringify(["12", "Fixture Beta", "Engineer", "2026-10-02", ""]);
 
@@ -81,6 +81,15 @@ test("a status key during another save is refused, unless the row has or is gett
   assert.deepEqual(refusedStatusRows([saving], "Offer", running, keyOf), [], "the running save already writes Offer");
   assert.deepEqual(refusedStatusRows([saving], "Evaluated", running, keyOf), [saving], "the row is about to leave Evaluated");
   assert.deepEqual(refusedStatusRows([other], "Applied", running, keyOf), [], "the row already has that status");
+});
+
+test("a status key is refused for a row whose picker is saving, unless it saves that status", () => {
+  const keyOf = (row) => row.n;
+  const row = { n: "12" };
+  const holds = reduceHeldSave(new Map(), { type: "start", key: "12", status: "Offer", n: "12" });
+  assert.deepEqual(blockedStatusRows([row], "Offer", holds, keyOf), [], "the picker already saves Offer");
+  assert.deepEqual(blockedStatusRows([row], "Rejected", holds, keyOf), [row]);
+  assert.deepEqual(holds.get("12"), { phase: "pending", status: "Offer", n: "12" }, "the picker's save stays held");
 });
 
 test("a refused key out of view is told apart from a failed save", () => {

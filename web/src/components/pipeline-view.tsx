@@ -27,7 +27,7 @@ import { COMPARE_MAX } from "@/lib/pipeline-compare.mjs";
 import { postingHref, postingLabel } from "@/lib/posting-url.mjs";
 import { trackerCsv, trackerCsvFilename } from "@/lib/tracker-csv.mjs";
 import { clampTrackerWindow, initialTrackerWindow, TRACKER_OVERSCAN, TRACKER_ROW_PX, trackerWindow } from "@/lib/tracker-window.mjs";
-import { clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
+import { blockedStatusRows, clearHeldSaves, excludeInFlightStatusRows, offscreenStatusFailures, reduceHeldSave, refusedStatusRows } from "@/lib/status-save-hold.mjs";
 import type { RunningStatusSave } from "@/lib/status-save-hold.mjs";
 import { moveCursor, typingFromTarget } from "@/lib/inbox-keys.mjs";
 import { rangeKeys, selectionAfterFailedSave, trackerCommand, trackerCursorIndex } from "@/lib/tracker-keys.mjs";
@@ -702,11 +702,7 @@ export function PipelineView({
   // ends, so it could change rows nobody meant.
   function refuseStatus(rows: Application[], status: string, running: RunningStatusSave) {
     const { write, inFlight } = excludeInFlightStatusRows(rows, heldSaves, applicationKey);
-    // A row whose own picker is already saving this status loses nothing.
-    const blocked = inFlight.filter((row) => {
-      const hold = heldSaves.get(applicationKey(row));
-      return hold?.phase === "pending" && hold.status !== status;
-    });
+    const blocked = blockedStatusRows(inFlight, status, heldSaves, applicationKey);
     const refused = refusedStatusRows(write, status, running, applicationKey);
     const error = t("Another save was still running, so {status} was not saved for {rows}. Set it again there.", {
       status: translateStatus(t, status),
