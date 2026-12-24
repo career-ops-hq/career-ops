@@ -40,7 +40,10 @@ function highestMoney(text: string): { value: number; source: "POSTED" | "" } {
     const value = Math.max(moneyNumber(match[1], match[2]), moneyNumber(match[3] ?? "0", match[4] ?? ""));
     const trailingText = text.slice((match.index ?? 0) + match[0].length);
     if (/^\s*(?:valuation|(?:total\s+)?raised|series\s|round\b)/i.test(trailingText)) continue;
-    const context = text.slice(Math.max(0, (match.index ?? 0) - 24), Math.min(text.length, (match.index ?? 0) + match[0].length + 40)).toLowerCase();
+    // A marker qualifies only the amount in its own clause.
+    const lead = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index ?? 0).split(/[;|\n]/).pop() ?? "";
+    const tail = trailingText.slice(0, 40).split(/[;|\n]/)[0];
+    const context = `${lead}${match[0]}${tail}`.toLowerCase();
     if (!/posted/.test(context) || /\best\b|estimat|market/.test(context)) continue;
     if (value > highest) {
       highest = value;

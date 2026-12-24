@@ -158,3 +158,9 @@ test("a negated remote in the notes is not charted as Remote", () => {
   assert.equal(mode("remote work is not available"), "Full");
   assert.equal(mode("Remote\nwork is not available"), "Remote", "a line break ends the negation");
 });
+
+test("an estimate in its own clause does not exclude the posted range beside it", () => {
+  const enriched = enrichAnalyticsApplication(application("Salary $140-180K (POSTED); est. $100K"), null);
+  assert.equal(enriched.payMax, 180_000);
+  assert.equal(enriched.paySource, "POSTED");
+});
