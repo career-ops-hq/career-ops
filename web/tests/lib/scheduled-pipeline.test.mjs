@@ -136,6 +136,19 @@ test("a job runs its steps after a good scan, skips past optional failures and s
     assert.equal(calls.includes("archive-posting.mjs"), false);
 
     calls.length = 0;
+    const someOffersFailed = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        calls.push(args[0]);
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 2\n", stderr: "" };
+        return { status: args[0] === "batch/batch-runner.sh" ? 65 : 0 };
+      },
+    });
+    assert.equal(someOffersFailed.state, "failed", "a failed offer is never reported as a good run");
+    assert.match(someOffersFailed.message, /Follow-up step failed: scoring\./);
+    assert.equal(calls.at(-1), "archive-posting.mjs", "the offers that did score still get the later steps");
+
+    calls.length = 0;
     const scanFailed = executeJob(temp, job, {
       env: {},
       spawnFn: (command, args) => {

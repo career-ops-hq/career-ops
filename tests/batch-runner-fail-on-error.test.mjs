@@ -1,7 +1,8 @@
 // A failed offer does not change the batch runner's exit code, so an unattended
 // caller read a run with failed scoring as a success. --fail-on-error makes the
-// runner exit 1 when an offer this run processed ended failed. Failures left
-// over from earlier runs do not count.
+// runner exit 65 when an offer this run processed ended failed: a code of its own,
+// so a caller can tell it from a run that broke. Failures left over from earlier
+// runs do not count.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -42,7 +43,7 @@ const check = (name, got, want) => {
 };
 
 check('a failed offer leaves the exit code 0 without the flag', run([], { claudeExit: 1 }), 0);
-check('a failed offer exits 1 with --fail-on-error', run(['--fail-on-error'], { claudeExit: 1 }), 1);
+check('a failed offer exits 65 with --fail-on-error', run(['--fail-on-error'], { claudeExit: 1 }), 65);
 // Offer 1 spent its retries in an earlier run; offer 2 is already done.
 const old = [
   '1\thttps://jobs.example.test/acme/1\tfailed\t2026-01-30T10:00:00Z\t2026-01-30T10:00:01Z\t-\t-\tboom\t2',

@@ -177,7 +177,7 @@ Options:
   --dry-run            Show what would be processed, don't execute
   --retry-failed       Only retry offers marked as "failed" in state,
                        up to --max-retries
-  --fail-on-error      Exit 1 when an offer this run processed ends "failed"
+  --fail-on-error      Exit 65 when an offer this run processed ends "failed"
                        (the default exit code does not report failed offers)
   --resume-paused      Resume offers paused by a session or rate limit
   --start-from N       Start from offer ID N (skip earlier IDs)
@@ -3322,7 +3322,7 @@ main() {
     done
     if (( failed_now > 0 )); then
       echo "ERROR: $failed_now offer(s) failed in this run." >&2
-      exit 1
+      exit 65
     fi
   fi
 

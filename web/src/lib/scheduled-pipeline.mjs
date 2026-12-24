@@ -9,6 +9,8 @@ import path from "node:path";
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 // flock -E: its own exit for a lock it could not get, apart from its other errors.
 const LOCK_BUSY_EXIT = 75;
+// batch-runner.sh --fail-on-error: the batch finished, but some offers failed.
+const OFFERS_FAILED_EXIT = 65;
 
 /**
  * @param {unknown} raw the request's `pipeline` value
@@ -87,7 +89,8 @@ export function postScanSteps(job, codeRoot) {
       "--fail-on-error",
       ...(livenessGate ? ["--liveness-gate"] : []),
     ];
-    steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false });
+    // Some failed offers fail the run, but the scored ones still get the later steps.
+    steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
     // A default run skips rows paused by a spend or session limit.
     if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: true, scanLock: false });
   }
