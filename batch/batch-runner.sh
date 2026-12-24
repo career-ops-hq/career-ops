@@ -2842,6 +2842,37 @@ report_progress() {
 }
 
 # Print summary
+# Is this state row's outcome this run's, or an earlier run's?
+#
+# The state file keeps a row's status, error and retry count after the run that
+# wrote them, so a summary that counted every row would report an old failure as
+# this run's and fail a clean rerun. completed_at is the signal when it is there;
+# a recovery record leaves it empty (see the notes at the state-file writer), and
+# for those the started_at cell answers the same question. A row with neither
+# stamp cannot be shown to be this run's, so it is not counted as one: an
+# unstamped old row must not fail a later run, and a run that did not touch it
+# has nothing to report about it.
+row_is_this_runs() {
+  local completed="$1" started="$2"
+  [[ -z "${BATCH_STARTED_AT:-}" ]] && return 0
+  local stamp="$completed"
+  [[ -z "$stamp" ]] && stamp="$started"
+  [[ -z "$stamp" ]] && return 1
+  ! [[ "$stamp" < "$BATCH_STARTED_AT" ]]
+}
+
+# The run's verdict, from the summary the user just read. Every path that
+# prints the summary ends here, so a run that says "this run failed" cannot
+# exit 0: the summary is the only place a hard failure shows, and the exit
+# status is what a caller gates on.
+finish_run_verdict() {
+  if (( ${BATCH_SUMMARY_HARD_FAILED:-0} > 0 )); then
+    echo "ERROR: ${BATCH_SUMMARY_HARD_FAILED} offer(s) failed hard; their rows stay in batch-state.tsv. Inspect the worker logs, then rerun to retry." >&2
+    exit 1
+  fi
+  exit 0
+}
+
 print_summary() {
   echo ""
   echo "=== Batch Summary ==="
@@ -2867,14 +2898,14 @@ print_summary() {
     # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
     # cell) collapses and every later field shifts. The writer preserves empty
     # cells on purpose, so the readers have to as well.
-    IFS=$'\x1f' read -r sid surl sstatus _ scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
       completed) completed=$((completed + 1))
         # This run's offers only: the cell keeps its reason after the user fixes
         # the addition, and a run with nothing pending lists none.
-        if [[ "$serror" == "no valid tracker addition: "* && -n "${BATCH_STARTED_AT:-}" && ! "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+        if [[ "$serror" == "no valid tracker addition: "* ]] && row_is_this_runs "$scompleted" "$sstarted"; then
           rowless_lines+=("#$sid $surl — report $sreport: ${serror#no valid tracker addition: }")
         fi
         if is_decimal_number "$sscore"; then
@@ -2890,7 +2921,7 @@ print_summary() {
         # This run's failures only, the same way the rowless list above is this
         # run's: a row that failed hard on an earlier run stays in the file
         # with its reason, and counting it made a later clean run exit 1.
-        if [[ -n "${BATCH_STARTED_AT:-}" && -n "$scompleted" && "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+        if ! row_is_this_runs "$scompleted" "$sstarted"; then
           :
         elif is_resumable_failure "$serror"; then
           resumable=$((resumable + 1))
@@ -3246,13 +3277,17 @@ main() {
 
   local pending_count=${#pending_ids[@]}
 
+  # Set before the empty-queue branch: print_summary decides which rows are this
+  # run's from it, and that branch prints the summary too.
+  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
   if (( pending_count == 0 )); then
     echo "No offers to process."
     if [[ "$DRY_RUN" != "true" ]]; then
       merge_leftover_results
     fi
     print_summary
-    exit 0
+    finish_run_verdict
   fi
 
   echo "Pending: $pending_count offers"
@@ -3283,7 +3318,6 @@ main() {
   # Process offers
   BATCH_START=$SECONDS
   # print_summary lists only this run's offers that completed without a tracker row.
-  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
@@ -3403,12 +3437,7 @@ main() {
     echo "ERROR: the tracker merge failed (exit $merge_rc); this run's rows are in batch-state.tsv but not in the tracker. Fix the merge error above, then rerun." >&2
     exit 1
   fi
-  if (( ${BATCH_SUMMARY_HARD_FAILED:-0} > 0 )); then
-    echo "ERROR: ${BATCH_SUMMARY_HARD_FAILED} offer(s) failed hard; their rows stay in batch-state.tsv. Inspect the worker logs, then rerun to retry." >&2
-    exit 1
-  fi
-
-  exit 0
+  finish_run_verdict
 }
 
 main "$@"
