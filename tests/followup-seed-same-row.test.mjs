@@ -176,6 +176,16 @@ for (const status of ['Applied', 'Evaluated']) {
   }));
 }
 
+test('backfill dates each row that shares a number from its own evaluation', () => inSandbox(async (box) => {
+  const url = POSTING;
+  writeRow(box, FIRST, 'Applied', { url });
+  const first = readFileSync(box.trackerPath, 'utf-8').trimEnd();
+  writeRow(box, RETITLED, 'Applied', { url, date: '2026-11-20' });
+  writeFileSync(box.trackerPath, `${first}\n${readFileSync(box.trackerPath, 'utf-8').trimEnd().split('\n').at(-1)}\n`);
+  const { seeded } = await seedBackfill(box);
+  assert.deepEqual(seeded.map((row) => row.nextDate), ['2026-11-09', '2026-11-27']);
+}));
+
 test('backfill leaves a row marked Applied during the wait to the run that marked it', () => inSandbox(async (box) => {
   writeRow(box, FIRST, 'Evaluated');
   const { value } = await changedWhileWaiting(box, () => seedBackfill(box), () => writeRow(box, FIRST, 'Applied'));

@@ -259,8 +259,8 @@ function readTrackerRows(trackerPath) {
  */
 function isSameJob(a, b, trackerPath) {
   if (a.company === b.company && a.role === b.role) return true;
-  // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A page
-  // that lists openings names no single one.
+  // The URL cell, else the report's URL, as merge-tracker.mjs reads it. A URL
+  // that may stand for several openings, such as a list of them, proves nothing.
   const [urlA, urlB] = [a, b].map(({ url, report }) => (isUnsetUrlCell(url)
     ? reportUrlToken(containedReportFile(report, resolveWorkspaceRoot(trackerPath)))
     : url));
@@ -823,7 +823,9 @@ export async function seedBackfill(options = {}) {
     // is left to the run that marked it, which knows the apply date the user gave.
     // Each keeps the evaluation date it had, for the reason in seedFollowup.
     const appliedRows = appliedNow.flatMap(row => {
-      const was = before.appliedRows.find(b => b.num === row.num && isSameJob(b, row, trackerPath));
+      // The untouched row first: two rows can share a number.
+      const was = before.appliedRows.find(b => b.raw === row.raw)
+        ?? before.appliedRows.find(b => b.num === row.num && isSameJob(b, row, trackerPath));
       return was ? [{ ...row, date: was.date }] : [];
     });
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
