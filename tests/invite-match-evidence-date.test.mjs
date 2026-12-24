@@ -56,7 +56,10 @@ test('a call-off stated after a conditional clause gives no date', () => {
   const einladung = `Betreff: Einladung zum Vorstellungsgespräch\n\nIhr Vorstellungsgespräch ist am ${dotted} um 14:00 Uhr.`;
   assert.equal(dateFor(`${invitation} If you already arranged travel, please note that this interview has been cancelled.`), null);
   assert.equal(dateFor(`${einladung} Falls Sie schon gebucht haben, der Termin wurde leider abgesagt.`), null);
+  assert.equal(dateFor(`${invitation} If you have not heard, your interview is cancelled.`), null);
   // The call-off that only follows from the condition has not happened.
+  assert.equal(dateFor(`${invitation} If you have not confirmed by Friday, your interview is cancelled.`), iso);
+  assert.equal(dateFor(`${einladung} Falls Sie verhindert sind, haben wir nichts gegen ein Verschieben des Termins.`), iso);
   assert.equal(dateFor(`${invitation} If you do not confirm, your interview will be cancelled.`), iso);
   assert.equal(dateFor(`${invitation} If this time does not suit you, the interview can be rescheduled.`), iso);
 });
