@@ -142,8 +142,11 @@ try {
   check(mixed.truncated?.reason === 'unreadable-rows' && mixed.truncated.fetched === 1 && mixed.truncated.total === 7,
     'a list with skipped rows is marked partial, counting the ads read', mixed.truncated);
   const mixedAndPaged = parseLarajobsPage(homePage([ad({ company: null }), ad()], { total: 9 }));
-  check(mixedAndPaged.truncated?.reason === 'unreadable-rows' && mixedAndPaged.truncated.fetched === 1 && mixedAndPaged.truncated.total === 9,
-    'skipped rows on a first page count against the board total', mixedAndPaged.truncated);
+  check(mixedAndPaged.truncated?.reason === 'first-page-only+unreadable-rows' && mixedAndPaged.truncated.fetched === 1 && mixedAndPaged.truncated.total === 9,
+    'skipped rows on a first page report both, against the board total', mixedAndPaged.truncated);
+  const mixedAndNext = parseLarajobsPage(homePage([ad({ company: null }), ad()], { nextUrl: 'https://larajobs.com?direct_page=2' }));
+  check(mixedAndNext.truncated?.reason === 'first-page-only+unreadable-rows' && mixedAndNext.truncated.fetched === 1 && !('total' in mixedAndNext.truncated),
+    'skipped rows and a next page report both, with no total claimed', mixedAndNext.truncated);
 
   // Empty board vs broken page
   check(parseLarajobsPage(homePage([])).length === 0, 'an empty list is an empty board', null);
@@ -163,7 +166,7 @@ try {
   // A list longer than the page is reported as partial
   const byUrl = parseLarajobsPage(homePage([ad()], { nextUrl: 'https://larajobs.com?direct_page=2' }));
   const byTotal = parseLarajobsPage(homePage([ad()], { total: 9 }));
-  check(byUrl.truncated?.reason === 'first-page-only', 'a next page marks the read partial', byUrl.truncated);
+  check(byUrl.truncated?.reason === 'first-page-only' && byUrl.truncated.fetched === 1 && !('total' in byUrl.truncated), 'a next page marks the read partial, with no total claimed', byUrl.truncated);
   check(byTotal.truncated?.reason === 'first-page-only' && byTotal.truncated.total === 9, 'a total above the rows returned marks the read partial', byTotal.truncated);
 
   // fetch(): one request, pinned to larajobs.com

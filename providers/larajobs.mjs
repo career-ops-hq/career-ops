@@ -113,7 +113,7 @@ function normalizeRow(row) {
  * Parse the ads employers posted on LaraJobs out of its home page. Exported for
  * unit tests. An empty list is an empty board; a page without the list throws,
  * as does one whose rows are all unreadable. A list with some unreadable rows
- * returns the rest, marked partial.
+ * returns the rest, marked partial, as does a list that runs to a second page.
  *
  * @param {string} html
  * @returns {Array<{title: string, url: string, company: string, location: string, locations?: string[], postedAt?: number, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>}
@@ -136,15 +136,18 @@ export function parseLarajobsPage(html) {
   if (direct.data.length > 0 && jobs.length === 0) {
     throw new Error(`larajobs: ${direct.data.length} posted job(s) but none readable (row shape changed?)`);
   }
-  // A row left out is an ad the scan never saw, so the read is partial even
-  // when the page held the whole list: `fetched` counts the ads understood.
-  // The board had 7 ads on one page when measured, and no second page to learn
-  // the paging from. If it ever grows one, say that too.
-  if (jobs.length < direct.data.length) {
-    const listed = Math.max(direct.data.length, Number.isFinite(direct.total) ? direct.total : 0);
-    markTruncated(jobs, 'unreadable-rows', { fetched: jobs.length, total: listed });
-  } else if (direct.nextUrl || direct.total > direct.data.length) {
-    markTruncated(jobs, 'first-page-only', { fetched: direct.data.length, total: direct.total });
+  // Two ways the read falls short, and a read can fall short both ways. A row
+  // left out is an ad the scan never saw, so `fetched` counts the ads
+  // understood. The board had 7 ads on one page when measured, and no second
+  // page to learn the paging from: if it ever grows one, say that too. `total`
+  // is the board's own count, or the page's rows when the page is the whole
+  // list; a next page with no larger count leaves it unknown.
+  const unreadable = jobs.length < direct.data.length;
+  const paged = Boolean(direct.nextUrl) || direct.total > direct.data.length;
+  if (unreadable || paged) {
+    const reason = [paged && 'first-page-only', unreadable && 'unreadable-rows'].filter(Boolean).join('+');
+    const total = direct.total > direct.data.length ? direct.total : (paged ? undefined : direct.data.length);
+    markTruncated(jobs, reason, { fetched: jobs.length, ...(total === undefined ? {} : { total }) });
   }
   return jobs;
 }
