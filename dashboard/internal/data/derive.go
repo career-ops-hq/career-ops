@@ -65,6 +65,9 @@ var (
 	// "180,000 BRL", the "M" of "MXN" and the "K" of "KRW" are not read as
 	// billions, millions or thousands.
 	reMoneyPart = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*([KkMmBb]\b)?`)
+	// One figure whose dot groups thousands, as German, Spanish or Brazilian
+	// postings write it: "90.000".
+	reDotThousands = regexp.MustCompile(`^[1-9]\d{0,2}\.\d{3}$`)
 	// Estimate markers: "(est)", "(est;", "market est)" or "market" as its own
 	// word — but not "(EST/CST" timezones, "interest)" or "marketing".
 	reEstHint = regexp.MustCompile(`\(est[),;. ]|\best\)|\bmarket\b`)
@@ -210,7 +213,12 @@ func hasLeadingZeroAmount(span string) bool {
 func payCeiling(span string) float64 {
 	top := 0.0
 	for _, p := range reMoneyPart.FindAllStringSubmatch(span, -1) {
-		v, err := strconv.ParseFloat(strings.ReplaceAll(p[1], ",", ""), 64)
+		amount := strings.ReplaceAll(p[1], ",", "")
+		// "82.500K" and "1.250M" keep the decimal point.
+		if p[2] == "" && reDotThousands.MatchString(p[1]) {
+			amount = strings.Replace(amount, ".", "", 1)
+		}
+		v, err := strconv.ParseFloat(amount, 64)
 		if err != nil {
 			continue
 		}
