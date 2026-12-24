@@ -273,6 +273,12 @@ export function checkpointMismatch(cp, opts) {
     reasons.push(`includeUndated changed (was ${cpUndated}, now ${optUndated})`);
   }
 
+  // Only this direction: a liveness run verifies every match it saves, the
+  // carried ones included.
+  if (cp.liveness && !opts?.liveness) {
+    reasons.push('the checkpoint holds matches awaiting --liveness verification');
+  }
+
   return reasons.length > 0 ? reasons.join('; ') : null;
 }
 
@@ -2558,6 +2564,7 @@ async function main() {
     includeUndated: opts.includeUndated,
     // Recorded only when set, so an unshuffled sweep's checkpoint keeps its shape.
     ...(opts.shuffle ? { shuffle: true } : {}),
+    ...(opts.liveness ? { liveness: true } : {}),
     filters,
     completedSources: [...completedSources],
     ...(parkedSources.size || carriedCurrent.size
