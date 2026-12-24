@@ -1,0 +1,46 @@
+// tests/contact-extract-sender-type.test.mjs — the contact type is the sender's.
+//
+// A recruiter who writes "I shared your profile with the hiring manager" was saved
+// to data/contacts.tsv as the hiring manager.
+// Run: node --test tests/contact-extract-sender-type.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inferContactType } from '../contact-extract.mjs';
+
+const CASES = {
+  recruiter: [
+    'Hi Sam,\nI shared your profile with the hiring manager and they would love to talk.\n\nJane Doe\nSenior Recruiter, Acme',
+    'I shared your profile with the hiring manager.',
+    'The hiring manager will contact you next week.',
+    'Schedule:\n10:00 Interview with the hiring manager\n11:00 Interview with your hiring manager',
+    'If selected, the hiring manager for this role will contact you.',
+    'Hi Sam,\nYou will meet the hiring manager and the interview panel.\n\nJane Doe\nTalent Acquisition Partner',
+    'Your interviewer will be Bob Smith.\n\nBest,\nJane Doe | Recruiting Coordinator',
+    'Hi Sam,\nI will let the hiring manager know.\n\nJane\n\n> Regards,\n> Bob\n> Hiring Manager',
+  ],
+  'hiring-manager': [
+    "Hi Sam, I'm the hiring manager for this role.",
+    'Hi Sam, I’m the hiring manager. Our recruiter will write to you.',
+    'I am your hiring manager at Acme.',
+    'As the hiring manager, I would like to thank you.',
+    'Thank you for your time.\n\nJane Doe\nHiring Manager',
+    'Thank you for your time.\n\nJane Doe, Hiring Manager, Acme',
+    'Thank you for your time.\n\nJane Doe | Hiring Manager | Acme',
+    'Regards, the Hiring Manager for this role',
+    'Best,\nBob\nEngineering Hiring Manager',
+  ],
+  interviewer: [
+    'The interview panel has decided to move forward.',
+    'I was one of your interviewers; as your interviewer I enjoyed our talk.',
+    'I am a recruiter turned engineer and was your interviewer on Monday.',
+  ],
+};
+for (const [type, texts] of Object.entries(CASES)) {
+  for (const text of texts) test(`${type}: ${JSON.stringify(text)}`, () => assert.equal(inferContactType(text), type));
+}
+
+test('a long hostile text stays fast', () => {
+  const started = performance.now();
+  for (const unit of ['the hiring manager ', 'i am ', 'hiring manager, ', 'recruiter\n']) inferContactType(unit.repeat(5000));
+  assert.ok(performance.now() - started < 2000);
+});
