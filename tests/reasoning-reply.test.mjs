@@ -164,7 +164,7 @@ test('a reply that is all reasoning is not saved as an evaluation', () => {
 
 const HTML = '<!DOCTYPE html><html><body><h1>Test Candidate</h1></body></html>';
 const REPORT = `**Score:** 4.4/5\n**Decision:** Apply\n**Legitimacy:** High Confidence\n\n${['Role', 'Match', 'Level', 'Comp', 'Plan', 'Interview', 'Legitimacy']
-  .map((name, i) => `## ${'ABCDEFG'[i]}) ${name}\nThe posting and the CV both name Go services, so this part is covered.`).join('\n\n')}\n`;
+  .map((name, i) => `## ${'ABCDEFG'[i]}) ${name}\nThe posting and the CV both name Go services, so this part is covered.`).join('\n\n')}\n\n${summary('4.4', 'High Confidence')}\n`;
 const whole = (content) => JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] });
 const tailor = (content) => run('openai-tailor.mjs', whole(content), (dir) => [
   '--url', 'http://localhost:1234/v1', '--model', 'test-model', '--jd', join(dir, 'jd.txt'), '--report', join(dir, 'report.md')]);
@@ -178,10 +178,10 @@ test('openai-tailor saves the CV without the reasoning', () => {
 });
 
 test('openrouter-runner reads the score of the answer', () => {
-  const { status, out, reports, rows } = openrouter(`<think>\nDraft score: 2.1/5.\n</think>\n\n${REPORT}`);
+  const { status, out, reports, rows } = openrouter(`<think>\n${DRAFT}\n</think>\n\n${REPORT}`);
   assert.equal(status, 0, out);
   assert.match(rows[0], /\t4\.4\/5\t/);
-  assert.doesNotMatch(reports[0], /Draft score/);
+  assert.doesNotMatch(reports[0], /Let me draft/);
 });
 
 test('content that is not text is an empty reply, and nothing is saved', () => {
