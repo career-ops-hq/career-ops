@@ -23,6 +23,11 @@ const dayIn = (days) => {
 };
 const day = dayIn(20);
 const later = dayIn(27);
+// The same day written out: "18. January 2027".
+const spelled = (dotted, locale) => {
+  const [d, m, y] = dotted.split('.').map(Number);
+  return `${d}. ${new Date(y, m - 1, d).toLocaleString(locale, { month: 'long' })} ${y}`;
+};
 const from = 'Jane Doe <jane@acme.example>';
 
 const readAll = (subject, text) => {
@@ -46,6 +51,8 @@ const CALLED_OFF = [
   ['the old meeting link', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled.\nhttps://meet.google.com/abc-defg-hij`],
   ['a reason that says "should"', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled as the role should be filled internally.`],
   ['a closing "if"', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled, please write to us if you have questions.`],
+  ['a closing "if" right after the comma', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled, if you have questions please write to us.`],
+  ['German, with the month spelled out', 'Einladung zum Vorstellungsgespräch', `Ihr Vorstellungsgespräch am ${spelled(day, 'de')} um 14:00 Uhr wurde leider abgesagt.`],
   ['an unrelated date after it', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled. Our office is closed on ${later} at 09:00.`],
   ['the old booking link', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled. Our old booking link was https://calendly.com/acme/interview for reference.`],
   ['the booking link in the quoted message', 'Your interview with Acme', `Your interview on ${day} at 14:00 has been cancelled.\n> Book your interview: https://calendly.com/acme/interview`],
@@ -73,6 +80,8 @@ const STILL_ON = [
   ['a cancellation only in the quoted message', 'Invitation to interview', 'Your interview is confirmed.\n> Your interview has been cancelled.'],
   ['a replacement in the same sentence', 'Your interview with Acme', 'Your interview was cancelled, but we would like to invite you to an interview with another team.'],
   ['a new time in the same sentence', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled and moved to ${later} at 10:00.`],
+  ['a new time with a dotted day', 'Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. The new time is ${spelled(later, 'en')} at 10:00.`],
+  ['a condition after a comma', 'Einladung zum Vorstellungsgespräch', `Ihr Vorstellungsgespräch am ${day} um 14:00 Uhr wird abgesagt, wenn Sie nicht bestätigen.`],
   ['a rule about not confirming', 'Invitation to interview', `Your interview is on ${day} at 14:00. Your interview is cancelled if you do not confirm.`],
 ];
 for (const [name, subject, text] of STILL_ON) {
@@ -85,8 +94,10 @@ for (const [name, subject, text] of STILL_ON) {
 }
 
 test('the new time is the one returned', () => {
-  const { evidence } = readAll('Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. The new time is ${later} at 10:00.`);
-  assert.equal(evidence.when, `${later.split('.').reverse().join('-')}T10:00`);
+  for (const written of [later, spelled(later, 'en')]) {
+    const { evidence } = readAll('Your interview with Acme', `Your interview on ${day} at 14:00 was cancelled. The new time is ${written} at 10:00.`);
+    assert.equal(evidence.when, `${later.split('.').reverse().join('-')}T10:00`, written);
+  }
 });
 
 test('--apply leaves the tracker alone on a cancellation', () => {
