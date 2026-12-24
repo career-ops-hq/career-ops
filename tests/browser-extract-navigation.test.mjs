@@ -201,10 +201,10 @@ try {
   {
     // A SHORT closure statement (under the 200-character floor) reaches
     // jdFailure(), which must also see the landed 503: uncertain, so a
-    // retryable empty_text, not a terminal unavailable.
+    // retryable http_error, not a terminal unavailable.
     const r = extract({ navigations: 1, landedStatus: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
-    check('a landed 503 page with a short closure statement stays retryable (empty_text)',
-      r.status === 1 && r.error?.code === 'empty_text', r);
+    check('a landed 503 page with a short closure statement stays retryable (http_error)',
+      r.status === 1 && r.error?.code === 'http_error', r);
   }
   {
     const r = extract({ navigations: 1, raw: dom('Closed', SHORT_CLOSED_BODY) });
@@ -223,13 +223,13 @@ try {
     // differs), so a short closure statement it serves with a 503 stays
     // retryable; served with a 200, it is unavailable.
     const r503 = extract({ reloadStatus: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
-    check('a same-URL reload that returns a 503 short closure page stays retryable (empty_text)',
-      r503.status === 1 && r503.error?.code === 'empty_text', r503);
+    check('a same-URL reload that returns a 503 short closure page stays retryable (http_error)',
+      r503.status === 1 && r503.error?.code === 'http_error', r503);
     // Reloaded before the time-origin baseline is read: the baseline is the
     // reload's own, but a reload is never goto()'s navigation.
     const early = extract({ reloadBeforeBaseline: 503, raw: dom('Closed', SHORT_CLOSED_BODY) });
-    check('a same-URL reload before the baseline is read is still another document (503 short closure: empty_text)',
-      early.status === 1 && early.error?.code === 'empty_text', early);
+    check('a same-URL reload before the baseline is read is still another document (503 short closure: http_error)',
+      early.status === 1 && early.error?.code === 'http_error', early);
     const r200 = extract({ reloadStatus: 200, raw: dom('Closed', SHORT_CLOSED_BODY) });
     check('a same-URL reload that returns a 200 short closure page is unavailable',
       r200.status === 1 && r200.error?.code === 'unavailable', r200);

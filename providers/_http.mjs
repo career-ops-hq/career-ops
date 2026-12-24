@@ -90,6 +90,23 @@ async function getDirectTransport() {
   return directTransportPromise;
 }
 
+/**
+ * `fetchFn` with this module's direct transport underneath, for a caller that
+ * wraps globalThis.fetch: fetchInContext() takes a wrapper for a test stub and
+ * sends through it as it is, which on Node's own fetch means the TLS handshake
+ * Workday's edge answers with a 429. A stub, or a request that brings its own
+ * dispatcher, is passed through.
+ *
+ * @param {typeof fetch} fetchFn
+ * @returns {typeof fetch}
+ */
+export function withDirectTransport(fetchFn) {
+  return async (input, init) => {
+    const direct = isNativeFetch(fetchFn) && !(/** @type {any} */ (init)?.dispatcher) ? await getDirectTransport() : null;
+    return direct ? direct.fetch(input, { ...init, dispatcher: direct.agent }) : fetchFn(input, init);
+  };
+}
+
 async function proxyFor(url) {
   if (process.env.CAREER_OPS_TRUST_PROXY_EGRESS !== '1') return { dispatcher: undefined, proxyHost: undefined };
   const target = new URL(url);

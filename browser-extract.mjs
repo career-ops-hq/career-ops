@@ -72,6 +72,14 @@ const CAREER_OPS = getCareerOpsRoot();
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const HYDRATION_WAIT_MS = 2_000;
+// A page still short after the hydration wait is read again every RENDER_POLL_MS
+// until its text stops growing, for up to RENDER_WAIT_MS in all. careers.ibm.com
+// was empty at 2 s and complete by 6 s (2026-12-24).
+const RENDER_POLL_MS = 500;
+const RENDER_WAIT_MS = 10_000;
+// How long text that arrived late has to stay the same. The same page held an
+// incomplete JobPosting for 2 s before the sections with the requirements came.
+const SETTLED_MS = 3_000;
 // Playwright's error when the page navigated while page.evaluate() ran: a
 // client-side redirect after DOMContentLoaded (careers.ibm.com sends a closed
 // posting to /closedjob about two seconds in) or a page that reloads itself.
@@ -1165,7 +1173,55 @@ export function resolveJdApi(url) {
     }
   }
 
+  const eightfold = resolveEightfoldPosting(parsed);
+  if (eightfold) return eightfold;
+
   return resolveAtsApi(url);
+}
+
+/**
+ * An Eightfold posting: `/careers/job/{id}` or `/careers?pid={id}`. Employers
+ * serve Eightfold from their own hosts (explore.jobs.netflix.net,
+ * apply.careers.microsoft.com), so the path decides, not the host, and
+ * normalizeEightfoldJob() takes a reply only when it names the same position. On
+ * another site with the same path the read is a miss and the caller goes on to
+ * the page.
+ */
+function resolveEightfoldPosting(parsed) {
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return null;
+  const id = /^\/careers\/job\/(\d{6,20})(?:[-/]|$)/.exec(parsed.pathname)?.[1]
+    ?? (/^\/careers\/?$/.test(parsed.pathname) ? /^\d{6,20}$/.exec(parsed.searchParams.get('pid') ?? '')?.[0] : undefined);
+  return id ? { ats: 'eightfold', apiUrl: `${parsed.origin}/api/apply/v2/jobs/${id}`, parts: { id } } : null;
+}
+
+/** An Eightfold position reply as a JD, or null when it is not position `id`. Pure. */
+export function normalizeEightfoldJob(json, id, url, textCap = JD_TEXT_CAP) {
+  if (String(json?.id ?? '') !== id || typeof json.job_description !== 'string') return null;
+  const body = jdHtmlToText(json.job_description);
+  if (!body) return null;
+  const list = (value) => (Array.isArray(value) ? value : []).filter((v) => typeof v === 'string' && v.trim());
+  const locations = list(json.locations).length ? list(json.locations) : list([json.location]);
+  const meta = [
+    locations.length ? `Location: ${locations.join(' | ')}` : '',
+    ...list([json.department]).map((v) => `Department: ${v}`),
+    ...list([json.display_job_id]).map((v) => `Req ID: ${v}`),
+  ].filter(Boolean).join('\n');
+  return {
+    url,
+    title: compactText(typeof json.name === 'string' ? json.name : '', 300),
+    text: compactText([meta, body].filter(Boolean).join('\n\n'), textCap),
+  };
+}
+
+async function fetchEightfoldJd(resolved, url, textCap, timeoutMs, onFailure) {
+  if (rejectPrivateOrInvalid(resolved.apiUrl)) return null;
+  try {
+    const json = await fetchJson(resolved.apiUrl, { headers: { accept: 'application/json' }, redirect: 'error', timeoutMs });
+    return normalizeEightfoldJob(json, resolved.parts.id, url, textCap);
+  } catch (err) {
+    onFailure?.(err);
+    return null;
+  }
 }
 
 async function fetchBambooHrJd(resolved, url, textCap, timeoutMs) {
@@ -1222,6 +1278,7 @@ function isJobicyPosting(url) {
  */
 export const JD_FETCHERS = {
   bamboohr: fetchBambooHrJd,
+  eightfold: fetchEightfoldJd,
   himalayas: fetchHimalayasJd,
   workable: fetchWorkableJd,
   'workable-short': fetchWorkableJd,
@@ -1318,6 +1375,12 @@ export function withApiTextClosure(result, url, ats) {
  */
 export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) {
   if (!(status >= 400)) return null;
+  // PerimeterX's "Press & Hold" page (wayfair.com), which only a person can pass.
+  if (/^access to this page has been denied\.?$/i.test(String(pageTitle).trim())) {
+    return { error: `HTTP ${status} "Press & Hold" CAPTCHA page, not the posting`, code: 'bot_challenge', url };
+  }
+  // A 429 is a refusal that may wear off, whatever page comes with it.
+  if (status === 429) return { error: 'HTTP 429: the site refused the browser too', code: 'rate_limited', url };
   const kind = cloudflareInterstitial(pageTitle);
   if (!kind) return null;
   return { error: `HTTP ${status} Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
@@ -1351,13 +1414,9 @@ export function linkedInWallFailure(requestedUrl, readUrl) {
   };
 }
 
-/**
- * Write a jd-mode result to stdout, or fail with `empty_text` when the
- * extraction came back empty enough to be useless.
- *
- * A `--max-chars` below the floor is honored rather than made unsatisfiable: a
- * caller who asks for 50 chars gets 50, not a guaranteed failure.
- */
+// PerimeterX's bot check, which only a person can pass.
+const PRESS_AND_HOLD_RE = /press (?:&|and) hold/i;
+
 /**
  * Why a jd-mode result cannot be emitted, or null when it can. Pure — exported
  * for tests.
@@ -1368,6 +1427,8 @@ export function linkedInWallFailure(requestedUrl, readUrl) {
  * because the "no longer available" banner usually sits in a header or footer
  * that readDom() strips — so the unstripped body is checked too. A result at or
  * above the floor is never reclassified: a full JD may quote such a phrase.
+ * A `maxChars` below the floor is honored rather than made unsatisfiable: a
+ * caller who asks for 50 chars gets 50, not a guaranteed failure.
  *
  * `status` is the HTTP status of a document the page navigated to on its
  * own, when there is one: then a 403/429/503 or other 5xx stays uncertain
@@ -1390,6 +1451,9 @@ export function jdFailure(result, maxChars, status = 0) {
   if (verdict.result === 'expired' && (verdict.code === 'http_gone' || verdict.code === 'expired_body' || verdict.code === 'expired_body_soft')) {
     return { error: `posting is no longer available (${verdict.reason})`, code: 'unavailable', url: result.url };
   }
+  if (verdict.code === 'bot_challenge' || PRESS_AND_HOLD_RE.test(result.bodyText || '')) {
+    return { error: 'the site served a bot check instead of the posting', code: 'bot_challenge', url: result.url };
+  }
   return {
     error: `extracted ${result.text.length} chars of JD text (minimum ${floor}) — the page most likely renders its content client-side`,
     code: 'empty_text',
@@ -1398,13 +1462,8 @@ export function jdFailure(result, maxChars, status = 0) {
   };
 }
 
-function emitJd(result, maxChars, status = 0) {
-  const failure = jdFailure(result, maxChars, status);
-  if (failure) {
-    console.error(JSON.stringify(failure));
-    process.exitCode = 1;
-    return;
-  }
+/** Write a jd-mode result to stdout. */
+function emitJd(result) {
   // bodyText exists only for jdFailure(); drop it so the documented success
   // shape `{ url, title, text }` is unchanged.
   const { bodyText: _bodyText, closed: _closed, evidence: _evidence, ...emitted } = result;
@@ -1719,6 +1778,156 @@ export async function readDom(page) {
   });
 }
 
+/**
+ * Open a posting and read its DOM.
+ *
+ * `unsettled(raw, stableMs)` says whether the page should be read again, given
+ * the last read and for how long its text has not changed: the page is then
+ * re-read every RENDER_POLL_MS, up to RENDER_WAIT_MS in all. Without it the page
+ * is read once.
+ */
+async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled = () => false } = {}) {
+  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+  // The posting's page: the response goto() returned, after any server
+  // redirects. Not page.url(): a script that redirects before
+  // DOMContentLoaded has already moved the page on when goto() resolves.
+  const postingUrl = response?.url() || page.url();
+  // The posting document's time origin, which every new document resets: so
+  // a page that reloads itself onto the same URL still reads as another
+  // document. Null when it cannot be read; the URL comparison still applies.
+  const postingTimeOrigin = await page.evaluate(() => performance.timeOrigin).catch(() => null);
+  await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
+
+  // Belt-and-suspenders: never read or emit content from a private final URL.
+  const cannotRead = (finalUrl) => {
+    // A navigation the network refused (DNS, reset, timeout, or a request the
+    // route guard aborted) commits Chromium's own error page. That is a
+    // failed navigation, worth another attempt, not an unsupported URL.
+    if (/^chrome-error:/i.test(finalUrl)) {
+      return { error: `navigation error: the page navigated to ${finalUrl}, which failed to load`, code: 'navigation_error' };
+    }
+    const finalGuard = rejectPrivateOrInvalid(finalUrl);
+    return finalGuard ? { error: `blocked final URL: ${finalGuard.reason}`, code: finalGuard.code } : null;
+  };
+  let finalUrl = page.url();
+  let failure = cannotRead(finalUrl);
+  if (failure) return { failure };
+  let raw;
+  try {
+    raw = await readDom(page);
+  } catch (err) {
+    // The page navigated mid-read. Read the page it landed on, once; a second
+    // navigation fails as a navigation_error, as before. evaluate() waits for
+    // the new document's context, and the hydration wait lets it render.
+    if (!NAVIGATED_DURING_READ_RE.test(String(err?.message))) throw err;
+    await page.waitForTimeout(HYDRATION_WAIT_MS);
+    finalUrl = page.url();
+    failure = cannotRead(finalUrl);
+    if (failure) return { failure };
+    raw = await readDom(page);
+  }
+  let stableMs = 0;
+  for (let waited = HYDRATION_WAIT_MS; waited < RENDER_WAIT_MS && unsettled(raw, stableMs); waited += RENDER_POLL_MS) {
+    await page.waitForTimeout(RENDER_POLL_MS);
+    const nextUrl = page.url();
+    failure = cannotRead(nextUrl);
+    if (failure) return { failure };
+    try {
+      const next = await readDom(page);
+      const same = next.text === raw.text && next.jsonLdDescription === raw.jsonLdDescription;
+      stableMs = same ? stableMs + RENDER_POLL_MS : 0;
+      [raw, finalUrl] = [next, nextUrl];
+    } catch (err) {
+      // Navigating away mid-poll: the next round reads the page it lands on.
+      if (!NAVIGATED_DURING_READ_RE.test(String(err?.message))) throw err;
+    }
+  }
+  // The document read, as it reports itself (readDom). It is another
+  // document than the posting's when the page replaced itself: its URL
+  // differs (a client-side redirect, landing mid-read, during the hydration
+  // wait or before goto() resolved), its time origin does (a reload onto the
+  // same URL after that baseline was read), or it is a reload at all, which
+  // goto()'s own navigation never is (a reload before the baseline). A 204
+  // or download never replaces the page, and pushState()/replaceState()
+  // change none of these. Not caught: a same-URL non-reload navigation
+  // (location.href = location.href) before the baseline, which is judged as
+  // the posting's own page. Without the entry, the page is judged as before.
+  const readDocument = raw.document;
+  const documentStatus = readDocument?.status || (response?.status() ?? 0);
+  const reloaded = typeof postingTimeOrigin === 'number' && typeof readDocument?.timeOrigin === 'number'
+    && readDocument.timeOrigin !== postingTimeOrigin;
+  const loadedAnotherDocument = Boolean(readDocument?.url)
+    && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded || readDocument.type === 'reload');
+  return { raw, finalUrl, postingUrl, documentStatus, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
+}
+
+/** The one Greenhouse job a page embeds in an iframe, or null. */
+function embeddedGreenhouseJob(page) {
+  if (typeof page.frames !== 'function') return null;
+  const jobs = new Set();
+  for (const frame of page.frames()) {
+    let address = '';
+    try { address = frame.url(); } catch { continue; } // detached
+    if (/^https:/i.test(address) && resolveAtsApi(address)?.ats === 'greenhouse') jobs.add(address);
+  }
+  return jobs.size === 1 ? [...jobs][0] : null;
+}
+
+/**
+ * Read one posting's JD through an open page. Shared by this script's jd mode
+ * and lib/read-jd.mjs.
+ *
+ * Text long enough on the first read is taken as it is, unless `settle` asks
+ * for a page that has stopped changing: a JD saved for later has nobody
+ * watching it, so half of one must not pass for all of it.
+ *
+ * @returns {Promise<{ result?: any, failure?: { error: string, code: string, status?: number }, documentUrl?: string }>}
+ */
+export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeout = DEFAULT_TIMEOUT_MS, settle = false } = {}) {
+  let late = settle;
+  const jdText = (raw) => normalizeJd(raw, url, maxChars).text;
+  const floor = Math.min(MIN_JD_TEXT_CHARS, maxChars);
+  const read = await loadAndRead(page, url, {
+    timeout,
+    unsettled: (raw, stableMs) => {
+      if (jdText(raw).length >= floor) return late && stableMs < SETTLED_MS;
+      late = true;
+      if (embeddedGreenhouseJob(page)) return false;
+      // Short, but already saying what it is: closed, or a bot check.
+      return jdFailure(normalizeJd(raw, url, maxChars), maxChars)?.code === 'empty_text';
+    },
+  });
+  if (read.failure) return { failure: read.failure };
+  const { raw, finalUrl, postingUrl, documentStatus, documentUrl, loadedAnotherDocument } = read;
+
+  // A wall served in place of the posting: Cloudflare's, or LinkedIn's
+  // sign-in page, judged by the URL the document read was loaded from.
+  const wall = linkedInWallFailure(url, documentUrl)
+    || challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
+  if (wall) return { failure: wall };
+  const result = normalizeJd(raw, finalUrl, maxChars);
+
+  // The careers page is a frame around the employer's Greenhouse board
+  // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.
+  const embedded = embeddedGreenhouseJob(page);
+  if (embedded) {
+    const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
+    if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };
+    if (job && job.text.length > result.text.length) return { result: { url: finalUrl, title: job.title || result.title, text: job.text }, documentUrl };
+  }
+
+  // Judged whenever the page loaded another document on its own, whether
+  // that landed during the hydration wait or mid-read, and whatever
+  // history.replaceState() did to its URL since.
+  const failure = (loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, documentUrl) : null)
+    || jdFailure(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
+  // The server's own error is the reason, not the rendering.
+  if (failure?.code === 'empty_text' && documentStatus >= 400) {
+    return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl } };
+  }
+  return failure ? { failure } : { result, documentUrl };
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -1771,7 +1980,14 @@ async function main() {
       return;
     }
     if (result) {
-      emitJd(apiResult ?? { url, title: result.title, text: result.text }, maxChars);
+      const emitted = apiResult ?? { url, title: result.title, text: result.text };
+      const failure = jdFailure(emitted, maxChars);
+      if (failure) {
+        console.error(JSON.stringify(failure));
+        process.exitCode = 1;
+        return;
+      }
+      emitJd(emitted);
       return;
     }
   }
@@ -1797,85 +2013,16 @@ async function main() {
       return route.continue();
     });
     const page = await context.newPage();
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
-    // The posting's page: the response goto() returned, after any server
-    // redirects. Not page.url(): a script that redirects before
-    // DOMContentLoaded has already moved the page on when goto() resolves.
-    const postingUrl = response?.url() || page.url();
-    // The posting document's time origin, which every new document resets: so
-    // a page that reloads itself onto the same URL still reads as another
-    // document. Null when it cannot be read; the URL comparison still applies.
-    const postingTimeOrigin = await page.evaluate(() => performance.timeOrigin).catch(() => null);
-    await page.waitForTimeout(HYDRATION_WAIT_MS); // let SPAs hydrate
-
-    // Belt-and-suspenders: never read or emit content from a private final URL.
-    const cannotRead = (finalUrl) => {
-      // A navigation the network refused (DNS, reset, timeout, or a request the
-      // route guard aborted) commits Chromium's own error page. That is a
-      // failed navigation, worth another attempt, not an unsupported URL.
-      if (/^chrome-error:/i.test(finalUrl)) {
-        console.error(JSON.stringify({ error: `navigation error: the page navigated to ${finalUrl}, which failed to load`, code: 'navigation_error' }));
-        process.exitCode = 1;
-        return true;
-      }
-      const finalGuard = rejectPrivateOrInvalid(finalUrl);
-      if (!finalGuard) return false;
-      console.error(JSON.stringify({ error: `blocked final URL: ${finalGuard.reason}`, code: finalGuard.code }));
+    const read = mode === 'listing'
+      ? await loadAndRead(page, url, { timeout })
+      : await readPostingPage(page, url, { maxChars, timeout });
+    if (read.failure) {
+      console.error(JSON.stringify(read.failure));
       process.exitCode = 1;
-      return true;
-    };
-    let finalUrl = page.url();
-    if (cannotRead(finalUrl)) return;
-    let raw;
-    try {
-      raw = await readDom(page);
-    } catch (err) {
-      // The page navigated mid-read. Read the page it landed on, once; a second
-      // navigation fails as a navigation_error, as before. evaluate() waits for
-      // the new document's context, and the hydration wait lets it render.
-      if (!NAVIGATED_DURING_READ_RE.test(String(err?.message))) throw err;
-      await page.waitForTimeout(HYDRATION_WAIT_MS);
-      finalUrl = page.url();
-      if (cannotRead(finalUrl)) return;
-      raw = await readDom(page);
-    }
-    // The document read, as it reports itself (readDom). It is another
-    // document than the posting's when the page replaced itself: its URL
-    // differs (a client-side redirect, landing mid-read, during the hydration
-    // wait or before goto() resolved), its time origin does (a reload onto the
-    // same URL after that baseline was read), or it is a reload at all, which
-    // goto()'s own navigation never is (a reload before the baseline). A 204
-    // or download never replaces the page, and pushState()/replaceState()
-    // change none of these. Not caught: a same-URL non-reload navigation
-    // (location.href = location.href) before the baseline, which is judged as
-    // the posting's own page. Without the entry, the page is judged as before.
-    const readDocument = raw.document;
-    const documentStatus = readDocument?.status || (response?.status() ?? 0);
-    const reloaded = typeof postingTimeOrigin === 'number' && typeof readDocument?.timeOrigin === 'number'
-      && readDocument.timeOrigin !== postingTimeOrigin;
-    const loadedAnotherDocument = Boolean(readDocument?.url)
-      && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded || readDocument.type === 'reload');
-
-    if (mode === 'listing') {
-      process.stdout.write(JSON.stringify(normalizeListing(raw.anchors, finalUrl, max)));
+    } else if (mode === 'listing') {
+      process.stdout.write(JSON.stringify(normalizeListing(read.raw.anchors, read.finalUrl, max)));
     } else {
-      // A wall served in place of the posting: Cloudflare's, or LinkedIn's
-      // sign-in page, judged by the URL the document read was loaded from.
-      const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl })
-        || linkedInWallFailure(url, readDocument?.url || finalUrl);
-      const result = wall ? null : normalizeJd(raw, finalUrl, maxChars);
-      // Judged whenever the page loaded another document on its own, whether
-      // that landed during the hydration wait or mid-read, and whatever
-      // history.replaceState() did to its URL since.
-      const closed = result && loadedAnotherDocument ? landedPageFailure(postingUrl, result, documentStatus, readDocument.url) : null;
-      if (wall || closed) {
-        console.error(JSON.stringify(wall || closed));
-        process.exitCode = 1;
-      } else {
-        // The landed document's status, only for a document the page loaded
-        // on its own: the posting's own page keeps its body-only judgement.
-        emitJd(result, maxChars, loadedAnotherDocument ? documentStatus : 0);
-      }
+      emitJd(read.result);
     }
   } catch (err) {
     console.error(JSON.stringify({ error: `navigation error: ${String(err.message).split('\n')[0]}`, code: 'navigation_error' }));

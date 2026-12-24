@@ -4322,6 +4322,37 @@ function readDedupHistory(eachLine, { attributeKeys = null, fingerprints = false
   return { historyRows, postingAttributes, fingerprintHistory, historyDates: ages ? ages.dates : new Map() };
 }
 
+// Words a listed description needs before it is saved as the JD: aggregators
+// list a teaser, and a teaser saved as the JD would be evaluated as one.
+const MIN_LISTED_JD_WORDS = 150;
+
+/**
+ * portals.yml `save_descriptions: true`: save the full JD a provider already
+ * returned in its list (TikTok, EPAM) to jds/, where the evaluation looks first.
+ * No request. A posting that already has a capture keeps it.
+ */
+async function saveListedDescriptions(offers, date) {
+  const [{ jdHtmlToText }, { findCaptureForUrl }, { saveJd }] = await Promise.all([
+    import('./browser-extract.mjs'), import('./jd-capture.mjs'), import('./prefetch-jds.mjs'),
+  ]);
+  const jdsDir = path.join(DATA_ROOT, 'jds');
+  let saved = 0;
+  for (const offer of offers) {
+    const url = offerPostingUrl(offer);
+    const raw = typeof offer.description === 'string' ? offer.description : '';
+    const text = (/<\/?[a-z][^>]*>/i.test(raw) ? jdHtmlToText(raw) : raw).trim();
+    if (!url || text.split(/\s+/).length < MIN_LISTED_JD_WORDS || /(?:\u2026|\.\.\.)$/.test(text)) continue;
+    try {
+      if (findCaptureForUrl(jdsDir, url)) continue;
+      saveJd(jdsDir, { url, company: offer.company, role: offer.title }, { text }, date);
+      saved++;
+    } catch (err) {
+      console.error(`⚠️  could not save the listed JD of ${url}: ${err.message}`);
+    }
+  }
+  if (saved > 0) process.stderr.write(`scan: saved ${saved} job description(s) the boards already listed to jds/\n`);
+}
+
 /**
  * Read the three dedup sources once and derive every per-run dedup structure
  * from that single read (#2382). A scan run used to parse scan-history.tsv
@@ -6959,6 +6990,7 @@ async function main() {
   if (!dryRun && verifiedOffers.length > 0) {
     pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     await appendToScanHistory(verifiedOffers, date);
+    if (config.save_descriptions === true) await saveListedDescriptions(addedOffers, date);
   }
   // The rest is a duplicate by now, or has no URL the pipeline takes.
   const unsafeOffers = verifiedOffers.filter(offer => !offerPostingUrl(offer));

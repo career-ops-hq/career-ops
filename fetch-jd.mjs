@@ -23,7 +23,8 @@
  * postings, so a caller does not read the same listing in a browser as one JD.
  * Exit 1 with empty stdout and no stderr noise otherwise — a miss is the
  * expected "fall back to the browser path" case, not an error condition, and
- * a visible miss is the whole point: never a fabricated JD.
+ * a visible miss is the whole point: never a fabricated JD. With --browser that
+ * fallback runs here, last, and a miss says why on stderr (lib/read-jd.mjs).
  *
  * Coverage is JD_TEXT_API_ATS (liveness-api.mjs), including company careers
  * pages that carry only a Greenhouse `?gh_jid=`, and canonical/share-link
@@ -37,6 +38,7 @@
  * interactive extractor cannot drift on which ATS is API-fetchable.
  */
 
+import { join } from 'node:path';
 import { fetchJdViaKnownApi } from './browser-extract.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
@@ -44,17 +46,41 @@ import { fetchJdFromPage, markCappedAtsText } from './lib/jd-page-fetch.mjs';
 const TEXT_CAP = 20_000; // a batch report reads the whole JD; no token-budget reason to cap tighter
 const TIMEOUT_MS = 15_000;
 
+// Tier 3, only with --browser: the same reader prefetch-jds.mjs ends with.
+async function readInBrowser(url) {
+  const { loadBrowserRetry, readJdsInBrowser } = await import('./lib/read-jd.mjs');
+  const { snapshotBrowserProcessEnv } = await import('./lib/browser-launch.mjs');
+  const { getDataRoot } = await import('./path-resolver.mjs');
+  const dataRoot = getDataRoot();
+  const log = (line) => console.error(`fetch-jd: ${line}`);
+  let read;
+  await readJdsInBrowser([{ url }], {
+    policy: loadBrowserRetry(process.env.CAREER_OPS_PORTALS || join(dataRoot, 'portals.yml'), log),
+    launchProbe: { projectRoot: dataRoot, processEnv: snapshotBrowserProcessEnv() },
+    textCap: TEXT_CAP,
+    log,
+    onResult: (_job, result) => { read = result; },
+  });
+  if (read.ok) return read;
+  if (read.code === 'closed') return { closed: true, evidence: read.reason };
+  log(`${read.code}: ${read.reason}`);
+  return null;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
-  node fetch-jd.mjs <url> [--page-only] [--visible]
+  node fetch-jd.mjs <url> [--page-only] [--visible] [--browser]
   node fetch-jd.mjs --help
 
 Options:
   --page-only  Skip the ATS API after a caller already tried it
   --visible    After the API and JSON-LD tiers miss, accept the page's visible text
                when it is posting-sized (for callers whose own WebFetch is blocked)
+  --browser    After those tiers miss, read the page in a headless browser. A refusal
+               is waited out and tried again (portals.yml browser_retry), which can
+               take minutes. A miss prints its reason on stderr. Never opens LinkedIn
   --help, -h   Print this usage block and exit`);
     process.exit(0);
   }
@@ -64,23 +90,23 @@ Options:
   // "--page-only" as the URL and `fetch-jd.mjs <url> --pageonyl` fetched with
   // the API path the caller meant to skip — each reported as a plain miss at
   // exit 1, indistinguishable from "the posting is not there".
-  const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--page-only' && arg !== '--visible');
+  const unknown = args.filter((arg) => arg.startsWith('-') && !['--page-only', '--visible', '--browser'].includes(arg));
   if (unknown.length) {
     console.error(`fetch-jd: unknown option(s): ${unknown.join(', ')}`);
-    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible] [--browser]');
     process.exit(1);
   }
   const positional = args.filter((arg) => !arg.startsWith('-'));
   if (positional.length > 1) {
     console.error(`fetch-jd: expected exactly one URL, got ${positional.length} arguments`);
-    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible] [--browser]');
     process.exit(1);
   }
   const url = positional[0];
   const visible = args.includes('--visible');
 
   if (!url) {
-    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible]');
+    console.error('usage: node fetch-jd.mjs <url> [--page-only] [--visible] [--browser]');
     process.exit(1);
   }
 
@@ -88,7 +114,8 @@ Options:
   // template-driven boards no API covers (Phenom, bespoke sites) whose visible
   // HTML carries no JD at all.
   const result = (args.includes('--page-only') ? null : await fetchJdViaKnownApi(url, TEXT_CAP, TIMEOUT_MS))
-    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }));
+    ?? (await fetchJdFromPage(url, TEXT_CAP, TIMEOUT_MS, { visibleFallback: visible }))
+    ?? (args.includes('--browser') ? await readInBrowser(url) : null);
   // No stderr, by design: the caller's browser/WebFetch fallback is the
   // intended next step, and warning on every non-covered host would make the
   // normal path look broken.
