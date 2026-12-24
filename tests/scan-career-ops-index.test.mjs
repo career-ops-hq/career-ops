@@ -103,6 +103,8 @@ const PRELOAD = [
   '  };',
   '  syncBuiltinESMExports();',
   '}',
+  // Someone at a terminal, so the scan can ask its question.
+  "if (process.env.FAKE_TTY) for (const io of [process.stdin, process.stdout, process.stderr]) Object.defineProperty(io, 'isTTY', { value: true });",
   // The state file's lock: the no above says it got there; or another command
   // saves the file just before this scan gets the lock.
   "if (process.env.FAKE_NO_AT_STATE_SAVE === 'no' || process.env.FAKE_AT_STATE_LOCK) {",
@@ -143,7 +145,7 @@ function requestHost(line) {
   try { return new URL(line.split(' ')[1]).hostname; } catch { return ''; }
 }
 
-function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'], pause = 0 }) {
+function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--dry-run', '--json'], down = false, portalsExtra = [], extraCards = [], then = [], files = {}, dirs = [], live = [], extraEnv = {}, keep = false, alone = false, keywords = ['Engineer'], pause = 0, input }) {
   const dir = mkdtempSync(join(tmpdir(), 'co-scan-index-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   mkdirSync(join(dir, 'config'), { recursive: true });
@@ -177,6 +179,7 @@ function runScan({ index, boards = ['job_boards: []'], state = null, args = ['--
     : INDEX;
   const spawn = (argv) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan.mjs'), '--quiet', ...argv], {
     cwd: dir,
+    input,
     encoding: 'utf-8',
     timeout: 60_000,
     env: {
@@ -512,7 +515,7 @@ test('index: with the state file locked by a running process, a no is not report
   };
   const said = runScan({ ...locked, args: ['--index-consent', 'no'] });
   assert.equal(said.result.status, 1, describeSpawn(said.result));
-  assert.match(said.result.stderr, /lock timeout: .*\.career-ops-index\.json\.lock/);
+  assert.match(said.result.stderr, /^Error: your no was not saved, run this again: .*lock timeout: .*\.career-ops-index\.json\.lock/m);
   assert.ok(!said.result.stderr.includes(INDEX_OFF_LINE), said.result.stderr);
   assert.deepEqual(said.savedState, { consent: 'yes' });
   const scan = runScan({ ...locked, index: 'ask', args: ['--json'] });
@@ -520,6 +523,16 @@ test('index: with the state file locked by a running process, a no is not report
   assert.match(scan.result.stderr, /could not save the career-ops index state: .*lock timeout/);
   assert.ok(scan.pipeline.includes(` ${NEW_URL} `), scan.pipeline);
   assert.deepEqual(scan.savedState, { consent: 'yes' });
+  // An answer typed at the question counts for this scan and is not called saved.
+  for (const [input, sent, line] of [['n\n', 0, INDEX_OFF_LINE], ['y\n', 1, INDEX_ON_LINE]]) {
+    const asked = runScan({ ...locked, index: 'ask', state: null, args: [], input, extraEnv: { ...locked.extraEnv, FAKE_TTY: '1' } });
+    assert.equal(asked.result.status, 0, describeSpawn(asked.result));
+    assert.match(asked.result.stderr, new RegExp(`could not save the career-ops index state: .*lock timeout.* Your ${sent ? 'yes' : 'no'} counts for this scan only`));
+    assert.ok(!asked.result.stderr.includes(line), asked.result.stderr);
+    assert.equal(asked.indexRequests.length, sent);
+    assert.ok(asked.pipeline.includes(` ${PORTAL_URL} `), 'the scan went on');
+    assert.equal(asked.savedState, null);
+  }
 });
 
 test('index: the summary says what the Map added and what this scan sent it, also in the JSON receipt', () => {
