@@ -624,6 +624,19 @@ const CALLED_OFF_GERMAN = /\b(?:abgesagt|absagen|verschoben|verschieben)\b/i;
 const NOT_CALLED_OFF_GERMAN = /\bnicht\s+(?:abgesagt|verschoben)\b/gi;
 // "Falls Sie den Termin verschieben möchten, ..." calls nothing off.
 const CALL_OFF_CONDITION = /\b(?:if|unless|in case|falls|wenn|sollten?)\b[^.!?\n]*/gi;
+// "If you already arranged travel, please note that this interview has been
+// cancelled": what follows the condition states the call-off as done. "If you do
+// not confirm, your interview will be cancelled" does not.
+const DEFINITE_CALL_OFF = new RegExp([
+  String.raw`\b(?:has|have|had|was|were)\s+(?:\w+\s+){0,2}?${CALL_OFF_TERM}\b`,
+  String.raw`\b(?:note\s+that|unfortunately)\b[^,]{0,120}?\bis\s+(?:\w+\s+)?${CALL_OFF_TERM}\b`,
+  String.raw`\b(?:wurden?|haben|mussten?)\b[^,]{0,120}?\b(?:abgesagt|absagen|verschoben|verschieben)\b`,
+].join('|'), 'i');
+const withoutCallOffCondition = (condition) => {
+  const comma = condition.indexOf(',');
+  const mainClause = comma === -1 ? '' : condition.slice(comma);
+  return DEFINITE_CALL_OFF.test(mainClause) ? mainClause : ' ';
+};
 // "Rescheduled from 11.01.2027 at 14:00" names the date that no longer holds.
 const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
 
@@ -641,8 +654,9 @@ const RESCHEDULED_FROM_DATE = /\brescheduled\s+from\b[^.!?\n]{0,30}\d/i;
 export function trackerInterviewDate(result, text) {
   const date = extractInterviewDate(text);
   if (date) return date;
-  const body = [NOT_CALLED_OFF, NOT_CALLED_OFF_GERMAN, CALL_OFF_CONDITION]
-    .reduce((rest, pattern) => rest.replace(pattern, ' '), String(text ?? ''));
+  const body = [NOT_CALLED_OFF, NOT_CALLED_OFF_GERMAN]
+    .reduce((rest, pattern) => rest.replace(pattern, ' '), String(text ?? ''))
+    .replace(CALL_OFF_CONDITION, withoutCallOffCondition);
   if ([CALLED_OFF, CALLED_OFF_GERMAN, RESCHEDULED_FROM_DATE].some((pattern) => pattern.test(body))) return null;
   return result.inviteEvidence?.when?.slice(0, 10) || null;
 }

@@ -51,6 +51,16 @@ test('German "nicht abgesagt" and a conditional keep the date', () => {
   assert.equal(dateFor(`${subject}\n\nIhr Vorstellungsgespräch ist am ${dotted} um 14:00 Uhr. Falls Sie den Termin verschieben möchten, melden Sie sich.`), iso);
 });
 
+test('a call-off stated after a conditional clause gives no date', () => {
+  const invitation = `Subject: Invitation to interview\n\nWe would like to invite you to an interview on ${dotted} at 14:00.`;
+  const einladung = `Betreff: Einladung zum Vorstellungsgespräch\n\nIhr Vorstellungsgespräch ist am ${dotted} um 14:00 Uhr.`;
+  assert.equal(dateFor(`${invitation} If you already arranged travel, please note that this interview has been cancelled.`), null);
+  assert.equal(dateFor(`${einladung} Falls Sie schon gebucht haben, der Termin wurde leider abgesagt.`), null);
+  // The call-off that only follows from the condition has not happened.
+  assert.equal(dateFor(`${invitation} If you do not confirm, your interview will be cancelled.`), iso);
+  assert.equal(dateFor(`${invitation} If this time does not suit you, the interview can be rescheduled.`), iso);
+});
+
 test('a date the interview is "rescheduled from" is not written', () => {
   assert.equal(dateFor(`Subject: Invitation to interview\n\nYour interview has been rescheduled from ${dotted} at 14:00. A new date will follow.`), null);
 });
