@@ -68,7 +68,7 @@ import { acquireDirLock, releaseOrWarn } from './lib/dir-lock.mjs';
 // mode preserved) shared by every user-layer writer. A local mirror here
 // drifted — no flush, no mode — so the copy is gone and this imports the one
 // implementation (tests/followup-seed-atomic-write.test.mjs pins that).
-import { makeCliFailWith, writeFileAtomic } from './tracker-utils.mjs';
+import { makeCliFailWith, replaceUserFile, userFileWriteTarget } from './tracker-utils.mjs';
 import { tmpdir } from 'os';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -277,10 +277,27 @@ function resolveFollowupsLockDir(envValue, lockKey) {
   return candidate;
 }
 
+/**
+ * The lock identity for a follow-ups path: the file the write lands on, with a
+ * canonicalized parent. Exported so a test can hold a link and its target up
+ * against each other (#9790 review).
+ *
+ * @param {string} followupsPath
+ * @returns {string}
+ */
+export function followupsLockKey(followupsPath) {
+  const target = userFileWriteTarget(followupsPath);
+  return join(canonicalizeTrackerPath(dirname(target)), basename(target));
+}
+
 function resolveLockDir(explicitLockDir, followupsPath) {
   if (explicitLockDir) return explicitLockDir;
-  // Canonicalize the parent so the key stays stable when the file is first created.
-  const lockPath = join(canonicalizeTrackerPath(dirname(followupsPath)), basename(followupsPath));
+  // Key on the file the write lands on, not the name it arrived under: the
+  // write goes through a symlink's target, so a process holding the link and one
+  // holding the real path must contend for the same lock or the last write drops
+  // the other's pin (#9790 review). The parent is still canonicalized, so the
+  // key does not change when the file is first created.
+  const lockPath = followupsLockKey(followupsPath);
   const lockKey = createHash('sha256').update(lockPath).digest('hex').slice(0, 16);
   return resolveFollowupsLockDir(process.env.CAREER_OPS_FOLLOWUPS_LOCK, lockKey);
 }
@@ -303,28 +320,6 @@ function acquireFollowupsLock(lockDir, followupsPath, options = {}) {
     owner: { followups: followupsPath },
     timeoutError: () => new SeedError('LOCK_TIMEOUT', `Timed out waiting for follow-ups lock at ${lockDir}`),
   });
-}
-
-/**
- * The mode an existing follow-ups file carries, or undefined when it does not
- * exist yet.
- *
- * writeFileAtomic applies a mode only when one is passed, and creates the
- * temp file with the umask default otherwise. Without this, replacing a
- * user's 0600 follow-ups.md with a fresh write would relax it to 0644 under
- * umask 022 and expose the follow-up history to other local users. A file
- * that does not exist yet keeps the umask default, which is right for a new
- * user file.
- *
- * @param {string} filePath
- * @returns {number|undefined}
- */
-function existingMode(filePath) {
-  try {
-    return statSync(filePath).mode & 0o7777;
-  } catch {
-    return undefined;
-  }
 }
 
 function eolOf(content) {
@@ -483,7 +478,7 @@ export async function replaceNextPin(appNum, options = {}) {
       return { changed: false, date: options.date, setDate: current.setDate };
     }
     mkdirSync(dirname(followupsPath), { recursive: true });
-    writeFileAtomic(followupsPath, appendPinLine(existing, appNum, pinText(appNum, options.date, setDate, why)), { mode: existingMode(followupsPath) });
+    replaceUserFile(followupsPath, appendPinLine(existing, appNum, pinText(appNum, options.date, setDate, why)));
     return { changed: true, date: options.date, setDate };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -549,7 +544,7 @@ export async function recordFollowupRedirects(moves, options = {}) {
       added.push(`- moved #${from} → #${to} (${setDate})`);
     }
     if (added.length === 0) return { moved: 0 };
-    writeFileAtomic(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`, { mode: existingMode(followupsPath) });
+    replaceUserFile(followupsPath, `${existing.endsWith('\n') ? existing : `${existing}\n`}${added.join('\n')}\n`);
     return { moved: added.length };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -564,7 +559,7 @@ export async function clearNextPin(appNum, options = {}) {
     const existing = readFileSync(followupsPath, 'utf8');
     const next = withoutPins(existing, appNum);
     if (next === existing) return { cleared: false };
-    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    replaceUserFile(followupsPath, next);
     return { cleared: true };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -635,7 +630,9 @@ export async function retractSeededPin(appNum, options = {}) {
     const content = readFileSync(followupsPath, 'utf8');
     const { pins, next } = plan(content);
     if (!pins.length) return { retracted: false, pins };
-    writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    // follow-ups.md is a user file and may be a symlink; replaceUserFile follows
+    // it and carries the mode, so the write never swaps a link for a file.
+    replaceUserFile(followupsPath, next);
     return { retracted: true, pins, before: pinLines(content, appNum) };
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
@@ -655,7 +652,7 @@ export async function restorePins(appNum, { pins, before }, options = {}) {
     const content = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf8') : null;
     const left = before.filter((line) => !pins.includes(line));
     if (pinLines(content, appNum).join('\n') !== left.join('\n')) return;
-    writeFileAtomic(followupsPath, appendPins(content && withoutPins(content, appNum), before), { mode: existingMode(followupsPath) });
+    replaceUserFile(followupsPath, appendPins(content && withoutPins(content, appNum), before));
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
@@ -727,7 +724,7 @@ export async function seedFollowup(appNum, options = {}) {
     const { content, result } = plan(options.expectRow ?? before.row);
     if (result.seeded) {
       mkdirSync(dirname(followupsPath), { recursive: true });
-      writeFileAtomic(followupsPath, appendPins(content, [result.pin]), { mode: existingMode(followupsPath) });
+      replaceUserFile(followupsPath, appendPins(content, [result.pin]));
     }
     return result;
   } finally {
@@ -831,7 +828,7 @@ export async function seedBackfill(options = {}) {
 
     if (newPins.length > 0) {
       mkdirSync(dirname(followupsPath), { recursive: true });
-      writeFileAtomic(followupsPath, appendPins(existingContent, newPins), { mode: existingMode(followupsPath) });
+      replaceUserFile(followupsPath, appendPins(existingContent, newPins));
     }
 
     return { seeded, skipped };

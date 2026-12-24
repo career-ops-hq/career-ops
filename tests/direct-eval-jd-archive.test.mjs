@@ -164,7 +164,7 @@ test('openrouter-runner archives the pasted JD over a model-written paraphrase',
   const dir = workdir(t);
   // modes/oferta.md, its system prompt, asks the model for this section; a
   // model that restates the posting there must not be what gets archived.
-  const reply = `**Score:** 4.2/5\n\n${BLOCKS}\n\n## Job Description (archived verbatim)\n\nThis is a paraphrase of the posting, not the verbatim text.\n`;
+  const reply = `**Score:** 4.2/5\n\n${BLOCKS}\n\n## Job Description (archived verbatim)\n\nThis is a paraphrase of the posting, not the verbatim text.\n\n${SUMMARY}\n`;
   const stub = writeFetchStub(dir, reply);
   const r = spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, join(ROOT, 'openrouter-runner.mjs'), 'evaluate', JD], {
     cwd: dir, encoding: 'utf-8', timeout: 90_000,
