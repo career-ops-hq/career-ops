@@ -544,18 +544,20 @@ test('a forced replacement killed partway can be finished or removed, and keeps 
   }
 });
 
-test('a file that turned up at a name a killed install had not copied yet is set aside, not deleted', async () => {
+test('a file that turned up at a pack file name after a killed install is set aside, not deleted', async () => {
   const rel = 'templates/demo/cover-letter-template.plain.html';
-  for (const command of ['add', 'remove']) {
+  // A first install, and an upgrade that keeps its file names.
+  for (const [command, force] of [['add', false], ['remove', false], ['add', true], ['remove', true]]) {
     const e = addEnv();
-    killedInstall(e.r, { at: 2, pack: packDir() });
+    if (force) installPack(e.r, { entry: reg(), clone: cloner(() => packDir()) });
+    killedInstall(e.r, { at: 2, pack: packDir(), force });
     writeFileSync(join(e.r, rel), 'mine');
     writeFileSync(join(e.r, `${rel}.bak`), 'an older backup');
     assert.throws(() => removePack(e.r, 'demo'), /modified since install/);
     assert.equal(await runCommand(e.r, command, ['demo', '--force'], { clone: e.clone, log: e.log }), 0, e.out.join('\n'));
     assert.equal(readFileSync(join(e.r, `${rel}.bak`), 'utf-8'), 'an older backup');
     assert.equal(readFileSync(join(e.r, `${rel}.bak.1`), 'utf-8'), 'mine');
-    assert.match(e.out.join('\n'), /cover-letter-template\.plain\.html\.bak\.1/);
+    assert.match(e.out.join('\n'), command === 'add' ? /plain\.html\.bak\.1$/ : /plain\.html\.bak\.1; move it out of templates\/demo\/ before you add the pack again$/);
     if (command === 'add') assert.deepEqual(installedPacks(e.r)[0].modified, []);
     else assert.deepEqual(installedPacks(e.r), []);
   }
