@@ -13,6 +13,7 @@ import { acquireDirLock } from "@/lib/core/dir-lock.mjs";
 import { canonicalizeStatus } from "@/lib/core/states";
 import { getProfilePath } from "@/lib/core/profile-path.mjs";
 import { resolveTrackerPath } from "@/lib/core/tracker-files.mjs";
+import { parseApplications } from "@/lib/tracker-table.mjs";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { isRealISODate, localISODate } from "@/lib/followups";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
@@ -182,30 +183,31 @@ type TrackerRow = {
 
 const loadTrackerParse = () => import(/* webpackIgnore: true */ pathToFileURL(rootScript("tracker-parse")).href);
 
-/** The rows as set-status reads them, so that it can tell whether one has changed since. */
 async function readTrackerRows(root: string): Promise<TrackerRow[]> {
-  const { resolveColumns, parseTrackerRow, splitTrackerCells, trackerRowIdentity } = await loadTrackerParse();
+  const { resolveColumns, parseTrackerRow, trackerRowIdentity } = await loadTrackerParse();
   const trackerPath = resolveTrackerPath(root);
   const content = fs.existsSync(trackerPath) ? fs.readFileSync(trackerPath, "utf8") : "";
+  // Hashed as set-status reads the rows, from the same content as the rows below.
+  // Where it finds no row, or two with one number, it refuses the write itself.
   const lines = content.split("\n");
   const options = { allowTabs: true, allowIndentation: true };
   const columns = resolveColumns(lines, options);
-  // The parser reads "12 (old)" or a date in another table as a number. No kit
-  // is saved to such a row, and it must not make the kit's own row ambiguous.
-  const numbered = (row: any) => splitTrackerCells(row.raw)
-    .some((cell: string) => /^\d+$/.test(cell.trim()) && Number(cell) === row.num);
-  return lines
-    .map((line) => parseTrackerRow(line, columns, options))
-    .filter((row) => row && numbered(row))
-    .map((row: any) => ({
-      number: row.num,
-      company: row.company,
-      role: row.role,
-      status: row.status,
-      report: row.report,
-      notes: row.notes,
-      identity: trackerRowIdentity(row),
-    }));
+  const identities = new Map<number, string>();
+  for (const line of lines) {
+    const row = parseTrackerRow(line, columns, options);
+    if (row) identities.set(row.num, trackerRowIdentity(row));
+  }
+  return parseApplications(content, root, codeRoot)
+    .map((row) => ({
+      number: Number.parseInt(row.n, 10),
+      company: row.company || "",
+      role: row.role || "",
+      status: row.status || "",
+      report: row.report || "",
+      notes: row.notes || "",
+      identity: identities.get(Number.parseInt(row.n, 10)) ?? "",
+    }))
+    .filter((row) => Number.isFinite(row.number));
 }
 
 // Stages past Applied, and closed ones.

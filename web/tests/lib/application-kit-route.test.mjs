@@ -1195,19 +1195,31 @@ test("a kit saved under a new number keeps the day of its first click", async ()
   });
 });
 
-test("a kit is saved to a row written with tabs or an indent", async () => {
+test("a kit is saved to a row with an indent or a zero-padded number", async () => {
   const kit = { id: "kit-layout", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
   await withInterruptedSave(kit, async ({ additionsDir, trackerPath, reports }) => {
     await rm(additionsDir, { recursive: true });
     const before = await reports();
     const header = await readFile(trackerPath, "utf8");
-    const cells = ["7", "2026-12-01", "Retry Co", "Engineer", "4/5", "Evaluated", "❌", "—", "Mine"];
-    for (const row of [`|${cells.join("\t")}`, `  | ${cells.join(" | ")} |`]) {
+    const cells = "2026-12-01 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Mine |";
+    for (const row of [`  | 7 | ${cells}`, `| 007 | ${cells}`]) {
       await writeFile(trackerPath, `${header}${row}\n`);
       assert.equal((await syncKitToTracker({ ...kit })).rowNum, 7, row);
       assert.match(await readFile(trackerPath, "utf8"), /Applied.*Mine; Application kit: kit-layout/, row);
       assert.deepEqual(await reports(), before, row);
     }
+  });
+});
+
+test("a save stops at a row whose note has a pipe left of the status", async () => {
+  const kit = { id: "kit-pipe", company: "Retry Co", role: "Engineer", appliedAt: "2026-12-14", matchScore: 4 };
+  await withInterruptedSave(kit, async ({ additionsDir, trackerPath }) => {
+    await rm(additionsDir, { recursive: true });
+    // The pipe moves the cells after it, so the status would land on the score.
+    const tracker = "| # | Date | Company | Role | Notes | Score | Status | PDF | Report |\n|---|---|---|---|---|---|---|---|---|\n| 7 | 2026-12-01 | Retry Co | Engineer | a|b | 4/5 | Evaluated | ❌ | — |\n";
+    await writeFile(trackerPath, tracker);
+    await assert.rejects(syncKitToTracker({ ...kit }), /Status update failed for row #7/);
+    assert.equal(await readFile(trackerPath, "utf8"), tracker);
   });
 });
 
@@ -1219,6 +1231,7 @@ test("a row without a plain number does not make a kit's row ambiguous", async (
     const row = "| 7 | 2026-12-01 | Retry Co | Engineer | 4/5 | Evaluated | ❌ | — | Mine |";
     for (const other of [
       "| 12 (old) | 2026-11-01 | Retry Co | Engineer | 4/5 | Rejected | ❌ | — | Older |",
+      "| 12 (old) | 2026-11-01 | Retry Co | Engineer | 4/5 | Rejected | ❌ | — | 12 |",
       "\n## Interviews\n\n| Day | Time | Company | Role | Round | Who | How | Link | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 2026-12-05 | 10:00 | Retry Co | Engineer | 1 | Sam | video | — | prep |",
     ]) {
       await writeFile(trackerPath, `${header}${row}\n${other}\n`);
