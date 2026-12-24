@@ -1776,8 +1776,8 @@ rejects it and writes nothing. A live run takes the pipeline lock, logs each
 removed row to `data/discard.log` (`{ISO8601}\t{url}\trefilter: {reason}`,
 the format `modes/pipeline.md` describes; `node discard-analytics.mjs` reads
 it) and saves the old file as `pipeline.md.pre-reconcile.bak`. If the log
-cannot be written, nothing is changed. A second run with the same rules
-changes nothing.
+cannot be written, `pipeline.md` is not changed. If the backup cannot be made,
+no row is logged or removed. A second run with the same rules changes nothing.
 
 ---
 

@@ -395,19 +395,28 @@ function reconcile() {
     return;
   }
 
-  // The audit line comes first: a row is never dropped without it.
-  if (refiltered.length) {
-    const at = new Date().toISOString();
+  const appendDiscardLog = (text) => {
     try {
       mkdirSync(dirname(DISCARD_LOG), { recursive: true });
-      appendFileSync(DISCARD_LOG, refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''), 'utf-8');
+      appendFileSync(DISCARD_LOG, text, 'utf-8');
+      return true;
     } catch (err) {
-      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). Nothing was changed.`);
+      console.error(`❌ could not write ${DISCARD_LOG} (${err.message}). pipeline.md was not changed.`);
       process.exitCode = 1;
-      return;
+      return false;
     }
-  }
+  };
+  // Appending nothing checks that the log is writable before the backup
+  // replaces the last one.
+  if (refiltered.length && !appendDiscardLog('')) return;
+  // The backup comes before the audit line: a failed backup must not leave rows
+  // logged as removed that are still pending.
   copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
+  // The audit line comes before the rewrite: a row is never dropped without it.
+  if (refiltered.length) {
+    const at = new Date().toISOString();
+    if (!appendDiscardLog(refiltered.map(r => discardLogLine(at, r.url, `refilter: ${r.reason}`)).join(''))) return;
+  }
   writeFileAtomic(PIPELINE_FILE, newContent);
   console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
   if (refiltered.length) console.log(`🗒️  ${refiltered.length} removal${refiltered.length === 1 ? '' : 's'} logged to ${DISCARD_LOG}`);
