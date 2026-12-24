@@ -12,7 +12,7 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan({ browser, refusedInBrowser = [] }) {
+function scan({ browser, refusedInBrowser = [], failsOnce = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-browser-refused-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -29,6 +29,7 @@ function scan({ browser, refusedInBrowser = [] }) {
 import { appendFileSync } from 'node:fs';
 const log = (line) => appendFileSync(new URL('./browser.log', import.meta.url), line + '\\n');
 const refused = ${JSON.stringify(refusedInBrowser)};
+const failsOnce = ${JSON.stringify(failsOnce)};
 let url = 'about:blank';
 const page = {
   url: () => url,
@@ -36,6 +37,9 @@ const page = {
   evaluate: async (_fn, req) => {
     const name = new URL(req.url).hostname.split('.')[0];
     log('request ' + name);
+    const failure = failsOnce[name];
+    delete failsOnce[name];
+    if (failure) return failure;
     if (refused.includes(name)) return { status: 429, ok: false, retryAfter: null, cfMitigated: 'challenge', body: '' };
     return { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: JSON.stringify({ total: 1, jobPostings: [
       { title: 'Platform Engineer', externalPath: '/job/Pune/Platform-Engineer_R-1', locationsText: 'Pune', postedOn: 'Posted Today', bulletFields: ['R-1'] }] }) };
@@ -87,4 +91,14 @@ test('a board refused in the browser too gets its retry, and the other one is st
   assert.match(r.pipeline, /beta\.wd5\.myworkdayjobs\.com/);
   assert.doesNotMatch(r.pipeline, /alpha\.wd5/);
   assert.match(r.out, /alpha/);
+});
+
+test('a server error or a timeout in the browser gets the retry too; a 404 does not', () => {
+  const http = (status) => ({ status, ok: false, retryAfter: null, cfMitigated: null, body: '' });
+  const r = scan({ browser: true, failsOnce: { alpha: http(503), beta: { failed: 'signal is aborted', timedOut: true } } });
+  assert.match(r.pipeline, /alpha\.wd5/, r.browser.join('\n') + r.out);
+  assert.match(r.pipeline, /beta\.wd5/, r.browser.join('\n') + r.out);
+  const gone = scan({ browser: true, failsOnce: { alpha: http(404) } });
+  assert.equal(gone.browser.filter((l) => l === 'request alpha').length, 1, gone.browser.join('\n') + gone.out);
+  assert.match(gone.pipeline, /beta\.wd5/);
 });

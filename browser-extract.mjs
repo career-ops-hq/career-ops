@@ -1827,7 +1827,8 @@ async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled 
     raw = await readDom(page);
   }
   let stableMs = 0;
-  for (let waited = HYDRATION_WAIT_MS; waited < RENDER_WAIT_MS && unsettled(raw, stableMs); waited += RENDER_POLL_MS) {
+  let interrupted = false;
+  for (let waited = HYDRATION_WAIT_MS; waited < RENDER_WAIT_MS && (interrupted || unsettled(raw, stableMs)); waited += RENDER_POLL_MS) {
     await page.waitForTimeout(RENDER_POLL_MS);
     const nextUrl = page.url();
     failure = cannotRead(nextUrl);
@@ -1837,10 +1838,22 @@ async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled 
       const same = next.text === raw.text && next.jsonLdDescription === raw.jsonLdDescription;
       stableMs = same ? stableMs + RENDER_POLL_MS : 0;
       [raw, finalUrl] = [next, nextUrl];
+      interrupted = false;
     } catch (err) {
       // Navigating away mid-poll: the next round reads the page it lands on.
       if (!NAVIGATED_DURING_READ_RE.test(String(err?.message))) throw err;
+      interrupted = true;
+      stableMs = 0;
     }
+  }
+  if (interrupted) {
+    // No round was left to read the page it landed on, and `raw` is the page it
+    // left. Read the new one, once; another navigation fails as above.
+    await page.waitForTimeout(HYDRATION_WAIT_MS);
+    finalUrl = page.url();
+    failure = cannotRead(finalUrl);
+    if (failure) return { failure };
+    raw = await readDom(page);
   }
   // The document read, as it reports itself (readDom). It is another
   // document than the posting's when the page replaced itself: its URL
@@ -1913,7 +1926,11 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   if (embedded) {
     const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };
-    if (job && job.text.length > result.text.length) return { result: { url: finalUrl, title: job.title || result.title, text: job.text }, documentUrl };
+    if (job && job.text.length > result.text.length) {
+      const framed = { url: finalUrl, title: job.title || result.title, text: job.text };
+      const short = jdFailure(framed, maxChars);
+      return short ? { failure: short } : { result: framed, documentUrl };
+    }
   }
 
   // Judged whenever the page loaded another document on its own, whether
@@ -1925,7 +1942,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   if (failure?.code === 'empty_text' && documentStatus >= 400) {
     return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl } };
   }
-  return failure ? { failure } : { result, documentUrl };
+  return failure ? { failure } : { result, documentUrl, documentStatus };
 }
 
 async function main() {

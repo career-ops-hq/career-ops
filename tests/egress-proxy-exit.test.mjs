@@ -24,7 +24,7 @@ test('a tunnel whose site never hangs up does not keep the process alive', async
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
   const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
-  const [code, signal] = await new Promise((done) => child.on('exit', (...result) => done(result)));
+  const [code, signal] = await new Promise((done) => child.on('close', (...result) => done(result)));
   clearTimeout(timer);
   sockets.forEach((socket) => socket.destroy());
   site.close();

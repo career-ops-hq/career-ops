@@ -118,3 +118,51 @@ test('a landing page that leaves the site sends nothing', async () => {
   await assert.rejects(session(fake).fetchJson(API), (err) => err.code === 'left_origin');
   assert.equal(fake.seen.requests.length, 0);
 });
+
+test('a browser whose page cannot be set up is closed, and the next read starts a new one', async () => {
+  const seen = { launched: 0, closed: 0 };
+  const good = fakeChromium();
+  const s = createBrowserSession({ paceMs: 0, loadChromium: async () => {
+    seen.launched++;
+    if (seen.launched > 1) return good.loadChromium();
+    return { launch: async () => ({ newContext: async () => { throw new Error('context failed'); }, close: async () => { seen.closed++; } }) };
+  } });
+  await assert.rejects(s.fetchJson(API), /context failed/);
+  assert.equal(seen.closed, 1);
+  assert.equal(s.started, true, 'Chromium itself did start');
+  assert.deepEqual(await s.fetchJson(API), {});
+});
+
+/** A session whose in-page function really runs, against a stubbed fetch. */
+async function inPage(response, opts) {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, { signal }) => response(signal);
+  let url = 'about:blank';
+  const page = { url: () => url, goto: async (target) => { url = target; }, evaluate: (fn, request) => fn(request) };
+  try {
+    return await createBrowserSession({ paceMs: 0, loadChromium: async () => ({ launch: async () => ({ newContext: async () => ({ newPage: async () => page }), close: async () => {} }) }) }).fetchText(API, opts);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+/** An endless body that counts what was pulled from it. */
+const endless = (pulled) => new ReadableStream({ pull(c) { pulled.bytes += 1000; c.enqueue(new Uint8Array(1000).fill(97)); }, cancel() { pulled.cancelled = true; } });
+
+test('the body is read whole under the limit and dropped as soon as it passes it', async () => {
+  assert.equal(await inPage(() => new Response('caf\u00e9')), 'caf\u00e9');
+  assert.equal(await inPage(() => new Response(null, { status: 204 })), '');
+  const pulled = { bytes: 0 };
+  await assert.rejects(inPage(() => new Response(endless(pulled)), { maxBytes: 5000 }), (err) => err.code === 'response_too_large');
+  assert.equal(pulled.cancelled, true);
+  assert.ok(pulled.bytes < 10_000, `${pulled.bytes} bytes read`);
+  const error = { bytes: 0 };
+  await assert.rejects(inPage(() => new Response(endless(error), { status: 503 })), (err) => err.status === 503 && err.body.length > 0);
+  assert.equal(error.cancelled, true);
+});
+
+test('a 429 whose body never arrives still reads as rate-limited, with Retry-After', async () => {
+  const stalled = (signal) => new Response(new ReadableStream({ start(c) { signal.addEventListener('abort', () => c.error(new Error('aborted'))); } }), { status: 429, headers: { 'retry-after': '45' } });
+  const statuses = [];
+  await assert.rejects(inPage(stalled, { timeoutMs: 20, onResponse: (r) => statuses.push(r.status) }), (err) => err.status === 429 && err.retryAfter === '45' && isRateLimitedError(err));
+  assert.deepEqual(statuses, [429]);
+});

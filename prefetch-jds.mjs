@@ -14,8 +14,9 @@
  * captures are the ones `node capture-jd.mjs --find <url>` returns.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { atomicWrite, captureBody, captureName, deriveLabels, today } from './capture-jd.mjs';
 import { findCaptureForUrl } from './jd-capture.mjs';
 import { snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
@@ -62,18 +63,57 @@ export function saveJd(jdsDir, job, { title = '', text }, date = today()) {
   return name;
 }
 
-export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DEFAULT_LIMIT, browser = true, log = () => {}, browserOptions = {} }) {
+// When each pending posting was last tried without success, keyed by a hash of
+// its URL (a query string can carry a token). Only the order of the next run
+// depends on it, so a missing or broken file costs nothing.
+const attemptsPath = (dataRoot) => join(dataRoot, 'data', 'cache', 'prefetch-jds.json');
+const urlKey = (url) => createHash('sha256').update(url).digest('hex').slice(0, 16);
+function loadAttempts(dataRoot) {
+  try {
+    const parsed = JSON.parse(readFileSync(attemptsPath(dataRoot), 'utf-8'));
+    return new Map(Object.entries(parsed).filter(([, at]) => Number.isFinite(at)));
+  } catch {
+    return new Map();
+  }
+}
+
+export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DEFAULT_LIMIT, browser = true, log = () => {}, browserOptions = {}, clock = Date.now }) {
   const jdsDir = join(dataRoot, 'jds');
   const { jobs, saved: already } = pendingWithoutCapture(existsSync(pipelinePath) ? readFileSync(pipelinePath, 'utf-8') : '', jdsDir);
-  const batch = jobs.slice(0, limit);
+  // Never-tried postings first, then the ones tried longest ago: postings that
+  // keep failing must not fill every run and hide the rest.
+  const attempts = loadAttempts(dataRoot);
+  const triedAt = (job) => attempts.get(urlKey(job.url)) ?? 0;
+  const batch = [...jobs].sort((a, b) => triedAt(a) - triedAt(b)).slice(0, limit);
+  const startedAt = clock();
+  const pendingKeys = new Set(jobs.map((job) => urlKey(job.url)));
+  const noteFailure = (url) => {
+    attempts.set(urlKey(url), startedAt);
+    try {
+      mkdirSync(dirname(attemptsPath(dataRoot)), { recursive: true });
+      atomicWrite(attemptsPath(dataRoot), `${JSON.stringify(Object.fromEntries([...attempts].filter(([key]) => pendingKeys.has(key))))}\n`, { followSymlinks: false });
+    } catch { /* the next run only keeps the file order */ }
+  };
   const saved = [];
   const failed = [];
   const settle = (pass) => (job, read) => {
     if (read.ok) {
-      saved.push({ url: job.url, file: saveJd(jdsDir, job, read), pass, method: read.method, chars: read.text.length });
+      let file;
+      try {
+        file = saveJd(jdsDir, job, read);
+      } catch (err) {
+        // One file that cannot be written does not cost the others theirs.
+        const reason = `could not write the JD: ${String(err?.message ?? err).split('\n')[0]}`;
+        failed.push({ url: job.url, code: 'save_failed', reason });
+        noteFailure(job.url);
+        log(`  not saved ${job.company || '?'} | ${job.role || '?'} (${reason.slice(0, 160)})`);
+        return;
+      }
+      saved.push({ url: job.url, file, pass, method: read.method, chars: read.text.length });
       log(`  saved   ${job.company || '?'} | ${job.role || '?'} (${read.method}, ${read.text.length} chars)`);
     } else {
       failed.push({ url: job.url, code: read.code, reason: read.reason });
+      noteFailure(job.url);
       log(`  not read ${job.company || '?'} | ${job.role || '?'} (${read.code}: ${read.reason.slice(0, 160)})`);
     }
   };

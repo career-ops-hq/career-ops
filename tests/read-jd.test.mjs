@@ -2,7 +2,7 @@
 // one for what pass 1 missed. fetch, DNS and the browser are stubbed.
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -62,6 +62,7 @@ function fakeBrowser(sites) {
     evaluate: async (fn, request) => {
       if (request) return { retryAfter: null, cfMitigated: null, ...current.api };
       if (String(fn).length < 60) return 1000; // performance.timeOrigin
+      if (current.navigatesAt !== undefined && clock >= current.navigatesAt && clock <= 10_000) throw new Error('Execution context was destroyed, most likely because of a navigation');
       const text = (current.at ?? []).filter(([ms]) => ms <= clock).at(-1)?.[1] ?? '';
       return { title: 'Engineer', text, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: text, pageTitle: current.title ?? 'Engineer', document: { url, status: current.status ?? 200, type: 'navigate', timeOrigin: 1000 } };
     },
@@ -146,6 +147,9 @@ test('a partial JobPosting gets the sections the page shows; a complete one is u
   const partial = await readJdPlain('https://careers.alpha.example/partial');
   assert.match(partial.text, /What you'll do day-to-day\nYou will own the core services/);
   assert.doesNotMatch(partial.text, /Analyst in London|\nHome/);
+  const complete = await readJdPlain('https://careers.alpha.example/complete');
+  const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+  assert.equal(oneLine(complete.text), oneLine(`# Engineer ${JD}`), 'nothing from the related job is added');
   const { withMissingSections } = await import('../lib/jd-page-fetch.mjs');
   assert.equal(withMissingSections(intro, `<main><p>${intro}</p></main>`), intro);
   assert.equal(withMissingSections(intro, '<main><h2>Requirements</h2><p>unrelated</p></main>'), intro, 'no overlap, nothing added');
@@ -158,6 +162,12 @@ test('a client-rendered page is read once its text has arrived and stopped growi
   const { results } = await inBrowser([A], { alpha: () => ({ at: [[0, ''], [3500, half], [5500, JD]] }) });
   assert.equal(results[A].ok, true);
   assert.ok(results[A].text.length > half.length + 100, 'the half-rendered page is not taken for the JD');
+});
+
+test('a page that navigates away on the last poll is read where it lands, not as it was', async () => {
+  const growing = Array.from({ length: 20 }, (_, i) => [i * 500, JD.slice(0, 400 + i * 20)]);
+  const { results } = await inBrowser([A], { alpha: () => ({ at: [...growing, [10_500, 'This job is no longer available']], navigatesAt: 10_000 }) });
+  assert.equal(results[A].code, 'closed', JSON.stringify(results[A]));
 });
 
 test('429 first, then a client-rendered JD: read on the retry', async () => {
@@ -192,6 +202,14 @@ test('a server error is http_error, a page that never fills is empty_text', asyn
   assert.equal(results[C].code, 'empty_text');
 });
 
+test('a long error page is not taken for the JD, and the posting is tried again', async () => {
+  const maintenance = 'We are improving our careers site and will be back shortly, thank you for waiting. '.repeat(12);
+  const { results, seen } = await inBrowser([A, C], { 100001: (n) => (n === 1 ? { status: 503, at: [[0, maintenance]] } : readable()), 100003: () => ({ status: 503, at: [[0, maintenance]] }) });
+  assert.equal(results[A].ok, true);
+  assert.equal(results[C].code, 'http_error');
+  assert.equal(seen.visits.filter((v) => v === C).length, 4);
+});
+
 test('a 404 page is not tried again', async () => {
   const { results, seen } = await inBrowser([A], { alpha: () => ({ status: 404, at: [[0, 'Oops']] }) });
   assert.equal(results[A].code, 'http_error');
@@ -204,6 +222,14 @@ test('a JD inside a Greenhouse iframe is read from Greenhouse', async () => {
   assert.equal(results[C].ok, true, JSON.stringify(results[C]));
   assert.equal(results[C].title, 'Quant Engineer');
   assert.equal(calls.length, 1);
+});
+
+test('a Greenhouse iframe with almost no text is not a JD', async () => {
+  stubFetch({ 'boards-api.greenhouse.io/v1/boards/acme/jobs/123': () => new Response(JSON.stringify({ id: 123, title: 'Engineer', content: '<p>Build it.</p>', absolute_url: C, location: { name: 'New York' } }), { status: 200 }) });
+  const { readPostingPage } = await import('../browser-extract.mjs');
+  const { session } = fakeBrowser({ gamma: () => ({ at: [[0, 'Apply below']], frames: ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) });
+  const read = await session.withPage(C, (page) => readPostingPage(page, C));
+  assert.equal(read.failure?.code, 'empty_text', JSON.stringify(read));
 });
 
 test('a refused Workday posting is read from its API inside the browser', async () => {
@@ -287,4 +313,45 @@ test('prefetch: no browser when everything was read, with --no-browser, and past
   const limited = await runPrefetch(rows, { routes: { site: () => html(posting(JD)) }, limit: 2 });
   assert.equal(limited.first.saved.length, 2);
   assert.equal(limited.first.left, 1);
+});
+
+test('prefetch: postings that keep failing do not hold up the ones behind them', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-order-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n${[1, 2, 3, 4].map((n) => `- [ ] ${site(n)} | Company ${n} | Engineer`).join('\n')}\n`);
+    stubFetch({ site4: () => html(posting(JD)), site: () => html(SHELL) });
+    const run = async (at) => {
+      const r = await prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browser: false, limit: 2, clock: () => at });
+      return [...r.saved, ...r.failed].map((f) => f.url).sort();
+    };
+    assert.deepEqual(await run(1), [site(1), site(2)]);
+    assert.deepEqual(await run(2), [site(3), site(4)]);
+    assert.deepEqual(await run(3), [site(1), site(2)], 'the failed ones come round again, oldest first');
+    assert.doesNotMatch(readFileSync(join(dataRoot, 'data', 'cache', 'prefetch-jds.json'), 'utf-8'), /example/);
+    writeFileSync(join(dataRoot, 'data', 'cache', 'prefetch-jds.json'), 'broken');
+    assert.deepEqual(await run(4), [site(1), site(2)]);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('prefetch: a JD that cannot be written is reported, and the others are still saved', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-write-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n${[1, 2].map((n) => `- [ ] ${site(n)} | Company ${n} | Engineer`).join('\n')}\n`);
+    // A folder where the first posting's file goes makes that one write fail.
+    const { captureName, today } = await import('../capture-jd.mjs');
+    mkdirSync(join(dataRoot, 'jds', captureName({ company: 'Company 1', role: 'Engineer', url: site(1), date: today() })), { recursive: true });
+    stubFetch({ site: () => html(posting(JD)) });
+    const r = await prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browser: false });
+    assert.deepEqual(r.failed.map((f) => [f.url, f.code]), [[site(1), 'save_failed']]);
+    assert.deepEqual(r.saved.map((f) => f.url), [site(2)]);
+    assert.ok(existsSync(join(dataRoot, 'jds', r.saved[0].file)));
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
 });

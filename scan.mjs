@@ -60,7 +60,7 @@ import { loadYaml } from './lib/yaml-document.mjs';
 import { makeHttpCtx } from './providers/_http.mjs';
 import { enrichUndatedPosting } from './lib/enrich-undated-posting.mjs';
 import { configureHostPacing, hostPacingStats } from './providers/_host-pacing.mjs';
-import { isRateLimitedError, rateLimitedItem, resolveBrowserRetry, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
+import { isRateLimitedError, isRetryableInBrowser, rateLimitedItem, resolveBrowserRetry, resolveRateLimitRetry, retryRateLimitedBoards } from './lib/deferred-board-retry.mjs';
 import { formatHttpCacheWindow, httpCacheStats, resolveHttpCacheTtlMs, withHttpCache } from './providers/_http-cache.mjs';
 import { buildTrustValidator } from './providers/_trust-validator.mjs';
 import { loadProviders, resolveProvider } from './providers/_registry.mjs';
@@ -6309,7 +6309,14 @@ async function main() {
       // Keyed by target, not name: two portals.yml entries may share a name,
       // and one recovering must not erase the other's failure.
       failedBoards.set(company._targetId, { name: company.name, reason: err.message, kind: entry.kind });
-      if (retryable && rateLimited && (rateLimitRetry.rounds > 0 || browserReadable(company))) {
+      if (browserSession) {
+        // The browser pass counts its own tries (browser_retry), and
+        // retriedTargets already holds every board in it. A Chromium that did
+        // not start is a setup problem no wait changes.
+        if (retryable && browserSession.started && isRetryableInBrowser(err)) {
+          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
+        }
+      } else if (retryable && rateLimited && (rateLimitRetry.rounds > 0 || browserReadable(company))) {
         rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
       } else if (retryable && TRANSIENT_KINDS.has(entry.kind) && !retriedTargets.has(company)) {
         transientFailures.push({ company, entry });
