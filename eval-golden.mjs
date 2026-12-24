@@ -130,8 +130,16 @@ const QUOTED_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`/gi;
 // Reasoning runs to a closing tag on a line of its own, which is how openai-eval writes it. Without
 // one it runs to the first closing tag, and without any to the end.
 const THINK_RE = /^[ \t]*<think(?:ing)?>(?:(?:(?!^[ \t]*<think)[\s\S])*?^[ \t]*<\/think(?:ing)?>[ \t]*$|[\s\S]*?<\/think(?:ing)?>|[\s\S]*)/gim;
-// A closing tag left after that, unless a sentence mentions it: "Some models end with </think> here."
-const THINK_CLOSE_RE = /<\/think(?:ing)?>(?<!\S[ \t]<\/think(?:ing)?>(?=[ \t]+\S|[.,;:!?)]))/gi;
+// A closing tag left after that ends the reasoning a chat template opened, unless a sentence
+// mentions it: "Some models end with </think> here."
+const THINK_CLOSE_RE = /<\/think(?:ing)?>/gi;
+const isMentioned = (text, start, end) => /[\p{L}\p{N},][ \t]$/u.test(text.slice(Math.max(0, start - 3), start))
+  && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(text.slice(end, end + 20));
+// A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})[^`\n]*\n(?:(?![ \t]*\1)[^\n]*\n)*[ \t]*\1[ \t]*$/gm;
+const withoutShownTags = (text) => text
+  .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? '' : code))
+  .replace(QUOTED_TAG_RE, '');
 
 /**
  * Find the summary block of the model's answer in a run's output.
@@ -147,8 +155,9 @@ const THINK_CLOSE_RE = /<\/think(?:ing)?>(?<!\S[ \t]<\/think(?:ing)?>(?=[ \t]+\S
  * @returns {string} The block with its markers, or '' when the answer has none.
  */
 function answerBlock(text) {
-  const answer = text.replace(QUOTED_TAG_RE, '').replace(THINK_RE, '').split(THINK_CLOSE_RE).at(-1);
-  return SUMMARY_BLOCK_RE.exec(answer)?.[0] ?? '';
+  const kept = withoutShownTags(text).replace(THINK_RE, '');
+  const last = [...kept.matchAll(THINK_CLOSE_RE)].findLast((m) => !isMentioned(kept, m.index, m.index + m[0].length));
+  return SUMMARY_BLOCK_RE.exec(last ? kept.slice(last.index + last[0].length) : kept)?.[0] ?? '';
 }
 
 /**

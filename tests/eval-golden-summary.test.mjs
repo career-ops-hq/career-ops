@@ -65,6 +65,7 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['a closing tag the answer mentions', `${RIGHT}\n\nSome models end with </think> here.`, `Draft:\n${WRONG}`],
     ['the same, without reasoning', `${RIGHT}\n\nSome models end with </think> here.`],
     ['more reasoning after the answer, with a tag in it', `<think>\nHm.\n</think>\n\n${RIGHT}\n\n<think>\nI end with </think>.\n${WRONG}\n</think>`],
+    ['a tag shown in a code block after the answer', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\nThe template:\n\`\`\`xml\n</think>\n\`\`\``],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
   const { status, out } = grade(replies);
@@ -81,6 +82,7 @@ test('a draft in the reasoning is not the verdict', () => {
     ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
     ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
     ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
+    ['the same, with its closing tag between two sentences', `${RIGHT}\nDone. </think> The role is a good match.`],
   ]);
   assert.doesNotMatch(out, /✅ case-|\(match\)/, out);
   assert.match(out, /archetype agreement : 0%/, out);
