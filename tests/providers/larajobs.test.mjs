@@ -139,6 +139,11 @@ try {
     ad({ title: 'Kept' }),
   ]));
   check(mixed.length === 1 && mixed[0].title === 'Kept', 'skips rows with no title, employer or HTTPS link on larajobs.com', mixed);
+  check(mixed.truncated?.reason === 'unreadable-rows' && mixed.truncated.fetched === 1 && mixed.truncated.total === 7,
+    'a list with skipped rows is marked partial, counting the ads read', mixed.truncated);
+  const mixedAndPaged = parseLarajobsPage(homePage([ad({ company: null }), ad()], { total: 9 }));
+  check(mixedAndPaged.truncated?.reason === 'unreadable-rows' && mixedAndPaged.truncated.fetched === 1 && mixedAndPaged.truncated.total === 9,
+    'skipped rows on a first page count against the board total', mixedAndPaged.truncated);
 
   // Empty board vs broken page
   check(parseLarajobsPage(homePage([])).length === 0, 'an empty list is an empty board', null);
