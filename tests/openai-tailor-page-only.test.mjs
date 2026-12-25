@@ -48,6 +48,8 @@ const commented = PAGE.replace('\n<html', '\n<!-- CV template -->\n<!-- tailored
 const named = PAGE.replace('<html lang="en">', '<html lang="en" data-note="</html>">')
   .replace('<title>Test Candidate</title>', `<title>Test </html> Candidate</title><meta content='</html>'><style>/* </html> */</style><!-- <body> -->`)
   .replace('<h1>', '<!-- </html> --><h1>');
+// Inside a style only its own end tag ends it, and a comment can hold another "<!--".
+const nested = PAGE.replace('</head>', '<style>h1::after { content: "<style <html><body></html>" }</style><!-- <!-- <body></html> --></head>');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
   ['a fenced page', `\`\`\`html\n${PAGE}\n\`\`\``],
@@ -56,6 +58,9 @@ for (const [name, reply, page = PAGE] of [
   ['comments between the doctype and the page', commented, commented],
   ['a page that names its tags in a comment, an attribute, a style and the title', named, named],
   ['the same, with a sentence in front that leaves a comment and a title open', `I kept the <title> and a <!-- marker.\n${named}`, named],
+  ['a page with the start of a style or a comment inside another one', nested, nested],
+  ['the same, with a sentence in front that names the page and a style', `The <html> has one <style> block.\n${nested}`, nested],
+  ['a page that names <html> in its text', PAGE.replace('Test Candidate</h1>', 'Writes <html> by hand</h1>'), PAGE.replace('Test Candidate</h1>', 'Writes <html> by hand</h1>')],
   ['a sentence in front of the page', `Here is your tailored CV:\n\n${PAGE}`],
   ['a sentence in front of a fenced page', `Here is your tailored CV:\n\n\`\`\`html\n${PAGE}\n\`\`\``],
   ['notes behind a fenced page', `\`\`\`html\n${PAGE}\n\`\`\`\n\n**Changes:** I left out the 2021 gap.`],
@@ -76,6 +81,9 @@ for (const [name, reply] of [
   ['a page whose end is only in a comment', PAGE.replace('</body>\n</html>', '<!-- </body></html> -->')],
   ['a page without a body', '<!DOCTYPE html>\n<html><head><title>CV</title></head></html>'],
   ['two pages', `${PAGE}\n\nA shorter version:\n\n${PAGE}`],
+  ['a page that names </html> in its text', PAGE.replace('Test Candidate</h1>', 'Closes </html> by hand</h1>')],
+  ['a page whose style never ends', PAGE.replace('</head>', '<style>h1 { color: red }</head>')],
+  ['a broken start that leaves a style open', `<!DOCTYPE html>\n<html>\n<head>\n<style>h1 {\nLet me start again.\n${nested}`],
   ['a page inside an unfinished one', PAGE.slice(0, PAGE.indexOf('</body>')) + PAGE],
 ]) {
   test(`saves nothing: ${name}`, () => {

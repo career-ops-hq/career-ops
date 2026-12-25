@@ -439,41 +439,59 @@ try {
 // fence or notes, or refuse. A browser prints text outside the tags as well, so
 // that text would end up in the CV.
 //
-// The page's own text can name these tags as well, so comments, quoted attributes and the elements
-// that hold plain text are stepped over whole. A tag right behind a single backtick is named, not opened.
-const COMMENT = String.raw`<!--(?:(?!<!--|-->)[\s\S])*-->`;
+// A page can name these tags as well, so inside one a browser's rules hold: a comment, a quoted
+// attribute and an element that holds plain text are stepped over whole, and such an element ends at
+// its own end tag. One that is left open takes the rest of the reply with it, so there is no whole page.
+// Outside a page only a page's first tag and its end count. Nor does a tag right behind a single
+// backtick, or a first tag with text behind it: both are named, not opened.
+const NAME_END = String.raw`(?=[\s\/>])`;
 const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
-const PAGE_TAGS = new RegExp('(?<!(?<!`)`)(?:' + [
-  String.raw`(?<open>(?:<!doctype\s+html[^<>]*>(?:\s*${COMMENT})*\s*)?<html(?=[\s>])${ATTRIBUTES}>)`,
-  String.raw`(?<body><body(?=[\s>])${ATTRIBUTES}>)`,
-  String.raw`(?<close><\/html\s*>)`,
-  COMMENT,
-  String.raw`<(?<plain>script|style|textarea|title)(?=[\s>])${ATTRIBUTES}>(?:(?!<\/?\k<plain>[\s>])[\s\S])*<\/\k<plain>\s*>`,
+const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*<)`;
+const LAST_TAG = String.raw`(?<close><\/html\s*>)`;
+const tagPattern = (...tags) => new RegExp(String.raw`(?<!(?<!\x60)\x60)(?:${tags.join('|')})`, 'gi');
+const OUTSIDE_PAGE = tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|-->)[\s\S])*-->`);
+const INSIDE_PAGE = tagPattern(
+  FIRST_TAG,
+  LAST_TAG,
+  String.raw`(?<body><body${NAME_END}${ATTRIBUTES}>)`,
+  String.raw`(?<whole><!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
   String.raw`<[a-z]${ATTRIBUTES}>`,
-].join('|') + ')', 'gi');
+);
 
 /**
  * @param {string} reply
  * @returns {string|null} The one whole page in the reply, or null when there is
- *   none, or more than one to choose from.
+ *   none, or when it is not clear where it starts or ends.
  */
 function onlyPage(reply) {
-  const pages = [];
+  let page = null;
   let start = -1;
+  let hasHtml = false;
   let hasBody = false;
-  for (const { 0: tag, index, groups } of reply.matchAll(PAGE_TAGS)) {
-    if (groups.open) {
-      if (hasBody) return null; // the page before this one never ended
-      start = index;
+  for (let at = 0; ;) {
+    const pattern = start < 0 ? OUTSIDE_PAGE : INSIDE_PAGE;
+    pattern.lastIndex = at;
+    const match = pattern.exec(reply);
+    if (!match) break;
+    at = pattern.lastIndex;
+    const { index, groups } = match;
+    if (groups.doctype || groups.html) {
+      if (page !== null || hasBody) return null; // a second page, or one that never ended
+      // A page that starts over leaves a broken start behind.
+      if (start < 0 || groups.doctype || hasHtml) start = index;
+      hasHtml = Boolean(groups.html);
     } else if (groups.body) {
-      hasBody = start >= 0;
+      hasBody = true;
     } else if (groups.close) {
-      if (hasBody) pages.push(reply.slice(start, index + tag.length));
+      if (page !== null) return null; // the first "</html>" was only text in the page
+      if (hasBody) page = reply.slice(start, at);
       start = -1;
       hasBody = false;
+    } else if (/<!doctype\s+html/i.test(groups.whole ?? '')) {
+      return null; // a broken start left a comment or a style open, and the page is inside it
     }
   }
-  return pages.length === 1 && !hasBody ? pages[0] : null;
+  return hasBody ? null : page;
 }
 
 const page = onlyPage(tailoredHtml);
