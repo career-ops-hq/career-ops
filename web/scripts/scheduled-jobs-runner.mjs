@@ -25,15 +25,16 @@ import {
   pipelineScanArgs,
   postScanSteps,
   releaseScanLock,
+  STEP_TIMEOUT_MS,
 } from "../src/lib/scheduled-pipeline.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+export { STEP_TIMEOUT_MS };
 export const MAX_RUNS = 100;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
 const MIN_SCAN_TIMEOUT_MINUTES = 5;
 const MAX_SCAN_TIMEOUT_MINUTES = 600;
-export const STEP_TIMEOUT_MS = 120 * 60 * 1_000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 
@@ -470,36 +471,50 @@ function stepEnv(root) {
   };
 }
 
-function runStep(root, step, spawnFn) {
-  const spawnOnce = (timeout, capture) => spawnFn(step.command, step.args, {
-    cwd: CODE_ROOT,
-    env: stepEnv(root),
-    encoding: "utf8",
-    // Step output goes to the runner's stderr, which the scheduler logs.
-    stdio: ["ignore", capture ? "pipe" : 2, 2],
-    timeout,
-    windowsHide: true,
-  });
-  if (!step.repeat) {
-    const result = spawnOnce(STEP_TIMEOUT_MS, false);
-    return {
-      name: step.name,
-      ok: result.status === 0 && !result.error,
-      optional: step.optional,
-      continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
-    };
+function runStep(root, job, step, spawnFn) {
+  let portals = null;
+  try {
+    // The job's own title and location filters, as the main scan read them.
+    if (step.jobPortals) portals = writeJobPortals(root, job);
+    const spawnOnce = (timeout, capture) => spawnFn(step.command, step.args, {
+      cwd: CODE_ROOT,
+      env: { ...stepEnv(root), ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
+      encoding: "utf8",
+      // Step output goes to the runner's stderr, which the scheduler logs.
+      stdio: ["ignore", capture ? "pipe" : 2, 2],
+      maxBuffer: MAX_OUTPUT_BYTES,
+      timeout,
+      windowsHide: true,
+    });
+    if (!step.repeat) {
+      const result = spawnOnce(STEP_TIMEOUT_MS, step.countOffers === true);
+      const output = step.countOffers ? result.stdout || "" : "";
+      if (output) process.stderr.write(output);
+      return {
+        name: step.name,
+        ok: result.status === 0 && !result.error,
+        optional: step.optional,
+        continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
+        added: Number(/^New offers:\s+(\d+)/m.exec(output)?.[1] || 0),
+      };
+    }
+    // A step that does its work in slices runs again while its output says so,
+    // inside one step timeout in total.
+    const deadline = Date.now() + STEP_TIMEOUT_MS;
+    for (let pass = 1; pass <= step.repeat.maxPasses; pass += 1) {
+      const result = spawnOnce(Math.max(1, deadline - Date.now()), true);
+      const output = typeof result.stdout === "string" ? result.stdout : "";
+      if (output) process.stderr.write(output);
+      if (result.status !== 0 || result.error) return { name: step.name, ok: false, optional: step.optional, added: 0 };
+      if (!output.includes(step.repeat.whileOutput) || Date.now() >= deadline) break;
+    }
+    return { name: step.name, ok: true, optional: step.optional, added: 0 };
+  } catch (error) {
+    process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return { name: step.name, ok: false, optional: step.optional, continues: false, added: 0 };
+  } finally {
+    if (portals) fs.rmSync(portals, { force: true });
   }
-  // A step that does its work in slices runs again while its output says so,
-  // inside one step timeout in total.
-  const deadline = Date.now() + STEP_TIMEOUT_MS;
-  for (let pass = 1; pass <= step.repeat.maxPasses; pass += 1) {
-    const result = spawnOnce(Math.max(1, deadline - Date.now()), true);
-    const output = typeof result.stdout === "string" ? result.stdout : "";
-    if (output) process.stderr.write(output);
-    if (result.status !== 0 || result.error) return { name: step.name, ok: false, optional: step.optional };
-    if (!output.includes(step.repeat.whileOutput) || Date.now() >= deadline) break;
-  }
-  return { name: step.name, ok: true, optional: step.optional };
 }
 
 /*
@@ -530,7 +545,7 @@ export function executeJob(root, job, options = {}) {
     const outcomes = [];
     let failed = false;
     for (const [index, step] of steps.entries()) {
-      const outcome = runStep(root, step, spawnFn);
+      const outcome = runStep(root, job, step, spawnFn);
       outcomes.push(outcome);
       if (index === lastLocked) {
         releaseScanLock(lockFd);
@@ -541,11 +556,14 @@ export function executeJob(root, job, options = {}) {
         if (!outcome.continues) break;
       }
     }
+    const added = outcomes.reduce((sum, outcome) => sum + outcome.added, 0);
+    const found = added ? `${scan.message} Dayforce added ${added} role${added === 1 ? "" : "s"}.` : scan.message;
     return {
       ...scan,
+      rolesFound: scan.rolesFound + added,
       state: failed ? "failed" : "success",
       durationMs: Date.now() - startedAt,
-      message: pipelineMessage(scan.message, outcomes),
+      message: pipelineMessage(found, outcomes),
     };
   } finally {
     releaseScanLock(lockFd);

@@ -14,7 +14,7 @@ function sources(dir) {
 
 function escapingImports(file, text) {
   const out = [];
-  for (const m of text.matchAll(/(?:^|\n)\s*(?:import|export)\s[^;]*?from\s+["'](\.{1,2}\/[^"']+)["']/g)) {
+  for (const m of text.matchAll(/(?:^|\n)\s*(?:import|export)\s(?:[^;"']*?from\s+)?["'](\.{1,2}\/[^"']+)["']/g)) {
     const target = path.resolve(path.dirname(file), m[1]);
     if (path.relative(webRoot, target).startsWith("..")) out.push(m[1]);
   }
@@ -36,4 +36,5 @@ test("the check flags an import that leaves web/ and passes one that stays", () 
   const file = path.join(srcRoot, "lib", "x.mjs");
   assert.notDeepEqual(escapingImports(file, 'import { loadYaml } from "../../../lib/yaml-document.mjs";\n'), []);
   assert.deepEqual(escapingImports(file, 'import { loadYaml } from "./core/yaml-document.mjs";\n'), []);
+  assert.notDeepEqual(escapingImports(file, 'import "../../../lib/yaml-document.mjs";\n'), []);
 });

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import {
   acquireScanLock,
@@ -11,6 +12,8 @@ import {
   pipelineMessage,
   postScanSteps,
   releaseScanLock,
+  runNowTimeoutMs,
+  STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
 import { buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
 
@@ -358,6 +361,70 @@ test("a commute job whose plugin is not enabled still scans and never runs the c
     assert.equal(result.state, "success");
     assert.deepEqual(calls.map((args) => args[0]), ["scan.mjs"]);
     assert.equal(calls.flat().includes("--search-queries"), false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("batch input, refresh and archive follow the lane inbox", () => {
+  const before = process.env.CAREER_OPS_PIPELINE;
+  process.env.CAREER_OPS_PIPELINE = "data/lane.md";
+  try {
+    const pipeline = cleanPipeline({ score: {}, refresh: true });
+    const steps = postScanSteps({ engine: "portals", pipeline }, fileURLToPath(new URL("../../..", import.meta.url)));
+    for (const script of ["sync-batch-input.mjs", "reconcile-pipeline.mjs"]) {
+      const step = steps.find((candidate) => candidate.args[0] === script);
+      assert.deepEqual(step.args.slice(1), ["--pipeline", "data/lane.md"], script);
+    }
+  } finally {
+    if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
+    else process.env.CAREER_OPS_PIPELINE = before;
+  }
+});
+
+test("Run now waits for the follow-up steps and the scan lock, not only the scan", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const base = 76 * 60_000;
+  assert.equal(runNowTimeoutMs(base, { engine: "portals" }, codeRoot, undefined, {}), base);
+  const job = { engine: "portals", pipeline: cleanPipeline({ score: {} }) };
+  const steps = postScanSteps(job, codeRoot).length;
+  assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, {}), base + steps * STEP_TIMEOUT_MS);
+  assert.equal(
+    runNowTimeoutMs(base, job, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: "scan.lock", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "10" }),
+    base + 10 * 60_000 + steps * STEP_TIMEOUT_MS,
+  );
+});
+
+test("the Dayforce step reads the job's filters and its additions count as roles", () => {
+  const temp = tempRoot("career-ops-dayforce-overlay-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: { positive: ["designer"] }, timezone: "UTC" };
+    let overlay;
+    let seen;
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        overlay = options.env.CAREER_OPS_PORTALS;
+        seen = fs.readFileSync(overlay, "utf8");
+        return { status: 0, stdout: "New offers:         3\n" };
+      },
+    });
+    assert.match(seen, /designer/);
+    assert.equal(fs.existsSync(overlay), false);
+    assert.equal(result.rolesFound, 4);
+    assert.match(result.message, /Dayforce added 3 roles\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run names it", () => {
+  const temp = tempRoot("career-ops-dayforce-broken-");
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "dayforce_boards: [\n", "utf8");
+    assert.deepEqual(postScanSteps({ engine: "portals" }, temp, temp).map((step) => step.name), ["dayforce"]);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

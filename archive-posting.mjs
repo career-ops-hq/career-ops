@@ -28,7 +28,7 @@ import { createHash } from 'crypto';
 import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { captureSlug, reportPrefix } from './jd-capture.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { cloudflareInterstitial } from './liveness-core.mjs';
@@ -41,7 +41,8 @@ import { browserLaunchOptions } from './lib/browser-launch.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 const JDS_DIR = join(DATA_ROOT, 'jds');
-const PIPELINE_PATH = join(DATA_ROOT, 'data', 'pipeline.md');
+// Honors CAREER_OPS_PIPELINE, so --pipeline reads the inbox the scan wrote.
+const PIPELINE_PATH = resolvePipelinePath(DATA_ROOT);
 
 const KNOWN_FLAGS = ['--company', '--role', '--report', '--pipeline', '--dry-run', '--failures-ok', '--help', '-h'];
 const VALUE_FLAGS = ['--company', '--role', '--report'];
@@ -358,7 +359,7 @@ function extractCompanyFromUrl(url) {
  */
 async function extractPipelineEntries() {
   if (!existsSync(PIPELINE_PATH)) {
-    console.error('data/pipeline.md not found. Add URLs there first.');
+    console.error(`${PIPELINE_PATH} not found. Add URLs there first.`);
     process.exit(1);
   }
 
