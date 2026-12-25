@@ -234,10 +234,10 @@ const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\ter
 const row = (id, url, status, startedAt) => `${id}\t${url}\t${status}\t${startedAt}\t-\t-\t-\t-\t0`;
 
 test('a browser evaluation that stopped at a gate reads as held, not unscored', () => {
-  assert.equal(rowScoreState({ running: false, needsReview: true }, undefined), 'held');
-  assert.equal(rowScoreState({ running: true, needsReview: false }, { state: 'failed' }), 'scoring');
-  assert.equal(rowScoreState(undefined, { state: 'failed' }), 'failed');
-  assert.equal(rowScoreState({ running: false, needsReview: false }, undefined), 'unscored');
+  assert.equal(rowScoreState({ running: false, needsReview: true }, undefined).state, 'held');
+  assert.equal(rowScoreState({ running: true, needsReview: false }, { state: 'failed' }).state, 'scoring');
+  assert.equal(rowScoreState(undefined, { state: 'failed' }).state, 'failed');
+  assert.equal(rowScoreState({ running: false, needsReview: false }, undefined).state, 'unscored');
 });
 
 test('a scan ledger row cut off part way is not the latest run', () => {
@@ -317,9 +317,9 @@ test('a batch attempt newer than the browser hold wins', () => {
   const batch = { state: 'failed', startedAt: '2026-12-02T00:00:00Z' };
   const older = { needsReview: true, startedAt: Date.parse('2026-12-01T00:00:00Z') };
   const newer = { needsReview: true, startedAt: Date.parse('2026-12-03T00:00:00Z') };
-  assert.equal(rowScoreState(older, batch), 'failed');
-  assert.equal(rowScoreState(newer, batch), 'held');
-  assert.equal(rowScoreState(older, null), 'held');
+  assert.equal(rowScoreState(older, batch).state, 'failed');
+  assert.equal(rowScoreState(newer, batch).state, 'held');
+  assert.equal(rowScoreState(older, null).state, 'held');
 });
 
 test('an unreadable state file is flagged and no other file stands in for it', () => {
@@ -352,4 +352,19 @@ test('an unreadable PID file is told apart from a missing one', () => {
   const text = (runnerError) => healthLine({ runnerError, lastScan: null, portals: null, scoring: { counts: { ...zero, unconfirmed: 1 } } }, NOW)[2].text;
   assert.equal(text(false), '1 may have stopped scoring');
   assert.equal(text(true), '1 may have stopped scoring (batch-runner.pid could not be read)');
+});
+
+test('a hold in the browser never shows the question of an older batch hold', () => {
+  const batch = { state: 'held', detail: 'Which agency?', startedAt: '2026-12-02T00:00:00Z' };
+  const at = (iso) => ({ needsReview: true, startedAt: Date.parse(iso) });
+  assert.deepEqual(rowScoreState(at('2026-12-03T00:00:00Z'), batch), { state: 'held', detail: '' });
+  assert.deepEqual(rowScoreState(at('2026-12-01T00:00:00Z'), batch), { state: 'held', detail: 'Which agency?' });
+});
+
+test('a completed batch attempt newer than the browser hold ends the hold', () => {
+  const url = 'https://a.example/1';
+  const { counts, byUrl } = inboxScoreStates([url], parseBatchState([HEADER, row(1, url, 'completed', '2026-12-02T00:00:00Z')].join('\n')));
+  assert.equal(counts.unscored, 1);
+  assert.equal(rowScoreState({ needsReview: true, startedAt: Date.parse('2026-12-01T00:00:00Z') }, byUrl[url]).state, 'unscored');
+  assert.equal(rowScoreState({ needsReview: true, startedAt: Date.parse('2026-12-03T00:00:00Z') }, byUrl[url]).state, 'held');
 });

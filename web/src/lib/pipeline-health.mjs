@@ -304,15 +304,17 @@ export function readBatchStates(files, read) {
 
 /**
  * The state one inbox row shows. A browser evaluation that is running or
- * stopped at a gate is newer than what the batch ledger says.
+ * stopped at a gate is newer than what the batch ledger says. `detail` belongs
+ * to the attempt that won, so a browser hold never shows a batch question.
  *
  * @param {{running?: boolean, needsReview?: boolean, startedAt?: number} | null | undefined} browser
- * @param {{state: string, startedAt?: string} | null | undefined} batch
+ * @param {{state: string, detail?: string, startedAt?: string} | null | undefined} batch
+ * @returns {{state: string, detail: string}}
  */
 export function rowScoreState(browser, batch) {
-  if (browser?.running) return "scoring";
-  if (browser?.needsReview && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) return "held";
-  return batch?.state ?? "unscored";
+  if (browser?.running) return { state: "scoring", detail: "" };
+  if (browser?.needsReview && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) return { state: "held", detail: "" };
+  return { state: batch?.state ?? "unscored", detail: batch?.detail ?? "" };
 }
 
 /**
@@ -327,7 +329,8 @@ export function rowScoreState(browser, batch) {
  *   skipped   the run closed it without a score (dealbreaker, expired posting)
  *
  * A `completed` row is `unscored` here: the caller asks only about postings
- * that are still pending, and a finished score is shown from the tracker.
+ * that are still pending, and a finished score is shown from the tracker. It
+ * keeps its start time, so it can end an older browser hold.
  *
  * @param {{status: string, error: string, startedAt: string} | null | undefined} row
  * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped", detail: string, startedAt: string}}
@@ -341,7 +344,7 @@ export function scoreState(row) {
   if (status === "needs_confirmation") return { state: "held", detail, startedAt };
   if (status === "failed") return { state: "failed", detail, startedAt };
   if (status === "skipped") return { state: "skipped", detail, startedAt };
-  return { state: "unscored", detail: "", startedAt: "" };
+  return { state: "unscored", detail: "", startedAt: status === "completed" ? startedAt : "" };
 }
 
 /**
@@ -361,7 +364,7 @@ export function inboxScoreStates(pendingUrls, batch, { runnerActive = true } = {
     const state = scoreState(batch.get(urlKey(url)));
     if (state.state === "scoring" && !runnerActive) state.state = "unconfirmed";
     counts[state.state] += 1;
-    if (state.state !== "unscored") byUrl[url] = state;
+    if (state.state !== "unscored" || state.startedAt) byUrl[url] = state;
   }
   return { counts, byUrl };
 }
