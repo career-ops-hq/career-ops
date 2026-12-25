@@ -870,3 +870,11 @@ test("the cv-review prompt is advisory, ends with a verdict line, and grants no 
   assert.match(prompt, /VERDICT: \{0-5 CV readiness\}\/5/);
   assert.equal(grantsWriteCapability(toolScopeFor("cv-review")), false);
 });
+
+test("the cv-review prompt names the CV the server resolved, and falls back when there is none", () => {
+  const named = buildPrompt({ kind: "cv-review", ...ARGS, cvFile: "output/cv-jane-acme.html" });
+  assert.match(named, /read output\/cv-jane-acme\.html/);
+  assert.doesNotMatch(named, /the most recent one/);
+  const none = buildPrompt({ kind: "cv-review", ...ARGS });
+  assert.match(none, /the most recent one/);
+});

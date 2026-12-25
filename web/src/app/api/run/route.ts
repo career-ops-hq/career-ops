@@ -20,6 +20,7 @@ import { createCvEnvelopeFilter } from "@/lib/cv-envelope.mjs";
 import { createReportEnvelopeFilter } from "@/lib/report-envelope.mjs";
 import { persistEvaluation, evaluateRunOutcome, evaluationOutcomeEvent } from "@/lib/report-persist.mjs";
 import { buildPrompt, isShellSafeCompanyName } from "@/lib/run-prompts.mjs";
+import { newestGeneratedCv } from "@/lib/core/pipeline-op.mjs";
 import { isTruncatedJd, prefetchJd } from "@/lib/jd-prefetch.mjs";
 import { isLocalInput, isWorkerReadLocalCapture, readLocalJd } from "@/lib/jd-local.mjs";
 import { runCoreCli } from "@/lib/core-cli";
@@ -269,6 +270,7 @@ export async function POST(req: Request) {
     if (evaluationInstructions) {
       instructionFile = writeEvaluationInstructions(careerOpsRoot(), evaluationInstructions);
     }
+    const newestCv = kind === "cv-review" ? newestGeneratedCv(path.join(careerOpsRoot(), "output")) : null;
     const prompt = buildPrompt({
       kind,
       input,
@@ -283,6 +285,8 @@ export async function POST(req: Request) {
       codeRoot,
       reportFile: pdfPaths?.reportFile ?? (coverRequest?.ok ? coverRequest.reportFile : undefined),
       coverBrief: coverRequest?.ok ? coverRequest.brief : undefined,
+      // Resolved as the ATS scan resolves it, so both describe one file.
+      cvFile: newestCv ? `output/${path.basename(newestCv)}` : undefined,
       profile: profileRef(careerOpsRoot()),
       evaluationInstructions: instructionFile?.reference,
       prefetchedJd,
