@@ -338,6 +338,7 @@ function outageStoppedMessage(parsed) {
   if (parsed.outageCheckpointWritten === true) {
     message += " The next run continues this sweep.";
   }
+  if (parsed.reportError) message += ` The digest was not written: ${parsed.reportError}`;
   return message;
 }
 

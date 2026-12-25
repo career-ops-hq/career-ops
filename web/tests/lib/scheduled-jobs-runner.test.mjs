@@ -1365,3 +1365,21 @@ test("the runner stamps its tick on every scheduled start", () => {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("a resolver outage keeps the reason the digest was not written", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-outage-digest-"));
+  writePortals(temp);
+  try {
+    const result = executeJob(temp, { id: JOB_ID, engine: "full", filters: {}, timezone: "UTC" }, {
+      spawnFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({ stoppedByOutage: true, saved: true, postingsKept: 2, reportError: "disk full" }),
+        stderr: "",
+      }),
+    });
+    assert.equal(result.state, "failed");
+    assert.equal(result.message, "Resolver stopped the sweep. Saved 2 matching roles. The digest was not written: disk full");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
