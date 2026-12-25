@@ -4860,7 +4860,10 @@ export function saveScanJds(offers, date, jdsDir) {
 export const captureLockPath = (root) => path.join(root, 'data', 'pipeline.md');
 
 export function saveScanJdsLocked(offers, date, jdsDir, pipelinePath) {
-  return withPipelineLock(pipelinePath, () => saveScanJds(offers, date, jdsDir));
+  return withPipelineLock(pipelinePath, () => saveScanJds(offers, date, jdsDir)).catch((err) => {
+    console.warn(`⚠️  could not save posting descriptions: ${err.message}`);
+    return { saved: 0, kept: 0, failed: offers.length };
+  });
 }
 
 // ── Company blacklist (#1742) ───────────────────────────────────────

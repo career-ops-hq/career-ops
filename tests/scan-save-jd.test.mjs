@@ -113,3 +113,12 @@ test('a capture another writer makes under the pipeline lock is kept', async (t)
 test('captures lock data/pipeline.md whatever lane inbox the scan writes', () => {
   assert.equal(captureLockPath(join('data-root')), join('data-root', 'data', 'pipeline.md'));
 });
+
+test('a capture lock failure is reported, not thrown', async (t) => {
+  const jdsDir = tempJds(t);
+  mkdirSync(jdsDir, { recursive: true });
+  const notDir = join(jdsDir, '..', 'blocker');
+  writeFileSync(notDir, 'x');
+  const counts = await saveScanJdsLocked([offer()], DATE, jdsDir, join(notDir, 'pipeline.md'));
+  assert.deepEqual(counts, { saved: 0, kept: 0, failed: 1 });
+});
