@@ -11,6 +11,7 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 const LOCK_BUSY_EXIT = 75;
 // batch-runner.sh --fail-on-error: the batch finished, but some offers failed.
 const OFFERS_FAILED_EXIT = 65;
+export const STEP_TIMEOUT_MS = 120 * 60 * 1_000;
 
 /**
  * @param {unknown} raw the request's `pipeline` value
@@ -112,6 +113,20 @@ export function postScanSteps(job, codeRoot) {
 }
 
 /**
+ * How long a "Run now" request lets the runner work: the scan budget, plus the
+ * wait for the shared scan lock, plus the time limit of every follow-up step.
+ */
+export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
+  const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
+  return scanBudgetMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS;
+}
+
+function lockWaitSeconds(env) {
+  const waitMinutes = Number(env.CAREER_OPS_SCAN_LOCK_WAIT_MINUTES);
+  return Number.isFinite(waitMinutes) && waitMinutes >= 0 ? Math.round(waitMinutes * 60) : 90 * 60;
+}
+
+/**
  * Take the cross-user scan lock named by CAREER_OPS_SCAN_LOCK_FILE, so users
  * who share one egress IP scan one at a time. flock(1) locks the file
  * description this process opened and passes as fd 3, so the lock outlives the
@@ -124,8 +139,7 @@ export function postScanSteps(job, codeRoot) {
 export function acquireScanLock(env = process.env, spawnFn) {
   const lockPath = env.CAREER_OPS_SCAN_LOCK_FILE?.trim();
   if (!lockPath) return null;
-  const waitMinutes = Number(env.CAREER_OPS_SCAN_LOCK_WAIT_MINUTES);
-  const waitSeconds = Number.isFinite(waitMinutes) && waitMinutes >= 0 ? Math.round(waitMinutes * 60) : 90 * 60;
+  const waitSeconds = lockWaitSeconds(env);
   const fd = fs.openSync(lockPath, "a");
   const result = spawnFn("flock", ["-E", String(LOCK_BUSY_EXIT), "-w", String(waitSeconds), "3"], {
     stdio: ["ignore", "ignore", "pipe", fd],

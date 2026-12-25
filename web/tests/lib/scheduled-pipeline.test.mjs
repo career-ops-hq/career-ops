@@ -12,6 +12,8 @@ import {
   pipelineMessage,
   postScanSteps,
   releaseScanLock,
+  runNowTimeoutMs,
+  STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
 import { buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
 
@@ -241,4 +243,17 @@ test("batch input, refresh and archive follow the lane inbox", () => {
     if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
     else process.env.CAREER_OPS_PIPELINE = before;
   }
+});
+
+test("Run now waits for the follow-up steps and the scan lock, not only the scan", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const base = 76 * 60_000;
+  assert.equal(runNowTimeoutMs(base, { engine: "portals" }, codeRoot, undefined, {}), base);
+  const job = { engine: "portals", pipeline: cleanPipeline({ score: {} }) };
+  const steps = postScanSteps(job, codeRoot).length;
+  assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, {}), base + steps * STEP_TIMEOUT_MS);
+  assert.equal(
+    runNowTimeoutMs(base, job, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: "scan.lock", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "10" }),
+    base + 10 * 60_000 + steps * STEP_TIMEOUT_MS,
+  );
 });
