@@ -164,3 +164,10 @@ test("an estimate in its own clause does not exclude the posted range beside it"
   assert.equal(enriched.payMax, 180_000);
   assert.equal(enriched.paySource, "POSTED");
 });
+
+test("a negated posted marker is no posted pay", () => {
+  for (const note of ["Salary $140-180K (not posted); est. $100K", "Salary $140-180K unposted"]) {
+    const enriched = enrichAnalyticsApplication(application(note));
+    assert.notEqual(enriched.paySource, "POSTED", note);
+  }
+});

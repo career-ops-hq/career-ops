@@ -44,7 +44,7 @@ function highestMoney(text: string): { value: number; source: "POSTED" | "" } {
     const lead = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index ?? 0).split(/[;|\n]/).pop() ?? "";
     const tail = trailingText.slice(0, 40).split(/[;|\n]/)[0];
     const context = `${lead}${match[0]}${tail}`.toLowerCase();
-    if (!/posted/.test(context) || /\best\b|estimat|market/.test(context)) continue;
+    if (!/posted/.test(context) || /\bnot[\s-]+posted\b|\bunposted\b|\best\b|estimat|market/.test(context)) continue;
     if (value > highest) {
       highest = value;
       source = "POSTED";
