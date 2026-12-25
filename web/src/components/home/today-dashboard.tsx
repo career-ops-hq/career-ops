@@ -332,16 +332,16 @@ export function TodayDashboard({
       {awaiting.length > 0 && (
         <Section icon={CircleHelp} title={t("Awaiting your decision")} hint={t("Best score first, closed postings last")}>
           <p className="mb-3 max-w-3xl text-[13px] leading-relaxed text-muted">
-            <span className="font-medium text-foreground">Score</span> is the fit out of 5 from the evaluation report:{" "}
+            <span className="font-medium text-foreground">{t("Score")}</span> {t("is the fit out of 5 from the evaluation report:")}{" "}
             {scoreLegend().map((band, index) => (
               <span key={band.id}>
                 {index > 0 && " · "}
                 <span className="whitespace-nowrap">
-                  <span className="tabular-nums">{band.range}</span> = {band.label.toLowerCase()}
+                  <span className="tabular-nums">{band.range.startsWith("below ") ? t("below {score}", { score: band.range.slice(6) }) : t("{score} and up", { score: band.range.replace(" and up", "") })}</span> = {t(band.label).toLowerCase()}
                 </span>
               </span>
             ))}
-            . Skip here marks the role Discarded. Applied records that you sent it.
+            . {t("Skip here marks the role Discarded. Applied records that you sent it.")}
           </p>
           {applyTarget && (
             <ApplyNext
