@@ -426,7 +426,8 @@ test('scoreRow: reasons sort by their delta, not by a number inside the label', 
   const rules = resolveRules({ rules: { preferred_employer: 'acme', company_type: [{ type: 'web3.0', match: 'acme' }] } });
   const weights = resolveWeights({ company_type: { 'web3.0': 0.1 }, preferred_employer: 0.5 });
   const { reasons } = scoreRow(row, weights, rules);
-  assert.ok(reasons.indexOf('preferred employer +0.5') < reasons.indexOf('web3.0 +0.1'), reasons.join('; '));
+  const [first, second] = [reasons.indexOf('preferred employer +0.5'), reasons.indexOf('web3.0 +0.1')];
+  assert.ok(first >= 0 && second > first, reasons.join('; '));
 });
 
 test('the converted midpoint comes from the converted bounds', () => {
