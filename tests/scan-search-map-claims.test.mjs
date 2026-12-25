@@ -7,11 +7,14 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { execFileSync } from 'child_process';
+import * as nodeModule from 'node:module';
 
 console.log('\nscan.mjs — search hits never displace career-ops Map postings');
 
 const URL_HIT = 'https://jobs.lever.co/acmeco/platform-director-fixture';
 const HELD = 'data/career-ops-map-held.jsonl';
+// A search hit nothing else reports, so its row shows the search ran.
+const URL_OTHER = 'https://careers.other.example/jobs/platform-fixture';
 // The same company and role at a second URL.
 const URL_TWIN = 'https://jobs.lever.co/acmeco/platform-director-twin';
 
@@ -86,12 +89,17 @@ search_queries:
 
 if (process.platform === 'win32') {
   pass('skipped: the fake claude is a shebang script');
+} else if (typeof nodeModule.registerHooks !== 'function') {
+  pass('skipped: module.registerHooks needs Node 22.15 or 23.5 and later');
 } else {
   try {
     const { history } = scan({ portalsExtra: 'index: on\njob_boards: []', args: [] });
     const portal = history.split('\n').find((l) => l.startsWith(URL_HIT))?.split('\t')[2] ?? '';
     if (portal && !/^websearch/.test(portal)) pass(`the shared URL is recorded from the Map (${portal})`);
     else fail(`the search hit claimed the Map posting: ${JSON.stringify(portal)}`);
+    const searched = (text) => text.split('\n').some((l) => l.startsWith(`${URL_OTHER}\t`) && l.split('\t')[5] === 'added');
+    if (searched(history)) pass('the search ran beside the Map');
+    else fail(`no search hit was added: ${history}`);
 
     const row = JSON.stringify({ company: 'Acme Co', title: 'Director, Platform Engineering', url: URL_HIT, location: 'Remote', held_on: '2026-12-01' });
     const { held, history: after } = scan({ portalsExtra: 'index: off', args: ['--verify'], files: { [HELD]: `${row}\n` } });
@@ -114,10 +122,14 @@ if (process.platform === 'win32') {
     if (!added(URL_TWIN) || added(URL_HIT)) fail(`expected only the Map twin to be added: ${twin.history}`);
     else if (twin.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) pass('a search hit dropped as a same-role duplicate leaves the held Map row');
     else fail('the held Map row was deleted for a search hit dropped as a same-role duplicate');
+    if (searched(twin.history)) pass('the search ran beside the Map twin');
+    else fail(`no search hit was added beside the Map twin: ${twin.history}`);
 
     // Inverse: a hit that is saved takes the held row off.
     const saved = scan({ portalsExtra: 'index: off', args: ['--verify'], verdict: { result: 'active', code: 'ok' }, files: { [HELD]: `${row}\n` } });
-    if (saved.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) fail('a saved search hit left its held Map row behind');
+    const hitAdded = saved.history.split('\n').some((l) => l.startsWith(`${URL_HIT}\t`) && l.split('\t')[5] === 'added');
+    if (!hitAdded) fail(`the search hit was not saved: ${saved.history}`);
+    else if (saved.held.split('\n').filter(Boolean).some((l) => JSON.parse(l).url === URL_HIT)) fail('a saved search hit left its held Map row behind');
     else pass('a saved search hit takes the held Map row off');
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}\n${err.stderr ?? ''}`);
