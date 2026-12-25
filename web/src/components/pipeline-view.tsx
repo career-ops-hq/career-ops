@@ -96,6 +96,8 @@ const PHONE_SORTS = [
   { value: "changed:-1", label: "Last status change (newest)" },
   { value: "changed:1", label: "Last status change (oldest)" },
   { value: "company:1", label: "Company, A to Z" },
+  { value: "role:1", label: "Role, A to Z" },
+  { value: "tracker:-1", label: "Number, highest first" },
   { value: "status:1", label: "Status" },
 ] as const;
 

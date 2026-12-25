@@ -27,3 +27,8 @@ test("the loading rows hide the columns the phone table hides", () => {
   assert.match(skeleton, /\$\{trackerColumn \? " max-sm:hidden" : ""\}`\}><Skeleton className="h-4 w-40"/);
   assert.match(skeleton, /trackerColumn && <td className="px-4 py-3 max-sm:hidden"><Skeleton className="h-4 w-10"/);
 });
+
+test("the phone sort menu offers the two columns the phone table drops", () => {
+  assert.match(source, /value: "tracker:-1"/);
+  assert.match(source, /value: "role:1"/);
+});
