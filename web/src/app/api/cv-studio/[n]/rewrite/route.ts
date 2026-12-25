@@ -44,6 +44,6 @@ export async function POST(req: Request, { params }: RouteContext) {
   if (!text) return NextResponse.json({ error: MESSAGES["no-answer"] }, { status: 422 });
   const check = await unsupportedRewriteClaims(text, [bullet.base, bullet.tailored].filter((t) => t !== null).join("\n"));
   if (check.claims.length) return NextResponse.json({ error: `${MESSAGES.unsupported} ${check.claims.join(", ")}.`, claims: check.claims }, { status: 422 });
-  // The CLI's access notice travels apart from content advice, so only it gets the file-access line.
-  return NextResponse.json({ text, keywords: (await keywordsInText(n, text)) ?? [], warning: check.warning, notice: run.warning });
+  const warning = [run.warning, check.warning].filter((item) => item).join(" ") || null;
+  return NextResponse.json({ text, keywords: (await keywordsInText(n, text)) ?? [], warning });
 }
