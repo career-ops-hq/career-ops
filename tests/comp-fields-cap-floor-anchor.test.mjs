@@ -159,6 +159,15 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
   for (const label of ['Posted pay per month:', '**Posted pay (per month):**', 'Posted monthly base pay:', 'Posted salary range per month:']) {
     for (const join of ['-', 'up to']) assert.equal(report(`${label} $5,000 ${join} $6,000`).fields.comp_max, 72000, `${label} ${join}`);
   }
+  // "Semi-monthly" is not read as "monthly", with or without the period repeated behind the range.
+  for (const line of ['Posted semi-monthly salary: $5,000 - $6,000 semi-monthly', 'Posted semi-monthly salary: $5,000 up to $6,000',
+    'Posted semi monthly pay: $5,000 - $6,000', 'Posted twice monthly pay: $5,000 - $6,000', 'Posted pay twice a month: $5,000 - $6,000']) {
+    const { fields, statedPeriod } = report(line);
+    assert.deepEqual([fields.comp_min, fields.comp_max, statedPeriod], [120000, 144000, 'semimonth'], line);
+  }
+  assert.equal(report('Posted bi weekly pay: $5,000 - $6,000').statedPeriod, 'fortnight');
+  // "Bi-monthly" has two meanings, so the label names no period.
+  for (const label of ['bi-monthly', 'bi monthly']) assert.equal(report(`Posted ${label} salary: $5,000 - $6,000`).statedPeriod, null, label);
   assert.equal(report('Posted daily rate: £400 up to £500').fields.comp_max, 130000);
   assert.equal(report('Posted annual salary: CAD 120K up to 150K, paid monthly').fields.comp_max, 150000);
   assert.equal(report('Posted annual salary: CAD 120K up to 150K').fields.comp_currency, 'CAD');
@@ -172,7 +181,7 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
 });
 
 test('"up to" does not join figures in two currencies', () => {
-  for (const text of ['USD 120K up to CAD 150K', '120K USD up to 150K CAD', '$120K up to £150K', '$120K up to AED 450K', '€60K up to $70K per year']) {
+  for (const text of ['A$120K up to USD 150K', 'US$120K up to CAD 150K', 'CAD $120K up to US$150K', 'USD 120K up to CAD 150K', '120K USD up to 150K CAD', '$120K up to £150K', '$120K up to AED 450K', '€60K up to $70K per year']) {
     assert.equal(parseCompText(text), null, text);
   }
   assert.equal(compFromReport('## D) Comp\n\n- Posted pay: $120K up to £150K\n').status, 'none');
@@ -181,6 +190,19 @@ test('"up to" does not join figures in two currencies', () => {
     const p = parseCompText(text);
     assert.deepEqual([p.min, p.max, p.currency], [120000, 150000, currency], text);
   }
+});
+
+test('"up to" does not join figures for two periods', () => {
+  for (const text of ['£400pd up to £500pa', '£400 per day up to £60,000 per year', '$20/hr up to $60,000 per year', '$20/hr up to $60,000 a year',
+    '£2,000 pcm up to £30,000 pa', '$2,500 semi-monthly up to $6,000 monthly']) {
+    assert.equal(parseCompText(text), null, text);
+  }
+  assert.equal(compFromReport('## D) Comp\n\n- Posted pay: £400pd up to £500pa\n').status, 'none');
+  // The same period in two spellings, or behind one figure only, is one range. How often it is paid is no period.
+  for (const text of ['£400pd up to £500 per day', '£400 up to £500pd', '£400pd up to £500, paid monthly']) {
+    assert.deepEqual(read(text), [104000, 130000, false, false], text);
+  }
+  assert.deepEqual(read('$120,000 per year up to $150,000 annually'), [120000, 150000, false, false]);
 });
 
 test('the pay record keeps both sides, so a floor above the pay is a clear no', () => {
