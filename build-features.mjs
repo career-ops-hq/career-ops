@@ -60,7 +60,7 @@ function icVsMgmt(role = '', hardStops = [], softGaps = [], riskSummary = {}) {
 
   if (hasMgmt && mgmtSignal) return 'management';
   if (hasMgmt && hasIc) return 'mixed';
-  if (hasIc && !hasMgmt) return 'ic';
+  if (hasIc && !hasMgmt) return mgmtSignal ? 'mixed' : 'ic';
   if (hasMgmt && !mgmtSignal) return 'mixed'; // mgmt title but no people-mgmt evidence -> hands-on ambiguous
   return 'unknown';
 }

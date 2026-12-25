@@ -428,3 +428,10 @@ test('scoreRow: reasons sort by their delta, not by a number inside the label', 
   const { reasons } = scoreRow(row, weights, rules);
   assert.ok(reasons.indexOf('preferred employer +0.5') < reasons.indexOf('web3.0 +0.1'), reasons.join('; '));
 });
+
+const fixtureRow = (lines) => buildRow('001-x.md', report(['company: Contoso', 'score: 4.0', ...lines]), { profile: { currency: 'USD', fxRates: {} }, rules: resolveRules({}) });
+
+test('people-management evidence keeps a Lead Engineer out of ic', () => {
+  assert.equal(fixtureRow(['role: Lead Engineer', 'hard_stops:', '  - Requires people management of six direct reports']).ic_vs_mgmt, 'mixed');
+  assert.equal(fixtureRow(['role: Lead Engineer']).ic_vs_mgmt, 'ic');
+});
