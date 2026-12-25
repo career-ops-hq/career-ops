@@ -24,6 +24,7 @@ import {
   pipelineMessage,
   pipelineScanArgs,
   postScanSteps,
+  laneInbox,
   releaseScanLock,
   scanScope,
   STEP_TIMEOUT_MS,
@@ -543,7 +544,7 @@ function stepEnv(root) {
 function runStep(root, step, spawnFn) {
   const result = spawnFn(step.command, step.args, {
     cwd: CODE_ROOT,
-    env: stepEnv(root),
+    env: { ...stepEnv(root), ...step.env },
     encoding: "utf8",
     // Step output goes to the runner's stderr, which the scheduler logs.
     stdio: ["ignore", 2, 2],
@@ -577,7 +578,10 @@ export function executeJob(root, job, options = {}) {
   try {
     const scan = runScan(root, job, { ...options, spawnFn });
     if (scan.state !== "success") return scan;
-    const steps = postScanSteps(job, CODE_ROOT);
+    const lane = laneInbox(root);
+    // Steps without a --pipeline flag (archive, scoring) read the variable.
+    const inboxEnv = lane ? { CAREER_OPS_PIPELINE: lane } : {};
+    const steps = postScanSteps(job, CODE_ROOT, lane).map((step) => ({ ...step, env: inboxEnv }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
       releaseScanLock(lockFd);

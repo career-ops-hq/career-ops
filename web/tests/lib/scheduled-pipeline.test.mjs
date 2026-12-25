@@ -15,6 +15,7 @@ import {
   postScanSteps,
   releaseScanLock,
   runNowTimeoutMs,
+  laneInbox,
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
 import * as yaml from "js-yaml";
@@ -425,4 +426,16 @@ test("Run now waits for a scan limit longer than the route budget, within the ti
   assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 90 }, codeRoot, undefined, {}), 91 * 60_000);
   assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 30 }, codeRoot, undefined, {}), base);
   assert.equal(runNowTimeoutMs(base, { engine: 'portals' }, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: 'l', CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '40000' }), 2147483647);
+});
+
+test('the lane set in the data-root .env reaches the follow-up steps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-env-'));
+  try {
+    fs.writeFileSync(path.join(dir, '.env'), '# lane\nCAREER_OPS_PIPELINE="data/lane.md"\n');
+    assert.equal(laneInbox(dir, {}), 'data/lane.md');
+    assert.equal(laneInbox(dir, { CAREER_OPS_PIPELINE: 'data/mine.md' }), 'data/mine.md');
+    assert.equal(laneInbox(path.join(dir, 'none'), {}), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

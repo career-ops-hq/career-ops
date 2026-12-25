@@ -81,6 +81,22 @@ export function pipelineScanArgs(job) {
 }
 
 /**
+ * The lane inbox scan.mjs writes: the environment's, else the one in the
+ * data-root .env, which scan.mjs loads and this process does not.
+ */
+export function laneInbox(root, env = process.env) {
+  const own = env.CAREER_OPS_PIPELINE?.trim();
+  if (own || !root) return own || "";
+  try {
+    const line = fs.readFileSync(path.join(root, ".env"), "utf8").match(/^\s*(?:export\s+)?CAREER_OPS_PIPELINE\s*=(.*)$/m)?.[1] ?? "";
+    const value = line.trim();
+    return (value.match(/^(["'])(.*?)\1/)?.[2] ?? value.replace(/\s+#.*$/, "")).trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
  * The commands to run after a successful scan. `optional` steps may fail
  * without failing the run; `scanLock` steps reach job boards and share the
  * scan's cross-user lock.
@@ -89,14 +105,13 @@ export function pipelineScanArgs(job) {
  * @param {string} codeRoot
  * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean }[]}
  */
-export function postScanSteps(job, codeRoot) {
+export function postScanSteps(job, codeRoot, lane = process.env.CAREER_OPS_PIPELINE?.trim()) {
   const pipeline = job.pipeline;
   if (!pipeline) return [];
   const node = process.execPath;
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
   // The scan writes to a lane inbox when this is set; the later steps must read it.
-  const lane = process.env.CAREER_OPS_PIPELINE?.trim();
   const inbox = lane ? ["--pipeline", lane] : [];
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
