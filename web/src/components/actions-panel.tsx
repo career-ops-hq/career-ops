@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive, BarChart3, ListChecks, FileCheck2, RefreshCw, UserRoundSearch, Zap } from "lucide-react";
+import { Archive, ListChecks, FileCheck2, Zap } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { CostBadge } from "@/components/cost/cost-badge";
@@ -19,15 +19,12 @@ import { dispatch, type ActionCtx } from "@/app/actions/registry";
 type ActionButton = { id: string; label: string; hint: string; icon: React.ComponentType<{ className?: string }> };
 
 const DETERMINISTIC: ActionButton[] = [
-  { id: "refresh", label: "Refresh rankings", hint: "Rebuild the ranked list from scores you already have", icon: RefreshCw },
   { id: "archivePostings", label: "Archive postings", hint: "Save a copy of each posting not scored yet", icon: Archive },
-  { id: "compReport", label: "Pay analysis", hint: "Pay ranges across scored roles, checked against your floor", icon: BarChart3 },
 ];
 
 const GATED: ActionButton[] = [
   { id: "backfillScores", label: "Score the backlog", hint: "Score every found role that has no score yet", icon: ListChecks },
   { id: "cvReview", label: "CV review", hint: "Check your CV for applicant-tracking parsers, then review it", icon: FileCheck2 },
-  { id: "linkedinReview", label: "LinkedIn review", hint: "Compare your LinkedIn profile with your CV", icon: UserRoundSearch },
 ];
 
 type Confirm = { actionId: string; summary: string; run: () => void };

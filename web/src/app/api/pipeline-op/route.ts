@@ -1,7 +1,6 @@
 // The DETERMINISTIC counterpart to /api/run. Where /api/run drives an LLM CLI,
-// this route spawns the plain-Node pipeline scripts (build-features / rescore /
-// shortlist / archive-posting / comp-report / verify-ats) as ordinary child
-// processes — zero tokens, no CLI sandbox, no user-supplied arguments. The op is
+// this route spawns the plain-Node scripts archive-posting and verify-ats as
+// ordinary child processes — zero tokens, no CLI sandbox, no user-supplied arguments. The op is
 // chosen from a fixed allowlist that maps to a fixed script + fixed args, so
 // nothing the client sends is ever interpolated into a command line. It streams
 // the SAME newline-delimited event shape the job store already parses
@@ -27,16 +26,8 @@ type Step = { script: string; args: string[]; label: string };
 // bundler does not trace it as an import). Args are literals only.
 function stepsForOp(op: string): Step[] | null {
   switch (op) {
-    case "refresh":
-      return [
-        { script: "build-features", args: [], label: "Building features…" },
-        { script: "rescore", args: ["--summary"], label: "Rescoring…" },
-        { script: "shortlist", args: ["--summary"], label: "Building shortlist…" },
-      ];
     case "archive":
       return [{ script: "archive-posting", args: ["--pipeline"], label: "Archiving pending postings…" }];
-    case "comp-report":
-      return [{ script: "comp-report", args: [], label: "Analyzing compensation market…" }];
     case "cv-ats": {
       // Deterministic ATS structural scan of the MOST RECENT generated CV HTML.
       // The target is resolved server-side (never from the client), so no user

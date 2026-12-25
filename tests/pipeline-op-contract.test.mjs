@@ -25,7 +25,7 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
       else fail(`client body for "${kind}" resolves to "${resolvePipelineOp(body)}"`);
     }
   }
-  if (resolvePipelineOp({ op: 'refresh' }) === 'refresh') pass('legacy { op } body still resolves');
+  if (resolvePipelineOp({ op: 'archive' }) === 'archive') pass('legacy { op } body still resolves');
   else fail('legacy { op } body no longer resolves');
   if (route.includes('resolvePipelineOp(body)')) pass('route resolves the op through resolvePipelineOp');
   else fail('route does not use resolvePipelineOp');
