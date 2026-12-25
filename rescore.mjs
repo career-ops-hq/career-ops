@@ -86,6 +86,11 @@ function payInProfileCurrency(row, profile) {
   return { ...row, pay_usd_min: conv(row.pay_min), pay_usd_max: conv(row.pay_max), pay_usd_mid: conv(row.pay_mid) };
 }
 
+/** Posted midpoint under the active profile's conversion; else the stored comp_mid. */
+export function compMidpoint(row, profile = loadProfile()) {
+  return row.pay_source ? payInProfileCurrency(row, profile).pay_usd_mid : (row.comp_mid ?? null);
+}
+
 // Comp bucket vs the profile floor. Uses band reach: only dock when
 // the top of band cannot reach the floor; reward only when the midpoint
 // reaches the target line. comp_* here is already annual, in the profile
@@ -197,7 +202,9 @@ export function scoreRow(row, WEIGHTS = loadWeights(), rules = loadRules()) {
   const new_score = +score.toFixed(1);
 
   // Sort reasons by absolute magnitude so the "top reason" is the largest mover.
-  reasons.sort((a, b) => Math.abs(parseFloat(b.match(/-?\d+\.\d+/)?.[0] || 0)) - Math.abs(parseFloat(a.match(/-?\d+\.\d+/)?.[0] || 0)));
+  // The delta is the last signed number: a label such as "web3.0" carries digits of its own.
+  const size = (reason) => Math.abs(parseFloat(reason.match(/[+-]\d+\.\d+/g)?.at(-1) ?? 0));
+  reasons.sort((a, b) => size(b) - size(a));
 
   return {
     ...row,
