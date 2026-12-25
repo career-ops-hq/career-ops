@@ -114,6 +114,60 @@ test('proposed times in EN, DE and RU formats', () => {
   assert.equal(when('20 Nov 2026 at 10:00; 21.11.2026 at 11:00'), '2026-11-20T10:00', 'the first date in text order, whatever its format');
 });
 
+for (const [text, expected] of [
+  ['November 20, 2026 at 1:30 p.m.', '13:30'],
+  ['November 20, 2026 at 1:30 P.M.', '13:30'],
+  ['November 20, 2026 at 1:30 p.m', '13:30'],
+  ['November 20, 2026 at 12:30 a.m.', '00:30'],
+  ['November 20, 2026 at 12:30 A.M.', '00:30'],
+  ['November 20, 2026 at 2 p.m.', '14:00'],
+  ['November 20, 2026 at 1:00 - 1:30 p.m.', '13:00'],
+  ['November 20, 2026 at 1:00 - 1:30 P.M', '13:00'],
+  ['November 20, 2026 at 11:30 - 12:00 p.m.', '11:30'],
+  ['November 20, 2026 at 11:30 - 12:00 a.m.', '23:30'],
+  ['November 20, 2026 at 1 p.m. - 2 p.m.', '13:00'],
+]) {
+  test(`dotted meridiem: ${text}`, () => {
+    assert.equal(when(text), `2026-11-20T${expected}`);
+  });
+}
+
+test('dotted meridiems preserve bare invite times and sentence boundaries', () => {
+  assert.equal(inviteEvidence({ subject: 'Invitation to an interview',
+    text: 'November 20, 2026 at 2 p.m.', date: REF }).when, '2026-11-20T14:00');
+  assert.equal(inviteEvidence({ subject: 'Your application',
+    text: 'Our office closes on November 20, 2026 at 2 p.m. We will invite you to an interview if there is a match.', date: REF }).when, '');
+});
+
+test('a time zone can be attached to the meridiem', () => {
+  assert.equal(when('November 20, 2026 at 1:30pmEST'), '2026-11-20T13:30');
+  assert.equal(when('November 20, 2026 at 1:00 - 1:30p.m.CET'), '2026-11-20T13:00');
+});
+
+test('a word that starts like a meridiem is not one', () => {
+  for (const text of ['November 20, 2026 at 2 amazing', 'November 20, 2026 at 10 a.mission', 'November 20, 2026 at 1 - 2 p.mission']) {
+    assert.equal(when(text), '', text);
+  }
+});
+
+test('a dotted meridiem before a lowercase word stays in its sentence', () => {
+  const invite = (text) => inviteEvidence({ subject: 'Your application', text, date: REF });
+  for (const text of [
+    'Join us on November 20, 2026 at 2 p.m. with our team for an interview',
+    'Join us on November 20, 2026 at 2 P.M. with our team for an interview',
+    'Time: November 20, 2026 at 2 p.m. for your interview.',
+    'Time: November 20, 2026 at 2 p.m. (for your interview).',
+    'Time: November 20, 2026 at 2 p.m. - 3 p.m. for your interview.',
+    'Time: November 20, 2026 at 2 p.m. ET for your interview.',
+    'Time: November 20, 2026 at 2 p.m. CET for your interview.',
+  ]) assert.match(invite(text).reasons.join('\n'), /proposed time 2026-11-20 14:00/, text);
+  assert.equal(invite('Our office closes on November 20, 2026 at 2 p.m. (We will schedule your interview separately.)').when, '');
+  // A capital letter after the meridiem still starts a new sentence.
+  const split = invite('We would like to invite you to an interview on November 20, 2026 at 2 p.m. If there is a match, we will be in touch.');
+  assert.equal(split.when, '2026-11-20T14:00');
+  assert.ok(split.reasons.includes('+2 direct invitation'));
+});
+
 test('booking links are matched on the host, not on text in the URL', () => {
   const base = { from: 'Maria Lopez <maria.lopez@acme.example>', subject: 'Your application to Acme', text: 'Thank you for applying. We received your application.', date: REF };
   assert.equal(inviteEvidence({ ...base, links: ['https://local.com/privacy'] }).bookingLink, '');

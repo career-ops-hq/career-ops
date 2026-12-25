@@ -195,6 +195,10 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Low-No Homeoffice',
     'No\u2011Code Entwickler Homeoffice',
     'Entwickler (Homeoffice) - No\u2011Code',
+    // Past a dash, comma or closing bracket, a denial that goes on is about something else.
+    'Engineer (telecommuting) - not available for C2C',
+    'Engineer - telecommuting - not available for C2C',
+    'Entwickler (Homeoffice) - nicht möglich für Quereinsteiger',
   ]) {
     assert.equal(titleSignalsRemote(t), true, t);
   }
@@ -227,7 +231,31 @@ test('remote title fallback: a negation of something else does not cancel the lo
     'Operatore - Lavoro da remoto: non consentito',
     'Ontwikkelaar (Thuiswerk: niet toegestaan)',
     'Engineer - telecommuting: not available',
+    // Each gender and number of the denied word.
+    'Télétravail : non autorisés',
+    'Teletrabajo: no permitidas',
+    'Lavoro da remoto: non disponibili',
+    'Teletrabalho: não disponíveis',
+    'Distansarbete: inte tillgänglig',
+    'Praca zdalna: nie dozwolona',
+    'Praca zdalna: nie dostępna',
+    // A denial that ends the clause still counts past a dash or bracket.
+    'Entwickler (Homeoffice) - nicht möglich',
+    'Homeoffice (nicht möglich)',
   ]) {
     assert.equal(titleSignalsRemote(t), false, t);
   }
+});
+
+test('remote title fallback: Spanish and Italian authorization can deny remote work', () => {
+  for (const word of ['autorizado', 'autorizada', 'autorizados', 'autorizadas']) {
+    assert.equal(titleSignalsRemote(`Teletrabajo: no ${word}`), false, word);
+  }
+  for (const word of ['autorizzato', 'autorizzata', 'autorizzati', 'autorizzate']) {
+    assert.equal(titleSignalsRemote(`Lavoro da remoto: non ${word}`), false, word);
+  }
+  assert.equal(titleSignalsRemote('Teletrabajo: autorizado'), true);
+  assert.equal(titleSignalsRemote('Lavoro da remoto: autorizzato'), true);
+  assert.equal(titleSignalsRemote('Ingeniero (Teletrabajo) - no autorizado para firmar contratos'), true);
+  assert.equal(titleSignalsRemote('Ingegnere (da remoto) - non autorizzato a firmare contratti'), true);
 });

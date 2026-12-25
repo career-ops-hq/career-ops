@@ -28,7 +28,7 @@ import { spawnSync } from 'child_process';
 import { parseCsv } from './linkedin-join.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, NEW_TRACKER_CONTENT } from './tracker-parse.mjs';
 import { loadCanonicalStates, resolveCanonicalState } from './tracker-utils.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
 import { getCareerOpsRoot, resolveTrackerPath, resolveTrackerPathForWrite } from './path-resolver.mjs';
 import { reserveReportNumbers, releaseReportNumbers } from './reserve-report-num.mjs';
 import { tsvSafe, slugifyCompany, isPostingUrl } from './lib/tracker-addition.mjs';
@@ -135,9 +135,16 @@ function isoDate(y, m, d) {
 
 const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[ T,].*)?$/;
 
+// A spreadsheet's long date format leads with the weekday ("Tuesday, December 1, 2026"),
+// and a hand-typed date often carries an ordinal ("Dec 1st, 2026", "3rd Jul 2026").
+const WEEKDAY_PREFIX = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/i;
+const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const ORDINAL_DAY = /\b(\d{1,2})(?:st|nd|rd|th)\b/i;
+
 /**
  * Read a date the way trackers and spreadsheets export it.
- * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026".
+ * @param {string} raw - "2026-07-03", "2026-07-03T14:00:00Z", "7/3/2026", "Jul 3, 2026", "3 Jul 2026",
+ *   "Jul 3rd, 2026", "Friday, July 3, 2026".
  * @param {boolean} dayFirst - How to read a slash date.
  * @returns {string|null} YYYY-MM-DD, or null when the value is empty or unreadable.
  */
@@ -147,11 +154,16 @@ export function readSourceDate(raw, dayFirst) {
   if (m) return isoDate(m[1], +m[2], +m[3]);
   m = SLASH_DATE.exec(s);
   if (m) return dayFirst ? isoDate(m[3], +m[2], +m[1]) : isoDate(m[3], +m[1], +m[2]);
-  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(s);
-  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) return isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
-  m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(s);
-  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) return isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
-  return null;
+  const weekday = WEEKDAY_PREFIX.exec(s);
+  const named = (weekday ? s.slice(weekday[0].length) : s).replace(ORDINAL_DAY, '$1');
+  let iso = null;
+  m = /^(\d{1,2})[ -]([A-Za-z]{3,})\.?[ ,-]+(\d{4})$/.exec(named);
+  if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[1]);
+  m = /^([A-Za-z]{3,})\.? (\d{1,2}),? (\d{4})$/.exec(named);
+  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) iso = isoDate(m[3], MONTHS[m[1].slice(0, 3).toLowerCase()], +m[2]);
+  // A weekday that does not fall on the date means one of the two is a typo: no readable date.
+  if (iso && weekday && WEEKDAYS[new Date(`${iso}T00:00:00Z`).getUTCDay()] !== weekday[1].slice(0, 3).toLowerCase()) return null;
+  return iso;
 }
 
 /**
@@ -214,16 +226,25 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
   const readDayFirst = dayFirst ?? inferDayFirst(dates);
 
   // One posting is one key: the URL when both sides have one, otherwise the
-  // company and role. Two different URLs under one title are two postings.
+  // company and role. Two different URLs under one title are two postings,
+  // unless postingUrlRelation() reads them as two spellings of one posting, as
+  // merge-tracker does: a Lever link with `?source=LinkedIn` is the tracked
+  // posting without it. A careers site of its own keeps its query.
   const index = () => ({ byUrl: new Map(), byRole: new Map() });
-  const remember = (idx, urlKey, rk, value) => {
+  const remember = (idx, url, urlKey, rk, value) => {
     if (urlKey) idx.byUrl.set(urlKey, value);
-    idx.byRole.set(rk, [...(idx.byRole.get(rk) ?? []), { urlKey, value }]);
+    idx.byRole.set(rk, [...(idx.byRole.get(rk) ?? []), { url, urlKey, value }]);
   };
-  const lookup = (idx, urlKey, rk) => (urlKey ? idx.byUrl.get(urlKey) : undefined)
-    ?? (idx.byRole.get(rk) ?? []).find((c) => !(c.urlKey && urlKey && c.urlKey !== urlKey))?.value;
+  const differentPosting = (c, url, urlKey) => Boolean(c.urlKey && urlKey && c.urlKey !== urlKey)
+    && postingUrlRelation(c.url, url) !== 'same';
+  // A row whose link is this posting comes before a row with no link.
+  const lookup = (idx, url, urlKey, rk) => {
+    if (urlKey && idx.byUrl.has(urlKey)) return idx.byUrl.get(urlKey);
+    const matches = (idx.byRole.get(rk) ?? []).filter((c) => !differentPosting(c, url, urlKey));
+    return (matches.find((c) => c.urlKey && urlKey) ?? matches[0])?.value;
+  };
   const tracked = index();
-  for (const t of trackerRows) remember(tracked, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
+  for (const t of trackerRows) remember(tracked, t.url, normalizeUrl(t.url), roleKey(t.company, t.role), t.num);
   const seen = index();
 
   const entries = body.map((r) => {
@@ -239,11 +260,11 @@ export function planImport(csvRows, { states, trackerRows, today, dayFirst, sour
     if (!status) return { ...base, outcome: 'unknown-status' };
     const urlKey = normalizeUrl(url);
     const rk = roleKey(company, role);
-    const trackedNum = lookup(tracked, urlKey, rk);
+    const trackedNum = lookup(tracked, url, urlKey, rk);
     if (trackedNum != null) return { ...base, status, outcome: 'tracked', trackedNum };
-    const firstRow = lookup(seen, urlKey, rk);
+    const firstRow = lookup(seen, url, urlKey, rk);
     if (firstRow != null) return { ...base, status, outcome: 'repeat', firstRow };
-    remember(seen, urlKey, rk, r.row);
+    remember(seen, url, urlKey, rk, r.row);
     const date = readSourceDate(at(r, 'date'), readDayFirst);
     return { ...base, status, date: date ?? today, undated: !date, outcome: 'import' };
   });

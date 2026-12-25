@@ -100,8 +100,9 @@ export function locationNameVariants(keyword) {
 const MARKER_WORDS = String.raw`(?:home[ -]?office|telearbeit|telecommuting|t[eé]l[eé]travail|teletrabajo|teletrabalho|remoto|[àa] distance|lavoro da remoto|da remoto|thuiswerk|op afstand|distansarbete|hemarbete|p[aå] distans|praca zdalna|zdalnie)`;
 const POSSIBLE_WORDS = String.raw`(?:m[oö]glich|possible|posible|poss[ií]vel|possibile|mogelijk|m[oö]jligt|mo[zż]liwa)`;
 // What a negation after the marker can deny: that it is possible, allowed or
-// available.
-const ALLOWED_WORDS = String.raw`(?:${POSSIBLE_WORDS}|erlaubt|gestattet|vorgesehen|verf[uü]gbar|allowed|permitted|available|permitid[oa]|disponible|autoris[eé]e?|permise?|consentit[oa]|disponibile|dispon[ií]vel|toegestaan|beschikbaar|till[aå]te[nt]|tillg[aä]ngligt)`;
+// available, in each gender and number ("non autorisés", "no permitidas",
+// "non disponibili", "nie dozwolona").
+const ALLOWED_WORDS = String.raw`(?:${POSSIBLE_WORDS}|erlaubt|gestattet|vorgesehen|verf[uü]gbar|allowed|permitted|available|permitid[oa]s?|autorizad[oa]s?|disponibles?|autoris[eé]e?s?|permis(?:es?)?|consentit[oaie]|autorizzat[oaie]|disponibil[ei]|dispon[ií]ve(?:l|is)|toegestaan|beschikbaar|till[aå](?:te[nt]|tna)|tillg[aä]nglig[at]?|dozwolon[aey]|dost[eę]pn[aey])`;
 const NEW_REMOTE_MARKER = new RegExp(
   String.raw`(?<![\p{L}\p{N}])${MARKER_WORDS}(?=$|\s*[^\p{L}\s]|\s+${POSSIBLE_WORDS}(?![\p{L}\p{N}]))`,
   'iu',
@@ -118,11 +119,15 @@ const NEW_REMOTE_MARKER = new RegExp(
 // word ends no clause and starts no negation: in "Entwickler (Homeoffice) -
 // No-Code", "No-Code Entwickler Homeoffice" and "Low-No Homeoffice" the "No" is
 // part of a longer word. A negation joined straight to the marker still counts
-// ("Non-Homeoffice", "kein‑Homeoffice" with a non-breaking hyphen). After the
-// marker, a negated "possible", "allowed" or "available" negates it wherever
-// the clause goes on ("Homeoffice: nicht möglich für diese Stelle",
-// "Homeoffice: nicht erlaubt", "Télétravail : non autorisé"); a bare negation
-// must end it.
+// ("Non-Homeoffice", "kein‑Homeoffice" with a non-breaking hyphen). Right
+// after the marker, or after a colon or an opening bracket, a negated
+// "possible", "allowed" or "available" negates it wherever the clause goes on
+// ("Homeoffice: nicht möglich für diese Stelle", "Homeoffice: nicht erlaubt",
+// "Télétravail : non autorisé"). Past a dash, comma or closing bracket it has
+// to end the clause, as a bare negation always does: in "Engineer
+// (telecommuting) - not available for C2C" the denial is about the contract
+// type, and "Entwickler (Homeoffice) - nicht möglich" still denies the home
+// office.
 const NEGATION_WORDS = String.raw`(?:nicht|kein|keine|ohne|not|without|no|sin|non|senza|sans|pas|niet|geen|zonder|inte|utan|nie|bez|n[aã]o|sem)`;
 // The characters that join two words into one: the hyphen, the hyphen and
 // non-breaking hyphen of Unicode (U+2010, U+2011) and the apostrophes.
@@ -130,8 +135,8 @@ const WORD_JOIN = String.raw`[-\u2010\u2011'’]`;
 const WORD_GAP = String.raw`(?:\s+|${WORD_JOIN})`;
 const NEGATED_REMOTE_MARKER = new RegExp(
   String.raw`(?<![\p{L}\p{N}]|[\p{L}\p{N}]${WORD_JOIN})${NEGATION_WORDS}(?:${WORD_JOIN}|\s+(?:[\p{L}\p{N}%]+${WORD_GAP}){0,3})${MARKER_WORDS}(?![\p{L}\p{N}])`
-  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}\s+${ALLOWED_WORDS}(?![\p{L}\p{N}])`
-  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?=\s*(?:$|(?!${WORD_JOIN}[\p{L}\p{N}])[^\p{L}\p{N}\s]))`,
+  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[\s:(\[]+${NEGATION_WORDS}\s+${ALLOWED_WORDS}(?![\p{L}\p{N}])`
+  + String.raw`|(?<![\p{L}\p{N}])${MARKER_WORDS}[^\p{L}\p{N}]+${NEGATION_WORDS}(?:\s+${ALLOWED_WORDS})?(?=\s*(?:$|(?!${WORD_JOIN}[\p{L}\p{N}])[^\p{L}\p{N}\s]))`,
   'iu',
 );
 const REMOTE_PARTIAL = /(?<![\p{L}\p{N}])(?:hybrid|hybride|hybrido|h[ií]brido|ibrido|hybrydowa|hybrydowo|teilweise|teils|partiel|partiellement|parcial|parcialmente|parziale|parzialmente|gedeeltelijk|deels|delvis|cz[eę][sś]ciowo|onsite|on-site|vor ort|presencial|sur site|in sede|op locatie)(?![\p{L}\p{N}])/iu;

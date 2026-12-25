@@ -13,8 +13,9 @@
  *   node openrouter-runner.mjs help              → Show this help
  *
  * Setup:
- *   1. copy .env.example .env
- *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to .env
+ *   1. Copy .env.example to .env in your data root (`node doctor.mjs --json`
+ *      prints it as data_root; the checkout unless you set one)
+ *   2. Add OPENROUTER_API_KEY=sk-or-v1-... to that .env
  *   3. Free API key: https://openrouter.ai
  */
 
@@ -25,15 +26,15 @@ import readline from 'node:readline';
 import { loadYaml } from './lib/yaml-document.mjs';
 import { redactKey as redactKeyWith } from './lib/redact-key.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
-import { outputLanguageInstruction, parseModesDir, parseOutputLanguage } from './profile-language.mjs';
-import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
-import { normalizedTrackerScore } from './lib/tracker-addition.mjs';
+import {
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
+} from './lib/tracker-addition.mjs';
 import {
   formatReportNumber, releaseReportNumbers, reserveReportNumbers,
 } from './reserve-report-num.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeOpenAIUsage } from './utils/token-tracker.mjs';
-import { anonymizeContext } from './utils/privacy-filter.mjs';
-import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
+import { anonymizeContext, restoreIfEnabled } from './utils/privacy-filter.mjs';
+import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import { DEFAULT_USER_AGENT } from './user-agent.mjs';
 import { buildTitleFilter } from './title-keywords.mjs';
 import {
@@ -76,8 +77,13 @@ let activeModel = null;
 // in test-all.mjs) must NOT mutate process.env — a module-level loader here
 // leaked every .env key (including CAREER_OPS_CLI) into the importing process
 // and broke later CLI-resolution tests.
+//
+// The .env is user data, so it is read from the data root, the same file
+// scan.mjs, doctor.mjs and the other evaluators read. Reading the one beside the
+// code let a key left in the checkout stand in for one the data root's .env
+// did not set.
 function loadEnvFile() {
-  const envPath = path.join(__dirname, '.env');
+  const envPath = path.join(DATA_ROOT, '.env');
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
     const m = line.trim().match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
@@ -349,7 +355,7 @@ async function loadFreeModels() {
     throw new Error(
       `[models] Failed to fetch free model list: ${reason}. ` +
       (hasKey ? 'Check that your API key is valid and that network access to OpenRouter is available.'
-        : 'OPENROUTER_API_KEY is not set — copy .env.example to .env and add your key.')
+        : `OPENROUTER_API_KEY is not set — add your key to ${path.join(DATA_ROOT, '.env')}.`)
     );
   }
 
@@ -456,7 +462,7 @@ async function callOpenRouter(systemPrompt, userMessage) {
   if (!key) {
     throw new Error(
       'OPENROUTER_API_KEY not found.\n' +
-      'Copy .env.example to .env and add your API key.\n' +
+      `Add your API key to ${path.join(DATA_ROOT, '.env')} (see .env.example).\n` +
       'Free key: https://openrouter.ai'
     );
   }
@@ -629,8 +635,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
   throw new Error(`All ${active.length} active models failed. Last error: ${lastError?.message}`);
 }
 
-// Exported so tests/openrouter-runner-429-reset.test.mjs and
-// tests/openrouter-runner-validation.test.mjs can script fetch()
+// Exported so tests/openrouter-runner-429-reset.test.mjs,
+// tests/openrouter-runner-validation.test.mjs and
+// tests/openrouter-apply-restore.test.mjs can script fetch()
 // against the real rotation and blacklist logic without a network or a CLI run.
 export {
   callOpenRouter,
@@ -639,6 +646,7 @@ export {
   blacklistedModels,
   getModelTimeoutMs,
   getMaxTokens,
+  cmdApply,
   cmdEvaluate,
   cmdPipeline,
 };
@@ -654,25 +662,27 @@ function readRequiredSystemFile(relPath) {
 
 function loadContext() {
   const profile = readProfile() ?? '';
-  // language.modes_dir picks the market layers read on top of the English canon.
-  const modeFiles = resolveEvalModeFiles(CODE_ROOT, parseModesDir(profile));
-  for (const warning of modeFiles.warnings) console.warn(`⚠️  ${warning}`);
-  // Strip each file before layering: a tool section at the end of the canon
-  // would otherwise run on through the market layer appended after it, and a
-  // heading an English market file repeats would survive the one strip.
-  const { sharedContent, evaluationContent } = assembleEvalModeText(
-    modeFiles,
-    (rel) => stripToolInstructions(readRequiredSystemFile(rel)),
-  );
-  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
+  // Mode files, _custom.md and the output language: lib/eval-context.mjs, as
+  // for every engine. Each mode file is stripped before layering: a tool
+  // section at the end of the canon would otherwise run on through the market
+  // layer appended after it, and a heading an English market file repeats
+  // would survive the one strip.
+  const evalContext = loadEvalContext({
+    codeRoot: CODE_ROOT,
+    dataRoot: DATA_ROOT,
+    profileYml: profile,
+    readModeFile: (rel) => stripToolInstructions(readRequiredSystemFile(rel)),
+  });
   // Opt-in (privacy.redact_contact_info in config/profile.yml): keep name and
   // contact details out of the prompt sent to the model.
   return anonymizeContext({
     cv:          readFile('cv.md')               ?? 'CV not found.',
     profile,
-    shared:      sharedContent,
-    evaluation:  evaluationContent,
+    shared:      evalContext.sharedContent,
+    evaluation:  evalContext.evaluationContent,
     profileMode: readFile('modes/_profile.md')   ?? '',
+    custom:      evalContext.customContent,
+    languageInstruction: evalContext.languageInstruction,
   });
 }
 
@@ -731,7 +741,9 @@ export function stripToolInstructions(text) {
 }
 
 export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
-  const languageInstruction = outputLanguageInstruction(parseOutputLanguage(ctx.profile));
+  if (typeof ctx.custom !== 'string' || typeof ctx.languageInstruction !== 'string') {
+    throw new Error('buildSystemPrompt needs the context loadContext() returns (custom, languageInstruction)');
+  }
 
   const executionBoundary = [
     '═══════════════════════════════════════════════════════',
@@ -755,6 +767,7 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     executionBoundary,
     stripToolInstructions(ctx.shared),
     ctx.profileMode,
+    customRulesSection(ctx.custom),
     stripToolInstructions(modeContent),
     '---',
     'CANDIDATE PROFILE (YAML):',
@@ -762,7 +775,9 @@ export function buildSystemPrompt(modeContent, ctx, { evaluate = false } = {}) {
     '---',
     'CANDIDATE CV:',
     ctx.cv,
-    languageInstruction,
+    // An evaluation ends with the rules every engine sends: no invented pay,
+    // the output language and the SCORE_SUMMARY block cmdEvaluate parses.
+    evaluate ? evaluationRules(ctx.languageInstruction) : ctx.languageInstruction,
   ].filter(Boolean).join('\n\n');
 }
 
@@ -896,20 +911,20 @@ export async function waitForJobText(page, { status = 0, url = '' } = {}) {
 export async function fetchJobPage(url, { fetchApi = fetchJdViaKnownApi } = {}) {
   await assertSafeRemoteUrl(url);
   const viaApi = await fetchApi(url, JD_TEXT_CAP);
+  // The ATS says the posting is closed (Workday canApply, SmartRecruiters
+  // active, ...): a browser read would only lose that. Left pending in
+  // pipeline.md like any unreadable page (#5814): cmdPipeline marks a row done
+  // only when cmdEvaluate returns a report.
+  if (viaApi?.closed) throw new Error(`No job description to evaluate at ${url} (posting closed: ${viaApi.evidence})`);
   if (viaApi?.text) {
     const { title, text } = viaApi;
     // The title leads the content, as fetch-jd.mjs prints it: the normalizers
     // keep it apart from the text and a description need not repeat it.
-    const unreadable = unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text });
-    if (!unreadable) return cutText(title ? `${title}\n\n${text}` : text, JD_TEXT_CAP);
-    // The ATS says the posting is closed (Workday canApply, SmartRecruiters
-    // active): a browser read would only lose that. Any other unreadable
-    // reason (too short ...) still falls through to the page.
-    if (classifyLiveness({ status: 200, requestedUrl: url, finalUrl: url, bodyText: text }).result === 'expired') {
-      // Left pending in pipeline.md like any unreadable page (#5814): cmdPipeline
-      // marks a row done only when cmdEvaluate returns a report.
-      throw new Error(`No job description to evaluate at ${url} (${unreadable})`);
-    }
+    // Closure, from an API flag or from the API's own text, already came back
+    // as viaApi.closed above. Unreadable (too short ...) falls through to the page.
+    if (!unreadableJobPage({ status: 200, requestedUrl: url, finalUrl: url, text })) return cutText(title ? `${title}
+
+${text}` : text, JD_TEXT_CAP);
   }
   let chromium;
   if (!process.env.CAREER_OPS_NO_PLAYWRIGHT) {
@@ -1098,21 +1113,6 @@ export async function addToPipeline(entries, config = {}, gate = createAdmission
   return admitted.length;
 }
 
-function extractCompanySlug(text, url) {
-  // Try to extract from text (e.g. "Senior Engineer at Acme" or "Company: Acme")
-  const m = text.match(/(?:at|@|company[:\s]+)\s*([A-Z][A-Za-z0-9]{2,25})/);
-  if (m) return m[1].toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  // Fall back to URL hostname (e.g. job-boards.greenhouse.io/acme → acme)
-  if (url) {
-    try {
-      const parts = new URL(url).pathname.split('/').filter(Boolean);
-      const slug = parts[0] ?? 'company';
-      return slug.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    } catch { /* not a valid URL */ }
-  }
-  return 'company';
-}
-
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -1241,6 +1241,19 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
     return { success: false, reason: validation.reason };
   }
 
+  // Company and role come from the reply's SCORE_SUMMARY, as in the other
+  // engines. Guessing them from the posting text read "What You Will Do" as
+  // company "You" and wrote "(see report)" as the role. Without them the
+  // tracker row would be unidentifiable, so nothing is saved and the pipeline
+  // entry stays pending.
+  const summary = parseScoreSummary(result);
+  const company = tsvSafe(summary?.company);
+  const role = tsvSafe(summary?.role);
+  if (!company || !role || company.toLowerCase() === 'unknown' || role.toLowerCase() === 'unknown') {
+    console.error(`\n❌ Evaluation rejected: the reply has no ${summary ? 'company and role in its SCORE_SUMMARY' : 'SCORE_SUMMARY block'}. Nothing saved.`);
+    return { success: false, reason: 'missing_score_summary' };
+  }
+
   let reservedNumbers;
   try {
     reservedNumbers = await reserveReportNumbers(1, {
@@ -1256,7 +1269,7 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
     // Save report
     const today = localToday();
     const num = reservedNumbers[0];
-    const slug = extractCompanySlug(jdText, typeof input === 'string' ? input : null);
+    const slug = slugifyCompany(company);
     const numStr = formatReportNumber(num);
     const relPath = `reports/${numStr}-${slug}-${today}.md`;
 
@@ -1265,38 +1278,24 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
     const legitLine = legitMatch ? `**Legitimacy:** ${legitMatch[1].trim()}` : '**Legitimacy:** unconfirmed';
     writeFile(relPath, `**URL:** ${input || '(pasted)'}\n${legitLine}\n\n${withJdArchiveSection(withIntegrityLine(result, posting.findings), archiveText)}`);
 
-    // Capture the DENOMINATOR when the model writes one. The old pattern took
-    // only the numeric prefix, so `Score: 8/10` yielded `8` and the cell became
-    // `8.0/5` -- a ten-point score reinterpreted as a five-point one. That
-    // satisfies SCORE_CELL_RE, so it merged as a genuine score and fed
-    // stats.mjs's averages. normalizedTrackerScore refuses a denominator that
-    // is not 5, but only if it is handed one (#3796).
-    //
-    // The capture runs to END OF LINE rather than stopping at a denominator
-    // adjacent to the number. Requiring adjacency read `Score: 4.2 (strong
-    // fit)/10` -- a ten-point score with an annotation -- as a bare 4.2 and
-    // wrote `4.2/5`, the same wrong number the numeric prefix used to produce.
-    // The cost is that an unrelated fraction later in the line (`Score: 4.2 --
-    // matched 3/4 axes`) is refused as N/A rather than guessed at. That is the
-    // trade the shared helper already documents and the gemini path already
-    // pins: N/A is recoverable, a wrong score is not.
-    const scoreMatch = result.match(/(?:score|puntuaci[oó]n)[^\d]*(\d+(?:\.\d+)?[^\r\n]*)/i);
-    // An unparseable score used to become the EMPTY string, and merge-tracker
-    // refuses a blank required cell ("use the documented sentinel rather than a
-    // blank cell") -- so the evaluation was skipped whole, the same loss #3796
-    // documents for the drifted copies. The shared helper returns the `N/A`
-    // sentinel (#1799), which merges as an unscored row instead of as nothing.
-    const scoreStr = normalizedTrackerScore(scoreMatch ? scoreMatch[1] : '');
-    const companyName = slug.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-    const reportLink = `[${numStr}](reports/${numStr}-${slug}-${today}.md)`;
-    const tsvLine = `${num}\t${today}\t${companyName}\t(see report)\tEvaluated\t${scoreStr}\t❌\t${reportLink}\t\n`;
+    // The score comes from the same SCORE_SUMMARY as company and role. A regex
+    // over the whole reply read the first digit after "score", which could be
+    // in COMPANY ("3M") when no Score label came before the block. The shared
+    // helper refuses a denominator that is not 5 and returns the N/A sentinel
+    // for a missing score (#3796, #1799).
+    const scoreStr = normalizedTrackerScore(summary.score);
     const tsvFile = `batch/tracker-additions/or-${numStr}-${slug}.tsv`;
-    // Header row, then the single data row. merge-tracker.mjs resolves the
-    // fields by NAME when the header is present (#3517), so this row cannot be
-    // read into the wrong columns. (Headerless files still work; they are the
-    // legacy form, and they are the ones that can hit the undecidable
-    // score-vs-status case.)
-    writeFile(tsvFile, `${TSV_ADDITION_HEADER}\n${tsvLine}`);
+    writeFile(tsvFile, trackerTsvLine({
+      num: numStr,
+      today,
+      company,
+      role,
+      score: scoreStr,
+      reportFile: `${numStr}-${slug}-${today}.md`,
+      notes: '',
+      via: null,
+      url: isPostingUrl(input) ? tsvSafe(input) : '',
+    }));
 
     console.log(`\n✅ Report saved: ${relPath}`);
     console.log('\n─── EVALUATION ──────────────────────────────────────\n');
@@ -1379,6 +1378,11 @@ async function cmdApply(ref, ctx) {
       list: (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []),
     });
     if (!located.ok) {
+      if (located.reason === 'ambiguous') {
+        console.error(`Report number ${ref} names ${located.candidates.length} files; pass the report path instead:`);
+        for (const name of located.candidates) console.error(`  reports/${name}`);
+        return false;
+      }
       console.error(`Report not found: ${ref}`);
       return false;
     }
@@ -1426,7 +1430,10 @@ async function cmdApply(ref, ctx) {
     return false;
   }
   tracker.record('apply', resultObj.usage);
-  const result = resultObj.content;
+  // The prompt went out redacted, so the answers can carry placeholders
+  // ("Candidate Name") where the candidate's details belong. Put them back
+  // from the real profile: ctx.profile is itself redacted.
+  const result = restoreIfEnabled(resultObj.content, readProfile() ?? '');
 
   console.log('\n─── APPLICATION ANSWERS ─────────────────────────────\n');
   console.log(result);
@@ -1498,7 +1505,7 @@ COMMANDS:
   node openrouter-runner.mjs models            → List available free models from OpenRouter
 
 SETUP:
-  1. Copy .env.example to .env
+  1. Copy .env.example to ${path.join(DATA_ROOT, '.env')}
   2. Add your key: OPENROUTER_API_KEY=sk-or-v1-...
   3. Free API key: https://openrouter.ai
 

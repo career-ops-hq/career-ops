@@ -93,14 +93,16 @@ test('validate-profile follows a symlinked profile, and refuses a directory, NUL
   const symExplicit = join(dir, 'sym-profile.yml');
   if (canSymlink(secretYml, symExplicit)) {
     const rSym = run(['--profile', symExplicit]);
+    assert.equal(rSym.status, 0, rSym.stdout + rSym.stderr);
     assert.doesNotMatch(rSym.stderr, /refusing unsafe profile target/i);
     assert.doesNotMatch(rSym.stderr, /Refusing symlink/i);
-    assert.match(rSym.stdout + rSym.stderr, /Secret|profile/i);
+    assert.match(rSym.stdout, /no structural problems/);
 
     mkdirSync(join(dir, 'config'), { recursive: true });
     const symDefault = join(dir, 'config', 'profile.yml');
     if (canSymlink(secretYml, symDefault)) {
       const rLinkedDefault = run([]);
+      assert.equal(rLinkedDefault.status, 0, rLinkedDefault.stdout + rLinkedDefault.stderr);
       assert.doesNotMatch(rLinkedDefault.stderr, /refusing unsafe profile target/i);
       assert.doesNotMatch(rLinkedDefault.stdout, /No profile at/);
     }

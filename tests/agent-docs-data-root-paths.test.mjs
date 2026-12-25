@@ -108,6 +108,7 @@ test('a TSV written where AGENTS.md says merges under a configured data root', (
         CAREER_OPS_DATA_DIR: '',
         CAREER_OPS_TRACKER: '',
         CAREER_OPS_ADDITIONS: '',
+        CAREER_OPS_PDF_INDEX: '',
       },
     });
     assert.equal(r.status, 0, describeSpawn(r, `merge-tracker exited ${r.status}`));
