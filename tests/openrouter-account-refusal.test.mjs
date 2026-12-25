@@ -43,6 +43,8 @@ const UPSTREAM = [429, body(429, 'Provider returned error', { limit_source: 'ups
 const REGION = [403, body(403, 'This model is not available in your region.')];
 const TOO_BIG = [402, body(402, 'This request would exceed your available credits.', { reason: 'weight_exceeds_budget', limit_source: 'openrouter_credits' })];
 
+const TIMEOUT = [0];
+
 const brokenBody = () => new ReadableStream({ pull: (controller) => controller.error(new TypeError('terminated')) });
 
 let loads = 0;
@@ -74,6 +76,7 @@ async function withRunner(use, { listed, pinned } = {}) {
       const { model } = JSON.parse(init.body);
       asked.push(model);
       const [status, text] = answers[model]?.shift() ?? [200];
+      if (status === 0) throw new DOMException('This operation was aborted', 'AbortError');
       return status === 200 ? Response.json({ choices: [{ message: { content: `answer from ${model}` }, finish_reason: 'stop' }] }) : new Response(text ?? brokenBody(), { status });
     };
     const runner = await import(`${pathToFileURL(join(ROOT, 'openrouter-runner.mjs')).href}?account=${loads++}`);
@@ -143,13 +146,16 @@ test('the limit on all free models is not counted against a model, a provider\'s
     for (let i = 0; i < 3; i++) await call();
     assert.deepEqual(saved(), [MODELS[0]]);
   });
-  // Three in a row: a declined posting in between starts the count again.
-  await withRunner(async ({ answers, call, saved }) => {
-    answers[MODELS[0]] = [UPSTREAM, UPSTREAM, DECLINED.moderation, UPSTREAM];
-    Object.assign(answers, { [MODELS[1]]: Array(4).fill(PER_MINUTE), [MODELS[2]]: Array(4).fill(PER_MINUTE) });
-    for (let i = 0; i < 4; i++) await call();
-    assert.deepEqual(saved(), []);
-  });
+  // Three in a row: a declined posting or a timeout in between starts the count again.
+  for (const between of [DECLINED.moderation, TIMEOUT]) {
+    await withRunner(async ({ asked, answers, call, saved }) => {
+      answers[MODELS[0]] = [UPSTREAM, UPSTREAM, between, UPSTREAM];
+      Object.assign(answers, { [MODELS[1]]: Array(4).fill(PER_MINUTE), [MODELS[2]]: Array(4).fill(PER_MINUTE) });
+      for (let i = 0; i < 4; i++) await call();
+      assert.equal(asked.filter((model) => model === MODELS[0]).length, 4);
+      assert.deepEqual(saved(), []);
+    });
+  }
 });
 
 test('a 403 about the model itself still blacklists it', async () => {

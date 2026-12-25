@@ -672,7 +672,9 @@ async function callOpenRouter(systemPrompt, userMessage) {
         saveBlacklist(blacklistedModels);
         console.log(`SKIP (blacklisted: ${msg})`);
       } else if (isTimeout) {
-        // Do not permanently disk-blacklist models on transient timeouts (Safeguard 8)
+        // Do not permanently disk-blacklist models on transient timeouts (Safeguard 8). A timeout is
+        // no 429 either, so the count of 429s in a row starts again.
+        delete rateLimitCounts[model];
         console.log(`FAILED (${msg})`);
         await new Promise(r => setTimeout(r, Math.min(800 * Math.pow(1.5, attempt), 3000)));
       } else if (is429) {

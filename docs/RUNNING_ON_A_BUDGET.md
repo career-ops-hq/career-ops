@@ -719,7 +719,9 @@ node openrouter-runner.mjs help              # Show this help
 3. Free API key: https://openrouter.ai
 ```
 
-A free model that refuses access (HTTP 403) or answers three requests in a row with HTTP 429 is written to `data/model-blacklist.json` and skipped from then on. Delete the file to try those models again. A spent budget, missing credit or an unknown key ends the run instead, because every model would give the same answer. `pipeline` then exits with status 1, as it does for the daily quota, and leaves the remaining listings pending.
+A free model that refuses access (HTTP 403), or answers three requests in a row with its provider's rate limit (HTTP 429), is written to `data/model-blacklist.json` and skipped from then on. The file is in your data root (`node doctor.mjs --json` prints it as `data_root`). The runner reads it at startup, so to try those models again, stop the runner, delete the file and start it again. No entry is added when a content filter declines a posting, or for OpenRouter's own per-minute limit on all free models.
+
+A spent budget, missing credit or an unknown key ends the run instead, because every model would give the same answer. `pipeline` then exits with status 1, as it does for the daily quota, and leaves the remaining listings pending. With a pinned paid model, OpenRouter can also refuse one request because it costs more than the credit you have left (HTTP 402, `limit_source: openrouter_credits`). Then only that listing stays pending, and `pipeline` goes on with the next one.
 
 ### Path B: Fully Local with Ollama (`ollama:eval`)
 
