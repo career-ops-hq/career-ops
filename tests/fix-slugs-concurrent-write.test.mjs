@@ -55,10 +55,7 @@ function fixture(t, { board = true } = {}) {
     import { syncBuiltinESMExports } from 'node:module';
     globalThis.fetch = async (input) => {
       const url = new URL(input);
-      if (process.env.CHANGE_LINK) {
-        writeFileSync(${JSON.stringify(portals)}, readFileSync(${JSON.stringify(portals)}, 'utf8')
-          .replace(/careers_url: .*/, 'careers_url: ' + process.env.CHANGE_LINK));
-      }
+      if (process.env.CHANGE_LINK) setLink(process.env.CHANGE_LINK);
       if (!${board} || url.hostname !== 'boards-api.greenhouse.io') return new Response('', { status: 404 });
       return Response.json(url.pathname.endsWith('/jobs')
         ? { jobs: [{ id: 1, title: 'Engineer' }] }
@@ -66,6 +63,19 @@ function fixture(t, { board = true } = {}) {
     };
     const { renameSync, mkdirSync, readFileSync, writeFileSync, existsSync } = fs;
     const mark = (name) => ${JSON.stringify(dir)} + '/' + name + (process.env.RUN ?? '');
+    const portals = ${JSON.stringify(portals)};
+    const setLink = (url) => writeFileSync(portals, readFileSync(portals, 'utf8')
+      .replace(/careers_url: .*/, 'careers_url: ' + url));
+    let link = process.env.CHANGE_LINK_AFTER_FIRST_READ;
+    fs.readFileSync = (path, ...args) => {
+      const text = readFileSync(path, ...args);
+      if (link && path === portals) {
+        setLink(link);
+        link = undefined;
+        writeFileSync(mark('changed-after-read'), '');
+      }
+      return text;
+    };
     fs.renameSync = (from, to) => {
       const isPortals = String(to).endsWith('portals.yml');
       if (isPortals && process.env.PAUSE_WRITE) {
@@ -174,6 +184,20 @@ test('a link changed while the boards are being checked is kept', async (t) => {
   assert.deepEqual(links(f.portals), { 'Fictional Systems': byHand });
 });
 
+test('a link is compared with the one that was checked, not with an earlier read', async (t) => {
+  const f = fixture(t);
+  // A live board, away for a moment while the command starts, and back before it plans.
+  const live = 'https://job-boards.greenhouse.io/live-board';
+  writeFileSync(f.portals, original.replace(/careers_url: .*/, `careers_url: ${live}`));
+  const result = await f.start(['--fix'], {
+    CHANGE_LINK_AFTER_FIRST_READ: 'https://jobs.ashbyhq.com/fictional-systems', CHANGE_LINK: live,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(f.mark('changed-after-read')), 'the link was never changed');
+  assert.doesNotMatch(result.stdout, /Fixed|updated/);
+  assert.deepEqual(links(f.portals), { 'Fictional Systems': live });
+});
+
 test('two --fix runs at once apply a fix once', async (t) => {
   const f = fixture(t);
   const lock = await acquirePipelineLock(f.portals);
@@ -193,6 +217,8 @@ test('two --fix runs at once apply a fix once', async (t) => {
 
 test('only a company whose own link changed is left alone, also with CRLF line endings', () => {
   const checkedText = [
+    'boards:',
+    '  - &shared https://jobs.ashbyhq.com/shared',
     'tracked_companies:',
     '  - name: Same',
     '    careers_url: https://jobs.ashbyhq.com/same',
@@ -201,23 +227,33 @@ test('only a company whose own link changed is left alone, also with CRLF line e
     '  - name: Api',
     '    careers_url: https://example.com/jobs',
     '    api: https://boards-api.greenhouse.io/v1/boards/old/jobs',
+    '  - name: Alias',
+    '    careers_url: *shared',
+    '  - name: Twice',
+    '    careers_url: https://jobs.ashbyhq.com/first',
+    '  - name: Twice',
+    '    careers_url: https://jobs.ashbyhq.com/second',
     '',
   ].join('\n');
   const now = checkedText
     .replace('com/same', 'com/same\n    enabled: false')
     .replace('jobs.ashbyhq.com/page', 'jobs.lever.co/by-hand')
-    .replace('boards/old', 'boards/by-hand');
-  const results = ['Same', 'Page', 'Api'].map((name) => (
+    .replace('boards/old', 'boards/by-hand')
+    .replace('com/shared', 'com/by-hand')
+    .replace('com/first', 'com/by-hand');
+  const checkedEntries = yaml.load(checkedText).tracked_companies;
+  const results = ['Same', 'Page', 'Api', 'Alias', 'Twice'].map((name) => (
     { name, status: 'missing', ats: 'ashby', suggested: { ats: 'lever', slug: 'suggested' } }
   ));
   for (const text of [now, now.replace(/\n/g, '\r\n')]) {
-    const { text: saved, fixes, changed } = computeFixes(text, results, { checkedText });
+    const { text: saved, fixes, changed } = computeFixes(text, results, { checkedEntries });
     assert.deepEqual(fixes.map((x) => x.name), ['Same']);
-    assert.deepEqual(changed, ['Page', 'Api']);
-    const [same, page, api] = yaml.load(saved).tracked_companies;
+    assert.deepEqual(changed, ['Page', 'Api', 'Alias', 'Twice']);
+    const [same, page, api, ...rest] = yaml.load(saved).tracked_companies;
     assert.equal(same.careers_url, 'https://jobs.lever.co/suggested');
     assert.equal(page.careers_url, 'https://jobs.lever.co/by-hand');
     assert.equal(api.api, 'https://boards-api.greenhouse.io/v1/boards/by-hand/jobs');
+    assert.deepEqual(rest.map((c) => c.careers_url), ['by-hand', 'by-hand', 'second'].map((s) => `https://jobs.ashbyhq.com/${s}`));
   }
 });
 

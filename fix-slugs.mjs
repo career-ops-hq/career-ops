@@ -36,8 +36,9 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
+import { isDeepStrictEqual } from 'util';
 
-import { verifyPortalsFile } from './verify-portals.mjs';
+import { portalsEntries, verifyPortalsFile } from './verify-portals.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -303,16 +304,18 @@ function applyFix(lines, block, suggested, oldAts, dateStr) {
 }
 
 /**
- * The link lines (`careers_url` and `api`) of every company, by name.
+ * The `careers_url` and `api` of every company, by name. Two entries can share a
+ * name, so a name holds the links of all of them.
  *
- * @param {string} text - portals.yml contents.
- * @returns {Map<string, string>}
+ * @param {Array<any>} entries - portalsEntries() of a portals.yml.
+ * @returns {Map<unknown, unknown[]>}
  */
-function linkLinesByName(text) {
-  const { lines, blocks } = splitCompanyBlocks(text.replace(/\r\n/g, '\n'));
-  return new Map(blocks.map((b) => [b.name, ['careers_url', 'api']
-    .map((field) => lines[findFieldLine(lines, b.startLine, b.endLine, `${b.indent}  `, field)] ?? '')
-    .join('\n')]));
+function linksByName(entries) {
+  const links = new Map();
+  for (const entry of entries) {
+    links.set(entry?.name, [...(links.get(entry?.name) ?? []), entry?.careers_url, entry?.api]);
+  }
+  return links;
 }
 
 /**
@@ -321,12 +324,12 @@ function linkLinesByName(text) {
  *
  * @param {string} rawText - Current portals.yml contents.
  * @param {Array<object>} results - verifyCompanies()/verifyPortalsFile() rows.
- * @param {{dryRun?: boolean, dateStr?: string, checkedText?: string}} [opts] - `checkedText`: the
- *   contents the boards were checked from. A company whose links are no longer the ones in it is left
- *   alone and named in `changed`: its suggestion was made for another link.
+ * @param {{dryRun?: boolean, dateStr?: string, checkedEntries?: Array<object>}} [opts] - `checkedEntries`:
+ *   the entries the boards were checked from. A company whose links are no longer the ones in them is
+ *   left alone and named in `changed`: its suggestion was made for another link. Without it nothing is compared.
  * @returns {{text: string, fixes: Array<{name: string, oldAts: string, newAts: string, careersUrlOld: string, careersUrlNew: string}>, changed: string[]}}
  */
-export function computeFixes(rawText, results, { dateStr = localToday(), checkedText = rawText } = {}) {
+export function computeFixes(rawText, results, { dateStr = localToday(), checkedEntries } = {}) {
   // A CRLF file keeps its "\r" on every line after split('\n'), so the field
   // regexes (`.*$`) never match and a fix left the old careers_url/api lines in
   // place beside the new ones. Edit on LF and restore the original line ending.
@@ -346,8 +349,8 @@ export function computeFixes(rawText, results, { dateStr = localToday(), checked
   // invalidated by a fix applied further down.
   const pending = [];
   const changed = [];
-  const checkedLinks = linkLinesByName(checkedText);
-  const currentLinks = linkLinesByName(rawText);
+  const checkedLinks = checkedEntries && linksByName(checkedEntries);
+  const currentLinks = checkedEntries && linksByName(portalsEntries(rawText));
   for (const r of results) {
     // `suggested` must carry a writable ats/slug. A result can now also carry
     // `suggested.rejectedAlternate` — a live board the identity gate refused — and
@@ -358,7 +361,7 @@ export function computeFixes(rawText, results, { dateStr = localToday(), checked
     if (!r.suggested.ats || !r.suggested.slug) continue;
     const block = blocksByName.get(r.name);
     if (!block) continue; // name mismatch — leave untouched rather than guess
-    if (currentLinks.get(r.name) !== checkedLinks.get(r.name)) {
+    if (!isDeepStrictEqual(currentLinks?.get(r.name), checkedLinks?.get(r.name))) {
       changed.push(r.name);
       continue;
     }
@@ -425,9 +428,8 @@ async function main() {
     return;
   }
 
-  const checkedText = readFileSync(filePath, 'utf-8');
-  const { results } = await verifyPortalsFile(filePath);
-  const plan = () => computeFixes(readFileSync(filePath, 'utf-8'), results, { checkedText });
+  const { results, entries: checkedEntries } = await verifyPortalsFile(filePath);
+  const plan = () => computeFixes(readFileSync(filePath, 'utf-8'), results, { checkedEntries });
   let planned = plan();
 
   if (!dryRun && planned.fixes.length > 0) {

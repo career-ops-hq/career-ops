@@ -1067,28 +1067,38 @@ async function verifyOne(company, { fetchJson, fetchText, providers, httpCtx }) 
 }
 
 /**
+ * Every tracked_companies and job_boards entry of a portals.yml. The two carry the
+ * same entry shape and both feed the scanner, so both are swept: a job board going
+ * dark is exactly as worth surfacing as a company board 404ing.
+ *
+ * @param {string} text - portals.yml contents.
+ * @returns {Array<object>}
+ */
+export function portalsEntries(text) {
+  const config = /** @type {any} */ (loadYaml(text));
+  return [
+    ...(Array.isArray(config?.tracked_companies) ? config.tracked_companies : []),
+    ...(Array.isArray(config?.job_boards) ? config.job_boards : []),
+  ];
+}
+
+/**
  * Read a portals file and verify its tracked_companies and job_boards slugs.
  *
  * @param {string} filePath - Path to a portals.yml.
  * @param {{fetchJson?: Function}} [deps]
- * @returns {Promise<{found: boolean, results: Array<object>}>} found=false when
- *   the file is absent (a graceful no-op for fresh setups / CI).
+ * @returns {Promise<{found: boolean, results: Array<object>, entries: Array<object>}>}
+ *   found=false when the file is absent (a graceful no-op for fresh setups / CI).
+ *   `entries` are the ones the results were checked from.
  */
 export async function verifyPortalsFile(
   filePath,
   { fetchJson = probeFetchJson, providers = null, httpCtx = null } = {},
 ) {
-  if (!existsSync(filePath)) return { found: false, results: [] };
-  const config = loadYaml(readFileSync(filePath, 'utf-8'));
-  // tracked_companies and job_boards carry the same entry shape and both feed the
-  // scanner, so sweep both — a job board going dark is exactly as worth surfacing
-  // as a company board 404ing.
-  const entries = [
-    ...(Array.isArray(config?.tracked_companies) ? config.tracked_companies : []),
-    ...(Array.isArray(config?.job_boards) ? config.job_boards : []),
-  ];
+  if (!existsSync(filePath)) return { found: false, results: [], entries: [] };
+  const entries = portalsEntries(readFileSync(filePath, 'utf-8'));
   const results = await verifyCompanies(entries, { fetchJson, providers, httpCtx });
-  return { found: true, results };
+  return { found: true, results, entries };
 }
 
 const ICON = { live: '✅', empty: '🟡', missing: '❌', skipped: '➖' };
