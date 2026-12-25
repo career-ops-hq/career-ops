@@ -441,3 +441,11 @@ test('posted pay with no currency has no comparable comp_* figure', () => {
   assert.deepEqual([row.comp_low, row.comp_high, row.comp_mid], [null, null, null]);
   assert.deepEqual([row.pay_min, row.pay_max], [115000, 130000]);
 });
+
+test('a floor-only or up-to posting states one bound and no midpoint', () => {
+  const lines = (text, k) => ['role: Engineer', `advertised_comp: "${text}"`, `${k}: 100000`, 'comp_currency: USD', 'comp_period: year', 'comp_type: base', 'comp_source: jd_stated'];
+  const from = fixtureRow(lines('From USD 100,000 per year', 'comp_min'));
+  assert.deepEqual([from.comp_low, from.comp_high, from.comp_mid], [100000, null, null]);
+  const upTo = fixtureRow(lines('Up to USD 100,000 per year', 'comp_max'));
+  assert.deepEqual([upTo.comp_low, upTo.comp_high, upTo.comp_mid], [null, 100000, null]);
+});

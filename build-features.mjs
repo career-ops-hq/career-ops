@@ -72,7 +72,9 @@ function icVsMgmt(role = '', hardStops = [], softGaps = [], riskSummary = {}) {
 // An assumed currency is not comparable.
 function comparableComp(salary) {
   if (!salary || (salary.posted && salary.flags.includes('currency_assumed'))) return { comp_low: null, comp_high: null, comp_mid: null };
-  return { comp_low: salary.min, comp_high: salary.max, comp_mid: salary.mid };
+  const low = salary.flags.includes('up_to') ? null : salary.min;
+  const high = salary.flags.includes('floor_only') ? null : salary.max;
+  return { comp_low: low, comp_high: high, comp_mid: low == null || high == null ? null : salary.mid };
 }
 
 /**
