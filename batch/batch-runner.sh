@@ -1020,20 +1020,29 @@ log_discard() {
 
 
 # Users who share one egress IP share CAREER_OPS_SCAN_LOCK_FILE, so that only
-# one of them reaches job boards at a time. Take it around each request here,
-# not around scoring, which runs for hours. Called through the variable so the
-# prefetch blocks still run on their own in the tests.
-BOARD_LOCK=with_board_lock
-with_board_lock() {
-  if [[ -z "${CAREER_OPS_SCAN_LOCK_FILE:-}" ]] || ! command -v flock >/dev/null 2>&1; then
-    "$@"
-    return
-  fi
-  (
-    # Waits for the holder: a request is never sent without the lock.
-    flock 8 || exit 1
-    "$@"
-  ) 8>>"$CAREER_OPS_SCAN_LOCK_FILE"
+# one of them reaches job boards at a time. Each offer holds it while its posting
+# is fetched, not while it is scored. The wait runs in this shell in one-second
+# steps, so a stop signal is acted on before any request is sent. Returns 1 when
+# the lock stays busy past CAREER_OPS_SCAN_LOCK_WAIT_MINUTES (default 90, as in
+# the scheduler) or cannot be opened.
+board_lock_acquire() {
+  [[ -n "${CAREER_OPS_SCAN_LOCK_FILE:-}" ]] && command -v flock >/dev/null 2>&1 || return 0
+  local minutes="${CAREER_OPS_SCAN_LOCK_WAIT_MINUTES:-90}" limit waited=0
+  [[ "$minutes" =~ ^[0-9]*\.?[0-9]+$ ]] || minutes=90
+  limit=$(awk -v m="$minutes" 'BEGIN { printf "%.0f", m * 60 }')
+  { exec 8>>"$CAREER_OPS_SCAN_LOCK_FILE"; } 2>/dev/null || return 1
+  until flock -n 8; do
+    if (( waited >= limit )); then
+      board_lock_release
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+board_lock_release() {
+  exec 8>&-
 }
 
 # Zero-token liveness gate (--liveness-gate). Runs check-liveness.mjs on one URL
@@ -1371,11 +1380,18 @@ reconcile_recovery_records() {
 # --fail-on-error: one empty file per offer whose latest outcome in this run is
 # a failure. Set where the outcome is decided, so it does not depend on reading
 # state rows back. A later write for the same offer replaces the mark.
+# Callers ignore this function's status, so a mark that cannot be written sets
+# OUTCOME_LOST: the run then cannot say which offers failed.
 RUN_FAILED_DIR=""
+OUTCOME_LOST=0
 mark_outcome() {
   [[ -n "$RUN_FAILED_DIR" ]] || return 0
   local mark="$RUN_FAILED_DIR/${1//\//_}"
-  if [[ "$2" == "failed" ]]; then : > "$mark"; else rm -f "$mark"; fi
+  if [[ "$2" == "failed" ]]; then
+    { : > "$mark"; } 2>/dev/null || OUTCOME_LOST=1
+  else
+    rm -f "$mark" 2>/dev/null || OUTCOME_LOST=1
+  fi
 }
 
 update_state_retrying() {
@@ -1790,6 +1806,14 @@ process_offer() {
     return 0
   fi
 
+  # A deferred offer is left exactly as it was for a later run. It
+  # still counts for --fail-on-error: this run did not score it.
+  if ! board_lock_acquire; then
+    echo "    ⏭️  Scan lock busy or unavailable: offer id=$id left as it was for the next run, no request sent." >&2
+    mark_outcome "$id" failed
+    return 0
+  fi
+
   # The same for an ordinary rerun: the new number replaces the old one in the
   # state row, and merge-tracker.mjs would then accept the refused attempt's
   # row. An attempt cut off with its runner is run again too, so what it left
@@ -1887,7 +1911,7 @@ process_offer() {
         # page instead of the JD. Empty for every other host.
         _site_cookie="$(node "$PROJECT_DIR/lib/site-cookies.mjs" "$current_url" 2>/dev/null)" || _site_cookie=""
         curl_status=0
-        ${BOARD_LOCK:-} curl --silent --show-error --location --max-redirs 0 \
+        curl --silent --show-error --location --max-redirs 0 \
           --max-time 20 --connect-timeout 5 \
           --fail --compressed \
           --proto '=http,https' --proto-redir 'https,http' --max-filesize 5000000 \
@@ -1999,7 +2023,7 @@ process_offer() {
   local jd_closed_note="$jd_rescue_closed_note"
   if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
     local _lv_reason _lv_rc=0
-    _lv_reason=$(${BOARD_LOCK:-} liveness_gate_check "$url") || _lv_rc=$?
+    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
     if [[ "$_lv_rc" -eq 3 ]]; then
       jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
     fi
@@ -2008,7 +2032,7 @@ process_offer() {
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
     jd_api_tmp="$(mktemp "${TMPDIR:-/tmp}/batch-jd-api.XXXXXX")"
-    ${BOARD_LOCK:-} node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
+    node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
     if [[ "$jd_api_rc" -eq 3 ]]; then
       # Exit 3: the posting's own data says it is closed (validThrough in the past,
       # closure text on the page, an ATS delisting flag). Do not fall back to
@@ -2122,6 +2146,9 @@ process_offer() {
   fi
 
   echo "--- Processing offer #$id${JOB_POS:+ ($JOB_POS)}: $url (report $report_num, attempt $((retries + 1)))"
+
+  # Every request for the posting is done.
+  board_lock_release
 
   if [[ "$jd_thin_skip" == "1" ]]; then
     local thin_state="skipped" thin_now
@@ -3285,7 +3312,9 @@ main() {
           if ! kill -0 "${pids[$j]}" 2>/dev/null; then
             worker_rc=0
             wait "${pids[$j]}" 2>/dev/null || worker_rc=$?
-            if (( worker_rc != 0 )); then
+            if (( worker_rc == 70 )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
+              OUTCOME_LOST=1
+            elif (( worker_rc != 0 )); then
               parallel_rc=$worker_rc
             fi
             unset 'pids[j]'
@@ -3314,7 +3343,11 @@ main() {
 
       # Launch worker in background
       JOB_POS="$((i + 1))/$pending_count"
-      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &
+      # A worker is its own shell: a lost mark reaches the parent as exit 70.
+      {
+        process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}"
+        if [[ "${OUTCOME_LOST:-0}" == "1" ]]; then exit 70; fi
+      } &
       pids+=($!)
       pid_ids+=("${pending_ids[$i]}")
       running=$((running + 1))
@@ -3324,7 +3357,9 @@ main() {
     for pid in ${pids[@]+"${pids[@]}"}; do
       worker_rc=0
       wait "$pid" 2>/dev/null || worker_rc=$?
-      if (( worker_rc != 0 )); then
+      if (( worker_rc == 70 )) && [[ -n "${RUN_FAILED_DIR:-}" ]]; then
+        OUTCOME_LOST=1
+      elif (( worker_rc != 0 )); then
         parallel_rc=$worker_rc
       fi
       done_jobs=$((done_jobs + 1))
@@ -3345,6 +3380,11 @@ main() {
   print_summary
 
   if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+    # Exit 1, not 65: which offers failed is unknown.
+    if [[ "${OUTCOME_LOST:-0}" == "1" || ! -d "$RUN_FAILED_DIR" ]]; then
+      echo "ERROR: could not record every offer's outcome for --fail-on-error." >&2
+      exit 1
+    fi
     local run_id failed_now=0
     for run_id in "${pending_ids[@]}"; do
       if [[ -e "$RUN_FAILED_DIR/${run_id//\//_}" ]]; then failed_now=$((failed_now + 1)); fi

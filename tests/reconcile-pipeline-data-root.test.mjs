@@ -47,13 +47,15 @@ function fixture(t, mode = 'CAREER_OPS_ROOT') {
   write(pipeline, ORIGINAL); write(state, STATE);
   write(join(data, 'reports', '042-example.md'), '**Score:** 4.2/5\n**PDF:** not generated\n');
   const env = { ...process.env };
-  delete env.CAREER_OPS_ROOT; delete env.CAREER_OPS_DATA_DIR;
+  delete env.CAREER_OPS_ROOT; delete env.CAREER_OPS_DATA_DIR; delete env.CAREER_OPS_PIPELINE;
   if (mode === 'marker') write(join(code, '.career-ops-data'), data);
   else env[mode] = data;
-  const run = (...args) => spawnSync(process.execPath, [join(code, 'reconcile-pipeline.mjs'), ...args], {
-    env, cwd: root, encoding: 'utf8', timeout: 15_000,
+  const spawn = (extra, args) => spawnSync(process.execPath, [join(code, 'reconcile-pipeline.mjs'), ...args], {
+    env: { ...env, ...extra }, cwd: root, encoding: 'utf8', timeout: 15_000,
   });
-  return { root, code, data, pipeline, state, run };
+  const run = (...args) => spawn({}, args);
+  const runLane = (lane, ...args) => spawn({ CAREER_OPS_PIPELINE: lane }, args);
+  return { root, code, data, pipeline, state, run, runLane };
 }
 
 for (const mode of ['CAREER_OPS_ROOT', 'CAREER_OPS_DATA_DIR', 'marker']) {
@@ -87,14 +89,43 @@ for (const stateRoot of ['code', 'data']) {
   });
 }
 
-test('a lane inbox in the code checkout is reconciled, as the scan writes it there', t => {
+for (const where of ['code', 'data']) {
+  test(`the lane inbox in the ${where} root is reconciled and the default inbox is not`, t => {
+    const f = fixture(t);
+    if (!f) return;
+    const lane = join(f[where], 'data', 'lane.md'); write(lane, ORIGINAL);
+    const r = f.runLane(lane);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(readFileSync(lane, 'utf8'), /- \[ \]/);
+    assert.equal(readFileSync(f.pipeline, 'utf8'), ORIGINAL);
+  });
+}
+
+test('a relative lane follows the working directory, as the scanner writes it', t => {
   const f = fixture(t);
   if (!f) return;
-  const lane = join(f.code, 'data', 'lane.md'); write(lane, ORIGINAL);
-  const r = f.run('--pipeline', lane);
+  // The fixture runs from f.root, so this names a file in the code checkout.
+  const lane = join(f.code, 'lane.md'); write(lane, ORIGINAL);
+  const r = f.runLane('code/lane.md');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(readFileSync(lane, 'utf8'), /- \[ \]/);
-  assert.equal(readFileSync(f.pipeline, 'utf8'), ORIGINAL);
+});
+
+test('--pipeline overrides the lane, and neither reaches outside its roots', t => {
+  const f = fixture(t);
+  if (!f) return;
+  const lane = join(f.data, 'data', 'lane.md'); write(lane, ORIGINAL);
+  const named = f.runLane(lane, '--pipeline', f.pipeline);
+  assert.equal(named.status, 0, named.stdout + named.stderr);
+  assert.equal(readFileSync(lane, 'utf8'), ORIGINAL);
+  const inCode = join(f.code, 'pipeline.md'); write(inCode, ORIGINAL);
+  const flagged = f.run('--pipeline', inCode);
+  assert.equal(flagged.status, 1, flagged.stdout + flagged.stderr);
+  const outside = join(f.root, 'outside.md'); write(outside, ORIGINAL);
+  const stray = f.runLane(outside);
+  assert.equal(stray.status, 1, stray.stdout + stray.stderr);
+  assert.match(stray.stderr, /Invalid CAREER_OPS_PIPELINE/);
+  for (const file of [inCode, outside]) assert.equal(readFileSync(file, 'utf8'), ORIGINAL);
 });
 
 test('a symlinked lane inbox is updated through the link and keeps its mode', { skip: process.platform === 'win32' }, t => {
@@ -102,7 +133,7 @@ test('a symlinked lane inbox is updated through the link and keeps its mode', { 
   if (!f) return;
   const target = join(f.data, 'data', 'real-lane.md'); write(target, ORIGINAL); chmodSync(target, 0o600);
   const lane = join(f.code, 'lane.md'); symlinkSync(target, lane);
-  const r = f.run('--pipeline', lane);
+  const r = f.runLane(lane);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(lstatSync(lane).isSymbolicLink(), true);
   assert.doesNotMatch(readFileSync(target, 'utf8'), /- \[ \]/);

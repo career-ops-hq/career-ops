@@ -1283,6 +1283,8 @@ CAREER_OPS_SCAN_HISTORY=data/scan-history.bridge.tsv \
   node scan.mjs
 ```
 
+`reconcile-pipeline.mjs` reads `CAREER_OPS_PIPELINE` too, so a batch run tidies the lane it was scoring. The lane must be inside the data root or the code checkout.
+
 Give a lane its own `CAREER_OPS_SCAN_HISTORY`, not just its own pipeline. That file is the dedup source, so lanes sharing it silently suppress each other: a posting surfaced in one lane counts as a duplicate in the other and never appears there, with only the `Duplicates: skipped` counter to show for it.
 
 Defaults are unchanged, so a single-lane setup needs none of this. Note that the remaining outputs (`data/scan-runs.tsv`, `data/portal-health.tsv`, `data/applications.md`) are still shared across lanes, so `stats.mjs` and the other analytics scripts pool lanes together.
