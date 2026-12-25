@@ -1806,19 +1806,13 @@ process_offer() {
     return 0
   fi
 
-  # A deferred offer is left exactly as it was for a later run. It
-  # still counts for --fail-on-error: this run did not score it.
-  if ! board_lock_acquire; then
-    echo "    ⏭️  Scan lock busy or unavailable: offer id=$id left as it was for the next run, no request sent." >&2
-    mark_outcome "$id" failed
-    return 0
-  fi
-
   # The same for an ordinary rerun: the new number replaces the old one in the
   # state row, and merge-tracker.mjs would then accept the refused attempt's
   # row. An attempt cut off with its runner is run again too, so what it left
-  # unmerged goes with it. A report the tracker links to stays where it is, and
-  # so does one another offer holds: older runners reused a failed number.
+  # unmerged goes with it. This comes before the scan lock, so that a deferred
+  # offer's unfinished row is not merged either. A report the tracker links to
+  # stays where it is, and so does one another offer holds: older runners reused
+  # a failed number.
   local report_num last_num keep_report=false
   last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
   if [[ -n "$last_num" && "$last_num" != "-" ]]; then
@@ -1830,6 +1824,14 @@ process_offer() {
     fi
     quarantine_attempt_artifacts "rerun-$last_num"
     keep_report=false
+  fi
+
+  # A deferred offer keeps its state row for a later run. It still counts for
+  # --fail-on-error: this run did not score it.
+  if ! board_lock_acquire; then
+    echo "    ⏭️  Scan lock busy or unavailable: offer id=$id left as it was for the next run, no request sent." >&2
+    mark_outcome "$id" failed
+    return 0
   fi
 
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then

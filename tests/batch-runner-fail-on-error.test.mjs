@@ -14,7 +14,7 @@ console.log('\nBatch: --fail-on-error');
 const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 
-function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", env: extraEnv = {} }) {
+function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", leftover = false, env: extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-batch-strict-'));
   try {
     const batchDir = join(dir, 'batch');
@@ -41,11 +41,16 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
     writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${marker}exit ${claudeExit}\n`, { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\nPATH="$REAL_PATH" exec mv "$@"\n', { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'date'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/stepped" && "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" ]] && { echo 2000-01-01T00:00:00Z; exit 0; }\nPATH="$REAL_PATH" exec date "$@"\n', { mode: 0o755 });
+    const addition = join(batchDir, 'tracker-additions', '1.tsv');
+    if (leftover) {
+      mkdirSync(join(batchDir, 'tracker-additions'));
+      writeFileSync(addition, 'unfinished row\n');
+    }
     const env = { ...process.env, STUB_DIR: dir, REAL_PATH: process.env.PATH, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, TMPDIR: join(dir, 'tmp'), CAREER_OPS_SCAN_LOCK_FILE: '' };
     mkdirSync(env.TMPDIR);
     for (const [key, value] of Object.entries(extraEnv)) env[key] = value.replace('$DIR', dir);
     const res = spawnSync(getBash(), [copy, '--parallel', '1', ...args], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
-    return { status: res.status, out: res.stdout + res.stderr, lockHeld: existsSync(join(dir, 'held')), state: readFileSync(join(batchDir, 'batch-state.tsv'), 'utf8') };
+    return { status: res.status, out: res.stdout + res.stderr, lockHeld: existsSync(join(dir, 'held')), additionWaiting: existsSync(addition), state: readFileSync(join(batchDir, 'batch-state.tsv'), 'utf8') };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -93,4 +98,10 @@ if (spawnSync(getBash(), ['-c', 'command -v flock']).status === 0) {
   const scored = run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, env: { CAREER_OPS_SCAN_LOCK_FILE: '$DIR/scan.lock' } });
   if (scored.status === 0 && !scored.lockHeld) pass('the scan lock is released before the worker runs');
   else fail(`lock held while scoring: status ${scored.status}, held ${scored.lockHeld}`);
+  for (const status of ['processing', 'rate_limited']) {
+    const row = `1\thttps://jobs.example.test/acme/1\t${status}\t2026-01-30T10:00:00Z\t-\t041\t-\t-\t0`;
+    const got = run(['--limit', '1'], { claudeExit: 0, env, stateRows: [row], leftover: true });
+    if (/left as it was for the next run/.test(got.out) && !got.additionWaiting && got.state.includes(row)) pass(`a deferred ${status} offer keeps its state and its addition is not merged`);
+    else fail(`deferred ${status} offer: addition waiting ${got.additionWaiting}, state ${JSON.stringify(got.state)}`);
+  }
 }
