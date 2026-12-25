@@ -1,7 +1,11 @@
 /**
  * fromLdJson keeps every jobLocation and the TELECOMMUTE flag.
  */
-import { pass, fail } from './helpers.mjs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
@@ -32,3 +36,34 @@ const words = (extra) => wordCount(fromLdJson(`<script type="application/ld+json
 check('wordCount is not inflated by extra places or the remote flag',
   words({ jobLocation: many, jobLocationType: 'TELECOMMUTE' }),
   words({ jobLocation: many[0] }));
+
+check('a semicolon inside one address part does not split the place',
+  header({ jobLocation: { address: { streetAddress: 'Suite 4; Floor 2', addressLocality: 'Berlin' } } }),
+  '# Engineer\n**Location:** Suite 4, Floor 2, Berlin');
+
+const prose = 'intro\n\n**Location:** Berlin; travel to customer sites weekly.\n**Work model:** Remote';
+check('wordCount counts body lines as written', wordCount(prose), prose.split(/\s+/).length);
+
+// The batch rescue keeps a page that has more text than the JSON-LD stub, and
+// must still carry the remote flag onto it.
+const dir = mkdtempSync(join(tmpdir(), 'co-jd-remote-'));
+try {
+  const kept = 'word '.repeat(100).trim();
+  const run = (extra) => {
+    const page = join(dir, 'page.html');
+    const out = join(dir, 'jd.txt');
+    writeFileSync(page, `<script type="application/ld+json">${JSON.stringify({
+      '@type': 'JobPosting', title: 'Engineer', description: 'Body.', ...extra,
+    })}</script>`);
+    writeFileSync(out, kept);
+    spawnSync(process.execPath, [join(ROOT, 'batch/jd-rescue.mjs'), 'https://careers.example.com/jobs/1', page, out, '100']);
+    return readFileSync(out, 'utf-8');
+  };
+  check('jd-rescue keeps the remote flag on a retained page',
+    run({ jobLocationType: 'TELECOMMUTE' }), `Work model: Remote\n\n${kept}`);
+  check('jd-rescue puts the remote flag under the Location line',
+    run({ jobLocationType: 'TELECOMMUTE', jobLocation: place('Austin', 'US') }),
+    `Location: Austin, US\nWork model: Remote\n\n${kept}`);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
