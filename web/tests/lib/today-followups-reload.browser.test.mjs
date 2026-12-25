@@ -32,7 +32,8 @@ test("Today keeps what each follow-up card shows when the list loads again", {
   t.after(() => browser.close());
 
   // `answer.list` is what the next load gets; null makes that load fail.
-  // `answer.failing` holds the application numbers whose save fails.
+  // `answer.failing` holds the application numbers whose save fails, and
+  // `answer.saving` is a promise that every save waits for.
   async function openToday(t, answer) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     t.after(() => page.close());
@@ -44,6 +45,7 @@ test("Today keeps what each follow-up card shows when the list loads again", {
     });
     await page.route((u) => u.pathname === "/api/followups/log", async (route) => {
       const { appNum } = route.request().postDataJSON();
+      await answer.saving;
       if (answer.failing?.includes(appNum)) return route.fulfill({ status: 500, json: { error: "disk full" } });
       answer.list = answer.afterLog;
       return route.fulfill({ json: { ok: true } });
@@ -68,12 +70,14 @@ test("Today keeps what each follow-up card shows when the list loads again", {
       release();
       await placeholder.waitFor({ state: "detached" });
     };
-    await card("Fixture Alpha").waitFor();
+    await card("Fixture Alpha").first().waitFor();
     return { page, visible, card, button, heading, reload };
   }
 
   const MARK = "Mark followed up";
   const RETRY = /retry/i;
+
+  const jobEnds = (today) => () => today.page.evaluate(() => window.dispatchEvent(new Event("co-job-done")));
 
   async function failAlpha(today) {
     await today.button("Fixture Alpha", MARK).click();
@@ -93,7 +97,7 @@ test("Today keeps what each follow-up card shows when the list loads again", {
   await t.test("a failed save still shows after a background job ends", async (t) => {
     const today = await openToday(t, { list: listOf([ALPHA, BETA]), failing: [11] });
     await failAlpha(today);
-    await today.reload(() => today.page.evaluate(() => window.dispatchEvent(new Event("co-job-done"))));
+    await today.reload(jobEnds(today));
     await today.card("Fixture Beta").waitFor();
     assert.equal(await today.button("Fixture Alpha", RETRY).count(), 1);
   });
@@ -111,6 +115,43 @@ test("Today keeps what each follow-up card shows when the list loads again", {
     await today.heading("Upcoming").waitFor();
     assert.equal(await today.button("Fixture Alpha", RETRY).count(), 1);
     assert.equal(await today.card("Fixture Beta").count(), 0);
+  });
+
+  await t.test("a save that is still running when a job ends can't be started twice", async (t) => {
+    let finish;
+    const saving = new Promise((resolve) => { finish = resolve; });
+    const today = await openToday(t, { list: listOf([ALPHA, BETA]), failing: [11], saving });
+    await today.button("Fixture Alpha", MARK).click();
+    await today.reload(jobEnds(today));
+    await today.card("Fixture Alpha").waitFor();
+    assert.equal(await today.button("Fixture Alpha", MARK).isDisabled(), true);
+    finish();
+    await today.button("Fixture Alpha", RETRY).waitFor();
+  });
+
+  // Hidden with its card, the dialog would be out of sight and still catch Tab.
+  await t.test("an open Snooze dialog stays in view and in use", async (t) => {
+    const answer = { list: listOf([ALPHA, BETA]) };
+    const today = await openToday(t, answer);
+    await today.button("Fixture Alpha", "Snooze").click();
+    const dialog = today.page.getByRole("dialog");
+    await dialog.getByLabel("Next follow-up date").fill("2099-01-02");
+    answer.list = null;
+    await today.reload(jobEnds(today));
+    await today.visible(today.page.getByRole("button", { name: "Retry updates", exact: true })).waitFor();
+    assert.equal(await dialog.isVisible(), true);
+    assert.equal(await dialog.getByLabel("Next follow-up date").inputValue(), "2099-01-02");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(await dialog.count(), 0);
+  });
+
+  await t.test("two rows with one number and company both go away", async (t) => {
+    const answer = { list: listOf([ALPHA, { ...ALPHA, role: "Analyst" }, BETA]) };
+    const today = await openToday(t, answer);
+    answer.list = listOf([BETA]);
+    await today.reload(jobEnds(today));
+    await today.card("Fixture Beta").waitFor();
+    assert.equal(await today.card("Fixture Alpha").count(), 0);
   });
 
   await t.test("logging the last one that is due leaves only Upcoming", async (t) => {

@@ -296,7 +296,7 @@ export function TodayDashboard({
               // Refetch (not a local decrement) so the parent's followups/upcoming
               // stay in sync with the server. Logging the LAST due item must flip this
               // section over to "Upcoming" instead of leaving it empty.
-              <FollowUpCard key={`${f.num}-${f.company}`} followup={f} onLogged={refetch} />
+              <FollowUpCard key={`${f.num}-${f.company}-${f.role}`} followup={f} onLogged={refetch} />
             ))}
           </div>
           {followupRest.hidden > 0 && (
