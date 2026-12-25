@@ -1018,6 +1018,22 @@ log_discard() {
 }
 
 
+# Users who share one egress IP share CAREER_OPS_SCAN_LOCK_FILE, so that only
+# one of them reaches job boards at a time. Take it around each request here,
+# not around scoring, which runs for hours. Called through the variable so the
+# prefetch blocks still run on their own in the tests.
+BOARD_LOCK=with_board_lock
+with_board_lock() {
+  if [[ -z "${CAREER_OPS_SCAN_LOCK_FILE:-}" ]] || ! command -v flock >/dev/null 2>&1; then
+    "$@"
+    return
+  fi
+  (
+    flock -w 600 8 || echo "    ⚠️  scan lock still busy after 10 minutes; continuing without it" >&2
+    "$@"
+  ) 8>>"$CAREER_OPS_SCAN_LOCK_FILE"
+}
+
 # Zero-token liveness gate (--liveness-gate). Runs check-liveness.mjs on one URL
 # without recording anything, and prints the reason and returns 3 only when it
 # reports the posting expired. Every other outcome (active, uncertain, a failed
@@ -1857,7 +1873,7 @@ process_offer() {
         # page instead of the JD. Empty for every other host.
         _site_cookie="$(node "$PROJECT_DIR/lib/site-cookies.mjs" "$current_url" 2>/dev/null)" || _site_cookie=""
         curl_status=0
-        curl --silent --show-error --location --max-redirs 0 \
+        ${BOARD_LOCK:-} curl --silent --show-error --location --max-redirs 0 \
           --max-time 20 --connect-timeout 5 \
           --fail --compressed \
           --proto '=http,https' --proto-redir 'https,http' --max-filesize 5000000 \
@@ -1969,7 +1985,7 @@ process_offer() {
   local jd_closed_note="$jd_rescue_closed_note"
   if [[ "$LIVENESS_GATE" == "true" && -z "$jd_closed_note" ]]; then
     local _lv_reason _lv_rc=0
-    _lv_reason=$(liveness_gate_check "$url") || _lv_rc=$?
+    _lv_reason=$(${BOARD_LOCK:-} liveness_gate_check "$url") || _lv_rc=$?
     if [[ "$_lv_rc" -eq 3 ]]; then
       jd_closed_note="posting closed (liveness): ${_lv_reason:-expired}"
     fi
@@ -1978,7 +1994,7 @@ process_offer() {
   if [[ ! -s "$jd_file" && -z "$jd_closed_note" && -f "$PROJECT_DIR/fetch-jd.mjs" ]]; then
     local jd_api_tmp jd_api_rc=0
     jd_api_tmp="$(mktemp "${TMPDIR:-/tmp}/batch-jd-api.XXXXXX")"
-    node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
+    ${BOARD_LOCK:-} node "$PROJECT_DIR/fetch-jd.mjs" "$url" > "$jd_api_tmp" 2>/dev/null || jd_api_rc=$?
     if [[ "$jd_api_rc" -eq 3 ]]; then
       # Exit 3: the posting's own data says it is closed (validThrough in the past,
       # closure text on the page, an ATS delisting flag). Do not fall back to
