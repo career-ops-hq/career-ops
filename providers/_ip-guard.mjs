@@ -68,6 +68,21 @@ export function isTrustedProxyLookup(hostname) {
  *
  * @type {[number, number][]} [network, prefixLength]
  */
+const FAKE_IP_V4_NET = 0xC6120000;
+const FAKE_IP_V4_BITS = 15;
+
+/**
+ * Env var name that opts into allowing the RFC 2544 benchmarking range
+ * (198.18.0.0/15) used by Fake-IP TUN proxies (Clash, Mihomo, sing-box).
+ * Strictly off by default; only the exact value `'1'` enables it.
+ */
+export const FAKE_IP_ENV = 'CAREER_OPS_ALLOW_FAKE_IP';
+
+/** Is Fake-IP TUN opt-in enabled via `CAREER_OPS_ALLOW_FAKE_IP=1`? */
+export function isFakeIpAllowed() {
+  return process.env[FAKE_IP_ENV] === '1';
+}
+
 const V4_BLOCKED = [
   [0x00000000, 8],   // 0.0.0.0/8      "this network"
   [0x0A000000, 8],   // 10.0.0.0/8     RFC1918
@@ -77,7 +92,7 @@ const V4_BLOCKED = [
   [0xAC100000, 12],  // 172.16.0.0/12  RFC1918
   [0xC0000000, 24],  // 192.0.0.0/24   IETF protocol assignments
   [0xC0A80000, 16],  // 192.168.0.0/16 RFC1918
-  [0xC6120000, 15],  // 198.18.0.0/15  benchmarking
+  [FAKE_IP_V4_NET, FAKE_IP_V4_BITS],  // 198.18.0.0/15  benchmarking / Fake-IP TUN
   [0xE0000000, 4],   // 224.0.0.0/4    multicast
   [0xF0000000, 4],   // 240.0.0.0/4    reserved (includes 255.255.255.255)
 ];
@@ -176,7 +191,9 @@ export function isBlockedAddress(address) {
 
   const asV4 = v4ToInt(addr);
   if (asV4 !== null) {
+    const allowFakeIp = isFakeIpAllowed();
     return V4_BLOCKED.some(([net, bits]) => {
+      if (allowFakeIp && net === FAKE_IP_V4_NET && bits === FAKE_IP_V4_BITS) return false;
       const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
       return (asV4 & mask) >>> 0 === net;
     });
