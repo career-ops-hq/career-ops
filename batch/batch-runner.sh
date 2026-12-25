@@ -469,6 +469,7 @@ release_lock() {
   # A run that exits while replacing a stale lock must not leave its guard.
   release_lock_guard
   rm -f "$LOCK_TEMP_FILE"
+  if [[ -n "${RUN_FAILED_DIR:-}" ]]; then rm -rf "$RUN_FAILED_DIR"; fi
   # Stop the painter this run started. A copied runner in a fixture has no
   # lib/pdf-server.mjs, and a run that never painted has no pid file. Either
   # miss must not fail the batch.
@@ -1029,7 +1030,8 @@ with_board_lock() {
     return
   fi
   (
-    flock -w 600 8 || echo "    ⚠️  scan lock still busy after 10 minutes; continuing without it" >&2
+    # Waits for the holder: a request is never sent without the lock.
+    flock 8 || exit 1
     "$@"
   ) 8>>"$CAREER_OPS_SCAN_LOCK_FILE"
 }
@@ -1366,6 +1368,16 @@ reconcile_recovery_records() {
 # dropped in one run from exactly this before the retry+recovery-log fix).
 # A stop waits for it: a finished evaluation whose write failed still gets its
 # recovery record, or the next run would pay for the offer again.
+# --fail-on-error: one empty file per offer whose latest outcome in this run is
+# a failure. Set where the outcome is decided, so it does not depend on reading
+# state rows back. A later write for the same offer replaces the mark.
+RUN_FAILED_DIR=""
+mark_outcome() {
+  [[ -n "$RUN_FAILED_DIR" ]] || return 0
+  local mark="$RUN_FAILED_DIR/${1//\//_}"
+  if [[ "$2" == "failed" ]]; then : > "$mark"; else rm -f "$mark"; fi
+}
+
 update_state_retrying() {
   local attempt=0 status=1 held="${HOLD_STOP:-0}"
   local max_attempts=3
@@ -1391,6 +1403,8 @@ update_state_retrying() {
       status=2
     fi
   fi
+  # A status nothing could record is a failure too: the offer's result is lost.
+  if (( status == 2 )); then mark_outcome "$1" failed; else mark_outcome "$1" "$3"; fi
   HOLD_STOP="$held"
   if [[ "$held" == "0" && "${STOP_WANTED:-0}" == "1" ]]; then stop_offer; fi
   return "$status"
@@ -3223,10 +3237,10 @@ main() {
   BATCH_START=$SECONDS
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  # --fail-on-error reads only rows written after this snapshot. Timestamps
-  # cannot tell them apart when the clock steps back during the run.
-  local rows_before
-  rows_before=$(cat "$STATE_FILE" "$RECOVERY_DIR"/rec-* 2>/dev/null || true)
+  if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+    RUN_FAILED_DIR=$(mktemp -d "${TMPDIR:-/tmp}/batch-failed.XXXXXX") \
+      || { echo "ERROR: cannot create the directory --fail-on-error records failures in." >&2; exit 1; }
+  fi
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
@@ -3331,25 +3345,9 @@ main() {
   print_summary
 
   if [[ "$FAIL_ON_ERROR" == "true" ]]; then
-    # A row unchanged since the start is an earlier run's, not this one's.
-    local run_id failed_now=0 record
-    # A status whose state write failed is only in a recovery record.
-    local -a status_files=("$STATE_FILE")
-    for record in "$RECOVERY_DIR"/rec-*; do
-      [[ -f "$record" ]] && status_files+=("$record")
-    done
+    local run_id failed_now=0
     for run_id in "${pending_ids[@]}"; do
-      # A row this run left "processing", with no record of how it ended, is
-      # one whose final status neither write could keep.
-      if awk -F'\t' -v id="$run_id" -v state="$STATE_FILE" \
-        'FILENAME == "-" { before[$0] = 1; next }
-         $1 != id || ($0 in before) { next }
-         $3 == "failed" { failed = 1 }
-         FILENAME == state { if ($3 == "processing") unfinished = 1; next }
-         { recorded = 1 }
-         END { exit !(failed || (unfinished && !recorded)) }' - "${status_files[@]}" <<<"$rows_before"; then
-        failed_now=$((failed_now + 1))
-      fi
+      if [[ -e "$RUN_FAILED_DIR/${run_id//\//_}" ]]; then failed_now=$((failed_now + 1)); fi
     done
     if (( failed_now > 0 )); then
       echo "ERROR: $failed_now offer(s) failed in this run." >&2
