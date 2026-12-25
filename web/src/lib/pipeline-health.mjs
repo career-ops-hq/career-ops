@@ -266,12 +266,12 @@ export function mergeBatchStates(...states) {
  * The state one inbox row shows. A browser evaluation that is running or
  * stopped at a gate is newer than what the batch ledger says.
  *
- * @param {{running?: boolean, needsReview?: boolean} | null | undefined} browser
- * @param {{state: string} | null | undefined} batch
+ * @param {{running?: boolean, needsReview?: boolean, startedAt?: number} | null | undefined} browser
+ * @param {{state: string, startedAt?: string} | null | undefined} batch
  */
 export function rowScoreState(browser, batch) {
   if (browser?.running) return "scoring";
-  if (browser?.needsReview) return "held";
+  if (browser?.needsReview && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) return "held";
   return batch?.state ?? "unscored";
 }
 

@@ -21,7 +21,7 @@ import { rowScoreState } from "@/lib/pipeline-health.mjs";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
-export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean };
+export type RowScore = { score: number | null; tone: "good" | "warn" | "bad" | "muted"; jobId: string; running: boolean; reportN?: number | null; needsReview?: boolean; startedAt?: number };
 
 function agoLabel(t: T, age: number | null): string | null {
   if (age == null) return null;

@@ -326,3 +326,12 @@ test('a PID file left by a killed runner is not a live runner', () => {
   assert.equal(runnerAlive('', () => true), false);
   assert.equal(runnerAlive('-1', () => true), false);
 });
+
+test('a batch attempt newer than the browser hold wins', () => {
+  const batch = { state: 'failed', startedAt: '2026-12-02T00:00:00Z' };
+  const older = { needsReview: true, startedAt: Date.parse('2026-12-01T00:00:00Z') };
+  const newer = { needsReview: true, startedAt: Date.parse('2026-12-03T00:00:00Z') };
+  assert.equal(rowScoreState(older, batch), 'failed');
+  assert.equal(rowScoreState(newer, batch), 'held');
+  assert.equal(rowScoreState(older, null), 'held');
+});
