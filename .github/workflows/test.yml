@@ -80,6 +80,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+        # Shard 2 runs the suite on the Node floor its lint step set up, so a
+        # dependency or API the floor lacks fails here (undici 8 needs 22.19
+        # while engines said 22.13). Shard 1 stays on Node 24: it also runs the
+        # Go tests, which start the repo's Node scripts. macOS and Windows run
+        # every shard on Node 24.
+        include:
+          - shard: 2
+            node_floor: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -119,13 +127,8 @@ jobs:
         with:
           node-version: '22.19'
       - run: npm run lint
-      # On a pull request shard 2 stays on the floor set up above, so a dependency
-      # or API the floor lacks still fails here (undici 8 needs 22.19 while engines
-      # said 22.13), without a third job that repeats a shard. The merge queue and
-      # a direct push run both shards on Node 24. Shard 2, not 1: shard 1 also runs
-      # the Go tests, which start the repo's Node scripts.
       - name: Set up Node 24 for the test suite
-        if: ${{ matrix.shard == 1 || github.event_name != 'pull_request' }}
+        if: ${{ !matrix.node_floor }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -253,6 +256,7 @@ jobs:
           node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
+        if: ${{ !matrix.node_floor }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -354,6 +358,7 @@ jobs:
           node-version: '22.19'
       - run: npm run lint
       - name: Set up Node 24 for the test suite
+        if: ${{ !matrix.node_floor }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'

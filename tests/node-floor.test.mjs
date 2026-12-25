@@ -87,15 +87,15 @@ const floor = NODE_MIN.split('.').slice(0, 2).join('.');
   ok(steps.length > 0, 'test.yml has a "Set up the Node floor" step with a node-version');
   for (const step of steps) ok(step[1] === floor, `test.yml's floor step runs Node '${floor}' (found '${step[1]}')`);
 
-  // On a pull request shard 2 runs the suite on the floor, not just lint: its
-  // Node 24 step is skipped there, so the floor set up before it stays active.
-  const steps2 = load(wf).jobs['suite-ubuntu'].steps;
-  const setups = steps2.filter((s) => String(s.uses).startsWith('actions/setup-node@'));
+  // Ubuntu's shard 2 runs the suite on the floor, not just lint: its matrix
+  // entry skips the Node 24 step, so the floor set up before it stays active.
+  const { strategy, steps: legSteps } = load(wf).jobs['suite-ubuntu'];
+  const setups = legSteps.filter((s) => String(s.uses).startsWith('actions/setup-node@'));
+  ok(JSON.stringify(strategy.matrix.include) === '[{"shard":2,"node_floor":true}]', 'only Ubuntu shard 2 is marked node_floor');
   ok(setups.length === 2 && setups[0].with['node-version'] === floor && setups[0].if === undefined,
     `every Ubuntu shard starts on Node '${floor}'`);
-  ok(setups[1]?.with['node-version'] === '24'
-    && setups[1].if === "${{ matrix.shard == 1 || github.event_name != 'pull_request' }}",
-    'on a pull request only shard 1 moves to Node 24, so shard 2 runs on the floor');
-  ok(steps2.indexOf(setups[1]) < steps2.findIndex((s) => String(s.run).startsWith('node test-all.mjs')),
+  ok(setups[1]?.with['node-version'] === '24' && setups[1].if === '${{ !matrix.node_floor }}',
+    'a node_floor shard skips the move to Node 24');
+  ok(legSteps.indexOf(setups[1]) < legSteps.findIndex((s) => String(s.run).startsWith('node test-all.mjs')),
     'the suite runs after the Node setup steps');
 }
