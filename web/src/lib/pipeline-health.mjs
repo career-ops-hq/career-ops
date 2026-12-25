@@ -17,6 +17,16 @@ const count = (cell) => {
   return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
 };
 
+// One spelling per posting URL: sync-batch-input.mjs writes `new URL(raw).href`,
+// while the inbox keeps the address as it was typed.
+const urlKey = (url) => {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+};
+
 const validTime = (cell) => {
   const text = String(cell ?? "").trim();
   return text && Number.isFinite(Date.parse(text)) ? text : null;
@@ -40,6 +50,8 @@ export function parseScanRuns(tsv) {
   const out = [];
   for (const row of rows.slice(1)) {
     const cells = row.split("\t");
+    // A row cut off part way would read as a run that checked 0 companies.
+    if (cells.length < header.length) continue;
     const timestamp = validTime(cells[col.timestamp]);
     if (!timestamp) continue;
     out.push({
@@ -83,7 +95,7 @@ export function widerRecentScan(runs) {
   const floor = Date.parse(last.timestamp) - WIDE_SCAN_DAYS * 86_400_000;
   let widest = null;
   for (const run of runs) {
-    if (Date.parse(run.timestamp) < floor || run.companies <= last.companies) continue;
+    if (run.status === "failed" || Date.parse(run.timestamp) < floor || run.companies <= last.companies) continue;
     if (!widest || run.companies > widest.companies || (run.companies === widest.companies && Date.parse(run.timestamp) > Date.parse(widest.timestamp))) widest = run;
   }
   return widest;
@@ -111,7 +123,7 @@ export const PORTAL_STATUS = Object.freeze({
 /** @param {string} status */
 export function portalStatusInfo(status) {
   const key = String(status ?? "").trim();
-  return PORTAL_STATUS[key] ?? { group: "failing", label: key ? `Failed (${key})` : "Failed" };
+  return Object.hasOwn(PORTAL_STATUS, key) ? PORTAL_STATUS[key] : { group: "failing", label: key ? `Failed (${key})` : "Failed" };
 }
 
 /**
@@ -138,10 +150,10 @@ export function latestPortalHealth(tsv) {
 export const PORTAL_WINDOW_DAYS = 7;
 
 /**
- * Portal counts from each company's latest check. A company whose latest
- * check is older than `windowDays` before the newest check in the ledger is
- * left out: it was removed from portals.yml or paused, and its old status is
- * not current. `names`, when given, limits the count to those companies.
+ * Portal counts from each company's latest check. `names`, when given, is the
+ * boards portals.yml scans now, and each keeps its last result however old.
+ * Without it, a company whose latest check is older than `windowDays` before
+ * the newest check in the ledger is left out as removed or paused.
  *
  * @param {Map<string, {timestamp: string, status: string}>} latest
  * @param {{windowDays?: number, names?: Iterable<string> | null}} [options]
@@ -160,7 +172,7 @@ export function summarizePortals(latest, { windowDays = PORTAL_WINDOW_DAYS, name
   const floor = newest - windowDays * 86_400_000;
   for (const [company, row] of latest) {
     if (only && !only.has(company)) continue;
-    if (Date.parse(row.timestamp) < floor) continue;
+    if (!only && Date.parse(row.timestamp) < floor) continue;
     const info = portalStatusInfo(row.status);
     summary.checked += 1;
     summary[info.group] += 1;
@@ -175,8 +187,9 @@ export function summarizePortals(latest, { windowDays = PORTAL_WINDOW_DAYS, name
 const BATCH_STATE_HEADER = "id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries";
 
 /**
- * batch/batch-state.tsv by posting URL. A URL listed twice keeps its last row,
- * which is the row batch-runner.sh updated most recently.
+ * batch/batch-state.tsv by posting URL. A URL listed twice keeps the attempt
+ * that started last: batch-runner.sh rewrites a row where it is, so file order
+ * does not tell which is newer.
  *
  * @param {string | null | undefined} tsv
  * @returns {Map<string, {status: string, error: string, startedAt: string, completedAt: string, retries: number}>}
@@ -202,7 +215,7 @@ export function parseBatchState(tsv) {
     const url = text(cells, col.url);
     const status = text(cells, col.status);
     if (!url || !status) continue;
-    byUrl.set(url, {
+    keepNewest(byUrl, urlKey(url), {
       status,
       error: text(cells, col.error),
       startedAt: text(cells, col.started),
@@ -211,6 +224,37 @@ export function parseBatchState(tsv) {
     });
   }
   return byUrl;
+}
+
+// A row with no readable start time cannot be ordered, so the later one wins.
+function keepNewest(byUrl, key, row) {
+  const seen = byUrl.get(key);
+  if (seen && Date.parse(row.startedAt) < Date.parse(seen.startedAt)) return;
+  byUrl.set(key, row);
+}
+
+/**
+ * One map from the state files that exist, with the newest attempt per URL.
+ *
+ * @param {...(ReturnType<typeof parseBatchState> | null)} states
+ */
+export function mergeBatchStates(...states) {
+  const merged = new Map();
+  for (const state of states) for (const [url, row] of state ?? []) keepNewest(merged, url, row);
+  return merged;
+}
+
+/**
+ * The state one inbox row shows. A browser evaluation that is running or
+ * stopped at a gate is newer than what the batch ledger says.
+ *
+ * @param {{running?: boolean, needsReview?: boolean} | null | undefined} browser
+ * @param {{state: string} | null | undefined} batch
+ */
+export function rowScoreState(browser, batch) {
+  if (browser?.running) return "scoring";
+  if (browser?.needsReview) return "held";
+  return batch?.state ?? "unscored";
 }
 
 /**
@@ -246,13 +290,16 @@ export function scoreState(row) {
  *
  * @param {string[]} pendingUrls
  * @param {ReturnType<typeof parseBatchState>} batch
+ * @param {{runnerActive?: boolean}} [options] false when no batch runner is alive,
+ *   so a `processing` row is one a stopped run left behind and will retry
  * @returns {{counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
  */
-export function inboxScoreStates(pendingUrls, batch) {
+export function inboxScoreStates(pendingUrls, batch, { runnerActive = true } = {}) {
   const counts = { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
   const byUrl = {};
   for (const url of Array.isArray(pendingUrls) ? pendingUrls : []) {
-    const state = scoreState(batch.get(url));
+    let state = scoreState(batch.get(urlKey(url)));
+    if (state.state === "scoring" && !runnerActive) state = scoreState(null);
     counts[state.state] += 1;
     if (state.state !== "unscored") byUrl[url] = state;
   }
@@ -302,7 +349,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{lastScan: {timestamp: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
+ * @param {{portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -316,13 +363,17 @@ export function healthLine(health, now) {
     const stale = scanIsStale(scan.timestamp, now);
     const what = `${plural(scan.companies, "company", "companies")} checked, ${plural(scan.newAdded, "new role", "new roles")}`;
     const errors = scan.errors > 0 ? `, ${plural(scan.errors, "error", "errors")}` : "";
+    const failed = scan.status === "failed";
     const wider = health.widerScan && !stale
       ? `. Largest scan this week: ${plural(health.widerScan.companies, "company", "companies")}, ${plural(health.widerScan.newAdded, "new role", "new roles")}, ${agoText(health.widerScan.timestamp, now)}`
       : "";
     out.push({
       key: "scan",
-      tone: stale || scan.errors > 0 ? "warn" : "ok",
-      text: stale ? `Last scan ${ago}. No scan has run since` : `Last scan ${ago || "recorded"}: ${what}${errors}${wider}`,
+      tone: failed ? "bad" : stale || scan.errors > 0 ? "warn" : "ok",
+      // A failed run's counts are not a result: new_added is written as 0.
+      text: failed
+        ? `Last scan ${ago || "recorded"} failed before it finished${errors}`
+        : stale ? `Last scan ${ago}. No scan has run since` : `Last scan ${ago || "recorded"}: ${what}${errors}${wider}`,
       href: "/portals",
       at: scan.timestamp,
     });
@@ -336,9 +387,10 @@ export function healthLine(health, now) {
     else parts.push(`All ${plural(portals.checked, "portal", "portals")} answered`);
     if (portals.unverified > 0) parts.push(`${portals.unverified} returned 0 jobs, not confirmed`);
     if (portals.partial > 0) parts.push(`${portals.partial} read only partly`);
+    if (health.portalsError) parts.push("portals.yml could not be read, so removed boards may be counted");
     out.push({
       key: "portals",
-      tone: portals.failing > 0 ? "bad" : portals.unverified > 0 || portals.partial > 0 ? "warn" : "ok",
+      tone: portals.failing > 0 ? "bad" : health.portalsError || portals.unverified > 0 || portals.partial > 0 ? "warn" : "ok",
       text: parts.join(", "),
       href: "/portals",
     });

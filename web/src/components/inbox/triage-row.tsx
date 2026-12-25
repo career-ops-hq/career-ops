@@ -17,6 +17,7 @@ import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 import type { T } from "@/lib/i18n";
 import { inboxName } from "@/lib/inbox-name.mjs";
+import { rowScoreState } from "@/lib/pipeline-health.mjs";
 
 const ELIGIBILITY_WARNING = "Location may not be eligible from where you can work: verify";
 
@@ -152,7 +153,7 @@ export function TriageRow({
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
-          {!evaluated && <ScoreStateChip state={scored?.running ? "scoring" : scoreState?.state ?? "unscored"} detail={scoreState?.detail ?? ""} />}
+          {!evaluated && <ScoreStateChip state={rowScoreState(scored, scoreState)} detail={rowScoreState(scored, scoreState) === scoreState?.state ? scoreState.detail : ""} />}
         </p>
       </div>
 

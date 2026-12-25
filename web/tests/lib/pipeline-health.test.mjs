@@ -16,6 +16,8 @@ import {
   agoText,
   scanIsStale,
   healthLine,
+  mergeBatchStates,
+  rowScoreState,
   STALE_SCAN_HOURS,
 } from '../../src/lib/pipeline-health.mjs';
 
@@ -239,4 +241,77 @@ test('no scan, no portal ledger and a stale scan are never shown as healthy', ()
   }, NOW);
   assert.equal(stale[0].tone, 'warn');
   assert.equal(stale[0].text, 'Last scan 4 days ago. No scan has run since');
+});
+
+const HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
+const row = (id, url, status, startedAt) => `${id}\t${url}\t${status}\t${startedAt}\t-\t-\t-\t-\t0`;
+
+test('a browser evaluation that stopped at a gate reads as held, not unscored', () => {
+  assert.equal(rowScoreState({ running: false, needsReview: true }, undefined), 'held');
+  assert.equal(rowScoreState({ running: true, needsReview: false }, { state: 'failed' }), 'scoring');
+  assert.equal(rowScoreState(undefined, { state: 'failed' }), 'failed');
+  assert.equal(rowScoreState({ running: false, needsReview: false }, undefined), 'unscored');
+});
+
+test('a scan ledger row cut off part way is not the latest run', () => {
+  const runs = parseScanRuns(`${RUNS}\n2026-11-18T04:31:00.000Z\tcompleted`);
+  assert.equal(lastScanRun(runs).timestamp, '2026-11-17T04:31:00.000Z');
+});
+
+test('a failed scan is reported as failed, and never as the widest run', () => {
+  const failed = { timestamp: '2026-11-17T05:31:00.000Z', status: 'failed', companies: 200, newAdded: 0, errors: 0 };
+  const facts = healthLine({ lastScan: failed, portals: null, scoring: { counts: zero } }, NOW);
+  assert.equal(facts[0].tone, 'bad');
+  assert.equal(facts[0].text, 'Last scan 1 h ago failed before it finished');
+  const narrow = { timestamp: '2026-11-17T06:00:00.000Z', status: 'completed', companies: 1, newAdded: 0, errors: 0 };
+  assert.equal(widerRecentScan([failed, narrow]), null);
+});
+
+test('a watched board keeps its last result however old it is', () => {
+  const summary = summarizePortals(latestPortalHealth(HEALTH), { names: ['Removed Co', 'Delta Inc'] });
+  assert.equal(summary.checked, 2);
+  assert.equal(summary.failing, 1);
+});
+
+test('an unreadable portals.yml is said on the portals fact', () => {
+  const portals = { checked: 2, failing: 0, unverified: 0, partial: 0 };
+  const [, fact] = healthLine({ lastScan: null, portals, portalsError: true, scoring: { counts: zero } }, NOW);
+  assert.equal(fact.tone, 'warn');
+  assert.equal(fact.text, 'All 2 portals answered, portals.yml could not be read, so removed boards may be counted');
+});
+
+test('a status named like an object property is still a failure', () => {
+  assert.equal(portalStatusInfo('constructor').group, 'failing');
+  assert.equal(portalStatusInfo('__proto__').group, 'failing');
+});
+
+test('the newest attempt for a URL wins whatever its place in the file', () => {
+  const batch = parseBatchState([
+    HEADER,
+    row(1, 'https://a.example/8', 'processing', '2026-11-17T03:00:00Z'),
+    row(2, 'https://a.example/8', 'failed', '2026-11-17T01:00:00Z'),
+  ].join('\n'));
+  assert.equal(batch.get('https://a.example/8').status, 'processing');
+});
+
+test('the inbox spelling of a URL finds the row the batch input normalized', () => {
+  const batch = parseBatchState([HEADER, row(1, 'https://jobs.example.com/acme/1', 'failed', '2026-11-17T01:00:00Z')].join('\n'));
+  const spelled = 'https://JOBS.example.com:443/acme/1';
+  const { counts, byUrl } = inboxScoreStates([spelled], batch);
+  assert.equal(counts.failed, 1);
+  assert.equal(byUrl[spelled].state, 'failed');
+});
+
+test('batch state from the data root and the checkout is read together', () => {
+  const data = parseBatchState([HEADER, row(1, 'https://a.example/1', 'failed', '2026-11-17T01:00:00Z'), row(2, 'https://a.example/2', 'failed', '2026-11-17T01:00:00Z')].join('\n'));
+  const checkout = parseBatchState([HEADER, row(1, 'https://a.example/1', 'processing', '2026-11-17T02:00:00Z')].join('\n'));
+  const merged = mergeBatchStates(data, null, checkout);
+  assert.equal(merged.get('https://a.example/1').status, 'processing');
+  assert.equal(merged.get('https://a.example/2').status, 'failed');
+});
+
+test('a processing row with no runner alive is not reported as scoring', () => {
+  const batch = parseBatchState([HEADER, row(1, 'https://a.example/3', 'processing', '2026-11-17T01:00:00Z')].join('\n'));
+  assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: false }).counts.unscored, 1);
+  assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: true }).counts.scoring, 1);
 });
