@@ -2826,14 +2826,22 @@ function recordInstalledCommit(backupBranch, commit, ctx = {}) {
 
 /**
  * What an apply can change in the checkout, to tell whether a failed one put
- * everything back: HEAD, the tracked files and the index (`wip`, from `git
- * stash create`: '' when both are HEAD's), and the untracked files other than
- * the .bak copies the updater saves.
+ * everything back: HEAD, the tracked files and the index (`git stash create`
+ * prints nothing when both are HEAD's), the names of the untracked files other
+ * than the .bak copies the updater saves, and the contents of those the target
+ * ships, ignored ones included: an untracked file it overwrote and could not
+ * restore keeps its name.
  */
-function checkoutState(wip) {
+function checkoutState(targetCommit) {
+  const list = (...args) => gitRaw(...args).split('\0').filter(Boolean);
+  const wip = git('stash', 'create');
   const trees = wip ? git('rev-parse', `${wip}^{tree}`, `${wip}^2^{tree}`) : '';
   const untracked = gitStatusEntries().filter((entry) => entry.code === '??' && !entry.path.endsWith('.bak')).map((entry) => entry.path).sort();
-  return JSON.stringify([git('rev-parse', 'HEAD'), trees, untracked]);
+  const tracked = new Set(list('ls-files', '-z'));
+  const shipped = list('ls-tree', '-r', '--name-only', '-z', targetCommit)
+    .filter((file) => !tracked.has(file) && lstatSync(join(ROOT, file), { throwIfNoEntry: false }))
+    .map((file) => [file, gitQuiet('hash-object', '--no-filters', '--', file)]);
+  return JSON.stringify([git('rev-parse', 'HEAD'), trees, untracked, shipped]);
 }
 
 /**
@@ -7645,8 +7653,6 @@ async function apply() {
     // Validate before any backup side effect. A malformed local VERSION must not
     // leave an unpaired branch behind when targetRefForBackup() rejects it later.
     const pairedTargetRef = targetRefForBackup(backupBranch);
-    // The checkout as this run found it, or '' when it could not be read.
-    let startState = '';
     if (!isReexec) {
       try {
         const wip = git('stash', 'create');
@@ -7654,7 +7660,6 @@ async function apply() {
           git('update-ref', `refs/backup-pre-update-wip/${local}`, wip);
           console.log(`WIP stash ref saved: refs/backup-pre-update-wip/${local} (recover with: git stash apply refs/backup-pre-update-wip/${local})`);
         }
-        startState = checkoutState(wip);
       } catch {
         // Non-fatal: stash creation can fail in bare repos or empty trees.
       }
@@ -7890,6 +7895,8 @@ async function apply() {
       const bootstrapBackups = [];
       // The same for overlaid updater files (#4326), copied under the git dir.
       const overlayCopies = [];
+      // The checkout right before the first write, or '' when it could not be read.
+      let startState = '';
       // What this process checked out for the child, declared outside the try so
       // the catch can put it back: a child that fails would otherwise leave the
       // target's updater files in place over the old system files.
@@ -7964,6 +7971,11 @@ async function apply() {
           } catch (err) {
             throw new Error(`Could not save your overlaid ${file} before loading the new updater (${err.message}). Nothing was changed.`);
           }
+        }
+        try {
+          startState = checkoutState(targetCommit);
+        } catch {
+          // Not known: a failure below leaves the backup a rollback point.
         }
         pairBackup();
         checkedOutForReexec = reexecFiles;
@@ -8068,9 +8080,9 @@ async function apply() {
           // must not hide the one of the update before it. Anything left
           // different keeps the pairing, and rollback undoes it.
           try {
-            if (checkoutState(git('stash', 'create')) === startState) {
+            if (checkoutState(targetCommit) === startState) {
               git('update-ref', '-d', pairedTargetRef);
-              console.error('This attempt changed nothing, so its backup is not a rollback point: `node update-system.mjs rollback` goes back to before the last update that was installed.');
+              console.error('This attempt changed nothing: everything was put back, so there is nothing of it to roll back, and its backup is not recorded as a rollback point.');
             }
           } catch {
             // Not known to be as it was: the backup stays a rollback point.
