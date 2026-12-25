@@ -10,7 +10,7 @@ import { periodOriginal } from '../lib/pay-record.mjs';
 
 const read = (text) => {
   const p = parseCompText(text);
-  return p && [p.min, p.max, p.currency, p.period, p.periodInferred];
+  return p && [p.min, p.max, p.currency, p.period, p.periodUnstated];
 };
 
 test('"pa" joined to the figure is annual pay, and a later "paid monthly" does not multiply it', () => {

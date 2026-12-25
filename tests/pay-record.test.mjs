@@ -71,16 +71,18 @@ test('an unknown posting currency is not recorded as USD', () => {
   assert.equal(clearsFloor(r, 120000), null);
 });
 
-test('provider pay carries USD bounds for a known currency', () => {
+test('provider pay without a stated period keeps posted figures and no annual comparison', () => {
   const usd = providerPay({ min: '95000', max: '125000', currency: 'USD' });
-  assert.deepEqual([usd.pay_usd_min, usd.pay_usd_max, usd.pay_usd_mid], [95000, 125000, 110000]);
-  assert.equal(clearsFloor(usd, 110000), true);
-  assert.equal(clearsFloor(usd, 130000), false);
+  assert.deepEqual([usd.pay_min, usd.pay_max, usd.pay_mid], [95000, 125000, 110000]);
+  assert.deepEqual([usd.pay_usd_min, usd.pay_usd_max, usd.pay_usd_mid], [null, null, null]);
+  assert.equal(usd.period_original, '');
+  assert.equal(clearsFloor(usd, 110000), null);
+  assert.equal(clearsFloor(usd, 130000), null);
   const cad = providerPay({ min: 100000, max: 140000, currency: 'CAD' }, { derivedOn: '2026-10-22' });
-  assert.deepEqual([cad.pay_usd_min, cad.pay_usd_max], [72000, 100800]);
-  assert.deepEqual([cad.pay_fx_source, cad.pay_fx_date], ['static table', '2026-10-22']);
+  assert.deepEqual([cad.pay_min, cad.pay_max, cad.pay_usd_min, cad.pay_usd_max], [100000, 140000, null, null]);
+  assert.deepEqual([cad.pay_fx_source, cad.pay_fx_date], ['', '']);
   const unknown = providerPay({ min: 100000, max: 140000, currency: '' });
   assert.deepEqual([unknown.pay_usd_min, unknown.pay_usd_max], [null, null]);
   const floor = providerPay({ min: 120000, currency: 'USD' });
-  assert.deepEqual([floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null]);
+  assert.deepEqual([floor.pay_min, floor.pay_max, floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null, null, null]);
 });

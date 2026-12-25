@@ -157,8 +157,8 @@ const cases = [
   // Formats seen in postings.
   { name: 'hourly words on both bounds', md: report({ adv: '"$17.25 hourly – $28 hourly"' }),
     want: { comp_min: 17.25, comp_max: 28, comp_period: 'hour' } },
-  { name: 'bare dollar range with no period is hourly', md: report({ adv: '"$30.00-$35.00"' }),
-    want: { comp_min: 30, comp_max: 35, comp_period: 'hour' } },
+  { name: 'bare dollar range with no period keeps period unknown', md: report({ adv: '"$30.00-$35.00"' }),
+    want: { comp_min: 30, comp_max: 35, comp_period: null } },
   { name: 'ISO code before each bound', md: report({ adv: '"USD 101,120.00 - USD 139,040.00"' }),
     want: { comp_min: 101120, comp_max: 139040, comp_currency: 'USD', comp_period: 'year' } },
   { name: 'ISO code after each bound', md: report({ adv: '"136,000.00 USD - 170,000.00 USD"' }),
@@ -250,7 +250,7 @@ const F = (over = {}) => ({ comp_min: 150000, comp_max: 200000, comp_currency: '
 
 const n1 = normalizeSalary(F());
 check(n1.min === 150000 && n1.max === 200000 && n1.mid === 175000 && n1.currency === 'USD' && n1.basis === 'base'
-  && n1.posted && n1.label === 'posted (pay-transparency)' && !n1.converted,
+  && n1.posted && n1.label === 'posted' && !n1.converted,
   `a posted range normalises unchanged, labelled posted (${JSON.stringify(n1)})`);
 const nLaw = normalizeSalary(F({ comp_source: 'jd_transparency_law' }));
 check(nLaw.posted && nLaw.min === 150000 && !('confidence' in nLaw), 'a posted range carries no confidence score');
