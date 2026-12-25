@@ -152,7 +152,7 @@ export function migrateScanScope(store) {
 /**
  * --search-queries for a broad saved-company scan, when portals.yml has a
  * query to run and the remembered CLI can run it. Otherwise the scan checks
- * the saved companies alone, and `note` says why in the run message.
+ * without them, and `note` says why in the run message.
  */
 function scopeScanArgs(job, root, env) {
   if (scanScope(job) !== "broad") return { args: [] };
@@ -163,10 +163,10 @@ function scopeScanArgs(job, root, env) {
     config = null;
   }
   if (!searchQueryTargets(config).length) {
-    return { args: [], note: "Broad search: portals.yml has no search_queries, so only saved companies were checked." };
+    return { args: [], note: "Broad search: portals.yml has no search_queries, so no web searches ran." };
   }
   if (unsupportedSearchCli(readRememberedCli(root, env))) {
-    return { args: [], note: "Broad search: search queries need the claude CLI, so only saved companies were checked." };
+    return { args: [], note: "Broad search: search queries need the claude CLI, so no web searches ran." };
   }
   return { args: ["--search-queries"] };
 }

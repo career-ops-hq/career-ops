@@ -157,14 +157,16 @@ test("a company-only scan stays on the tracked list and never runs search querie
   }
 });
 
-test("a broad scan with no search queries or no claude CLI checks saved companies and says so", () => {
+test("a broad scan with no search queries or no claude CLI says that no web searches ran", () => {
   const empty = broadRoot("career-ops-scope-empty-", "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n");
   const withQueries = broadRoot("career-ops-scope-cli-");
   try {
     const job = { id: JOB_ID, engine: "portals", scope: "broad", filters: {}, timezone: "UTC" };
     const none = buildScanCommand(job, empty, CLAUDE_ENV);
     assert.equal(none.args.includes("--search-queries"), false);
-    assert.match(none.note, /no search_queries/);
+    assert.match(none.note, /no search_queries, so no web searches ran/);
+    // Job boards and the career-ops index stay in a broad scan, so the note must not say otherwise.
+    assert.doesNotMatch(none.note, /saved companies/);
     const codex = buildScanCommand(job, withQueries, { CAREER_OPS_CLI: "codex" });
     assert.equal(codex.args.includes("--search-queries"), false);
     assert.match(codex.note, /claude CLI/);
