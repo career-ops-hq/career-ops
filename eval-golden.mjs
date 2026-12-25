@@ -131,10 +131,14 @@ const SHOWN_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`|(?<=\S[ \t]*)<think(?:i
 // one it runs to the first closing tag, and without any to the end.
 const THINK_RE = /^[ \t]*<think(?:ing)?>(?:(?:(?!^[ \t]*<think)[\s\S])*?^[ \t]*<\/think(?:ing)?>[ \t]*$|[\s\S]*?<\/think(?:ing)?>|[\s\S]*)/gim;
 // A closing tag left after that ends the reasoning a chat template opened, unless a sentence
-// mentions it: "Some models end with </think> here."
+// mentions it or quotes it: "Some models end with </think> here.", "the tags (<think>)".
 const THINK_TAG_RE = /<(?<close>\/)?think(?:ing)?>/gi;
-const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slice(Math.max(0, start - 3), start))
-  && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(text.slice(end, end + 20));
+const isMentioned = (text, start, end) => {
+  const before = text.slice(Math.max(0, start - 3), start);
+  const after = text.slice(end, end + 20);
+  return (/[\p{L}\p{N},:][ \t]$/u.test(before) && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(after))
+    || (/["'(\[*_\u201c\u2018\u00ab]$/.test(before) && /^["')\]*_\u201d\u2019\u00bb]/.test(after));
+};
 // A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
 // A line that opens another block ends the search: the first one was never closed, and the tag
 // behind it is the real one. A fence with the other mark behind it ("```~") opens and closes nothing.
@@ -161,21 +165,31 @@ const withoutShownTags = (text) => text
  * @returns {string} The block with its markers, or '' when the answer has none.
  */
 function answerBlock(text) {
-  const kept = withoutShownTags(text).replace(THINK_RE, markReasoning);
+  const tagged = withoutShownTags(text).replace(THINK_RE, markReasoning);
+  const lastBlock = tagged.lastIndexOf('---SCORE_SUMMARY---');
+  let kept = '';
   let from = 0;
   let opened = null;
-  for (const m of kept.matchAll(THINK_TAG_RE)) {
+  for (const m of tagged.matchAll(THINK_TAG_RE)) {
     const end = m.index + m[0].length;
-    const mentioned = isMentioned(kept, m.index, end);
+    const mentioned = isMentioned(tagged, m.index, end);
     if (!m.groups.close) {
-      if (!mentioned) opened ??= m.index;
+      if (!opened || (opened.mentioned && !mentioned)) opened = { at: m.index, mentioned };
       continue;
     }
-    // Words around the tag are no mention when a block was drafted since the opening one.
-    const drafted = opened !== null && kept.slice(opened, m.index).includes('---SCORE_SUMMARY---');
-    if (drafted || !mentioned) from = end;
+    // Two tags with words around them can still hold reasoning: a block was drafted between them, and
+    // when both read as mentions, another block has to follow.
+    const drafted = opened !== null && tagged.slice(opened.at, m.index).includes('---SCORE_SUMMARY---');
+    if (opened && !opened.mentioned ? drafted || !mentioned : mentioned && drafted && lastBlock > end) {
+      // Only the reasoning goes. A block in front of it is the answer's.
+      kept += tagged.slice(kept.length, opened.at) + markReasoning(tagged.slice(opened.at, end));
+    } else if (!mentioned) {
+      from = end;
+    }
     opened = null;
   }
+  // Reasoning that never ends holds no answer.
+  kept += tagged.slice(kept.length, opened && !opened.mentioned ? opened.at : undefined);
   const block = SUMMARY_BLOCK_RE.exec(kept.slice(from));
   if (!block) return '';
   // As it was written, but for the reasoning: the reason for a failed check can quote a tag.

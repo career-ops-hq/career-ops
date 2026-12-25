@@ -22,6 +22,9 @@ const block = (score, archetype, line = (key, value) => `${key}: ${value}`) => [
 const RIGHT = block('4.4', LABEL.archetype);
 const WRONG = block('2.1', 'AI Platform / LLMOps');
 
+/** The same block, with reasoning right behind its opening line. */
+const openedWith = (reasoning, summary) => summary.replace('---SCORE_SUMMARY---', `---SCORE_SUMMARY---\n<think>\n${reasoning}\n</think>`);
+
 /** Grade one case per reply, with openai-eval.mjs run for real against a stubbed endpoint. */
 function grade(replies) {
   const dir = mkdtempSync(join(tmpdir(), 'co-golden-'));
@@ -77,7 +80,11 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['mentions of both tags around the block', `I use <think> tags.\n${RIGHT}\n\nSome models end with </think> here.`],
     ['a wrong draft between tags in the middle of a line', `Plan: <think>draft\n${WRONG}\ndraft </think> the answer\n\n${RIGHT}`],
     ['the same, all in one line', `Plan: <think>draft ${WRONG.replaceAll('\n', ' ')} draft </think> the answer\n\n${RIGHT}`],
-    ['a wrong draft in the block', RIGHT.replace('\n', '\n<think>\nSCORE: 2.1\nARCHETYPE: AI Platform / LLMOps\n</think>\n')],
+    ['the same, with a blank behind the tag', `Plan: <think> draft\n${WRONG}\ndraft </think> the answer\n\n${RIGHT}`],
+    ['a wrong draft between such tags after the answer', `${RIGHT}\n\nPlan: <think>draft\n${WRONG}\ndraft </think> the original verdict stands.`],
+    ['an opening tag after the answer', `${RIGHT}\n\nWrite <think>`],
+    ['an opening tag in brackets', `I left the tags (<think>) out.\n${RIGHT}`],
+    ['a wrong draft in the block', openedWith('SCORE: 2.1\nARCHETYPE: AI Platform / LLMOps', RIGHT)],
     ['a closing tag after a colon', `${RIGHT}\n\nThe closing tag is: </think> here.`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
@@ -92,9 +99,10 @@ test('a draft in the reasoning is not the verdict', () => {
     ['the same, in <think> tags', `<think>\n${RIGHT}\nNo.\n</think>\n\n${WRONG}`],
     ['no block in the answer', 'The role is a good match.', `Draft:\n${RIGHT}`],
     ['reasoning that never ends', `<think>\n${RIGHT}`],
+    ['the same, opened in the middle of a line', `Plan: <think>draft\n${RIGHT}`],
     ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
     ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
-    ['a right draft in the block', WRONG.replace('\n', `\n<think>\nSCORE: 4.4\nARCHETYPE: ${LABEL.archetype}\n</think>\n`)],
+    ['a right draft in the block', openedWith(`SCORE: 4.4\nARCHETYPE: ${LABEL.archetype}`, WRONG)],
     ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
     // The draft's fence is never closed, so the answer's opening fence seems to close it.
     ['the same, with the draft in a fence left open', `\`\`\`\n${RIGHT}\n</think>\n\n\`\`\`\n${WRONG}\n\`\`\``],
@@ -127,7 +135,7 @@ test('the failed checks of a recorded case are read from its block', () => {
     const passed = replay(`EXPECT_FAILURES: no archived posting\n\n${recorded('none')}`);
     assert.equal(passed.status, 0, passed.out);
     // Reasoning inside the block is left out, also when it quotes a tag. The quoted value stays.
-    const reasoned = (value) => replay(RIGHT.replace('\n', '\n<think>\nSCORE: 2.1\nI end with `</think>`.\nEXPECT_FAILURES: no pay\n</think>\n')
+    const reasoned = (value) => replay(openedWith('SCORE: 2.1\nI end with `</think>`.\nEXPECT_FAILURES: no pay', RIGHT)
       .replace('---END_SUMMARY---', `EXPECT_FAILURES: ${value}\n---END_SUMMARY---`));
     assert.match(reasoned('none').out, /✅ case-0: .*score 4\.4 vs 4\.4/);
     assert.match(reasoned('`</think>`').out, /expect FAILED: `<\/think>`/);
