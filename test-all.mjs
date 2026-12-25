@@ -33,7 +33,7 @@
  *                                             # tests/shard.mjs.
  *
  *   A full run waits for any other full run on this machine to finish first,
- *   and an --only run of several files for any other such run;
+ *   and a parallel --only run of several files for any other such run;
  *   CAREER_OPS_TEST_QUEUE=0 skips the wait. See lib/test-queue.mjs.
  *
  *   `--inline-child <result.json>` is how a run with more than one job starts
@@ -323,7 +323,7 @@ async function runDiscovered(filter = null, tools = null) {
     const wanted = filter.split(',').map((part) => part.trim());
     // Each part on its own: a typo in one must not hide behind the others.
     const unmatched = wanted.filter((part) => part === '' || !files.some((f) => norm(f).includes(part)));
-    if (unmatched.length > 0 && wanted.length > 1) {
+    if (unmatched.length > 0) {
       console.log(`  ❌ no test files matched "${unmatched.join('", "')}" of --only "${filter}" under tests/`);
       process.exit(1);
     }

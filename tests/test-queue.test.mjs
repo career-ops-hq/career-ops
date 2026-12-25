@@ -125,7 +125,8 @@ test('a parallel --only run takes a lane of its own: beside a full run, after an
   const full = holder(lockDir);
   t.after(() => full.child.kill());
   await full.held;
-  const env = { CAREER_OPS_TEST_QUEUE_LOCK: lockDir };
+  // A trailing slash must not put this lane inside the full run's lock.
+  const env = { CAREER_OPS_TEST_QUEUE_LOCK: `${lockDir}/` };
   const lines = [];
   const first = await holdTestQueue({ subset: true, env, log: (l) => lines.push(l), holderTimeoutMs: 300, retryMs: 20 });
   assert.equal(first?.lockDir, `${lockDir}.subset`);

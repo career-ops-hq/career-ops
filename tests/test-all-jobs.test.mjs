@@ -107,6 +107,9 @@ try {
     const typo = runner(['--only', 'order/b-fast,order/nope', '--jobs', '2']);
     check('a part that matches nothing fails the run and is named',
       typo.status === 1 && typo.stdout.includes('no test files matched "order/nope"') && typo.verdicts.length === 1, typo.all);
+    const blank = runner(['--only', ' ', '--jobs', '2']);
+    check('a blank --only fails instead of matching every file',
+      blank.status === 1 && !blank.stdout.includes('b: only'), blank.all);
   }
   {
     // A stamped lock whose owner is this live process: whoever needs the lane waits.
