@@ -24,9 +24,11 @@ function tailor(content) {
     writeFileSync(join(dir, 'config', 'profile.yml'), 'candidate:\n  full_name: Test Candidate\n');
     writeFileSync(join(dir, 'jd.txt'), 'Acme needs a backend engineer.');
     writeFileSync(join(dir, 'report.md'), '# Acme: Backend Engineer\n');
+    writeFileSync(join(dir, 'reply.json'), JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }));
     const preload = join(dir, 'preload.mjs');
-    const reply = JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] });
-    writeFileSync(preload, `globalThis.fetch = async () => new Response(${JSON.stringify(reply)});\n`);
+    writeFileSync(preload, `import { readFileSync } from 'node:fs';
+      const reply = readFileSync(new URL('reply.json', import.meta.url), 'utf8');
+      globalThis.fetch = async () => new Response(reply);\n`);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !/^(CAREER_OPS_|OPENAI_|PRIVACY_|DOTENV_|NODE_OPTIONS$)/i.test(key)));
     const run = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'openai-tailor.mjs'),
@@ -41,13 +43,19 @@ function tailor(content) {
 }
 
 const bare = PAGE.replace('<!DOCTYPE html>\n', '');
-const commented = PAGE.replace('\n<html', '\n<!-- CV template -->\n<html');
+const commented = PAGE.replace('\n<html', '\n<!-- CV template -->\n<!-- tailored > for Acme -->\n<html');
+// The page names its own tags where a browser reads no tag.
+const named = PAGE.replace('<html lang="en">', '<html lang="en" data-note="</html>">')
+  .replace('<title>Test Candidate</title>', `<title>Test </html> Candidate</title><meta content='</html>'><style>/* </html> */</style><!-- <body> -->`)
+  .replace('<h1>', '<!-- </html> --><h1>');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
   ['a fenced page', `\`\`\`html\n${PAGE}\n\`\`\``],
   ['a page without a doctype', bare, bare],
   ['a page in capitals', PAGE.toUpperCase(), PAGE.toUpperCase()],
-  ['a comment between the doctype and the page', commented, commented],
+  ['comments between the doctype and the page', commented, commented],
+  ['a page that names its tags in a comment, an attribute, a style and the title', named, named],
+  ['the same, with a sentence in front that leaves a comment and a title open', `I kept the <title> and a <!-- marker.\n${named}`, named],
   ['a sentence in front of the page', `Here is your tailored CV:\n\n${PAGE}`],
   ['a sentence in front of a fenced page', `Here is your tailored CV:\n\n\`\`\`html\n${PAGE}\n\`\`\``],
   ['notes behind a fenced page', `\`\`\`html\n${PAGE}\n\`\`\`\n\n**Changes:** I left out the 2021 gap.`],
@@ -65,6 +73,7 @@ for (const [name, reply] of [
   ['a refusal', "I'm sorry, but I can't write this CV without more details."],
   ['Markdown', '# Test Candidate\n\nWrites Go services.'],
   ['a page that stops before its end', PAGE.slice(0, PAGE.indexOf('</body>'))],
+  ['a page whose end is only in a comment', PAGE.replace('</body>\n</html>', '<!-- </body></html> -->')],
   ['a page without a body', '<!DOCTYPE html>\n<html><head><title>CV</title></head></html>'],
   ['two pages', `${PAGE}\n\nA shorter version:\n\n${PAGE}`],
   ['a page inside an unfinished one', PAGE.slice(0, PAGE.indexOf('</body>')) + PAGE],

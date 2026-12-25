@@ -439,8 +439,18 @@ try {
 // fence or notes, or refuse. A browser prints text outside the tags as well, so
 // that text would end up in the CV.
 //
-// A tag right behind a single backtick is named, not opened.
-const PAGE_TAGS = /(?<!(?<!`)`)(?:(?<open>(?:<!doctype\s+html[^<>]*>\s*(?:<!--[^>]*-->\s*)?)?<html[\s>])|(?<body><body[\s>])|<\/html\s*>)/gi;
+// The page's own text can name these tags as well, so comments, quoted attributes and the elements
+// that hold plain text are stepped over whole. A tag right behind a single backtick is named, not opened.
+const COMMENT = String.raw`<!--(?:(?!<!--|-->)[\s\S])*-->`;
+const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
+const PAGE_TAGS = new RegExp('(?<!(?<!`)`)(?:' + [
+  String.raw`(?<open>(?:<!doctype\s+html[^<>]*>(?:\s*${COMMENT})*\s*)?<html(?=[\s>])${ATTRIBUTES}>)`,
+  String.raw`(?<body><body(?=[\s>])${ATTRIBUTES}>)`,
+  String.raw`(?<close><\/html\s*>)`,
+  COMMENT,
+  String.raw`<(?<plain>script|style|textarea|title)(?=[\s>])${ATTRIBUTES}>(?:(?!<\/?\k<plain>[\s>])[\s\S])*<\/\k<plain>\s*>`,
+  String.raw`<[a-z]${ATTRIBUTES}>`,
+].join('|') + ')', 'gi');
 
 /**
  * @param {string} reply
@@ -457,7 +467,7 @@ function onlyPage(reply) {
       start = index;
     } else if (groups.body) {
       hasBody = start >= 0;
-    } else {
+    } else if (groups.close) {
       if (hasBody) pages.push(reply.slice(start, index + tag.length));
       start = -1;
       hasBody = false;
