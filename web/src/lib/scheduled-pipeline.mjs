@@ -180,7 +180,7 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root)) {
     if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
   }
   if (pipeline.archivePostings) {
-    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false });
+    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false, relock: true });
   }
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
@@ -202,12 +202,15 @@ const SCAN_ATTEMPTS = 3;
  */
 export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
   const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
+  const steps = postScanSteps(job, codeRoot, root);
+  // A step that takes the lock again can wait for it a second time.
+  const relockMs = steps.some((step) => step.relock) ? lockMs : 0;
   // The job's or the environment's scan limit may exceed the route's budget, and
   // a failed scan is tried three times, each with that limit.
   const set = [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES].map(Number).find((n) => n > 0);
   const scanMs = Math.max(scanBudgetMs, set ? (Math.min(600, Math.max(5, Math.round(set))) * SCAN_ATTEMPTS + 1) * 60_000 : 0);
   // Node fires a timer past 2^31-1 ms at once.
-  return Math.min(2_147_483_647, scanMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS);
+  return Math.min(2_147_483_647, scanMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS);
 }
 
 function lockWaitSeconds(env) {

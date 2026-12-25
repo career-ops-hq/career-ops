@@ -210,7 +210,7 @@ test("follow-up steps run in pipeline order with their flags", () => {
       refresh: true,
       score: { model: "claude-haiku-5-5", limit: 40, livenessGate: true, resumePaused: true },
     });
-    const steps = postScanSteps({ pipeline }, codeRoot);
+    const steps = postScanSteps({ pipeline }, codeRoot, undefined, "");
     assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "batch input", "scoring", "paused rows", "archive"]);
     assert.deepEqual(steps[3].args, ["batch/batch-runner.sh", "--model", "claude-haiku-5-5", "--limit", "40", "--fail-on-error", "--liveness-gate"]);
     assert.equal(steps[4].args.at(-1), "--resume-paused");
@@ -685,7 +685,7 @@ test("an exported empty CAREER_OPS_PIPELINE keeps the default inbox", () => {
   }
 });
 
-test("inverse: with no lane or scan limit set, nothing is passed down and the budget stays", () => {
+test("inverse: with no lane or scan limit set, an empty lane is passed down and the budget stays", () => {
   const temp = tempRoot("career-ops-lane-none-");
   try {
     const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
@@ -697,8 +697,38 @@ test("inverse: with no lane or scan limit set, nothing is passed down and the bu
         return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
       },
     });
-    assert.deepEqual(seen, [undefined, undefined]);
+    assert.deepEqual(seen, ["", ""]);
     assert.equal(runNowTimeoutMs(76 * 60_000, { engine: "portals" }, temp, undefined, {}), 76 * 60_000);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the archive step takes the scan lock again, and scoring stays outside it", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const steps = postScanSteps({ engine: "portals", pipeline: cleanPipeline({ score: {}, archivePostings: true }) }, codeRoot);
+  assert.deepEqual(steps.filter((step) => step.relock).map((step) => step.name), ["archive"]);
+  assert.equal(steps.some((step) => step.name === "scoring" && (step.relock || step.scanLock)), false);
+  const env = { CAREER_OPS_SCAN_LOCK_FILE: "l", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "10" };
+  const base = 76 * 60_000;
+  const job = { engine: "portals", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+  assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, env), base + 20 * 60_000 + STEP_TIMEOUT_MS);
+});
+
+test("a lane added to .env during the scan does not move the later steps", () => {
+  const temp = tempRoot("career-ops-lane-late-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const seen = [];
+    executeJob(temp, job, {
+      env: {},
+      spawnFn: (_command, args, options) => {
+        seen.push(options.env.CAREER_OPS_PIPELINE);
+        if (args[0] === "scan.mjs") fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=data/late.md\n");
+        return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
+      },
+    });
+    assert.deepEqual(seen, ["", ""]);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
