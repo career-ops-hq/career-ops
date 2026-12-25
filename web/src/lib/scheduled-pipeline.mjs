@@ -88,12 +88,12 @@ function commutePluginEnabled(dataRoot) {
  * data-root .env, which scan.mjs loads and this process does not.
  */
 export function laneInbox(root, env = process.env) {
-  const own = env.CAREER_OPS_PIPELINE?.trim();
-  if (own || !root) return own || "";
+  // As dotenv does: a set variable wins, even when empty.
+  if (env.CAREER_OPS_PIPELINE !== undefined || !root) return env.CAREER_OPS_PIPELINE?.trim() || "";
   try {
-    const line = fs.readFileSync(path.join(root, ".env"), "utf8").match(/^\s*(?:export\s+)?CAREER_OPS_PIPELINE\s*=(.*)$/m)?.[1] ?? "";
-    const value = line.trim();
-    return (value.match(/^(["'])(.*?)\1/)?.[2] ?? value.replace(/\s+#.*$/, "")).trim();
+    const lines = fs.readFileSync(path.join(root, ".env"), "utf8").matchAll(/^\s*(?:export\s+)?CAREER_OPS_PIPELINE\s*=(.*)$/gm);
+    const value = ([...lines].at(-1)?.[1] ?? "").trim();
+    return (value.match(/^(["'])(.*?)\1/)?.[2] ?? value.replace(/#.*$/, "")).trim();
   } catch {
     return "";
   }
@@ -109,13 +109,12 @@ export function laneInbox(root, env = process.env) {
  * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
  * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number } }[]}
  */
-export function postScanSteps(job, codeRoot, root) {
+export function postScanSteps(job, codeRoot, root, lane = laneInbox(root)) {
   const pipeline = job.pipeline;
   const node = process.execPath;
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
   // The scan writes to a lane inbox when this is set; the later steps must read it.
-  const lane = laneInbox(root);
   const inbox = lane ? ["--pipeline", lane] : [];
   // scan.mjs has no Dayforce provider, so scan-dayforce.mjs reads those boards.
   if (job.engine === "portals" && root && hasDayforceBoards(root)) {
@@ -170,14 +169,19 @@ export function postScanSteps(job, codeRoot, root) {
   return steps;
 }
 
+// Mirrors MAX_ATTEMPTS in scripts/scheduled-jobs-runner.mjs.
+const SCAN_ATTEMPTS = 3;
+
 /**
  * How long a "Run now" request lets the runner work: the scan budget, plus the
  * wait for the shared scan lock, plus the time limit of every follow-up step.
  */
 export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
   const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
-  // The job's own limit (scanTimeoutMinutes) may exceed the route's budget.
-  const scanMs = Math.max(scanBudgetMs, (Number(job.scanTimeoutMinutes) + 1) * 60_000 || 0);
+  // The job's or the environment's scan limit may exceed the route's budget, and
+  // a failed scan is tried three times, each with that limit.
+  const set = [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES].map(Number).find((n) => n > 0);
+  const scanMs = Math.max(scanBudgetMs, set ? (Math.min(600, Math.max(5, Math.round(set))) * SCAN_ATTEMPTS + 1) * 60_000 : 0);
   // Node fires a timer past 2^31-1 ms at once.
   return Math.min(2_147_483_647, scanMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS);
 }

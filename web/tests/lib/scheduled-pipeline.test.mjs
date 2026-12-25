@@ -434,8 +434,10 @@ test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run na
 test("Run now waits for a scan limit longer than the route budget, within the timer range", () => {
   const codeRoot = fileURLToPath(new URL('../../..', import.meta.url));
   const base = 76 * 60_000;
-  assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 90 }, codeRoot, undefined, {}), 91 * 60_000);
-  assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 30 }, codeRoot, undefined, {}), base);
+  assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 90 }, codeRoot, undefined, {}), 271 * 60_000);
+  assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 30 }, codeRoot, undefined, {}), 91 * 60_000);
+  // Each of the three scan attempts gets the limit, wherever it is set.
+  assert.equal(runNowTimeoutMs(base, { engine: 'portals' }, codeRoot, undefined, { CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES: '90' }), 271 * 60_000);
   assert.equal(runNowTimeoutMs(base, { engine: 'portals' }, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: 'l', CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '40000' }), 2147483647);
 });
 
@@ -468,5 +470,55 @@ test('follow-up steps use the lane set only in the data-root .env', () => {
   } finally {
     if (saved !== undefined) process.env.CAREER_OPS_PIPELINE = saved;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the lane is read once, before the scan, and reaches the scanner and the archive step", () => {
+  const temp = tempRoot("career-ops-lane-run-");
+  try {
+    fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=data/old.md\nCAREER_OPS_PIPELINE=data/lane.md#mine\n");
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const seen = [];
+    executeJob(temp, job, {
+      env: {},
+      spawnFn: (_command, args, options) => {
+        seen.push([args[0], options.env.CAREER_OPS_PIPELINE]);
+        if (args[0] !== "scan.mjs") return { status: 0, stdout: "", stderr: "" };
+        fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=data/changed.md\n");
+        return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+      },
+    });
+    assert.deepEqual(seen, [["scan.mjs", "data/lane.md"], ["archive-posting.mjs", "data/lane.md"]]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("an exported empty CAREER_OPS_PIPELINE keeps the default inbox", () => {
+  const temp = tempRoot("career-ops-lane-empty-");
+  try {
+    fs.writeFileSync(path.join(temp, ".env"), "CAREER_OPS_PIPELINE=data/lane.md\n");
+    assert.equal(laneInbox(temp, { CAREER_OPS_PIPELINE: "" }), "");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("inverse: with no lane or scan limit set, nothing is passed down and the budget stays", () => {
+  const temp = tempRoot("career-ops-lane-none-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    const seen = [];
+    executeJob(temp, job, {
+      env: {},
+      spawnFn: (_command, args, options) => {
+        seen.push(options.env.CAREER_OPS_PIPELINE);
+        return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : "", stderr: "" };
+      },
+    });
+    assert.deepEqual(seen, [undefined, undefined]);
+    assert.equal(runNowTimeoutMs(76 * 60_000, { engine: "portals" }, temp, undefined, {}), 76 * 60_000);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });
