@@ -36,3 +36,10 @@ test("the phone sort menu offers the two columns the phone table drops", () => {
 test("the phone date line wraps instead of clipping", () => {
   assert.match(source, /<span className="block text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
 });
+
+test("the phone row keeps what the hidden role cell showed", () => {
+  const phone = source.slice(source.indexOf('tabular-nums sm:hidden">'), source.indexOf("text-muted max-sm:hidden min-[1440px]:overflow-hidden"));
+  assert.match(phone, /r\.closesAt/);
+  assert.match(phone, /isReposted\(r\)/);
+  assert.match(phone, /href=\{posting\}/);
+});
