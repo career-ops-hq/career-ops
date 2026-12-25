@@ -113,6 +113,26 @@ const report = (comp) => [
   '```',
   '',
 ].join('\n');
+// Review findings: currency codes and M suffixes, restrictions, home parsing, exclusions.
+{
+  const codes = parsePayBands('Springfield, IL: USD 150,000 - USD 170,000; All other locations: USD 130,000 - USD 140,000');
+  check(codes.length === 2 && codes[0].min === 150000 && codes[0].max === 170000, `ISO codes on both bounds (got ${show(codes)})`);
+  const millions = parsePayBands('$1.2M - $1.5M (Springfield, IL); $180,000 - $205,000 (All other locations)');
+  check(millions.length === 2 && millions[0].min === 1200000, `M suffix bands are kept (got ${show(millions)})`);
+  const only = parsePayBands('Remote (California only): $150k-$170k; New York: $160k-$180k');
+  check(pickPayBand(only, AUSTIN) === null, `"California only" is not open to other states (got ${show(pickPayBand(only, AUSTIN))})`);
+  const wash = homePlace('Washington, PA');
+  check(wash?.state === 'PA' && wash.city === 'Washington', `homePlace: a City, ST pair is one place (got ${show(wash)})`);
+  const open = parsePayBands('All locations except CA: $120k-$140k; CA: $150k-$170k');
+  check(pickPayBand(open, null) === null, 'unknown home: no band');
+  const ex = parsePayBands('CA except San Francisco, CA: $120k-$140k; All other locations: $150k-$170k');
+  const sf = pickPayBand(ex, homePlace('San Francisco, CA'));
+  check(sf?.min === 150000, `an excluded city does not take the state band (got ${show(sf)})`);
+  check(pickPayBand(ex, homePlace('Fresno, CA'))?.min === 120000, 'other cities in the state keep the state band');
+  const hourly = reportToObservation(report('$50 - $60 (Springfield, IL) per hour; $65 - $75 (New York, NY) per hour USD'), '005', '2026-11-01', SPRINGFIELD).observation;
+  check(hourly.parsed === null, `hourly pay is never read as a band (got ${show(hourly.parsed)})`);
+}
+
 {
   const hit = reportToObservation(report(CITY), '001', '2026-11-01', SPRINGFIELD).observation;
   check(hit.parsed && hit.parsed.min === 150000 && hit.parsed.max === 170000 && hit.parsed.mid === 160000, `report: home band parsed (got ${show(hit.parsed)})`);
