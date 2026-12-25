@@ -63,6 +63,8 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
     check(only('site:board.example/jobs "Engineer"') && only('(site:www.board.example OR site:board.example) x'), 'a query limited to skipped sites is recognised');
     check(!only('site:board.example OR site:jobs.lever.co x') && !only('"Engineer" remote -site:board.example') && !only('website:board.example'),
       'a query that can reach another site is not');
+    check(!only('site:board.example OR "Platform Engineer"') && !only('(site:board.example | "Engineer") remote'), 'an unrestricted OR alternative keeps the query');
+    check(only('site:board.example ("Engineer" OR "Developer")') && only('site:board.example "Research OR Development"') && only('site:board.example "Engineer" OR "Developer" Ankara OR Istanbul'), 'an OR inside a site-limited query does not keep it');
   }
   check(targets.length === 1, 'searchQueryTargets keeps only queries with enabled: true and a non-empty query', targets);
   check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
