@@ -1478,7 +1478,7 @@ const TrackerRow = memo(function TrackerRow({
             <span className="block truncate text-xs font-normal text-muted sm:hidden">{r.role}</span>
           </span>
         </Link>
-        <span className="block truncate text-[11px] font-normal text-faint tabular-nums sm:hidden">
+        <span className="block text-[11px] font-normal text-faint tabular-nums sm:hidden">
           <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="hover:underline">
             #{r.n}
           </Link>

@@ -6,7 +6,7 @@ const source = readFileSync(new URL("../../src/components/pipeline-view.tsx", im
 
 test("the phone row stacks the role and the row number under the company", () => {
   assert.match(source, /<span className="block truncate text-xs font-normal text-muted sm:hidden">\{r\.role\}<\/span>/);
-  assert.match(source, /<span className="block truncate text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
+  assert.match(source, /<span className="block text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
 });
 
 test("the phone table drops the role, row number, and resume columns and the keyboard hint", () => {
@@ -31,4 +31,8 @@ test("the loading rows hide the columns the phone table hides", () => {
 test("the phone sort menu offers the two columns the phone table drops", () => {
   assert.match(source, /value: "tracker:-1"/);
   assert.match(source, /value: "role:1"/);
+});
+
+test("the phone date line wraps instead of clipping", () => {
+  assert.match(source, /<span className="block text-\[11px\] font-normal text-faint tabular-nums sm:hidden">/);
 });
