@@ -62,8 +62,9 @@ function hasDayforceBoards(root) {
   try {
     const config = loadYaml(fs.readFileSync(path.join(root, "portals.yml"), "utf8"));
     return Array.isArray(config?.dayforce_boards) && config.dayforce_boards.length > 0;
-  } catch {
-    return false;
+  } catch (error) {
+    // A file that cannot be read or parsed keeps the step, so the run names it.
+    return error?.code !== "ENOENT";
   }
 }
 
@@ -87,7 +88,7 @@ export function postScanSteps(job, codeRoot, root) {
   const inbox = lane ? ["--pipeline", lane] : [];
   // scan.mjs has no Dayforce provider, so scan-dayforce.mjs reads those boards.
   if (job.engine === "portals" && root && hasDayforceBoards(root)) {
-    steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true });
+    steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true, jobPortals: true, countOffers: true });
   }
   if (!pipeline) return steps;
   if (pipeline.detectReposts !== false) {

@@ -305,3 +305,38 @@ test("Run now waits for the follow-up steps and the scan lock, not only the scan
     base + 10 * 60_000 + steps * STEP_TIMEOUT_MS,
   );
 });
+
+test("the Dayforce step reads the job's filters and its additions count as roles", () => {
+  const temp = tempRoot("career-ops-dayforce-overlay-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: { positive: ["designer"] }, timezone: "UTC" };
+    let overlay;
+    let seen;
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        overlay = options.env.CAREER_OPS_PORTALS;
+        seen = fs.readFileSync(overlay, "utf8");
+        return { status: 0, stdout: "New offers:         3\n" };
+      },
+    });
+    assert.match(seen, /designer/);
+    assert.equal(fs.existsSync(overlay), false);
+    assert.equal(result.rolesFound, 4);
+    assert.match(result.message, /Dayforce added 3 roles\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run names it", () => {
+  const temp = tempRoot("career-ops-dayforce-broken-");
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "dayforce_boards: [\n", "utf8");
+    assert.deepEqual(postScanSteps({ engine: "portals" }, temp, temp).map((step) => step.name), ["dayforce"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

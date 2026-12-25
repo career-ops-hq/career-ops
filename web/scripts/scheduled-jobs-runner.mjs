@@ -471,22 +471,36 @@ function stepEnv(root) {
   };
 }
 
-function runStep(root, step, spawnFn) {
-  const result = spawnFn(step.command, step.args, {
-    cwd: CODE_ROOT,
-    env: stepEnv(root),
-    encoding: "utf8",
-    // Step output goes to the runner's stderr, which the scheduler logs.
-    stdio: ["ignore", 2, 2],
-    timeout: STEP_TIMEOUT_MS,
-    windowsHide: true,
-  });
-  return {
-    name: step.name,
-    ok: result.status === 0 && !result.error,
-    optional: step.optional,
-    continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
-  };
+function runStep(root, job, step, spawnFn) {
+  let portals = null;
+  try {
+    // The job's own title and location filters, as the main scan read them.
+    if (step.jobPortals) portals = writeJobPortals(root, job);
+    const result = spawnFn(step.command, step.args, {
+      cwd: CODE_ROOT,
+      env: { ...stepEnv(root), ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
+      encoding: "utf8",
+      // Step output goes to the runner's stderr, which the scheduler logs.
+      stdio: ["ignore", step.countOffers ? "pipe" : 2, 2],
+      maxBuffer: MAX_OUTPUT_BYTES,
+      timeout: STEP_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    const output = step.countOffers ? result.stdout || "" : "";
+    if (output) process.stderr.write(output);
+    return {
+      name: step.name,
+      ok: result.status === 0 && !result.error,
+      optional: step.optional,
+      continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
+      added: Number(/^New offers:\s+(\d+)/m.exec(output)?.[1] || 0),
+    };
+  } catch (error) {
+    process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return { name: step.name, ok: false, optional: step.optional, continues: false, added: 0 };
+  } finally {
+    if (portals) fs.rmSync(portals, { force: true });
+  }
 }
 
 /*
@@ -517,7 +531,7 @@ export function executeJob(root, job, options = {}) {
     const outcomes = [];
     let failed = false;
     for (const [index, step] of steps.entries()) {
-      const outcome = runStep(root, step, spawnFn);
+      const outcome = runStep(root, job, step, spawnFn);
       outcomes.push(outcome);
       if (index === lastLocked) {
         releaseScanLock(lockFd);
@@ -528,11 +542,14 @@ export function executeJob(root, job, options = {}) {
         if (!outcome.continues) break;
       }
     }
+    const added = outcomes.reduce((sum, outcome) => sum + outcome.added, 0);
+    const found = added ? `${scan.message} Dayforce added ${added} role${added === 1 ? "" : "s"}.` : scan.message;
     return {
       ...scan,
+      rolesFound: scan.rolesFound + added,
       state: failed ? "failed" : "success",
       durationMs: Date.now() - startedAt,
-      message: pipelineMessage(scan.message, outcomes),
+      message: pipelineMessage(found, outcomes),
     };
   } finally {
     releaseScanLock(lockFd);
