@@ -1957,6 +1957,10 @@ func (m PipelineModel) countForFilter(filter string) int {
 			if !data.IsCanonicalStatusName(norm) {
 				count++
 			}
+		case filterRejected:
+			if norm == "rejected" || norm == "timeout" || norm == "offline" {
+				count++
+			}
 		default:
 			if norm == filter {
 				count++

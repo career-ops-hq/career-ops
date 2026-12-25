@@ -44,7 +44,7 @@ const ADVANCED = new Set(["INTERVIEW", "OFFER", "HIRED"]);
 // submission: the core counts it in neither `submitted` nor `decided`
 // (modes/patterns.md). A Discarded row stays under Submitted only when the
 // status log shows it reached one of these; otherwise it leaves from Tracked.
-const SUBMITTED_OR_LATER = new Set(["APPLIED", "RESPONDED", "ASSESSMENT", "INTERVIEW", "OFFER", "HIRED", "REJECTED"]);
+const SUBMITTED_OR_LATER = new Set(["APPLIED", "TIMEOUT", "OFFLINE", "RESPONDED", "ASSESSMENT", "INTERVIEW", "OFFER", "HIRED", "REJECTED"]);
 
 const LEAVES = [
   "skip",
@@ -189,7 +189,7 @@ export function classifyLeaf(app, log) {
   if (status === "INTERVIEW") return "interview";
   if (status === "OFFER") return "offer";
   if (status === "HIRED") return "hired";
-  if (status === "REJECTED") return reachedInterview ? "rejectedInterview" : "rejectedApply";
+  if (status === "REJECTED" || status === "TIMEOUT" || status === "OFFLINE") return reachedInterview ? "rejectedInterview" : "rejectedApply";
   if (status === "DISCARDED") {
     if (reachedInterview) return "discardedInterview";
     return logReachedSubmitted(num, log) ? "discarded" : "discardedEarly";

@@ -750,12 +750,15 @@ for (const [company, companyEntries] of groups) {
     let bestStatus = keeper.status;
     for (let k = 1; k < cluster.length; k++) {
       const rank = statusRank(cluster[k].status);
-      // Rejected and Evaluated share a rank. The higher score must not leave
-      // the surviving same-report row as Evaluated.
-      const rejectionWins = rank === bestStatusRank
-        && isRejectedStatus(cluster[k].status)
-        && !isRejectedStatus(bestStatus);
-      if (rank > bestStatusRank || rejectionWins) {
+      // Rejected/Timeout/Offline outrank Evaluated (equal rank) and must not be
+      // rolled back to Applied on a same-report merge.
+      const candidateId = resolveCanonicalStateId(cluster[k].status, CANONICAL_STATES);
+      const bestId = resolveCanonicalStateId(bestStatus, CANONICAL_STATES);
+      const candidateIsTerminal = isRejectedStatus(cluster[k].status);
+      const bestIsTerminal = isRejectedStatus(bestStatus);
+      const rejectionWins = rank === bestStatusRank && candidateIsTerminal && !bestIsTerminal;
+      const terminalBeatsApplied = (candidateId === 'timeout' || candidateId === 'offline') && bestId === 'applied';
+      if (rank > bestStatusRank || rejectionWins || terminalBeatsApplied) {
         bestStatusRank = rank;
         bestStatus = cluster[k].status;
       }

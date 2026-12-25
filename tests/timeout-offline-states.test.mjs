@@ -19,6 +19,12 @@ const { funnelStageRank, recoverFunnelStages } = await import(
 const { computeFunnel, computeFunnelWithHistory, computeTrackerStats } = await import(
   pathToFileURL(join(ROOT, 'stats.mjs')).href
 );
+const { classifyOutcome, withOutcomeRates } = await import(
+  pathToFileURL(join(ROOT, 'analyze-patterns.mjs')).href
+);
+const { classifyLeaf } = await import(
+  pathToFileURL(join(ROOT, 'web', 'src', 'lib', 'pipeline-sankey.mjs')).href
+);
 
 test('states.yml declares Timeout and Offline as terminal states with working aliases', () => {
   const states = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));
@@ -114,4 +120,26 @@ test('computeTrackerStats recognizes Timeout and Offline as canonical pursued st
   assert.equal(stats.byStatus.Unknown ?? 0, 0);
   assert.equal(stats.activeApps, 0);
   assert.equal(stats.avgScoreApplied, 4.5);
+});
+
+test('analyze-patterns counts Timeout and Offline in submitted denominator without reporting them as awaiting', () => {
+  assert.equal(classifyOutcome('Timeout'), 'no_response');
+  assert.equal(classifyOutcome('Offline'), 'no_response');
+  assert.equal(classifyOutcome('Applied'), 'awaiting');
+
+  const rates = withOutcomeRates({ positive: 1, negative: 1, awaiting: 1, no_response: 2, discarded: 0, self_filtered: 0, pending: 3 });
+  assert.equal(rates.submitted, 5);
+  assert.equal(rates.decided, 2);
+  assert.equal(rates.awaiting, 1);
+  assert.equal(rates.conversionRate, 20);
+  assert.equal(rates.decidedRate, 50);
+});
+
+test('pipeline-sankey classifies Timeout and Offline under submitted outcomes and preserves interview history', () => {
+  assert.equal(classifyLeaf({ n: 1, status: 'Timeout' }, []), 'rejectedApply');
+  assert.equal(classifyLeaf({ n: 2, status: 'Offline' }, []), 'rejectedApply');
+  assert.equal(
+    classifyLeaf({ n: 3, status: 'Timeout' }, [{ num: 3, from: 'Interview', to: 'Timeout' }]),
+    'rejectedInterview',
+  );
 });
