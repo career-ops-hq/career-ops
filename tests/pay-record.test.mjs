@@ -92,3 +92,9 @@ test('a range with no currency keeps the period the figure was read in', () => {
     { text: 'Yearly bonus plus posted base range 4k - 5k per month', statedPeriod: 'month' });
   assert.equal(r.period_original, 'month');
 });
+
+test('a range with no currency still records base+bonus', () => {
+  const r = payRecord(fields({ comp_currency: null }), { text: '100k-140k per year plus bonus' });
+  assert.equal(r.pay_type, 'base+bonus');
+  assert.equal(payRecord(fields({ comp_currency: null }), { text: '100k-140k per year' }).pay_type, 'base');
+});
