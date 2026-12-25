@@ -433,3 +433,7 @@ test('the converted midpoint comes from the converted bounds', () => {
   const row = { pay_source: 'posted range in the JD', pay_currency: 'USD', pay_min: 80000, pay_max: 80001, pay_mid: 80001 };
   assert.equal(compMidpoint(row, { currency: 'KRW', fxRates: { USD: 1400 } }), 112000700);
 });
+
+test('rescore --json keeps the posted bounds and currency', () => {
+  assert.match(readFileSync(join(ROOT, 'rescore.mjs'), 'utf8'), /pay_min: r\.pay_min \?\? null,\s+pay_max: r\.pay_max \?\? null,\s+pay_currency: r\.pay_currency \|\| null,/);
+});
