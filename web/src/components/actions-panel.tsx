@@ -27,7 +27,7 @@ const GATED: ActionButton[] = [
   { id: "cvReview", label: "CV review", hint: "Check your CV for applicant-tracking parsers, then review it", icon: FileCheck2 },
 ];
 
-type Confirm = { actionId: string; summary: string; run: () => void };
+type Confirm = { actionId: string; summary: string; run: () => DoneInfo | Promise<DoneInfo> };
 
 export function ActionsPanel() {
   const { startJob, jobs } = useJobs();
@@ -82,11 +82,11 @@ export function ActionsPanel() {
     }
   }
 
-  function acceptConfirm() {
+  async function acceptConfirm() {
     if (!confirm) return;
-    confirm.run();
-    setNote("Started — watch it in the Workers tray.");
     setConfirm(null);
+    const info = await confirm.run();
+    setNote(info.note ?? "Started — watch it in the Workers tray.");
     setTimeout(() => {
       router.refresh();
       refetch();

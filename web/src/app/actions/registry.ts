@@ -455,6 +455,7 @@ const ACTIONS: Record<string, ActionDef> = {
       const fire = (): DoneInfo => {
         // An evaluation can start while the confirm card is open.
         const current = pending.filter(eligible);
+        if (current.length === 0) return { jobIds: [], note: "Those roles are already being scored or are scored. Nothing started." };
         const batchId = current.length > 1 ? genBatchId() : undefined;
         const ids = current
           .map((j) => ctx.startJob({ title: `Evaluate · ${j.company}`, subtitle: j.role, kind: "evaluate", input: j.url, page: "/pipeline", batchId }))

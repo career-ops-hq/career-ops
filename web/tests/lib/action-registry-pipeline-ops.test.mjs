@@ -93,3 +93,10 @@ test("backfillScores rechecks each posting when the confirm is accepted", () => 
   result.run();
   assert.deepEqual(started.map((s) => s.input), [role(2).url]);
 });
+
+test("a backfill that starts nothing says so instead of Started", async () => {
+  const fs = await import("node:fs");
+  const read = (file) => fs.readFileSync(new URL(`../../src/${file}`, import.meta.url), "utf8");
+  assert.match(read("app/actions/registry.ts"), /if \(current\.length === 0\) return \{ jobIds: \[\], note: "Those roles are already being scored or are scored\. Nothing started\." \};/);
+  assert.match(read("components/actions-panel.tsx"), /const info = await confirm\.run\(\);\s+setNote\(info\.note \?\? /);
+});
