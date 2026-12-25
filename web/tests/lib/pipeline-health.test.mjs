@@ -21,6 +21,7 @@ import {
   readBatchStates,
   readLedger,
   readRunner,
+  refreshWhileVisible,
   runnerAlive,
   STALE_SCAN_HOURS,
 } from '../../src/lib/pipeline-health.mjs';
@@ -367,4 +368,23 @@ test('a completed batch attempt newer than the browser hold ends the hold', () =
   assert.equal(counts.unscored, 1);
   assert.equal(rowScoreState({ needsReview: true, startedAt: Date.parse('2026-12-01T00:00:00Z') }, byUrl[url]).state, 'unscored');
   assert.equal(rowScoreState({ needsReview: true, startedAt: Date.parse('2026-12-03T00:00:00Z') }, byUrl[url]).state, 'held');
+});
+
+test('the inbox re-reads scoring state on a timer and on return, only while visible', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  let reads = 0;
+  const stop = refreshWhileVisible(doc, () => { reads += 1; }, 1000);
+  t.mock.timers.tick(1000);
+  assert.equal(reads, 1);
+  doc.visibilityState = 'hidden';
+  t.mock.timers.tick(5000);
+  assert.equal(reads, 1);
+  doc.visibilityState = 'visible';
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(reads, 2);
+  stop();
+  t.mock.timers.tick(5000);
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(reads, 2);
 });
