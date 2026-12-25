@@ -166,8 +166,8 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root)) {
     const scripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript);
     for (const script of scripts.filter((name) => reconcilable || name !== "reconcile-pipeline.mjs")) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
-      const source = script === "reconcile-pipeline.mjs" ? inbox : [];
-      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
+      // reconcile-pipeline.mjs reads the lane from the environment itself.
+      steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
     }
   }
   return steps;

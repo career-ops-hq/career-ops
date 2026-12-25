@@ -13,7 +13,7 @@ import { pass, fail } from './helpers.mjs';
 import { SRC, runBatch } from './helpers/batch-runner-fixture.mjs';
 
 const sleepAnchor = '        sleep 1\n      done';
-const launchAnchor = '      process_offer "${pending_ids[$i]}" "${pending_urls[$i]}" "${pending_sources[$i]}" "${pending_notes[$i]}" &';
+const launchAnchor = '      # A worker is its own shell: a lost mark reaches the parent as exit 70.';
 const anchorsFound = SRC.split(sleepAnchor).length === 2 && SRC.split(launchAnchor).length === 2;
 
 if (!anchorsFound) {
