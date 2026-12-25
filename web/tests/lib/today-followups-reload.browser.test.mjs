@@ -141,6 +141,8 @@ test("Today keeps what each follow-up card shows when the list loads again", {
     await today.visible(today.page.getByRole("button", { name: "Retry updates", exact: true })).waitFor();
     assert.equal(await dialog.isVisible(), true);
     assert.equal(await dialog.getByLabel("Next follow-up date").inputValue(), "2099-01-02");
+    await dialog.getByRole("button", { name: "Pin date", exact: true }).press("Tab");
+    assert.equal(await dialog.evaluate((el) => el.contains(document.activeElement)), true, "Tab stays in the dialog");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.equal(await dialog.count(), 0);
   });
