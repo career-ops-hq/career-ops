@@ -67,6 +67,8 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
     check(only('site:board.example ("Engineer" OR "Developer")') && only('site:board.example "Research OR Development"') && only('site:board.example "Engineer" OR "Developer" Ankara OR Istanbul'), 'an OR inside a site-limited query does not keep it');
     check(!only('site:board.example OR S') && !only('(site:board.example OR "Engineer") remote'), 'a literal term is never read as a site');
     check(only('site:board.example (site:board.example OR "Platform Engineer")'), 'a site limit outside a group still holds');
+    check(!only("site:board.example OR site:'jobs.lever.co'"), 'a quoted site operand the host check cannot read limits nothing');
+    check(!only(`${'('.repeat(20000)}site:board.example${')'.repeat(20000)}`), 'a query nested past the limit is run, not parsed');
   }
   check(targets.length === 1, 'searchQueryTargets keeps only queries with enabled: true and a non-empty query', targets);
   check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
