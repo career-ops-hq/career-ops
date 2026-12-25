@@ -508,7 +508,7 @@ export function executeJob(root, job, options = {}) {
   try {
     const scan = runScan(root, job, { ...options, spawnFn });
     if (scan.state !== "success") return scan;
-    const steps = postScanSteps(job, CODE_ROOT);
+    const steps = postScanSteps(job, CODE_ROOT, root);
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
       releaseScanLock(lockFd);
