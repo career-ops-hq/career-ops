@@ -286,12 +286,11 @@ export function TodayDashboard({
       )}
 
       {/* A. Follow-ups due (demand loop) */}
-      {followupsLoading ? (
-        <FollowupsDueSectionSkeleton />
-      ) : followupsError ? (
-        null
-      ) : dueFollowups.length > 0 ? (
-        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")}>
+      {followupsLoading && <FollowupsDueSectionSkeleton />}
+      {/* Hidden, not removed, while the list loads or could not load: only the
+          card itself knows that its save failed. */}
+      {dueFollowups.length > 0 && (
+        <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")} hidden={followupsLoading || followupsError}>
           <div className="grid gap-2.5">
             {dueFollowups.map((f) => (
               // Refetch (not a local decrement) so the parent's followups/upcoming
@@ -306,7 +305,7 @@ export function TodayDashboard({
             </Link>
           )}
         </Section>
-      ) : null}
+      )}
 
       {!followupsLoading && !followupsError && upcoming.length > 0 && (
         <Section icon={Bell} title={t("Upcoming")} hint={t("Not due yet")}>
@@ -413,9 +412,9 @@ export function TodayDashboard({
   );
 }
 
-function Section({ icon: Icon, title, hint, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; children: React.ReactNode }) {
+function Section({ icon: Icon, title, hint, hidden, children }: { icon: React.ComponentType<{ className?: string }>; title: string; hint: string; hidden?: boolean; children: React.ReactNode }) {
   return (
-    <section className="mt-10">
+    <section className="mt-10" hidden={hidden}>
       <div className="mb-3 flex items-center gap-2">
         <Icon className="size-4 text-brand-text" />
         <h2 className="text-sm font-semibold uppercase tracking-[0.16em] text-muted">{title}</h2>

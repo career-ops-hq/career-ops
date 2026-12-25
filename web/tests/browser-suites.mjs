@@ -89,6 +89,7 @@ const SUITES = {
   "report-print": { url: "REPORT_PRINT_TEST_URL", root: "REPORT_PRINT_TEST_ROOT", fixture: "report-print" },
   "sidebar-hidden-overlap": { url: "SIDEBAR_HIDDEN_TEST_URL", fixture: "pipeline-long" },
   "skip-link": { url: "SKIP_LINK_TEST_URL", fixture: "blank" },
+  "today-followups-reload": { url: "TODAY_FOLLOWUPS_TEST_URL", fixture: "pipeline-status" },
   "tracker-keys": { url: "TRACKER_KEYS_TEST_URL", root: "TRACKER_KEYS_TEST_ROOT", fixture: "tracker-keys" },
   "tracker-search": { url: "TRACKER_SEARCH_TEST_URL", root: "TRACKER_SEARCH_TEST_ROOT", fixture: "pipeline-status" },
   "worker-feedback": { url: "WORKER_FEEDBACK_TEST_URL", fixture: "blank" },

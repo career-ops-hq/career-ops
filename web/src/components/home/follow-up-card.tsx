@@ -30,6 +30,12 @@ export function FollowUpCard({ followup, onLogged }: { followup: FollowUp; onLog
   const [state, setState] = useState<"idle" | "logging" | "done" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showNextDate, setShowNextDate] = useState(false);
+  // A list loaded after the save that still has this follow-up: it is due again.
+  const [listed, setListed] = useState(followup);
+  if (listed !== followup) {
+    setListed(followup);
+    if (state === "done") setState("idle");
+  }
   if (state === "done") return null;
 
   const log = async () => {
