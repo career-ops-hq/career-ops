@@ -56,7 +56,7 @@ const root = mkdtempSync(join(tmpdir(), 'career-liveness-no-tracker-'));
 try {
   mkdirSync(join(root, 'data'));
   writeFileSync(join(root, 'data', 'pipeline.md'), `## Pending\n\n- [ ] ${url} | Acme Example | Data Engineer\n`);
-  const env = { ...process.env, CAREER_OPS_ROOT: root };
+  const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: join(root, 'data', 'pipeline.md') };
   delete env.CAREER_OPS_DATA_DIR;
   delete env.CAREER_OPS_TRACKER;
   const sweep = (args) => spawnSync(NODE, ['--import', SIMULATE_PLAYWRIGHT_NOT_INSTALLED, join(ROOT, 'check-liveness.mjs'), '--no-record', '--uncertain-ok', ...args], { encoding: 'utf-8', timeout: 30000, env });
