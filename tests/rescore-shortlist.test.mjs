@@ -436,5 +436,20 @@ test('the converted midpoint comes from the converted bounds', () => {
 });
 
 test('rescore --json keeps the posted bounds and currency', () => {
-  assert.match(readFileSync(join(ROOT, 'rescore.mjs'), 'utf8'), /pay_min: r\.pay_min \?\? null,\s+pay_max: r\.pay_max \?\? null,\s+pay_currency: r\.pay_currency \|\| null,/);
+  withDataRoot((dataRoot) => {
+    replaceReports(dataRoot, {
+      '001-acme.md': payReport('Acme', 'Apply', 'USD', 150000, 180000),
+      '002-globex.md': payReport('Globex', 'Apply', 'GBP', 110000, 110000),
+    });
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    const out = JSON.parse(run(dataRoot, 'rescore.mjs', ['--json']).stdout);
+    const rows = out.rows ?? out;
+    const bounds = (company) => {
+      const r = rows.find((row) => row.company === company);
+      return [r.pay_min, r.pay_max, r.pay_currency];
+    };
+    assert.deepEqual(bounds('Acme'), [150000, 180000, 'USD']);
+    assert.deepEqual(bounds('Globex'), [110000, 110000, 'GBP']);
+    assert.notDeepEqual(bounds('Acme'), bounds('Globex'));
+  });
 });
