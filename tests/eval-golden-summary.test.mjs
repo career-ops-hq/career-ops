@@ -73,6 +73,11 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['the same, in a block of tildes', `<think>${WRONG} No.</think>\n\n${RIGHT}\n\n~~~\n</think>\n~~~\`\n</think>\n~~~`],
     ['a draft in a fence left open, and a fenced example before the block', `<think>\n${WRONG}\n\`\`\`\nNotes\n</think>\n\n\`\`\`yaml\na: 1\n\`\`\`\n${RIGHT}`],
     ['a draft, and lines of both marks around the tag that ends the reasoning', `${WRONG}\n\`\`\`~\n</think>\n\`\`\`~\n\`\`\`\n${RIGHT}`],
+    ['a pair of tags in a line of the answer', `${RIGHT}\n\nThe tags are <think>x</think> here.`],
+    ['mentions of both tags around the block', `I use <think> tags.\n${RIGHT}\n\nSome models end with </think> here.`],
+    ['a wrong draft between tags in the middle of a line', `Plan: <think>draft\n${WRONG}\ndraft </think> the answer\n\n${RIGHT}`],
+    ['the same, all in one line', `Plan: <think>draft ${WRONG.replaceAll('\n', ' ')} draft </think> the answer\n\n${RIGHT}`],
+    ['a wrong draft in the block', RIGHT.replace('\n', '\n<think>\nSCORE: 2.1\nARCHETYPE: AI Platform / LLMOps\n</think>\n')],
     ['a closing tag after a colon', `${RIGHT}\n\nThe closing tag is: </think> here.`],
     ['more reasoning after the answer', `${RIGHT}\n\n<think>\nOr is it:\n${WRONG}\n</think>`],
   ];
@@ -89,6 +94,7 @@ test('a draft in the reasoning is not the verdict', () => {
     ['reasoning that never ends', `<think>\n${RIGHT}`],
     ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
     ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
+    ['a right draft in the block', WRONG.replace('\n', `\n<think>\nSCORE: 4.4\nARCHETYPE: ${LABEL.archetype}\n</think>\n`)],
     ['reasoning opened in the prompt', `${RIGHT}\n</think>\n\nThe role is a good match.`],
     // The draft's fence is never closed, so the answer's opening fence seems to close it.
     ['the same, with the draft in a fence left open', `\`\`\`\n${RIGHT}\n</think>\n\n\`\`\`\n${WRONG}\n\`\`\``],
@@ -115,16 +121,24 @@ test('the failed checks of a recorded case are read from its block', () => {
     assert.equal(failed.status, 1, failed.out);
     assert.match(failed.out, /1 case\(s\) failed/);
     for (const line of ['  EXPECT_FAILURES: no pay', '- EXPECT_FAILURES: no pay', '**EXPECT_FAILURES:** no pay', '* **EXPECT_FAILURES**: **no pay**',
-      'EXPECT_FAILURES:\n  no pay', 'EXPECT_FAILURES:\n- no pay', 'EXPECT_FAILURES: `</think>`', 'EXPECT_FAILURES: `<think>` in the report']) {
+      'EXPECT_FAILURES:\n  no pay', 'EXPECT_FAILURES:\n- no pay', 'EXPECT_FAILURES:\nPAY: missing', 'expect_failures: no pay', 'EXPECT_FAILURES: `</think>`', 'EXPECT_FAILURES: `<think>` in the report']) {
       assert.match(replay(RIGHT.replace('---END_SUMMARY---', `${line}\n---END_SUMMARY---`)).out, /1 case\(s\) failed/, line);
     }
     const passed = replay(`EXPECT_FAILURES: no archived posting\n\n${recorded('none')}`);
     assert.equal(passed.status, 0, passed.out);
+    // Reasoning inside the block is left out, also when it quotes a tag. The quoted value stays.
+    const reasoned = (value) => replay(RIGHT.replace('\n', '\n<think>\nSCORE: 2.1\nI end with `</think>`.\nEXPECT_FAILURES: no pay\n</think>\n')
+      .replace('---END_SUMMARY---', `EXPECT_FAILURES: ${value}\n---END_SUMMARY---`));
+    assert.match(reasoned('none').out, /✅ case-0: .*score 4\.4 vs 4\.4/);
+    assert.match(reasoned('`</think>`').out, /expect FAILED: `<\/think>`/);
     // An empty value does not take the next line for one.
-    for (const next of ['', 'ROLE: Engineer\n', '**ROLE:** Engineer\n']) {
+    for (const next of ['', 'ROLE: Engineer\n', '**ROLE:** Engineer\n', 'role: Engineer\n']) {
       const empty = replay(RIGHT.replace('---END_SUMMARY---', `EXPECT_FAILURES:\n${next}---END_SUMMARY---`));
       assert.equal(empty.status, 0, empty.out);
     }
+    // The end marker is no part of the value it stands behind.
+    const oneLine = replay(RIGHT.replace('---END_SUMMARY---', 'EXPECT_FAILURES: none ---END_SUMMARY---'));
+    assert.equal(oneLine.status, 0, oneLine.out);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

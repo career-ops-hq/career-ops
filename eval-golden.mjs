@@ -124,15 +124,15 @@ function fixtureModelId(m) {
 // Read the verdict the way the evaluators read it.
 // ---------------------------------------------------------------------------
 
-const SUMMARY_BLOCK_RE = /---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/;
-// A tag the text only shows: "I end with `</think>`".
-const QUOTED_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`/gi;
+const SUMMARY_BLOCK_RE = /---SCORE_SUMMARY---([\s\S]*?)---END_SUMMARY---/;
+// A tag the text only shows: "I end with `</think>`", or a pair inside a line: "I write <think>x</think>".
+const SHOWN_TAG_RE = /`[^`\n]*<\/?think(?:ing)?>[^`\n]*`|(?<=\S[ \t]*)<think(?:ing)?>(?:(?!<think)[^\n])*?<\/think(?:ing)?>/gi;
 // Reasoning runs to a closing tag on a line of its own, which is how openai-eval writes it. Without
 // one it runs to the first closing tag, and without any to the end.
 const THINK_RE = /^[ \t]*<think(?:ing)?>(?:(?:(?!^[ \t]*<think)[\s\S])*?^[ \t]*<\/think(?:ing)?>[ \t]*$|[\s\S]*?<\/think(?:ing)?>|[\s\S]*)/gim;
 // A closing tag left after that ends the reasoning a chat template opened, unless a sentence
 // mentions it: "Some models end with </think> here."
-const THINK_CLOSE_RE = /<\/think(?:ing)?>/gi;
+const THINK_TAG_RE = /<(?<close>\/)?think(?:ing)?>/gi;
 const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slice(Math.max(0, start - 3), start))
   && /^(?:[ \t]+[\p{Ll}\p{Lo}]|[.,;:!?)])/u.test(text.slice(end, end + 20));
 // A closed code block that shows a tag. One with a summary in it is kept, whatever else it shows.
@@ -141,9 +141,11 @@ const isMentioned = (text, start, end) => /[\p{L}\p{N},:][ \t]$/u.test(text.slic
 const FENCE_RE = /^[ \t]*(([`~])\2{2,})(?![`~])[^`\n]*\n(?:(?![ \t]*\1\2*(?![`~]))[^\n]*\n)*[ \t]*\1\2*[ \t]*$/gm;
 // Blanked, not cut: a position in the result is the same one in the text.
 const blank = (part) => part.replace(/[^\n]/g, ' ');
+const REASONING = '\u0000';
+const markReasoning = (part) => part.replace(/[^\n]/g, REASONING);
 const withoutShownTags = (text) => text
   .replace(FENCE_RE, (code) => (/<\/?think/i.test(code) && !code.includes('---SCORE_SUMMARY---') ? blank(code) : code))
-  .replace(QUOTED_TAG_RE, blank);
+  .replace(SHOWN_TAG_RE, blank);
 
 /**
  * Find the summary block of the model's answer in a run's output.
@@ -159,12 +161,26 @@ const withoutShownTags = (text) => text
  * @returns {string} The block with its markers, or '' when the answer has none.
  */
 function answerBlock(text) {
-  const kept = withoutShownTags(text).replace(THINK_RE, blank);
-  const last = [...kept.matchAll(THINK_CLOSE_RE)].findLast((m) => !isMentioned(kept, m.index, m.index + m[0].length));
-  const from = last ? last.index + last[0].length : 0;
+  const kept = withoutShownTags(text).replace(THINK_RE, markReasoning);
+  let from = 0;
+  let opened = null;
+  for (const m of kept.matchAll(THINK_TAG_RE)) {
+    const end = m.index + m[0].length;
+    const mentioned = isMentioned(kept, m.index, end);
+    if (!m.groups.close) {
+      if (!mentioned) opened ??= m.index;
+      continue;
+    }
+    // Words around the tag are no mention when a block was drafted since the opening one.
+    const drafted = opened !== null && kept.slice(opened, m.index).includes('---SCORE_SUMMARY---');
+    if (drafted || !mentioned) from = end;
+    opened = null;
+  }
   const block = SUMMARY_BLOCK_RE.exec(kept.slice(from));
-  // As it was written: the reason for a failed check can quote a tag.
-  return block ? text.slice(from + block.index, from + block.index + block[0].length) : '';
+  if (!block) return '';
+  // As it was written, but for the reasoning: the reason for a failed check can quote a tag.
+  const at = from + block.index;
+  return text.slice(at, at + block[0].length).replace(/[^\n]/g, (char, i) => (kept[at + i] === REASONING ? ' ' : char));
 }
 
 /**
@@ -183,9 +199,10 @@ function answerBlock(text) {
 function parseSummary(text) {
   const block = answerBlock(text);
   const summary = parseScoreSummary(block);
-  // The marks parseScoreSummary() allows around its keys are allowed here too. The value may start on
-  // the next line, unless that is another key or the end marker.
-  const expect = /^[ \t]*(?:[-+*\u2022][ \t]+)?[*_]*EXPECT_FAILURES[*_]*[ \t]*:[*_ \t]*(?:\r?\n(?!---|[^\w\n]*[A-Z_]+[*_ \t]*:)[-+*_\u2022 \t]*)?(.+)$/m.exec(block)?.[1].replace(/[*_ \t\r]+$/, '') ?? '';
+  const fields = SUMMARY_BLOCK_RE.exec(block)?.[1] ?? '';
+  // The marks parseScoreSummary() allows around its keys are allowed here too, and either case. The
+  // value may start on the next line, unless that is another key.
+  const expect = /^[ \t]*(?:[-+*\u2022][ \t]+)?[*_]*EXPECT_FAILURES[*_]*[ \t]*:[*_ \t]*(?:\r?\n(?![^\w\n]*(?:COMPANY|ROLE|SCORE|ARCHETYPE|LEGITIMACY)[*_ \t]*:)[-+*_\u2022 \t]*)?(.+)$/im.exec(fields)?.[1].replace(/[*_ \t\r]+$/, '') ?? '';
   return {
     score:     parseFloat(summary?.score),
     archetype: (summary?.archetype || 'unknown').toLowerCase(),
