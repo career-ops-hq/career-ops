@@ -3244,29 +3244,34 @@ async function main() {
     await appendToScanHistory(offers, date);
     saved = true;
     log(`\nResults saved to ${PIPELINE_PATH} and data/scan-history.tsv`);
+  }
 
-    if (opts.mdOut) {
-      try {
-        mkdirSync(opts.mdOut, { recursive: true });
-        assertNotSymlink(opts.mdOut);
-        const mdFile = path.join(opts.mdOut, `${date}.md`);
-        assertNotSymlink(mdFile);
-        const digest = [
-          `# Reverse ATS Scan — ${date}`,
-          `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
-          '',
-          ...offers.map(o => {
-            const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
-            return `- [${o.title} @ ${o.company}](${o.url}) — ${o.location || 'N/A'} | ${o.source} | ${posted}`;
-          }),
-          '',
-        ].join('\n');
+  // A completed sweep with no matches still gets its report. A stopped one does
+  // not, since "0 jobs" would read as a finished search.
+  if (opts.mdOut && !opts.dryRun && (offers.length || !stoppedByOutage)) {
+    try {
+      mkdirSync(opts.mdOut, { recursive: true });
+      assertNotSymlink(opts.mdOut);
+      const mdFile = path.join(opts.mdOut, `${date}.md`);
+      assertNotSymlink(mdFile);
+      const digest = [
+        `# Reverse ATS Scan — ${date}`,
+        `> ${offers.length} jobs | since ${opts.sinceDays}d | ${opts.liveness ? 'liveness ✓' : 'no liveness check'}`,
+        '',
+        ...offers.map(o => {
+          const posted = o.postedAt ? new Date(o.postedAt).toISOString().slice(0, 10) : 'n/a';
+          return `- [${o.title} @ ${o.company}](${o.url}) — ${o.location || 'N/A'} | ${o.source} | ${posted}`;
+        }),
+        '',
+      ].join('\n');
+      // An empty run must not replace the matches an earlier run listed today.
+      if (offers.length || !lstatSync(mdFile, { throwIfNoEntry: false })) {
         writeFileAtomic(mdFile, digest);
         log(`Markdown digest saved to ${mdFile}`);
-      } catch (err) {
-        reportError = err.message;
-        console.error(`⚠️  Could not write markdown digest: ${err.message}`);
       }
+    } catch (err) {
+      reportError = err.message;
+      console.error(`⚠️  Could not write markdown digest: ${err.message}`);
     }
   }
 
