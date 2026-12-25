@@ -307,3 +307,17 @@ test("withLocations leaves a duplicated tracker number without a location", () =
   const rows = withLocations([row({ id: 7 })], [{ n: "7", location: "Berlin" }, { n: "007", location: "Oslo" }]);
   assert.equal(rows[0].location, null);
 });
+
+test("withLocations ignores a number whose company and role differ from the indexed row", () => {
+  // The core keeps a short row the web parser skips; a later row reuses its number.
+  const [first] = withLocations(
+    [row({ id: 5, company: "Acme", role: "Engineer" })],
+    [{ n: "5", company: "Globex", role: "Analyst", location: "Oslo" }],
+  );
+  assert.equal(first.location, null);
+  const [same] = withLocations(
+    [row({ id: 5, company: "Acme", role: "Engineer" })],
+    [{ n: "5", company: "Acme", role: "Engineer", location: "Oslo" }],
+  );
+  assert.equal(same.location, "Oslo");
+});

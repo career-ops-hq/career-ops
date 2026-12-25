@@ -555,15 +555,21 @@ export function salaryView(rows, profile, f = {}) {
 /**
  * `tracker.mjs query` rows carry no location; take the tracker's Location cell
  * from the parsed applications, matched by row number. A number two tracker rows
- * share matches neither, so no row shows another one's location.
+ * share matches neither, so no row shows another one's location. Company and role
+ * must agree too: the index can keep a row the web parser skips.
  */
 export function withLocations(rows, applications) {
   const byId = new Map();
   for (const a of applications) {
     const n = Number.parseInt(a.n, 10);
-    byId.set(n, byId.has(n) ? null : a.location);
+    byId.set(n, byId.has(n) ? null : a);
   }
-  return rows.map((r) => ({ ...r, location: byId.get(Number(r.id)) || null }));
+  const agrees = (x, y) => x == null || y == null || String(x).trim() === String(y).trim();
+  return rows.map((r) => {
+    const a = byId.get(Number(r.id));
+    const own = a && agrees(a.company, r.company) && agrees(a.role, r.role);
+    return { ...r, location: (own && a.location) || null };
+  });
 }
 
 /**
