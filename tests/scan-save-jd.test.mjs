@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MIN_SCAN_JD_CHARS, saveScanJds } from '../scan.mjs';
+import { MIN_SCAN_JD_CHARS, saveScanJds, saveScanJdsLocked } from '../scan.mjs';
+import { withPipelineLock } from '../pipeline-lock.mjs';
 import { findCaptureForUrl } from '../jd-capture.mjs';
 
 const DESC = 'You will design data pipelines and own their quality checks for the analytics team. '.repeat(6);
@@ -79,9 +80,32 @@ test('a symlink at the capture path is refused', (t) => {
   rmSync(join(jdsDir, name));
   const outside = join(jdsDir, '..', 'outside.md');
   writeFileSync(outside, 'keep me');
-  symlinkSync(outside, join(jdsDir, name));
+  try {
+    symlinkSync(outside, join(jdsDir, name));
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'ENOSYS', 'UNKNOWN'].includes(error.code)) return t.skip(`symlinks unavailable: ${error.code}`);
+    throw error;
+  }
   const o = offer();
   const counts = saveScanJds([o], DATE, jdsDir);
   assert.equal(counts.saved, 0);
   assert.equal(readFileSync(outside, 'utf8'), 'keep me');
+});
+
+test('a capture another writer makes under the pipeline lock is kept', async (t) => {
+  const jdsDir = tempJds(t);
+  mkdirSync(jdsDir, { recursive: true });
+  const pipeline = join(jdsDir, '..', 'pipeline.md');
+  saveScanJds([offer()], DATE, jdsDir);
+  const name = findCaptureForUrl(jdsDir, offer().url).filename;
+  const fuller = readFileSync(join(jdsDir, name), 'utf8') + 'fuller capture\n';
+  rmSync(join(jdsDir, name));
+  let pending;
+  await withPipelineLock(pipeline, async () => {
+    pending = saveScanJdsLocked([offer()], DATE, jdsDir, pipeline);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    writeFileSync(join(jdsDir, name), fuller);
+  });
+  assert.deepEqual(await pending, { saved: 0, kept: 1, failed: 0 });
+  assert.equal(readFileSync(join(jdsDir, name), 'utf8'), fuller);
 });

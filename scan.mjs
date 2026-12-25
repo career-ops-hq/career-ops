@@ -4853,6 +4853,14 @@ export function saveScanJds(offers, date, jdsDir) {
   return counts;
 }
 
+/**
+ * saveScanJds under the lock the other capture writers hold, so none of them
+ * writes a capture between the lookup and the write here.
+ */
+export function saveScanJdsLocked(offers, date, jdsDir, pipelinePath) {
+  return withPipelineLock(pipelinePath, () => saveScanJds(offers, date, jdsDir));
+}
+
 // ── Company blacklist (#1742) ───────────────────────────────────────
 
 // User Layer, so it follows the data root like every other input this file reads
@@ -7092,7 +7100,7 @@ async function main() {
   if (!dryRun && verifiedOffers.length > 0) {
     pipelined = await appendToPipeline(verifiedOffers, { onWritten: (written) => { addedOffers = written; } });
     if (saveJd) {
-      const jd = saveScanJds(verifiedOffers, date, path.join(DATA_ROOT, 'jds'));
+      const jd = await saveScanJdsLocked(verifiedOffers, date, path.join(DATA_ROOT, 'jds'), PIPELINE_PATH);
       console.log(`Saved ${jd.saved} posting description(s) to jds/${jd.kept ? `, ${jd.kept} already captured` : ''}${jd.failed ? `, ${jd.failed} failed` : ''}.`);
     }
     await appendToScanHistory(verifiedOffers, date);
