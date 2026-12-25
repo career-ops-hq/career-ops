@@ -1557,9 +1557,10 @@ const postingIds = (url) => postingAddress(url).match(new RegExp(JOB_ID_PATTERN,
 
 /** Whether `from` has id-shaped tokens and `to` has none of them. @param {URL} from @param {URL} to */
 function postingIdsGone(from, to) {
+  // Whole tokens: 100001 is not in 1000010.
   const ids = postingIds(from);
-  const landed = postingAddress(to);
-  return ids.length > 0 && ids.every((id) => !landed.includes(id));
+  const landed = new Set(postingIds(to));
+  return ids.length > 0 && ids.every((id) => !landed.has(id));
 }
 
 /**

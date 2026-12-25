@@ -12,7 +12,7 @@ import { ROOT, NODE } from './helpers.mjs';
 
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CAREER_OPS_')));
 
-function scan({ browser, refusedInBrowser = [], failsOnce = {} }) {
+function scan({ browser, refusedInBrowser = [], failsOnce = {}, boards = ['alpha', 'beta'] }) {
   const dir = mkdtempSync(join(tmpdir(), 'scan-browser-refused-'));
   try {
     mkdirSync(join(dir, 'data'), { recursive: true });
@@ -22,7 +22,7 @@ function scan({ browser, refusedInBrowser = [], failsOnce = {} }) {
       'rate_limit_retry:', '  rounds: 0', ...(browser === undefined ? [] : [`  browser: ${browser}`]),
       'browser_retry:', '  retries: 1', '  base_delay_s: 0',
       'tracked_companies:',
-      ...['alpha', 'beta'].flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.wd5.myworkdayjobs.com/Jobs`, '    enabled: true']), '',
+      ...boards.flatMap((n) => [`  - name: ${n}`, `    careers_url: https://${n}.wd5.myworkdayjobs.com/Jobs`, '    enabled: true']), '',
     ].join('\n'));
     const at = (name) => pathToFileURL(join(dir, name)).href;
     writeFileSync(join(dir, 'chromium.mjs'), `
@@ -69,6 +69,15 @@ globalThis.fetch = async () => new Response('challenge', { status: 429, headers:
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('three tenants refusing in a row stop the round, and the boards cut off go first in the next', () => {
+  const boards = ['alpha', 'beta', 'gamma', 'delta', 'omega'];
+  const r = scan({ browser: true, boards, refusedInBrowser: boards });
+  const asked = r.browser.filter((l) => l.startsWith('request ')).map((l) => l.slice(8));
+  assert.equal(new Set(asked.slice(0, 3)).size, 3, r.out);
+  assert.equal(new Set(asked.slice(0, 5)).size, 5, 'the second round starts with the two that were not asked');
+  assert.equal(asked.length, 6, `three requests in each of the two rounds: ${asked}`);
+});
 
 test('browser: true reads both refused boards with one browser', () => {
   const r = scan({ browser: true });

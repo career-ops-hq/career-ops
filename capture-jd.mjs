@@ -249,7 +249,11 @@ export function captureName({ company, role, url, date, ext = 'md' }) {
   return `${date}_${c}_${r}_${identity}.${ext}`;
 }
 
-/** Build the capture file body: a small provenance header plus the JD verbatim. */
+/**
+ * Build the capture file body: a small provenance header plus the JD verbatim.
+ * Only a NUL is dropped: readers refuse a file with one as not text
+ * (web/src/lib/jd-local.mjs).
+ */
 export function captureBody({ url, company, role, date, text, source = 'the browser' }) {
   const heading = [role, company].filter(Boolean).join(' — ') || url;
   return [
@@ -266,7 +270,7 @@ export function captureBody({ url, company, role, date, text, source = 'the brow
     '',
     text.trim(),
     '',
-  ].join('\n');
+  ].join('\n').replaceAll('\u0000', '');
 }
 
 // --- pasted job descriptions (no posting URL) -------------------------------

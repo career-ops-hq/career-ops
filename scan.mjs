@@ -72,7 +72,7 @@ import { portalTopLevelTypos } from './validate-portals.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { computeListingFingerprint } from './listing-fingerprint.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey, extractReqNumber, REQ_NUMBER_RE } from './tracker-parse.mjs';
-import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl, resetWorkdayRetryBudgets } from './providers/workday.mjs';
+import { workdayDedupKey, stripWorkdayRepostSuffix, isWorkdayJobUrl, resetWorkdayBreaker, resetWorkdayRetryBudgets } from './providers/workday.mjs';
 import { normalizeCompany, appendLedgerRows, companiesMatchIgnoringCorporateForm, LEGAL_SUFFIXES } from './tracker-utils.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
@@ -6317,7 +6317,7 @@ async function main() {
         // retriedTargets already holds every board in it. A Chromium that did
         // not start is a setup problem no wait changes.
         if (retryable && browserSession.started && isRetryableInBrowser(err)) {
-          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
+          rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry, unsent: err?.workdayBreakerOpen === true });
         }
       } else if (retryable && rateLimited && (rateLimitRetry.rounds > 0 || browserReadable(company))) {
         rateLimitedFailures.push({ ...rateLimitedItem(company, err), entry });
@@ -6788,6 +6788,9 @@ async function main() {
     rateLimitedFailures.splice(0, Infinity, ...queue);
     const { createBrowserSession } = await import('./lib/browser-session.mjs');
     browserSession = createBrowserSession({ launchProbe: { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV } });
+    // The HTTP sweep may have opened Workday's breaker or spent a tenant's retry
+    // budget. Neither says anything about the browser, which starts its own.
+    resetWorkdayRetryBudgets();
     try {
       await retryRateLimitedBoards({
         queue: rateLimitedFailures,
@@ -6797,9 +6800,12 @@ async function main() {
         beforeRetry: ({ company, entry }) => {
           retriedTargets.add(company);
           forgetFailure(company, entry);
-          // The HTTP sweep may have opened Workday's breaker or spent this
-          // tenant's retry budget. Neither says anything about the browser.
-          resetWorkdayRetryBudgets();
+        },
+        // Refusals from several tenants in a row stop Workday for the rest of a
+        // round, not of the pass: after the wait, the boards it cut off go first.
+        beforeRound: (pending) => {
+          resetWorkdayBreaker();
+          pending.sort((a, b) => Number(b.unsent ?? false) - Number(a.unsent ?? false));
         },
         runBoard: async (company) => { await tasks[targets.indexOf(company)](); },
       });

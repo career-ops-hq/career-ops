@@ -60,6 +60,20 @@ test('a posting moved to a rediscovered URL does not take the old description al
   }
 });
 
+test('a NUL in a listed description does not make the capture unreadable', async () => {
+  const { saveListedDescriptions } = await import('../scan.mjs');
+  const jds = mkdtempSync(join(tmpdir(), 'save-descriptions-nul-'));
+  try {
+    await saveListedDescriptions([job(1, FULL.replace(' ', ' \u0000'))], '2026-01-01', jds);
+    const [name] = readdirSync(jds);
+    const saved = readFileSync(join(jds, name), 'utf-8');
+    assert.equal(saved.includes('\u0000'), false);
+    assert.ok(saved.includes(FULL.trim()), 'the description itself is kept');
+  } finally {
+    rmSync(jds, { recursive: true, force: true });
+  }
+});
+
 test('off by default, and never in a dry run', () => {
   assert.deepEqual(scan([]), []);
   assert.deepEqual(scan(['save_descriptions: true'], ['--dry-run']), []);

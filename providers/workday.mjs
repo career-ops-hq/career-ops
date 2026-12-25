@@ -131,11 +131,16 @@ export function workdayBreakerOpen() {
   return breaker.open;
 }
 
-/** Clear per-tenant retry budgets and breaker state. Exported for the test suite. */
-export function resetWorkdayRetryBudgets() {
-  tenantRetryState.clear();
+/** Let Workday requests through again, e.g. after a wait. The tenants' spent retry budgets stay. */
+export function resetWorkdayBreaker() {
   breaker.hosts.clear();
   breaker.open = false;
+}
+
+/** Clear per-tenant retry budgets and breaker state: for another transport, and the test suite. */
+export function resetWorkdayRetryBudgets() {
+  tenantRetryState.clear();
+  resetWorkdayBreaker();
   loggedRateLimitHosts.clear();
 }
 

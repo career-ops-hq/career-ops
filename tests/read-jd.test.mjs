@@ -371,6 +371,8 @@ test('posting identity: escapes, siblings and expired-page addresses', async () 
     ['job/%31%32%33%34%35%36', 'en/job/123456', false, false],
     ['careers?pid=100001', 'careers?pid=999999', true, true],
     ['jobs/100001', 'jobs/999999', true, true],
+    ['jobs/100001', 'jobs/1000010', true, true],
+    ['jobs/100001', 'en/jobs/100001-platform-engineer', false, false],
     ['jobs/100001', 'closedjob', true, false],
     ['jobs/100001', 'closedjob?utm_id=7654321', true, false],
   ]) {
@@ -392,6 +394,7 @@ test('a blocked page is reported instead of saving the short API description', a
   const read = async (page) => (await inBrowser([job], { acme: (visit) => ({ api: info, ...(visit > 1 ? page : {}) }) }, { retries: 0 })).results[job];
   assert.equal((await read({ status: 403, headers: { 'cf-mitigated': 'challenge' }, at: [[0, 'Hold on']] })).code, 'bot_challenge');
   assert.equal((await read({ landsOn: 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Other_R-999999', at: [[0, JD]] })).code, 'moved');
+  assert.equal((await read({ landsOn: 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Other_R-999999', at: [[0, 'Menu']] })).code, 'moved', 'also without a JD on it');
   assert.equal((await read({ status: 500, at: [[0, 'Oops']] })).ok, true, 'another failure keeps it');
   const url = 'https://job-boards.greenhouse.io/acme/jobs/1234567';
   for (const status of [403, 200]) {
