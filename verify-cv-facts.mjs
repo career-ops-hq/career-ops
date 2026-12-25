@@ -4495,11 +4495,16 @@ export function droppedMetricClaims(rewriteText, originalText) {
   // A range the rewrite words another way keeps both ends: "3 to 5 engineers"
   // and "to 5 minutes from 10" are read as "from 3 to 5 engineers" and "from 10
   // to 5 minutes". A claim is dropped only if no reading of the rewrite has it.
-  // A starting number with a word of its own ("from 3 teams") keeps that word.
+  // A starting number with a unit of its own ("from 3 teams") keeps that unit;
+  // any other word after it ("from 10 using Python") does not stop the reading.
   const readings = [
     rewriteText,
     rewriteText.replace(/(?<![\p{L}\p{N}.,-])(?<!from\s)(\d[\d,.]*)\s+to\s+(?=\d)/gu, 'from $1 to '),
-    rewriteText.replace(/\bto\s+(\d[\d,.]*)\s+(\p{L}+)\s+from\s+(\d[\d,.]*)(?![\d,.]*\d)(?!\s+\p{L})/gu, 'from $3 to $1 $2'),
+    rewriteText.replace(
+      /\bto\s+(\d[\d,.]*)\s+(\p{L}+)\s+from\s+(\d[\d,.]*)(?![\d,.]*\d)(?=(\s+\p{L}+)?)/gu,
+      (match, end, unit, start, next) =>
+        next && ENGLISH_AND_SINGULARS.has(next.trim().toLowerCase()) ? match : `from ${start} to ${end} ${unit}`,
+    ),
   ].map(missing);
   return [...readings[0]].filter(claim => readings.every(reading => reading.has(claim)));
 }
