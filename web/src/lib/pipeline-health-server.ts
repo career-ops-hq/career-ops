@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
@@ -8,6 +9,7 @@ import {
   lastScanRun,
   widerRecentScan,
   latestPortalHealth,
+  mergeBatchStates,
   parseBatchState,
   parseScanRuns,
   summarizePortals,
@@ -31,6 +33,8 @@ export type PipelineHealth = {
     asOf: string | null;
     problems: { company: string; status: string; label: string; group: string; timestamp: string }[];
   } | null;
+  /** True when portals.yml exists and cannot be read, so every past board is counted. */
+  portalsError: boolean;
   /** Scorer state of the pending inbox, from batch/batch-state.tsv. */
   scoring: { counts: Record<ScoreStateName, number>; byUrl: Record<string, InboxScoreState> };
 };
@@ -38,16 +42,16 @@ export type PipelineHealth = {
 /**
  * Names of the boards portals.yml scans now. Null when the file is absent or
  * unreadable: the caller then counts every company in the ledger, so a broken
- * portals.yml does not blank the health line.
+ * portals.yml does not blank the health line. `broken` says which of the two.
  */
-function watchedNames(root: string): string[] | null {
+function watchedBoards(root: string): { names: string[] | null; broken: boolean } {
   try {
     const template = path.join(resolveCodeRoot(process.cwd(), process.env), "templates", "portals.example.yml");
     const { doc, seeded } = loadPortalsDocument(portalsConfigPath(root), template);
-    if (seeded) return null;
-    return watchedCompanies(doc).filter((company) => company.enabled).map((company) => company.name);
+    if (seeded) return { names: null, broken: false };
+    return { names: watchedCompanies(doc).filter((company) => company.enabled).map((company) => company.name), broken: false };
   } catch {
-    return null;
+    return { names: null, broken: true };
   }
 }
 
@@ -60,12 +64,20 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
   const root = careerOpsRoot();
   const runs = cachedFileValue(path.join(root, "data", "scan-runs.tsv"), "scan-runs", parseScanRuns);
   const latest = cachedFileValue(path.join(root, "data", "portal-health.tsv"), "portal-latest", latestPortalHealth);
-  const batch = cachedFileValue(path.join(root, "batch", "batch-state.tsv"), "batch-state", parseBatchState) ?? new Map();
+  // batch-runner.sh keeps its state and pid beside itself, in the checkout,
+  // wherever the data root is. Both state files are read, as
+  // path-resolver.mjs resolveBatchStatePaths() does.
+  const codeBatch = path.join(resolveCodeRoot(process.cwd(), process.env), "batch");
+  const stateFiles = [...new Set([path.resolve(root, "batch", "batch-state.tsv"), path.join(codeBatch, "batch-state.tsv")])];
+  const batch = mergeBatchStates(...stateFiles.map((file) => cachedFileValue(file, "batch-state", parseBatchState)));
+  const runnerActive = fs.existsSync(path.join(codeBatch, "batch-runner.pid"));
+  const boards = latest ? watchedBoards(root) : { names: null, broken: false };
   return {
     lastScan: runs ? lastScanRun(runs) : null,
     widerScan: runs ? widerRecentScan(runs) : null,
     // The same boards the Portals page counts, so the two never disagree.
-    portals: latest ? summarizePortals(latest, { names: watchedNames(root) }) : null,
-    scoring: inboxScoreStates(pendingUrls, batch) as PipelineHealth["scoring"],
+    portals: latest ? summarizePortals(latest, { names: boards.names }) : null,
+    portalsError: boards.broken,
+    scoring: inboxScoreStates(pendingUrls, batch, { runnerActive }) as PipelineHealth["scoring"],
   };
 }
