@@ -44,6 +44,10 @@ tracked_companies:
     const portal = hist.split('\t')[2] || '';
     if (portal && !/^websearch/.test(portal)) pass(`the shared URL is recorded from the native employer (${portal})`);
     else fail(`the shared URL was claimed by the search hit: ${JSON.stringify(hist)}`);
+    const searched = readFileSync(join(dir, 'data', 'scan-history.tsv'), 'utf-8').split('\n')
+      .some((l) => l.startsWith('https://careers.other.example/jobs/platform-fixture\t'));
+    if (searched) pass('the search ran beside the native employer');
+    else fail('no search hit was recorded, so the priority check proves nothing');
   } catch (err) {
     fail(`e2e scan run failed: ${err.message}`);
   } finally {
