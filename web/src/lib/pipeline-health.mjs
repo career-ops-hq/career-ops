@@ -10,6 +10,8 @@
  * page and a broken scan do not look the same.
  */
 
+import { evaluationNeedsReview } from "./job-gate.mjs";
+
 const lines = (text) => String(text ?? "").split(/\r?\n/).filter((line) => line.trim() !== "");
 
 const count = (cell) => {
@@ -339,6 +341,48 @@ export function rowScoreState(browser, batch) {
   return { state: batch?.state ?? "unscored", detail: batch?.detail ?? "" };
 }
 
+/** True while a row can still change on disk, so the open page keeps reading it. */
+export function scoresMayChange(byUrl) {
+  return Object.values(byUrl ?? {}).some(({ state }) => state === "scoring" || state === "paused" || state === "unconfirmed");
+}
+
+/**
+ * The latest browser evaluation per posting URL, as `rowScoreState` reads it.
+ *
+ * @param {{kind?: string, input?: string, status?: string, startedAt: number}[]} jobs
+ */
+export function browserEvaluations(jobs) {
+  const latest = new Map();
+  for (const job of jobs) {
+    if (!job.input || job.kind !== "evaluate") continue;
+    if (!latest.has(job.input) || job.startedAt > latest.get(job.input).startedAt) latest.set(job.input, job);
+  }
+  return new Map([...latest].map(([url, job]) => [url, { running: job.status === "running", needsReview: evaluationNeedsReview(job), startedAt: job.startedAt }]));
+}
+
+/**
+ * The server's counts, moved to what each pending row shows once the browser's
+ * own evaluations are applied.
+ *
+ * @param {Record<string, number>} counts
+ * @param {Record<string, {state: string, startedAt?: string}>} byUrl
+ * @param {string[]} pendingUrls
+ * @param {ReturnType<typeof browserEvaluations>} browser
+ */
+export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
+  const out = { ...counts };
+  for (const url of pendingUrls) {
+    const job = browser.get(url);
+    if (!job) continue;
+    const before = byUrl[url]?.state ?? "unscored";
+    const after = rowScoreState(job, byUrl[url]).state;
+    if (before === after || !(before in out)) continue;
+    out[before] -= 1;
+    out[after] += 1;
+  }
+  return out;
+}
+
 /**
  * Where one unscored posting stands with the scorer.
  *
@@ -349,13 +393,14 @@ export function rowScoreState(browser, batch) {
  *   held      the run stopped for a person to answer a question (batch status `needs_confirmation`)
  *   failed    the run ended in an error
  *   skipped   the run closed it without a score (dealbreaker, expired posting)
+ *   unknown   a batch state file could not be read
  *
  * A `completed` row is `unscored` here: the caller asks only about postings
  * that are still pending, and a finished score is shown from the tracker. It
  * keeps its start time, so it can end an older browser hold.
  *
  * @param {{status: string, error: string, startedAt: string} | null | undefined} row
- * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped", detail: string, startedAt: string}}
+ * @returns {{state: "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unknown", detail: string, startedAt: string}}
  */
 export function scoreState(row) {
   const status = String(row?.status ?? "").trim().toLowerCase();
@@ -374,15 +419,20 @@ export function scoreState(row) {
  *
  * @param {string[]} pendingUrls
  * @param {ReturnType<typeof parseBatchState>} batch
- * @param {{runnerActive?: boolean}} [options] false when no batch runner is known
+ * @param {{runnerActive?: boolean, batchError?: boolean}} [options] false when no batch runner is known
  *   to be alive. A `processing` row is then `unconfirmed`: a stopped run left it
  *   behind, or the workers of a killed runner are still finishing it.
+ *   `batchError` marks every pending URL `unknown`.
  * @returns {{counts: {unscored: number, scoring: number, unconfirmed: number, paused: number, held: number, failed: number, skipped: number}, byUrl: Record<string, {state: string, detail: string, startedAt: string}>}}
  */
-export function inboxScoreStates(pendingUrls, batch, { runnerActive = true } = {}) {
+export function inboxScoreStates(pendingUrls, batch, { runnerActive = true, batchError = false } = {}) {
   const counts = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
   const byUrl = {};
   for (const url of Array.isArray(pendingUrls) ? pendingUrls : []) {
+    if (batchError) {
+      byUrl[url] = { state: "unknown", detail: "", startedAt: "" };
+      continue;
+    }
     const state = scoreState(batch.get(urlKey(url)));
     if (state.state === "scoring" && !runnerActive) state.state = "unconfirmed";
     counts[state.state] += 1;
@@ -487,12 +537,18 @@ export function healthLine(health, now) {
     out.push({ key: "portals", tone: "idle", text: "No portal check recorded yet", href: "/portals" });
   }
 
+  out.push(scoringFact(health));
+  return out;
+}
+
+/** The health line's scoring fact. */
+export function scoringFact(health) {
   const c = health.scoring.counts;
   const waiting = c.unscored + c.scoring + c.unconfirmed + c.paused + c.held + c.failed + c.skipped;
   if (health.batchError) {
-    out.push({ key: "scoring", tone: "warn", text: "batch/batch-state.tsv could not be read, so scoring state is unknown", href: "/pipeline" });
+    return { key: "scoring", tone: "warn", text: "batch/batch-state.tsv could not be read, so scoring state is unknown", href: "/pipeline" };
   } else if (waiting === 0) {
-    out.push({ key: "scoring", tone: "ok", text: "Every found role is scored", href: "/pipeline" });
+    return { key: "scoring", tone: "ok", text: "Every found role is scored", href: "/pipeline" };
   } else {
     const parts = [];
     if (c.unscored > 0) parts.push(`${plural(c.unscored, "role", "roles")} not scored yet`);
@@ -502,7 +558,6 @@ export function healthLine(health, now) {
     if (c.held > 0) parts.push(`${c.held} held for review`);
     if (c.failed > 0) parts.push(`${c.failed} scoring failed`);
     if (c.skipped > 0) parts.push(`${c.skipped} closed without a score`);
-    out.push({ key: "scoring", tone: c.failed > 0 ? "bad" : "warn", text: parts.join(", "), href: "/pipeline" });
+    return { key: "scoring", tone: c.failed > 0 ? "bad" : "warn", text: parts.join(", "), href: "/pipeline" };
   }
-  return out;
 }

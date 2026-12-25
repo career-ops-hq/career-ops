@@ -39,6 +39,8 @@ import { pipelineFindRolesHref } from "@/lib/scan-on-load.mjs";
 import { useT } from "@/components/i18n-provider";
 import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
+import { useJobs } from "@/components/jobs/job-store";
+import { browserEvaluations, countsWithBrowser, scoringFact } from "@/lib/pipeline-health.mjs";
 import { PipelineHealthLine, type HealthFact } from "@/components/pipeline-health-line";
 import type { InboxScoreState } from "@/lib/pipeline-health-server";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
@@ -120,6 +122,7 @@ export function PipelineView({
   triage,
   health = [],
   scoreStates = {},
+  scoringHealth,
 }: {
   applications: Application[];
   inbox: InboxJob[] | null;
@@ -143,7 +146,17 @@ export function PipelineView({
   health?: HealthFact[];
   /** Scorer state per pending inbox URL. A URL with no entry is not scored yet. */
   scoreStates?: Record<string, InboxScoreState>;
+  /** The counts behind the scoring fact, so the browser's own evaluations can be applied to it. */
+  scoringHealth?: { counts: Record<string, number>; batchError: boolean; runnerError: boolean };
 }) {
+  const { jobs } = useJobs();
+  // A row's browser evaluation is not in the batch ledger the server counted.
+  // Only the Inbox tab has the pending URLs, so only it is adjusted.
+  const healthFacts = useMemo(() => {
+    if (!scoringHealth || !inbox) return health;
+    const counts = countsWithBrowser(scoringHealth.counts, scoreStates, [...new Set(inbox.map((job) => job.url))], browserEvaluations(jobs));
+    return health.map((fact) => (fact.key === "scoring" ? scoringFact({ ...scoringHealth, scoring: { counts } }) as HealthFact : fact));
+  }, [health, scoringHealth, scoreStates, inbox, jobs]);
   const hasCv = useMemo(() => new Set(cvRows), [cvRows]);
   const params = useSearchParams();
   const router = useRouter();
@@ -1039,7 +1052,7 @@ export function PipelineView({
         {removalWarning && <span role="alert" className="text-xs text-red-500">{removalWarning}</span>}
       </div>
 
-      <PipelineHealthLine facts={health} className="mt-4" />
+      <PipelineHealthLine facts={healthFacts} className="mt-4" />
 
       {/* tabs */}
       <div className="mt-4 flex min-w-0 flex-nowrap gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
