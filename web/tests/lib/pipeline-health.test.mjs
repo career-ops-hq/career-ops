@@ -176,7 +176,7 @@ test('a batch state file without its header row still reports each skip and its 
   const batch = parseBatchState(HEADERLESS);
   assert.equal(batch.size, 3);
   const { counts, byUrl } = inboxScoreStates(['https://a.example/22', 'https://a.example/29', 'https://a.example/30'], batch);
-  assert.deepEqual(counts, { unscored: 0, scoring: 1, paused: 0, held: 0, failed: 0, skipped: 2 });
+  assert.deepEqual(counts, { unscored: 0, scoring: 1, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 2 });
   assert.equal(byUrl['https://a.example/22'].detail, 'dealbreaker: "compensation.minimum $55k"');
   assert.equal(byUrl['https://a.example/29'].detail, 'dealbreaker: "exclude roles with more than 25% travel"');
 });
