@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadAppliedRows, recentlyApplied, recentlyAppliedLabel } from '../lib/recently-applied.mjs';
 import { buildRow } from '../build-features.mjs';
+import { localToday } from '../lib/local-today.mjs';
 import { resolveRules } from '../lib/scoring-profile.mjs';
 
 const TRACKER = `# Applications Tracker
@@ -18,14 +19,22 @@ const TRACKER = `# Applications Tracker
 | 4 | 2026-10-25 | Umbrella | Lead | 4.2/5 | Interview | ✅ | [004](../reports/004-umbrella-2026-10-25.md) | in flight |
 `;
 
-function rows() {
+function rows(tracker = TRACKER, statusLog = null) {
   const root = mkdtempSync(join(tmpdir(), 'recent-applied-'));
   mkdirSync(join(root, 'data'));
-  writeFileSync(join(root, 'data', 'applications.md'), TRACKER);
-  return loadAppliedRows(root);
+  writeFileSync(join(root, 'data', 'applications.md'), tracker);
+  if (statusLog) writeFileSync(join(root, 'data', 'status-log.tsv'), statusLog);
+  // An exported CAREER_OPS_TRACKER outranks the fixture root.
+  const saved = process.env.CAREER_OPS_TRACKER;
+  delete process.env.CAREER_OPS_TRACKER;
+  try {
+    return loadAppliedRows(root);
+  } finally {
+    if (saved !== undefined) process.env.CAREER_OPS_TRACKER = saved;
+  }
 }
 
-const NOW = new Date('2026-11-05T00:00:00Z');
+const NOW = new Date('2026-11-05T12:00:00Z');
 
 test('an application inside 90 days flags the company, ignoring corporate form', () => {
   const hit = recentlyApplied('Acme', rows(), { now: NOW });
@@ -61,8 +70,38 @@ const PROFILE = { currency: 'USD', fxRates: {}, floor: 150000, targetMin: 170000
 test('buildRow carries the recent application and leaves the decision alone', () => {
   const applied = rows();
   const opts = { profile: PROFILE, rules: resolveRules(undefined) };
-  const row = buildRow('/x/reports/001-acme.md', REPORT, { ...opts, applied: [{ ...applied[0], date: new Date() }] });
+  const row = buildRow('/x/reports/001-acme.md', REPORT, { ...opts, applied: [{ ...applied[0], date: new Date(localToday()) }] });
   assert.equal(row.recently_applied.num, 1);
   assert.equal(row.final_decision, 'Apply');
   assert.equal(buildRow('/x/reports/001-acme.md', REPORT, opts).recently_applied, null);
+});
+
+test('tab-separated and indented tracker rows count', () => {
+  const tabbed = TRACKER.replace('| 1 | 2026-09-01 | Acme Inc | Analyst | 4.0/5 | Applied |', '|\t1\t|\t2026-09-01\t|\tAcme Inc\t|\tAnalyst\t|\t4.0/5\t|\tApplied\t|')
+    .replace('| 4 | 2026-10-25', '  | 4 | 2026-10-25');
+  const r = rows(tabbed);
+  assert.equal(recentlyApplied('Acme', r, { now: NOW })?.num, 1);
+  assert.equal(recentlyApplied('Umbrella', r, { now: NOW })?.num, 4);
+});
+
+test('the status log date is used before the evaluation date', () => {
+  const r = rows(TRACKER, '1\t2026-10-30\tEvaluated\tApplied\tset-status\n');
+  assert.equal(recentlyApplied('Acme', r, { now: NOW }).applied_date, '2026-10-30');
+});
+
+test('an application dated today counts just after local midnight east of UTC', () => {
+  const saved = process.env.TZ;
+  process.env.TZ = 'Pacific/Auckland';
+  try {
+    const r = rows(TRACKER.replace('2026-10-25', '2026-11-06'));
+    assert.equal(recentlyApplied('Umbrella', r, { now: new Date('2026-11-06T00:30:00+13:00') })?.days_ago, 0);
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+});
+
+test('two companies with no usable name do not match each other', () => {
+  const r = rows(TRACKER.replace('| Acme Inc |', '| ? |'));
+  assert.equal(recentlyApplied('?', r, { now: NOW }), null);
 });
