@@ -88,6 +88,13 @@ const absent = (v) => v == null || (typeof v === 'string' && v.trim() === '');
 const CURRENT_KEYS = { base: 'base', bonus_pct: 'bonusPct', match_pct: 'matchPct', pto_days: 'ptoDays', commute_days: 'commuteDays' };
 const PERCENT_KEYS = new Set(['bonus_pct', 'match_pct', 'match_baseline_pct']);
 
+// parseAmount reads some text holding two figures as one amount: a range with
+// equal ends ("$140K-$140K"), a figure before a bullet it cuts away
+// ("$140K • $20K"), a monthly salary times months ("月薪 10k·12薪"). A base
+// must be one figure, with only a label, currency or "per year" around it.
+const FIGURE_RE = /\d(?:[.,'’ \u00a0\u2009\u202f]?\d)*/g;
+const oneFigure = (text) => !text.includes('•') && (text.match(FIGURE_RE) || []).length === 1;
+
 // A profile figure may be written the way the neighbouring compensation
 // fields are ("$140,000", "10%"). A value that is present but still does not
 // read as one number throws: treating it as missing would compare against a
@@ -100,7 +107,7 @@ function profileFigure(value, key) {
     // A plain number ("140000.000") keeps its JavaScript reading; only a
     // formatted one goes to parseAmount, which would read ".000" as grouping.
     n = Number(value);
-    const amount = Number.isFinite(n) ? null : parseAmount(value);
+    const amount = Number.isFinite(n) || !oneFigure(value) ? null : parseAmount(value);
     if (amount && amount.min === amount.max) n = amount.mid;
   } else if (typeof value === 'string') {
     const text = value.trim();

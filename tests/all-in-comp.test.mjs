@@ -187,6 +187,17 @@ test('a profile figure that does not read as one number throws instead of readin
   assert.throws(() => resolvePackageConstants({ current: { match_pct: 6 }, match_baseline_pct: '%' }), /compensation\.match_baseline_pct value/);
 });
 
+test('a base holding more than one figure throws, even where parseAmount reads one amount', () => {
+  // parseAmount reads each of these as a single annual amount: a range with
+  // equal ends, a bullet suffix it cuts away, a monthly salary times months.
+  for (const base of ['$140K-$140K', '$140K • $20K', '$140,000 • bonus', '月薪 10k·12薪', 'between 140k and 140k']) {
+    assert.throws(() => resolvePackageConstants({ current: { base } }), /compensation\.current\.base value/, base);
+  }
+  for (const [base, n] of [['$140,000 per year', 140000], ['Base: $140,000', 140000], ['$140K USD', 140000], ['€140.000', 140000]]) {
+    assert.equal(resolvePackageConstants({ current: { base } }).current.base, n, base);
+  }
+});
+
 test('the CLI compares against a current package written as money and percent strings', () => {
   const profile = ['compensation:', '  current:', '    base: "$140,000"', '    bonus_pct: "10%"', ''].join('\n');
   withProfile(profile, (root) => {
