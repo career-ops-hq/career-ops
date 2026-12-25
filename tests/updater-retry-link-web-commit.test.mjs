@@ -16,11 +16,13 @@
  * Section 1 checks linkRetryBackup against a plain git repository, with the
  * commits a user could make that must not pass for the update's own. Section 2
  * runs the sequence through the CLI on the fixture the other web/ update
- * end-to-end tests use (tests/helpers/web-update-fixture.mjs).
+ * end-to-end tests use (tests/helpers/web-update-fixture.mjs). A first run that
+ * recorded no commit, and a lookup git could not finish, go through the CLI in
+ * tests/updater-retry-link-lookup.test.mjs, so neither suite nears the time limit.
  */
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { expectedBackupRefusal, expectedHeadRefusal, linkRetryBackup, targetRefForBackup } from '../update-system.mjs';
+import { expectedBackupRefusal, expectedHeadRefusal, linkRetryBackup, targetRefForBackup, updateCommitMessage } from '../update-system.mjs';
 import { RUN_TRAILER } from '../lib/update-web.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
 import { fixtureBase, createUpstreamFixture } from './helpers/web-update-fixture.mjs';
@@ -79,7 +81,7 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
     // The first run: its core commit, then its web/ commit on top. It died
     // before recording the web/ commit, so its installed ref names the core one.
     put('core.txt', 'core 2\n');
-    const core = commit('chore: auto-update system files to v2');
+    const core = commit(updateCommitMessage('2', [], target));
     put('web/a.ts', 'web 2\n');
     const web = commit(signed('chore: auto-update system files to v2: web/ 1 -> 2'));
     const first = backup(1, c0, core);
@@ -159,22 +161,51 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
 
     // A core commit that was never recorded (the run was killed right after
     // it, or the ref could not be written). It sits right on the commit the
-    // backup holds, with the subject the updater commits with: a retry that
-    // starts on it, or on the web/ commit made on it, continues that backup.
-    // A commit of the user's there, or one that only borrows the words, does not.
+    // backup holds and names the target in its trailer: a retry that starts on
+    // it, or on the web/ commit made on it, continues that backup, also when a
+    // commit-message hook rewrote the subject. Another target's update there
+    // does not, even one of the same version, nor does a commit of the user's.
     g('update-ref', '-d', `refs/backup-pre-update-installed/${first}`);
     const coreTree = g('rev-parse', `${core}^{tree}`);
     const fromCore = retryFrom(8, core);
     const fromWeb = retryFrom(8, web);
+    const fromRewritten = retryFrom(8, on(c0, coreTree, updateCommitMessage('2', [], target).replace(/^.*/, 'PROJ-7 system update')));
     const notTheUpdates = [
       ['a commit of the user\'s on the backed-up commit', on(c0, coreTree, 'my own change')],
-      ['the subject with more words after the version', on(c0, coreTree, 'chore: auto-update system files to v2 by hand, mostly')],
+      ['the updater\'s subject with no target named', on(c0, coreTree, 'chore: auto-update system files to v2')],
+      ['an update to another target, of the same version', on(c0, coreTree, updateCommitMessage('2', [], c0))],
       ['a commit of the user\'s on top of the core commit', usersFirst],
-      ['the core subject on a commit of the user\'s, not on the backed-up commit', on(usersFirst, coreTree, 'chore: auto-update system files to v2')],
-    ].map(([what, at], i) => [what, retryFrom(8, at)]).filter(([, linked]) => linked !== '');
-    if (fromCore === first && fromWeb === first && notTheUpdates.length === 0) {
-      pass('a core commit the first run never recorded: a retry from it, or from the web/ commit on it, is linked to that run\'s backup, and no other commit there is');
-    } else fail(`unrecorded core commit: from it ${fromCore || 'nothing'}, from the web/ commit ${fromWeb || 'nothing'}, wrongly linked ${JSON.stringify(notTheUpdates)}`);
+      ['the core message on a commit of the user\'s, not on the backed-up commit', on(usersFirst, coreTree, updateCommitMessage('2', [], target))],
+    ].map(([what, at]) => [what, retryFrom(8, at)]).filter(([, linked]) => linked !== '');
+    if (fromCore === first && fromWeb === first && fromRewritten === first && notTheUpdates.length === 0) {
+      pass('a core commit the first run never recorded: a retry from it (its subject rewritten or not), or from the web/ commit on it, is linked to that run\'s backup; another target\'s update or any other commit there is not');
+    } else fail(`unrecorded core commit: from it ${fromCore || 'nothing'}, from the web/ commit ${fromWeb || 'nothing'}, rewritten ${fromRewritten || 'nothing'}, wrongly linked ${JSON.stringify(notTheUpdates)}`);
+
+    // Git failing during the lookup is not the answer "continues nothing":
+    // each read throws, without naming a backup.
+    const reads = [
+      ['listing the backups', (args) => args[0] === 'for-each-ref' && args.includes('refs/heads/backup-pre-update-*')],
+      ['reading a paired target', (args) => args[0] === 'rev-parse' && String(args.at(-1)).startsWith('refs/backup-pre-update-target/')],
+      ['reading the commit\'s message', (args) => args[0] === 'log'],
+      ['reading the commit\'s parents', (args) => args[0] === 'rev-list'],
+      ['reading an earlier link', (args) => args[0] === 'for-each-ref' && String(args.at(-1)).startsWith('refs/backup-pre-update-continues/')],
+    ];
+    const lookup = backup(8, web);
+    const silent = reads.filter(([, matches]) => {
+      const failing = { ...ctx, git: (...args) => {
+        if (matches(args)) throw Object.assign(new Error('fatal: unable to read'), { status: 128 });
+        return g(...args);
+      } };
+      try {
+        linkRetryBackup(lookup, target, failing);
+        return true;
+      } catch (err) {
+        return err.message !== 'fatal: unable to read' || err.continues !== undefined;
+      }
+    }).map(([what]) => what);
+    if (silent.length === 0 && linkOf(lookup) === '') pass('a lookup git could not finish throws instead of finding nothing to continue');
+    else fail(`lookup failures read as an answer: ${JSON.stringify(silent)}, linked ${linkOf(lookup) || 'nothing'}`);
+    drop(lookup);
 
     // A run that did record its web/ commit is linked as before.
     g('update-ref', `refs/backup-pre-update-installed/${first}`, web);
@@ -277,46 +308,31 @@ try {
     const other = cli(['rollback', '--include-web', '--confirm', '--expect-backup', afterFirst]);
     // The right backup, compared with a commit the checkout is no longer on.
     const staleHead = cli(['rollback', '--expect-backup', installedSha, '--expect-head', installedSha]);
+    // A pin given twice, or missing from the command that requires both. Each
+    // would otherwise pass: the values that are read match.
+    const pins = ['--expect-backup', installedSha, '--expect-head', afterFirst];
+    const malformed = [
+      [['rollback', ...pins, '--expect-head', installedSha], /supply --expect-head only once/],
+      [['rollback', ...pins, `--expect-backup=${installedSha}`], /supply --expect-backup only once/],
+      [['rollback-pinned', ...pins.slice(0, 2)], /rollback-pinned needs --expect-head/],
+      [['rollback-pinned', ...pins.slice(2)], /rollback-pinned needs --expect-backup/],
+    ].filter(([args, why]) => {
+      const res = cli(args);
+      return !(res.status === 1 && why.test(res.stderr) && /Nothing was changed/.test(res.stderr));
+    }).map(([args]) => args.join(' '));
     const stillThere = head() === afterFirst && webAt() === releaseWeb && diskIs(releaseWeb);
-    const r = cli(['rollback', '--include-web', '--confirm', '--expect-backup', installedSha, '--expect-head', afterFirst]);
+    const r = cli(['rollback-pinned', '--include-web', '--confirm', ...pins]);
     const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
     if (first.status === 0 && refused.status !== 0 && /target moved since the preview/.test(refused.stderr) && untouched
       && backups.length === 2 && backups.every(paired) && linked === `refs/backup-pre-update-continues/${backups[1]}/${backups[0]}`
       && other.status === 1 && /Rollback refused: the backup it would restore is now \S+ .*not the one expected/.test(other.stderr) && /Nothing was changed/.test(other.stderr) && stillThere
       && staleHead.status === 1 && /Rollback refused: this checkout is now on \S+, not on the commit expected/.test(staleHead.stderr)
+      && malformed.length === 0
       && r.status === 0 && picked === backups[0] && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb)) {
-      pass('a retry refused after pairing is already linked, so rollback goes back to before the first run; rollback refuses another backup (--expect-backup) or another current commit (--expect-head) and restores when both match');
+      pass('a retry refused after pairing is already linked, so rollback goes back to before the first run; rollback refuses another backup (--expect-backup) or another current commit (--expect-head), a repeated pin and a rollback-pinned without both, and restores when both match');
     } else {
-      fail(`refused retry and --expect-backup: first ${first.status}, refused ${refused.status}, backups ${JSON.stringify(backups)}, linked ${linked}, other ${other.status}, stale head ${staleHead.status}, rollback ${r.status} ${picked} ${tail(refused)} ${tail(other)} ${tail(r)}`);
+      fail(`refused retry and --expect-backup: first ${first.status}, refused ${refused.status}, backups ${JSON.stringify(backups)}, linked ${linked}, other ${other.status}, stale head ${staleHead.status}, malformed pins accepted ${JSON.stringify(malformed)}, rollback ${r.status} ${picked} ${tail(refused)} ${tail(other)} ${tail(r)}`);
     }
-  }
-
-  // A first run whose installed commit could not be recorded at all (a ref
-  // sits where those refs' directory would be). The same command run again
-  // still finds that run's commits on the commit its backup holds, and is
-  // linked to it.
-  {
-    reset();
-    // Refs the cases above left under that name would be in the way of the blocker.
-    for (const ref of git(inst, 'for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-installed/').split('\n').filter(Boolean)) {
-      git(inst, 'update-ref', '-d', ref);
-    }
-    git(inst, 'update-ref', 'refs/backup-pre-update-installed', 'HEAD');
-    const first = cli(['apply', '--include-web', '--confirm']);
-    const afterFirst = head();
-    const second = cli(['apply', '--include-web', '--confirm']);
-    const backups = git(inst, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*').split('\n').filter(Boolean).sort();
-    const recorded = git(inst, 'for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-installed/');
-    const r = cli(['rollback', '--include-web', '--confirm']);
-    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
-    if (first.status === 0 && /could not record the commit this update made/.test(first.stderr) && recorded === '' && afterFirst !== installedSha
-      && second.status === 0 && /continues the update backed up in/.test(second.stdout) && backups.length === 2
-      && r.status === 0 && picked === backups[0] && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb)) {
-      pass('a first run that could not record its commits: the retry is still linked to its backup, and rollback goes back to before the first run');
-    } else {
-      fail(`retry after an unrecorded first run: first ${first.status}, second ${second.status}, recorded ${recorded}, backups ${JSON.stringify(backups)}, picked ${picked} ${tail(first)} ${tail(second)} ${tail(r)}`);
-    }
-    try { git(inst, 'update-ref', '-d', 'refs/backup-pre-update-installed'); } catch { /* the fixture is removed below */ }
   }
 } catch (err) {
   fail(`web/ update e2e crashed: ${err.stack || err.message}`);

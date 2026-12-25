@@ -1795,15 +1795,18 @@ export function restoreOverlayCopies(overlays, ctx = {}) {
   return failed;
 }
 
-// The subject of the core update's commit, up to the version (coreUpdateCommitParent reads it back).
-const UPDATE_COMMIT_SUBJECT = 'chore: auto-update system files to v';
+// Names the commit a core update installed (coreUpdateCommitParent reads it
+// back). In the body, so a commit-message hook that rewrites the subject keeps it.
+const UPDATE_TARGET_TRAILER = 'Career-Ops-Update-Target: ';
 
-/** The update commit message, naming any file it merged an overlay into. */
-export function updateCommitMessage(version, overlayMerged = []) {
-  const subject = `${UPDATE_COMMIT_SUBJECT}${version}`;
-  return overlayMerged.length > 0
-    ? `${subject}\n\n${OVERLAY_MERGED_TRAILER}${JSON.stringify([...overlayMerged].sort())}`
-    : subject;
+/** The update commit message, naming any file it merged an overlay into and the commit it installed. */
+export function updateCommitMessage(version, overlayMerged = [], targetCommit = '') {
+  const trailers = [
+    ...(overlayMerged.length > 0 ? [`${OVERLAY_MERGED_TRAILER}${JSON.stringify([...overlayMerged].sort())}`] : []),
+    ...(targetCommit ? [`${UPDATE_TARGET_TRAILER}${targetCommit}`] : []),
+  ];
+  const subject = `chore: auto-update system files to v${version}`;
+  return trailers.length > 0 ? `${subject}\n\n${trailers.join('\n')}` : subject;
 }
 
 function manifestPathSegments(path) {
@@ -2441,23 +2444,27 @@ export function refusalMessage(targetSha, reason, isReexec) {
 
 /**
  * linkRetryBackup for apply(), called before the run's backup is paired with
- * its target. A run that continues nothing, or whose earlier run could not be
- * worked out, goes on as an update of its own (the second with a warning). A
- * run known to continue an earlier one whose link could not be written stops:
- * going on would finish the update with rollback pointed at this run's backup.
- * No file has been touched by then and the backup is not paired.
+ * its target. A run that continues nothing goes on as an update of its own. A
+ * run known to continue an earlier one whose link could not be written stops,
+ * and so does one where git could not say whether it continues one: going on
+ * could finish the update with rollback pointed at this run's backup, taken
+ * after the first run. The backup is not paired by then.
  *
  * @param {string} backupBranch
  * @param {string} targetCommit
+ * @param {boolean} isReexec - Whether this is the re-exec'd child.
  */
-function linkRetryBeforePairing(backupBranch, targetCommit) {
+function linkRetryBeforePairing(backupBranch, targetCommit, isReexec) {
   try {
     const continued = linkRetryBackup(backupBranch, targetCommit);
     if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
   } catch (err) {
     if (!err?.continues) {
-      console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
-      return;
+      throw new Error(refusalMessage(
+        targetCommit,
+        `could not tell whether this run continues an earlier update (${err.message.split('\n')[0]}); run the same command again`,
+        isReexec,
+      ));
     }
     throw new Error(
       `This run continues the update backed up in ${err.continues}, but that could not be recorded (${err.message}).\n` +
@@ -2647,14 +2654,24 @@ function rollbackBackupBranch(branches, runGit = git) {
   }
 }
 
-/** The backup `branch` continues (a second run of the same update), or ''. */
+/** The backup `branch` continues (a second run of the same update), or ''. Throws when git cannot list the links. */
 function continuedBackup(branch, runGit = git) {
+  const refs = runGit('for-each-ref', '--format=%(refname)', `${BACKUP_CONTINUES_PREFIX}${branch}/`).split('\n').filter(Boolean);
+  const earlier = refs.length === 1 ? refs[0].slice(`${BACKUP_CONTINUES_PREFIX}${branch}/`.length) : '';
+  return BACKUP_BRANCH_RE.test(earlier) ? earlier : '';
+}
+
+/**
+ * The object `rev` names, or '' when there is none (git exits 1). Any other
+ * failure is thrown, so a repository git could not read is never taken for one
+ * without that ref.
+ */
+function objectAtOrEmpty(rev, runGit) {
   try {
-    const refs = runGit('for-each-ref', '--format=%(refname)', `${BACKUP_CONTINUES_PREFIX}${branch}/`).split('\n').filter(Boolean);
-    const earlier = refs.length === 1 ? refs[0].slice(`${BACKUP_CONTINUES_PREFIX}${branch}/`.length) : '';
-    return BACKUP_BRANCH_RE.test(earlier) ? earlier : '';
-  } catch {
-    return '';
+    return runGit('rev-parse', '--verify', '--quiet', rev);
+  } catch (err) {
+    if (err?.status === 1) return '';
+    throw err;
   }
 }
 
@@ -2669,18 +2686,13 @@ function continuedBackup(branch, runGit = git) {
  * else's committed in between; anything else is an update of its own.
  * The link names the first run's backup, following that backup's own link.
  * Throws, with `continues` set to that backup, when the run is such a second
- * run and the link could not be written.
+ * run and the link could not be written; and without it when git failed while
+ * this was being worked out, so the answer is not known.
  * @returns {string} The backup linked to, or ''.
  */
 export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   const runGit = ctx.git || git;
-  const commitOf = (ref) => {
-    try {
-      return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`) || '';
-    } catch {
-      return '';
-    }
-  };
+  const commitOf = (ref) => objectAtOrEmpty(`${ref}^{commit}`, runGit);
   const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
   const start = commitOf(`refs/heads/${backupBranch}`);
   if (!start) return '';
@@ -2694,7 +2706,7 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   const webCommitOn = webUpdateCommitParent(start, targetCommit, runGit);
   // The same for a core commit that was never recorded: where the update's
   // own core commit (this run's start, or the one under its web/ commit) was made.
-  const coreCommitOn = coreUpdateCommitParent(webCommitOn || start, runGit);
+  const coreCommitOn = coreUpdateCommitParent(webCommitOn || start, targetCommit, runGit);
   // The newest backup that is both: an attempt in between that never
   // committed (refused, or to another target) does not hide it.
   const earlier = newestBackupBranch(branches, (branch) => {
@@ -2747,35 +2759,29 @@ const WEB_RUN_TRAILER = 'Career-Ops-Web-Update: ';
  * for any other commit, a commit of the user's included.
  */
 function webUpdateCommitParent(commit, targetCommit, runGit = git) {
-  try {
-    const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
-    if (parents.length !== 1) return '';
-    const message = runGit('log', '-1', '--format=%B', commit);
-    if (!message.split('\n').some((line) => line.startsWith(`${WEB_RUN_TRAILER}run-`))) return '';
-    if (runGit('rev-parse', '--verify', '--quiet', `${commit}:web`) !== runGit('rev-parse', '--verify', '--quiet', `${targetCommit}:web`)) return '';
-    const outside = runGit('diff', '--name-only', '--no-renames', parents[0], commit, '--', '.', ':(exclude)web').trim();
-    return outside === '' ? parents[0] : '';
-  } catch {
-    return '';
-  }
+  const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
+  if (parents.length !== 1) return '';
+  const message = runGit('log', '-1', '--format=%B', commit);
+  if (!message.split('\n').some((line) => line.startsWith(`${WEB_RUN_TRAILER}run-`))) return '';
+  const web = objectAtOrEmpty(`${commit}:web`, runGit);
+  if (!web || web !== objectAtOrEmpty(`${targetCommit}:web`, runGit)) return '';
+  const outside = runGit('diff', '--name-only', '--no-renames', parents[0], commit, '--', '.', ':(exclude)web').trim();
+  return outside === '' ? parents[0] : '';
 }
 
 /**
- * The parent of `commit` when `commit` is the update's core commit: one parent
- * and the subject the updater commits with (updateCommitMessage), which is
- * also the one it tells the user to commit with when it could not. '' for any
- * other commit. The caller matches the parent against a backup paired with the
- * same target, so an earlier update's commit is not taken for this one's.
+ * The parent of `commit` when `commit` is the core commit of an update to
+ * `targetCommit`: one parent, and the trailer the updater commits with
+ * (updateCommitMessage), which the command it prints for the user to commit
+ * with carries too. '' for any other commit, an update to another target
+ * included. The subject is not read: it names a version, which two targets can
+ * share, and a commit-message hook may rewrite it.
  */
-function coreUpdateCommitParent(commit, runGit = git) {
-  try {
-    const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
-    if (parents.length !== 1) return '';
-    const subject = runGit('log', '-1', '--format=%s', commit);
-    return subject.startsWith(UPDATE_COMMIT_SUBJECT) && !/\s/.test(subject.slice(UPDATE_COMMIT_SUBJECT.length)) ? parents[0] : '';
-  } catch {
-    return '';
-  }
+function coreUpdateCommitParent(commit, targetCommit, runGit = git) {
+  const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
+  if (parents.length !== 1) return '';
+  const message = runGit('log', '-1', '--format=%B', commit);
+  return message.split('\n').some((line) => line.trim() === `${UPDATE_TARGET_TRAILER}${targetCommit}`) ? parents[0] : '';
 }
 
 /**
@@ -3000,7 +3006,7 @@ const UPDATE_BRANCH = 'main';
 // branch rollback restores, the VERSION check reads and the marker dismiss
 // writes. All four have to agree on one checkout, or check keeps offering an
 // update that apply installed somewhere else.
-const REDIRECTED_COMMANDS = new Set(['check', 'apply', 'rollback', 'dismiss', 'recover-web']);
+const REDIRECTED_COMMANDS = new Set(['check', 'apply', 'rollback', 'rollback-pinned', 'dismiss', 'recover-web']);
 
 /**
  * Parse `git worktree list --porcelain` into one record per worktree.
@@ -3144,7 +3150,8 @@ function redirectToMainCheckout(cmd, argv = process.argv, env = process.env) {
   // here, so refuse while it carries tracked edits rather than build on them.
   // Untracked files are left out: the user layer lives there, and a direct
   // run in that checkout never refuses over them either.
-  if (cmd === 'apply' || cmd === 'rollback') {
+  const commits = cmd === 'apply' || cmd === 'rollback' || cmd === 'rollback-pinned';
+  if (commits) {
     const dirty = gitIn(target.path, 'status', '--porcelain', '--untracked-files=no');
     if (dirty) {
       throw new Error(
@@ -3154,7 +3161,7 @@ function redirectToMainCheckout(cmd, argv = process.argv, env = process.env) {
   }
 
   // check's stdout is one JSON object; keep it that way.
-  const chatty = cmd === 'apply' || cmd === 'rollback';
+  const chatty = commits;
   if (chatty) {
     console.log(`This is a linked git worktree on branch '${target.branch}'. Running ${cmd} in the ${UPDATE_BRANCH} checkout at ${target.path} instead.`);
   }
@@ -6043,6 +6050,11 @@ function argvFlagValue(argv, flag) {
   return argv[idx + 1] ?? null;
 }
 
+/** Whether `flag` was given more than once, in either form: argvFlagValue reads only one of them. */
+function argvFlagRepeated(argv, flag) {
+  return argv.filter((a) => a === flag || (typeof a === 'string' && a.startsWith(`${flag}=`))).length > 1;
+}
+
 /**
  * Which channel apply() should fetch from: the `--channel` flag wins over
  * CAREER_OPS_UPDATE_CHANNEL (the re-exec'd child's copy of the parent's
@@ -6212,7 +6224,7 @@ export async function resolveTargetRef(argv, env, ctx = {}) {
   // normal channel resolution so the flag can never select a tag to install.
   const expected = argvFlagValue(argv, '--expect-ref');
   if (expected !== undefined) {
-    if (argv.filter(arg => arg === '--expect-ref' || arg.startsWith('--expect-ref=')).length > 1) {
+    if (argvFlagRepeated(argv, '--expect-ref')) {
       throw new Error('Supply --expect-ref only once.');
     }
     if (expected !== 'main' && !RELEASE_TAG_RE.test(expected)) {
@@ -7334,12 +7346,14 @@ export function shellQuoteArg(value) {
  * @param {string} version - Target version for the commit message.
  * @param {boolean} usedIndexCommit - Whether the index form is safe here.
  * @param {string[]} expandedPathsToStage - Concrete staged file list.
- * @param {{git?: Function, root?: string, pathspecFile?: string}} [ctx] - Reuse a failed commit's file, or configure the shared writer.
+ * @param {{git?: Function, root?: string, pathspecFile?: string, targetCommit?: string}} [ctx] - Reuse a failed commit's file, or configure the shared writer; the commit being installed, for the message's trailer.
  * @returns {string} A runnable git command.
  */
 export function updateCommitCommand(version, usedIndexCommit, expandedPathsToStage, ctx = {}) {
-  const message = `chore: auto-update system files to v${version}`;
-  if (usedIndexCommit) return `git commit -m "${message}"`;
+  // The target trailer in a second -m, which git sets apart as updateCommitMessage does.
+  const message = [updateCommitMessage(version), ...(ctx.targetCommit ? [`${UPDATE_TARGET_TRAILER}${ctx.targetCommit}`] : [])]
+    .map((part) => `-m "${part}"`).join(' ');
+  if (usedIndexCommit) return `git commit ${message}`;
   // --literal-pathspecs is a GLOBAL git option (commitPathspecs passes it the
   // same way): ahead of the subcommand, so an expanded filename holding
   // brackets can never glob-match a different tracked file. Behind `commit`
@@ -7355,7 +7369,7 @@ export function updateCommitCommand(version, usedIndexCommit, expandedPathsToSta
     // Match main's recovery fallback if the git directory is not writable.
     pathspecArgs = `-- ${expandedPathsToStage.map(p => `'${p.replace(/'/g, "'\\''")}'`).join(' ')}`;
   }
-  return `${literal} -m "${message}" ${pathspecArgs}`;
+  return `${literal} ${message} ${pathspecArgs}`;
 }
 
 /**
@@ -7672,7 +7686,7 @@ async function apply() {
     // and one that got as far as the pairing is already linked. Paired first,
     // a run killed in between would leave rollback pointed at this backup,
     // which was taken after the first run.
-    linkRetryBeforePairing(backupBranch, targetCommit);
+    linkRetryBeforePairing(backupBranch, targetCommit, isReexec);
 
     // Pair the attempted target with this run's backup as soon as it is pinned.
     // Rollback reads this durable ref; FETCH_HEAD is process-global and any
@@ -8714,7 +8728,7 @@ async function apply() {
           currentBranch: branchDecision.currentBranch,
           defaultBranch: branchDecision.defaultBranch,
           version: remote,
-          commitCommand: updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage),
+          commitCommand: updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage, { targetCommit }),
           unrelatedStaged: unrelated,
           unrelatedUnstaged: unstagedPathsOutside(
             [...expandedPathsToStage, ...materializedSkillEntrypoints], preservedPaths,
@@ -8722,12 +8736,12 @@ async function apply() {
         }));
       } else if (branchDecision.commit && usedIndexCommit) {
         const parent = git('rev-parse', 'HEAD');
-        git('commit', '-m', updateCommitMessage(remote, overlayMerges.map((r) => r.file)));
+        git('commit', '-m', updateCommitMessage(remote, overlayMerges.map((r) => r.file), targetCommit));
         coreCommit = commitMadeOn(parent);
         clearStagedUpdate();
       } else if (branchDecision.commit) {
         const parent = git('rev-parse', 'HEAD');
-        commitPathspecs(updateCommitMessage(remote, overlayMerges.map((r) => r.file)), expandedPathsToStage, { literal: true });
+        commitPathspecs(updateCommitMessage(remote, overlayMerges.map((r) => r.file), targetCommit), expandedPathsToStage, { literal: true });
         coreCommit = commitMadeOn(parent);
         clearStagedUpdate();
       }
@@ -8750,7 +8764,7 @@ async function apply() {
         // pathspec form after the index form was selected would tell the user to
         // run the very thing that drops the staged mode bits — a recovery step
         // that quietly reintroduces the bug it is recovering from.
-        const recovery = updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage, { pathspecFile: e.pathspecFile });
+        const recovery = updateCommitCommand(remote, usedIndexCommit, expandedPathsToStage, { pathspecFile: e.pathspecFile, targetCommit });
         throw new Error(
           `Update commit failed (files may be staged but not committed).\n` +
           `    Error: ${e.message.split('\n')[0]}\n` +
@@ -9175,6 +9189,14 @@ export function saveRollbackBackups(files, ctx = {}) {
   return { dir, saved };
 }
 
+/**
+ * `rollback-pinned` is `rollback` with both pins required. It is a command of
+ * its own because an updater from before the pins ignores flags it does not
+ * know: a caller that checked this file first could still reach such an
+ * updater, put back by another rollback in between, and get an unpinned
+ * rollback. That updater answers a command it does not know with its usage and
+ * exit code 1, and changes nothing.
+ */
 async function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
@@ -9187,6 +9209,15 @@ async function rollback() {
     console.error(`Rollback failed: ${INCLUDE_WEB_FLAG} replaces web/ and requires explicit confirmation. `
       + `Re-run with \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\`. Nothing was changed.`);
     process.exit(1);
+  }
+  const pinned = process.argv[2] === 'rollback-pinned';
+  for (const flag of ['--expect-backup', '--expect-head']) {
+    const problem = argvFlagRepeated(process.argv, flag) ? `supply ${flag} only once`
+      : pinned && argvFlagValue(process.argv, flag) === undefined ? `rollback-pinned needs ${flag}` : '';
+    if (problem) {
+      console.error(`Rollback refused: ${problem}. Nothing was changed.`);
+      process.exit(1);
+    }
   }
   // Every rollback runs under the update lock, taken before anything is read,
   // like apply: a rollback must not restore and commit core files while an
@@ -9787,11 +9818,12 @@ if (isCli) {
       case 'check': await check(); break;
       case 'status': console.log(`career-ops v${formatLocalVersion()}`); break;
       case 'apply': await apply(); break;
-      case 'rollback': await rollback(); break;
+      case 'rollback':
+      case 'rollback-pinned': await rollback(); break;
       case 'recover-web': await recoverWeb(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm] [--expect-backup SHA] [--expect-head SHA]|recover-web|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm] [--expect-backup SHA] [--expect-head SHA]|rollback-pinned --expect-backup SHA --expect-head SHA [--force] [--include-web --confirm]|recover-web|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

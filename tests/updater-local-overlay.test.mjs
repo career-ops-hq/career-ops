@@ -568,11 +568,13 @@ console.log('\n🧪 Testing local system-file overlays (#4326)...');
 {
   const plain = updateCommitMessage('1.2.3');
   const merged = updateCommitMessage('1.2.3', ['b.mjs', 'a.mjs']);
+  const both = updateCommitMessage('1.2.3', ['a.mjs'], 'c'.repeat(40));
   if (plain === 'chore: auto-update system files to v1.2.3'
-      && merged === 'chore: auto-update system files to v1.2.3\n\nCareer-Ops-Overlay-Merged: ["a.mjs","b.mjs"]') {
-    pass('update commit message: subject unchanged, merged overlays in a trailer');
+      && merged === 'chore: auto-update system files to v1.2.3\n\nCareer-Ops-Overlay-Merged: ["a.mjs","b.mjs"]'
+      && both === `chore: auto-update system files to v1.2.3\n\nCareer-Ops-Overlay-Merged: ["a.mjs"]\nCareer-Ops-Update-Target: ${'c'.repeat(40)}`) {
+    pass('update commit message: subject unchanged, merged overlays and the installed commit in trailers');
   } else {
-    fail(`unexpected messages: ${JSON.stringify([plain, merged])}`);
+    fail(`unexpected messages: ${JSON.stringify([plain, merged, both])}`);
   }
 }
 
