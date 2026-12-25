@@ -86,3 +86,9 @@ test('provider pay without a stated period keeps posted figures and no annual co
   const floor = providerPay({ min: 120000, currency: 'USD' });
   assert.deepEqual([floor.pay_min, floor.pay_max, floor.pay_usd_min, floor.pay_usd_max, floor.pay_usd_mid], [120000, null, null, null, null]);
 });
+
+test('a range with no currency keeps the period the figure was read in', () => {
+  const r = payRecord(fields({ comp_currency: null, comp_min: 4000, comp_max: 5000 }),
+    { text: 'Yearly bonus plus posted base range 4k - 5k per month', statedPeriod: 'month' });
+  assert.equal(r.period_original, 'month');
+});
