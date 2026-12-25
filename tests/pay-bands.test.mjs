@@ -159,3 +159,8 @@ const report = (comp) => [
   if (!(pickPayBand(bands, homePlace('Austin, TX')) === null)) throw new Error('Remote plus California does not apply outside California');
   if (!(pickPayBand(bands, homePlace('Fresno, CA'))?.min === 150000)) throw new Error('Remote plus California still applies in California');
 }
+
+{
+  const two = 'Springfield, IL (Analyst I): $63,000-$83,000; Springfield, IL (Analyst II): $75,000-$95,000 USD';
+  if (!(pickPayBand(parsePayBands(two), SPRINGFIELD) === null)) throw new Error('conflicting ranges for one city are not guessed');
+}
