@@ -377,7 +377,7 @@ End with EXACTLY one final line: VERDICT: {5 if now live, else 1}/5 — {what yo
     // platform side (a separate zero-token job), so this pass focuses on content,
     // targeting and reviewer-facing quality rather than re-deriving the parser check.
     return `You are giving the user a candid, HEADLESS review of their CV, on their own machine. Read cv.md, ${profile} and modes/_profile.md (their targeting), and ${fromCheckout("modes/ats.md", codeRoot)} (the ATS-friendliness rubric). ${cvFile ? `Also read ${cvFile}, the tailored CV the ATS scan checks.` : "If a tailored CV exists under output/ (e.g. output/cv-*.html), read the most recent one too."} Then review, in this order:
-1. ATS-friendliness — structure, headings, contact block, parseability risks a tracker would trip on. (A deterministic verify-ats.mjs score is produced separately; do not re-run it — comment on what it cannot see.)
+1. ATS-friendliness — structure, headings, contact block, parseability risks a tracker would trip on. (A separate verify-ats.mjs scan runs alongside and you do not see its result; it can fail, so do not state a score or assume one passed. Do not re-run it — comment on what it cannot see.)
 2. Content and targeting — does the CV lead with the archetypes and proof points in modes/_profile.md? Weak or generic bullets, missing quantification, ordering.
 3. The reviewer's-eye read — what a hiring manager skims in 10 seconds, and the one change with the highest payoff.
 Ground every claim in what the files actually say. NEVER invent a skill, metric, or accomplishment the source files do not contain — reformulate, never fabricate. This is advisory only: do not edit any file, submit anything, or contact anyone.${mem}

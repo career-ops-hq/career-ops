@@ -878,3 +878,9 @@ test("the cv-review prompt names the CV the server resolved, and falls back when
   const none = buildPrompt({ kind: "cv-review", ...ARGS });
   assert.match(none, /the most recent one/);
 });
+
+test("the cv-review prompt does not assume the ATS scan produced a score", () => {
+  const prompt = buildPrompt({ kind: "cv-review", ...ARGS });
+  assert.match(prompt, /it can fail, so do not state a score or assume one passed/);
+  assert.doesNotMatch(prompt, /score is produced separately/);
+});
