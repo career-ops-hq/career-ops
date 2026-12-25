@@ -47,6 +47,14 @@ test('the URL is found wherever the shape puts it', () => {
   assert.equal(entryLocalRef(parsePipelineEntry(SHAPES.localJd)), 'local:jds/acme-engineer.md');
 });
 
+test('the URL reads back without the scanner\'s markdown escapes', () => {
+  const line = '- [ ] https://jobs.example.com/acme/Senior-PM-\\[Remote\\]-11 | Acme | PM';
+  assert.equal(entryUrl(parsePipelineEntry(line)), 'https://jobs.example.com/acme/Senior-PM-[Remote]-11');
+  assert.equal(posting(line).url, 'https://jobs.example.com/acme/Senior-PM-[Remote]-11');
+  assert.equal(entryUrl(parsePipelineEntry('- [ ] https://jobs.example.com/acme/a\\\\b | Acme | PM')), 'https://jobs.example.com/acme/a\\b');
+  assert.equal(posting(SHAPES.localJd).url, 'local:jds/acme-engineer.md');
+});
+
 test('a failed fetch, prose and a mid-line checkbox are not entries', () => {
   assert.equal(parsePipelineEntry(SHAPES.failedFetch), null);
   assert.equal(parsePipelineEntry('Paste job URLs below as `- [ ] {url}`'), null);

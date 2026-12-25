@@ -63,6 +63,14 @@ Prepare STAR stories for distributed systems troubleshooting and latency reducti
 
 ## G) Posting Legitimacy
 Verified direct company board with transparent company information. High Confidence.
+
+---SCORE_SUMMARY---
+COMPANY: Acme
+ROLE: Senior Backend Engineer
+SCORE: 4.2/5
+ARCHETYPE: Platform
+LEGITIMACY: High Confidence
+---END_SUMMARY---
 `;
 
 test('a pipeline file that appears mid-run does not take the completion: the row the run read is ticked', async () => {
@@ -157,6 +165,8 @@ test('a pipeline file that appears mid-run does not take the completion: the row
       evaluation: 'Oferta context',
       cv: 'CV context',
       profile: 'Candidate: Test',
+      custom: '',
+      languageInstruction: 'Write all human-facing output in en.',
     }, { one: true });
 
     const laneAfter = readFileSync(lanePath, 'utf-8');
