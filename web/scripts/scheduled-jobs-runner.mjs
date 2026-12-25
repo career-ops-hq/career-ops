@@ -461,6 +461,15 @@ function runScan(root, job, options) {
   };
 }
 
+/** Best effort: an overlay left behind must not turn a finished step into a crash. */
+export function removeOverlay(file, rm = fs.rmSync, log = (line) => process.stderr.write(line)) {
+  try {
+    rm(file, { force: true });
+  } catch (error) {
+    log(`Could not remove ${file}: ${error.message}\n`);
+  }
+}
+
 function stepEnv(root) {
   return {
     ...process.env,
@@ -499,7 +508,7 @@ function runStep(root, job, step, spawnFn) {
     process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
     return { name: step.name, ok: false, optional: step.optional, continues: false, added: 0 };
   } finally {
-    if (portals) fs.rmSync(portals, { force: true });
+    if (portals) removeOverlay(portals);
   }
 }
 

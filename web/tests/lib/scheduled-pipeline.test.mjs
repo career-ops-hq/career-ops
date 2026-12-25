@@ -15,7 +15,7 @@ import {
   runNowTimeoutMs,
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
-import { buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
+import { removeOverlay, buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
 
 const JOB_ID = "3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c";
 
@@ -339,4 +339,9 @@ test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run na
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("a failed overlay removal is logged, not thrown", () => {
+  const rm = () => { throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); };
+  assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, () => {}));
 });
