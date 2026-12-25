@@ -3,6 +3,7 @@ package data
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,6 +47,9 @@ func TestScoreFullwidth(t *testing.T) {
 		t.Fatalf("expected %d rows, got %d", len(want)+len(unscored), len(apps))
 	}
 	for _, a := range apps {
+		if !strings.Contains(content, "| "+a.ScoreRaw+" |") {
+			t.Errorf("%s: ScoreRaw = %q, want the cell as typed", a.Company, a.ScoreRaw)
+		}
 		if unscored[a.Company] {
 			if a.HasScore {
 				t.Errorf("%s (%s): Score = %v, want no score", a.Company, a.ScoreRaw, a.Score)
