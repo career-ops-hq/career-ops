@@ -17,6 +17,9 @@ for (const [name, call] of [
   ['liveness check', /\$\{BOARD_LOCK:-\} liveness_gate_check "\$url"/],
   ['fetch-jd', /\$\{BOARD_LOCK:-\} node "\$PROJECT_DIR\/fetch-jd\.mjs"/],
 ]) check(`${name} takes the lock`, call.test(src));
+// With a time limit the helper would have to choose between an unlocked
+// request and a lost offer.
+check('the wait has no time limit', /^\s*flock 8 \|\| exit 1$/m.test(helper) && !/flock -w/.test(helper));
 check('the call sites go through the helper', /^BOARD_LOCK=with_board_lock$/m.test(src));
 
 const bash = getBash();
@@ -29,6 +32,12 @@ if (spawnSync(bash, ['-c', 'command -v flock']).status === 0) {
     }).status;
     check('the lock is held during the request', probe({ CAREER_OPS_SCAN_LOCK_FILE: join(dir, 'scan.lock') }) === 1);
     check('no lock is taken without CAREER_OPS_SCAN_LOCK_FILE', probe({ CAREER_OPS_SCAN_LOCK_FILE: '' }) === 0);
+    // While another process holds the lock the request is not sent at all.
+    const held = spawnSync(bash, ['-c', `${helper}\nexec 7>>"$LOCK"; flock 7; with_board_lock touch "$MARK" 7>&- & sleep 1; [[ ! -e "$MARK" ]] || exit 1; flock -u 7; wait; [[ -e "$MARK" ]]`], {
+      env: { ...process.env, LOCK: join(dir, 'scan.lock'), MARK: join(dir, 'sent'), CAREER_OPS_SCAN_LOCK_FILE: join(dir, 'scan.lock') },
+      timeout: 20_000,
+    });
+    check('a request waits for the holder instead of running unlocked', held.status === 0, `status ${held.status}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
