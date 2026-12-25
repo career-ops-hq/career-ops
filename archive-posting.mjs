@@ -25,7 +25,7 @@
 
 import { open, unlink, readFile } from 'fs/promises';
 import { createHash, randomUUID } from 'crypto';
-import { existsSync, linkSync, mkdirSync } from 'fs';
+import { existsSync, linkSync, lstatSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
@@ -36,6 +36,7 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { detectNonContentMarker, MIN_ARCHIVE_CHARS } from './check-jd-archive.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -516,7 +517,9 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     await postingPdfText(pdfBuffer, { expectedText: bodyText, title: h1Text || detected.role || '', company: detected.company || company, expectedRole });
 
     const baseFilename = captureFilename(company, role, url);
-    const stagedPath = join(JDS_DIR, `.capture-${randomUUID()}.tmp`);
+    const token = BigInt('0x' + randomUUID().replaceAll('-', '')).toString();
+    const stagedPath = join(JDS_DIR, `.capture-${token}.tmp`);
+    let moved = false;
     let filename;
     const file = await open(stagedPath, 'wx');
     try {
@@ -530,14 +533,23 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
           linkSync(stagedPath, join(JDS_DIR, filename));
           break;
         } catch (err) {
-          if (err.code !== 'EEXIST') throw err;
+          if (err.code === 'EEXIST') continue;
+          if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(err.code)) throw err;
+          // The exclusive staging name reserves this numeric suffix for this
+          // writer. It is beyond the sequential suffixes used by older writers.
+          filename = baseFilename.replace(/\.pdf$/, `-${token}.pdf`);
+          const target = join(JDS_DIR, filename);
+          if (lstatSync(target, { throwIfNoEntry: false })) throw err;
+          renameSyncWithRetry(stagedPath, target);
+          moved = true;
+          break;
         }
       }
     } catch (err) {
       await file.close().catch(() => {});
       throw err;
     } finally {
-      await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
+      if (!moved) await unlink(stagedPath).catch(err => console.warn(`Could not remove staged capture: ${err.message}`));
     }
     const reference = `local:jds/${filename}`;
     console.log(`   Output:  jds/${filename}`);

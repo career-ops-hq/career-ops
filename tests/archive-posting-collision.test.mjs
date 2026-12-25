@@ -75,6 +75,54 @@ try {
     syncBuiltinESMExports();
   }
 
+  for (const code of ['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV']) {
+    const url = `https://boards.greenhouse.io/fictional/jobs/${code}`;
+    fs.linkSync = () => { throw Object.assign(new Error(code), { code }); };
+    const published = [];
+    fs.renameSync = (source, target) => {
+      assert.equal(fs.existsSync(target), false);
+      assert.equal(readFileSync(source, 'utf8'), firstBytes);
+      published.push(target);
+      return realRename(source, target);
+    };
+    syncBuiltinESMExports();
+    try {
+      const results = await Promise.all([capture(url), capture(url)]);
+      check(`${code}: concurrent captures publish complete, discoverable PDFs`, () => {
+        assert.equal(new Set(published).size, 2);
+        const found = findCaptureForUrl(join(root, 'jds'), url);
+        for (const result of results) {
+          assert.ok(found.candidates.includes(result.filename));
+          assert.equal(read(result), firstBytes);
+        }
+        assert.equal(read(first), firstBytes);
+        assert.equal(readdirSync(join(root, 'jds')).some(name => name.endsWith('.tmp')), false);
+      });
+    } finally {
+      fs.linkSync = realLink;
+      fs.renameSync = realRename;
+      syncBuiltinESMExports();
+    }
+  }
+
+  let existing;
+  fs.linkSync = (source, target) => {
+    const [, token] = source.match(/\.capture-(\d+)\.tmp$/);
+    existing = target.replace(/\.pdf$/, `-${token}.pdf`);
+    fs.writeFileSync(existing, 'previous snapshot', { flag: 'wx' });
+    throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' });
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(capture(urls[0]), { code: 'ENOTSUP' });
+    check('fallback refuses to replace an existing capture', () => {
+      assert.equal(readFileSync(existing, 'utf8'), 'previous snapshot');
+    });
+  } finally {
+    fs.linkSync = realLink;
+    syncBuiltinESMExports();
+  }
+
   const lockDir = join(root, 'jds', '.posting-capture.lock');
   fs.mkdirSync(lockDir);
   fs.writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'released' }));
