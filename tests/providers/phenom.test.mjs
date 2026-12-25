@@ -269,6 +269,32 @@ try {
   } else {
     fail(`phenom ctx.maxPages stop should not warn about raising max_pages: ${JSON.stringify(ctxCapWarnings)}`);
   }
+
+  // applyUrl is preserved on applicationUrl while url remains the public job page.
+  const applyParsed = parseRefineSearch({
+    refineSearch: {
+      status: 200,
+      totalHits: 3,
+      data: {
+        jobs: [
+          { jobId: '101', title: 'ML Engineer', applyUrl: 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/101/apply' },
+          { jobId: '102', title: 'Bad Scheme', applyUrl: 'javascript:alert(1)' },
+          { jobId: '103', title: 'No Apply' },
+        ],
+      },
+    },
+  }, { origin: 'https://careers.acme.com', urlPrefix: 'global/en' });
+  if (
+    applyParsed.rows.length === 3
+    && applyParsed.rows[0].url === 'https://careers.acme.com/global/en/job/101/ML-Engineer'
+    && applyParsed.rows[0].applicationUrl === 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/101/apply'
+    && !('applicationUrl' in applyParsed.rows[1])
+    && !('applicationUrl' in applyParsed.rows[2])
+  ) {
+    pass('phenom.parseRefineSearch() preserves valid http(s) applyUrl as applicationUrl and drops unsafe/absent ones');
+  } else {
+    fail(`phenom applyUrl mapping wrong: ${JSON.stringify(applyParsed.rows)}`);
+  }
 } catch (e) {
   fail(`phenom provider tests crashed: ${e.message}`);
 }

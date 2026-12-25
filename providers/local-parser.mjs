@@ -266,10 +266,14 @@ export function normalizeParserJob(job, entry) {
   // them; a parser that emits only those keys gets the same object as before.
   // Every posting-date alias is taken out too: postedAt is set below only when
   // it parses, and a raw unparseable date must not ride along in rest.
+  const rawApply = trimStr(job.applicationUrl) || trimStr(job.application_url) || trimStr(job.applyUrl) || trimStr(job.apply_url);
+  const normalizedApply = rawApply ? normalizeJobUrl(rawApply, entry.careers_url) : null;
+
   const {
     title: _title, name: _name,
     url: _url, jobUrl: _jobUrl, job_url: _jobUrlSnake,
     applyUrl: _applyUrl, apply_url: _applyUrlSnake,
+    applicationUrl: _applicationUrl, application_url: _applicationUrlSnake,
     company: _company, location: _location, locations: _locations,
     postedAt: _postedAt, posted_at: _postedAtSnake,
     publishedAt: _publishedAt, published_at: _publishedAtSnake,
@@ -284,6 +288,7 @@ export function normalizeParserJob(job, entry) {
     company: trimStr(job.company) || trimStr(entry.name),
     location: normalizeLocation(job.location || job.locations),
   };
+  if (normalizedApply && normalizedApply !== url) out.applicationUrl = normalizedApply;
 
   const postedAt = firstPostedAt(
     job.postedAt, job.posted_at, job.publishedAt, job.published_at,

@@ -29,8 +29,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // page the SPA links to is {origin}/{urlPrefix}/job/{jobId}/{slug} — the slug is
 // cosmetic (Phenom keys on jobId; a stub slug resolves the same posting), so we
 // slugify the title. applyUrl points at the downstream ATS (tenant-specific,
-// observed live) and is NOT the public listing, so we don't use it as the
-// job URL.
+// observed live) and is NOT the public listing, so `url` stays the public
+// job page while a valid http(s) `applyUrl` is preserved on `applicationUrl`.
 //
 // Facets use human-readable values here (unlike CSOD/beesite numeric codes):
 // selected_fields:{"country":["Germany"]} narrows to the DACH set. A portals
@@ -117,6 +117,19 @@ export function parsePhenomDate(raw) {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/** @param {unknown} raw @returns {string | undefined} */
+export function parsePhenomApplyUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(trimmed)) return undefined;
+  try {
+    const u = new URL(trimmed);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // The widget returns a flat "City, State, Country" via several fields; prefer
 // the explicit `location`, else assemble from city/state/country. Strips markup
 // and collapses whitespace.
@@ -148,10 +161,13 @@ export function parseRefineSearch(json, cfg) {
     // aborts this loop; id is also the dedup key. Drop just this one.
     const encodedId = safeEncodeURIComponent(id);
     if (encodedId === null) continue;
+    const url = `${cfg.origin}/${cfg.urlPrefix}/job/${encodedId}/${slugify(title)}`;
+    const applyUrl = parsePhenomApplyUrl(job.applyUrl);
     rows.push({
       id,
       title,
-      url: `${cfg.origin}/${cfg.urlPrefix}/job/${encodedId}/${slugify(title)}`,
+      url,
+      ...(applyUrl && applyUrl !== url ? { applicationUrl: applyUrl } : {}),
       location: jobLocation(job),
       postedAt: parsePhenomDate(job.postedDate || job.dateCreated),
     });
@@ -267,6 +283,7 @@ export default {
         seen.add(row.id);
         fresh++;
         const job = { title: row.title, url: row.url, company: entry.name, location: row.location };
+        if (row.applicationUrl) job.applicationUrl = row.applicationUrl;
         if (typeof row.postedAt === 'number') job.postedAt = row.postedAt;
         jobs.push(job);
       }

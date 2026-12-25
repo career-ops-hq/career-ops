@@ -141,7 +141,7 @@ import { applyEntryTimeout } from './lib/entry-timeout.mjs';
 export { applyEntryResponseCap };
 import { boardTruncation, describeTruncation, partialBoardsNote, partialRepeatHints } from './lib/board-truncation.mjs';
 import { playwrightInstallHint } from './lib/playwright-install-hint.mjs';
-import { LOCAL_JD_REF, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { LOCAL_JD_REF, entryApplicationUrl, entryLocalRef, entryPosting, entryUrl, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 
 export const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || path.join(DATA_ROOT, 'portals.yml');
 // An explicit override wins; otherwise the root fixed above, since the .env just
@@ -2813,8 +2813,11 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     }
     if (!url) continue;
     const key = seenJobKey(url);
-    if (entry.finished && recheckCandidates.has(key)) continue;
+    const appUrl = entryApplicationUrl(entry);
+    const appKey = appUrl ? seenJobKey(appUrl) : '';
+    if (entry.finished && recheckCandidates.has(key) && (!appKey || recheckCandidates.has(appKey))) continue;
     seen.add(key);
+    if (appKey) seen.add(appKey);
     recordUrlVariant(variants, key, languageFormsFromUrl(url), posting?.role);
     // A stale history row is still pinned while its actionable pipeline entry
     // exists. Keep its strong identity pinned for the same period, or an ATS
@@ -4064,6 +4067,8 @@ export function formatPipelineOffer(offer) {
   // is off, so such a row stays byte-identical. After trust:, before note:.
   const yrs = typeof offer.years?.label === 'string' ? sanitizeMarkdownField(offer.years.label) : '';
   if (yrs) line = `${line} | yrs: ${yrs}`;
+  const applyUrl = sanitizePipelineUrl(offerApplicationUrl(offer));
+  if (applyUrl) line = `${line} | apply: ${applyUrl}`;
   // Optional free-text ranking signal (e.g. a curated-list flag an importer
   // attaches). Labeled — not positional like location/compensation — so it can
   // ride on any row shape (bare URL, 3-, 4-, or 5-column) without a reader
@@ -4164,21 +4169,28 @@ export function refreshListingKey(offer) {
 
 export function isOfferSeen(offer, seenUrls, identityPromotableUrls = null) {
   const urlToken = seenJobKey(offerPostingUrl(offer) || offer?.url);
+  const appUrl = offerApplicationUrl(offer);
+  const appToken = appUrl ? seenJobKey(appUrl) : '';
   const identityToken = listingIdentityToken(offer);
-  if (seenUrls.has(urlToken)) {
-    const historicalKeys = identityPromotableUrls?.get(urlToken);
-    const currentKey = identityToken?.slice('listing:'.length);
-    if (identityToken && historicalKeys
-        && (historicalKeys.has(null) || historicalKeys.has(currentKey))) seenUrls.add(identityToken);
-    return true;
+  for (const token of [urlToken, appToken]) {
+    if (token && seenUrls.has(token)) {
+      const historicalKeys = identityPromotableUrls?.get(token);
+      const currentKey = identityToken?.slice('listing:'.length);
+      if (identityToken && historicalKeys
+          && (historicalKeys.has(null) || historicalKeys.has(currentKey))) seenUrls.add(identityToken);
+      return true;
+    }
   }
   return Boolean(identityToken && seenUrls.has(identityToken));
 }
 
 export function markOfferSeen(offer, seenUrls, { includeIdentity = true } = {}) {
   const urlToken = seenJobKey(offerPostingUrl(offer) || offer?.url);
+  const appUrl = offerApplicationUrl(offer);
+  const appToken = appUrl ? seenJobKey(appUrl) : '';
   const identityToken = listingIdentityToken(offer);
   seenUrls.add(urlToken);
+  if (appToken) seenUrls.add(appToken);
   if (identityToken && includeIdentity) {
     offer.listingKey = identityToken.slice('listing:'.length);
     seenUrls.add(identityToken);
@@ -4441,8 +4453,22 @@ function offerPostingUrl(offer) {
   return '';
 }
 
+export function offerApplicationUrl(offer) {
+  const appUrl = safePostingUrl(offer?.applicationUrl);
+  if (!appUrl) return '';
+  const canonical = offerPostingUrl(offer) || safePostingUrl(offer?.url);
+  if (canonical && seenJobKey(appUrl) === seenJobKey(canonical)) return '';
+  return appUrl;
+}
+
 function offerWriteKey(offer) {
   return sameJobWriteKey(offerPostingUrl(offer));
+}
+
+function offerWriteKeys(offer) {
+  const primary = offerWriteKey(offer);
+  const secondary = sameJobWriteKey(offerApplicationUrl(offer));
+  return [primary, ...(secondary && secondary !== primary ? [secondary] : [])].filter(Boolean);
 }
 
 // Keys whose history rows no longer pin. A still-pinning row of the same
@@ -4489,10 +4515,13 @@ function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
     if (!url) continue;
     const key = sameJobWriteKey(url);
     if (!key) continue;
+    const appUrl = entryApplicationUrl(entry);
+    const appKey = appUrl ? sameJobWriteKey(appUrl) : '';
     // An open `- [ ]` stays pinned even when history released the posting.
     // Releasing it would queue a second copy of a job still on the list.
-    if (entry.finished && released.has(key)) continue;
+    if (entry.finished && released.has(key) && (!appKey || released.has(appKey))) continue;
     keys.add(key);
+    if (appKey) keys.add(appKey);
   }
   return keys;
 }
@@ -4514,12 +4543,13 @@ function offersMissingFromPipeline(offers, pipelineText, historyRows = [], polic
   const keys = keysInPipeline(pipelineText, released, resolveLocalRef);
   const fresh = [];
   for (const offer of offers) {
-    const key = offerWriteKey(offer);
-    if (!key || keys.has(key)) continue;
+    const offerKeys = offerWriteKeys(offer);
+    const key = offerKeys[0];
+    if (!key || offerKeys.some((k) => keys.has(k))) continue;
     // A row that already carries this offer's local JD reference has no http
     // key of its own, so it is matched on the reference itself.
     if (LOCAL_JD_REF.test(offer?.url ?? '') && localRefPinned(pipelineText, offer.url, key, released)) continue;
-    keys.add(key);
+    for (const k of offerKeys) keys.add(k);
     fresh.push(offer);
   }
   return fresh;
@@ -4546,13 +4576,14 @@ function keysInScanHistory(eachLine, status, policy = {}, candidates = null) {
 
 
 function offersMissingFromHistory(offers, status, eachLine, policy = {}) {
-  const candidates = new Set(offers.map(offerWriteKey).filter(Boolean));
+  const candidates = new Set(offers.flatMap(offerWriteKeys));
   const keys = keysInScanHistory(eachLine, status, policy, candidates);
   const fresh = [];
   for (const offer of offers) {
-    const key = offerWriteKey(offer);
-    if (!key || keys.has(key)) continue;
-    keys.add(key);
+    const offerKeys = offerWriteKeys(offer);
+    const key = offerKeys[0];
+    if (!key || offerKeys.some((k) => keys.has(k))) continue;
+    for (const k of offerKeys) keys.add(k);
     fresh.push(offer);
   }
   return fresh;
@@ -7524,6 +7555,9 @@ async function main() {
       duplicates: totalDupes,
       added: addedOffers.length,
       added_urls: addedOffers.map(offer => offer.url),
+      ...(addedOffers.some(offer => offerApplicationUrl(offer))
+        ? { added_application_urls: addedOffers.map(offer => offerApplicationUrl(offer) || null) }
+        : {}),
       errors: errors.map(({ company, error }) => ({ company, error })),
       // Boards whose postings this run never saw, and boards a retry rescued.
       failed_boards: [...failedBoards.values()].map(({ name, reason, kind }) => ({ company: name, reason, kind })),

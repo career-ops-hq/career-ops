@@ -111,19 +111,26 @@ const envelope = (rows) => ({ jobs: rows, employerProfile: { permalink: 'acmeco'
   else fail('descriptionText() non-string handling wrong');
 }
 
-// postingUrl() — the employer's https applyUrl wins; publicUrl on app.careerpuck.com is the fallback.
+// postingUrl() — publicUrl on app.careerpuck.com wins; the employer's https applyUrl is kept on applicationUrl and serves as fallback.
 for (const [r, want, label] of [
-  [{ applyUrl: 'https://jobs.acme.example/1', publicUrl: `${BOARD_URL}/job/1` }, 'https://jobs.acme.example/1', 'applyUrl over publicUrl'],
+  [{ applyUrl: 'https://jobs.acme.example/1', publicUrl: `${BOARD_URL}/job/1` }, `${BOARD_URL}/job/1`, 'publicUrl over applyUrl'],
   [{ applyUrl: null, publicUrl: `${BOARD_URL}/job/1` }, `${BOARD_URL}/job/1`, 'publicUrl when applyUrl is missing'],
   [{ applyUrl: 'http://jobs.acme.example/1', publicUrl: `${BOARD_URL}/job/1` }, `${BOARD_URL}/job/1`, 'publicUrl when applyUrl is not https'],
   [{ applyUrl: 'not a url', publicUrl: `${BOARD_URL}/job/1` }, `${BOARD_URL}/job/1`, 'publicUrl when applyUrl is malformed'],
   [{ applyUrl: 'https://jobs.acme.example/1', publicUrl: null }, 'https://jobs.acme.example/1', 'applyUrl when publicUrl is missing'],
+  [{ applyUrl: 'https://jobs.acme.example/1', publicUrl: 'https://evil.example/job-board/acmeco/job/1' }, 'https://jobs.acme.example/1', 'applyUrl when publicUrl is on a foreign host'],
   [{ applyUrl: null, publicUrl: 'https://evil.example/job-board/acmeco/job/1' }, null, 'null when only a foreign publicUrl is left'],
   [{}, null, 'null for a row with neither'],
 ]) {
   if (mod.postingUrl(r) === want) pass(`postingUrl() picks ${label}`);
   else fail(`postingUrl() ${label}: ${mod.postingUrl(r)}`);
 }
+if (
+  mod.applicationUrl({ applyUrl: 'https://jobs.acme.example/1', publicUrl: `${BOARD_URL}/job/1` }) === 'https://jobs.acme.example/1'
+  && mod.applicationUrl({ applyUrl: 'https://jobs.acme.example/1', publicUrl: null }) === null
+  && mod.applicationUrl({ applyUrl: 'http://jobs.acme.example/1', publicUrl: `${BOARD_URL}/job/1` }) === null
+) pass('applicationUrl() preserves a distinct https applyUrl and omits it when it is the canonical url or non-https');
+else fail('applicationUrl() handling wrong');
 
 // parseCareerPuckBoard() — normalization of the live response shape.
 {
@@ -147,14 +154,15 @@ for (const [r, want, label] of [
   else fail(`parseCareerPuckBoard() kept ${jobs.length}: ${JSON.stringify(jobs.map((j) => j.url))}`);
   const j1 = byTitle['Engineer 1'];
   if (
-    j1?.url === 'https://careers-acme.icims.com/jobs/1/job' &&
+    j1?.url === `${BOARD_URL}/job/2026-1` &&
+    j1.applicationUrl === 'https://careers-acme.icims.com/jobs/1/job' &&
     j1.language === 'english' &&
     j1.company === 'Acme' &&
     j1.location === 'Durham, North Carolina, United States' &&
     j1.workplaceType === 'remote' &&
     j1.postedAt === Date.parse('2026-11-15T15:07:44.691Z') &&
     j1.description?.startsWith('What You\'ll Do')
-  ) pass('parseCareerPuckBoard() maps title/url/company/location/workplaceType/postedAt/description');
+  ) pass('parseCareerPuckBoard() maps title/url/applicationUrl/company/location/workplaceType/postedAt/description');
   else fail(`parseCareerPuckBoard() row 1 wrong: ${JSON.stringify(j1)}`);
   if (JSON.stringify(j1?.listingIdentity) === JSON.stringify({ ats_provider: 'careerpuck', board_slug: 'acmeco', posting_id: 'pm1' })) pass('parseCareerPuckBoard() sets listingIdentity from the payload permalink');
   else fail(`listingIdentity wrong: ${JSON.stringify(j1?.listingIdentity)}`);
