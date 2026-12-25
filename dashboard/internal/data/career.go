@@ -720,7 +720,7 @@ func ComputeMetrics(apps []model.CareerApplication) model.PipelineMetrics {
 		if app.HasPDF {
 			m.WithPDF++
 		}
-		if status != "skip" && status != "rejected" && status != "discarded" {
+		if status != "skip" && status != "rejected" && status != "timeout" && status != "offline" && status != "discarded" {
 			m.Actionable++
 		}
 	}

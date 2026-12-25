@@ -1533,7 +1533,7 @@ export function applyInviteStatus(appNumber, signals = {}, options = {}) {
   return applyStatusUpdate(appNumber, 'Interview', { ...options, note });
 }
 
-const CLOSED_STATUSES = new Set(['rejected', 'discarded', 'skip']);
+const CLOSED_STATUSES = new Set(['rejected', 'timeout', 'offline', 'discarded', 'skip']);
 
 /**
  * Decide which (if any) candidate `--apply` should act on, given an
