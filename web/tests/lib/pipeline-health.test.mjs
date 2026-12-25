@@ -18,6 +18,10 @@ import {
   healthLine,
   mergeBatchStates,
   rowScoreState,
+  scoringFact,
+  countsWithBrowser,
+  browserEvaluations,
+  scoresMayChange,
   readBatchStates,
   readLedger,
   readRunner,
@@ -404,4 +408,49 @@ test('the inbox re-reads scoring state on a timer and on return, only while visi
   t.mock.timers.tick(5000);
   doc.dispatchEvent(new Event('visibilitychange'));
   assert.equal(reads, 2);
+});
+
+test('the inbox is re-read while a row can still change on disk', () => {
+  for (const state of ['scoring', 'paused', 'unconfirmed']) assert.equal(scoresMayChange({ u: { state } }), true, state);
+  for (const state of ['held', 'failed', 'skipped', 'unscored', 'unknown']) assert.equal(scoresMayChange({ u: { state } }), false, state);
+  assert.equal(scoresMayChange({}), false);
+});
+
+test('an unreadable batch state marks every pending row unknown, not unscored', () => {
+  const urls = ['https://a.example/1', 'https://a.example/2'];
+  const got = inboxScoreStates(urls, new Map(), { batchError: true });
+  assert.deepEqual(urls.map((url) => got.byUrl[url]?.state), ['unknown', 'unknown']);
+  assert.equal(rowScoreState(null, got.byUrl[urls[0]]).state, 'unknown');
+  // A browser evaluation is still known.
+  assert.equal(rowScoreState({ running: true }, got.byUrl[urls[0]]).state, 'scoring');
+});
+
+test('the latest browser evaluation per URL stands for that row', () => {
+  const jobs = [
+    { kind: 'evaluate', input: 'u', status: 'gated', startedAt: 1 },
+    { kind: 'evaluate', input: 'u', status: 'running', startedAt: 2 },
+    { kind: 'pdf', input: 'u', status: 'running', startedAt: 3 },
+    { kind: 'evaluate', input: 'v', status: 'gated', startedAt: 1 },
+  ];
+  assert.deepEqual([...browserEvaluations(jobs)], [
+    ['u', { running: true, needsReview: false, startedAt: 2 }],
+    ['v', { running: false, needsReview: true, startedAt: 1 }],
+  ]);
+});
+
+test('the scoring summary counts what the rows show while a browser evaluation runs or waits', () => {
+  const urls = ['https://a.example/1', 'https://a.example/2', 'https://a.example/3'];
+  const { counts, byUrl } = inboxScoreStates(urls, parseBatchState(''));
+  const browser = new Map([
+    [urls[0], { running: true, needsReview: false, startedAt: 5 }],
+    [urls[1], { running: false, needsReview: true, startedAt: 5 }],
+    ['https://a.example/not-pending', { running: true, needsReview: false, startedAt: 5 }],
+  ]);
+  const adjusted = countsWithBrowser(counts, byUrl, urls, browser);
+  assert.equal(adjusted.unscored, 1);
+  assert.equal(adjusted.scoring, 1);
+  assert.equal(adjusted.held, 1);
+  assert.equal(counts.unscored, 3, 'the server counts are not changed in place');
+  assert.equal(scoringFact({ scoring: { counts: adjusted } }).text, '1 role not scored yet, 1 scoring now, 1 held for review');
+  assert.equal(scoringFact({ scoring: { counts: adjusted }, batchError: true }).text, 'batch/batch-state.tsv could not be read, so scoring state is unknown');
 });

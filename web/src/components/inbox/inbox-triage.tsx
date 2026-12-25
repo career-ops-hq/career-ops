@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
-import { refreshWhileVisible } from "@/lib/pipeline-health.mjs";
+import { browserEvaluations, refreshWhileVisible, scoresMayChange } from "@/lib/pipeline-health.mjs";
 import { useJobs } from "@/components/jobs/job-store";
 import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
@@ -156,9 +156,9 @@ export function InboxTriage({
     return () => clearTimeout(timer);
   }, [undo]);
 
-  // The batch runner writes its state from a terminal, so a row it is
-  // scoring is re-read while the page is open.
-  const scoringNow = Object.values(scoreStates).some((s) => s.state === "scoring");
+  // The batch runner writes its state from a terminal, so a row it has not
+  // finished with is re-read while the page is open.
+  const scoringNow = scoresMayChange(scoreStates);
   useEffect(() => (scoringNow ? refreshWhileVisible(document, () => router.refresh()) : undefined), [scoringNow, router]);
 
   // stable "now" for freshness (per mount)

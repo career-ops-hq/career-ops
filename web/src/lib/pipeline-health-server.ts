@@ -17,7 +17,7 @@ import {
   summarizePortals,
 } from "@/lib/pipeline-health.mjs";
 
-export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped";
+export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped" | "unknown";
 export type InboxScoreState = { state: ScoreStateName; detail: string; startedAt: string };
 
 export type PipelineHealth = {
@@ -46,7 +46,7 @@ export type PipelineHealth = {
   /** True when a batch state file exists and cannot be read. */
   batchError: boolean;
   /** Scorer state of the pending inbox, from batch/batch-state.tsv. */
-  scoring: { counts: Record<ScoreStateName, number>; byUrl: Record<string, InboxScoreState> };
+  scoring: { counts: Record<Exclude<ScoreStateName, "unknown">, number>; byUrl: Record<string, InboxScoreState> };
 };
 
 /**
@@ -93,6 +93,6 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
     portalLedgerError,
     runnerError,
     batchError,
-    scoring: inboxScoreStates(pendingUrls, batch, { runnerActive }) as PipelineHealth["scoring"],
+    scoring: inboxScoreStates(pendingUrls, batch, { runnerActive, batchError }) as PipelineHealth["scoring"],
   };
 }
