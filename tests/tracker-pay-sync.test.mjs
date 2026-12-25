@@ -234,3 +234,10 @@ test('a posted summary with an unstated period drops the stored hour and gets no
   assert.deepEqual([r.comp_min, r.comp_max, r.comp_period], [30, 35, null]);
   assert.deepEqual([r.salary_min, r.salary_max], [null, null]);
 });
+
+test('a range with a period and no currency keeps the posted bounds', () => {
+  const ws = workspace('monthly', { reports: { '001-acme.md': summary('null').replace('Nothing posted beyond the summary.', 'The JD lists a posted range of 4k - 5k per month.') } });
+  process.env.CAREER_OPS_ROOT = ws.root;
+  const p = payOf(payForReport('[1](../reports/001-acme.md)', { mdPath: ws.mdPath, profile: { currency: 'USD', fxRates: {} } }));
+  assert.deepEqual([p.pay_min, p.pay_max, p.pay_mid, p.period_original, p.pay_usd_min], [4000, 5000, 4500, 'month', null]);
+});
