@@ -110,7 +110,10 @@ test('a capture another writer makes under the pipeline lock is kept', async (t)
   assert.equal(readFileSync(join(jdsDir, name), 'utf8'), fuller);
 });
 
-test('captures lock data/pipeline.md whatever lane inbox the scan writes', () => {
+test('captures lock data/pipeline.md whatever lane inbox the scan writes', (t) => {
+  const lane = process.env.CAREER_OPS_PIPELINE;
+  t.after(() => { if (lane === undefined) delete process.env.CAREER_OPS_PIPELINE; else process.env.CAREER_OPS_PIPELINE = lane; });
+  process.env.CAREER_OPS_PIPELINE = join('lane', 'inbox.md');
   assert.equal(captureLockPath(join('data-root')), join('data-root', 'data', 'pipeline.md'));
 });
 

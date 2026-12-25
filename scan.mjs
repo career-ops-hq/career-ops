@@ -93,7 +93,7 @@ import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId, isAggregatorUrl } from './url-key.mjs';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { defaultPipelinePath, getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
 import { robotsAllows } from './robots-check.mjs';
@@ -4857,7 +4857,7 @@ export function saveScanJds(offers, date, jdsDir) {
  * saveScanJds under the lock the other capture writers hold, so none of them
  * writes a capture between the lookup and the write here.
  */
-export const captureLockPath = (root) => path.join(root, 'data', 'pipeline.md');
+export const captureLockPath = (root) => defaultPipelinePath(root);
 
 export function saveScanJdsLocked(offers, date, jdsDir, pipelinePath) {
   return withPipelineLock(pipelinePath, () => saveScanJds(offers, date, jdsDir)).catch((err) => {
