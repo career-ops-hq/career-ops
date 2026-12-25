@@ -446,7 +446,7 @@ try {
 // backtick, or a first tag with text behind it: both are named, not opened.
 const NAME_END = String.raw`(?=[\s\/>])`;
 const ATTRIBUTES = String.raw`(?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*`;
-const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*<)`;
+const FIRST_TAG = String.raw`(?:(?<doctype><!doctype\s+html[^<>]*>)|(?<html><html${NAME_END}${ATTRIBUTES}>))(?=\s*(?:<|$))`;
 const LAST_TAG = String.raw`(?<close><\/html\s*>)`;
 const tagPattern = (...tags) => new RegExp(String.raw`(?<!(?<!\x60)\x60)(?:${tags.join('|')})`, 'gi');
 const OUTSIDE_PAGE = tagPattern(FIRST_TAG, LAST_TAG, String.raw`<!--(?:(?!<!--|-->)[\s\S])*-->`);

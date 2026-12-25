@@ -81,6 +81,8 @@ for (const [name, reply] of [
   ['a page whose end is only in a comment', PAGE.replace('</body>\n</html>', '<!-- </body></html> -->')],
   ['a page without a body', '<!DOCTYPE html>\n<html><head><title>CV</title></head></html>'],
   ['two pages', `${PAGE}\n\nA shorter version:\n\n${PAGE}`],
+  ['a page with the first tag of a second one behind it', `${PAGE}\n<html>`],
+  ['a page with an unfinished second one behind it', `${PAGE}\n${PAGE.slice(0, PAGE.indexOf('<body>'))}`],
   ['a page that names </html> in its text', PAGE.replace('Test Candidate</h1>', 'Closes </html> by hand</h1>')],
   ['a page whose style never ends', PAGE.replace('</head>', '<style>h1 { color: red }</head>')],
   ['a broken start that leaves a style open', `<!DOCTYPE html>\n<html>\n<head>\n<style>h1 {\nLet me start again.\n${nested}`],
