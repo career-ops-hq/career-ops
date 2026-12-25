@@ -57,3 +57,10 @@ test('elements that show markup as text are left alone', () => {
   const s = '<title>[Acme](https://acme.example)</title>';
   assert.equal(convert(s), s);
 });
+
+test('a stray anchor inside a title does not switch off later links', () => {
+  assert.equal(
+    convert('<title>CV <a></title><p>[Acme](https://acme.example)</p>'),
+    '<title>CV <a></title><p><a href="https://acme.example">Acme</a></p>',
+  );
+});

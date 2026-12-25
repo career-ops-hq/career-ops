@@ -347,7 +347,7 @@ function normalizeTextForATS(html) {
     if (!plainUntil && tag[1] !== '/' && !tag.endsWith('/>') && /^(?:title|textarea|option|svg|math|xmp|plaintext|noembed|noframes|iframe|noscript)$/.test(name || '')) {
       plainUntil = name;
     }
-    if (name === 'a') insideLink = tag[1] !== '/';
+    if (!plainUntil && name === 'a') insideLink = tag[1] !== '/';
     out += tag;
     i = gt + 1;
   }
