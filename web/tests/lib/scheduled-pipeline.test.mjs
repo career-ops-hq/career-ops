@@ -645,17 +645,25 @@ test("a failed overlay removal is logged, not thrown", () => {
 });
 
 test('follow-up steps use the lane set only in the data-root .env', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-steps-'));
+  const temp = tempRoot('career-ops-lane-steps-');
   const saved = process.env.CAREER_OPS_PIPELINE;
   delete process.env.CAREER_OPS_PIPELINE;
   try {
-    fs.writeFileSync(path.join(dir, '.env'), 'CAREER_OPS_PIPELINE=data/lane.md\n');
-    const codeRoot = fileURLToPath(new URL('../../..', import.meta.url));
-    const steps = postScanSteps({ engine: 'portals', pipeline: { archivePostings: true, refresh: true, detectReposts: false } }, codeRoot, dir);
-    assert.ok(steps.some((step) => step.args.join(' ').includes('--pipeline data/lane.md')));
+    fs.writeFileSync(path.join(temp, '.env'), 'CAREER_OPS_PIPELINE=data/lane.md\n');
+    const job = { id: JOB_ID, engine: 'portals', filters: {}, timezone: 'UTC', pipeline: cleanPipeline({ detectReposts: false, refresh: true }) };
+    const seen = [];
+    executeJob(temp, job, {
+      env: {},
+      spawnFn: (_command, args, options) => {
+        seen.push([args[0], options.env.CAREER_OPS_PIPELINE]);
+        return { status: 0, stdout: args[0] === 'scan.mjs' ? 'New offers added: 1\n' : '', stderr: '' };
+      },
+    });
+    // reconcile-pipeline.mjs takes the lane from this variable.
+    assert.deepEqual(seen.find(([script]) => script === 'reconcile-pipeline.mjs'), ['reconcile-pipeline.mjs', 'data/lane.md']);
   } finally {
     if (saved !== undefined) process.env.CAREER_OPS_PIPELINE = saved;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });
 
