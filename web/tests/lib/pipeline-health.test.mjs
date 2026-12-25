@@ -19,6 +19,7 @@ import {
   mergeBatchStates,
   rowScoreState,
   readBatchStates,
+  readLedger,
   runnerAlive,
   STALE_SCAN_HOURS,
 } from '../../src/lib/pipeline-health.mjs';
@@ -330,4 +331,14 @@ test('an unreadable state file is flagged and no other file stands in for it', (
   assert.equal(out.batch.size, 0);
   assert.equal(readBatchStates(['good'], read).batch.size, 1);
   assert.match(healthLine({ batchError: true, lastScan: null, portals: null, scoring: { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } } }, Date.now())[2].text, /batch-state\.tsv could not be read/);
+});
+
+test('an unreadable scan or portal ledger is named on its own fact', () => {
+  const denied = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  assert.deepEqual(readLedger(denied), { value: null, broken: true });
+  assert.deepEqual(readLedger(() => null), { value: null, broken: false });
+  const facts = healthLine({ scanError: true, portalLedgerError: true, lastScan: null, portals: null, scoring: { counts: zero } }, NOW);
+  assert.deepEqual(facts.map((f) => f.tone), ['warn', 'warn', 'ok']);
+  assert.match(facts[0].text, /scan-runs\.tsv could not be read/);
+  assert.match(facts[1].text, /portal-health\.tsv could not be read/);
 });

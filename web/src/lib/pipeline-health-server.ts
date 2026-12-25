@@ -12,6 +12,7 @@ import {
   readBatchStates,
   parseBatchState,
   parseScanRuns,
+  readLedger,
   runnerAlive,
   summarizePortals,
 } from "@/lib/pipeline-health.mjs";
@@ -36,6 +37,10 @@ export type PipelineHealth = {
   } | null;
   /** True when portals.yml exists and cannot be read, so every past board is counted. */
   portalsError: boolean;
+  /** True when data/scan-runs.tsv exists and cannot be read. */
+  scanError: boolean;
+  /** True when data/portal-health.tsv exists and cannot be read. */
+  portalLedgerError: boolean;
   /** True when a batch state file exists and cannot be read. */
   batchError: boolean;
   /** Scorer state of the pending inbox, from batch/batch-state.tsv. */
@@ -61,12 +66,13 @@ function watchedBoards(root: string): { names: string[] | null; broken: boolean 
 /**
  * Scan, portal and scoring state for the pages that show pipeline health.
  * Each ledger is optional: a missing file gives null or zero counts, never a
- * thrown error, so a new install renders.
+ * thrown error, so a new install renders. One that exists and cannot be read
+ * is flagged, and the health line names it.
  */
 export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
   const root = careerOpsRoot();
-  const runs = cachedFileValue(path.join(root, "data", "scan-runs.tsv"), "scan-runs", parseScanRuns);
-  const latest = cachedFileValue(path.join(root, "data", "portal-health.tsv"), "portal-latest", latestPortalHealth);
+  const { value: runs, broken: scanError } = readLedger(() => cachedFileValue(path.join(root, "data", "scan-runs.tsv"), "scan-runs", parseScanRuns));
+  const { value: latest, broken: portalLedgerError } = readLedger(() => cachedFileValue(path.join(root, "data", "portal-health.tsv"), "portal-latest", latestPortalHealth));
   // batch-runner.sh keeps its state and pid beside itself, in the checkout,
   // wherever the data root is. Both state files are read, as
   // path-resolver.mjs resolveBatchStatePaths() does.
@@ -87,6 +93,8 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
     // The same boards the Portals page counts, so the two never disagree.
     portals: latest ? summarizePortals(latest, { names: boards.names }) : null,
     portalsError: boards.broken,
+    scanError,
+    portalLedgerError,
     batchError,
     scoring: inboxScoreStates(pendingUrls, batch, { runnerActive }) as PipelineHealth["scoring"],
   };
