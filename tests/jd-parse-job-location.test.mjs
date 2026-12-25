@@ -58,7 +58,7 @@ const apiWins = await rescueDecision('https://careers.example.com/jobs/1',
   })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'word '.repeat(30), ats: 'x' }) });
 check('rescueDecision reports the remote flag when an API result wins',
-  [apiWins.found?.method, apiWins.remote].join(), 'ats-api:x,true');
+  [apiWins.found?.method, apiWins.workModel].join(), 'ats-api:x,Remote');
 
 const hybrid = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({
@@ -66,7 +66,17 @@ const hybrid = await rescueDecision('https://careers.example.com/jobs/1',
   })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid\n\nBody.', ats: 'x' }) });
 check('a work model from the ATS API outranks the JSON-LD remote flag',
-  [hybrid.found?.method, hybrid.remote, /Work model/.test(hybrid.found?.text)].join(), 'ld+json,false,false');
+  [hybrid.found?.method, hybrid.workModel, hybrid.found?.text.split('\n\n')[0]].join(), 'ld+json,Hybrid,# Engineer\n**Work model:** Hybrid');
+
+const street = (n) => ({ address: { streetAddress: `${n} Long Office Street`, addressLocality: `City${n}` } });
+check('only the first place keeps its street',
+  header({ jobLocation: [street(1), street(2)] }),
+  '# Engineer\n**Location:** 1 Long Office Street, City1; City2');
+
+const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
+  `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => null });
+check('a work-model sentence in the description is not a remote flag', String(bodyLine.workModel), 'undefined');
 
 const dir = mkdtempSync(join(tmpdir(), 'co-jd-remote-'));
 try {

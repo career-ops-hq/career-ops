@@ -120,10 +120,10 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
   return { found, thinFound, notBetter };
 }
 
-/** Whether a candidate's header block carries a work-model line (bold JSON-LD or plain ATS API). */
-function statesWorkModel(candidate) {
-  const header = (candidate?.locationSource ?? candidate?.text ?? '').split('\n\n', 1)[0];
-  return /^(?:\*\*Work model:\*\*|Work model:) /m.test(header);
+/** The work model an ATS API result states in its own header block, if any. */
+function apiStatedWorkModel(candidate) {
+  const header = (candidate?.locationSource ?? '').split('\n\n', 1)[0];
+  return /^Work model:[ \t]*(\S.*)$/m.exec(header)?.[1].trim();
 }
 
 /**
@@ -149,19 +149,21 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
   // A work model the ATS API states itself outranks the JSON-LD remote flag.
-  const apiWorkModel = statesWorkModel(api);
+  const apiWorkModel = apiStatedWorkModel(api);
   let ld = null;
   const fromPage = () => {
     ld = pageUsable ? fromLdJson(html) : null;
-    if (ld && apiWorkModel) ld = { ...ld, text: ld.text.replace(/^\*\*Work model:\*\* Remote\n?/m, '').trim() };
+    if (ld?.remote && apiWorkModel) ld = { ...ld, text: ld.text.replace(/^(\*\*Work model:\*\*) Remote$/m, (_, label) => `${label} ${apiWorkModel}`) };
     return ld;
   };
   const chain = await runRescueChain(
     [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  const remote = !apiWorkModel && statesWorkModel(ld);
-  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]), remote };
+  // Set only when the page flags the role remote: the value to carry onto a JD
+  // that does not come from the JSON-LD.
+  const workModel = ld?.remote ? apiWorkModel ?? 'Remote' : undefined;
+  return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]), workModel };
 }
 
 /**
@@ -229,11 +231,11 @@ Options:
     process.exit(4);
   }
 
-  if (!found && !thin && (chain.locationLines.length || chain.remote)) {
+  if (!found && !thin && (chain.locationLines.length || chain.workModel)) {
     // The page's own text is kept, but a server-rendered page can hold its address only in
     // attributes or structured data the strip drops (SmartRecruiters' header). Put the
-    // structured Location line on top so the worker can check the commute, and the JSON-LD
-    // remote flag with it.
+    // structured Location line on top so the worker can check the commute, and the work
+    // model of a role the JSON-LD flags remote.
     let kept = '';
     try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
     // The first source whose place the kept text does not already show, preferring the one
@@ -244,7 +246,8 @@ Options:
     const shown = (line) => place(line).split('; ').filter((p) => !/^\+\d+ more$/.test(p)).every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
-    const workLine = chain.remote && !has('Work model: Remote') ? 'Work model: Remote' : undefined;
+    const stated = chain.workModel && `Work model: ${chain.workModel}`;
+    const workLine = stated && !has(stated) ? stated : undefined;
     const header = [locationLine, workLine].filter(Boolean).join('\n');
     if (kept.trim() && header) {
       const text = `${header}\n\n${kept}`;
@@ -271,10 +274,10 @@ Options:
     process.exit(1);
   }
 
-  // An API or embedded result can win over a thin JSON-LD posting that alone says the
-  // role is remote: keep the flag, unless the result states a work model itself.
-  const addRemote = chain.remote && !statesWorkModel(found);
-  const jd = addRemote ? `Work model: Remote\n\n${found.text}` : found.text;
+  // An embedded result can win over a thin JSON-LD posting that alone says the role is
+  // remote: keep the flag. JSON-LD and ATS API results already state their own.
+  const addWorkModel = chain.workModel && found.method !== 'ld+json' && !apiStatedWorkModel(found);
+  const jd = addWorkModel ? `Work model: ${chain.workModel}\n\n${found.text}` : found.text;
   const words = wordCount(jd);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
