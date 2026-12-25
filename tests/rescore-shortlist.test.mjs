@@ -15,7 +15,7 @@ import { buildRow } from '../build-features.mjs';
 import { localToday } from '../lib/local-today.mjs';
 import { resolveRules, resolveWeights } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
-import { classifyComp, compTargetLine, scoreRow } from '../rescore.mjs';
+import { classifyComp, compMidpoint, compTargetLine, scoreRow } from '../rescore.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -427,7 +427,32 @@ test('scoreRow: reasons sort by their delta, not by a number inside the label', 
   const rules = resolveRules({ rules: { preferred_employer: 'acme', company_type: [{ type: 'web3.0', match: 'acme' }] } });
   const weights = resolveWeights({ company_type: { 'web3.0': 0.1 }, preferred_employer: 0.5 });
   const { reasons } = scoreRow(row, weights, rules);
-  assert.ok(reasons.indexOf('preferred employer +0.5') < reasons.indexOf('web3.0 +0.1'), reasons.join('; '));
+  const [first, second] = [reasons.indexOf('preferred employer +0.5'), reasons.indexOf('web3.0 +0.1')];
+  assert.ok(first >= 0 && second > first, reasons.join('; '));
+});
+
+test('the converted midpoint comes from the converted bounds', () => {
+  const row = { pay_source: 'posted range in the JD', pay_currency: 'USD', pay_min: 80000, pay_max: 80001, pay_mid: 80001 };
+  assert.equal(compMidpoint(row, { currency: 'KRW', fxRates: { USD: 1400 } }), 112000700);
+});
+
+test('rescore --json keeps the posted bounds and currency', () => {
+  withDataRoot((dataRoot) => {
+    replaceReports(dataRoot, {
+      '001-acme.md': payReport('Acme', 'Apply', 'USD', 150000, 180000),
+      '002-globex.md': payReport('Globex', 'Apply', 'GBP', 110000, 110000),
+    });
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    const out = JSON.parse(run(dataRoot, 'rescore.mjs', ['--json']).stdout);
+    const rows = out.rows ?? out;
+    const bounds = (company) => {
+      const r = rows.find((row) => row.company === company);
+      return [r.pay_min, r.pay_max, r.pay_currency];
+    };
+    assert.deepEqual(bounds('Acme'), [150000, 180000, 'USD']);
+    assert.deepEqual(bounds('Globex'), [110000, 110000, 'GBP']);
+    assert.notDeepEqual(bounds('Acme'), bounds('Globex'));
+  });
 });
 
 test('shortlist reads the tracker when it lists, so an application logged after the build is flagged', () => {
