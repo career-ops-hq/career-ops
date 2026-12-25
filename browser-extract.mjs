@@ -630,12 +630,14 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   // is refused as a partial JD, so near the cap only Location and Team are written.
   const compose = (lines) => [lines.join('\n'), body].filter(Boolean).join('\n\n');
   const full = compose(meta);
+  // Without the added lines: no Location taken from `allLocations` either.
+  const own = str(json?.categories?.location) ? /^(Location|Team): / : /^Team: /;
   const fits = compactText(full, textCap) === compactText(full, Number.MAX_SAFE_INTEGER);
 
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
-    text: compactText(fits ? full : compose(meta.filter((line) => /^(Location|Team): /.test(line))), textCap),
+    text: compactText(fits ? full : compose(meta.filter((line) => own.test(line))), textCap),
   };
 }
 

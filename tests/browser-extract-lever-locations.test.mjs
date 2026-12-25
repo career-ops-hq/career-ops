@@ -38,3 +38,6 @@ const near = normalizeLeverJob({ text: 'SE', descriptionPlain: 'x'.repeat(190), 
   categories: { location: 'HQ', allLocations: ['Berlin', 'Madrid'] } }, URL, 210).text;
 check('normalizeLeverJob drops the added lines rather than cut the description',
   near, `Location: HQ\n\n${'x'.repeat(190)}`);
+check('normalizeLeverJob adds no Location from allLocations when it would cut the description',
+  normalizeLeverJob({ text: 'SE', descriptionPlain: 'x'.repeat(190), categories: { allLocations: ['Berlin'] } }, URL, 195).text,
+  'x'.repeat(190));
