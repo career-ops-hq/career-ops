@@ -59,7 +59,8 @@ function isHighFit(r) {
   return Number.isFinite(r.existing_score) && r.existing_score >= HIGH_FIT_SCORE;
 }
 
-const usd = (n) => (n === null || n === undefined ? '—' : `$${Number(n).toLocaleString('en-US')}`);
+let displayCurrency = 'USD';
+const usd = (n) => (n === null || n === undefined ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: displayCurrency, maximumFractionDigits: 0 }));
 
 function buildAnalysis(root) {
   const featuresPath = path.join(root, 'data', 'features.json');
@@ -72,6 +73,7 @@ function buildAnalysis(root) {
     existing_score: Number(r.existing_score),
   }));
   const { floor } = profile;
+  displayCurrency = profile.currency;
   const withComp = rows.filter((r) => Number.isFinite(r.comp_mid));
 
   const byArchetype = aggregate(withComp, (r) => r.archetype);

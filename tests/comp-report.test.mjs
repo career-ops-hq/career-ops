@@ -88,3 +88,9 @@ test('posted pay is converted under the active profile, unknown currency is not 
   assert.equal(a.overallMedian, 120000);
   assert.deepEqual(a.fitYesCompNo.map((x) => x.report_num), [1]);
 });
+
+test('amounts carry the profile currency', () => {
+  const r = runProfile(ROWS, 'compensation:\n  minimum: 150000\n  currency: GBP\n', []);
+  assert.doesNotMatch(r.stdout, /\$\d/);
+  assert.match(r.stdout, /£150,000/);
+});
