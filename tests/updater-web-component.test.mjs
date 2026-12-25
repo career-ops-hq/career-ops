@@ -1223,26 +1223,43 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
     // The same late write, under install output and declared as the user's
     // own: output is deleted with its tree, a declared path in it is not. The
     // file is written as the old tree is renamed away, after both listings.
-    seed();
-    const realRename = fsCjs.renameSync;
-    let lateWrites = 0;
-    fsCjs.renameSync = function (from) {
-      if (String(from) === join(repo, 'web') && lateWrites++ === 0) write('web/node_modules/mine.json', '{"mine":true}\n');
-      return realRename.apply(this, arguments);
-    };
-    syncBuiltinESMExports();
-    let declaredLate;
-    try {
-      declaredLate = await txn({ service: 'running', prepare: (c) => { c.userPaths = () => ['web/node_modules/mine.json']; } });
-    } finally {
-      fsCjs.renameSync = realRename;
+    const lateUnderOutput = async (prepare) => {
+      seed();
+      const realRename = fsCjs.renameSync;
+      let lateWrites = 0;
+      fsCjs.renameSync = function (from) {
+        if (String(from) === join(repo, 'web') && lateWrites++ === 0) write('web/node_modules/mine.json', '{"mine":true}\n');
+        return realRename.apply(this, arguments);
+      };
       syncBuiltinESMExports();
-    }
-    if (declaredLate.result.status === 'updated' && lateWrites > 0 && keptHas('previous/node_modules/mine.json')
-      && declaredLate.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w))
-      && read(join(repo, 'web', 'node_modules', '.installed')) === '2.0.0') {
+      try {
+        return { ...(await txn({ service: 'running', prepare })), lateWrites };
+      } finally {
+        fsCjs.renameSync = realRename;
+        syncBuiltinESMExports();
+      }
+    };
+    const keptAndNamed = (run) => run.result.status === 'updated' && run.lateWrites > 0 && keptHas('previous/node_modules/mine.json')
+      && run.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w)) && read(join(repo, 'web', 'node_modules', '.installed')) === '2.0.0';
+    const declaredLate = await lateUnderOutput((c) => { c.userPaths = () => ['web/node_modules/mine.json']; });
+    if (keptAndNamed(declaredLate)) {
       pass('a declared file written under web/node_modules after the last listing: the previous tree holding it is kept and named, not deleted with its install output');
-    } else fail(`declared file written late under install output: ${JSON.stringify({ result: declaredLate.result, lateWrites, warnings: declaredLate.warnings, runs: runDirs() })}`);
+    } else fail(`declared file written late under install output: ${JSON.stringify({ result: declaredLate.result, lateWrites: declaredLate.lateWrites, warnings: declaredLate.warnings, runs: runDirs() })}`);
+    // The cleanup check matches a declaration as the plan does. On a
+    // filesystem that folds case, `Web/node_modules/mine.json` declares the
+    // same file, and the plan would have refused it had it been there.
+    const foldedLate = await lateUnderOutput((c) => { c.caseInsensitive = true; c.userPaths = () => ['Web/node_modules/mine.json']; });
+    if (keptAndNamed(foldedLate)) {
+      pass('the same file declared in another case on a case-folding filesystem: kept and named too, by the plan\'s own matching');
+    } else fail(`late file declared in another case: ${JSON.stringify({ result: foldedLate.result, lateWrites: foldedLate.lateWrites, warnings: foldedLate.warnings, runs: runDirs() })}`);
+    // A declaration that covers the output itself: none was there when web/
+    // was listed, so the plan went ahead, and the output written late is the
+    // user's by that declaration.
+    const coveredLate = await lateUnderOutput((c) => { c.userPaths = () => ['web/node_modules/']; rmSync(join(repo, 'web', 'node_modules'), { recursive: true, force: true }); });
+    if (coveredLate.result.status === 'updated' && coveredLate.lateWrites > 0 && keptHas('previous/node_modules/mine.json')
+      && coveredLate.warnings.some((w) => /Kept .*previous\/node_modules\//.test(w))) {
+      pass('a declared directory that is the install output, written late: the previous tree holding it is kept and named');
+    } else fail(`late output under a declared directory: ${JSON.stringify({ result: coveredLate.result, lateWrites: coveredLate.lateWrites, warnings: coveredLate.warnings, runs: runDirs() })}`);
 
     seed();
     const clean = await txn({ service: 'running', npmFail: 'ci' });

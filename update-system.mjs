@@ -2584,7 +2584,9 @@ function continuedBackup(branch, runGit = git) {
  * Link this run's backup to the one it continues: the newest earlier backup
  * paired with the same target, whose run committed the very commit this run
  * starts from (its installed ref: that run's core commit, or its web/ commit
- * on top; or that web/ commit itself where the run died before recording it).
+ * on top; or that web/ commit itself where the run died before recording it,
+ * told by its parent: the commit that run recorded, or the one its backup
+ * holds when its core update had nothing to commit).
  * That is a second run of the same update, with nothing of anyone
  * else's committed in between; anything else is an update of its own.
  * The link names the first run's backup, following that backup's own link.
@@ -2615,7 +2617,13 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   const earlier = newestBackupBranch(branches, (branch) => {
     if (branch === backupBranch || !BACKUP_BRANCH_RE.test(branch) || commitOf(targetRefForBackup(branch)) !== targetCommit) return false;
     const installed = commitOf(`${BACKUP_INSTALLED_PREFIX}${branch}`);
-    return installed !== '' && (installed === start || installed === webCommitOn);
+    if (installed) return installed === start || installed === webCommitOn;
+    // No commit recorded at all: that run's core update had nothing to commit
+    // (the target changed only web/), so it left HEAD on the commit its backup
+    // holds, and made its web/ commit right there. A commit of anyone's in
+    // between, or a core commit that could not be recorded, puts the web/
+    // commit on another parent, and nothing is linked.
+    return webCommitOn !== '' && commitOf(`refs/heads/${branch}`) === webCommitOn;
   });
   if (!earlier) return '';
   // Linked to the first run's backup, not the previous retry's: every link is

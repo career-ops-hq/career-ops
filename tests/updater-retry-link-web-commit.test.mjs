@@ -121,6 +121,21 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
     if (wrong.length === 0) pass('any other commit is not taken for the update\'s web/ commit: no trailer, a change outside web/, another web/, another parent, or a commit on top');
     else fail(`linked when it should not be: ${JSON.stringify(wrong)}`);
 
+    // A run whose core update had nothing to commit (the target changed only
+    // web/) records no commit at all: it left HEAD on the commit its backup
+    // holds and made its web/ commit right there. Killed before recording it,
+    // its backup is still the one a retry from that commit continues.
+    const webOnly = backup(8, usersFirst);
+    const webOnlyCommit = on(usersFirst, g('rev-parse', `${afterUsers}^{tree}`), signed('chore: auto-update system files to v2: web/ 1 -> 2'));
+    const unsignedThere = on(usersFirst, g('rev-parse', `${afterUsers}^{tree}`), 'web/ brought to the release by hand');
+    const linkedWebOnly = retryFrom(9, webOnlyCommit);
+    const linkedUnsigned = retryFrom(9, unsignedThere);
+    const linkedAbove = retryFrom(9, on(webOnlyCommit, g('rev-parse', `${webOnlyCommit}^{tree}`), 'a commit of the user\'s on top'));
+    if (linkedWebOnly === webOnly && linkedUnsigned === '' && linkedAbove === '') {
+      pass('a run that committed nothing for the core and died before recording its web/ commit: the retry from that commit is linked to its backup, and no other commit there is');
+    } else fail(`web-only run: retry linked to ${linkedWebOnly || 'nothing'}, an unsigned commit to ${linkedUnsigned || 'nothing'}, a commit on top to ${linkedAbove || 'nothing'}`);
+    drop(webOnly);
+
     // A run that did record its web/ commit is linked as before.
     g('update-ref', `refs/backup-pre-update-installed/${first}`, web);
     if (retryFrom(8, web) === first && retryFrom(9, core) === '') pass('a recorded web/ commit links as before, and only a retry that starts on it');
