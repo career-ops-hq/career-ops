@@ -433,6 +433,7 @@ function runScan(root, job, options) {
             // A run the 15-minute tick started (not one run by hand): the
             // scanner spreads its first request to the career-ops index.
             // With it, the time limit below: the spread takes at most half of it.
+            ...(options.lane ? { CAREER_OPS_PIPELINE: options.lane } : {}),
             ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
@@ -613,12 +614,13 @@ export function executeJob(root, job, options = {}) {
     return { state: "failed", attempt: 1, rolesFound: 0, durationMs: Date.now() - startedAt, message, ...(error?.code === "SCAN_LOCK_TIMEOUT" ? { expected: true } : {}) };
   }
   try {
-    const scan = runScan(root, job, { ...options, spawnFn });
-    if (scan.state !== "success") return scan;
+    // Read once, so a .env edit during the scan cannot move the follow-up steps.
     const lane = laneInbox(root);
+    const scan = runScan(root, job, { ...options, spawnFn, lane });
+    if (scan.state !== "success") return scan;
     // Steps without a --pipeline flag (archive, scoring) read the variable.
     const inboxEnv = lane ? { CAREER_OPS_PIPELINE: lane } : {};
-    const steps = postScanSteps(job, CODE_ROOT, root).map((step) => ({ ...step, env: inboxEnv }));
+    const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: inboxEnv }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
       releaseScanLock(lockFd);
