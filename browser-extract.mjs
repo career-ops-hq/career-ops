@@ -626,10 +626,16 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   const workplaceType = str(json.workplaceType);
   if (workplaceType && workplaceType.toLowerCase() !== 'unspecified') meta.push(`Work model: ${workplaceType}`);
 
+  // The added lines must never be what pushes a posting over the cap: a cut text
+  // is refused as a partial JD, so near the cap only Location and Team are written.
+  const compose = (lines) => [lines.join('\n'), body].filter(Boolean).join('\n\n');
+  const full = compose(meta);
+  const fits = compactText(full, textCap) === compactText(full, Number.MAX_SAFE_INTEGER);
+
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
-    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+    text: compactText(fits ? full : compose(meta.filter((line) => /^(Location|Team): /.test(line))), textCap),
   };
 }
 

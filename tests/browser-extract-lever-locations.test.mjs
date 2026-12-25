@@ -34,3 +34,7 @@ check('normalizeLeverJob reads allLocations when categories.location is missing'
 check('normalizeLeverJob copes with a posting that has no categories',
   jd(undefined),
   'Body.');
+const near = normalizeLeverJob({ text: 'SE', descriptionPlain: 'x'.repeat(190), workplaceType: 'hybrid',
+  categories: { location: 'HQ', allLocations: ['Berlin', 'Madrid'] } }, URL, 210).text;
+check('normalizeLeverJob drops the added lines rather than cut the description',
+  near, `Location: HQ\n\n${'x'.repeat(190)}`);
