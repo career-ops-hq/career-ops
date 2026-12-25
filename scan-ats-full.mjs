@@ -60,7 +60,7 @@
  */
 
 import { captureWorkplaceEvidence } from './providers/_country.mjs';
-import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream } from 'fs';
+import { readFileSync, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, createReadStream, createWriteStream, writeFileSync } from 'fs';
 import { finished } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { createHash } from 'crypto';
@@ -3247,8 +3247,10 @@ async function main() {
   }
 
   // A completed sweep with no matches still gets its report. A stopped one does
-  // not, since "0 jobs" would read as a finished search.
-  if (opts.mdOut && !opts.dryRun && (offers.length || !stoppedByOutage)) {
+  // not, and neither does one whose company list could not be loaded, since
+  // "0 jobs" would read as a finished search.
+  const searched = !stoppedByOutage && !Object.values(datasetStatus).includes('empty');
+  if (opts.mdOut && !opts.dryRun && (offers.length || searched)) {
     try {
       mkdirSync(opts.mdOut, { recursive: true });
       assertNotSymlink(opts.mdOut);
@@ -3264,14 +3266,16 @@ async function main() {
         }),
         '',
       ].join('\n');
-      // An empty run must not replace the matches an earlier run listed today.
-      if (offers.length || !lstatSync(mdFile, { throwIfNoEntry: false })) {
-        writeFileAtomic(mdFile, digest);
-        log(`Markdown digest saved to ${mdFile}`);
-      }
+      // An empty run must not replace the matches an earlier run listed today,
+      // so it creates the file only when there is none.
+      if (offers.length) writeFileAtomic(mdFile, digest);
+      else writeFileSync(mdFile, digest, { flag: 'wx' });
+      log(`Markdown digest saved to ${mdFile}`);
     } catch (err) {
-      reportError = err.message;
-      console.error(`⚠️  Could not write markdown digest: ${err.message}`);
+      if (err.code !== 'EEXIST' || offers.length) {
+        reportError = err.message;
+        console.error(`⚠️  Could not write markdown digest: ${err.message}`);
+      }
     }
   }
 
