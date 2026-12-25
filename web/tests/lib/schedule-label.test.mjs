@@ -73,5 +73,6 @@ test("search scope reads as broad or saved companies only", () => {
   assert.equal(scanScopeLabel("company-only"), "Saved companies only");
   assert.equal(scanScopeLabel(undefined), "Broad search");
   assert.match(scanScopeDetail("broad"), /search_queries/);
+  assert.doesNotMatch(scanScopeDetail("broad"), /rank/);
   assert.doesNotMatch(scanScopeDetail("company-only"), /search_queries run/);
 });

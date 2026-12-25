@@ -38,7 +38,7 @@ export function scanScopeLabel(scope) {
 export function scanScopeDetail(scope) {
   return scope === "company-only"
     ? "Checks only the companies you saved. Your search queries do not run."
-    : "Checks your saved companies and runs the search_queries in portals.yml, so new employers can show up. Saved and preferred employers still rank higher.";
+    : "Checks your saved companies and runs the search_queries in portals.yml, so new employers can show up.";
 }
 
 /**
