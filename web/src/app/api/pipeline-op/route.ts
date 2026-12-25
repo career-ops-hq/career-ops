@@ -11,7 +11,7 @@ import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { readJsonObject } from "@/lib/json-body";
-import { resolvePipelineOp } from "@/lib/core/pipeline-op.mjs";
+import { newestGeneratedCv, resolvePipelineOp } from "@/lib/core/pipeline-op.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,7 +32,7 @@ function stepsForOp(op: string): Step[] | null {
       // Deterministic ATS structural scan of the MOST RECENT generated CV HTML.
       // The target is resolved server-side (never from the client), so no user
       // input reaches the command line.
-      const html = newestGeneratedCv();
+      const html = newestGeneratedCv(path.join(careerOpsRoot(), "output"));
       if (!html) return null;
       return [{ script: "verify-ats", args: [html], label: "Scanning CV for ATS-friendliness…" }];
     }
@@ -41,29 +41,16 @@ function stepsForOp(op: string): Step[] | null {
   }
 }
 
-/** Absolute path to the newest output/cv-*.html, or null when none exists. */
-function newestGeneratedCv(): string | null {
-  const dir = path.join(careerOpsRoot(), "output");
-  try {
-    const files = fs
-      .readdirSync(dir)
-      .filter((f) => /^cv-.*\.html$/i.test(f))
-      .map((f) => {
-        const full = path.join(dir, f);
-        return { full, mtime: fs.statSync(full).mtimeMs };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
-    return files[0]?.full ?? null;
-  } catch {
-    return null;
-  }
-}
-
 export async function POST(req: Request) {
   const body = await readJsonObject<{ op?: string; kind?: string }>(req);
   if (!body) return json({ error: "bad json" }, 400);
   const op = resolvePipelineOp(body);
-  const steps = stepsForOp(op);
+  let steps: Step[] | null;
+  try {
+    steps = stepsForOp(op);
+  } catch (err) {
+    return json({ error: `Could not read the generated CVs: ${err instanceof Error ? err.message : String(err)}` }, 500);
+  }
   if (!steps) {
     if (op === "cv-ats") {
       return json({ error: "No generated CV found in output/ yet — generate a tailored CV first, then run the ATS scan." }, 400);

@@ -71,3 +71,25 @@ test("inverse: a misspelled action id is rejected and starts no worker", () => {
   assert.equal(result.status, "ignored");
   assert.equal(started.length, 0);
 });
+
+const role = (n) => ({ company: "Acme", role: `Engineer ${n}`, url: `https://example.test/${n}`, done: false });
+
+test("backfillScores scores a posting once when pipeline.md lists it twice", () => {
+  const { ctx, started } = context([role(1), role(1)]);
+  dispatch("backfillScores", {}, ctx).run();
+  assert.equal(started.length, 1);
+});
+
+test("backfillScores skips an error job that is really a review gate", () => {
+  const { ctx } = context([role(1)]);
+  ctx.jobForUrl = () => ({ status: "gated" });
+  assert.equal(dispatch("backfillScores", {}, ctx).status, "ignored");
+});
+
+test("backfillScores rechecks each posting when the confirm is accepted", () => {
+  const { ctx, started } = context([role(1), role(2)]);
+  const result = dispatch("backfillScores", {}, ctx);
+  ctx.jobForUrl = (url) => (url.endsWith("/1") ? { status: "running" } : undefined);
+  result.run();
+  assert.deepEqual(started.map((s) => s.input), [role(2).url]);
+});

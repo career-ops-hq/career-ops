@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Archive, ListChecks, FileCheck2, Zap } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
@@ -35,6 +35,17 @@ export function ActionsPanel() {
   const router = useRouter();
   const [note, setNote] = useState<string>("");
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  // The confirm card keeps its ctx, so the job lookup reads the live list.
+  const jobsRef = useRef(jobs);
+  useEffect(() => {
+    jobsRef.current = jobs;
+  }, [jobs]);
+
+  // Read the pipeline again when a worker finishes, so a scored role drops out.
+  const finished = jobs.filter((j) => j.status !== "running").length;
+  useEffect(() => {
+    refetch();
+  }, [finished, refetch]);
 
   function buildCtx(): ActionCtx {
     return {
@@ -44,7 +55,7 @@ export function ActionsPanel() {
       startJob,
       inbox,
       applications,
-      jobForUrl: (url) => jobs.filter((j) => j.input === url).sort((a, b) => b.startedAt - a.startedAt)[0],
+      jobForUrl: (url) => jobsRef.current.filter((j) => j.kind === "evaluate" && j.input === url).sort((a, b) => b.startedAt - a.startedAt)[0],
       rememberFact: () => {},
       writeStatus: () => {},
       setApplyField: () => false,

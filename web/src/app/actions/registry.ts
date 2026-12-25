@@ -8,6 +8,7 @@
 // side-effects. Resolution of "all the Anthropic ones" happens here, off the
 // client pipeline snapshot — the model never sees or invents URLs.
 
+import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import type { Application, InboxJob } from "@/lib/career-ops";
 import type { Job } from "@/components/jobs/job-store";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
@@ -448,17 +449,14 @@ const ACTIONS: Record<string, ActionDef> = {
   backfillScores: {
     sideEffect: "spend",
     run: (_raw, ctx) => {
-      const pending = ctx.inbox
-        .filter((j) => !j.done)
-        .filter((j) => {
-          const ex = ctx.jobForUrl(j.url);
-          return !ex || ex.status === "error";
-        })
-        .slice(0, BATCH_CAP);
+      const eligible = (j: InboxJob) => evaluationBlock(ctx.jobForUrl(j.url), false) === null;
+      const pending = pendingInbox(ctx.inbox).filter(eligible).slice(0, BATCH_CAP);
       if (pending.length === 0) return { status: "ignored", note: "No pending pipeline roles left to score." };
       const fire = (): DoneInfo => {
-        const batchId = pending.length > 1 ? genBatchId() : undefined;
-        const ids = pending
+        // An evaluation can start while the confirm card is open.
+        const current = pending.filter(eligible);
+        const batchId = current.length > 1 ? genBatchId() : undefined;
+        const ids = current
           .map((j) => ctx.startJob({ title: `Evaluate · ${j.company}`, subtitle: j.role, kind: "evaluate", input: j.url, page: "/pipeline", batchId }))
           .filter((x): x is string => !!x);
         return { jobIds: ids, batchId };
