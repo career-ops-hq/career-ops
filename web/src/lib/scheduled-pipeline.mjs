@@ -84,6 +84,22 @@ function commutePluginEnabled(dataRoot) {
 }
 
 /**
+ * The lane inbox scan.mjs writes: the environment's, else the one in the
+ * data-root .env, which scan.mjs loads and this process does not.
+ */
+export function laneInbox(root, env = process.env) {
+  const own = env.CAREER_OPS_PIPELINE?.trim();
+  if (own || !root) return own || "";
+  try {
+    const line = fs.readFileSync(path.join(root, ".env"), "utf8").match(/^\s*(?:export\s+)?CAREER_OPS_PIPELINE\s*=(.*)$/m)?.[1] ?? "";
+    const value = line.trim();
+    return (value.match(/^(["'])(.*?)\1/)?.[2] ?? value.replace(/\s+#.*$/, "")).trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
  * The commands to run after a successful scan. `optional` steps may fail
  * without failing the run; `scanLock` steps reach job boards and share the
  * scan's cross-user lock.

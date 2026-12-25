@@ -13,9 +13,10 @@ import {
   postScanSteps,
   releaseScanLock,
   runNowTimeoutMs,
+  laneInbox,
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
-import { buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
+import { removeOverlay, buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
 
 const JOB_ID = "3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c";
 
@@ -436,4 +437,21 @@ test("Run now waits for a scan limit longer than the route budget, within the ti
   assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 90 }, codeRoot, undefined, {}), 91 * 60_000);
   assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 30 }, codeRoot, undefined, {}), base);
   assert.equal(runNowTimeoutMs(base, { engine: 'portals' }, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: 'l', CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '40000' }), 2147483647);
+});
+
+test('the lane set in the data-root .env reaches the follow-up steps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-env-'));
+  try {
+    fs.writeFileSync(path.join(dir, '.env'), '# lane\nCAREER_OPS_PIPELINE="data/lane.md"\n');
+    assert.equal(laneInbox(dir, {}), 'data/lane.md');
+    assert.equal(laneInbox(dir, { CAREER_OPS_PIPELINE: 'data/mine.md' }), 'data/mine.md');
+    assert.equal(laneInbox(path.join(dir, 'none'), {}), '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed overlay removal is logged, not thrown", () => {
+  const rm = () => { throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); };
+  assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, () => {}));
 });
