@@ -322,6 +322,7 @@ function normalizeTextForATS(html) {
   // (<title>, <textarea>, <option>, the raw-text elements) or foreign
   // (<svg>, <math>).
   let plainUntil = null;
+  let insideLink = false;
   const text = (t) => (plainUntil ? sanitizeText(t) : keepHyphenatedWordsWhole(sanitizeText(t)));
   // A real tag ends at the first `>` outside a quoted attribute value, so a
   // `title="a > b"` is not split into a tag and a run of "text". A quote
@@ -346,6 +347,7 @@ function normalizeTextForATS(html) {
     if (!plainUntil && tag[1] !== '/' && !tag.endsWith('/>') && /^(?:title|textarea|option|svg|math|xmp|plaintext|noembed|noframes|iframe|noscript)$/.test(name || '')) {
       plainUntil = name;
     }
+    if (name === 'a') insideLink = tag[1] !== '/';
     out += tag;
     i = gt + 1;
   }
@@ -356,6 +358,20 @@ function normalizeTextForATS(html) {
   function sanitizeText(text) {
     if (!text) return text;
     let t = text;
+    // Markdown links, as cv.md writes them ([Acme](https://acme.example)).
+    // Only web and mail addresses: any other target stays as written. The tags
+    // wait behind tokens so no rule below rewrites an address (a dash, or
+    // underscores read as italics), while the label still gets every rule.
+    // Text already inside an <a> keeps only the label, since links can't nest.
+    const linkTags = [];
+    if (!plainUntil) {
+      t = t.replace(/(?<!!)\[([^\[\]\n]+)\]\(((?:https?:\/\/|mailto:)(?:[^\s()<>"]|\([^\s()<>"]*\))+)\)/gi, (_, label, url) => {
+        bump('markdown-link', 1);
+        if (insideLink) return label;
+        linkTags.push(`<a href="${url}">`);
+        return `\u0000LINK${linkTags.length - 1}\u0000${label}\u0000ENDLINK\u0000`;
+      });
+    }
     t = t.replace(/\u2014/g, () => { bump('em-dash', 1); return '-'; });
     t = t.replace(/\u2013/g, () => { bump('en-dash', 1); return '-'; });
     t = t.replace(/[\u201C\u201D\u201E\u201F]/g, () => { bump('smart-double-quote', 1); return '"'; });
@@ -400,6 +416,9 @@ function normalizeTextForATS(html) {
         bump('markdown-italic', 1);
         return `<em>${inner}</em>`;
       });
+    }
+    if (linkTags.length) {
+      t = t.replace(/\u0000LINK(\d+)\u0000/g, (_, n) => linkTags[Number(n)]).replaceAll('\u0000ENDLINK\u0000', '</a>');
     }
     return t;
   }
