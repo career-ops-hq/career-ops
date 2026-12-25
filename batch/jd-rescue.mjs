@@ -242,8 +242,8 @@ Options:
     // that spells out the others (a street address over its city).
     const place = (line) => line.slice('Location: '.length);
     const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
-    // A trailing "+N more" is our own count, not a place the page could show.
-    const shown = (line) => place(line).split('; ').filter((p) => !/^\+\d+ more$/.test(p)).every(has);
+    // A "+N more" tail never matches, so a capped line is kept: the page cannot show it all.
+    const shown = (line) => place(line).split('; ').every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
     const stated = chain.workModel && `Work model: ${chain.workModel}`;

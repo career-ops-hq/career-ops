@@ -73,6 +73,14 @@ check('only the first place keeps its street',
   header({ jobLocation: [street(1), street(2)] }),
   '# Engineer\n**Location:** 1 Long Office Street, City1; City2');
 
+const at = (streetAddress, addressLocality) => ({ address: { streetAddress, addressLocality } });
+check('a blank street does not take the city with it',
+  header({ jobLocation: [at('', 'Berlin'), at(' ', 'Madrid')] }),
+  '# Engineer\n**Location:** Berlin; Madrid');
+check('one city is listed once, whatever its streets',
+  header({ jobLocation: [at('1 Main Street', 'Berlin'), at('1 Main Street', 'Berlin'), at('2 Side Street', 'Berlin')] }),
+  '# Engineer\n**Location:** 1 Main Street, Berlin');
+
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => null });
