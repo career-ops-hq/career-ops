@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
 import { rescueDecision } from '../batch/jd-rescue.mjs';
+import { normalizeSmartRecruitersJob } from '../browser-extract.mjs';
 import { inspectPage } from '../lib/jd-page-fetch.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
@@ -125,6 +126,18 @@ const started = Date.now();
 fromLdJson(`<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Body.',
   jobLocation: [' ', ','].map((c) => ({ address: { streetAddress: `a${c.repeat(200_000)}b`, addressLocality: 'Berlin' } })) })}</script>`);
 check('a very long run of spaces or commas in an address does not stall the parse', Date.now() - started < 2000, true);
+
+const longLabel = await rescueDecision('https://careers.example.com/jobs/1',
+  `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
+  })}</script>`,
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid - 3 days per week in office\n\nBody.', ats: 'x' }) });
+check('a longer work-model label still outranks the remote flag', longLabel.workModel, 'Hybrid - 3 days per week in office');
+
+check('a SmartRecruiters address keeps its entities readable and carries no `;`',
+  normalizeSmartRecruitersJob({ name: 'SE', location: { address: '1 King&#39;s Rd &amp; Co; Floor 2', city: 'London' },
+    jobAd: { sections: { jobDescription: { text: 'Body.' } } } }, 'https://jobs.smartrecruiters.com/a/1').text.split('\n')[0],
+  "Location: 1 King's Rd & Co, Floor 2, London");
 
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,

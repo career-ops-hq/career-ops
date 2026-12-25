@@ -125,7 +125,7 @@ function apiStatedWorkModel(candidate) {
   const header = (candidate?.locationSource ?? '').split('\n\n', 1)[0];
   // Boards word the value themselves ("Hybrid (3 days)", "Télétravail"), so any short one
   // counts; a long one or a sentence is a description that happens to open this way.
-  return /^Work model:[ \t]*([^\s.][^\n.]{0,29})$/m.exec(header)?.[1].trim();
+  return /^Work model:[ \t]*([^\s.][^\n.]{0,59})$/m.exec(header)?.[1].trim();
 }
 
 /**

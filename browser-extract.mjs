@@ -712,7 +712,8 @@ export function normalizeSmartRecruitersJob(json, postingUrl, textCap = JD_TEXT_
   // the region but stops at the city, so the address goes in front of it.
   const place = str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(', ');
   // `;` separates places on a Location line, so one address must not carry it.
-  const where = [str(loc.address).replace(/\s+/g, ' '), place].filter(Boolean).join(', ').replace(/ ?;/g, ',');
+  // Entities are decoded first so that the `;` closing `&#39;` is not taken for one.
+  const where = decodeEntities([str(loc.address), place].filter(Boolean).join(', ')).replace(/\s+/g, ' ').replace(/ ?;/g, ',');
   if (where) meta.push(`Location: ${where}`);
   if (loc.remote === true) meta.push('Work model: Remote');
   else if (loc.hybrid === true) meta.push('Work model: Hybrid');
