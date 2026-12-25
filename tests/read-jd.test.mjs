@@ -50,6 +50,13 @@ function fakeBrowser(sites) {
   let clock = 0;
   let current = {};
   let url = 'about:blank';
+  let onResponse = () => {};
+  const serve = (status, headers = {}) => {
+    const at = url;
+    const response = { status: () => status, url: () => at, headers: () => headers, request: () => ({ isNavigationRequest: () => true }), frame: () => page };
+    onResponse(response);
+    return response;
+  };
   const page = {
     url: () => url,
     goto: async (target) => {
@@ -59,14 +66,18 @@ function fakeBrowser(sites) {
       const key = Object.keys(sites).find((k) => target.includes(k));
       current = sites[key](seen.visits.filter((v) => v.includes(key)).length);
       if (current.landsOn) url = current.landsOn;
-      return { status: () => current.status ?? 200, url: () => url, headers: () => current.headers ?? {} };
+      return serve(current.status ?? 200, current.headers);
     },
     waitForTimeout: async (ms) => { clock += ms; },
+    mainFrame: () => page,
+    on: (_event, fn) => { onResponse = fn; },
+    off: () => { onResponse = () => {}; },
     frames: () => (current.frames ?? []).map((address) => ({ url: () => address })),
     context: fakeCdpContext(async (_fn, request) => { seen.requests.push(request); return { retryAfter: null, cfMitigated: null, ...current.api }; }),
     evaluate: async (fn) => {
       if (String(fn).length < 60) return 1000; // performance.timeOrigin
       if (current.navigatesAt !== undefined && clock >= current.navigatesAt && clock <= 10_000) throw new Error('Execution context was destroyed, most likely because of a navigation');
+      if (current.duringRead) serve(200, current.duringRead);
       const text = (current.at ?? []).filter(([ms]) => ms <= clock).at(-1)?.[1] ?? '';
       return { title: 'Engineer', text, anchors: [], jsonLdDescription: '', jsonLdTitle: '', bodyText: text, pageTitle: current.title ?? 'Engineer', document: { url, status: current.status ?? 200, type: 'navigate', timeOrigin: 1000 } };
     },
@@ -337,6 +348,58 @@ test('a short API description gives way to a fuller page, and is kept when there
   assert.equal(fuller.results[job].method, 'browser:page');
   const none = await inBrowser([job], { acme: () => ({ api: info, at: [[0, 'Menu']] }) });
   assert.equal(none.results[job].method, 'browser:workday');
+});
+
+test('a response that arrives while the page is read does not speak for it', async () => {
+  // Read again and again until it settles, as for a JD that is saved ...
+  const { results } = await inBrowser([A], { alpha: () => ({ at: [[0, JD]], duringRead: { 'cf-mitigated': 'challenge' } }) }, { retries: 0 });
+  assert.equal(results[A].ok, true, JSON.stringify(results[A]));
+  // ... and read once.
+  const { readPostingPage } = await import('../browser-extract.mjs');
+  const { session } = fakeBrowser({ alpha: () => ({ at: [[0, JD]], duringRead: { 'cf-mitigated': 'challenge' } }) });
+  const once = await session.withPage(A, (page) => readPostingPage(page, A));
+  assert.equal(once.failure, undefined, JSON.stringify(once.failure));
+});
+
+test('posting identity: escapes, siblings and expired-page addresses', async () => {
+  const { namesAnotherPosting, opensAnotherPosting } = await import('../browser-extract.mjs');
+  const at = (rest) => `https://jobs.example/${rest}`;
+  for (const [from, to, names, opens] of [
+    ['careers?jobId=%31%32%33%34%35%36', 'careers?jobId=%31%32%33%34%35%36', false, false],
+    ['careers?jobId=%31%32%33%34%35%36', 'careers?jobId=123456&utm_source=x', false, false],
+    ['careers?jobId=%31%32%33%34%35%36', 'careers?jobId=%31%32%33%34%35%37', true, true],
+    ['job/%31%32%33%34%35%36', 'en/job/123456', false, false],
+    ['careers?pid=100001', 'careers?pid=999999', true, true],
+    ['jobs/100001', 'jobs/999999', true, true],
+    ['jobs/100001', 'closedjob', true, false],
+    ['jobs/100001', 'closedjob?utm_id=7654321', true, false],
+  ]) {
+    assert.equal(namesAnotherPosting(at(from), at(to)), names, `${from} -> ${to}`);
+    assert.equal(opensAnotherPosting(at(from), at(to)), opens, `${from} -> ${to}`);
+  }
+});
+
+test('a closed sibling does not close this posting; an expired-page address does', async () => {
+  const go = async (landsOn) => (await inBrowser([A], { alpha: () => ({ landsOn, at: [[0, 'This job is no longer available']] }) }, { retries: 0 })).results[A].code;
+  assert.equal(await go('https://careers.alpha.example/jobs/999999'), 'moved');
+  assert.equal(await go('https://careers.alpha.example/closedjob'), 'closed');
+});
+
+test('a blocked page is reported instead of saving the short API description', async () => {
+  const job = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-100001';
+  const text = `<p>${'Build and run the billing platform with our team in Pune. '.repeat(5)}</p>`;
+  const info = { status: 200, ok: true, body: JSON.stringify({ jobPostingInfo: { title: 'Engineer', jobDescription: text } }) };
+  const read = async (page) => (await inBrowser([job], { acme: (visit) => ({ api: info, ...(visit > 1 ? page : {}) }) }, { retries: 0 })).results[job];
+  assert.equal((await read({ status: 403, headers: { 'cf-mitigated': 'challenge' }, at: [[0, 'Hold on']] })).code, 'bot_challenge');
+  assert.equal((await read({ landsOn: 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Other_R-999999', at: [[0, JD]] })).code, 'moved');
+  assert.equal((await read({ status: 500, at: [[0, 'Oops']] })).ok, true, 'another failure keeps it');
+  const url = 'https://job-boards.greenhouse.io/acme/jobs/1234567';
+  for (const status of [403, 200]) {
+    stubFetch({ 'boards-api.greenhouse.io': () => new Response(JSON.stringify({ id: 1234567, title: 'Engineer', content: text, location: { name: 'Pune' } }), { status: 200 }), 'job-boards.greenhouse.io': () => html(posting(JD), status, { 'cf-mitigated': 'challenge' }) });
+    const plain = await readJdPlain(url);
+    assert.equal(plain.code, 'bot_challenge', `HTTP ${status}`);
+    assert.equal(worthBrowser(plain), true);
+  }
 });
 
 test('a 429 page whose body is a CAPTCHA is not retried', async () => {

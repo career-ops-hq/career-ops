@@ -1516,7 +1516,23 @@ export function namesAnotherPosting(fromUrl, toUrl) {
   if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
   const from = new URL(fromUrl);
   const to = new URL(toUrl);
-  if (postingIdsGone(from, to)) return true;
+  return postingIdsGone(from, to) || postingParamChanged(from, to);
+}
+
+/**
+ * Whether `toUrl` is a posting of its own, and not the one `fromUrl` names. An
+ * expired-page address (/closedjob) names none, so its closure still counts for
+ * `fromUrl`; a closed sibling's does not. Pure — exported for tests.
+ */
+export function opensAnotherPosting(fromUrl, toUrl) {
+  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
+  const from = new URL(fromUrl);
+  const to = new URL(toUrl);
+  return postingParamChanged(from, to) || (postingIdsGone(from, to) && postingIds(to).length > 0);
+}
+
+/** Whether a parameter that names the posting has another value. @param {URL} from @param {URL} to */
+function postingParamChanged(from, to) {
   const landed = new Map([...to.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
   return [...from.searchParams].some(([key, value]) => {
     const now = landed.get(key.toLowerCase());
@@ -1524,13 +1540,26 @@ export function namesAnotherPosting(fromUrl, toUrl) {
   });
 }
 
+/**
+ * A URL's path and query, decoded, without tracking parameters. Not the host or
+ * port, which can carry a digit run too.
+ * @param {URL} url
+ */
+function postingAddress(url) {
+  let path = url.pathname;
+  try { path = decodeURIComponent(path); } catch { /* a stray %: as written */ }
+  const query = [...url.searchParams].filter(([key]) => !TRACKING_PARAM_RE.test(key)).map((pair) => pair.join('='));
+  return `${path}?${query.join('&')}`.toLowerCase();
+}
+
+/** @param {URL} url @returns {string[]} */
+const postingIds = (url) => postingAddress(url).match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
+
 /** Whether `from` has id-shaped tokens and `to` has none of them. @param {URL} from @param {URL} to */
 function postingIdsGone(from, to) {
-  // Path and query only: a port or a hostname can carry a digit run too.
-  const query = new URLSearchParams([...from.searchParams].filter(([key]) => !TRACKING_PARAM_RE.test(key)));
-  const ids = `${from.pathname}?${query}`.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
-  const landed = `${to.pathname}${to.search}`.toLowerCase();
-  return ids.length > 0 && ids.every((id) => !landed.includes(id.toLowerCase()));
+  const ids = postingIds(from);
+  const landed = postingAddress(to);
+  return ids.length > 0 && ids.every((id) => !landed.includes(id));
 }
 
 /**
@@ -1830,6 +1859,16 @@ async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled 
 
 /** loadAndRead(), with the main-frame responses collected so far in `served`. */
 async function loadAndReadServed(page, url, served, timeout, unsettled) {
+  // Only a response that came before the first read of a document can be that
+  // document: by its time origin, how many had come by then.
+  /** @type {Map<number | undefined, number>} */ const servedBefore = new Map();
+  const readNow = async () => {
+    const before = served.length;
+    const dom = await readDom(page);
+    const origin = dom.document?.timeOrigin;
+    if (!servedBefore.has(origin)) servedBefore.set(origin, before);
+    return dom;
+  };
   const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
   // The posting's page: the response goto() returned, after any server
   // redirects. Not page.url(): a script that redirects before
@@ -1857,7 +1896,7 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   if (failure) return { failure };
   let raw;
   try {
-    raw = await readDom(page);
+    raw = await readNow();
   } catch (err) {
     // The page navigated mid-read. Read the page it landed on, once; a second
     // navigation fails as a navigation_error, as before. evaluate() waits for
@@ -1867,7 +1906,7 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
     finalUrl = page.url();
     failure = cannotRead(finalUrl);
     if (failure) return { failure };
-    raw = await readDom(page);
+    raw = await readNow();
   }
   let stableMs = 0;
   let interrupted = false;
@@ -1877,7 +1916,7 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
     failure = cannotRead(nextUrl);
     if (failure) return { failure };
     try {
-      const next = await readDom(page);
+      const next = await readNow();
       const same = next.text === raw.text && next.jsonLdDescription === raw.jsonLdDescription;
       stableMs = same ? stableMs + RENDER_POLL_MS : 0;
       [raw, finalUrl] = [next, nextUrl];
@@ -1896,7 +1935,7 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
     finalUrl = page.url();
     failure = cannotRead(finalUrl);
     if (failure) return { failure };
-    raw = await readDom(page);
+    raw = await readNow();
   }
   // The document read, as it reports itself (readDom). It is another
   // document than the posting's when the page replaced itself: its URL
@@ -1915,9 +1954,9 @@ async function loadAndReadServed(page, url, served, timeout, unsettled) {
   const loadedAnotherDocument = Boolean(readDocument?.url)
     && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded || readDocument.type === 'reload');
   // The last response for the document read: a challenge the browser passed is
-  // followed by the real page under the same URL. Its status must match, so a
-  // reload that answers during the read does not speak for the text read.
-  const own = readDocument?.url ? served.findLast((res) => res.status() === documentStatus && sameDocumentUrl(res.url(), readDocument.url)) : null;
+  // followed by the real page under the same URL. A reload that answers while
+  // the page is being read does not speak for the text read.
+  const own = readDocument?.url ? served.slice(0, servedBefore.get(readDocument.timeOrigin)).findLast((res) => res.status() === documentStatus && sameDocumentUrl(res.url(), readDocument.url)) : null;
   const mitigated = (own ?? (loadedAnotherDocument ? null : response))?.headers?.()['cf-mitigated'] ?? '';
   return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
 }
@@ -1996,7 +2035,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   if (failure?.code === 'empty_text' && documentStatus >= 400) {
     return { failure: { error: `HTTP ${documentStatus} instead of the posting`, code: 'http_error', status: documentStatus, url: finalUrl } };
   }
-  return failure ? { failure } : { result, documentUrl, documentStatus };
+  return failure ? { failure, documentUrl } : { result, documentUrl, documentStatus };
 }
 
 async function main() {
