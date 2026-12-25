@@ -198,6 +198,16 @@ test('a base holding more than one figure throws, even where parseAmount reads o
   }
 });
 
+test('a single-figure base in a grouping or digit form parseAmount reads stays one figure', () => {
+  // A modifier-letter apostrophe as Swiss grouping, and full-width digits.
+  for (const [base, n] of [['CHF 120\u02bc000', 120000], ['年薪 ６０ 万', 600000]]) {
+    assert.equal(resolvePackageConstants({ current: { base } }).current.base, n, base);
+  }
+  for (const base of ['月薪 １０k·１２薪', '$１４０K-$１４０K']) {
+    assert.throws(() => resolvePackageConstants({ current: { base } }), /compensation\.current\.base value/, base);
+  }
+});
+
 test('the CLI compares against a current package written as money and percent strings', () => {
   const profile = ['compensation:', '  current:', '    base: "$140,000"', '    bonus_pct: "10%"', ''].join('\n');
   withProfile(profile, (root) => {
