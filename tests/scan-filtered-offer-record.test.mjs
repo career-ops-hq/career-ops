@@ -38,7 +38,14 @@ check(row(record) === row({ ...job, source: 'fixture-api' }), 'the scan-history 
 const { description, ...bare } = job;
 check(row(filteredOfferRecord(bare, 'fixture-api')) === row({ ...bare, source: 'fixture-api' }), 'a job with no description gives the same row too');
 
-// The scan loop itself: no filter bucket may take the whole job again.
+// The scan loop itself: no filter bucket may take the whole job again. This
+// matches any `*FilteredOffers` list, so a bucket added later is covered too,
+// and a call wrapped across lines is still read.
 const source = readFileSync(join(ROOT, 'scan.mjs'), 'utf-8');
-const pushes = source.match(/\b(?:title|location|age)FilteredOffers\.push\(.*/g) || [];
-check(pushes.length > 0 && pushes.every((line) => line.includes('.push(filteredOfferRecord(')), 'every filter bucket stores the slim record');
+const slimPushes = (text) => {
+  const pushes = text.match(/\b\w*FilteredOffers\s*\.push\(\s*[\w{]*/g) || [];
+  return pushes.length > 0 && pushes.every((call) => /\(\s*filteredOfferRecord$/.test(call));
+};
+check(slimPushes(source), 'every filter bucket stores the slim record');
+check(!slimPushes(`${source}\nsalaryFilteredOffers.push({ ...job, source });`), 'a new filter bucket that stores the whole job is caught');
+check(!slimPushes(`${source}\ntitleFilteredOffers\n  .push({ ...job, source });`), 'a wrapped call that stores the whole job is caught');
