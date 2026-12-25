@@ -300,6 +300,17 @@ test('two labelled links on one line each keep their own label', () => {
   assert.deepEqual(offers.map((offer) => offer.title), ['Analyst', 'Engineer']);
 });
 
+test('a logo link and a title link for one posting on the same line give both company and title', () => {
+  const text = [
+    '[Acme]<https://www.linkedin.com/comm/jobs/view/4000000014/?t=x> Engineer<https://www.linkedin.com/comm/jobs/view/4000000014/?t=y>',
+    'Acme · Berlin, Germany',
+  ].join('\n');
+  const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
+  assert.equal(offer.title, 'Engineer');
+  assert.equal(offer.company, 'Acme');
+  assert.equal(offer.location, 'Berlin, Germany');
+});
+
 test('a place above a labelled link is kept when no place follows it', () => {
   const text = ['Remote', '', 'Engineer<https://www.linkedin.com/comm/jobs/view/4000000013/?t=x>'].join('\n');
   const [offer] = linkedInOffers(linkedInJobsFromText(text), text);
