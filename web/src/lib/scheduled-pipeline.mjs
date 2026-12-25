@@ -166,7 +166,7 @@ export function postScanSteps(job, codeRoot) {
     // Some failed offers fail the run, but the scored ones still get the later steps.
     steps.push({ name: "scoring", command: "bash", args, optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
     // A default run skips rows paused by a spend or session limit.
-    if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: true, scanLock: false });
+    if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
   }
   if (pipeline.archivePostings) {
     steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false });

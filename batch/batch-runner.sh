@@ -3313,10 +3313,15 @@ main() {
   if [[ "$FAIL_ON_ERROR" == "true" ]]; then
     # completed_at keeps out a failure an earlier run left on a row this run
     # never reached.
-    local run_id failed_now=0
+    local run_id failed_now=0 record
+    # A status whose state write failed is only in a recovery record.
+    local -a status_files=("$STATE_FILE")
+    for record in "$RECOVERY_DIR"/rec-*; do
+      [[ -f "$record" ]] && status_files+=("$record")
+    done
     for run_id in "${pending_ids[@]}"; do
       if awk -F'\t' -v id="$run_id" -v since="$BATCH_STARTED_AT" \
-        '$1 == id && $3 == "failed" && $5 >= since { found = 1 } END { exit !found }' "$STATE_FILE"; then
+        '$1 == id && $3 == "failed" && $5 >= since { found = 1 } END { exit !found }' "${status_files[@]}"; then
         failed_now=$((failed_now + 1))
       fi
     done
