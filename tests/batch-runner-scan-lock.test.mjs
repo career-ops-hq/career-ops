@@ -10,6 +10,10 @@ console.log('\nBatch: shared scan lock around posting requests');
 
 const src = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const helpers = src.match(/^board_lock_acquire\(\) \{[\s\S]*?^board_lock_release\(\) \{[\s\S]*?\n\}\n/m)?.[0] ?? '';
+const fn = (name) => src.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm'))?.[0] ?? '';
+// The trap the runner sets for an offer, with what it calls.
+const stop = `${fn('end_processes')}${fn('remove_offer_files')}${fn('stop_offer')}OFFER_TEMP_FILES=()\n`;
+const offerTrap = fn('process_offer').match(/^  trap stop_offer .*$/m)?.[0] ?? '';
 const check = (name, ok, detail = '') => (ok ? pass(name) : fail(`${name} ${detail}`));
 
 // The requests sit between the two calls, in this order.
@@ -26,6 +30,7 @@ if (spawnSync(bash, ['-c', 'command -v flock']).status === 0) {
   const sh = (body, env = {}) => spawnSync(bash, ['-c', `set -euo pipefail\n${helpers}\n${body}`], {
     env: { ...process.env, LOCK: lock, MARK: mark, CAREER_OPS_SCAN_LOCK_FILE: lock, CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '', ...env },
     timeout: 30_000,
+    killSignal: 'SIGKILL', // the offer trap ignores TERM
   }).status;
   // Another open of the file stands for another process.
   const holder = 'exec 7>>"$LOCK"; flock 7\n';
@@ -40,8 +45,8 @@ if (spawnSync(bash, ['-c', 'command -v flock']).status === 0) {
     check('a waiter gets the lock once the holder lets go',
       sh(`${holder}{ sleep 2; flock -u 7; } &\nboard_lock_acquire 7>&-; ! flock -n "$LOCK" true`) === 0);
     // A step timeout sends TERM to the runner's shell while it waits.
-    const stopped = sh(`${holder}( sleep 2; kill -TERM $$ ) 7>&- &\ntrap 'exit 143' TERM\nboard_lock_acquire 7>&-; touch "$MARK"`);
-    check('a stop during the wait sends no request', stopped === 143 && !existsSync(mark), `status ${stopped}`);
+    const stopped = sh(`${holder}( sleep 2; kill -TERM $$ ) 7>&- &\n${stop}${offerTrap}\nboard_lock_acquire 7>&-; touch "$MARK"`);
+    check('a stop during the wait sends no request', offerTrap !== '' && stopped === 130 && !existsSync(mark), `status ${stopped}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
