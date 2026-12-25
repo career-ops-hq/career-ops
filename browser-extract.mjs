@@ -609,8 +609,19 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   if (!body) return null;
 
   const meta = [];
-  if (str(json?.categories?.location)) meta.push(`Location: ${str(json.categories.location)}`);
+  // `location` holds one city, and can be empty; every city of a multi-location
+  // req is in `allLocations`, which repeats the primary.
+  const all = Array.isArray(json?.categories?.allLocations) ? json.categories.allLocations : [];
+  const places = new Map();
+  for (const place of [json?.categories?.location, ...all].map(str)) {
+    if (place && !places.has(place.toLowerCase())) places.set(place.toLowerCase(), place);
+  }
+  const [primary, ...extra] = places.values();
+  if (primary) meta.push(`Location: ${primary}`);
+  if (extra.length) meta.push(`Additional locations: ${extra.join(' | ')}`);
   if (str(json?.categories?.team)) meta.push(`Team: ${str(json.categories.team)}`);
+  const workplaceType = str(json.workplaceType);
+  if (workplaceType && workplaceType.toLowerCase() !== 'unspecified') meta.push(`Work model: ${workplaceType}`);
 
   return {
     url: postingUrl,

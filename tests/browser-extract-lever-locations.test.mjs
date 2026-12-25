@@ -1,0 +1,27 @@
+/**
+ * A Lever JD keeps every location and the work model (normalizeLeverJob).
+ */
+import { pass, fail } from './helpers.mjs';
+import { normalizeLeverJob } from '../browser-extract.mjs';
+
+const URL = 'https://jobs.lever.co/acme/11111111-2222-3333-4444-555555555555';
+const jd = (categories, workplaceType) =>
+  normalizeLeverJob({ text: 'SE', descriptionPlain: 'Body.', categories, workplaceType }, URL).text;
+
+function check(name, got, want) {
+  if (got === want) pass(name);
+  else fail(`${name}: ${JSON.stringify(got)} !== ${JSON.stringify(want)}`);
+}
+
+check('normalizeLeverJob lists the other locations once each, and the work model',
+  jd({ location: 'Atlanta, GA', team: 'Sales', allLocations: ['atlanta, ga', 'Arlington, TX', ' Boston, MA ', 'Arlington, TX', '', 7] }, 'remote'),
+  'Location: Atlanta, GA\nAdditional locations: Arlington, TX | Boston, MA\nTeam: Sales\nWork model: remote\n\nBody.');
+check('normalizeLeverJob reports a hybrid role',
+  jd({ location: 'London', allLocations: ['London'] }, 'hybrid'),
+  'Location: London\nWork model: hybrid\n\nBody.');
+check('normalizeLeverJob leaves out an unspecified work model',
+  jd({ location: 'London' }, 'unspecified'),
+  'Location: London\n\nBody.');
+check('normalizeLeverJob takes Location from allLocations when the primary is empty',
+  jd({ location: '', allLocations: ['Berlin', 'Madrid'] }),
+  'Location: Berlin\nAdditional locations: Madrid\n\nBody.');
