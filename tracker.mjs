@@ -374,6 +374,7 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
   // A posted summary skips compFromReport, so clear a stored period its text does not state.
   if (fields?.comp_period != null && text && parseCompText(text)?.periodUnstated) fields = { ...fields, comp_period: null };
   let statedPeriod;
+  let posted;
   // The scorer writes advertised_comp but not always comp_source: read the
   // posted figure with the report parser. Market figures never become pay.
   if (md && !(fields && isPosted(fields.comp_source))) {
@@ -383,11 +384,12 @@ export function payForReport(reportCell, { profile, mdPath = resolveTrackerPath(
       text = text || found.evidence?.[0] || '';
       // The evidence can be a whole line; keep the period of the range the parser chose.
       statedPeriod = found.statedPeriod ?? null;
+      posted = found.posted;
     }
   }
   const target = profile ?? { currency: 'USD', fxRates: {} };
   const salary = normalizeSalary(fields, { currency: target.currency, fxRates: target.fxRates, text });
-  const pay = (fields && payRecord(fields, { text, statedPeriod, derivedOn: localToday() })) || NO_PAY;
+  const pay = (fields && payRecord(fields, { text, statedPeriod, posted, derivedOn: localToday() })) || NO_PAY;
   return [
     ...COMP_FIELDS.map((k) => (fields ? fields[k] : null)),
     salary ? salary.min : null,
