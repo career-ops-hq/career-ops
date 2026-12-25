@@ -48,6 +48,7 @@ import { withJdArchiveSection } from './lib/jd-archive-section.mjs';
 import { writeEvaluationArtifactPair } from './persist-evaluation-report.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
+import { QuotaExhaustedError, withLlmRetry } from './lib/llm-failure.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 
@@ -399,38 +400,38 @@ usageTracker.recordZeroToken('pdf payload');
 
 // `integrity` is guardPosting()'s Block G input. It goes ahead of the untrusted
 // markers: inside them, a posting could forge its own integrity block.
-export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker, integrity = '') {
-  if (typeof retries !== 'number' || isNaN(retries) || retries < 1) retries = 1;
-  let attempt = 0;
-  let delay = 5000;
-  while (attempt < retries) {
-    try {
-      // Privacy gate. `assertGoogleRequestAllowed` builds the body from the same
-      // system + user parts passed to the SDK, so gate and call cannot drift.
-      // Checked inside the retry loop so a protected value aborts rather than
-      // being retried, and the ambient interceptor backstops the SDK's fetch.
-      const userTurn = `${integrity}${untrustedInput(jdText)}`;
-      assertGoogleRequestAllowed({
-        systemInstruction: systemPromptTemplate,
-        turns: [userTurn],
-      });
-      const result = await generate([
-        { text: systemPromptTemplate },
-        { text: userTurn },
-      ]);
-      tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
-      return result.response.text();
-    } catch (err) {
-      attempt++;
-      console.error(`⚠️ API Error (attempt ${attempt}/${retries}): ${err.message}`);
-      const status = err?.status ?? err?.response?.status;
-      const retryable = status === 429 || status === 503;
-      if (attempt >= retries || !retryable) throw err;
-      console.log(`⏳ Waiting ${delay/1000}s before retry...`);
-      await new Promise(r => setTimeout(r, delay));
-      delay *= 2; // Exponential backoff
-    }
-  }
+// `retryOptions` is for tests (inject `sleep`); production callers omit it.
+export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker, integrity = '', retryOptions = {}) {
+  // Failures are classified before any retry (lib/llm-failure.mjs): per-minute
+  // 429s, 5xx and network errors wait and retry, honouring Gemini's RetryInfo
+  // hint; a per-DAY quota throws QuotaExhaustedError at once so the batch can
+  // stop; anything else (bad key, the privacy gate) fails on the first attempt.
+  return withLlmRetry(async () => {
+    // Privacy gate. `assertGoogleRequestAllowed` builds the body from the same
+    // system + user parts passed to the SDK, so gate and call cannot drift.
+    // Checked inside the retry loop so a protected value aborts rather than
+    // being retried, and the ambient interceptor backstops the SDK's fetch.
+    const userTurn = `${integrity}${untrustedInput(jdText)}`;
+    assertGoogleRequestAllowed({
+      systemInstruction: systemPromptTemplate,
+      turns: [userTurn],
+    });
+    const result = await generate([
+      { text: systemPromptTemplate },
+      { text: userTurn },
+    ]);
+    tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
+    return result.response.text();
+  }, {
+    attempts: typeof retries === 'number' && retries >= 1 ? retries : 1,
+    baseMs: 5000,
+    capMs: 60_000,
+    onRetry: ({ attempt, delayMs, failure, error }) => {
+      console.error(`⚠️ API Error (attempt ${attempt}/${retries}, ${failure.reason}): ${error?.message ?? error}`);
+      console.log(`⏳ Waiting ${(delayMs / 1000).toFixed(1)}s before retry...`);
+    },
+    ...retryOptions,
+  });
 }
 
 async function verifyPostingLiveness(browser, url) {
@@ -568,8 +569,13 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
     return { line: newLine, processed: true };
 
   } catch (err) {
+    // Leave the line unchecked either way, so the next run picks it up.
+    if (err instanceof QuotaExhaustedError) {
+      console.error(`⛔ Daily Gemini quota used up at ${url}; it stays pending for the next run.`);
+      return { line, processed: false, outcome: 'quota-exhausted' };
+    }
     console.error(`❌ Failed processing ${url}: ${err.message}`);
-    return { line, processed: false }; // Leave unchecked
+    return { line, processed: false, outcome: 'failed', reason: err.message };
   }
 }
 
@@ -609,6 +615,34 @@ export async function finishPipelineBatch(pipelinePath, originals, results) {
   });
 }
 
+/** Exit status when the daily quota stopped the run (sysexits EX_TEMPFAIL). */
+export const EXIT_QUOTA = 75;
+
+/**
+ * Counts for the end-of-run summary, and the exit status they imply. Before,
+ * the run exited 0 whatever happened to the offers, so a scheduler could not
+ * tell a run that evaluated 15 offers from one where every call failed.
+ *   0           every started offer was evaluated, closed, or left for a re-check
+ *   EXIT_QUOTA  the daily quota stopped the run; the rest stays pending
+ *   1           at least one offer failed for another reason
+ *
+ * @param {Map<number, {processed: boolean, outcome?: string}>} results
+ * @param {number} pendingCount offers selected for this run
+ */
+export function summarizeBatch(results, pendingCount) {
+  const counts = { evaluated: 0, closed: 0, failed: 0, recheck: 0, quotaHit: false };
+  for (const res of results.values()) {
+    if (res.outcome === 'dead-posting') counts.closed++;
+    else if (res.processed) counts.evaluated++;
+    else if (res.outcome === 'quota-exhausted') counts.quotaHit = true;
+    else if (res.outcome === 'unconfirmed-dead-posting') counts.recheck++;
+    else counts.failed++;
+  }
+  const notStarted = pendingCount - results.size;
+  const exitCode = counts.failed > 0 ? 1 : counts.quotaHit ? EXIT_QUOTA : 0;
+  return { ...counts, notStarted, exitCode };
+}
+
 async function main() {
   const { limit: limitCount, concurrency: CONCURRENCY, model } = parseBatchArgs(process.argv.slice(2));
   let evalMode;
@@ -638,21 +672,20 @@ async function main() {
     { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
   ));
   
-  const { results, failures } = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
+  const failures = new Map();
+  const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
     return processOffer(browser, pipelineLines[lineIdx], runIdx);
-  });
+  }, failures);
 
   await browser.close();
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
-
   // Rewrite pipeline.md inline
   await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
 
-  const summary = summarizeBatch(results, failures, pendingIndices.length);
-  console.log(`\n${summary.line}`);
-  // Non-zero when an offer failed: the status is the only thing a wrapper, a
-  // cron entry or the shell batch runner reads, and a failed offer is still
-  // pending rather than done.
+  const summary = summarizeRun(results, failures, pendingIndices.length);
+  console.log(`\n📋 Evaluated ${summary.evaluated}, closed ${summary.closed}, failed ${summary.failed}, ` +
+    `left for re-check ${summary.recheck}, not started ${summary.notStarted}` +
+    (summary.quotaHit ? ' (daily quota reached; the rest stays pending)' : ''));
   process.exitCode = summary.exitCode;
 
   console.log('Merging tracker additions...');
@@ -679,25 +712,31 @@ if (isMainModule(import.meta.url)) {
  * results, so a run where nothing was evaluated looked exactly like a clean
  * one. Both ways an offer can fail are now recorded in `failures`: a rejected
  * processor, and a result the processor itself declined to mark processed.
+ * Those land in the caller's `failures` map, so the return value stays the
+ * results map every caller already reads.
  *
  * @param {number[]} pendingIndices - Line numbers of the pending offers.
  * @param {number} concurrency - How many offers may run at once.
  * @param {(lineIdx: number, runIdx: number) => Promise<{line: string, processed: boolean}>} processorFn
- * @returns {Promise<{results: Map<number, {line: string, processed: boolean}>, failures: Map<number, Error>}>}
+ * @param {Map<number, Error>} [failures] - Collects the offers that did not complete.
+ * @returns {Promise<Map<number, {line: string, processed: boolean}>>}
  */
-export async function processPipelineBatch(pendingIndices, concurrency, processorFn) {
+// Once one offer reports the daily quota used up, no further offer is
+// started: each would spend its retries on requests that cannot succeed today.
+// Offers already running finish; offers never started stay pending.
+export async function processPipelineBatch(pendingIndices, concurrency, processorFn, failures = new Map()) {
   let active = 0;
   let index = 0;
+  let stopped = false;
   const results = new Map();
-  const failures = new Map();
 
   await new Promise((resolve) => {
     function next() {
-      if (index >= pendingIndices.length && active === 0) {
+      if ((stopped || index >= pendingIndices.length) && active === 0) {
         resolve();
         return;
       }
-      while (active < concurrency && index < pendingIndices.length) {
+      while (!stopped && active < concurrency && index < pendingIndices.length) {
         active++;
         const currentIndex = index++;
         const lineIdx = pendingIndices[currentIndex];
@@ -705,6 +744,7 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
         processorFn(lineIdx, currentIndex + 1)
           .then(res => {
             results.set(lineIdx, res);
+            if (res?.outcome === 'quota-exhausted') stopped = true;
             if (!res?.processed) {
               failures.set(lineIdx, new Error('the evaluator did not process this offer'));
             }
@@ -721,33 +761,31 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
     next();
   });
 
-  return { results, failures };
+  return results;
 }
 
 /**
- * The run's closing line and the exit status it earns.
+ * Main's summary with the rejected offers folded in.
  *
- * The batch used to announce a completed run and exit 0 however many offers
- * failed, so a wrapper or a cron entry reading the status was told the batch
- * succeeded when none of it did. The status follows the count now, and the
- * failures are named as left pending, which is what they are: their pipeline
- * lines stay unchecked for the next run.
+ * summarizeBatch reads the results map, and a processor that rejected never
+ * lands there: the offer looks like one the run never started, so failed stays
+ * 0 and the status says the batch was fine even when every call threw (#9948).
+ * A rejection is a failed offer, and it is the count the exit status follows.
  *
- * @param {Map<number, {processed: boolean}>} results - Per-offer results.
- * @param {Map<number, Error>} failures - Offers that did not complete.
+ * @param {Map<number, {processed: boolean, outcome?: string}>} results - Per-offer results.
+ * @param {Map<number, Error>} failures - Offers whose processor rejected.
  * @param {number} total - Pending offers the run started with.
- * @returns {{evaluated: number, failed: number, exitCode: number, line: string}}
+ * @returns {{evaluated: number, closed: number, failed: number, recheck: number, quotaHit: boolean, notStarted: number, exitCode: number}}
  */
-export function summarizeBatch(results, failures, total) {
-  const failed = failures instanceof Map ? failures.size : 0;
-  const evaluated = Math.max(0, (Number.isInteger(total) ? total : results.size) - failed);
-  if (failed === 0) {
-    return { evaluated, failed, exitCode: 0, line: `🎉 Batch complete: ${evaluated} of ${total} pending offers evaluated.` };
-  }
+export function summarizeRun(results, failures, total) {
+  const base = summarizeBatch(results, total);
+  const rejected = failures instanceof Map ? failures.size : 0;
+  if (rejected === 0) return base;
+  const failed = base.failed + rejected;
   return {
-    evaluated,
+    ...base,
     failed,
+    notStarted: Math.max(0, base.notStarted - rejected),
     exitCode: 1,
-    line: `Batch finished with failures: ${evaluated} of ${total} pending offers evaluated, ${failed} failed and left pending in pipeline.md.`,
   };
 }
