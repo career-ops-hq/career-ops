@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyAtsComp, backfillReports } from '../backfill-comp.mjs';
@@ -81,4 +81,22 @@ test('an ATS figure never replaces pay the report text states', () => {
     assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'kept');
     assert.equal(readFileSync(path, 'utf8'), POSTED);
   });
+});
+
+test('--apply keeps a private report private', { skip: process.platform === 'win32' }, () => {
+  const umask = process.umask(0o022);
+  try {
+    withDir((dir) => {
+      const posted = join(dir, '001-northwind.md');
+      writeFileSync(posted, POSTED, { mode: 0o600 });
+      backfillReports(dir, { apply: true });
+      assert.equal(statSync(posted).mode & 0o777, 0o600);
+      const path = join(dir, '003-contoso.md');
+      writeFileSync(path, report(['company: Contoso Staffing', 'role: Analyst', 'comp_source: none']), { mode: 0o600 });
+      assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'written');
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    });
+  } finally {
+    process.umask(umask);
+  }
 });

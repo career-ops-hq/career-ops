@@ -25,7 +25,7 @@
  * new fields.
  */
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
@@ -58,7 +58,7 @@ export function backfillReports(dir, { apply = false } = {}) {
       } else if (next !== md && !apply) {
         counts.would_change++;
       } else if (apply && next !== md) {
-        writeFileAtomic(path, next);
+        writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
         counts.written++;
         if (r.relabel) counts.relabelled = (counts.relabelled ?? 0) + 1;
       }
@@ -82,7 +82,7 @@ export function applyAtsComp(path, atsText, { apply = false } = {}) {
   if (own.status === 'ambiguous' || isPosted(own.fields?.comp_source)) return { status: 'kept', fields: null };
   const next = writeCompFields(md, fields);
   if (next === null) return { status: 'no_machine_summary', fields };
-  if (apply && next !== md) writeFileAtomic(path, next);
+  if (apply && next !== md) writeFileAtomic(path, next, { mode: statSync(path).mode & 0o777 });
   return { status: apply ? 'written' : 'would_write', fields };
 }
 
