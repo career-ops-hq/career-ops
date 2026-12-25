@@ -50,3 +50,52 @@ tracked_companies:
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+// The employer's location rejection also binds a search hit on the same URL,
+// which carries its own, passing location.
+if (process.platform !== 'win32') {
+  const dir = mkdtempSync(join(tmpdir(), 'scan-search-veto-'));
+  try {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n');
+    const portals = join(dir, 'portals.yml');
+    writeFileSync(portals, `title_filter:
+  positive:
+    - "Platform"
+location_filter:
+  allow:
+    - "Remote"
+search_queries:
+  - name: Lever Platform
+    query: 'site:jobs.lever.co "Platform"'
+    enabled: true
+tracked_companies:
+  - name: Acme Co
+    careers_url: https://acme.example/careers
+    parser:
+      command: node
+      script: tests/fixtures/slow-native-employer.mjs
+`);
+    const childEnv = { ...process.env };
+    for (const k of Object.keys(childEnv)) if (k.toUpperCase().startsWith('CAREER_OPS_')) delete childEnv[k];
+    execFileSync(NODE, [join(ROOT, 'scan.mjs'), '--search-queries'], {
+      cwd: dir,
+      env: { ...childEnv, CAREER_OPS_ROOT: dir, CAREER_OPS_PORTALS: portals, CO_TEST_NATIVE_LOCATION: 'Berlin, Germany',
+        CAREER_OPS_CLAUDE_BIN: join(ROOT, 'tests', 'fixtures', 'fake-claude-websearch.mjs') },
+      encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const queued = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf-8').split('\n')
+      .filter((l) => l.startsWith('- [ ] ')).map((l) => l.split(' ')[3]);
+    if (!queued.some((url) => url === 'https://jobs.lever.co/acmeco/platform-director-fixture')) pass('a posting the employer location rejected stays rejected when a search hit repeats it');
+    else fail(`a posting the employer location rejected did not stay rejected when a search hit repeated it: ${JSON.stringify(queued)}`);
+    if (queued.some((url) => url === 'https://careers.other.example/jobs/platform-fixture')) pass('a search hit with no employer rejection is still queued');
+    else fail(`the unvetoed search hit is missing: ${JSON.stringify(queued)}`);
+    const aggregator = queued.find((url) => /\/\/www\.(linkedin|indeed|glassdoor)\.com\//.test(url));
+    if (aggregator) fail(`an aggregator search hit must be rejected, not queued: ${aggregator}`);
+    else pass('a LinkedIn, Indeed, or Glassdoor search hit is rejected while the employer-site hit stays');
+  } catch (err) {
+    fail(`e2e scan run failed: ${err.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

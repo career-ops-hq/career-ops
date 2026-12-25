@@ -57,6 +57,19 @@ if (!existsSync(join(ROOT, 'web', 'src'))) {
       null,
     ],
   });
+  {
+    const skipUrl = (url) => /^https:\/\/([a-z]+\.)*board\.example(\/|$)/.test(url);
+    const only = (query) => m.searchesOnlySkippedSites(query, skipUrl);
+    check(only('site:board.example/jobs "Engineer"') && only('(site:www.board.example OR site:board.example) x'), 'a query limited to skipped sites is recognised');
+    check(!only('site:board.example OR site:jobs.lever.co x') && !only('"Engineer" remote -site:board.example') && !only('website:board.example'),
+      'a query that can reach another site is not');
+    check(!only('site:board.example OR "Platform Engineer"') && !only('(site:board.example | "Engineer") remote'), 'an unrestricted OR alternative keeps the query');
+    check(only('site:board.example ("Engineer" OR "Developer")') && only('site:board.example "Research OR Development"') && only('site:board.example "Engineer" OR "Developer" Ankara OR Istanbul'), 'an OR inside a site-limited query does not keep it');
+    check(!only('site:board.example OR S') && !only('(site:board.example OR "Engineer") remote'), 'a literal term is never read as a site');
+    check(only('site:board.example (site:board.example OR "Platform Engineer")'), 'a site limit outside a group still holds');
+    check(!only("site:board.example OR site:'jobs.lever.co'"), 'a quoted site operand the host check cannot read limits nothing');
+    check(!only(`${'('.repeat(20000)}site:board.example${')'.repeat(20000)}`), 'a query nested past the limit is run, not parsed');
+  }
   check(targets.length === 1, 'searchQueryTargets keeps only queries with enabled: true and a non-empty query', targets);
   check(targets[0].name === 'search: Lever Platform' && targets[0].query === 'site:jobs.lever.co "Platform"', 'target name is prefixed, query verbatim', targets[0]);
   check(m.searchQueryTargets({ search_queries: [{ query: 'no name query', enabled: true }] })[0].searchName === 'no name query', 'an unnamed query is named by its query text');
@@ -200,13 +213,13 @@ search_queries:
     enabled: true
 tracked_companies: []
 `;
-    const runScan = (extra, history = '', extraEnv = {}) => {
+    const runScan = (extra, history = '', extraEnv = {}, portalsText = PORTALS) => {
       const dir = mkdtempSync(join(tmpdir(), 'co-websearch-'));
       try {
         mkdirSync(join(dir, 'data'), { recursive: true });
         writeFileSync(join(dir, 'data', 'applications.md'), TRACKER);
         const portals = join(dir, 'portals.yml');
-        writeFileSync(portals, PORTALS);
+        writeFileSync(portals, portalsText);
         if (history) writeFileSync(join(dir, 'data', 'scan-history.tsv'), history);
         const marker = join(dir, 'claude-runs.txt');
         const childEnv = { ...process.env };
@@ -249,6 +262,20 @@ tracked_companies: []
 
     // The fake claude is a shebang script, which execFile cannot start on Windows.
     if (process.platform !== 'win32') {
+      const boardOnly = PORTALS.replace('tracked_companies: []', `  - name: LinkedIn Platform
+    query: 'site:linkedin.com/jobs "Platform"'
+    enabled: true
+  - name: Reposts Platform
+    query: '(site:jooble.org OR site:www.indeed.com) "Platform"'
+    enabled: true
+  - name: Mixed Platform
+    query: 'site:linkedin.com/jobs OR site:jobs.ashbyhq.com "Platform" -site:jooble.org'
+    enabled: true
+tracked_companies: []`);
+      const boards = runScan(['--search-queries'], '', {}, boardOnly);
+      check(boards.runs === 2, 'a query that searches only dropped boards starts no claude run; one that also searches an ATS does', boards);
+      check(['LinkedIn Platform', 'Reposts Platform'].every((name) => boards.out.includes(`websearch "${name}": not run`)) && !boards.out.includes('websearch "Mixed Platform": not run'),
+        'the scan names each query it did not run', boards.out);
       const on = runScan(['--search-queries']);
       check(on.runs === 1, 'with --search-queries, one claude run per enabled query', on);
       check(urlsIn(on.pipeline).has(HIT), 'the search hit reaches pipeline.md through the normal path', on);
@@ -265,8 +292,9 @@ tracked_companies: []
       check(failed.runs === 1 && /\tsearch: Lever Platform\t/.test(failed.health), 'a failed claude run is recorded and never relaunched by the transient retry pass', failed);
       const suffixed = runScan(['--search-queries', '--company', 'Lever Platform, Inc.']);
       check(suffixed.runs === 1, '--company with a legal suffix still selects the query named without it', suffixed);
+      check(urlsIn(on.pipeline).has('https://careers.other.example/jobs/platform-fixture'), 'a search hit on an employer site is still queued beside the dropped aggregator hits', on.pipeline);
       for (const host of ['www.linkedin.com', 'www.indeed.com', 'www.glassdoor.com']) {
-        check([...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is kept, not dropped as an aggregator`, on.pipeline);
+        check(![...urlsIn(on.pipeline)].some((t) => URL.canParse(t) && new URL(t).hostname === host), `a ${host} search hit is dropped: a job is scored only from an employer or ATS URL`, on.pipeline);
       }
     }
   }

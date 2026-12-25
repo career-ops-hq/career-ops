@@ -32,7 +32,7 @@ function addTsv(root, report) {
 }
 function run(root, args = [], envExtra = { CAREER_OPS_ROOT: root }) {
   const env = { ...process.env, ...envExtra };
-  for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_ADDITIONS', 'CAREER_OPS_BATCH_STATE']) delete env[k];
+  for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_ADDITIONS', 'CAREER_OPS_BATCH_STATE', 'CAREER_OPS_PDF_INDEX']) delete env[k];
   if (!('CAREER_OPS_ROOT' in envExtra)) delete env.CAREER_OPS_ROOT;
   // The default batch-state.tsv is the checkout's, so a developer's own batch
   // history could decide whether a fixture row merges. Name the fixture's.
@@ -130,7 +130,7 @@ test('a link to a directory is not a report: merge-tracker warns and verify-pipe
   assert.match(merged.out, WARN);
 
   const env = { ...process.env, CAREER_OPS_ROOT: root };
-  for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER']) delete env[k];
+  for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PDF_INDEX']) delete env[k];
   const v = spawnSync(process.execPath, [join(CODE_ROOT, 'verify-pipeline.mjs')], { cwd: CODE_ROOT, env, encoding: 'utf-8', timeout: 30_000 });
   assert.equal(v.error, undefined);
   assert.match(`${v.stdout}${v.stderr}`, /Report not found: (?:\.\.\/)?reports\//, 'verify-pipeline must agree with the merge-time warning');
