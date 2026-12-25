@@ -252,6 +252,22 @@ export function runnerAlive(pidText, kill = process.kill.bind(process)) {
 }
 
 /**
+ * One optional ledger. A read error is reported beside the value, so the page
+ * still renders and names the file.
+ *
+ * @template T
+ * @param {() => T} read
+ * @returns {{value: T | null, broken: boolean}}
+ */
+export function readLedger(read) {
+  try {
+    return { value: read(), broken: false };
+  } catch {
+    return { value: null, broken: true };
+  }
+}
+
+/**
  * One map from the state files that exist, with the newest attempt per URL.
  *
  * @param {...(ReturnType<typeof parseBatchState> | null)} states
@@ -382,14 +398,16 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
+ * @param {{scanError?: boolean, portalLedgerError?: boolean, batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
 export function healthLine(health, now) {
   const out = [];
   const scan = health.lastScan;
-  if (!scan) {
+  if (health.scanError) {
+    out.push({ key: "scan", tone: "warn", text: "data/scan-runs.tsv could not be read, so the last scan is unknown", href: "/portals" });
+  } else if (!scan) {
     out.push({ key: "scan", tone: "warn", text: "No scan recorded yet", href: "/explore" });
   } else {
     const ago = agoText(scan.timestamp, now);
@@ -413,7 +431,9 @@ export function healthLine(health, now) {
   }
 
   const portals = health.portals;
-  if (portals && portals.checked > 0) {
+  if (health.portalLedgerError) {
+    out.push({ key: "portals", tone: "warn", text: "data/portal-health.tsv could not be read, so portal state is unknown", href: "/portals" });
+  } else if (portals && portals.checked > 0) {
     const parts = [];
     if (portals.failing > 0) parts.push(`${portals.failing} of ${plural(portals.checked, "portal", "portals")} failing`);
     else if (portals.unverified > 0) parts.push(`${portals.checked - portals.unverified} of ${plural(portals.checked, "portal", "portals")} answered`);
