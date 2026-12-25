@@ -153,3 +153,9 @@ const report = (comp) => [
   const u = result.quality.unparseable.find((x) => x.type === 'advertised');
   check(u && u.bands?.length === 3, `fold: the unparseable entry carries the bands (got ${show(u)})`);
 }
+
+{
+  const bands = parsePayBands('Remote: $150,000-$170,000 (California); New York: $160,000-$180,000');
+  if (!(pickPayBand(bands, homePlace('Austin, TX')) === null)) throw new Error('Remote plus California does not apply outside California');
+  if (!(pickPayBand(bands, homePlace('Fresno, CA'))?.min === 150000)) throw new Error('Remote plus California still applies in California');
+}
