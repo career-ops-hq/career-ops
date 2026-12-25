@@ -214,3 +214,11 @@ test('sync reads the profile once, so the fingerprint and the salary rows share 
   assert.match(sync, /const payCtx = \{ profile: payProfile,/);
   assert.equal(sync.slice(0, sync.indexOf('payCtx')).split('readProfileTarget()').length, 2);
 });
+
+test('a posted summary with an unstated period drops the stored hour and gets no annual value', () => {
+  const report = summary('"$30-$35"', 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n');
+  const ws = workspace('unstated-hour', { reports: { '001-acme.md': report } });
+  const r = payOf(payForReport('[001](../reports/001-acme.md)', { mdPath: ws.mdPath }), ws);
+  assert.deepEqual([r.comp_min, r.comp_max, r.comp_period], [30, 35, null]);
+  assert.deepEqual([r.salary_min, r.salary_max], [null, null]);
+});
