@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
-import { runRescueChain, rescueDecision } from '../batch/jd-rescue.mjs';
+import { rescueDecision } from '../batch/jd-rescue.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
   '@type': 'JobPosting', title: 'Engineer', description: 'Body.', ...extra,
@@ -31,12 +31,17 @@ check('fromLdJson reads TELECOMMUTE from a list, with no jobLocation',
   '# Engineer\n**Work model:** Remote');
 
 const many = Array.from({ length: 30 }, (_, i) => place(`City${i}`, 'DE'));
-const words = (extra) => wordCount(fromLdJson(`<script type="application/ld+json">${JSON.stringify({
+check('fromLdJson writes out five places and counts the rest',
+  header({ jobLocation: many }),
+  '# Engineer\n**Location:** City0, DE; City1, DE; City2, DE; City3, DE; City4, DE; +25 more');
+
+const twice = (a, b) => fromLdJson([a, b].map((extra) => `<script type="application/ld+json">${JSON.stringify({
   '@type': 'JobPosting', title: 'Engineer', description: 'Body.', ...extra,
-})}</script>`).text);
-check('wordCount is not inflated by extra places or the remote flag',
-  words({ jobLocation: many, jobLocationType: 'TELECOMMUTE' }),
-  words({ jobLocation: many[0] }));
+})}</script>`).join(''))?.text;
+const remoteCopy = { jobLocationType: 'TELECOMMUTE' };
+check('one posting written twice with the flag on one copy is still read',
+  [twice(remoteCopy, {}), twice({}, remoteCopy)].join('|'),
+  Array(2).fill('# Engineer\n**Work model:** Remote\n\nBody.').join('|'));
 
 check('a semicolon inside one address part does not split the place',
   header({ jobLocation: { address: { streetAddress: 'Suite 4; Floor 2', addressLocality: 'Berlin' } } }),
@@ -47,14 +52,6 @@ check('wordCount counts body lines as written', wordCount(prose), prose.split(/\
 
 // The batch rescue keeps a page that has more text than the JSON-LD stub, and
 // must still carry the remote flag onto it.
-const api = 'Location: Berlin, DE; Madrid, ES\nAdditional locations: Paris | Rome\nWork model: Hybrid\n\nBody.';
-check('wordCount leaves the extra places out of an ATS API header',
-  wordCount(api), wordCount('Location: Berlin, DE\n\nBody.'));
-const stub = await runRescueChain([() => ({ text: `Engineer\n\n${api}`, locationSource: api })],
-  { minWords: 1, strippedWords: 0, thin: true });
-check('a titled API result below the floor stays thin',
-  (await runRescueChain([() => stub.found], { minWords: 6, strippedWords: 0, thin: true })).found, null);
-
 const apiWins = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title: 'Engineer', description: 'Body.', jobLocationType: 'TELECOMMUTE',
@@ -62,6 +59,14 @@ const apiWins = await rescueDecision('https://careers.example.com/jobs/1',
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'word '.repeat(30), ats: 'x' }) });
 check('rescueDecision reports the remote flag when an API result wins',
   [apiWins.found?.method, apiWins.remote].join(), 'ats-api:x,true');
+
+const hybrid = await rescueDecision('https://careers.example.com/jobs/1',
+  `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
+  })}</script>`,
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid\n\nBody.', ats: 'x' }) });
+check('a work model from the ATS API outranks the JSON-LD remote flag',
+  [hybrid.found?.method, hybrid.remote, /Work model/.test(hybrid.found?.text)].join(), 'ld+json,false,false');
 
 const dir = mkdtempSync(join(tmpdir(), 'co-jd-remote-'));
 try {

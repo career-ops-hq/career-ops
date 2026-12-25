@@ -110,7 +110,7 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     try { candidate = await run(); } catch { continue; }
     if (!candidate) continue;
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
-    const w = candidateWords(candidate);
+    const w = wordCount(candidate.text);
     if (w < minWords) { thinFound ??= candidate; continue; }
     // Never replace a page that already had more JD than the rescue found.
     if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
@@ -120,14 +120,10 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
   return { found, thinFound, notBetter };
 }
 
-/**
- * Words in a rescue candidate. An ATS API result puts a title block above its
- * own header, so the two are counted apart; otherwise the title's blank line
- * would end the header before the location lines.
- */
-function candidateWords({ text, locationSource }) {
-  if (typeof locationSource !== 'string') return wordCount(text);
-  return wordCount(text.slice(0, text.length - locationSource.length)) + wordCount(locationSource);
+/** Whether a candidate's header block carries a work-model line (bold JSON-LD or plain ATS API). */
+function statesWorkModel(candidate) {
+  const header = (candidate?.locationSource ?? candidate?.text ?? '').split('\n\n', 1)[0];
+  return /^(?:\*\*Work model:\*\*|Work model:) /m.test(header);
 }
 
 /**
@@ -152,16 +148,19 @@ export async function rescueDecision(url, html, { minWords, strippedWords, thin,
   const pageUsable = !offDocument && !ambiguous;
   // The visible text the runner already stripped is the same unusable page, so its word count
   // must not reject a valid API JD either.
+  // A work model the ATS API states itself outranks the JSON-LD remote flag.
+  const apiWorkModel = statesWorkModel(api);
   let ld = null;
   const fromPage = () => {
     ld = pageUsable ? fromLdJson(html) : null;
+    if (ld && apiWorkModel) ld = { ...ld, text: ld.text.replace(/^\*\*Work model:\*\* Remote\n?/m, '').trim() };
     return ld;
   };
   const chain = await runRescueChain(
     [fromPage, () => api, () => (pageUsable ? fromEmbeddedDescription(html) : null)],
     pageUsable ? { minWords, strippedWords, thin } : { minWords, strippedWords: 0, thin: true },
   );
-  const remote = /^\*\*Work model:\*\* Remote$/m.test(ld?.text.split('\n\n', 1)[0] ?? '');
+  const remote = !apiWorkModel && statesWorkModel(ld);
   return { ...chain, pageUnusable: !pageUsable, locationLines: structuredLocationLines([api, ld]), remote };
 }
 
@@ -241,7 +240,8 @@ Options:
     // that spells out the others (a street address over its city).
     const place = (line) => line.slice('Location: '.length);
     const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
-    const shown = (line) => place(line).split('; ').every(has);
+    // A trailing "+N more" is our own count, not a place the page could show.
+    const shown = (line) => place(line).split('; ').filter((p) => !/^\+\d+ more$/.test(p)).every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
     const workLine = chain.remote && !has('Work model: Remote') ? 'Work model: Remote' : undefined;
@@ -265,18 +265,17 @@ Options:
     // A rescue that yields another thin page is not a rescue. Reporting it as
     // one would put the worker back in exactly the position this module exists
     // to avoid, so it is a failure and the caller routes the offer to Playwright.
-    if (notBetter) process.stdout.write(`${candidateWords(notBetter)}\t${notBetter.method}:not-better\n`);
-    else if (thinFound) process.stdout.write(`${candidateWords(thinFound)}\t${thinFound.method}:thin\n`);
+    if (notBetter) process.stdout.write(`${wordCount(notBetter.text)}\t${notBetter.method}:not-better\n`);
+    else if (thinFound) process.stdout.write(`${wordCount(thinFound.text)}\t${thinFound.method}:thin\n`);
     else process.stdout.write('0\tnone\n');
     process.exit(1);
   }
 
   // An API or embedded result can win over a thin JSON-LD posting that alone says the
   // role is remote: keep the flag, unless the result states a work model itself.
-  const header = (found.locationSource ?? found.text).split('\n\n', 1)[0];
-  const addRemote = chain.remote && !/^(?:\*\*Work model:\*\*|Work model:)/m.test(header);
+  const addRemote = chain.remote && !statesWorkModel(found);
   const jd = addRemote ? `Work model: Remote\n\n${found.text}` : found.text;
-  const words = candidateWords(found);
+  const words = wordCount(jd);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
   const tmp = `${outFile}.rescue-${process.pid}`;
