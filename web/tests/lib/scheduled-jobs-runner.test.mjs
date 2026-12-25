@@ -1383,3 +1383,37 @@ test("a resolver outage keeps the reason the digest was not written", () => {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("a company-only scan reads neither job boards nor the career-ops index", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-company-only-"));
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nindex: on\njob_boards:\n  - name: Example Board\n", "utf8");
+    const read = (scope) => yaml.load(fs.readFileSync(writeJobPortals(temp, { id: JOB_ID, engine: "portals", scope, filters: {} }), "utf8"));
+    const only = read("company-only");
+    assert.equal(only.job_boards, undefined);
+    assert.equal(only.index, false);
+    const broad = read("broad");
+    assert.equal(broad.job_boards.length, 1);
+    assert.notEqual(broad.index, false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the run message says when a search query did not run", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-scheduled-skipped-query-"));
+  writePortals(temp);
+  try {
+    const result = executeJob(temp, { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" }, {
+      env: {},
+      spawnFn: () => ({
+        status: 0,
+        stdout: 'websearch "Example": not run, because it searches only job boards whose hits are dropped\nNew offers added: 1\n',
+        stderr: "",
+      }),
+    });
+    assert.equal(result.message, "Scan finished with 1 matching role. 1 search query did not run: it searches only job boards whose hits are dropped.");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

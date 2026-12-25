@@ -254,6 +254,12 @@ export function writeJobPortals(root, job) {
     always_allow: listOrFallback(filters.alwaysAllow, base.location_filter?.always_allow),
   };
 
+  // Saved companies only: job boards and the career-ops index find other employers.
+  if (job.engine === "portals" && scanScope(job) === "company-only") {
+    delete base.job_boards;
+    base.index = false;
+  }
+
   const tempDir = path.join(root, "data", "tmp");
   // The overlay carries the user's own title and location filters. Owner-only
   // permissions while it lives under data/tmp, the same rule the PII token map
@@ -262,6 +268,14 @@ export function writeJobPortals(root, job) {
   const tempPath = path.join(tempDir, `scheduled-${job.id}-${randomUUID()}.yml`);
   fs.writeFileSync(tempPath, yaml.dump(base, { lineWidth: 120, noRefs: true }), { encoding: "utf8", mode: 0o600 });
   return tempPath;
+}
+
+function skippedQueryNote(stdout) {
+  const count = (String(stdout || "").match(/^websearch ".*": not run, because /gm) || []).length;
+  if (!count) return "";
+  return count === 1
+    ? "1 search query did not run: it searches only job boards whose hits are dropped."
+    : `${count} search queries did not run: they search only job boards whose hits are dropped.`;
 }
 
 function readFullCheckpoint(root) {
@@ -486,7 +500,7 @@ function runScan(root, job, options) {
           attempt,
           rolesFound,
           durationMs: Date.now() - startedAt,
-          message: command.note ? `${finished} ${command.note}` : finished,
+          message: [finished, command.note, skippedQueryNote(result.stdout)].filter(Boolean).join(" "),
         };
       }
       lastError = scanFailureMessage(result, { timeoutMs });
