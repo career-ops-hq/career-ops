@@ -432,8 +432,50 @@ try {
   await exitWhenDrained(1);
 }
 
-// Clean up markdown block wrapping if the LLM adds it despite instructions
-tailoredHtml = tailoredHtml.replace(/^\s*```(html)?\s*/i, '').replace(/\s*```\s*$/, '');
+// ---------------------------------------------------------------------------
+// Keep the page, not the reply around it
+// ---------------------------------------------------------------------------
+// The prompt asks for raw HTML only, but a model may still add a sentence, a code
+// fence or notes, or refuse. A browser prints text outside the tags as well, so
+// that text would end up in the CV.
+//
+// A tag right behind a single backtick is named, not opened.
+const PAGE_TAGS = /(?<!(?<!`)`)(?:(?<open>(?:<!doctype\s+html[^<>]*>\s*(?:<!--[^>]*-->\s*)?)?<html[\s>])|(?<body><body[\s>])|<\/html\s*>)/gi;
+
+/**
+ * @param {string} reply
+ * @returns {string|null} The one whole page in the reply, or null when there is
+ *   none, or more than one to choose from.
+ */
+function onlyPage(reply) {
+  const pages = [];
+  let start = -1;
+  let hasBody = false;
+  for (const { 0: tag, index, groups } of reply.matchAll(PAGE_TAGS)) {
+    if (groups.open) {
+      if (hasBody) return null; // the page before this one never ended
+      start = index;
+    } else if (groups.body) {
+      hasBody = start >= 0;
+    } else {
+      if (hasBody) pages.push(reply.slice(start, index + tag.length));
+      start = -1;
+      hasBody = false;
+    }
+  }
+  return pages.length === 1 && !hasBody ? pages[0] : null;
+}
+
+const page = onlyPage(tailoredHtml);
+if (page === null) {
+  console.error('❌  The reply is not one complete HTML page (from <html> to </html>, with a <body>). Nothing was saved.');
+  console.error(`    It starts with: ${JSON.stringify(redactKey(tailoredHtml).slice(0, 200))}`);
+  await exitWhenDrained(1);
+}
+if (tailoredHtml.replace(page, () => '').replace(/```(?:html)?/gi, '').trim()) {
+  console.log('✂️   Left out the text around the HTML page.');
+}
+tailoredHtml = page;
 
 // The model only saw placeholders when redaction is on; put the real name and
 // contact details back so the tailored CV never ships with "Candidate Name".

@@ -1,0 +1,78 @@
+// openai-tailor asks for raw HTML and saved whatever came back, minus a code fence at
+// the very start and end. "Here is your tailored CV:" in front of the page became the
+// first line of the CV, and a refusal was saved as a CV. Drives the real script with
+// a stubbed fetch.
+// Run: node --test tests/openai-tailor-page-only.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const PAGE = '<!DOCTYPE html>\n<html lang="en">\n<head><title>Test Candidate</title></head>\n<body>\n<h1>Test Candidate</h1>\n</body>\n</html>';
+
+/** Tailor one CV from a canned reply, in a data root of its own. */
+function tailor(content) {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tailor-page-'));
+  try {
+    mkdirSync(join(dir, 'config'));
+    writeFileSync(join(dir, 'cv.md'), '# Test Candidate\n\nWrites Go services.\n');
+    writeFileSync(join(dir, 'config', 'profile.yml'), 'candidate:\n  full_name: Test Candidate\n');
+    writeFileSync(join(dir, 'jd.txt'), 'Acme needs a backend engineer.');
+    writeFileSync(join(dir, 'report.md'), '# Acme: Backend Engineer\n');
+    const preload = join(dir, 'preload.mjs');
+    const reply = JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+    writeFileSync(preload, `globalThis.fetch = async () => new Response(${JSON.stringify(reply)});\n`);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(CAREER_OPS_|OPENAI_|PRIVACY_|DOTENV_|NODE_OPTIONS$)/i.test(key)));
+    const run = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'openai-tailor.mjs'),
+      '--url', 'http://localhost:1234/v1', '--model', 'test-model', '--jd', join(dir, 'jd.txt'), '--report', join(dir, 'report.md')],
+    { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, CAREER_OPS_ROOT: dir } });
+    const output = join(dir, 'output');
+    const saved = existsSync(output) ? readdirSync(output).map((f) => readFileSync(join(output, f), 'utf8')) : [];
+    return { status: run.status, out: run.stdout + run.stderr, saved };
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+const bare = PAGE.replace('<!DOCTYPE html>\n', '');
+const commented = PAGE.replace('\n<html', '\n<!-- CV template -->\n<html');
+for (const [name, reply, page = PAGE] of [
+  ['the page alone', PAGE],
+  ['a fenced page', `\`\`\`html\n${PAGE}\n\`\`\``],
+  ['a page without a doctype', bare, bare],
+  ['a page in capitals', PAGE.toUpperCase(), PAGE.toUpperCase()],
+  ['a comment between the doctype and the page', commented, commented],
+  ['a sentence in front of the page', `Here is your tailored CV:\n\n${PAGE}`],
+  ['a sentence in front of a fenced page', `Here is your tailored CV:\n\n\`\`\`html\n${PAGE}\n\`\`\``],
+  ['notes behind a fenced page', `\`\`\`html\n${PAGE}\n\`\`\`\n\n**Changes:** I left out the 2021 gap.`],
+  ['notes that name the tags', `It starts with \`<!DOCTYPE html>\`, then \`<html>\`, and ends with \`</html>\`.\n${PAGE}\nI closed \`</html>\`.`],
+  ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
+]) {
+  test(`saves only the page: ${name}`, () => {
+    const { status, out, saved } = tailor(reply);
+    assert.equal(status, 0, out);
+    assert.deepEqual(saved, [page]);
+  });
+}
+
+for (const [name, reply] of [
+  ['a refusal', "I'm sorry, but I can't write this CV without more details."],
+  ['Markdown', '# Test Candidate\n\nWrites Go services.'],
+  ['a page that stops before its end', PAGE.slice(0, PAGE.indexOf('</body>'))],
+  ['a page without a body', '<!DOCTYPE html>\n<html><head><title>CV</title></head></html>'],
+  ['two pages', `${PAGE}\n\nA shorter version:\n\n${PAGE}`],
+  ['a page inside an unfinished one', PAGE.slice(0, PAGE.indexOf('</body>')) + PAGE],
+]) {
+  test(`saves nothing: ${name}`, () => {
+    const { status, out, saved } = tailor(reply);
+    assert.equal(status, 1, out);
+    assert.deepEqual(saved, []);
+    assert.match(out, /Nothing was saved/);
+  });
+}
