@@ -64,7 +64,8 @@ test("follow-up steps run in pipeline order with their flags", () => {
     assert.deepEqual(steps.filter((step) => step.scanLock).map((step) => step.name), ["liveness"]);
     assert.deepEqual(steps[1].args.slice(-2), ["--uncertain-ok", "--expired-ok"]);
     assert.deepEqual(steps.find((step) => step.name === "archive").args, ["archive-posting.mjs", "--pipeline", "--failures-ok"]);
-    assert.deepEqual(steps.filter((step) => !step.optional).map((step) => step.name), ["batch input", "scoring"]);
+    assert.deepEqual(steps.filter((step) => !step.optional).map((step) => step.name), ["batch input", "scoring", "paused rows"]);
+    assert.equal(steps[4].continueOnExit, steps[3].continueOnExit);
 
     fs.mkdirSync(path.join(codeRoot, "batch"));
     fs.writeFileSync(path.join(codeRoot, "batch", "pipeline-to-batch-input.mjs"), "", "utf8");
