@@ -6,6 +6,7 @@
 //   - computeTrackerStats counts both as canonical statuses and pursued statuses (avgScoreApplied)
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,9 +23,10 @@ const { computeFunnel, computeFunnelWithHistory, computeTrackerStats } = await i
 const { classifyOutcome, withOutcomeRates } = await import(
   pathToFileURL(join(ROOT, 'analyze-patterns.mjs')).href
 );
-const { classifyLeaf } = await import(
-  pathToFileURL(join(ROOT, 'web', 'src', 'lib', 'pipeline-sankey.mjs')).href
-);
+const hasWeb = existsSync(join(ROOT, 'web', 'src'));
+const { classifyLeaf } = hasWeb
+  ? await import(pathToFileURL(join(ROOT, 'web', 'src', 'lib', 'pipeline-sankey.mjs')).href)
+  : {};
 
 test('states.yml declares Timeout and Offline as terminal states with working aliases', () => {
   const states = loadCanonicalStates(join(ROOT, 'templates', 'states.yml'));
@@ -135,7 +137,7 @@ test('analyze-patterns counts Timeout and Offline in submitted denominator witho
   assert.equal(rates.decidedRate, 50);
 });
 
-test('pipeline-sankey classifies Timeout and Offline under submitted outcomes and preserves interview history', () => {
+test('pipeline-sankey classifies Timeout and Offline under submitted outcomes and preserves interview history', { skip: !hasWeb }, () => {
   assert.equal(classifyLeaf({ n: 1, status: 'Timeout' }, []), 'rejectedApply');
   assert.equal(classifyLeaf({ n: 2, status: 'Offline' }, []), 'rejectedApply');
   assert.equal(
