@@ -22,7 +22,7 @@
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { readScoringWeights } from './lib/scoring-profile.mjs';
-import { classifyComp, loadFeatures, rescoreAll } from './rescore.mjs';
+import { classifyComp, compMidpoint, loadFeatures, rescoreAll } from './rescore.mjs';
 import { recentlyAppliedLabel } from './lib/recently-applied.mjs';
 import { isPosted } from './lib/comp-fields.mjs';
 
@@ -96,18 +96,17 @@ export function reportSkipped(feat) {
 function buildShortlist({ minFit, topN, includeSkipped = false }) {
   const features = loadFeatures();
   const scored = rescoreAll(features);
-  const featuresByNum = new Map(features.map((r) => [r.report_num, r]));
 
   // Filter on the score threshold alone: rescore.mjs's own PURSUE/SKIP label
   // is fixed at scoring.apply_bar, so gating on it too would make a lower --min
   // a no-op. --min is this script's own, independent cutoff.
   const aboveBar = scored.filter((r) => r.new_score >= minFit);
-  const kept = includeSkipped ? aboveBar : aboveBar.filter((r) => !reportSkipped(featuresByNum.get(r.report_num)));
+  // Each scored row keeps its report's fields. Never join on report_num: unnumbered reports share null.
+  const kept = includeSkipped ? aboveBar : aboveBar.filter((r) => !reportSkipped(r));
   const skippedByReport = aboveBar.length - kept.length;
   let rows = kept
     .map((r) => {
-      const feat = featuresByNum.get(r.report_num) || {};
-      const comp = compVerdict(feat);
+      const comp = compVerdict(r);
       const fitYesCompNo = comp.status === 'below' || comp.status === 'unknown';
       return {
         report_num: r.report_num,
@@ -119,14 +118,14 @@ function buildShortlist({ minFit, topN, includeSkipped = false }) {
         preferred_employer: r.preferred_employer,
         ic_vs_mgmt: r.ic_vs_mgmt,
         flags: flagsFor(r),
-        advertised_comp: feat.advertised_comp ?? null,
-        comp_mid: r.comp_mid ?? null,
+        advertised_comp: r.advertised_comp ?? null,
+        comp_mid: compMidpoint(r),
         comp_label: comp.label,
         comp_bucket: comp.bucket,
         comp_status: comp.status, // 'meets' | 'below' | 'unknown'
         fit_yes_comp_no: fitYesCompNo,
         why_apply: whyApply(r, comp),
-        recently_applied: feat.recently_applied ?? null,
+        recently_applied: r.recently_applied ?? null,
         reasons: r.reasons,
       };
     });
