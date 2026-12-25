@@ -435,3 +435,9 @@ test('people-management evidence keeps a Lead Engineer out of ic', () => {
   assert.equal(fixtureRow(['role: Lead Engineer', 'hard_stops:', '  - Requires people management of six direct reports']).ic_vs_mgmt, 'mixed');
   assert.equal(fixtureRow(['role: Lead Engineer']).ic_vs_mgmt, 'ic');
 });
+
+test('posted pay with no currency has no comparable comp_* figure', () => {
+  const row = fixtureRow(['role: Engineer', 'advertised_comp: "115000-130000 per year"', 'comp_min: 115000', 'comp_max: 130000', 'comp_period: year', 'comp_type: base', 'comp_source: jd_stated']);
+  assert.deepEqual([row.comp_low, row.comp_high, row.comp_mid], [null, null, null]);
+  assert.deepEqual([row.pay_min, row.pay_max], [115000, 130000]);
+});

@@ -69,6 +69,12 @@ function icVsMgmt(role = '', hardStops = [], softGaps = [], riskSummary = {}) {
 // Row builder
 // ---------------------------------------------------------------------------
 
+// An assumed currency is not comparable.
+function comparableComp(salary) {
+  if (!salary || (salary.posted && salary.flags.includes('currency_assumed'))) return { comp_low: null, comp_high: null, comp_mid: null };
+  return { comp_low: salary.min, comp_high: salary.max, comp_mid: salary.mid };
+}
+
 /**
  * One neutral feature row for a report, or { skipped: true } when it has no
  * Machine Summary. `profile` is readProfileTarget(); `rules` is readScoringRules().
@@ -129,9 +135,7 @@ export function buildRow(file, md, { profile, rules }) {
     salary_flags: salary ? salary.flags : [],
     // comp_low/high/mid feed rescore.mjs and shortlist.mjs: annual, in the
     // profile currency, null when nothing comparable is posted.
-    comp_low: salary ? salary.min : null,
-    comp_high: salary ? salary.max : null,
-    comp_mid: salary ? salary.mid : null,
+    ...comparableComp(salary),
     company_type: companyTypeOf(company, rules),
     preferred_employer: rules.preferred_employer.test(company || ''),
     ic_vs_mgmt: icVsMgmt(role || '', ms.hard_stops, ms.soft_gaps, ms.risk_summary),
