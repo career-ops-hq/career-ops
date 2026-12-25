@@ -948,8 +948,7 @@ stop_parallel_workers() {
 # 124. The CLI is a background job, so that a signal can end the wait:
 # stop_offer then ends the CLI.
 run_worker() {
-  # Without fd 8: a process the CLI leaves behind must not keep the scan lock.
-  "$@" </dev/null 8>&- &
+  "$@" </dev/null &
   local pid=$!
   local watchdog=""
   if (( WORKER_TIMEOUT > 0 )); then
@@ -1019,32 +1018,6 @@ log_discard() {
   fi
 }
 
-
-# Users who share one egress IP share CAREER_OPS_SCAN_LOCK_FILE, so that only
-# one of them reaches job boards at a time. Each offer holds it while its posting
-# is fetched, and not while it is scored unless the worker has to fetch it. The wait runs in this shell in one-second
-# steps, so a stop signal is acted on before any request is sent. Returns 1 when
-# the lock stays busy past CAREER_OPS_SCAN_LOCK_WAIT_MINUTES (default 90, as in
-# the scheduler) or cannot be opened.
-board_lock_acquire() {
-  [[ -n "${CAREER_OPS_SCAN_LOCK_FILE:-}" ]] && command -v flock >/dev/null 2>&1 || return 0
-  local minutes="${CAREER_OPS_SCAN_LOCK_WAIT_MINUTES:-90}" limit waited=0
-  [[ "$minutes" =~ ^[0-9]*\.?[0-9]+$ ]] || minutes=90
-  limit=$(awk -v m="$minutes" 'BEGIN { printf "%.0f", m * 60 }')
-  { exec 8>>"$CAREER_OPS_SCAN_LOCK_FILE"; } 2>/dev/null || return 1
-  until flock -n 8; do
-    if (( waited >= limit )); then
-      board_lock_release
-      return 1
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-}
-
-board_lock_release() {
-  exec 8>&-
-}
 
 # Zero-token liveness gate (--liveness-gate). Runs check-liveness.mjs on one URL
 # without recording anything, and prints the reason and returns 3 only when it
@@ -1810,10 +1783,8 @@ process_offer() {
   # The same for an ordinary rerun: the new number replaces the old one in the
   # state row, and merge-tracker.mjs would then accept the refused attempt's
   # row. An attempt cut off with its runner is run again too, so what it left
-  # unmerged goes with it. This comes before the scan lock, so that a deferred
-  # offer's unfinished row is not merged either. A report the tracker links to
-  # stays where it is, and so does one another offer holds: older runners reused
-  # a failed number.
+  # unmerged goes with it. A report the tracker links to stays where it is, and
+  # so does one another offer holds: older runners reused a failed number.
   local report_num last_num keep_report=false
   last_num=$(awk -F'\t' -v id="$id" '$1 == id { print $6 }' "$STATE_FILE" 2>/dev/null) || last_num=""
   if [[ -n "$last_num" && "$last_num" != "-" ]]; then
@@ -1825,14 +1796,6 @@ process_offer() {
     fi
     quarantine_attempt_artifacts "rerun-$last_num"
     keep_report=false
-  fi
-
-  # A deferred offer keeps its state row for a later run. It still counts for
-  # --fail-on-error: this run did not score it.
-  if ! board_lock_acquire; then
-    echo "    ⏭️  Scan lock busy or unavailable: offer id=$id left as it was for the next run, no request sent." >&2
-    mark_outcome "$id" failed
-    return 0
   fi
 
   if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
@@ -2149,12 +2112,6 @@ process_offer() {
   fi
 
   echo "--- Processing offer #$id${JOB_POS:+ ($JOB_POS)}: $url (report $report_num, attempt $((retries + 1)))"
-
-  # Release once no request for the posting remains. With no JD text the worker
-  # fetches the posting itself, so the lock is then held until it ends.
-  if [[ -s "$jd_file" || "$jd_thin_skip" == "1" ]]; then
-    board_lock_release
-  fi
 
   if [[ "$jd_thin_skip" == "1" ]]; then
     local thin_state="skipped" thin_now
@@ -2495,8 +2452,6 @@ process_offer() {
 
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
-  # No further attempt runs, so no further fetch: let go of the scan lock.
-  board_lock_release
   if archive_guarded_jd "$report_num" "$jd_file"; then
     rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
