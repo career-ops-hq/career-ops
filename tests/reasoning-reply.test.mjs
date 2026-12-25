@@ -114,6 +114,8 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
     'It is `a\nliteral </think> Example`.\nUse ` here.', 'Use ` here.\nIt is `a\nliteral </think> Example`.', 'It is `x` and `a\nliteral </think> Example`.\nUse ` here.',
     // With a line between its ends that has no backtick.
     'It is `a\nliteral </think> Example\nmore`.\nUse ` here.', 'Use ` here.\nIt is `a\nliteral </think> Example\nmore`.', 'Use ` here.\nIt is `a\nliteral </think> Example\nmore`.\nIt`s fine.',
+    // A line indented by four spaces is no fence, so the span goes on across it.
+    'It is `a\n    ~~~\nliteral </think> Example\nmore`.\nUse ` here.',
     'Example: ````Tag: </think> Example````.', 'Example: `````Tag: </think> Example`````.\nUse ` here.',
     // A sentence that mentions the tag, with and without quotes.
     'I must emit </think> before the answer.', 'I must emit "</think>" before the answer.', 'I must emit \u201c</think>\u201d first.',
