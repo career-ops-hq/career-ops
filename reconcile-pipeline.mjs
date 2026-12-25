@@ -61,8 +61,9 @@ validateFlags(args, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 const DRY_RUN = args.includes('--dry-run');
 const REFILTER = args.includes('--refilter');
 
-// Pipeline writes stay inside the data root. Batch state can also live in the
-// code checkout, where batch-runner.sh keeps it under batch/.
+// Pipeline and batch state writes stay inside the data root or the code
+// checkout. Batch state defaults to the checkout,
+// where batch-runner.sh keeps it under batch/.
 // Symlinks are resolved first (realpathSync) so an in-repo symlink cannot
 // smuggle the real target outside the tree past a purely lexical check.
 function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) {
