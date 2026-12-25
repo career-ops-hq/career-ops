@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import {
   acquireScanLock,
@@ -13,6 +14,8 @@ import {
   pipelineMessage,
   postScanSteps,
   releaseScanLock,
+  runNowTimeoutMs,
+  STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
 import * as yaml from "js-yaml";
 import { buildScanCommand, executeJob, migrateScanScope } from "../../scripts/scheduled-jobs-runner.mjs";
@@ -385,4 +388,33 @@ test("a retired searchQueries switch is not stored and cannot widen a company-on
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("batch input, refresh and archive follow the lane inbox", () => {
+  const before = process.env.CAREER_OPS_PIPELINE;
+  process.env.CAREER_OPS_PIPELINE = "data/lane.md";
+  try {
+    const pipeline = cleanPipeline({ score: {}, refresh: true });
+    const steps = postScanSteps({ engine: "portals", pipeline }, fileURLToPath(new URL("../../..", import.meta.url)));
+    for (const script of ["sync-batch-input.mjs", "reconcile-pipeline.mjs"]) {
+      const step = steps.find((candidate) => candidate.args[0] === script);
+      assert.deepEqual(step.args.slice(1), ["--pipeline", "data/lane.md"], script);
+    }
+  } finally {
+    if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
+    else process.env.CAREER_OPS_PIPELINE = before;
+  }
+});
+
+test("Run now waits for the follow-up steps and the scan lock, not only the scan", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const base = 76 * 60_000;
+  assert.equal(runNowTimeoutMs(base, { engine: "portals" }, codeRoot, undefined, {}), base);
+  const job = { engine: "portals", pipeline: cleanPipeline({ score: {} }) };
+  const steps = postScanSteps(job, codeRoot).length;
+  assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, {}), base + steps * STEP_TIMEOUT_MS);
+  assert.equal(
+    runNowTimeoutMs(base, job, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: "scan.lock", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "10" }),
+    base + 10 * 60_000 + steps * STEP_TIMEOUT_MS,
+  );
 });
