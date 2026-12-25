@@ -1795,9 +1795,12 @@ export function restoreOverlayCopies(overlays, ctx = {}) {
   return failed;
 }
 
+// The subject of the core update's commit, up to the version (coreUpdateCommitParent reads it back).
+const UPDATE_COMMIT_SUBJECT = 'chore: auto-update system files to v';
+
 /** The update commit message, naming any file it merged an overlay into. */
 export function updateCommitMessage(version, overlayMerged = []) {
-  const subject = `chore: auto-update system files to v${version}`;
+  const subject = `${UPDATE_COMMIT_SUBJECT}${version}`;
   return overlayMerged.length > 0
     ? `${subject}\n\n${OVERLAY_MERGED_TRAILER}${JSON.stringify([...overlayMerged].sort())}`
     : subject;
@@ -2488,6 +2491,29 @@ export function expectedBackupRefusal(backupCommit, backupBranch, expected) {
   return null;
 }
 
+/**
+ * `rollback --expect-head <sha>`: refuse when the checkout is no longer on the
+ * commit the caller compared the backup with. --expect-backup pins one side
+ * of that comparison only: a retry linked to the same backup can install
+ * another web/ in between, and the answer to "restore web/ too?" (or the
+ * decision not to ask) was about the web/ that was there before it.
+ *
+ * @param {string} headCommit - HEAD, read under the update lock.
+ * @param {string|null|undefined} expected - Flag value; undefined means unset.
+ * @returns {string|null} Reason to refuse, or null to continue.
+ */
+export function expectedHeadRefusal(headCommit, expected) {
+  if (expected === undefined) return null;
+  if (typeof expected !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    return '--expect-head needs the full commit SHA of HEAD';
+  }
+  if (expected.toLowerCase() !== headCommit.toLowerCase()) {
+    return `this checkout is now on ${headCommit.slice(0, 12)}, not on the commit expected (${expected.slice(0, 12)}): `
+      + 'an update, a rollback or a commit happened here meanwhile. Compare the backup with it and decide again';
+  }
+  return null;
+}
+
 function updateBackupBranchName(version, date = new Date()) {
   const stamp = date.toISOString()
     .replace(/[-:]/g, '')
@@ -2666,18 +2692,25 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   // on the update's own web/ commit for this target, made right on the commit
   // that run installed.
   const webCommitOn = webUpdateCommitParent(start, targetCommit, runGit);
+  // The same for a core commit that was never recorded: where the update's
+  // own core commit (this run's start, or the one under its web/ commit) was made.
+  const coreCommitOn = coreUpdateCommitParent(webCommitOn || start, runGit);
   // The newest backup that is both: an attempt in between that never
   // committed (refused, or to another target) does not hide it.
   const earlier = newestBackupBranch(branches, (branch) => {
     if (branch === backupBranch || !BACKUP_BRANCH_RE.test(branch) || commitOf(targetRefForBackup(branch)) !== targetCommit) return false;
     const installed = commitOf(`${BACKUP_INSTALLED_PREFIX}${branch}`);
     if (installed) return installed === start || installed === webCommitOn;
-    // No commit recorded at all: that run's core update had nothing to commit
-    // (the target changed only web/), so it left HEAD on the commit its backup
-    // holds, and made its web/ commit right there. A commit of anyone's in
-    // between, or a core commit that could not be recorded, puts the web/
-    // commit on another parent, and nothing is linked.
-    return webCommitOn !== '' && commitOf(`refs/heads/${branch}`) === webCommitOn;
+    // No commit recorded at all. Either that run's core update had nothing to
+    // commit (the target changed only web/), so it left HEAD on the commit its
+    // backup holds and made its web/ commit right there. Or it made its core
+    // commit and stopped before the ref was written (killed, or the write
+    // failed): the core commit then sits right on the commit the backup holds,
+    // under this run's start or under the web/ commit this run starts on. A
+    // commit of anyone's in between puts either on another parent, and nothing
+    // is linked.
+    const backedUp = commitOf(`refs/heads/${branch}`);
+    return (webCommitOn !== '' && backedUp === webCommitOn) || (coreCommitOn !== '' && backedUp === coreCommitOn);
   });
   if (!earlier) return '';
   // Linked to the first run's backup, not the previous retry's: every link is
@@ -2722,6 +2755,24 @@ function webUpdateCommitParent(commit, targetCommit, runGit = git) {
     if (runGit('rev-parse', '--verify', '--quiet', `${commit}:web`) !== runGit('rev-parse', '--verify', '--quiet', `${targetCommit}:web`)) return '';
     const outside = runGit('diff', '--name-only', '--no-renames', parents[0], commit, '--', '.', ':(exclude)web').trim();
     return outside === '' ? parents[0] : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The parent of `commit` when `commit` is the update's core commit: one parent
+ * and the subject the updater commits with (updateCommitMessage), which is
+ * also the one it tells the user to commit with when it could not. '' for any
+ * other commit. The caller matches the parent against a backup paired with the
+ * same target, so an earlier update's commit is not taken for this one's.
+ */
+function coreUpdateCommitParent(commit, runGit = git) {
+  try {
+    const parents = runGit('rev-list', '--parents', '-n', '1', commit).split(/\s+/).filter(Boolean).slice(1);
+    if (parents.length !== 1) return '';
+    const subject = runGit('log', '-1', '--format=%s', commit);
+    return subject.startsWith(UPDATE_COMMIT_SUBJECT) && !/\s/.test(subject.slice(UPDATE_COMMIT_SUBJECT.length)) ? parents[0] : '';
   } catch {
     return '';
   }
@@ -8717,7 +8768,8 @@ async function apply() {
       try {
         recordInstalledCommit(backupBranch, coreCommit);
       } catch (err) {
-        // Only a later retry's link needs it: that retry stays a rollback point of its own.
+        // Only a later retry's link needs it, and that retry still finds this
+        // commit by its place in the graph (coreUpdateCommitParent).
         console.error(`Updater warning: could not record the commit this update made (${err.message}).`);
       }
     }
@@ -9162,6 +9214,12 @@ async function rollback() {
     const notExpected = expectedBackupRefusal(latestCommit, latest, argvFlagValue(process.argv, '--expect-backup'));
     if (notExpected) {
       console.error(`Rollback refused: ${notExpected}. Nothing was changed.`);
+      process.exit(1);
+    }
+    const expectHead = argvFlagValue(process.argv, '--expect-head');
+    const headMoved = expectHead === undefined ? null : expectedHeadRefusal(git('rev-parse', '--verify', 'HEAD^{commit}'), expectHead);
+    if (headMoved) {
+      console.error(`Rollback refused: ${headMoved}. Nothing was changed.`);
       process.exit(1);
     }
 
@@ -9733,7 +9791,7 @@ if (isCli) {
       case 'recover-web': await recoverWeb(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm] [--expect-backup SHA]|recover-web|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm] [--expect-backup SHA] [--expect-head SHA]|recover-web|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

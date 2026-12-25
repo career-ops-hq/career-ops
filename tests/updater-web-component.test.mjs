@@ -1301,6 +1301,21 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
         && chained.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w))) {
         pass('the same through a chain of links (node_modules -> .next -> web/dist by an absolute path): the tree holding the file is kept and named');
       } else fail(`late file through chained output links: ${JSON.stringify({ result: chained.result, lateWrites: chained.lateWrites, warnings: chained.warnings, runs: runDirs() })}`);
+      // A backslash in a link's target is a character of the name on POSIX,
+      // not a separator: `.next\cache` is one directory.
+      if (process.platform === 'win32') pass('a link target with a backslash in a name: skipped, a separator on Windows');
+      else {
+        const backslashed = await lateUnderOutput((c) => {
+          c.userPaths = () => ['web/node_modules/mine.json'];
+          rmSync(join(repo, 'web', 'node_modules'), { recursive: true, force: true });
+          mkdirSync(join(repo, 'web', '.next\\cache'), { recursive: true });
+          symlinkSync('.next\\cache', join(repo, 'web', 'node_modules'), 'dir');
+        });
+        if (backslashed.result.status === 'updated' && backslashed.lateWrites > 0 && keptHas('previous/.next\\cache/mine.json')
+          && backslashed.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w))) {
+          pass('a link target with a backslash in a directory name (.next\\cache): followed as one name, and the tree holding the file is kept');
+        } else fail(`late file through a link target with a backslash: ${JSON.stringify({ result: backslashed.result, lateWrites: backslashed.lateWrites, warnings: backslashed.warnings, runs: runDirs() })}`);
+      }
       // And one that is already there when web/ is listed stops the update at
       // the plan, like a declared file in a real output directory.
       seed();
