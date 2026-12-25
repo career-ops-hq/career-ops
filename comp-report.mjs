@@ -133,7 +133,9 @@ function renderMarkdown(a, dateStr) {
   parts.push('## Fit-yes / comp-no watchlist');
   parts.push('');
   if (a.fitYesCompNo.length === 0) {
-    parts.push(`_None — every high-fit role clears the ${usd(a.floor)} floor on best-case comp._`);
+    parts.push(a.floor === null
+      ? '_None — no comp floor is set in the profile, so nothing is compared._'
+      : `_None — no high-fit role is confirmed below the ${usd(a.floor)} floor. Roles with unknown pay are not compared._`);
   } else {
     parts.push(`These roles score as high-fit (decision in Apply/Consider/Research first, or score ≥ ${HIGH_FIT_SCORE}) yet their best-case comp is below ${usd(a.floor)}. Pursue only with a comp conversation up front.`);
     parts.push('');

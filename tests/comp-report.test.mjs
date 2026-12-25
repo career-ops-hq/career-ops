@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,4 +93,12 @@ test('amounts carry the profile currency', () => {
   const r = runProfile(ROWS, 'compensation:\n  minimum: 150000\n  currency: GBP\n', []);
   assert.doesNotMatch(r.stdout, /\$\d/);
   assert.match(r.stdout, /£150,000/);
+});
+
+test('an empty watchlist does not claim unknown pay clears the floor', () => {
+  const r = runProfile([{ ...ROWS[2], final_decision: 'Apply' }], 'compensation:\n  minimum: 150000\n', []);
+  const docs = join(r.root, 'documents');
+  const md = readFileSync(join(docs, readdirSync(docs)[0]), 'utf8');
+  assert.doesNotMatch(md, /every high-fit role clears/);
+  assert.match(md, /no high-fit role is confirmed below/);
 });
