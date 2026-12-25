@@ -87,6 +87,16 @@ for (const stateRoot of ['code', 'data']) {
   });
 }
 
+test('a lane inbox in the code checkout is reconciled, as the scan writes it there', t => {
+  const f = fixture(t);
+  if (!f) return;
+  const lane = join(f.code, 'data', 'lane.md'); write(lane, ORIGINAL);
+  const r = f.run('--pipeline', lane);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(readFileSync(lane, 'utf8'), /- \[ \]/);
+  assert.equal(readFileSync(f.pipeline, 'utf8'), ORIGINAL);
+});
+
 test('state and pipeline overrides cannot escape the trusted roots', t => {
   const f = fixture(t);
   if (!f) return;

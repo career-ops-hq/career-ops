@@ -3207,6 +3207,10 @@ main() {
   BATCH_START=$SECONDS
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # --fail-on-error reads only rows written after this snapshot. Timestamps
+  # cannot tell them apart when the clock steps back during the run.
+  local rows_before
+  rows_before=$(cat "$STATE_FILE" "$RECOVERY_DIR"/rec-* 2>/dev/null || true)
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
@@ -3311,8 +3315,7 @@ main() {
   print_summary
 
   if [[ "$FAIL_ON_ERROR" == "true" ]]; then
-    # completed_at keeps out a failure an earlier run left on a row this run
-    # never reached.
+    # A row unchanged since the start is an earlier run's, not this one's.
     local run_id failed_now=0 record
     # A status whose state write failed is only in a recovery record.
     local -a status_files=("$STATE_FILE")
@@ -3322,12 +3325,13 @@ main() {
     for run_id in "${pending_ids[@]}"; do
       # A row this run left "processing", with no record of how it ended, is
       # one whose final status neither write could keep.
-      if awk -F'\t' -v id="$run_id" -v since="$BATCH_STARTED_AT" -v state="$STATE_FILE" \
-        '$1 != id { next }
-         $3 == "failed" && $5 >= since { failed = 1 }
-         FILENAME == state { if ($3 == "processing" && $4 >= since) unfinished = 1; next }
+      if awk -F'\t' -v id="$run_id" -v state="$STATE_FILE" \
+        'FILENAME == "-" { before[$0] = 1; next }
+         $1 != id || ($0 in before) { next }
+         $3 == "failed" { failed = 1 }
+         FILENAME == state { if ($3 == "processing") unfinished = 1; next }
          { recorded = 1 }
-         END { exit !(failed || (unfinished && !recorded)) }' "${status_files[@]}"; then
+         END { exit !(failed || (unfinished && !recorded)) }' - "${status_files[@]}" <<<"$rows_before"; then
         failed_now=$((failed_now + 1))
       fi
     done

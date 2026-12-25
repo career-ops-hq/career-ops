@@ -367,7 +367,8 @@ function runScan(root, job, options) {
             // A run the 15-minute tick started (not one run by hand): the
             // scanner spreads its first request to the career-ops index.
             // With it, the time limit below: the spread takes at most half of it.
-            ...(options.lane ? { CAREER_OPS_PIPELINE: options.lane } : {}),
+            // Passed even when empty, so a .env edit during the run cannot add a lane.
+            ...(options.lane !== undefined ? { CAREER_OPS_PIPELINE: options.lane } : {}),
             ...(options.trigger === "schedule" ? { CAREER_OPS_SCAN_TRIGGER: "schedule", CAREER_OPS_SCAN_TIMEOUT_MS: String(timeoutMs) } : {}),
             // The scanner runs with cwd = the checkout; a relative override is
             // resolved here, the way the web resolves it, so both read one file.
@@ -548,11 +549,11 @@ export function executeJob(root, job, options = {}) {
   }
   try {
     // Read once, so a .env edit during the scan cannot move the follow-up steps.
-    const lane = laneInbox(root);
+    const lane = laneInbox(root, env);
     const scan = runScan(root, job, { ...options, spawnFn, lane });
     if (scan.state !== "success") return scan;
     // Steps without a --pipeline flag (archive, scoring) read the variable.
-    const inboxEnv = lane ? { CAREER_OPS_PIPELINE: lane } : {};
+    const inboxEnv = { CAREER_OPS_PIPELINE: lane };
     const steps = postScanSteps(job, CODE_ROOT, root, lane).map((step) => ({ ...step, env: inboxEnv }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
@@ -562,7 +563,21 @@ export function executeJob(root, job, options = {}) {
     const outcomes = [];
     let failed = false;
     for (const [index, step] of steps.entries()) {
-      const outcome = runStep(root, job, step, spawnFn);
+      let outcome;
+      // A step that reaches job boards after the lock was released takes it again.
+      if (step.relock && lockFd === null) {
+        try {
+          lockFd = acquireScanLock(env, spawnFn);
+          outcome = runStep(root, job, step, spawnFn);
+        } catch (error) {
+          process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+          outcome = { name: step.name, ok: false, optional: step.optional };
+        }
+        releaseScanLock(lockFd);
+        lockFd = null;
+      } else {
+        outcome = runStep(root, job, step, spawnFn);
+      }
       outcomes.push(outcome);
       if (index === lastLocked) {
         releaseScanLock(lockFd);
