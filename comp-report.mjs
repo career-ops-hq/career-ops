@@ -17,30 +17,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { getCareerOpsRoot, getProfilePath } from './path-resolver.mjs';
-
-/** First dollar figure in a free-text comp line → an integer, or null. */
-function parseDollars(text) {
-  if (typeof text !== 'string') return null;
-  const k = text.match(/\$?\s*(\d{2,3})\s*[kK]\b/); // $200K / 200k
-  if (k) return Number(k[1]) * 1000;
-  const full = text.match(/\$\s*(\d{3}(?:[,\s]\d{3})+)/); // $200,000
-  if (full) return Number(full[1].replace(/[,\s]/g, ''));
-  return null;
-}
-
-/** Read compensation.minimum from config/profile.yml without a YAML dep. */
-function readFloor(root) {
-  try {
-    const yml = fs.readFileSync(getProfilePath(), 'utf8');
-    const block = yml.match(/^compensation:\s*$([\s\S]*?)^\S/m)?.[1] ?? yml;
-    const min = block.match(/^\s*minimum:\s*(.+)$/m)?.[1];
-    const range = block.match(/^\s*target_range:\s*(.+)$/m)?.[1];
-    return parseDollars(min) ?? parseDollars(range) ?? null;
-  } catch {
-    return null;
-  }
-}
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { readProfileTarget } from './lib/comp-fields.mjs';
 
 function median(nums) {
   if (nums.length === 0) return null;
@@ -83,7 +61,7 @@ function buildAnalysis(root) {
     comp_high: Number.isFinite(Number(r.comp_high)) && r.comp_high !== null ? Number(r.comp_high) : NaN,
     existing_score: Number(r.existing_score),
   }));
-  const floor = readFloor(root);
+  const { floor } = readProfileTarget();
   const withComp = rows.filter((r) => Number.isFinite(r.comp_mid));
 
   const byArchetype = aggregate(withComp, (r) => r.archetype);

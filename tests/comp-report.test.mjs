@@ -74,3 +74,8 @@ test('CAREER_OPS_PROFILE sets the floor', () => {
   const r = runProfile(ROWS, 'compensation:\n  minimum: "$150,000"\n', ['--json'], 'compensation:\n  minimum: "$250,000"\n');
   assert.equal(JSON.parse(r.stdout).floor, 250000);
 });
+
+test('a numeric minimum wins over target_range', () => {
+  const r = runProfile(ROWS, 'compensation:\n  minimum: 150000\n  target_range: "$170K-$200K"\n');
+  assert.equal(JSON.parse(r.stdout).floor, 150000);
+});
