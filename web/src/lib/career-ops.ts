@@ -119,7 +119,7 @@ function read(rel: string): string | null {
 }
 
 export type InboxFit = { score: number; reason: string };
-export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; postedFromScan?: boolean; rankStamp?: string; fit?: InboxFit | null };
+export type InboxJob = { url: string; company: string; role: string; location?: string; compensation?: string; done: boolean; postedAt?: string; postedFromScan?: boolean; rankStamp?: string; fit?: InboxFit | null; eligibility?: "ok" | "warn" | null };
 
 /** Parse data/pipeline.md. The row grammar and its labeled-segment handling
  *  live in pipeline-table.mjs — see there for the column rules (#1015, #1017). */
@@ -206,6 +206,14 @@ export function readScanDates(): Map<string, string> {
 export function readScanHistoryLines(): string[] | null {
   const file = path.join(careerOpsRoot(), "data", "scan-history.tsv");
   return cachedFileValue(file, "scan-lines", (text) => text.split("\n"));
+}
+
+/** data/pipeline.md text, reused until the file's mtime or size changes.
+ *  null when the file is absent (nothing was triaged here yet). Other read
+ *  errors throw, so a broken pipeline cannot read as "no processed rows". */
+export function readPipelineText(): string | null {
+  const file = path.join(careerOpsRoot(), "data", "pipeline.md");
+  return cachedFileValue(file, "pipeline-text", (text) => text);
 }
 
 /** The commute plugin's data/commute.tsv, parsed (pipeline-commute.mjs).

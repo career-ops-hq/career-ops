@@ -21,6 +21,8 @@ import { isRetryableError, parseRetryAfterMs, sleep } from './_http.mjs';
 import { DEFAULT_USER_AGENT } from '../user-agent.mjs';
 import { employmentTypeField } from './_employment-type.mjs';
 import { workplaceField } from './_workplace-type.mjs';
+import { countryName } from './_country.mjs';
+import { isOwnDomainHost } from '../lib/ats-board-url.mjs';
 
 export const INDEX_PROVIDER_ID = 'career-ops-index';
 /**
@@ -60,6 +62,10 @@ export const SCHEDULED_SCAN_TRIGGER = 'schedule';
 /** Set by the scheduled-scan worker: the scan's time limit, in milliseconds. */
 export const SCHEDULED_SCAN_TIMEOUT_ENV = 'CAREER_OPS_SCAN_TIMEOUT_MS';
 const TRANSIENT_RETRY_GAP_MS = 1_000;
+/** The wait before the one retry a scan gives a "not available right now" answer. */
+export const INDEX_BUSY_RETRY_MS = 5_000;
+/** The server's passing failure, said as HTTP 200 with isError. */
+const BUSY_ANSWER = /not available right now|\bbusy\b/i;
 
 /**
  * The wait before a scan's first request to the index: a uniform draw up to
@@ -179,6 +185,12 @@ export function parseSearchResponse(json) {
     // request that resumed a stored cursor starts that search again from its
     // bound (the Map rebuilds daily and then refuses older cursors).
     /** @type {any} */ (err).indexRefused = true;
+    if (BUSY_ANSWER.test(msg)) {
+      // The server's trouble, not the request's: says nothing about the
+      // search or its cursor, so both stay as they were.
+      /** @type {any} */ (err).indexReason = 'busy right now';
+      /** @type {any} */ (err).indexStop = 'busy';
+    }
     throw err;
   }
   if (structured?.paused === true) {
@@ -196,6 +208,33 @@ export function parseSearchResponse(json) {
   const nextCursor = typeof structured.next_cursor === 'string' && structured.next_cursor !== '' ? structured.next_cursor : null;
   const builtAt = isObject(structured.catalog) ? indexInstant(structured.catalog.built_at) : null;
   return { results: structured.results, nextCursor, builtAt };
+}
+
+// Two-letter domains that name no country here: sold as brand names (.io, .ai,
+// .co...) or handed out free, and .eu, which is many.
+const NO_COUNTRY_TLDS = new Set(['ac', 'ag', 'ai', 'am', 'bz', 'cc', 'cf', 'co', 'cx', 'eu', 'fm', 'ga', 'gd', 'gg', 'gq', 'im', 'io', 'la', 'ly', 'me', 'ml', 'ms', 'nu', 'sc', 'sh', 'so', 'tk', 'to', 'tv', 'vc', 'ws']);
+
+/**
+ * Where a card with no place most likely is, as a note on the offer's line
+ * only: never its place, and never a reason to drop it. The country of the
+ * employer's headquarters when the card states it (hq_country, ISO 3166-1
+ * alpha-2), else the country of the career site's domain
+ * (careers.nus.edu.sg -> Singapore). A board on its vendor's domain
+ * (acme.jobs.personio.de, acme.breezy.hr) says where the vendor is, not the
+ * employer. {} when nothing says anything.
+ * @param {any} card
+ * @param {string} url
+ * @returns {{ placeHint?: string, placeHintFrom?: 'hq' | 'site' }}
+ */
+export function placeHintField(card, url) {
+  const hq = countryName(text(card?.hq_country));
+  if (hq) return { placeHint: hq, placeHintFrom: 'hq' };
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return {}; }
+  const tld = host.split('.').pop() ?? '';
+  if (tld.length !== 2 || NO_COUNTRY_TLDS.has(tld) || !isOwnDomainHost(host)) return {};
+  const site = countryName(tld === 'uk' ? 'GB' : tld);
+  return site ? { placeHint: site, placeHintFrom: 'site' } : {};
 }
 
 /**
@@ -220,6 +259,11 @@ export function cardToJob(card) {
   const locations = Array.isArray(card.locations)
     ? card.locations.map(text).filter((s) => s !== '')
     : [];
+  // The regions a remote role is open to, for a card with no place. Never its
+  // location: a location_filter that names a country would drop "Europe".
+  const remoteRegions = Array.isArray(card.remote_regions)
+    ? card.remote_regions.map(text).filter((s) => s !== '').slice(0, 10)
+    : [];
   /** @type {any} */
   const job = {
     title,
@@ -228,6 +272,8 @@ export function cardToJob(card) {
     location: locations.join('; '),
   };
   if (locations.length > 0) job.locations = locations;
+  else if (remoteRegions.length > 0) job.remoteRegions = remoteRegions;
+  else Object.assign(job, placeHintField(card, url));
   const countries = Array.isArray(card.countries) ? card.countries.filter((c) => typeof c === 'string' && /^[A-Z]{2}$/.test(c)) : [];
   if (countries.length === 1) job.country = countries[0];
   Object.assign(job, workplaceField(card.workplace));
@@ -235,6 +281,12 @@ export function cardToJob(card) {
   Object.assign(job, employmentTypeField(card.employment_type));
   const postedAt = toEpochMs(typeof card.posted_on === 'string' ? card.posted_on : undefined);
   if (postedAt !== undefined) job.postedAt = postedAt;
+  // No posting date on the card: the day the Map first saw it, kept apart so
+  // no filter or line reads it as a posting date.
+  else {
+    const firstSeenAt = toEpochMs(typeof card.first_seen_at === 'string' ? card.first_seen_at : undefined);
+    if (firstSeenAt !== undefined) job.firstSeenAt = firstSeenAt;
+  }
   const salary = card.salary;
   // Only a yearly range is already in the shape salary_filter reads.
   if (isObject(salary) && salary.period === 'year') {
@@ -268,13 +320,14 @@ export function describeIndexFailure(err) {
 
 /**
  * Whether the Map answered the failed request: 'paused' (its off switch),
- * 'answered' (it replied, with a refusal or an error status), or 'unreached'
+ * 'busy' (it asked for less: a 429, or "not available right now"), 'answered' (it replied, with a refusal or an error status), or 'unreached'
  * (no reply: network, timeout). Pure.
  * @param {any} err
- * @returns {'paused' | 'answered' | 'unreached'}
+ * @returns {'paused' | 'busy' | 'answered' | 'unreached'}
  */
 export function indexFailureKind(err) {
   if (err?.indexStop === 'paused') return 'paused';
+  if (err?.indexStop === 'busy' || err?.status === 429) return 'busy';
   if (typeof err?.status === 'number' || err?.indexRefused === true || err instanceof SyntaxError) return 'answered';
   if (/^career-ops index: (server error|unexpected response)/.test(String(err?.message))) return 'answered';
   return 'unreached';
@@ -364,9 +417,12 @@ export default {
     let rpcId = 0;
     /** @type {string | null} */
     let builtAt = null;
-    /** @type {'complete' | 'page-cap' | 'request-cap' | 'rate-limited' | 'fetch-error'} */
+    /** @type {'complete' | 'page-cap' | 'request-cap' | 'rate-limited' | 'busy' | 'paused' | 'fetch-error'} */
     let stop = 'complete';
     let reason = null;
+    let busyRetried = false;
+    /** @type {unknown} */
+    let retryAfter;
 
     // Breadth first: the first page of every search, then the second page of
     // those with more, and so on. The request ceiling then cuts the deep
@@ -397,11 +453,20 @@ export default {
             parsed = parseSearchResponse(await callIndex(ctx, request));
             break;
           } catch (err) {
+            // Busy for a moment: one retry per scan, the same request after a
+            // wait, inside the request ceiling. Never read as an empty search
+            // nor as a refused cursor.
+            const busy = /** @type {any} */ (err)?.indexStop === 'busy';
+            if (busy && !busyRetried && !(ctxMaxPages > 0) && requests < INDEX_MAX_REQUESTS) {
+              busyRetried = true;
+              await sleep(INDEX_BUSY_RETRY_MS, ctx);
+              continue;
+            }
             // A stored cursor the Map no longer takes (any refusal of a resumed
             // request, so an unknown wording cannot pin the search to it):
             // once, the same search from its bound; what it already gave dedups
             // as seen.
-            if (walk.resumed && /** @type {any} */ (err)?.indexRefused) {
+            if (walk.resumed && !busy && /** @type {any} */ (err)?.indexRefused) {
               walk.resumed = false;
               walk.cursor = null;
               progress[walk.i].cursor = null;
@@ -415,6 +480,7 @@ export default {
             }
             stop = /** @type {any} */ (err)?.indexStop || 'fetch-error';
             reason = describeIndexFailure(err);
+            retryAfter = /** @type {any} */ (err)?.retryAfter;
             break outer;
           }
         }
@@ -437,7 +503,7 @@ export default {
       open = next;
     }
     // Read by scan.mjs; not part of the job list.
-    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, requests, sent: sent.size, searches: progress }, enumerable: false });
+    Object.defineProperty(jobs, 'indexRead', { value: { builtAt, stop, reason, ...(retryAfter != null ? { retryAfter } : {}), requests, sent: sent.size, searches: progress }, enumerable: false });
     return jobs;
   },
 };

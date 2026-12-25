@@ -30,7 +30,7 @@ import { relatePostingLanguageKeys, postingLanguageKey, normalizeUrl } from './u
 import {
   openTrackerTransaction, rebuildRow, normalizeCompany, corporateFormTokensMatch,
   MIN_STEM_CHARS, loadCanonicalStates, resolveCanonicalStateId, resolveCanonicalState,
-  stripStatusDecoration, appendLedgerRows, writeFileAtomic, backupFileAtomically,
+  stripStatusDecoration, appendLedgerRows, statusLogPath, writeFileAtomic, backupFileAtomically,
   resolveWorkspaceRoot, containedReportFile, reportUrlToken,
 } from './tracker-utils.mjs';
 import {
@@ -552,7 +552,9 @@ const removedInto = [];
 let preLiveNums = new Set();
 let liveNums = new Set();
 const pendingPath = join(dirname(APPS_FILE), '.dedup-pending-moves.json');
-let pending = { contacts: [], followups: [] };
+// The kinds of move a failed run leaves for the next one, in the order they run.
+const PENDING_KINDS = ['contacts', 'followups', 'salary', 'interviews'];
+let pending = Object.fromEntries(PENDING_KINDS.map(k => [k, []]));
 let pendingValid = true;
 let COLMAP;
 if (!DRY_RUN) {
@@ -577,8 +579,8 @@ const content = trackerTransaction
   ? trackerTransaction.read()
   : readRegularFileUtf8Bounded(APPS_FILE, MAX_TRACKER_BYTES, 'tracker file', { followLink: true });
 const lines = content.split('\n');
-// Header-aware column map (tolerates an inserted Location column, etc.).
-COLMAP = resolveColumns(lines);
+// Only the header can use a legacy layout. This writer still rebuilds pipe rows.
+COLMAP = resolveColumns(lines, { allowLegacyHeader: true });
 
 // Parse all entries
 const entries = [];
@@ -730,6 +732,16 @@ for (const [company, companyEntries] of groups) {
     cluster.sort((a, b) => parseScore(b.score) - parseScore(a.score));
     const keeper = cluster[0];
 
+    // A second report belongs in Notes. Without that column, keep the group
+    // intact before promoting status or redirecting the removed rows' history.
+    if (COLMAP.notes == null) {
+      const donor = cluster.find(row => row.report !== keeper.report && !isUnsetUrlCell(row.report));
+      if (donor) {
+        console.warn(`⚠️  Skipping merge into #${keeper.num}: no Notes column to preserve the report from #${donor.num}.`);
+        continue;
+      }
+    }
+
     // Check if any removed entry has more advanced status
     let bestStatusRank = statusRank(keeper.status);
     let bestStatus = keeper.status;
@@ -877,11 +889,11 @@ if (!DRY_RUN) {
       }
       const clean = (list) => (Array.isArray(list) ? list : [])
         .filter(m => m && Number.isInteger(m.from) && Number.isInteger(m.to));
-      pending = { contacts: clean(saved.contacts), followups: clean(saved.followups) };
+      pending = Object.fromEntries(PENDING_KINDS.map(k => [k, clean(saved[k])]));
     }
   } catch (err) {
     pendingValid = false;
-    console.error(`⚠ pending follow-up moves could not be read (${pendingPath}): ${err.message}`);
+    console.error(`⚠ pending moves could not be read (${pendingPath}): ${err.message}`);
     process.exitCode = 1;
   }
 }
@@ -902,10 +914,18 @@ if (!DRY_RUN && pendingValid && removed > 0) {
     ({ localToday } = await import('./lib/local-today.mjs'));
     for (const p of promotions) releaseClaims.push(statusHooks.claimStatusActivity(p.keeper, `dedup-tracker → ${p.to}`));
   }
+  // The removed rows' history goes to the row that kept their place: copies of
+  // their ledger lines under the kept number, read inside the lock and written
+  // in the same append as the promotions. A number another row still carries
+  // keeps its lines.
+  const ledgerPath = statusLogPath(APPS_FILE);
+  const stillLive = new Set(entries.filter(e => !linesToRemove.has(e.lineIdx)).map(e => e.num));
+  const historyMoves = statOrNull(ledgerPath) ? removedInto.filter(m => !stillLive.has(m.from)) : [];
+  const movedLedgerLines = historyMoves.length > 0 ? (await import('./funnel-velocity.mjs')).movedLedgerLines : null;
   trackerTransaction.replace(lines.join('\n'));
   // Inside the lock window, like set-status's own append. The removed row's
-  // history stays under its old number; this row says where the kept row's
-  // status came from. dedup-tracker did not observe the transition, it found
+  // lines stay as written and their copies come first; the promotion line says
+  // where the kept row's status came from. dedup-tracker did not observe the transition, it found
   // it, so funnel-velocity counts the row but keeps it out of day-math: dated
   // today, it would otherwise read as "applied today".
   // The keeper's own cell can be a dated legacy one too; strip it the same way
@@ -913,18 +933,20 @@ if (!DRY_RUN && pendingValid && removed > 0) {
   //
   // A status the ledger does not hold cannot be undone, so a failed append puts
   // the tracker back and the run fails, as set-status.mjs does since #7143.
-  // Every promotion goes in one append: appendLedgerRows() returns the ledger
-  // to the size it had before, so no line survives for a promotion that was
-  // put back.
+  // The copies and every promotion go in one append: appendLedgerRows()
+  // returns the ledger to the size it had before, so no line survives for a
+  // merge that was put back.
   const ledgerState = status => resolveCanonicalState(stripStatusDecoration(status), CANONICAL_STATES) ?? '-';
   let logged = true;
-  if (promotions.length > 0) {
-    const date = localToday();
-    const text = promotions
+  let movedHistory = '';
+  if (promotions.length > 0 || historyMoves.length > 0) {
+    const date = promotions.length > 0 ? localToday() : null;
+    const promoted = promotions
       .map(p => `${p.keeper.num}\t${date}\t${ledgerState(p.from)}\t${ledgerState(p.to)}\tdedup-tracker\tfrom #${p.donorNum}\n`)
       .join('');
     try {
-      appendLedgerRows(statusHooks.statusLogPath(APPS_FILE), text);
+      if (movedLedgerLines) movedHistory = movedLedgerLines(readRegularFileUtf8Bounded(ledgerPath, MAX_TRACKER_BYTES, 'status log', { followLink: true }), historyMoves, CANONICAL_STATES);
+      if (movedHistory || promoted) appendLedgerRows(ledgerPath, movedHistory + promoted);
     } catch (err) {
       logged = false;
       let restored = false;
@@ -934,11 +956,12 @@ if (!DRY_RUN && pendingValid && removed > 0) {
       } catch { /* reported below */ }
       console.error(restored
         ? `❌ Could not write the status log (${err.message}), so the tracker was put back: no duplicate was removed.`
-        : `❌ Could not write the status log (${err.message}), and could not put the tracker back: ${removed} duplicate(s) are gone and ${promotions.length} promoted status(es) have no status-log line. The original is in ${backupPath}.`);
+        : `❌ Could not write the status log (${err.message}), and could not put the tracker back: ${removed} duplicate(s) are gone, ${promotions.length} promoted status(es) have no status-log line and the removed rows' history was not copied to the kept rows. The original is in ${backupPath}.`);
       process.exitCode = 1;
     }
   }
   if (logged) {
+    if (movedHistory) console.log(`📜 ${movedHistory.split('\tmoved from #').length - 1} status-log line(s) copied to the kept row`);
     console.log(`✅ Written to ${APPS_FILE} (backup: ${backupPath})`);
     committed = true;
   }
@@ -959,47 +982,69 @@ liveNums = new Set(entries.filter(e => !committed || !linesToRemove.has(e.lineId
 // wrote, and the follow-up seeder takes its own lock.
 if (pendingValid) {
 try {
-  // The removed rows' follow-ups and contacts belong to the row that kept
-  // their place. Left under the old number the kept row shows none, and the
-  // Applied seeding below would start its cadence over. A move that fails is
-  // kept in a small pending file beside the tracker so a later run completes it.
+  // The removed rows' follow-ups, contacts, salary observations and
+  // active-interviews references belong to the row that kept their place.
+  // Left under the old number the kept row shows none, and the Applied seeding
+  // below would start its cadence over. A move that fails is kept in a small
+  // pending file beside the tracker so a later run completes it.
+  // Salary observations and active interviews sit in the tracker's workspace.
+  // RAW_APPS_FILE, so a symlinked tracker keeps the workspace it is linked from.
+  const workspaceRoot = resolveWorkspaceRoot(RAW_APPS_FILE);
+  const movers = {
+    contacts: async (moves) => {
+      const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
+      const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), moves, { live: liveNums });
+      if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
+    },
+    followups: async (moves) => {
+      const { recordFollowupRedirects } = await import('./followup-seed.mjs');
+      const { moved } = await recordFollowupRedirects(moves, {
+        followupsPath: process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'),
+      });
+      if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
+    },
+    salary: async (moves) => {
+      const { copySalaryObservations, observationsPath } = await import('./salary-gap.mjs');
+      const { moved } = copySalaryObservations(observationsPath(workspaceRoot), moves, { live: liveNums });
+      if (moved > 0) console.log(`💵 ${moved} salary observation${moved === 1 ? '' : 's'} copied to the kept row`);
+    },
+    interviews: async (moves) => {
+      const { rekeyTrackerRefs, interviewsPath } = await import('./tracker-sync-check.mjs');
+      const { moved } = rekeyTrackerRefs(interviewsPath(workspaceRoot), moves, { live: liveNums });
+      if (moved > 0) console.log(`🗓️  ${moved} active-interviews reference${moved === 1 ? '' : 's'} moved to the kept row`);
+    },
+  };
+  const MOVE_LABELS = { contacts: 'contacts', followups: 'follow-ups', salary: 'salary observations', interviews: 'active-interviews references' };
   const fresh = committed ? removedInto : [];
-  if (!DRY_RUN && (fresh.length > 0 || pending.contacts.length > 0 || pending.followups.length > 0)) {
-    // Drop stale pending moves whose source number has since been reused by a live application.
-    const contactMoves = [...pending.contacts.filter(m => !preLiveNums.has(m.from)), ...fresh];
-    const followupMoves = [...pending.followups.filter(m => !preLiveNums.has(m.from)), ...fresh];
-    const left = { contacts: [], followups: [] };
-    if (contactMoves.length > 0) {
+  if (!DRY_RUN && (fresh.length > 0 || Object.values(pending).some(list => list.length > 0))) {
+    const left = Object.fromEntries(Object.keys(movers).map(k => [k, []]));
+    const failures = [];
+    for (const [kind, move] of Object.entries(movers)) {
+      // Drop stale pending moves whose source number has since been reused by a live application.
+      const moves = [...pending[kind].filter(m => !preLiveNums.has(m.from)), ...fresh];
+      if (moves.length === 0) continue;
       try {
-        const { rekeyContacts } = await import('./lib/contacts-rekey.mjs');
-        const { moved } = await rekeyContacts(join(dirname(APPS_FILE), 'contacts.tsv'), contactMoves, { live: liveNums });
-        if (moved > 0) console.log(`📇 ${moved} contact${moved === 1 ? '' : 's'} moved to the kept row`);
+        await move(moves);
       } catch (err) {
-        left.contacts = contactMoves;
-        console.error(`⚠ contacts were not moved to the kept row (kept for the next run): ${err.message}`);
+        left[kind] = moves;
+        failures.push({ kind, message: err.message });
       }
     }
-    if (followupMoves.length > 0) {
-      try {
-        const { recordFollowupRedirects } = await import('./followup-seed.mjs');
-        const { moved } = await recordFollowupRedirects(followupMoves, {
-          followupsPath: process.env.CAREER_OPS_FOLLOWUPS || join(dirname(APPS_FILE), 'follow-ups.md'),
-        });
-        if (moved > 0) console.log(`📅 ${moved} follow-up redirect${moved === 1 ? '' : 's'} recorded for the kept row`);
-      } catch (err) {
-        left.followups = followupMoves;
-        console.error(`⚠ follow-ups were not moved to the kept row (kept for the next run): ${err.message}`);
-      }
-    }
+    let saved = true;
     try {
       const pendingOutStat = lstatOrNull(pendingPath);
       if (pendingOutStat && (pendingOutStat.isSymbolicLink() || !pendingOutStat.isFile())) {
         throw new Error(`Refusing unsafe pending moves path (symlink or non-regular file): ${pendingPath}`);
       }
-      if (left.contacts.length > 0 || left.followups.length > 0) writeFileAtomic(pendingPath, JSON.stringify(left));
+      if (Object.values(left).some(list => list.length > 0)) writeFileAtomic(pendingPath, JSON.stringify(left));
       else if (pendingOutStat) unlinkSync(pendingPath);
     } catch (err) {
-      console.error(`⚠ pending follow-up moves could not be saved (${pendingPath}): ${err.message}`);
+      saved = false;
+      process.exitCode = 1;
+      console.error(`⚠ pending moves could not be saved (${pendingPath}): ${err.message}`);
+    }
+    for (const { kind, message } of failures) {
+      console.error(`⚠ ${MOVE_LABELS[kind]} were not moved to the kept row (${saved ? 'kept for the next run' : 'not saved, so the next run will not retry'}): ${message}`);
     }
   }
   if (committed) {

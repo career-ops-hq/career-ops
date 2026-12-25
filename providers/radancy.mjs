@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeEntities } from './_html-entities.mjs';
 import { fetchJsonWithRetry, fetchTextWithRetry, sleep } from './_http.mjs';
 import { markTruncated } from '../lib/board-truncation.mjs';
+import { postedAtFromJsonLd } from './_jsonld-posted.mjs';
 
 // Radancy (TalentBrew) provider — the career sites Radancy hosts for large
 // employers (careers.munichre.com and its ERGO brands, plus many others). The
@@ -19,7 +20,8 @@ import { markTruncated } from '../lib/board-truncation.mjs';
 // markup (a second, module-numbered `job-list-NN-list__` prefix rides alongside
 // it and varies per site) — we anchor on the generic one for portability.
 //
-// The list carries no posting date, so postedAt is omitted. detect() can't be
+// The list carries no posting date, so postedAt is omitted there and enrichDate
+// reads it from the posting page's JSON-LD. detect() can't be
 // host-based (branded domains), so tenants are wired with an explicit
 // `provider: radancy` + a search-jobs `api:`/`careers_url`.
 //
@@ -419,6 +421,16 @@ export default {
     // Branded hosts carry no stable Radancy token in the URL — wire explicitly
     // with `provider: radancy`. No auto-detection.
     return null;
+  },
+
+  /**
+   * Date one posting from its page's JSON-LD `datePosted`; the list has none.
+   * A failed read or a page without the field leaves the job undated.
+   */
+  async enrichDate(job, ctx) {
+    const html = await fetchTextWithRetry(ctx, job.url, { headers: { accept: 'text/html' }, redirect: 'error' });
+    const ts = postedAtFromJsonLd(html);
+    if (ts !== undefined) job.postedAt = ts;
   },
 
   async fetch(entry, ctx) {

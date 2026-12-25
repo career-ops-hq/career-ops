@@ -459,6 +459,24 @@ When choosing a budget-friendly model, you need strong reasoning capabilities to
 > ```
 > As with other hosted providers, this sends your CV and job description to the configured endpoint. Hopscotch forwards each request to the model's upstream provider; request-content handling is described at `https://hopscotchlabs.ai/privacy`.
 >
+> AtmoRouter (`https://atmorouter.dev/v1`) is another OpenAI-compatible endpoint that works the same way. Model ids carry a route prefix, for example `zai/glm-5.3`; `GET https://atmorouter.dev/v1/models` lists them and needs no key. It is prepaid and pay-as-you-go:
+> ```bash
+> OPENAI_BASE_URL=https://atmorouter.dev/v1 \
+> OPENAI_MODEL=zai/glm-5.3 \
+> OPENAI_API_KEY=your_atmorouter_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. How AtmoRouter handles request content is described at `https://atmorouter.dev/privacy`.
+>
+> BullModel (`https://api.bullmodel.com/v1`) is another OpenAI-compatible multi-model gateway that works the same way (`deepseek-v4.1-flash`, `gpt-5.4-mini`, `claude-sonnet-5.5`). Check `https://www.bullmodel.com/assets/model-catalog.json` (no key needed) or `GET https://api.bullmodel.com/v1/models` (with your key), and see [BullModel docs](https://www.bullmodel.com/docs):
+> ```bash
+> OPENAI_BASE_URL=https://api.bullmodel.com/v1 \
+> OPENAI_MODEL=deepseek-v4.1-flash \
+> OPENAI_API_KEY=your_bullmodel_key \
+> node openai-eval.mjs --file ./jds/job.txt
+> ```
+> As with other hosted providers, this sends your CV and job description to the configured endpoint. BullModel routes prompts solely for inference and does not train models on your traffic (`https://www.bullmodel.com/privacy`).
+>
 > Run `node openai-eval.mjs --help` for per-provider examples. For 100% local/private use, point `--url` at a local server (LM Studio / llama.cpp / vLLM) or use `node ollama-eval.mjs`.
 
 > NVIDIA NIM also works (hosted `https://integrate.api.nvidia.com/v1` or a self-hosted container's `/v1`), e.g. `--model meta/llama-3.3-70b-instruct`. The hosted free tier can queue for minutes, so raise `OPENAI_TIMEOUT_MS` above the 300s default.

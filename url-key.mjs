@@ -386,11 +386,11 @@ const AGGREGATOR_POSTING_ID = {
   // folds onto this domain. A native jobgether.com URL carries no such path and
   // stays UNKNOWN.
   'jobgether.com': (u) => /^\/jobgether\/([^/]+)/i.exec(u.pathname)?.[1]?.toLowerCase() ?? null,
-  // Built In city sites: /job/{slug}/{id}, the trailing number providers/builtin.mjs
-  // reads as the job id. Without it two requisitions at one title read as UNKNOWN
-  // and could fold into one tracker row.
+  // Built In, the national site and the city sites: /job/{slug}/{id}, the trailing
+  // number providers/builtin.mjs reads as the job id. Without it two requisitions
+  // at one title read as UNKNOWN and could fold into one tracker row.
   ...Object.fromEntries(
-    ['builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
+    ['builtin.com', 'builtinchicago.org', 'builtinnyc.com', 'builtinseattle.com', 'builtincharlotte.com', 'builtinlondon.uk', 'builtinbristol.uk']
       .map((d) => [d, (u) => /^\/job\/[^/]+\/(\d+)\/?$/.exec(u.pathname)?.[1] ?? null]),
   ),
   // jobicy.com/jobs/{id}-{slug}: the leading number is the feed's job `id`. A
@@ -874,7 +874,8 @@ function sameJobSpelling(a, b) {
 
 const SAME_JOB_TRACKING = [
   /^ref$/i, /^src$/i, /^source$/i,
-  /^lever-origin$/i, /^lever-source$/i, /^rltr$/i,
+  // Lever links also carry the source in array form: `lever-source[]=LinkedIn`.
+  /^lever-origin$/i, /^lever-source(?:\[\])?$/i, /^rltr$/i,
 ];
 
 const GREENHOUSE_BOARD_HOSTS = new Set([
@@ -952,6 +953,29 @@ function smartRecruitersJobId(url) {
   return match ? `${match[1].toLowerCase()}/${match[2].toLowerCase()}` : null;
 }
 
+const PERSONIO_POSTING_HOST = /^([a-z0-9][a-z0-9-]*)\.jobs\.personio\.(?:de|com)$/;
+
+/**
+ * Personio's posting id with its tenant, or null when this URL is not a
+ * Personio posting page.
+ *
+ * A tenant serves one board, with the same posting ids, on two hosts:
+ * `{tenant}.jobs.personio.de` and `{tenant}.jobs.personio.com`
+ * (providers/personio.mjs keys a posting the same way, in
+ * personioListingIdentity). Keyed on the full URL, a row saved under one host
+ * came back as new once the careers_url moved to the other. The tenant stays
+ * in the key because ids are numbered per tenant. The `language` param is
+ * left to the posting-language rule, as on every other host.
+ *
+ * @param {URL} url - Hostname already folded.
+ * @returns {string|null}
+ */
+function personioJobId(url) {
+  const host = url.hostname.match(PERSONIO_POSTING_HOST);
+  const match = host && url.pathname.match(/^\/job\/(\d+)\/?$/);
+  return match ? `${host[1]}/${match[1]}` : null;
+}
+
 function indeedJobId(url) {
   if (!/(^|\.)indeed\.com$/.test(url.hostname)) return null;
   const jk = url.searchParams.get('jk') ?? url.searchParams.get('vjk');
@@ -992,6 +1016,9 @@ export function canonicalJobKey(raw) {
 
   const smartRecruiters = smartRecruitersJobId(u);
   if (smartRecruiters) return `smartrecruiters:${smartRecruiters}`;
+
+  const personio = personioJobId(u);
+  if (personio) return `personio:${personio}`;
 
   if (u.hostname === 'jobs.ashbyhq.com') {
     u.pathname = u.pathname.replace(/^(\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/application\/*$/i, '$1');

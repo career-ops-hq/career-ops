@@ -562,6 +562,74 @@ export async function clearNextPin(appNum, options = {}) {
   }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
 }
 
+/**
+ * Take back the pin seedFollowup wrote for a move into Applied that was undone.
+ *
+ * Removes only a pin that matches what the seeder writes for that move: no
+ * note, a recorded set date on or after the day of the move, and a due date
+ * that is the cadence default from an apply date the seeder could have used
+ * (the day of the move, or an "Applied YYYY-MM-DD" in the notes). The dashboard
+ * override and debrief-sync also write pins without a note, so the due date is
+ * what tells a seeded pin from a chosen one. Logged follow-ups are never
+ * touched. Without this, a later move into Applied finds the old pin, reports
+ * `already-seeded`, and keeps its date.
+ *
+ * Under the followups lock it re-reads the row and keeps the pin when the row
+ * is Applied again: a concurrent move back into Applied may already have
+ * counted on it. A dry run skips that check, since the tracker still shows the
+ * status the undo has not written.
+ *
+ * @param {number} appNum
+ * @param {object} options
+ * @param {string} options.since - YYYY-MM-DD the undone move into Applied was logged.
+ * @param {string} [options.authoredNotes] - The row's notes, read for an Applied date.
+ * @param {string} [options.trackerPath]
+ * @param {string} [options.followupsPath]
+ * @param {string} [options.profilePath] - profile.yml with cadence overrides.
+ * @param {boolean} [options.dryRun] - Report what would be removed, write nothing.
+ * @param {number} [options.lockTimeoutMs]
+ * @param {string} [options.lockDir]
+ * @returns {Promise<{retracted: boolean, pins: string[], reason?: string}>}
+ */
+export async function retractSeededPin(appNum, options = {}) {
+  if (!Number.isInteger(appNum) || appNum <= 0) {
+    throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);
+  }
+  if (!isRealCalendarDate(options.since)) {
+    throw new SeedError('INVALID_DATE', `since must be a real calendar date in YYYY-MM-DD form: ${options.since}`);
+  }
+  const trackerPath = resolveTrackerPath(options.trackerPath);
+  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  const { applied_first: appliedFirst } = resolveCadenceConfig({ profilePath: options.profilePath });
+  const appliedDates = [options.since, parseAppliedDate(options.authoredNotes)].filter(isRealCalendarDate);
+  const seededDue = new Set(appliedDates.map((date) => addDays(parseDate(date), appliedFirst)));
+  const plan = (content) => {
+    const pins = [];
+    const kept = content.split('\n').filter((line) => {
+      const text = line.replace(/\r$/, '');
+      const match = text.match(PIN_LINE);
+      const seeded = match && Number(match[1]) === appNum && !match[4]
+        && match[3] && match[3] >= options.since && seededDue.has(match[2]);
+      if (seeded) pins.push(text);
+      return !seeded;
+    });
+    return { pins, next: kept.join('\n') };
+  };
+  if (options.dryRun) {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const { pins } = plan(readFileSync(followupsPath, 'utf8'));
+    return { retracted: pins.length > 0, pins };
+  }
+  return withFollowupsLock(followupsPath, () => {
+    if (!existsSync(followupsPath)) return { retracted: false, pins: [] };
+    const row = readTrackerRows(trackerPath).find((r) => r.num === appNum);
+    if (row && normalizeStatus(row.status) === 'applied') return { retracted: false, pins: [], reason: 'applied-again' };
+    const { pins, next } = plan(readFileSync(followupsPath, 'utf8'));
+    if (pins.length) writeFileAtomic(followupsPath, next, { mode: existingMode(followupsPath) });
+    return { retracted: pins.length > 0, pins };
+  }, { timeoutMs: options.lockTimeoutMs, lockDir: options.lockDir });
+}
+
 export async function seedFollowup(appNum, options = {}) {
   if (!Number.isInteger(appNum) || appNum <= 0) {
     throw new SeedError('USAGE', `Invalid appNum: ${appNum}`);

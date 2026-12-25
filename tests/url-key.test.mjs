@@ -341,6 +341,18 @@ ok('Built In city sites: the number ending /job/{slug}/{id} is the posting id', 
   assert.equal(aggregatorPostingId('https://www.builtinnyc.com/jobs/dev-engineering'), null);
   assert.equal(aggregatorPostingId('https://www.builtinnyc.com/job/engineer'), null);
 });
+ok('builtin.com: the number ending /job/{slug}/{id} is the posting id, as on the city sites', () => {
+  // providers/builtin.mjs also reads the national site, and its rows carry
+  // builtin.com URLs. Two requisitions at one title share the slug, so without
+  // the id they read as UNKNOWN and a fuzzy title match folds them into one row.
+  assert.deepEqual(aggregatorPostingId('https://builtin.com/job/senior-customer-success-manager/3300417'),
+    { domain: 'builtin.com', id: '3300417' });
+  assert.deepEqual(aggregatorPostingId('https://www.builtin.com/job/senior-customer-success-manager/3300417/'),
+    { domain: 'builtin.com', id: '3300417' });
+  assert.notEqual(aggregatorPostingId('https://builtin.com/job/senior-customer-success-manager/3300392').id, '3300417');
+  assert.equal(aggregatorPostingId('https://builtin.com/jobs/remote/customer-success'), null);
+  assert.equal(aggregatorPostingId('https://builtin.com/job/senior-customer-success-manager'), null);
+});
 ok('Wellfound: the leading number of /jobs/{id}-{slug} is the posting id', () => {
   // providers/wellfound.mjs builds every job URL this way from the listing id.
   assert.deepEqual(aggregatorPostingId('https://wellfound.com/jobs/4881145-qa-engineer'),

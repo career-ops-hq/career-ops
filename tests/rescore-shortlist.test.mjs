@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import { buildRow } from '../build-features.mjs';
 import { resolveRules, resolveWeights } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
 import { classifyComp, compTargetLine, scoreRow } from '../rescore.mjs';
+import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -336,4 +337,39 @@ test('scoreRow: returns the company flags it scored with, not the stored ones', 
   const plain = scoreRow(row, resolveWeights(undefined), resolveRules(undefined));
   assert.equal(plain.company_type, 'other');
   assert.equal(plain.preferred_employer, false);
+});
+
+// prlimit ships with util-linux; a host without it skips this test instead of failing on ENOENT.
+const prlimitSkip = process.platform !== 'linux'
+  ? 'prlimit is Linux only'
+  : (spawnSync('prlimit', ['--version']).error?.code === 'ENOENT' && 'prlimit is not installed');
+
+test('build-features keeps the previous features.json when the new write fails', { skip: prlimitSkip }, () => {
+  withDataRoot((dataRoot) => {
+    const out = join(dataRoot, 'data', 'features.json');
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, '[]\n');
+    // A 1 KiB file-size limit fails the write of the larger new cache (EFBIG).
+    const r = spawnSync('prlimit', ['--fsize=1024', process.execPath, join(ROOT, 'build-features.mjs')], {
+      cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+    });
+    assert.ok(exitedNonZero(r), describeSpawn(r, 'the write under the size limit fails'));
+    assert.match(r.stderr, /\bEFBIG\b/, describeSpawn(r, 'the failure is the size limit, not an earlier error'));
+    assert.equal(readFileSync(out, 'utf-8'), '[]\n', 'the previous cache is left whole');
+  });
+});
+
+test('build-features writes features.json owner-only, since it copies report details', { skip: process.platform === 'win32' && 'POSIX file modes' }, () => {
+  withDataRoot((dataRoot) => {
+    const out = join(dataRoot, 'data', 'features.json');
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, '[]\n', { mode: 0o644 });
+    const r = spawnSync(process.execPath, [join(ROOT, 'build-features.mjs')], {
+      cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+    });
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(statSync(out).mode & 0o777, 0o600);
+  });
 });
