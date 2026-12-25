@@ -31,7 +31,9 @@ if (spawnSync(bash, ['-c', 'command -v flock']).status === 0) {
   const holder = 'exec 7>>"$LOCK"; flock 7\n';
   try {
     check('the lock is held until release', sh('board_lock_acquire; ! flock -n "$LOCK" true; board_lock_release; flock -n "$LOCK" true') === 0);
-    check('no lock is taken without CAREER_OPS_SCAN_LOCK_FILE', sh('board_lock_acquire; board_lock_release', { CAREER_OPS_SCAN_LOCK_FILE: '' }) === 0 && !existsSync(mark));
+    // With the lock held elsewhere and no wait allowed, any attempt to take it fails.
+    check('no lock is taken without CAREER_OPS_SCAN_LOCK_FILE',
+      sh(`${holder}board_lock_acquire; board_lock_release`, { CAREER_OPS_SCAN_LOCK_FILE: '', CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '0' }) === 0);
     check('a busy lock gives up after the limit', sh(`${holder}board_lock_acquire`, { CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '0' }) === 1);
     check('a fraction of a minute is honored', sh(`${holder}board_lock_acquire`, { CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '0.02' }) === 1);
     check('a lock that cannot be opened is refused', sh('board_lock_acquire', { CAREER_OPS_SCAN_LOCK_FILE: dir }) === 1);
