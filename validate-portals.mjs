@@ -578,6 +578,20 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
     add(errors, 'search_queries', 'search_queries must be an array when set');
   }
 
+  // The scanner leaves the cache off when `file` is unusable, so say so here.
+  const shared = config.search_queries_cache;
+  if (shared !== undefined && shared !== null) {
+    if (!isObject(shared)) {
+      add(errors, 'search_queries_cache', 'search_queries_cache must be an object with a file');
+    } else {
+      rejectUnknownFields(shared, 'search_queries_cache', ['file', 'ttl_hours'], errors);
+      if (!hasText(shared.file)) add(errors, 'search_queries_cache.file', 'file must be a non-empty string');
+      if (shared.ttl_hours !== undefined && !(Number.isFinite(shared.ttl_hours) && shared.ttl_hours > 0)) {
+        add(errors, 'search_queries_cache.ttl_hours', 'ttl_hours must be a number above 0 when set');
+      }
+    }
+  }
+
   // tracked_companies and job_boards share one entry schema (name / careers_url /
   // api / provider / parser) and one dedup namespace downstream, so validate them
   // in a single pass. seenEnabledNames spans both lists: a board and a company

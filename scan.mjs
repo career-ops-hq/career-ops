@@ -90,7 +90,7 @@ import { normalizeLocation, USPS_STATES } from './lib/location-normalize.mjs';
 import { escapeFormulaCell } from './lib/tsv-formula-escape.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
 import { canonicalJobKey, normalizeUrl, stripTrackingParams, LANGUAGE_PARAMS, languageSubtag, promoteKnownFragmentIdentity, canonicalizeKnownPostingUrl, googleCareersJobId, isAggregatorUrl } from './url-key.mjs';
-import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath } from './path-resolver.mjs';
+import { getCareerOpsRoot, getProfilePath, hasProfileOverride, resolvePipelinePath, resolveUserPath } from './path-resolver.mjs';
 import { checkLivenessViaApi } from './liveness-api.mjs';
 import { isUnreadableVerdict } from './liveness-core.mjs';
 import { robotsAllows } from './robots-check.mjs';
@@ -5986,7 +5986,11 @@ async function main() {
       || normalizeCompany(name) === normalizeCompany(filterCompanyRaw)
       || companiesMatchIgnoringCorporateForm(name, filterCompanyRaw, legalSuffixes);
     const skipUrl = (url) => checkAggregatorRepost({ url }, aggregators) || isAggregatorUrl(url);
-    const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches, cache: config.search_queries_cache });
+    // A relative cache file belongs to the data root; a dry run only reads it.
+    const shared = config.search_queries_cache;
+    const cache = typeof shared?.file === 'string' && shared.file.trim()
+      ? { ...shared, file: resolveUserPath(shared.file, DATA_ROOT) } : undefined;
+    const websearchProvider = makeWebsearchProvider({ skipUrl, companyMatches, cache, writeCache: !dryRun });
     for (const t of searchQueryTargets(config)) {
       if (filterCompany && !t.name.toLowerCase().includes(filterCompany) && !companyMatches(t.searchName)) continue;
       companyFilterMatched = true;

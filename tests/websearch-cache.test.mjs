@@ -2,10 +2,12 @@
 // WebSearch run per query between users who point at the same cache file.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rmSync } from './helpers.mjs';
+import { NODE, ROOT, rmSync } from './helpers.mjs';
+import { validatePortalsConfig } from '../validate-portals.mjs';
 import { makeWebsearchProvider, searchQueryTargets } from '../lib/websearch-queries.mjs';
 
 const ANSWER = JSON.stringify({
@@ -86,4 +88,89 @@ test('a cache hit is filtered by the reader\'s own --company match', async () =>
   const jobs = await only.fetch(target());
   assert.equal(calls, 1);
   assert.equal(jobs.length, 0);
+});
+
+test('a cache file whose entries is a list is replaced, not kept', async () => {
+  await provider({ cache }).fetch(target());
+  writeFileSync(cache.file, '{"entries": []}');
+  await provider({ cache }).fetch(target());
+  await provider({ cache }).fetch(target());
+  assert.equal(calls, 2);
+});
+
+test('an entry with a missing, unreadable, or future timestamp is not reused', async () => {
+  await provider({ cache }).fetch(target());
+  for (const fetchedAt of [undefined, 'soon', new Date(Date.now() + 3600_000).toISOString()]) {
+    const c = JSON.parse(readFileSync(cache.file, 'utf-8'));
+    for (const k of Object.keys(c.entries)) c.entries[k].fetched_at = fetchedAt;
+    writeFileSync(cache.file, JSON.stringify(c));
+    const before = calls;
+    await provider({ cache }).fetch(target());
+    assert.equal(calls, before + 1, String(fetchedAt));
+  }
+});
+
+test('a link planted at a guessable temporary name is not written through', async (t) => {
+  const outside = join(base, 'outside.txt');
+  writeFileSync(outside, 'keep me');
+  mkdirSync(join(base, 'shared'), { recursive: true });
+  try {
+    symlinkSync(outside, `${cache.file}.${process.pid}.tmp`);
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'ENOSYS', 'UNKNOWN'].includes(error.code)) return t.skip(`symlinks unavailable: ${error.code}`);
+    throw error;
+  }
+  await provider({ cache }).fetch(target());
+  assert.equal(readFileSync(outside, 'utf-8'), 'keep me');
+});
+
+test('a read-only provider reuses the cache and never writes it', async () => {
+  await provider({ cache, writeCache: false }).fetch(target());
+  assert.equal(existsSync(cache.file), false);
+  await provider({ cache }).fetch(target());
+  await provider({ cache, writeCache: false }).fetch(target());
+  assert.equal(calls, 2);
+});
+
+test('scan resolves a relative cache file against the data root and a dry run leaves it unwritten', { skip: process.platform === 'win32' && 'the fake claude is a shebang script' }, () => {
+  const root = join(base, 'root');
+  const cwd = join(base, 'cwd');
+  mkdirSync(join(root, 'data'), { recursive: true });
+  mkdirSync(cwd);
+  writeFileSync(join(root, 'data', 'pipeline.md'), '# Pipeline\n\n');
+  writeFileSync(join(root, 'portals.yml'), `title_filter:
+  positive:
+    - "Platform"
+search_queries_cache:
+  file: data/cache/search.json
+search_queries:
+  - name: Lever Platform
+    query: 'site:jobs.lever.co "Platform"'
+    enabled: true
+`);
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.toUpperCase().startsWith('CAREER_OPS_')) delete env[k];
+  const scan = (...args) => execFileSync(NODE, [join(ROOT, 'scan.mjs'), '--search-queries', ...args], {
+    cwd,
+    env: { ...env, CAREER_OPS_ROOT: root, CAREER_OPS_PORTALS: join(root, 'portals.yml'),
+      CAREER_OPS_CLAUDE_BIN: join(ROOT, 'tests', 'fixtures', 'fake-claude-websearch.mjs') },
+    stdio: 'pipe', timeout: 60_000,
+  });
+  const file = join(root, 'data', 'cache', 'search.json');
+  scan('--dry-run');
+  assert.equal(existsSync(file), false);
+  scan();
+  assert.equal(existsSync(file), true);
+  assert.equal(existsSync(join(cwd, 'data', 'cache', 'search.json')), false);
+});
+
+test('validate-portals checks the shape of search_queries_cache', async () => {
+  const errorsFor = async (block) => (await validatePortalsConfig({ search_queries_cache: block })).errors
+    .filter((e) => e.path.startsWith('search_queries_cache')).map((e) => e.path);
+  assert.deepEqual(await errorsFor(undefined), []);
+  assert.deepEqual(await errorsFor({ file: '/shared/search.json', ttl_hours: 20 }), []);
+  assert.deepEqual(await errorsFor('/shared/search.json'), ['search_queries_cache']);
+  assert.deepEqual(await errorsFor({ file: 42, ttl_hours: -1 }), ['search_queries_cache.file', 'search_queries_cache.ttl_hours']);
+  assert.deepEqual(await errorsFor({ file: ' ' }), ['search_queries_cache.file']);
+  assert.deepEqual(await errorsFor({ file: 'a.json', ttl: 5 }), ['search_queries_cache.ttl']);
 });
