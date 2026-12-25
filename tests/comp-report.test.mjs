@@ -57,3 +57,20 @@ test('a role with no posted pay is never listed as under the floor', () => {
   const r = run([ROWS[2]], 150000, ['--json']);
   assert.deepEqual(JSON.parse(r.stdout).fitYesCompNo, []);
 });
+
+function runProfile(rows, profile, extra = ['--json'], override = '') {
+  const root = mkdtempSync(join(tmpdir(), 'comp-report-'));
+  mkdirSync(join(root, 'data'));
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'data', 'features.json'), JSON.stringify(rows));
+  writeFileSync(join(root, 'config', 'profile.yml'), profile);
+  const over = join(root, 'override.yml');
+  if (override) writeFileSync(over, override);
+  const r = spawnSync(process.execPath, [SCRIPT, ...extra], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: override ? over : '' }, encoding: 'utf8' });
+  return { ...r, root };
+}
+
+test('CAREER_OPS_PROFILE sets the floor', () => {
+  const r = runProfile(ROWS, 'compensation:\n  minimum: "$150,000"\n', ['--json'], 'compensation:\n  minimum: "$250,000"\n');
+  assert.equal(JSON.parse(r.stdout).floor, 250000);
+});

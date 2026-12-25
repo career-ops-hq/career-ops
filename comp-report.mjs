@@ -32,7 +32,7 @@ function parseDollars(text) {
 /** Read compensation.minimum from config/profile.yml without a YAML dep. */
 function readFloor(root) {
   try {
-    const yml = fs.readFileSync(getProfilePath(root), 'utf8');
+    const yml = fs.readFileSync(getProfilePath(), 'utf8');
     const block = yml.match(/^compensation:\s*$([\s\S]*?)^\S/m)?.[1] ?? yml;
     const min = block.match(/^\s*minimum:\s*(.+)$/m)?.[1];
     const range = block.match(/^\s*target_range:\s*(.+)$/m)?.[1];
