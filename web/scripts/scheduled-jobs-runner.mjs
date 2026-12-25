@@ -25,15 +25,16 @@ import {
   pipelineScanArgs,
   postScanSteps,
   releaseScanLock,
+  STEP_TIMEOUT_MS,
 } from "../src/lib/scheduled-pipeline.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+export { STEP_TIMEOUT_MS };
 export const MAX_RUNS = 100;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_TIMEOUT_MS = 25 * 60 * 1_000;
 const MIN_SCAN_TIMEOUT_MINUTES = 5;
 const MAX_SCAN_TIMEOUT_MINUTES = 600;
-export const STEP_TIMEOUT_MS = 120 * 60 * 1_000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 export const QUEUE_CLAIM_STALE_MS = 30 * 1_000;
 

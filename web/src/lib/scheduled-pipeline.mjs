@@ -12,6 +12,7 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 const LOCK_BUSY_EXIT = 75;
 // batch-runner.sh --fail-on-error: the batch finished, but some offers failed.
 const OFFERS_FAILED_EXIT = 65;
+export const STEP_TIMEOUT_MS = 120 * 60 * 1_000;
 
 /**
  * @param {unknown} raw the request's `pipeline` value
@@ -81,6 +82,9 @@ export function postScanSteps(job, codeRoot, root) {
   const node = process.execPath;
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
+  // The scan writes to a lane inbox when this is set; the later steps must read it.
+  const lane = process.env.CAREER_OPS_PIPELINE?.trim();
+  const inbox = lane ? ["--pipeline", lane] : [];
   // scan.mjs has no Dayforce provider, so scan-dayforce.mjs reads those boards.
   if (job.engine === "portals" && root && hasDayforceBoards(root)) {
     steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true });
@@ -96,7 +100,7 @@ export function postScanSteps(job, codeRoot, root) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;
     // An install with its own batch-input builder keeps using it.
     const ownBuilder = "batch/pipeline-to-batch-input.mjs";
-    steps.push({ name: "batch input", command: node, args: [hasScript(ownBuilder) ? ownBuilder : "sync-batch-input.mjs"], optional: false, scanLock: false });
+    steps.push({ name: "batch input", command: node, args: hasScript(ownBuilder) ? [ownBuilder] : ["sync-batch-input.mjs", ...inbox], optional: false, scanLock: false });
     const args = [
       "batch/batch-runner.sh",
       ...(model ? ["--model", model] : []),
@@ -117,10 +121,25 @@ export function postScanSteps(job, codeRoot, root) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
     for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
-      steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
+      const source = script === "reconcile-pipeline.mjs" ? inbox : [];
+      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
     }
   }
   return steps;
+}
+
+/**
+ * How long a "Run now" request lets the runner work: the scan budget, plus the
+ * wait for the shared scan lock, plus the time limit of every follow-up step.
+ */
+export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
+  const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
+  return scanBudgetMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS;
+}
+
+function lockWaitSeconds(env) {
+  const waitMinutes = Number(env.CAREER_OPS_SCAN_LOCK_WAIT_MINUTES);
+  return Number.isFinite(waitMinutes) && waitMinutes >= 0 ? Math.round(waitMinutes * 60) : 90 * 60;
 }
 
 /**
@@ -136,8 +155,7 @@ export function postScanSteps(job, codeRoot, root) {
 export function acquireScanLock(env = process.env, spawnFn) {
   const lockPath = env.CAREER_OPS_SCAN_LOCK_FILE?.trim();
   if (!lockPath) return null;
-  const waitMinutes = Number(env.CAREER_OPS_SCAN_LOCK_WAIT_MINUTES);
-  const waitSeconds = Number.isFinite(waitMinutes) && waitMinutes >= 0 ? Math.round(waitMinutes * 60) : 90 * 60;
+  const waitSeconds = lockWaitSeconds(env);
   const fd = fs.openSync(lockPath, "a");
   const result = spawnFn("flock", ["-E", String(LOCK_BUSY_EXIT), "-w", String(waitSeconds), "3"], {
     stdio: ["ignore", "ignore", "pipe", fd],
