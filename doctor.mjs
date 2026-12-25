@@ -22,10 +22,24 @@ import { classifyChromiumLaunchError } from './lib/chromium-launch-error.mjs';
 import { isNixOS, playwrightInstallFix } from './lib/playwright-install-hint.mjs';
 import { findExperienceSections, parseCompanyHeading, EXPERIENCE_HEADING_NAMES } from './lib/cv-markdown.mjs';
 import { LINKEDIN_DOCTOR_LABEL, linkedInPluginFix } from './lib/linkedin-import.mjs';
-import { FAKE_IP_ENV, isFakeIpAllowed } from './providers/_ip-guard.mjs';
+import { FAKE_IP_ENV } from './providers/_ip-guard.mjs';
 
-function checkFakeIpOptIn() {
-  if (!isFakeIpAllowed()) return null;
+function isFakeIpEffective(root) {
+  if (Object.prototype.hasOwnProperty.call(process.env, FAKE_IP_ENV)) {
+    return process.env[FAKE_IP_ENV] === '1';
+  }
+  const envPath = join(root, '.env');
+  if (!existsSync(envPath)) return false;
+  try {
+    const parsed = dotenv.parse(readFileSync(envPath, 'utf-8'));
+    return parsed[FAKE_IP_ENV] === '1';
+  } catch {
+    return false;
+  }
+}
+
+function checkFakeIpOptIn(root) {
+  if (!isFakeIpEffective(root)) return null;
   return {
     warn: true,
     label: `${FAKE_IP_ENV}=1 is enabled — 198.18.0.0/15 is allowed for Fake-IP TUN proxies (Clash, Mihomo, sing-box); all other private ranges remain blocked`,
@@ -1780,7 +1794,7 @@ async function main() {
     { pass: true, label: LINKEDIN_DOCTOR_LABEL },
     // checkPrereq already explains the .env case when the profile is missing.
     prereqPresent(projectRoot, { path: 'config/profile.yml' }) ? checkEnvFileProfile(projectRoot) : null,
-    checkFakeIpOptIn(),
+    checkFakeIpOptIn(projectRoot),
   ].filter(Boolean);
 
   // Network-bound portals.yml reachability probe — only under --strict.
@@ -2114,7 +2128,7 @@ async function onboardingState(root) {
   const cvShape = checkCvShape(root);
   const userTemplates = checkUserTemplates(root);
   const envFileProfile = checkEnvFileProfile(root);
-  const fakeIpOptIn = checkFakeIpOptIn();
+  const fakeIpOptIn = checkFakeIpOptIn(root);
   const invalidYaml = USER_LAYER_PREREQS.map((prereq) => invalidYamlPrereq(root, prereq)).filter(Boolean);
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),

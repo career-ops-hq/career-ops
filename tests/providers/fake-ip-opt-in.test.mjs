@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -131,6 +131,25 @@ test('doctor.mjs --json reports a warning only when CAREER_OPS_ALLOW_FAKE_IP=1',
 
     const on = runDoctor({ [FAKE_IP_ENV]: '1' });
     assert.equal(on.warnings.some((w) => w.includes(FAKE_IP_ENV) && w.includes('198.18.0.0/15')), true, 'warning shown when on');
+
+    // .env-only with explicit --cli claude (resolveActiveCli returns before loading .env)
+    writeFileSync(join(dir, '.env'), `${FAKE_IP_ENV}=1\n`, 'utf8');
+    const envOnlyOut = execFileSync(
+      process.execPath,
+      [join(ROOT, 'doctor.mjs'), '--json', '--target', dir, '--cli', 'claude'],
+      { env: (() => { const e = { ...process.env, CAREER_OPS_DOCTOR_SKIP_BROWSER: '1' }; delete e[FAKE_IP_ENV]; return e; })(), encoding: 'utf8' },
+    );
+    const envOnly = JSON.parse(envOnlyOut);
+    assert.equal(envOnly.warnings.some((w) => w.includes(FAKE_IP_ENV) && w.includes('198.18.0.0/15')), true, 'warning shown when set only in .env with --cli claude');
+
+    // Shell env takes precedence over .env
+    const overriddenOut = execFileSync(
+      process.execPath,
+      [join(ROOT, 'doctor.mjs'), '--json', '--target', dir, '--cli', 'claude'],
+      { env: { ...process.env, CAREER_OPS_DOCTOR_SKIP_BROWSER: '1', [FAKE_IP_ENV]: '0' }, encoding: 'utf8' },
+    );
+    const overridden = JSON.parse(overriddenOut);
+    assert.equal(overridden.warnings.some((w) => w.includes(FAKE_IP_ENV)), false, 'shell =0 overrides .env =1');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
