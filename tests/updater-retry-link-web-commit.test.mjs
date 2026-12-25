@@ -136,6 +136,27 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
     } else fail(`web-only run: retry linked to ${linkedWebOnly || 'nothing'}, an unsigned commit to ${linkedUnsigned || 'nothing'}, a commit on top to ${linkedAbove || 'nothing'}`);
     drop(webOnly);
 
+    // The link that could not be written. The run is still known to continue
+    // the first one, and says so in the error, so the caller can stop instead
+    // of finishing as an update of its own. A link that is already there (a
+    // re-exec's parent wrote it) is not an error.
+    const noLinkWrites = { ...ctx, git: (...args) => {
+      if (args[0] === 'update-ref' && String(args[1]).startsWith('refs/backup-pre-update-continues/')) throw new Error('cannot lock ref\nfatal: details');
+      return g(...args);
+    } };
+    const unwritten = backup(9, web);
+    let thrown = null;
+    try { linkRetryBackup(unwritten, target, noLinkWrites); } catch (err) { thrown = err; }
+    const refusedOk = thrown?.continues === first && thrown.message === 'cannot lock ref' && linkOf(unwritten) === '';
+    const written = linkRetryBackup(unwritten, target, ctx);
+    let again = '';
+    try { again = linkRetryBackup(unwritten, target, noLinkWrites); } catch (err) { again = `threw ${err.message}`; }
+    if (refusedOk && written === first && again === first) {
+      pass('a link that cannot be written: the error names the backup this run continues; one already written is left as it is');
+    } else fail(`unwritten link: ${JSON.stringify({ continues: thrown?.continues, message: thrown?.message, written, again })}`);
+    g('update-ref', '-d', linkOf(unwritten));
+    drop(unwritten);
+
     // A run that did record its web/ commit is linked as before.
     g('update-ref', `refs/backup-pre-update-installed/${first}`, web);
     if (retryFrom(8, web) === first && retryFrom(9, core) === '') pass('a recorded web/ commit links as before, and only a retry that starts on it');
@@ -171,6 +192,31 @@ try {
     } else {
       fail(`retry after a kill at the dashboard start: first ${first.status}, recover-web ${rec.status}, second ${second.status}, backup ${picked} ${tail(first)} ${tail(second)} ${tail(r)}`);
     }
+  }
+
+  // The same command run again, with the link to the first run's backup
+  // impossible to write (a ref sits where the links' directory would be). The
+  // retry stops before it changes anything and unpairs its own backup, so
+  // rollback still goes back to before the first run.
+  {
+    reset();
+    const first = cli(['apply', '--include-web', '--confirm']);
+    const afterFirst = head();
+    git(inst, 'update-ref', 'refs/backup-pre-update-continues', 'HEAD');
+    const second = cli(['apply', '--include-web', '--confirm']);
+    const backups = git(inst, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*').split('\n').filter(Boolean).sort();
+    const pairedBackups = backups.filter((b) => { try { git(inst, 'show-ref', '--verify', '--quiet', `refs/backup-pre-update-target/${b}`); return true; } catch { return false; } });
+    const r = cli(['rollback', '--include-web', '--confirm']);
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (first.status === 0 && second.status !== 0 && /continues the update backed up in \S+, but that could not be recorded/.test(second.stderr)
+      && /No system files were changed/.test(second.stderr) && head() !== installedSha && backups.length === 2 && pairedBackups.length === 1
+      && pairedBackups[0] === backups[0] && r.status === 0 && picked === backups[0]
+      && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb) && afterFirst !== installedSha) {
+      pass('a retry whose link to the first backup cannot be written: it stops with nothing changed and its backup unpaired, and rollback goes back to before the first run');
+    } else {
+      fail(`retry with an unwritable link: first ${first.status}, second ${second.status}, backups ${JSON.stringify(backups)}, paired ${JSON.stringify(pairedBackups)}, picked ${picked} ${tail(second)} ${tail(r)}`);
+    }
+    try { git(inst, 'update-ref', '-d', 'refs/backup-pre-update-continues'); } catch { /* the fixture is removed below */ }
   }
 } catch (err) {
   fail(`web/ update e2e crashed: ${err.stack || err.message}`);

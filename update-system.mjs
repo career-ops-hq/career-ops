@@ -2590,6 +2590,8 @@ function continuedBackup(branch, runGit = git) {
  * That is a second run of the same update, with nothing of anyone
  * else's committed in between; anything else is an update of its own.
  * The link names the first run's backup, following that backup's own link.
+ * Throws, with `continues` set to that backup, when the run is such a second
+ * run and the link could not be written.
  * @returns {string} The backup linked to, or ''.
  */
 export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
@@ -2636,7 +2638,15 @@ export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
     seen.add(before);
     first = before;
   }
-  runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${first}`, `refs/heads/${first}`);
+  try {
+    runGit('update-ref', `${BACKUP_CONTINUES_PREFIX}${backupBranch}/${first}`, `refs/heads/${first}`);
+  } catch (err) {
+    // Already there (a re-exec's parent wrote it): nothing was left to record.
+    if (continuedBackup(backupBranch, runGit) === first) return first;
+    // Recognised and not recorded: the caller must not go on as if this run
+    // were an update of its own, so the error says which backup it continues.
+    throw Object.assign(new Error(err.message.split('\n')[0]), { continues: first });
+  }
   return first;
 }
 
@@ -7596,7 +7606,28 @@ async function apply() {
       const continued = linkRetryBackup(backupBranch, targetCommit);
       if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
     } catch (err) {
-      console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
+      if (!err?.continues) {
+        console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
+      } else {
+        // This run is known to continue an earlier one, and the link that
+        // makes rollback go back to before that one could not be written.
+        // Going on would finish the update with rollback pointed at this
+        // run's backup, taken after the first run. So it stops here, with no
+        // file touched, and this backup is unpaired so that rollback does not
+        // select it in the meantime.
+        let unpaired = true;
+        try {
+          git('update-ref', '-d', pairedTargetRef);
+        } catch {
+          unpaired = false;
+        }
+        throw new Error(
+          `This run continues the update backed up in ${err.continues}, but that could not be recorded (${err.message}).\n` +
+          `    No system files were changed. Run the same command again.` +
+          (unpaired ? '' : `\n    Until it has run, \`node update-system.mjs rollback\` would restore ${backupBranch}, taken after that update:\n` +
+            `    delete it first (git branch -D ${backupBranch}) to roll back to ${err.continues}.`),
+        );
+      }
     }
 
     // The data root holds the user layer, including config/system-overlay.txt

@@ -1260,6 +1260,48 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       && coveredLate.warnings.some((w) => /Kept .*previous\/node_modules\//.test(w))) {
       pass('a declared directory that is the install output, written late: the previous tree holding it is kept and named');
     } else fail(`late output under a declared directory: ${JSON.stringify({ result: coveredLate.result, lateWrites: coveredLate.lateWrites, warnings: coveredLate.warnings, runs: runDirs() })}`);
+    // Install output that is a symlink: git lists it as a file, and a declared
+    // path reached through it is still the user's. Written late, it keeps the
+    // tree its target is in, whether the link is relative (it moves with the
+    // tree) or absolute into web/ (it then leads to the new web/).
+    const linkedOutput = (to) => (c) => {
+      c.userPaths = () => ['web/node_modules/mine.json'];
+      rmSync(join(repo, 'web', 'node_modules'), { recursive: true, force: true });
+      mkdirSync(join(repo, 'web', '.next'), { recursive: true });
+      symlinkSync(to, join(repo, 'web', 'node_modules'), 'dir');
+    };
+    let links = true;
+    try {
+      symlinkSync('.', join(base, 'link-probe'), 'dir');
+      rmSync(join(base, 'link-probe'), { force: true });
+    } catch {
+      links = false;
+    }
+    if (!links) pass('declared files under symlinked install output: skipped, no symlinks here');
+    else {
+      const viaLink = (run) => run.result.status === 'updated' && run.lateWrites > 0 && keptHas('previous/.next/mine.json')
+        && run.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w)) && read(join(repo, 'web', 'node_modules', '.installed')) === '2.0.0';
+      const relativeLink = await lateUnderOutput(linkedOutput('.next'));
+      const relativeOk = viaLink(relativeLink);
+      const absoluteLink = await lateUnderOutput(linkedOutput(join(repo, 'web', '.next')));
+      if (relativeOk && viaLink(absoluteLink)) {
+        pass('a declared file written late through a symlinked web/node_modules: the tree holding it is kept and named, for a relative link and for an absolute one into web/');
+      } else fail(`late file through symlinked output: ${JSON.stringify({ relative: { result: relativeLink.result, warnings: relativeLink.warnings }, absolute: { result: absoluteLink.result, warnings: absoluteLink.warnings }, runs: runDirs() })}`);
+      // And one that is already there when web/ is listed stops the update at
+      // the plan, like a declared file in a real output directory.
+      seed();
+      const there = await txn({
+        service: 'running',
+        prepare: (c) => {
+          linkedOutput('.next')(c);
+          write('web/.next/mine.json', '{"mine":true}\n');
+        },
+      });
+      if (there.result.status === 'deferred' && there.result.plan?.userOwned?.includes('web/node_modules/mine.json')
+        && read(join(repo, 'web', '.next', 'mine.json')) === '{"mine":true}\n' && repoHead() === v1Sha && !there.events.some((e) => /bootout|npm/.test(e))) {
+        pass('a declared file already there under a symlinked web/node_modules: deferred at the plan, nothing stopped or moved');
+      } else fail(`declared file under symlinked output at plan time: ${JSON.stringify({ result: there.result, events: there.events })}`);
+    }
 
     seed();
     const clean = await txn({ service: 'running', npmFail: 'ci' });
