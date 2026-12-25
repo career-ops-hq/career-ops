@@ -250,7 +250,7 @@ const F = (over = {}) => ({ comp_min: 150000, comp_max: 200000, comp_currency: '
 
 const n1 = normalizeSalary(F());
 check(n1.min === 150000 && n1.max === 200000 && n1.mid === 175000 && n1.currency === 'USD' && n1.basis === 'base'
-  && n1.posted && n1.label === 'posted' && !n1.converted,
+  && n1.posted && n1.label === 'posted (pay-transparency)' && !n1.converted,
   `a posted range normalises unchanged, labelled posted (${JSON.stringify(n1)})`);
 const nLaw = normalizeSalary(F({ comp_source: 'jd_transparency_law' }));
 check(nLaw.posted && nLaw.min === 150000 && !('confidence' in nLaw), 'a posted range carries no confidence score');
