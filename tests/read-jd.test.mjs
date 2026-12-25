@@ -59,7 +59,7 @@ function fakeBrowser(sites) {
       const key = Object.keys(sites).find((k) => target.includes(k));
       current = sites[key](seen.visits.filter((v) => v.includes(key)).length);
       if (current.landsOn) url = current.landsOn;
-      return { status: () => current.status ?? 200, url: () => url };
+      return { status: () => current.status ?? 200, url: () => url, headers: () => current.headers ?? {} };
     },
     waitForTimeout: async (ms) => { clock += ms; },
     frames: () => (current.frames ?? []).map((address) => ({ url: () => address })),
@@ -297,6 +297,48 @@ test('a page the site sent elsewhere is moved, whatever job it frames', async ()
   assert.deepEqual(calls, []);
 });
 
+test('the challenge header of a page is enough, and a plain 403 is still retried', async () => {
+  const walled = await inBrowser([A], { alpha: () => ({ status: 403, title: 'Acme', headers: { 'cf-mitigated': 'challenge' }, at: [[0, 'Hold on']] }) });
+  assert.equal(walled.results[A].code, 'bot_challenge');
+  assert.equal(walled.seen.visits.length, 1);
+  const plain = await inBrowser([A], { alpha: () => ({ status: 403, title: 'Acme', at: [[0, 'Hold on']] }) }, { retries: 1 });
+  assert.equal(plain.results[A].code, 'http_error');
+  assert.equal(plain.seen.visits.length, 2);
+});
+
+test('another posting under the same path is not saved, nor the job it frames', async () => {
+  const calls = stubFetch({ 'boards-api.greenhouse.io': () => new Response('{}', { status: 404 }) });
+  const url = 'https://careers.gamma.example/job?id=42&utm_source=x';
+  const at = (landsOn, text) => inBrowser([url], { gamma: () => ({ landsOn, at: [[0, text]], frames: text === JD ? [] : ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) }, { retries: 0 });
+  const other = 'https://careers.gamma.example/job?id=43';
+  assert.equal((await at(other, JD)).results[url].code, 'moved');
+  assert.equal((await at(other, 'Apply below')).results[url].ok, false);
+  assert.deepEqual(calls, [], 'the frame is not asked for');
+  assert.equal((await at('https://careers.gamma.example/job?lang=en&id=42', JD)).results[url].ok, true, 'tracking and language may change');
+});
+
+test('a short API description gives way to a fuller page, and is kept when there is none', async () => {
+  const url = 'https://job-boards.greenhouse.io/acme/jobs/1234567';
+  const api = (content) => () => new Response(JSON.stringify({ id: 1234567, title: 'Engineer', content, location: { name: 'Pune' } }), { status: 200 });
+  const stub = `<p>${'Build and run the billing platform with our team in Pune. '.repeat(5)}</p>`;
+  stubFetch({ 'boards-api.greenhouse.io': api(stub), 'job-boards.greenhouse.io': () => html(posting(JD)) });
+  assert.match((await readJdPlain(url)).method, /^page:/);
+  for (const page of [() => html('', 500), () => html('<p>Menu</p>')]) {
+    stubFetch({ 'boards-api.greenhouse.io': api(stub), 'job-boards.greenhouse.io': page });
+    assert.equal((await readJdPlain(url)).method, 'api:greenhouse');
+  }
+  const calls = stubFetch({ 'boards-api.greenhouse.io': api(`<p>${JD}</p>`) });
+  assert.equal((await readJdPlain(url, { textCap: 300 })).method, 'api:greenhouse');
+  assert.equal(calls.length, 1, 'a text the cap cut short is no stub');
+
+  const job = 'https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1';
+  const info = { status: 200, ok: true, body: JSON.stringify({ jobPostingInfo: { title: 'Engineer', jobDescription: stub } }) };
+  const fuller = await inBrowser([job], { acme: () => ({ api: info, at: [[0, JD]] }) });
+  assert.equal(fuller.results[job].method, 'browser:page');
+  const none = await inBrowser([job], { acme: () => ({ api: info, at: [[0, 'Menu']] }) });
+  assert.equal(none.results[job].method, 'browser:workday');
+});
+
 test('a 429 page whose body is a CAPTCHA is not retried', async () => {
   const { results, seen } = await inBrowser([A], { alpha: () => ({ status: 429, title: 'Acme careers', at: [[0, 'Please verify that you are human to continue']] }) });
   assert.equal(results[A].code, 'bot_challenge');
@@ -500,6 +542,23 @@ test('a JD captured by hand and an automatic one take turns', async () => {
     assert.equal((await byHand).ok, true);
     assert.equal(await saveJd(jds, { url: A, company: 'Other', role: 'Engineer' }, { text: JD }), null);
     assert.match(readFileSync(findCaptureForUrl(jds, A).path, 'utf-8'), /By hand\./);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('prefetch: a page that breaks the reader is reported, and the next posting is still read', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-broken-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n- [ ] ${A} | Alpha | Engineer\n- [ ] ${C} | Gamma | Engineer\n`);
+    const deep = `${'{"a":'.repeat(20_000)}1${'}'.repeat(20_000)}`;
+    stubFetch({ alpha: () => html(`<script type="application/ld+json">{"@type":"JobPosting","title":${deep},"description":"${JD.replace(/\n/g, ' ')}"}</script>`), gamma: () => html(posting(JD)) });
+    const r = await prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browser: false });
+    assert.deepEqual(r.failed.map((f) => [f.url, f.code]), [[A, 'unreadable']]);
+    assert.match(r.failed[0].reason, /could not be parsed/);
+    assert.deepEqual(r.saved.map((f) => f.url), [C]);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

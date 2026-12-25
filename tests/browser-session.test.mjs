@@ -92,8 +92,8 @@ test('a refusal in the browser reads as rate-limited, with Retry-After kept', as
 test('a CAPTCHA page as the API answer is final, whatever its status and headers', async () => {
   const wall = '<html><head><title>Just a moment...</title></head><body>Checking</body></html>';
   const asks = '<title>Acme</title><body><p>Please verify that you are human</p></body>';
-  const s = session(fakeChromium({ answers: [{ status: 429, ok: false, body: wall }, { status: 403, ok: false, body: asks }, { body: wall }, { status: 429, ok: false, body: '<title>Too Many Requests</title>' }, { body: '<p>not JSON' }] }));
-  for (let i = 0; i < 3; i++) await assert.rejects(s.fetchJson(API), (err) => err.code === 'bot_challenge' && !isRetryableInBrowser(err));
+  const s = session(fakeChromium({ answers: [{ status: 429, ok: false, body: wall }, { status: 403, ok: false, body: asks }, { body: wall }, { body: '<p>unmarked</p>', cfMitigated: 'challenge' }, { status: 429, ok: false, body: '<title>Too Many Requests</title>' }, { body: '<p>not JSON' }] }));
+  for (let i = 0; i < 4; i++) await assert.rejects(s.fetchJson(API), (err) => err.code === 'bot_challenge' && !isRetryableInBrowser(err));
   await assert.rejects(s.fetchJson(API), (err) => err.code === undefined && isRetryableInBrowser(err), 'a plain 429 is waited out');
   await assert.rejects(s.fetchJson(API), SyntaxError);
 });

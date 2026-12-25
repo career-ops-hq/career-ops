@@ -55,7 +55,7 @@ import { resolveAtsApi, JD_TEXT_API_ATS } from './liveness-api.mjs';
 import { resolveHimalayasPosting, retrieveHimalayasPosting } from './himalayas-posting.mjs';
 import { fetchJdFromPage } from './lib/jd-page-fetch.mjs';
 import { isCaptchaPage } from './lib/jd-parse.mjs';
-import { fetchJson } from './providers/_http.mjs';
+import { fetchJson, isCloudflareChallenge } from './providers/_http.mjs';
 import { classifyLiveness, cloudflareInterstitial, JOB_ID_PATTERN } from './liveness-core.mjs';
 import { decodeEntities } from './providers/_html-entities.mjs';
 import { HTML_TAG_RE, stripHtmlComments } from './providers/_html-to-text.mjs';
@@ -1372,13 +1372,15 @@ export function withApiTextClosure(result, url, ats) {
  * itself, and archive-posting.mjs refuses the same pages by that title on an
  * HTTP error (#6724). `bot_challenge` is the code liveness gives the same wall.
  *
- * @param {{ status?: number, pageTitle?: string, text?: string, url?: string, settled?: boolean }} page `settled`: the page has
+ * @param {{ status?: number, pageTitle?: string, text?: string, url?: string, settled?: boolean, mitigated?: string }} page
+ *   `mitigated`: the document's `cf-mitigated` header. `settled`: the page has
  *   stopped changing, so a Cloudflare title is the wall also with HTTP 200
  */
-export function challengeFailure({ status = 0, pageTitle = '', text = '', url = '', settled = false } = {}) {
+export function challengeFailure({ status = 0, pageTitle = '', text = '', url = '', settled = false, mitigated = '' } = {}) {
   const http = status >= 400 ? `HTTP ${status} ` : '';
   const kind = status >= 400 || settled ? cloudflareInterstitial(pageTitle) : null;
   if (kind) return { error: `${http}Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
+  if (isCloudflareChallenge({ cfMitigated: mitigated })) return { error: `${http}Cloudflare challenge (cf-mitigated: ${mitigated}), not the posting`, code: 'bot_challenge', url };
   if (isCaptchaPage({ title: pageTitle, text })) return { error: `${http}CAPTCHA page, not the posting`, code: 'bot_challenge', url };
   // A plain 429 is a rate limit, which wears off. One that comes with a
   // challenge page is a challenge: asking again only brings it back.
@@ -1500,6 +1502,37 @@ export function sameDocumentUrl(a, b) {
 // id. Their values are often long digit runs that would read as one.
 const TRACKING_PARAM_RE = /^(?:utm_.*|gclid|gbraid|wbraid|dclid|fbclid|msclkid|yclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi)$/i;
 
+// Query parameters that name the posting, also with an id too short for JOB_ID_PATTERN.
+const POSTING_PARAM_RE = /^(?:id|pid|jid|gh_jid|(?:job|req|requisition|posting|position|vacancy|opening)[_-]?(?:id|no|number)?)$/i;
+
+/**
+ * Whether `toUrl` names another posting than `fromUrl`: every id-shaped token
+ * is gone, or a parameter that names the posting has another value. Stricter
+ * than leftPosting(), which lets any change to the query alone pass: for text
+ * that is saved, or taken from a frame, under the first URL. Pure — exported for
+ * tests.
+ */
+export function namesAnotherPosting(fromUrl, toUrl) {
+  if (!URL.canParse(fromUrl) || !URL.canParse(toUrl)) return false;
+  const from = new URL(fromUrl);
+  const to = new URL(toUrl);
+  if (postingIdsGone(from, to)) return true;
+  const landed = new Map([...to.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
+  return [...from.searchParams].some(([key, value]) => {
+    const now = landed.get(key.toLowerCase());
+    return POSTING_PARAM_RE.test(key) && now !== undefined && now.toLowerCase() !== value.toLowerCase();
+  });
+}
+
+/** Whether `from` has id-shaped tokens and `to` has none of them. @param {URL} from @param {URL} to */
+function postingIdsGone(from, to) {
+  // Path and query only: a port or a hostname can carry a digit run too.
+  const query = new URLSearchParams([...from.searchParams].filter(([key]) => !TRACKING_PARAM_RE.test(key)));
+  const ids = `${from.pathname}?${query}`.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
+  const landed = `${to.pathname}${to.search}`.toLowerCase();
+  return ids.length > 0 && ids.every((id) => !landed.includes(id.toLowerCase()));
+}
+
 /**
  * Whether a navigation from the posting's page to `toUrl` left the posting.
  * Pure — exported for tests.
@@ -1521,13 +1554,7 @@ export function leftPosting(fromUrl, toUrl) {
     return false;
   }
   if (from.origin === to.origin && from.pathname === to.pathname) return false;
-  for (const key of [...from.searchParams.keys()]) {
-    if (TRACKING_PARAM_RE.test(key)) from.searchParams.delete(key);
-  }
-  // Path and query only: a port or a hostname can carry a digit run too.
-  const ids = `${from.pathname}${from.search}`.match(new RegExp(JOB_ID_PATTERN, 'gi')) ?? [];
-  const landed = `${to.pathname}${to.search}`.toLowerCase();
-  return ids.length > 0 && ids.every((id) => !landed.includes(id.toLowerCase()));
+  return postingIdsGone(from, to);
 }
 
 /**
@@ -1786,6 +1813,23 @@ export async function readDom(page) {
  * is read once.
  */
 async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled = () => false } = {}) {
+  // Every document the page is served, for the headers of the one that is read.
+  /** @type {any[]} */ const served = [];
+  const onResponse = (/** @type {any} */ res) => {
+    try {
+      if (res.request().isNavigationRequest() && res.frame() === page.mainFrame()) served.push(res);
+    } catch { /* a frame that is gone */ }
+  };
+  page.on?.('response', onResponse);
+  try {
+    return await loadAndReadServed(page, url, served, timeout, unsettled);
+  } finally {
+    page.off?.('response', onResponse);
+  }
+}
+
+/** loadAndRead(), with the main-frame responses collected so far in `served`. */
+async function loadAndReadServed(page, url, served, timeout, unsettled) {
   const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
   // The posting's page: the response goto() returned, after any server
   // redirects. Not page.url(): a script that redirects before
@@ -1870,7 +1914,12 @@ async function loadAndRead(page, url, { timeout = DEFAULT_TIMEOUT_MS, unsettled 
     && readDocument.timeOrigin !== postingTimeOrigin;
   const loadedAnotherDocument = Boolean(readDocument?.url)
     && (!sameDocumentUrl(readDocument.url, postingUrl) || reloaded || readDocument.type === 'reload');
-  return { raw, finalUrl, postingUrl, documentStatus, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
+  // The last response for the document read: a challenge the browser passed is
+  // followed by the real page under the same URL. Its status must match, so a
+  // reload that answers during the read does not speak for the text read.
+  const own = readDocument?.url ? served.findLast((res) => res.status() === documentStatus && sameDocumentUrl(res.url(), readDocument.url)) : null;
+  const mitigated = (own ?? (loadedAnotherDocument ? null : response))?.headers?.()['cf-mitigated'] ?? '';
+  return { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl: readDocument?.url || finalUrl, loadedAnotherDocument };
 }
 
 /** The one Greenhouse job a page embeds in an iframe, or null. */
@@ -1912,13 +1961,13 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
     },
   });
   if (read.failure) return { failure: read.failure };
-  const { raw, finalUrl, postingUrl, documentStatus, documentUrl, loadedAnotherDocument } = read;
+  const { raw, finalUrl, postingUrl, documentStatus, mitigated, documentUrl, loadedAnotherDocument } = read;
 
   // A wall served in place of the posting: Cloudflare's, or LinkedIn's
   // sign-in page, judged by the URL the document read was loaded from.
   const signIn = linkedInWallFailure(url, documentUrl);
   if (signIn) return { failure: signIn };
-  const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}`, url: finalUrl, settled: settle });
+  const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}`, url: finalUrl, settled: settle, mitigated });
   if (wall) return { failure: wall };
   const result = normalizeJd(raw, finalUrl, maxChars);
 
@@ -1932,7 +1981,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.
   // Not when the page says the posting is gone, answers with an error, or is not
   // the posting's page: what it frames then says nothing about this posting.
-  const embedded = documentStatus < 400 && !(documentUrl && leftPosting(url, documentUrl)) && (!failure || failure.code === 'empty_text') ? framedJob() : null;
+  const embedded = documentStatus < 400 && !namesAnotherPosting(url, documentUrl) && (!failure || failure.code === 'empty_text') ? framedJob() : null;
   if (embedded) {
     const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };
