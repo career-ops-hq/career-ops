@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withJdArchiveSection, JD_ARCHIVE_HEADING } from '../lib/jd-archive-section.mjs';
-import { hasEmbeddedJdArchive, extractStrippedJdSection } from '../check-jd-archive.mjs';
+import { hasEmbeddedJdArchive, extractStrippedJdSection, MIN_ARCHIVE_CHARS } from '../check-jd-archive.mjs';
 import { loadMachineSummary } from '../lib/machine-summary.mjs';
 import { describeSpawn } from './helpers/describe-spawn.mjs';
 
@@ -124,47 +124,52 @@ test('withJdArchiveSection leaves the report alone when there is no JD text', ()
 });
 
 // A posting can open a code block it never closes. The Machine Summary after the
-// archive was then part of that block, and every reader reported none.
-const UNCLOSED = {
-  'backticks': ['```bash\nnpm install', '```'],
-  'tildes': ['~~~\nnpm install', '~~~'],
-  'a longer run holding a shorter one': ['````markdown\n```\nnpm install\n```', '````'],
-  'an indented opener': ['   ```\nnpm install', '```'],
-  'a second block after a closed one': ['```\na\n```\n\n```\nb', '```'],
-  'a backtick block holding tildes': ['```\n~~~', '```'],
+// archive was then part of that block, and every reader reported none. A line of
+// inline code starting with ``` had the same effect. The posting now goes inside
+// a fence longer than any run in it.
+const INLINE = '```npm install``` sets it up.';
+const OPEN = {
+  'backticks': '```bash\nnpm install',
+  'tildes': '~~~\nnpm install',
+  'a longer run holding a shorter one': '````markdown\n```\nnpm install\n```',
+  'an indented opener': '   ```\nnpm install',
+  'a second block after a closed one': '```\na\n```\n\n```\nb',
+  'a backtick block holding tildes': '```\n~~~',
+  'a line of inline code': INLINE,
+  'inline code, then an open block': `${INLINE}\n\`\`\`\necho hi`,
+  'inline code, then a closed block': `${INLINE}\n\`\`\`\necho hi\n\`\`\``,
 };
 const withSummary = (jd) => withJdArchiveSection(
   '## A) Role\n\nFit.\n\n## Job Description (archived verbatim)\n\n(placeholder)\n\n## Machine Summary\n\n```yaml\nscore: 4\nposting_location: "Berlin"\n```\n', jd);
+const fenced = (jd, longest) => `${longest}\`\n${jd}\n${longest}\``;
 
-for (const [name, [tail, closer]] of Object.entries(UNCLOSED)) {
-  test(`withJdArchiveSection closes a block the posting leaves open: ${name}`, () => {
-    const jd = `${JD}\n\n${tail}`;
-    const out = withSummary(jd);
-    assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin', out);
-    assertArchivesJd(out, `${jd}\n${closer}`);
-  });
+for (const [name, tail] of Object.entries(OPEN)) {
+  for (const [eol, ending] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+    test(`withJdArchiveSection keeps the summary readable after ${name} (${eol})`, () => {
+      const jd = `${JD}\n\n${tail}`;
+      const out = withSummary(jd.replace(/\n/g, ending));
+      assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin', out);
+      const longest = tail.includes('````') ? '````' : tail.includes('```') ? '```' : '``';
+      assertArchivesJd(out, fenced(jd, longest));
+    });
+  }
 }
 
 test('withJdArchiveSection adds nothing to a posting whose blocks are all closed', () => {
-  for (const tail of ['```\nnpm install\n```', '~~~\n```\n~~~', '````\n```\n````']) {
-    const jd = `${JD}\n\n${tail}`;
-    const out = withSummary(jd);
-    assertArchivesJd(out, jd);
-    assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin', out);
+  for (const tail of ['```\nnpm install\n```', '~~~\n```\n~~~', '````\n```\n````', 'Run `npm install`.']) {
+    for (const ending of ['\n', '\r\n']) {
+      const jd = `${JD}\n\n${tail}`;
+      const out = withSummary(jd.replace(/\n/g, ending));
+      assertArchivesJd(out, jd);
+      assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin', out);
+    }
   }
 });
 
-test('withJdArchiveSection does not take inline code for an open block', () => {
-  const jd = `${JD}\n\n\`\`\`npm install\`\`\` sets it up.`;
-  assertArchivesJd(withSummary(jd), jd);
-});
-
-test('withJdArchiveSection keeps the summary readable after a CRLF posting', () => {
-  for (const tail of ['```\nnpm install', '```\nnpm install\n```']) {
-    const out = withSummary(`${JD}\n\n${tail}`.replace(/\n/g, '\r\n'));
-    assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin', JSON.stringify(out));
-    assertArchivesJd(out, `${JD}\n\n\`\`\`\nnpm install\n\`\`\``);
-  }
+test('the added fence does not count toward the archive minimum length', () => {
+  const short = `${'x'.repeat(MIN_ARCHIVE_CHARS - 5)}\n~~~`;
+  assert.ok(extractStrippedJdSection(withSummary(short)).length >= MIN_ARCHIVE_CHARS);
+  assert.equal(hasEmbeddedJdArchive(withSummary(short)), false);
 });
 
 test('batch-evaluate-gemini writes the scraped JD into the report', (t) => {
