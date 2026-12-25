@@ -44,3 +44,6 @@ check('normalizeLeverJob adds no Location from allLocations when it would cut th
 check('normalizeLeverJob drops the added lines when a description ending in … is one over the cap',
   normalizeLeverJob({ text: 'SE', descriptionPlain: `${'x'.repeat(175)}\u2026`, workplaceType: 'remote' }, URL, 195).text,
   `${'x'.repeat(175)}\u2026`);
+check('normalizeLeverJob keeps a Location from allLocations near the cap when it still fits',
+  normalizeLeverJob({ text: 'SE', descriptionPlain: 'x'.repeat(170), workplaceType: 'remote', categories: { allLocations: ['Berlin'] } }, URL, 195).text,
+  `Location: Berlin\n\n${'x'.repeat(170)}`);

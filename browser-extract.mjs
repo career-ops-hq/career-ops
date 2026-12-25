@@ -629,16 +629,17 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   // The added lines must never be what pushes a posting over the cap: a cut text
   // is refused as a partial JD, so near the cap only Location and Team are written.
   const compose = (lines) => [lines.join('\n'), body].filter(Boolean).join('\n\n');
-  const full = compose(meta);
-  // Without the added lines: no Location taken from `allLocations` either.
-  const own = str(json?.categories?.location) ? /^(Location|Team): / : /^Team: /;
   // By length: a description that itself ends in `…` can equal its own cut text.
-  const fits = compactText(full, Number.MAX_SAFE_INTEGER).length <= textCap;
+  const fits = (text) => compactText(text, Number.MAX_SAFE_INTEGER).length <= textCap;
+  const short = meta.filter((line) => /^(Location|Team): /.test(line));
+  // Last resort: no Location taken from `allLocations` either.
+  const own = str(json?.categories?.location) ? short : short.filter((line) => line.startsWith('Team: '));
+  const text = [meta, short].map(compose).find(fits) ?? compose(own);
 
   return {
     url: postingUrl,
     title: compactText(str(json.text), 300),
-    text: compactText(fits ? full : compose(meta.filter((line) => own.test(line))), textCap),
+    text: compactText(text, textCap),
   };
 }
 
