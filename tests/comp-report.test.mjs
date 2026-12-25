@@ -79,3 +79,12 @@ test('a numeric minimum wins over target_range', () => {
   const r = runProfile(ROWS, 'compensation:\n  minimum: 150000\n  target_range: "$170K-$200K"\n');
   assert.equal(JSON.parse(r.stdout).floor, 150000);
 });
+
+test('posted pay is converted under the active profile, unknown currency is not compared', () => {
+  const base = { role: 'Engineer', final_decision: 'Apply', pay_source: 'posted range in the JD', pay_min: 100000, pay_max: 100000, pay_mid: 100000, comp_mid: 130000, comp_high: 130000 };
+  const r = runProfile([{ ...base, report_num: 1, pay_currency: 'GBP' }, { ...base, report_num: 2, pay_currency: '' }],
+    'compensation:\n  minimum: 125000\n  currency: USD\n  fx_rates:\n    GBP: 1.2\n');
+  const a = JSON.parse(r.stdout);
+  assert.equal(a.overallMedian, 120000);
+  assert.deepEqual(a.fitYesCompNo.map((x) => x.report_num), [1]);
+});

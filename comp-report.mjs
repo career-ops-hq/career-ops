@@ -18,7 +18,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { readProfileTarget } from './lib/comp-fields.mjs';
+import { fxRate, readProfileTarget } from './lib/comp-fields.mjs';
+
+/** Posted pay under the active profile; an unknown currency stays incomparable. */
+function comparable(r, { currency, fxRates }) {
+  if (!r.pay_source) return r;
+  const cur = r.pay_currency;
+  const rate = !cur ? null : cur === currency ? 1 : (fxRates?.[cur] ?? fxRate(cur, currency));
+  const conv = (n) => (n == null || rate == null ? null : Math.round(n * rate));
+  return { ...r, comp_mid: conv(r.pay_mid), comp_high: conv(r.pay_max) };
+}
 
 function median(nums) {
   if (nums.length === 0) return null;
@@ -55,13 +64,14 @@ const usd = (n) => (n === null || n === undefined ? '—' : `$${Number(n).toLoca
 function buildAnalysis(root) {
   const featuresPath = path.join(root, 'data', 'features.json');
   const raw = JSON.parse(fs.readFileSync(featuresPath, 'utf8'));
-  const rows = (Array.isArray(raw) ? raw : raw.features ?? raw.records ?? []).map((r) => ({
+  const profile = readProfileTarget();
+  const rows = (Array.isArray(raw) ? raw : raw.features ?? raw.records ?? []).map((row) => comparable(row, profile)).map((r) => ({
     ...r,
     comp_mid: Number.isFinite(Number(r.comp_mid)) && r.comp_mid !== null ? Number(r.comp_mid) : NaN,
     comp_high: Number.isFinite(Number(r.comp_high)) && r.comp_high !== null ? Number(r.comp_high) : NaN,
     existing_score: Number(r.existing_score),
   }));
-  const { floor } = readProfileTarget();
+  const { floor } = profile;
   const withComp = rows.filter((r) => Number.isFinite(r.comp_mid));
 
   const byArchetype = aggregate(withComp, (r) => r.archetype);
