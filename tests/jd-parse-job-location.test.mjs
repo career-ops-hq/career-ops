@@ -121,6 +121,11 @@ const worded = await rescueDecision('https://careers.example.com/jobs/1',
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid (3 days)\n\nBody.', ats: 'x' }) });
 check('a board-worded work model still outranks the remote flag', worded.workModel, 'Hybrid (3 days)');
 
+const started = Date.now();
+fromLdJson(`<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Body.',
+  jobLocation: [' ', ','].map((c) => ({ address: { streetAddress: `a${c.repeat(200_000)}b`, addressLocality: 'Berlin' } })) })}</script>`);
+check('a very long run of spaces or commas in an address does not stall the parse', Date.now() - started < 2000, true);
+
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => null });

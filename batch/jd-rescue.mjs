@@ -278,9 +278,13 @@ Options:
 
   // An API or embedded result can win over a thin JSON-LD posting that alone says the role
   // is remote: keep the flag, unless the API result states a work model itself.
-  const addWorkModel = chain.workModel && found.method !== 'ld+json' && !apiStatedWorkModel(found);
+  // Any `Work model:` line already in the result's own header blocks the added one, even a value
+  // too long to override the flag with: two labels that disagree are worse than one.
+  const ownHeader = (found.locationSource ?? found.text).split('\n\n', 1)[0];
+  const addWorkModel = chain.workModel && found.method !== 'ld+json' && !/^Work model:/m.test(ownHeader);
   const jd = addWorkModel ? `Work model: ${chain.workModel}\n\n${found.text}` : found.text;
-  const words = wordCount(jd);
+  // The same count the floor was applied to: added places and the work-model line do not raise it.
+  const words = floorWordCount(found);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
   const tmp = `${outFile}.rescue-${process.pid}`;
