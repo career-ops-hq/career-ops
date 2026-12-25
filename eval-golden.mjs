@@ -166,30 +166,53 @@ const withoutShownTags = (text) => text
  */
 function answerBlock(text) {
   const tagged = withoutShownTags(text).replace(THINK_RE, markReasoning);
-  const lastBlock = tagged.lastIndexOf('---SCORE_SUMMARY---');
-  let kept = '';
-  let from = 0;
+  const pairs = [];
   let opened = null;
   for (const m of tagged.matchAll(THINK_TAG_RE)) {
     const end = m.index + m[0].length;
     const mentioned = isMentioned(tagged, m.index, end);
-    if (!m.groups.close) {
-      if (!opened || (opened.mentioned && !mentioned)) opened = { at: m.index, mentioned };
-      continue;
+    if (m.groups.close) {
+      pairs.push({ opened, at: opened ? opened.at : m.index, end, mentioned });
+      opened = null;
+    } else if (!opened || (opened.mentioned && !mentioned)) {
+      opened = { at: m.index, mentioned };
     }
-    // Two tags with words around them can still hold reasoning: a block was drafted between them, and
-    // when both read as mentions, another block has to follow.
-    const drafted = opened !== null && tagged.slice(opened.at, m.index).includes('---SCORE_SUMMARY---');
-    if (opened && !opened.mentioned ? drafted || !mentioned : mentioned && drafted && lastBlock > end) {
-      // Only the reasoning goes. A block in front of it is the answer's.
-      kept += tagged.slice(kept.length, opened.at) + markReasoning(tagged.slice(opened.at, end));
-    } else if (!mentioned) {
-      from = end;
-    }
-    opened = null;
   }
   // Reasoning that never ends holds no answer.
-  kept += tagged.slice(kept.length, opened && !opened.mentioned ? opened.at : undefined);
+  let kept = opened && !opened.mentioned ? tagged.slice(0, opened.at) : tagged;
+  const hasBlock = (start, end) => tagged.slice(start, end).includes('---SCORE_SUMMARY---');
+  // From the last pair to the first: two tags that read as mentions hold reasoning only when an answer
+  // is left behind them, and that depends on the pairs further on.
+  let from = 0;
+  let next = kept.length;
+  let answered = false;
+  const reasoning = [];
+  for (const pair of pairs.reverse()) {
+    answered ||= hasBlock(pair.end, next);
+    next = pair.at;
+    const drafted = hasBlock(pair.at, pair.end);
+    let isReasoning = false;
+    if (pair.opened && !pair.opened.mentioned) isReasoning = drafted || !pair.mentioned;
+    else if (pair.opened && pair.mentioned) isReasoning = drafted && answered;
+    // "Plan: <think> thought", and a closing tag that mentions nothing. With an answer behind it, all
+    // that stands in front can be reasoning opened in the prompt. Without one, only this pair is.
+    else if (pair.opened) isReasoning = !answered;
+    if (isReasoning) {
+      // A block in front of the reasoning is the answer's, so only the reasoning goes.
+      reasoning.push(pair);
+    } else if (!pair.mentioned) {
+      from = pair.end;
+      break;
+    } else {
+      answered ||= drafted;
+    }
+  }
+  let done = 0;
+  kept = reasoning.reverse().map(({ at, end }) => {
+    const part = kept.slice(done, at) + markReasoning(kept.slice(at, end));
+    done = end;
+    return part;
+  }).join('') + kept.slice(done);
   const block = SUMMARY_BLOCK_RE.exec(kept.slice(from));
   if (!block) return '';
   // As it was written, but for the reasoning: the reason for a failed check can quote a tag.

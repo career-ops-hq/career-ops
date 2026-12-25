@@ -78,6 +78,8 @@ test('a right answer agrees with the label, however its block is marked up', () 
     ['a draft, and lines of both marks around the tag that ends the reasoning', `${WRONG}\n\`\`\`~\n</think>\n\`\`\`~\n\`\`\`\n${RIGHT}`],
     ['a pair of tags in a line of the answer', `${RIGHT}\n\nThe tags are <think>x</think> here.`],
     ['mentions of both tags around the block', `I use <think> tags.\n${RIGHT}\n\nSome models end with </think> here.`],
+    ['the same, with reasoning that never ends behind it', `I use <think> tags.\n${RIGHT}\nSome models end with </think> here.\nPlan: <think>draft\n${WRONG}`],
+    ['reasoning opened in the prompt that drafts a block and mentions a tag', `${WRONG}\nI use <think> tags.\n</think>\n\n${RIGHT}`],
     ['a wrong draft between tags in the middle of a line', `Plan: <think>draft\n${WRONG}\ndraft </think> the answer\n\n${RIGHT}`],
     ['the same, all in one line', `Plan: <think>draft ${WRONG.replaceAll('\n', ' ')} draft </think> the answer\n\n${RIGHT}`],
     ['the same, with a blank behind the tag', `Plan: <think> draft\n${WRONG}\ndraft </think> the answer\n\n${RIGHT}`],
@@ -100,6 +102,7 @@ test('a draft in the reasoning is not the verdict', () => {
     ['no block in the answer', 'The role is a good match.', `Draft:\n${RIGHT}`],
     ['reasoning that never ends', `<think>\n${RIGHT}`],
     ['the same, opened in the middle of a line', `Plan: <think>draft\n${RIGHT}`],
+    ['the same, with a closing tag', `Plan: <think> draft\n${RIGHT}\n</think>\nThe role is a good match.`],
     ['a tag quoted in the reasoning', 'The role is a good match.', `I end with \`</think>\`.\n${RIGHT}`],
     ['the same tag without quotes', 'The role is a good match.', `I end with </think>.\n${RIGHT}`],
     ['a right draft in the block', openedWith(`SCORE: 4.4\nARCHETYPE: ${LABEL.archetype}`, WRONG)],
@@ -139,6 +142,11 @@ test('the failed checks of a recorded case are read from its block', () => {
       .replace('---END_SUMMARY---', `EXPECT_FAILURES: ${value}\n---END_SUMMARY---`));
     assert.match(reasoned('none').out, /✅ case-0: .*score 4\.4 vs 4\.4/);
     assert.match(reasoned('`</think>`').out, /expect FAILED: `<\/think>`/);
+    // Reasoning behind the answer that opens in the middle of a line and ends on a line of its own.
+    for (const reply of [`${RIGHT}\nPlan: <think> thought\n</think>\nThe original verdict stands.`,
+      `I use <think> tags.\n${RIGHT}\nSome models end with </think> here.\nPlan: <think>draft\n${WRONG}\n</think>\nIt stands.`]) {
+      assert.match(replay(reply).out, /✅ case-0: .*score 4\.4 vs 4\.4/, reply);
+    }
     // An empty value does not take the next line for one.
     for (const next of ['', 'ROLE: Engineer\n', '**ROLE:** Engineer\n', 'role: Engineer\n']) {
       const empty = replay(RIGHT.replace('---END_SUMMARY---', `EXPECT_FAILURES:\n${next}---END_SUMMARY---`));
