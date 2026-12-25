@@ -1019,32 +1019,6 @@ log_discard() {
 }
 
 
-# Users who share one egress IP share CAREER_OPS_SCAN_LOCK_FILE, so that only
-# one of them reaches job boards at a time. Each offer holds it while its posting
-# is fetched, not while it is scored. The wait runs in this shell in one-second
-# steps, so a stop signal is acted on before any request is sent. Returns 1 when
-# the lock stays busy past CAREER_OPS_SCAN_LOCK_WAIT_MINUTES (default 90, as in
-# the scheduler) or cannot be opened.
-board_lock_acquire() {
-  [[ -n "${CAREER_OPS_SCAN_LOCK_FILE:-}" ]] && command -v flock >/dev/null 2>&1 || return 0
-  local minutes="${CAREER_OPS_SCAN_LOCK_WAIT_MINUTES:-90}" limit waited=0
-  [[ "$minutes" =~ ^[0-9]*\.?[0-9]+$ ]] || minutes=90
-  limit=$(awk -v m="$minutes" 'BEGIN { printf "%.0f", m * 60 }')
-  { exec 8>>"$CAREER_OPS_SCAN_LOCK_FILE"; } 2>/dev/null || return 1
-  until flock -n 8; do
-    if (( waited >= limit )); then
-      board_lock_release
-      return 1
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-}
-
-board_lock_release() {
-  exec 8>&-
-}
-
 # Zero-token liveness gate (--liveness-gate). Runs check-liveness.mjs on one URL
 # without recording anything, and prints the reason and returns 3 only when it
 # reports the posting expired. Every other outcome (active, uncertain, a failed
@@ -1806,14 +1780,6 @@ process_offer() {
     return 0
   fi
 
-  # A deferred offer is left exactly as it was for a later run. It
-  # still counts for --fail-on-error: this run did not score it.
-  if ! board_lock_acquire; then
-    echo "    ⏭️  Scan lock busy or unavailable: offer id=$id left as it was for the next run, no request sent." >&2
-    mark_outcome "$id" failed
-    return 0
-  fi
-
   # The same for an ordinary rerun: the new number replaces the old one in the
   # state row, and merge-tracker.mjs would then accept the refused attempt's
   # row. An attempt cut off with its runner is run again too, so what it left
@@ -2146,9 +2112,6 @@ process_offer() {
   fi
 
   echo "--- Processing offer #$id${JOB_POS:+ ($JOB_POS)}: $url (report $report_num, attempt $((retries + 1)))"
-
-  # Every request for the posting is done.
-  board_lock_release
 
   if [[ "$jd_thin_skip" == "1" ]]; then
     local thin_state="skipped" thin_now
