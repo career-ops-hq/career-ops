@@ -2,7 +2,7 @@
 // WebSearch run per query between users who point at the same cache file.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,4 +173,11 @@ test('validate-portals checks the shape of search_queries_cache', async () => {
   assert.deepEqual(await errorsFor({ file: 42, ttl_hours: -1 }), ['search_queries_cache.file', 'search_queries_cache.ttl_hours']);
   assert.deepEqual(await errorsFor({ file: ' ' }), ['search_queries_cache.file']);
   assert.deepEqual(await errorsFor({ file: 'a.json', ttl: 5 }), ['search_queries_cache.ttl']);
+});
+
+test('a failed cache replacement leaves no temporary file', async () => {
+  mkdirSync(cache.file, { recursive: true });
+  const jobs = await provider({ cache }).fetch(target());
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(readdirSync(join(base, 'shared')), ['search.json']);
 });
