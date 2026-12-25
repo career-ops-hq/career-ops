@@ -139,7 +139,8 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
   assert.deepEqual([hourly.min, hourly.max, hourly.period], [20, 20, 'hour']);
   assert.deepEqual(read('$250K and up to $401k match'), exact(250000));
   // Block D of a report is read range by range, and the plan's words can hold a digit.
-  const blockD = (pay) => compFromReport(`## D) Comp\n\n- **Posted pay:** ${pay}\n`).fields;
+  const report = (line) => compFromReport(`## D) Comp\n\n- ${line}\n`);
+  const blockD = (pay) => report(`**Posted pay:** ${pay}`).fields;
   assert.equal(blockD('$250K up to $300K').comp_max, 300000);
   for (const join of ['up to', '-']) assert.equal(blockD(`$250K ${join} $401k with 5% employer match`).comp_max ?? null, null, join);
   // The period of the pay can stand behind the plan. How often it is paid is no period.
@@ -147,12 +148,38 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
     '$5,000 up to $6,000 (with 5% employer match) a month', '$5,000 - $6,000 with 5% match a month, paid weekly']) {
     assert.deepEqual([blockD(pay).comp_min, blockD(pay).comp_max], [60000, 72000], pay);
   }
-  assert.equal(blockD('$50 - $60 (with 5% match) an hour').comp_period, 'hour');
+  // Figures this small read as hourly anyway, so the stated period is checked.
+  assert.equal(report('Posted pay: $50 - $60 (with 5% match) an hour').statedPeriod, 'hour');
+  // Inside the plan's brackets the period is the plan's.
+  for (const plan of ['(5% match a month)', '(5% match, paid monthly)', '(match per month)', '(with a 5% employer match a month after the first full year of service)']) {
+    for (const join of ['-', 'up to']) assert.equal(blockD(`$120,000 ${join} $150,000 ${plan}`).comp_max, 150000, `${join} ${plan}`);
+  }
+  assert.equal(blockD('$5,000 - $6,000 (5% match a year) per month').comp_max, 72000);
+  // A label can name the period in front of the range. Other words there do not.
+  for (const label of ['Posted pay per month:', '**Posted pay (per month):**', 'Posted monthly base pay:', 'Posted salary range per month:']) {
+    for (const join of ['-', 'up to']) assert.equal(report(`${label} $5,000 ${join} $6,000`).fields.comp_max, 72000, `${label} ${join}`);
+  }
+  assert.equal(report('Posted daily rate: £400 up to £500').fields.comp_max, 130000);
+  assert.equal(report('Posted annual salary: CAD 120K up to 150K, paid monthly').fields.comp_max, 150000);
+  assert.equal(report('Posted annual salary: CAD 120K up to 150K').fields.comp_currency, 'CAD');
+  assert.equal(report('Monthly pay schedule: posted $120,000 - $150,000').fields.comp_max, 150000);
   assert.equal(blockD('$120,000 - $150,000 (5% match), paid monthly').comp_max, 150000);
   // The currency in front of the range is kept.
   for (const pay of ['CAD 120K up to 150K per year', 'CAD 120K - 150K per year', 'CAD 120,000 - 150,000 per year']) {
     const fields = blockD(pay);
     assert.deepEqual([fields.comp_min, fields.comp_max, fields.comp_currency], [120000, 150000, 'CAD'], pay);
+  }
+});
+
+test('"up to" does not join figures in two currencies', () => {
+  for (const text of ['USD 120K up to CAD 150K', '120K USD up to 150K CAD', '$120K up to £150K', '$120K up to AED 450K', '€60K up to $70K per year']) {
+    assert.equal(parseCompText(text), null, text);
+  }
+  assert.equal(compFromReport('## D) Comp\n\n- Posted pay: $120K up to £150K\n').status, 'none');
+  // A bare "$" is any dollar, and each figure can carry the same mark.
+  for (const [text, currency] of [['$120K up to CAD 150K', 'CAD'], ['CAD $120K up to $150K', 'CAD'], ['USD $120K up to USD $150K', 'USD'], ['€120K up to EUR 150K', 'EUR'], ['120K GBP up to 150K GBP', 'GBP']]) {
+    const p = parseCompText(text);
+    assert.deepEqual([p.min, p.max, p.currency], [120000, 150000, currency], text);
   }
 });
 
