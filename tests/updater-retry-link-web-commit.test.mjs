@@ -20,7 +20,7 @@
  * recorded no commit, and a lookup git could not finish, go through the CLI in
  * tests/updater-retry-link-lookup.test.mjs, so neither suite nears the time limit.
  */
-import { mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { expectedBackupRefusal, expectedHeadRefusal, linkRetryBackup, targetRefForBackup, updateCommitMessage } from '../update-system.mjs';
 import { RUN_TRAILER } from '../lib/update-web.mjs';
@@ -207,6 +207,64 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
     else fail(`lookup failures read as an answer: ${JSON.stringify(silent)}, linked ${linkOf(lookup) || 'nothing'}`);
     drop(lookup);
 
+    // A ref that is there and cannot be read is not a missing one, though
+    // rev-parse exits 1 for both: its object is gone, or its file is malformed.
+    // The malformed cases need `show-ref --exists` (git 2.43); an older git
+    // cannot tell them from a missing ref.
+    const hasExists = (() => {
+      try { g('show-ref', '--exists', 'refs/heads/none'); return true; } catch (err) { return err.status === 2; }
+    })();
+    const refFile = (ref) => join(dir, '.git', ref);
+    const readAsAbsent = [];
+    for (const ref of [`refs/heads/${first}`, targetRefForBackup(first), `refs/backup-pre-update-installed/${first}`]) {
+      for (const [how, content] of [['object gone', '1'.repeat(40)], ['malformed', 'garbage'], ['empty', '']]) {
+        if (how !== 'object gone' && !hasExists) continue;
+        const retry = backup(8, web);
+        const kept = existsSync(refFile(ref)) ? readFileSync(refFile(ref), 'utf8') : null;
+        mkdirSync(join(refFile(ref), '..'), { recursive: true });
+        writeFileSync(refFile(ref), content && `${content}\n`);
+        let error = '';
+        try { linkRetryBackup(retry, target, ctx); } catch (err) { error = err.message; }
+        if (!error.startsWith(`git could not read the commit at ${ref};`)) readAsAbsent.push(`${ref} ${how}: ${error || 'no error'}`);
+        if (kept === null) rmSync(refFile(ref), { force: true }); else writeFileSync(refFile(ref), kept);
+        drop(retry);
+      }
+    }
+    // The web/ commit's own tree gone: not "a commit without web/".
+    {
+      const retry = backup(8, web);
+      const tree = g('rev-parse', `${web}^{tree}`);
+      const object = join(dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2));
+      const loose = existsSync(object);
+      if (loose) renameSync(object, `${object}.away`);
+      let threw = !loose;
+      try { linkRetryBackup(retry, target, ctx); } catch { threw = true; }
+      if (loose) renameSync(`${object}.away`, object);
+      if (!threw) readAsAbsent.push('the web/ commit\'s tree gone');
+      drop(retry);
+    }
+    // git before 2.43 has no `show-ref --exists` (exit 129): a missing ref still
+    // reads as missing, and one whose object is gone still throws.
+    {
+      const oldGit = { ...ctx, git: (...args) => {
+        if (args[0] === 'show-ref' && args[1] === '--exists') throw Object.assign(new Error('unknown option `exists\''), { status: 129 });
+        return g(...args);
+      } };
+      const retry = backup(8, web);
+      if (linkRetryBackup(retry, target, oldGit) !== first) readAsAbsent.push('git without --exists: not linked');
+      g('update-ref', '-d', linkOf(retry));
+      const installedRef = `refs/backup-pre-update-installed/${first}`;
+      mkdirSync(join(refFile(installedRef), '..'), { recursive: true });
+      writeFileSync(refFile(installedRef), `${'1'.repeat(40)}\n`);
+      let error = '';
+      try { linkRetryBackup(retry, target, oldGit); } catch (err) { error = err.message; }
+      if (!error.startsWith(`git could not read the commit at ${installedRef};`)) readAsAbsent.push(`git without --exists, object gone: ${error || 'no error'}`);
+      rmSync(refFile(installedRef), { force: true });
+      drop(retry);
+    }
+    if (readAsAbsent.length === 0 && retryFrom(8, web) === first) pass('an earlier backup whose refs are there but cannot be read (object gone, malformed, empty), or a commit whose tree is gone, throws instead of reading as absent');
+    else fail(`unreadable refs read as absent: ${JSON.stringify(readAsAbsent)}`);
+
     // A run that did record its web/ commit is linked as before.
     g('update-ref', `refs/backup-pre-update-installed/${first}`, web);
     if (retryFrom(8, web) === first && retryFrom(9, core) === '') pass('a recorded web/ commit links as before, and only a retry that starts on it');
@@ -320,6 +378,22 @@ try {
       const res = cli(args);
       return !(res.status === 1 && why.test(res.stderr) && /Nothing was changed/.test(res.stderr));
     }).map(([args]) => args.join(' '));
+    // A stop that says which command to run next keeps the pins, so the retry
+    // is not an unpinned one, and says what to do when one no longer matches.
+    const retryHint = (res, command) => res.status === 1 && res.stderr.includes(`\`node update-system.mjs ${command}\``)
+      && /compare the two again/.test(res.stderr) && !/update-system\.mjs rollback /.test(res.stderr);
+    const pinnedWeb = `rollback-pinned --include-web --confirm ${pins.join(' ')}`;
+    const journal = join(inst, '.git', 'career-ops', 'web-update', 'journal.json');
+    const unhinted = retryHint(cli(['rollback-pinned', '--include-web', ...pins]), pinnedWeb) ? [] : ['no --confirm'];
+    mkdirSync(join(journal, '..'), { recursive: true });
+    writeFileSync(journal, '{}\n');
+    if (!retryHint(cli(['rollback-pinned', '--include-web', '--confirm', ...pins]), pinnedWeb)) unhinted.push('pending journal');
+    if (!retryHint(cli(['rollback-pinned', ...pins]), `rollback-pinned ${pins.join(' ')}`)) unhinted.push('pending journal, core only');
+    const unpinned = cli(['rollback', '--include-web', '--confirm']);
+    if (!unpinned.stderr.includes('then run `node update-system.mjs rollback --include-web --confirm` again.') || /compare the two again/.test(unpinned.stderr)) unhinted.push('pending journal, no pins');
+    rmSync(journal, { force: true });
+    if (unhinted.length === 0) pass('a pinned rollback that stops names the same pinned command to run again, and what to do when a pin no longer matches; one without pins reads as before');
+    else fail(`rollback stops that name another command: ${JSON.stringify(unhinted)} ${tail(unpinned)}`);
     const stillThere = head() === afterFirst && webAt() === releaseWeb && diskIs(releaseWeb);
     const r = cli(['rollback-pinned', '--include-web', '--confirm', ...pins]);
     const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';

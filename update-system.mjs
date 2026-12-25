@@ -2662,17 +2662,41 @@ function continuedBackup(branch, runGit = git) {
 }
 
 /**
- * The object `rev` names, or '' when there is none (git exits 1). Any other
- * failure is thrown, so a repository git could not read is never taken for one
- * without that ref.
+ * The commit `ref` (a full ref name) names, or '' when there is no such ref.
+ * Anything else is thrown, so a ref git could not read is never taken for one
+ * that is not there. rev-parse alone cannot tell: it exits 1 for a missing
+ * ref, for one whose object is missing and for a malformed ref file.
  */
-function objectAtOrEmpty(rev, runGit) {
+function commitAtRefOrEmpty(ref, ctx = {}) {
+  const runGit = ctx.git || git;
+  const isRef = (name) => runGit('for-each-ref', '--format=%(refname)', name).split('\n').includes(name);
   try {
-    return runGit('rev-parse', '--verify', '--quiet', rev);
+    return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
   } catch (err) {
-    if (err?.status === 1) return '';
-    throw err;
+    if (err?.status !== 1) throw err;
   }
+  let absent = false;
+  try {
+    (ctx.git || gitQuiet)('show-ref', '--exists', ref);
+  } catch (err) {
+    // 2: no such ref. 129: git before 2.43 has no --exists; the listing still
+    // shows a ref whose object is missing, but skips a malformed one with a
+    // warning. Otherwise git could not look: only a parent path that is itself
+    // a ref means that this one cannot be there.
+    absent = err?.status === 2
+      || (err?.status === 129 && !isRef(ref))
+      || (err?.status === 1 && isRef(ref.slice(0, ref.lastIndexOf('/'))));
+  }
+  if (absent) return '';
+  // A broken ref stays broken: the message says how to get past it. git deletes
+  // one whose object is missing, but not one whose file is malformed.
+  throw new Error(`git could not read the commit at ${ref}; if that repeats, the ref is broken: delete it `
+    + `(\`git update-ref -d ${ref}\`, or the file of that name in the git directory) to update without that backup's record`);
+}
+
+/** The web/ tree of `commit`, or '' when it has none. Throws when git cannot read the commit's tree. */
+function webTreeOrEmpty(commit, runGit) {
+  return runGit('ls-tree', '--full-tree', commit, '--', 'web').split(/\s+/)[2] || '';
 }
 
 /**
@@ -2692,8 +2716,16 @@ function objectAtOrEmpty(rev, runGit) {
  */
 export function linkRetryBackup(backupBranch, targetCommit, ctx = {}) {
   const runGit = ctx.git || git;
-  const commitOf = (ref) => objectAtOrEmpty(`${ref}^{commit}`, runGit);
+  const commitOf = (ref) => commitAtRefOrEmpty(ref, ctx);
   const branches = runGit('for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
+  // That listing skips a branch whose ref file is malformed. Its paired target
+  // still names it, and reading it throws; a deleted branch reads as ''.
+  const listed = new Set(branches.split('\n'));
+  const paired = 'refs/backup-pre-update-target/';
+  for (const ref of runGit('for-each-ref', '--format=%(refname)', paired).split('\n').filter(Boolean)) {
+    const branch = ref.slice(paired.length);
+    if (!listed.has(branch)) commitOf(`refs/heads/${branch}`);
+  }
   const start = commitOf(`refs/heads/${backupBranch}`);
   if (!start) return '';
   // A run records its web/ commit only once the web/ step has returned. One
@@ -2763,8 +2795,8 @@ function webUpdateCommitParent(commit, targetCommit, runGit = git) {
   if (parents.length !== 1) return '';
   const message = runGit('log', '-1', '--format=%B', commit);
   if (!message.split('\n').some((line) => line.startsWith(`${WEB_RUN_TRAILER}run-`))) return '';
-  const web = objectAtOrEmpty(`${commit}:web`, runGit);
-  if (!web || web !== objectAtOrEmpty(`${targetCommit}:web`, runGit)) return '';
+  const web = webTreeOrEmpty(commit, runGit);
+  if (!web || web !== webTreeOrEmpty(targetCommit, runGit)) return '';
   const outside = runGit('diff', '--name-only', '--no-renames', parents[0], commit, '--', '.', ':(exclude)web').trim();
   return outside === '' ? parents[0] : '';
 }
@@ -6498,14 +6530,15 @@ export function pendingWebUpdateJournal(root = ROOT) {
  * would make it harder to put back. recover-web restores it first.
  *
  * @param {string} cmd
+ * @param {string} [note] - Added after the retry instruction.
  */
-function assertNoPendingWebUpdate(cmd) {
+function assertNoPendingWebUpdate(cmd, note = '') {
   const journal = pendingWebUpdateJournal();
   if (!journal) return;
   throw new Error(
     `An interrupted web/ update was found (${journal}). Nothing was changed. `
     + 'Run `node update-system.mjs recover-web` to restore the web/ you had before it, '
-    + `then run ${cmd} again.`,
+    + `then run ${cmd} again.${note}`,
   );
 }
 
@@ -9201,23 +9234,32 @@ async function rollback() {
   // Same precondition as apply(): a nested .git-less install would look its
   // backup branches up — and check files out — in the enclosing repo (#3334).
   assertOwnGitToplevel();
-  // `rollback --include-web --confirm` (#3269) also puts web/ back as one unit.
-  // Without --confirm the flag is refused before anything changes; a plain
-  // rollback is unchanged and leaves web/ alone.
-  const includeWeb = process.argv.includes(INCLUDE_WEB_FLAG);
-  if (includeWeb && !process.argv.includes('--confirm')) {
-    console.error(`Rollback failed: ${INCLUDE_WEB_FLAG} replaces web/ and requires explicit confirmation. `
-      + `Re-run with \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\`. Nothing was changed.`);
-    process.exit(1);
-  }
+  const pinFlags = ['--expect-backup', '--expect-head'];
   const pinned = process.argv[2] === 'rollback-pinned';
-  for (const flag of ['--expect-backup', '--expect-head']) {
+  for (const flag of pinFlags) {
     const problem = argvFlagRepeated(process.argv, flag) ? `supply ${flag} only once`
       : pinned && argvFlagValue(process.argv, flag) === undefined ? `rollback-pinned needs ${flag}` : '';
     if (problem) {
       console.error(`Rollback refused: ${problem}. Nothing was changed.`);
       process.exit(1);
     }
+  }
+  // The command a message below tells the operator to run again keeps the pins
+  // this one was given: without them the retry would restore whatever backup is
+  // selected by then. HEAD can have moved for a reason of the rollback's own (a
+  // web/ commit made or undone), and then the old pin is rightly refused.
+  const pins = pinFlags.map((flag) => [flag, argvFlagValue(process.argv, flag)]).filter(([, value]) => value !== undefined)
+    .map(([flag, value]) => ` ${flag} ${value ?? ''}`).join('');
+  const thisRollback = (web) => `\`node update-system.mjs ${process.argv[2]}${web ? ` ${INCLUDE_WEB_FLAG} --confirm` : ''}${pins}\``;
+  const pinsNote = pins ? ' If it refuses because the backup or HEAD is no longer the one expected (restoring or recovering web/ can move HEAD), compare the two again and decide again.' : '';
+  // `rollback --include-web --confirm` (#3269) also puts web/ back as one unit.
+  // Without --confirm the flag is refused before anything changes; a plain
+  // rollback is unchanged and leaves web/ alone.
+  const includeWeb = process.argv.includes(INCLUDE_WEB_FLAG);
+  if (includeWeb && !process.argv.includes('--confirm')) {
+    console.error(`Rollback failed: ${INCLUDE_WEB_FLAG} replaces web/ and requires explicit confirmation. `
+      + `Re-run with ${thisRollback(true)}.${pinsNote} Nothing was changed.`);
+    process.exit(1);
   }
   // Every rollback runs under the update lock, taken before anything is read,
   // like apply: a rollback must not restore and commit core files while an
@@ -9230,7 +9272,7 @@ async function rollback() {
   // rollback() leaves through process.exit, which skips finally blocks.
   process.once('exit', () => releaseUpdateLock(ROOT));
   try {
-    assertNoPendingWebUpdate(includeWeb ? `\`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\`` : 'the rollback');
+    assertNoPendingWebUpdate(includeWeb || pins ? thisRollback(includeWeb) : 'the rollback', pinsNote);
     const branches = git('for-each-ref', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*');
     const latest = rollbackBackupBranch(branches);
     if (!latest) {
@@ -9472,15 +9514,15 @@ async function rollback() {
       }));
       if (pendingWebUpdateJournal()) {
         throw new Error('the web/ step left its update journal in place (see above), so the core files were left as they are. '
-          + `Run \`node update-system.mjs recover-web\`, then \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\` again`);
+          + `Run \`node update-system.mjs recover-web\`, then ${thisRollback(true)} again.${pinsNote}`);
       }
       // The core restore would put back an updater with no recover-web or
       // --include-web while web/ still needs one (not restored, or a dashboard
       // start owed): the core is left as it is, and the same command retries.
       if (!backupHasRecoverWeb && (!webOk || pendingDashboardRestart())) {
         console.error('The core files were left as they are: the backup\'s updater has no recover-web or --include-web, and web/ is not settled yet (see above).');
-        console.error(`Fix what is reported (or run \`node update-system.mjs recover-web\`), then run \`node update-system.mjs rollback ${INCLUDE_WEB_FLAG} --confirm\` again; `
-          + 'or run `node update-system.mjs rollback` to restore only the core files and leave web/ as it is.');
+        console.error(`Fix what is reported (or run \`node update-system.mjs recover-web\`), then run ${thisRollback(true)} again; `
+          + `or run ${thisRollback(false)} to restore only the core files and leave web/ as it is.${pinsNote}`);
         process.exit(WEB_UPDATE_INCOMPLETE_EXIT);
       }
       // The web/ step can take minutes (npm ci, a build), and the path guards
@@ -9500,7 +9542,7 @@ async function rollback() {
           throw new Error(
             `uncommitted changes to ${dirtyLater.length} system file(s) appeared while web/ was being restored: ${dirtyLater.join(', ')}. `
             + `web/ is restored and settled; the core files were left as they are. Commit or stash them, then run the same command again, `
-            + 'or add --force to save a copy of each and roll back anyway.',
+            + `or add --force to save a copy of each and roll back anyway.${pinsNote}`,
           );
         }
         const { dir, saved } = saveRollbackBackups(dirtyLater);

@@ -266,10 +266,15 @@ try {
     const applied = cli(['apply', '--include-web', '--confirm']);
     backupWithoutRecoverWeb();
     const versionBefore = read(join(inst, 'VERSION'));
-    const r = cli(['rollback', '--include-web', '--confirm'], { CO_TEST_NPM_FAIL: 'ci' });
-    if (applied.status === 0 && r.status === 4 && /core files were left as they are/.test(r.stderr) && read(join(inst, 'VERSION')) === versionBefore
+    // Pinned: the retry it names, and the core-only way out, keep both pins.
+    const backup = git(inst, 'for-each-ref', '--format=%(objectname)', 'refs/heads/backup-pre-update-*').split('\n')[0];
+    const pins = ['--expect-backup', backup, '--expect-head', head()];
+    const r = cli(['rollback-pinned', '--include-web', '--confirm', ...pins], { CO_TEST_NPM_FAIL: 'ci' });
+    const named = (command) => r.stderr.includes(`run \`node update-system.mjs ${command} ${pins.join(' ')}\` `);
+    if (applied.status === 0 && r.status === 4 && /core files were left as they are/.test(r.stderr)
+      && named('rollback-pinned --include-web --confirm') && named('rollback-pinned') && read(join(inst, 'VERSION')) === versionBefore
       && existsSync(join(inst, 'lib', 'update-web.mjs'))) {
-      pass('rollback --include-web to a backup without recover-web, web/ restore failed: the core is kept, so it can be retried');
+      pass('rollback --include-web to a backup without recover-web, web/ restore failed: the core is kept, and the retry and the core-only rollback it names keep the pins');
     } else fail(`old backup, failed web/ restore ${tail(r)}`);
   }
 
