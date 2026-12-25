@@ -4144,9 +4144,6 @@ export function formatScanHistoryRow(offer, date, status = 'added') {
     // to the offer's own fields; the pending-row refilter reads this back.
     work_mode: place.workMode || offerWorkMode(offer),
     metro: place.metro,
-    // Data-root-relative path of the posting text --save-jd saved or found
-    // under jds/; '' when there is none.
-    jd_file: typeof offer.jdFile === 'string' ? offer.jdFile : '',
   };
   return SCAN_HISTORY_COLUMNS.map((name) => sanitizeTsvField(record[name])).join('\t');
 }
@@ -4825,8 +4822,7 @@ function scanCaptureBody({ url, company, role, source, date, text }) {
  * name, so findCaptureForUrl() and auto-pipeline find it by URL. No request is
  * made: only text the list call already returned is written. A URL that
  * already has a capture keeps it. Text under MIN_SCAN_JD_CHARS is skipped, and
- * a symlinked target is refused as capture-jd.mjs refuses it. Sets
- * `offer.jdFile` (data-root-relative) for the scan-history `jd_file` column.
+ * a symlinked target is refused as capture-jd.mjs refuses it.
  *
  * @param {object[]} offers
  * @param {string} date YYYY-MM-DD
@@ -4838,9 +4834,7 @@ export function saveScanJds(offers, date, jdsDir) {
   for (const offer of offers) {
     const url = offerPostingUrl(offer);
     if (!url) continue;
-    const existing = findCaptureForUrl(jdsDir, url);
-    if (existing) {
-      offer.jdFile = `jds/${existing.filename}`;
+    if (findCaptureForUrl(jdsDir, url)) {
       counts.kept++;
       continue;
     }
@@ -4850,7 +4844,6 @@ export function saveScanJds(offers, date, jdsDir) {
       const name = captureName({ company: offer.company, role: offer.title, url, date });
       mkdirSync(jdsDir, { recursive: true });
       atomicCaptureWrite(path.join(jdsDir, name), scanCaptureBody({ url, company: offer.company, role: offer.title, source: offer.source, date, text }), { followSymlinks: false });
-      offer.jdFile = `jds/${name}`;
       counts.saved++;
     } catch (err) {
       counts.failed++;
