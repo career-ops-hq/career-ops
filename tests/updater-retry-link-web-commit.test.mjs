@@ -33,7 +33,7 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
 
 // ── 1. linkRetryBackup, on the commit graph ─────────────────────
 {
-  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-retry-link-web-' });
+  const { dir, g, ctx } = makeUpdaterRepo({ prefix: 'co-retry-link-web-', includeRoot: true });
   try {
     const put = (file, text) => {
       mkdirSync(join(dir, file, '..'), { recursive: true });
@@ -209,16 +209,10 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
 
     // A ref that is there and cannot be read is not a missing one, though
     // rev-parse exits 1 for both: its object is gone, or its file is malformed.
-    // The malformed cases need `show-ref --exists` (git 2.43); an older git
-    // cannot tell them from a missing ref.
-    const hasExists = (() => {
-      try { g('show-ref', '--exists', 'refs/heads/none'); return true; } catch (err) { return err.status === 2; }
-    })();
     const refFile = (ref) => join(dir, '.git', ref);
     const readAsAbsent = [];
     for (const ref of [`refs/heads/${first}`, targetRefForBackup(first), `refs/backup-pre-update-installed/${first}`]) {
       for (const [how, content] of [['object gone', '1'.repeat(40)], ['malformed', 'garbage'], ['empty', '']]) {
-        if (how !== 'object gone' && !hasExists) continue;
         const retry = backup(8, web);
         const kept = existsSync(refFile(ref)) ? readFileSync(refFile(ref), 'utf8') : null;
         mkdirSync(join(refFile(ref), '..'), { recursive: true });
@@ -241,25 +235,6 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
       try { linkRetryBackup(retry, target, ctx); } catch { threw = true; }
       if (loose) renameSync(`${object}.away`, object);
       if (!threw) readAsAbsent.push('the web/ commit\'s tree gone');
-      drop(retry);
-    }
-    // git before 2.43 has no `show-ref --exists` (exit 129): a missing ref still
-    // reads as missing, and one whose object is gone still throws.
-    {
-      const oldGit = { ...ctx, git: (...args) => {
-        if (args[0] === 'show-ref' && args[1] === '--exists') throw Object.assign(new Error('unknown option `exists\''), { status: 129 });
-        return g(...args);
-      } };
-      const retry = backup(8, web);
-      if (linkRetryBackup(retry, target, oldGit) !== first) readAsAbsent.push('git without --exists: not linked');
-      g('update-ref', '-d', linkOf(retry));
-      const installedRef = `refs/backup-pre-update-installed/${first}`;
-      mkdirSync(join(refFile(installedRef), '..'), { recursive: true });
-      writeFileSync(refFile(installedRef), `${'1'.repeat(40)}\n`);
-      let error = '';
-      try { linkRetryBackup(retry, target, oldGit); } catch (err) { error = err.message; }
-      if (!error.startsWith(`git could not read the commit at ${installedRef};`)) readAsAbsent.push(`git without --exists, object gone: ${error || 'no error'}`);
-      rmSync(refFile(installedRef), { force: true });
       drop(retry);
     }
     if (readAsAbsent.length === 0 && retryFrom(8, web) === first) pass('an earlier backup whose refs are there but cannot be read (object gone, malformed, empty), or a commit whose tree is gone, throws instead of reading as absent');
@@ -349,10 +324,9 @@ try {
     try { git(inst, 'update-ref', '-d', 'refs/backup-pre-update-continues'); } catch { /* the fixture is removed below */ }
   }
 
-  // A retry refused after its backup was paired (here, by --expect-sha naming
-  // another commit). The link is written before the pairing, so the refused
-  // run's backup, taken after the first run, already leads back to the first
-  // one: rollback does not stop at it. And rollback itself restores only the
+  // A retry whose target is refused (here, by --expect-sha naming another
+  // commit) wrote nothing, so its backup, taken after the first run, is linked
+  // but not paired: rollback does not stop at it. And rollback itself restores only the
   // backup the caller looked at (--expect-backup).
   {
     reset();
@@ -389,6 +363,7 @@ try {
     writeFileSync(journal, '{}\n');
     if (!retryHint(cli(['rollback-pinned', '--include-web', '--confirm', ...pins]), pinnedWeb)) unhinted.push('pending journal');
     if (!retryHint(cli(['rollback-pinned', ...pins]), `rollback-pinned ${pins.join(' ')}`)) unhinted.push('pending journal, core only');
+    if (!retryHint(cli(['rollback-pinned', '--force', '--include-web', '--confirm', ...pins]), `${pinnedWeb} --force`)) unhinted.push('pending journal, --force');
     const unpinned = cli(['rollback', '--include-web', '--confirm']);
     if (!unpinned.stderr.includes('then run `node update-system.mjs rollback --include-web --confirm` again.') || /compare the two again/.test(unpinned.stderr)) unhinted.push('pending journal, no pins');
     rmSync(journal, { force: true });
@@ -398,12 +373,12 @@ try {
     const r = cli(['rollback-pinned', '--include-web', '--confirm', ...pins]);
     const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
     if (first.status === 0 && refused.status !== 0 && /target moved since the preview/.test(refused.stderr) && untouched
-      && backups.length === 2 && backups.every(paired) && linked === `refs/backup-pre-update-continues/${backups[1]}/${backups[0]}`
+      && backups.length === 2 && paired(backups[0]) && !paired(backups[1]) && linked === `refs/backup-pre-update-continues/${backups[1]}/${backups[0]}`
       && other.status === 1 && /Rollback refused: the backup it would restore is now \S+ .*not the one expected/.test(other.stderr) && /Nothing was changed/.test(other.stderr) && stillThere
       && staleHead.status === 1 && /Rollback refused: this checkout is now on \S+, not on the commit expected/.test(staleHead.stderr)
       && malformed.length === 0
       && r.status === 0 && picked === backups[0] && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb)) {
-      pass('a retry refused after pairing is already linked, so rollback goes back to before the first run; rollback refuses another backup (--expect-backup) or another current commit (--expect-head), a repeated pin and a rollback-pinned without both, and restores when both match');
+      pass('a refused retry\'s backup is not a rollback point, so rollback goes back to before the first run; rollback refuses another backup (--expect-backup) or another current commit (--expect-head), a repeated pin and a rollback-pinned without both, and restores when both match');
     } else {
       fail(`refused retry and --expect-backup: first ${first.status}, refused ${refused.status}, backups ${JSON.stringify(backups)}, linked ${linked}, other ${other.status}, stale head ${staleHead.status}, malformed pins accepted ${JSON.stringify(malformed)}, rollback ${r.status} ${picked} ${tail(refused)} ${tail(other)} ${tail(r)}`);
     }

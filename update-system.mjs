@@ -2669,25 +2669,24 @@ function continuedBackup(branch, runGit = git) {
  */
 function commitAtRefOrEmpty(ref, ctx = {}) {
   const runGit = ctx.git || git;
-  const isRef = (name) => runGit('for-each-ref', '--format=%(refname)', name).split('\n').includes(name);
   try {
     return runGit('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
   } catch (err) {
     if (err?.status !== 1) throw err;
   }
-  let absent = false;
-  try {
-    (ctx.git || gitQuiet)('show-ref', '--exists', ref);
-  } catch (err) {
-    // 2: no such ref. 129: git before 2.43 has no --exists; the listing still
-    // shows a ref whose object is missing, but skips a malformed one with a
-    // warning. Otherwise git could not look: only a parent path that is itself
-    // a ref means that this one cannot be there.
-    absent = err?.status === 2
-      || (err?.status === 129 && !isRef(ref))
-      || (err?.status === 1 && isRef(ref.slice(0, ref.lastIndexOf('/'))));
+  // The listing shows a ref whose object is missing, packed or not, but skips a
+  // malformed one with a warning: that one is a file of its own (packed-refs
+  // with a bad line fails every command), so the file is looked for. git's own
+  // `show-ref --exists` needs 2.43.
+  let there = runGit('for-each-ref', '--format=%(refname)', ref).split('\n').includes(ref);
+  if (!there) {
+    try {
+      there = !lstatSync(resolve(ctx.root || ROOT, runGit('rev-parse', '--git-path', ref))).isDirectory();
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+    }
   }
-  if (absent) return '';
+  if (!there) return '';
   // A broken ref stays broken: the message says how to get past it. git deletes
   // one whose object is missing, but not one whose file is malformed.
   throw new Error(`git could not read the commit at ${ref}; if that repeats, the ref is broken: delete it `
@@ -2823,6 +2822,18 @@ function coreUpdateCommitParent(commit, targetCommit, runGit = git) {
 function recordInstalledCommit(backupBranch, commit, ctx = {}) {
   const runGit = ctx.git || git;
   runGit('update-ref', `${BACKUP_INSTALLED_PREFIX}${backupBranch}`, commit);
+}
+
+/**
+ * What an apply can change in the checkout, to tell whether a failed one put
+ * everything back: HEAD, the tracked files and the index (`wip`, from `git
+ * stash create`: '' when both are HEAD's), and the untracked files other than
+ * the .bak copies the updater saves.
+ */
+function checkoutState(wip) {
+  const trees = wip ? git('rev-parse', `${wip}^{tree}`, `${wip}^2^{tree}`) : '';
+  const untracked = gitStatusEntries().filter((entry) => entry.code === '??' && !entry.path.endsWith('.bak')).map((entry) => entry.path).sort();
+  return JSON.stringify([git('rev-parse', 'HEAD'), trees, untracked]);
 }
 
 /**
@@ -7634,6 +7645,8 @@ async function apply() {
     // Validate before any backup side effect. A malformed local VERSION must not
     // leave an unpaired branch behind when targetRefForBackup() rejects it later.
     const pairedTargetRef = targetRefForBackup(backupBranch);
+    // The checkout as this run found it, or '' when it could not be read.
+    let startState = '';
     if (!isReexec) {
       try {
         const wip = git('stash', 'create');
@@ -7641,6 +7654,7 @@ async function apply() {
           git('update-ref', `refs/backup-pre-update-wip/${local}`, wip);
           console.log(`WIP stash ref saved: refs/backup-pre-update-wip/${local} (recover with: git stash apply refs/backup-pre-update-wip/${local})`);
         }
+        startState = checkoutState(wip);
       } catch {
         // Non-fatal: stash creation can fail in bare repos or empty trees.
       }
@@ -7721,14 +7735,21 @@ async function apply() {
     // which was taken after the first run.
     linkRetryBeforePairing(backupBranch, targetCommit, isReexec);
 
-    // Pair the attempted target with this run's backup as soon as it is pinned.
-    // Rollback reads this durable ref; FETCH_HEAD is process-global and any
-    // later fetch can move it. A re-exec inherits its parent's commit, so it
-    // re-pairs the same one.
-    git('update-ref', pairedTargetRef, targetCommit);
-    // And with the overlay merge base in force before it (#4326), before
-    // anything can make rollback select this backup.
-    pairOverlayBase(backupBranch);
+    // Pair the target with this run's backup. Rollback reads this durable ref;
+    // FETCH_HEAD is process-global and any later fetch can move it. With the
+    // overlay merge base in force before it (#4326), before anything can make
+    // rollback select this backup.
+    //
+    // Rollback selects the newest paired backup, so pairing says that this run
+    // supersedes the update before it. A target refused below has not: the
+    // parent pairs right before it writes its first file. A re-exec starts with
+    // files already written and inherits its parent's commit, so it re-pairs
+    // the same one here (its parent may be an updater that paired nothing).
+    const pairBackup = () => {
+      git('update-ref', pairedTargetRef, targetCommit);
+      pairOverlayBase(backupBranch);
+    };
+    if (isReexec) pairBackup();
 
     // 2b. Verify the target before touching a single file, on both axes.
     //
@@ -7944,6 +7965,7 @@ async function apply() {
             throw new Error(`Could not save your overlaid ${file} before loading the new updater (${err.message}). Nothing was changed.`);
           }
         }
+        pairBackup();
         checkedOutForReexec = reexecFiles;
         git('--literal-pathspecs', 'checkout', targetCommit, '--', ...reexecFiles);
         const marker = createReexecMarker();
@@ -8041,6 +8063,18 @@ async function apply() {
           // A killed child may have stopped between two checkouts without
           // restoring anything of its own.
           console.error('Run `node update-system.mjs rollback` to return every system file to the version before this update.');
+        } else if (startState !== '') {
+          // Everything was put back: this run installed nothing, so its backup
+          // must not hide the one of the update before it. Anything left
+          // different keeps the pairing, and rollback undoes it.
+          try {
+            if (checkoutState(git('stash', 'create')) === startState) {
+              git('update-ref', '-d', pairedTargetRef);
+              console.error('This attempt changed nothing, so its backup is not a rollback point: `node update-system.mjs rollback` goes back to before the last update that was installed.');
+            }
+          } catch {
+            // Not known to be as it was: the backup stays a rollback point.
+          }
         }
         throw err;
       }
@@ -9250,7 +9284,9 @@ async function rollback() {
   // web/ commit made or undone), and then the old pin is rightly refused.
   const pins = pinFlags.map((flag) => [flag, argvFlagValue(process.argv, flag)]).filter(([, value]) => value !== undefined)
     .map(([flag, value]) => ` ${flag} ${value ?? ''}`).join('');
-  const thisRollback = (web) => `\`node update-system.mjs ${process.argv[2]}${web ? ` ${INCLUDE_WEB_FLAG} --confirm` : ''}${pins}\``;
+  // --force too: files it saved and did not get to overwrite are still edited.
+  const force = process.argv.includes('--force') ? ' --force' : '';
+  const thisRollback = (web) => `\`node update-system.mjs ${process.argv[2]}${web ? ` ${INCLUDE_WEB_FLAG} --confirm` : ''}${pins}${force}\``;
   const pinsNote = pins ? ' If it refuses because the backup or HEAD is no longer the one expected (restoring or recovering web/ can move HEAD), compare the two again and decide again.' : '';
   // `rollback --include-web --confirm` (#3269) also puts web/ back as one unit.
   // Without --confirm the flag is refused before anything changes; a plain
