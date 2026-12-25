@@ -542,7 +542,21 @@ export function executeJob(root, job, options = {}) {
     const outcomes = [];
     let failed = false;
     for (const [index, step] of steps.entries()) {
-      const outcome = runStep(root, job, step, spawnFn);
+      let outcome;
+      // A step that reaches job boards after the lock was released takes it again.
+      if (step.relock && lockFd === null) {
+        try {
+          lockFd = acquireScanLock(env, spawnFn);
+          outcome = runStep(root, job, step, spawnFn);
+        } catch (error) {
+          process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
+          outcome = { name: step.name, ok: false, optional: step.optional };
+        }
+        releaseScanLock(lockFd);
+        lockFd = null;
+      } else {
+        outcome = runStep(root, job, step, spawnFn);
+      }
       outcomes.push(outcome);
       if (index === lastLocked) {
         releaseScanLock(lockFd);

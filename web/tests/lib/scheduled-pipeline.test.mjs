@@ -365,3 +365,30 @@ test("a failed overlay removal is logged, not thrown", () => {
   assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, (line) => logged.push(line)));
   assert.match(logged.join(""), /data\/tmp\/x\.yml.*EACCES/);
 });
+
+test("the archive step takes the scan lock again, and scoring stays outside it", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const steps = postScanSteps({ engine: "portals", pipeline: cleanPipeline({ score: {}, archivePostings: true }) }, codeRoot);
+  assert.deepEqual(steps.filter((step) => step.relock).map((step) => step.name), ["archive"]);
+  assert.equal(steps.some((step) => step.name === "scoring" && (step.relock || step.scanLock)), false);
+  const env = { CAREER_OPS_SCAN_LOCK_FILE: "l", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "10" };
+  const base = 76 * 60_000;
+  const job = { engine: "portals", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+  assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, env), base + 20 * 60_000 + STEP_TIMEOUT_MS);
+});
+
+test("a lane inbox the reconciliation rejects does not fail the run, the default inbox still does", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const reconcile = () => postScanSteps({ engine: "portals", pipeline: cleanPipeline({ refresh: true }) }, codeRoot)
+    .find((step) => step.args[0] === "reconcile-pipeline.mjs");
+  const before = process.env.CAREER_OPS_PIPELINE;
+  try {
+    delete process.env.CAREER_OPS_PIPELINE;
+    assert.equal(reconcile().optional, false);
+    process.env.CAREER_OPS_PIPELINE = "data/lane.md";
+    assert.equal(reconcile().optional, true);
+  } finally {
+    if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
+    else process.env.CAREER_OPS_PIPELINE = before;
+  }
+});

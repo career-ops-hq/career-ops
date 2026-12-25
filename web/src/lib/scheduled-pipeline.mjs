@@ -116,14 +116,15 @@ export function postScanSteps(job, codeRoot, root) {
     if (resumePaused) steps.push({ name: "paused rows", command: "bash", args: [...args, "--resume-paused"], optional: false, scanLock: false, continueOnExit: OFFERS_FAILED_EXIT });
   }
   if (pipeline.archivePostings) {
-    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false });
+    steps.push({ name: "archive", command: node, args: ["archive-posting.mjs", "--pipeline", "--failures-ok"], optional: true, scanLock: false, relock: true });
   }
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
     for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       const source = script === "reconcile-pipeline.mjs" ? inbox : [];
-      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
+      // reconcile-pipeline.mjs rejects a lane outside the data root; that is not a failed scan.
+      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: source.length > 0, scanLock: false });
     }
   }
   return steps;
@@ -135,7 +136,10 @@ export function postScanSteps(job, codeRoot, root) {
  */
 export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
   const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
-  return scanBudgetMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS;
+  const steps = postScanSteps(job, codeRoot, root);
+  // A step that takes the lock again can wait for it a second time.
+  const relockMs = steps.some((step) => step.relock) ? lockMs : 0;
+  return scanBudgetMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS;
 }
 
 function lockWaitSeconds(env) {
