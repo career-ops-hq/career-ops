@@ -165,10 +165,29 @@ test('saved companies in portals.yml count as preferred employers, beside the pr
 
 test('with no portals.yml the preferred employer rule is the profile rule alone', () => {
   const root = mkdtempSync(join(tmpdir(), 'co-scoring-no-portals-'));
+  const saved = process.env.CAREER_OPS_PORTALS;
+  delete process.env.CAREER_OPS_PORTALS;
   try {
     mkdirSync(join(root, 'config'), { recursive: true });
     writeFileSync(join(root, 'config', 'profile.yml'), 'name: x\n');
     assert.equal(readScoringRules(root).preferred_employer.test('Acme Labs'), false);
+  } finally {
+    if (saved !== undefined) process.env.CAREER_OPS_PORTALS = saved;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readScoringRules with no root reads portals.yml from the data root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'co-scoring-default-root-'));
+  try {
+    writeFileSync(join(root, 'portals.yml'), 'tracked_companies:\n  - name: Acme Labs\n');
+    const url = new URL('../lib/scoring-profile.mjs', import.meta.url).href;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `const { readScoringRules } = await import(${JSON.stringify(url)}); process.stdout.write(String(readScoringRules().preferred_employer.test('Acme Labs')));`], {
+      encoding: 'utf-8', timeout: 60_000,
+      env: { ...process.env, CAREER_OPS_DATA_DIR: root, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '', CAREER_OPS_PORTALS: '' },
+    });
+    assert.equal(r.stdout, 'true', r.stderr);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
