@@ -25,3 +25,6 @@ check('normalizeLeverJob leaves out an unspecified work model',
 check('normalizeLeverJob takes Location from allLocations when the primary is empty',
   jd({ location: '', allLocations: ['Berlin', 'Madrid'] }),
   'Location: Berlin\nAdditional locations: Madrid\n\nBody.');
+check('normalizeLeverJob writes out five additional locations and counts the rest',
+  jd({ location: 'HQ', allLocations: Array.from({ length: 30 }, (_, i) => `City${i}`) }),
+  'Location: HQ\nAdditional locations: City0 | City1 | City2 | City3 | City4 | +25 more\n\nBody.');

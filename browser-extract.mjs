@@ -618,6 +618,9 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   }
   const [primary, ...extra] = places.values();
   if (primary) meta.push(`Location: ${primary}`);
+  // Capped: dozens of offices would count toward the thin-posting word and
+  // character floors, and use up the text cap meant for the description.
+  if (extra.length > 5) extra.splice(5, Infinity, `+${extra.length - 5} more`);
   if (extra.length) meta.push(`Additional locations: ${extra.join(' | ')}`);
   if (str(json?.categories?.team)) meta.push(`Team: ${str(json.categories.team)}`);
   const workplaceType = str(json.workplaceType);
