@@ -373,3 +373,56 @@ test('build-features writes features.json owner-only, since it copies report det
     assert.equal(statSync(out).mode & 0o777, 0o600);
   });
 });
+
+const payReport = (company, decision, currency, lo, hi) => report([
+  `company: ${company}`, 'role: Platform Engineer', 'score: 3.8', `final_decision: ${decision}`,
+  `advertised_comp: "${currency} ${lo} - ${hi} per year"`,
+  `comp_min: ${lo}`, `comp_max: ${hi}`, `comp_currency: ${currency}`, 'comp_period: year', 'comp_type: base', 'comp_source: jd_stated',
+]);
+
+function replaceReports(dataRoot, files) {
+  rmSync(join(dataRoot, 'reports'), { recursive: true, force: true });
+  mkdirSync(join(dataRoot, 'reports'), { recursive: true });
+  for (const [name, md] of Object.entries(files)) writeFileSync(join(dataRoot, 'reports', name), md);
+}
+
+test('shortlist keeps each unnumbered report on its own row', () => {
+  withDataRoot((dataRoot) => {
+    replaceReports(dataRoot, {
+      'acme.md': payReport('Acme', 'Skip', 'USD', 180000, 220000),
+      'globex.md': payReport('Globex', 'Apply', 'USD', 230000, 250000),
+    });
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    const out = JSON.parse(run(dataRoot, 'shortlist.mjs', ['--json', '--min', '0']).stdout);
+    assert.deepEqual(out.rows.map((r) => r.company), ['Globex']);
+    const all = JSON.parse(run(dataRoot, 'shortlist.mjs', ['--json', '--min', '0', '--include-skipped']).stdout);
+    const acme = all.rows.find((r) => r.company === 'Acme');
+    assert.match(acme.advertised_comp, /180000/);
+  });
+});
+
+test('shortlist breaks a fit tie on pay converted under the active fx_rates', () => {
+  withDataRoot((dataRoot) => {
+    const profile = join(dataRoot, 'config', 'profile.yml');
+    const base = readFileSync(profile, 'utf-8');
+    writeFileSync(profile, base.replace('compensation:\n', 'compensation:\n  fx_rates:\n    GBP: 1.28\n'));
+    replaceReports(dataRoot, {
+      '001-acme.md': payReport('Acme', 'Apply', 'USD', 160000, 160000),
+      '002-globex.md': payReport('Globex', 'Apply', 'GBP', 110000, 120000),
+    });
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    writeFileSync(profile, base.replace('compensation:\n', 'compensation:\n  fx_rates:\n    GBP: 1.5\n'));
+    const out = JSON.parse(run(dataRoot, 'shortlist.mjs', ['--json', '--min', '0', '--top', '1']).stdout);
+    assert.equal(out.rows[0].company, 'Globex');
+    assert.equal(out.rows[0].comp_mid, 172500);
+  });
+});
+
+test('scoreRow: reasons sort by their delta, not by a number inside the label', () => {
+  const base = buildRow('/x/reports/023.md', UNPOSTED, { profile: PROFILE, rules: resolveRules(undefined) });
+  const row = { ...base, company: 'Acme Labs' };
+  const rules = resolveRules({ rules: { preferred_employer: 'acme', company_type: [{ type: 'web3.0', match: 'acme' }] } });
+  const weights = resolveWeights({ company_type: { 'web3.0': 0.1 }, preferred_employer: 0.5 });
+  const { reasons } = scoreRow(row, weights, rules);
+  assert.ok(reasons.indexOf('preferred employer +0.5') < reasons.indexOf('web3.0 +0.1'), reasons.join('; '));
+});
