@@ -119,7 +119,13 @@ jobs:
         with:
           node-version: '22.19'
       - run: npm run lint
+      # On a pull request shard 2 stays on the floor set up above, so a dependency
+      # or API the floor lacks still fails here (undici 8 needs 22.19 while engines
+      # said 22.13), without a third job that repeats a shard. The merge queue and
+      # a direct push run both shards on Node 24. Shard 2, not 1: shard 1 also runs
+      # the Go tests, which start the repo's Node scripts.
       - name: Set up Node 24 for the test suite
+        if: ${{ matrix.shard == 1 || github.event_name != 'pull_request' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -194,31 +200,6 @@ jobs:
             echo "::error::The Ubuntu shards ended '$RESULT'. Open the failing 'suite (ubuntu-latest, n/2)' job for the failure."
             exit 1
           fi
-
-  suite-node-floor:
-    name: suite (ubuntu-latest, Node floor, 1/2)
-    # The other legs lint on the Node floor but run the suite on Node 24, so a
-    # dependency or API the floor lacks passed CI unnoticed (undici 8 needs
-    # 22.19 while engines still said 22.13). This runs shard 1 on the floor
-    # itself. Not a required check, so it skips the merge queue and docs-only
-    # changes for cv-visual's reasons below. No Go: the Go tests do not depend
-    # on the Node version.
-    needs: changes
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Exact for the reason given on the lint step above;
-      # tests/node-floor.test.mjs fails if this drifts from NODE_MIN.
-      - name: Set up the Node floor (22.19) for the test suite
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.19'
-      - run: npm install --ignore-scripts
-      - run: node test-all.mjs --quick --shard 1/2
 
   suite-macos:
     name: suite (macos-latest, ${{ matrix.shard }}/2)
