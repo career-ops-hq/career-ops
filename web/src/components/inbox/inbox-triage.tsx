@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { evaluationNeedsReview } from "@/lib/job-gate.mjs";
+import { refreshWhileVisible } from "@/lib/pipeline-health.mjs";
 import { useJobs } from "@/components/jobs/job-store";
 import type { AwaitingAge, InboxJob, TriageProfile } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
@@ -154,6 +155,11 @@ export function InboxTriage({
     const timer = setTimeout(() => setUndo((current) => current?.fn === undo.fn && !current.busy && !current.error ? null : current), 5000);
     return () => clearTimeout(timer);
   }, [undo]);
+
+  // The batch runner writes its state from a terminal, so a row it is
+  // scoring is re-read while the page is open.
+  const scoringNow = Object.values(scoreStates).some((s) => s.state === "scoring");
+  useEffect(() => (scoringNow ? refreshWhileVisible(document, () => router.refresh()) : undefined), [scoringNow, router]);
 
   // stable "now" for freshness (per mount)
   const now = useMemo(() => Date.now(), []);

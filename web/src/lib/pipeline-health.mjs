@@ -282,6 +282,28 @@ export function readRunner(read, kill) {
   }
 }
 
+export const SCORING_REFRESH_MS = 30_000;
+
+/**
+ * Calls `refresh` every `ms` and when the tab is shown again, never while it is
+ * hidden. Returns the function that stops it.
+ *
+ * @param {Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">} doc
+ * @param {() => void} refresh
+ * @param {number} [ms]
+ */
+export function refreshWhileVisible(doc, refresh, ms = SCORING_REFRESH_MS) {
+  const tick = () => {
+    if (doc.visibilityState === "visible") refresh();
+  };
+  const timer = setInterval(tick, ms);
+  doc.addEventListener("visibilitychange", tick);
+  return () => {
+    clearInterval(timer);
+    doc.removeEventListener("visibilitychange", tick);
+  };
+}
+
 /**
  * One map from the state files that exist, with the newest attempt per URL.
  *
