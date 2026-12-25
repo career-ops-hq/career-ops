@@ -132,9 +132,14 @@ test('splitReasoning() does not end the reasoning at a tag it quotes', () => {
   }
   // Backticks left open on both sides do not hide a tag that stands between two sentences, nor do they
   // reach past a code block. A line of blanks ends a paragraph, whether the tag was opened or not.
-  for (const start of ['Use ` here.\nDone.', 'Use ` here.\n```\nx\n```\nThat is it']) {
+  for (const start of ['Use ` here.\nDone.', 'Use ` here.\n```\nx\n```\nThat is it', 'Use ` here.\n~~~\nx\n~~~\nThat is it']) {
     const rest = 'Final answer.\nAnd ` there.\nOr ` here.';
     assert.deepEqual(splitReasoning(`<think>${start} </think> ${rest}`), { reasoning: start, answer: rest });
+  }
+  // The same with Windows line ends: at the end of a line, and in front of the answer's own block.
+  for (const [reasoning, gap, rest] of [['Use ` here.\r\nDone', '</think>\r\n', 'Final answer.\r\nAnd ` there.\r\nOr ` here.'],
+    ['```\r\ndraft', '\r\n</think>\r\n\r\n', '```\r\n<p>\r\n```']]) {
+    assert.deepEqual(splitReasoning(`<think>${reasoning}${gap}${rest}`), { reasoning, answer: rest });
   }
   for (const blank of ['\n\n', '\n \n', '\n\t\n', '\r\n\r\n']) {
     for (const open of ['<think>', '']) {
