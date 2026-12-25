@@ -139,6 +139,8 @@ const headerRow = (rows) => rows.find((cells) => cells.some((c) => c.trim())) ??
 export function readCsvRows(bytes) {
   let text;
   try {
+    // UTF-16 with no byte order mark can be valid UTF-8, with a NUL beside every letter.
+    if (bytes.subarray(0, 1024).includes(0)) throw new TypeError('UTF-16');
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
     // Excel's plain "CSV" is in the computer's legacy code page, which the file

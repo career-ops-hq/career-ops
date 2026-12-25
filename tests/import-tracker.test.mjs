@@ -463,15 +463,22 @@ test('a comma CSV stays one when its header holds more semicolons than commas', 
 });
 
 test('a CSV that is not UTF-8 is refused instead of importing damaged names', () => {
-  // Excel's plain "CSV" format on a Western European or American Windows.
-  const csv = Buffer.from('Company,Title,Status\r\nMüller Example GmbH,Analyst,Applied\r\n', 'latin1');
-  withRoot({ csv }, (fx) => {
-    const before = readFileSync(fx.trackerPath, 'utf-8');
-    const r = run(fx, ['--confirm']);
-    assert.equal(r.status, 1, describeSpawn(r));
-    assert.match(r.stderr, /not UTF-8.*"CSV UTF-8"/);
-    assert.equal(readFileSync(fx.trackerPath, 'utf-8'), before, 'nothing is written');
-  });
+  const files = {
+    // Excel's plain "CSV" format on a Western European or American Windows.
+    'Windows-1252': Buffer.from('Company,Title,Status\r\nMüller Example GmbH,Analyst,Applied\r\n', 'latin1'),
+    // Without a byte order mark and accented letters, UTF-16 is valid UTF-8 with NULs in it.
+    'UTF-16LE': Buffer.from('Company,Title,Status\r\nAcme Example,Analyst,Applied\r\n', 'utf16le'),
+    'UTF-16BE': Buffer.from('Company,Title,Status\r\nAcme Example,Analyst,Applied\r\n', 'utf16le').swap16(),
+  };
+  for (const [encoding, csv] of Object.entries(files)) {
+    withRoot({ csv }, (fx) => {
+      const before = readFileSync(fx.trackerPath, 'utf-8');
+      const r = run(fx, ['--confirm']);
+      assert.equal(r.status, 1, `${encoding}: ${describeSpawn(r)}`);
+      assert.match(r.stderr, /not UTF-8.*"CSV UTF-8"/, encoding);
+      assert.equal(readFileSync(fx.trackerPath, 'utf-8'), before, `${encoding}: nothing is written`);
+    });
+  }
 });
 
 test('--confirm refuses links a tracker with no URL column cannot keep', () => {
