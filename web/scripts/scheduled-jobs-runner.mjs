@@ -503,6 +503,8 @@ function runStep(root, job, step, spawnFn) {
       optional: step.optional,
       continues: step.continueOnExit !== undefined && result.status === step.continueOnExit,
       added: Number(/^New offers:\s+(\d+)/m.exec(output)?.[1] || 0),
+      // scan-dayforce.mjs exits 0 when only some boards fail.
+      unread: Number(/^Errors \((\d+)\):/m.exec(output)?.[1] || 0),
     };
   } catch (error) {
     process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -552,7 +554,12 @@ export function executeJob(root, job, options = {}) {
       }
     }
     const added = outcomes.reduce((sum, outcome) => sum + outcome.added, 0);
-    const found = added ? `${scan.message} Dayforce added ${added} role${added === 1 ? "" : "s"}.` : scan.message;
+    const unread = outcomes.reduce((sum, outcome) => sum + (outcome.unread ?? 0), 0);
+    const found = [
+      scan.message,
+      added ? `Dayforce added ${added} role${added === 1 ? "" : "s"}.` : "",
+      unread ? `Dayforce could not read ${unread} board${unread === 1 ? "" : "s"}.` : "",
+    ].filter(Boolean).join(" ");
     return {
       ...scan,
       rolesFound: scan.rolesFound + added,

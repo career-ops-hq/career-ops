@@ -306,6 +306,24 @@ test("Run now waits for the follow-up steps and the scan lock, not only the scan
   );
 });
 
+test("a Dayforce board that could not be read is named in the run message", () => {
+  const temp = tempRoot("career-ops-dayforce-partial-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const run = (dayforce) => executeJob(temp, job, {
+      env: {},
+      spawnFn: (_command, args) => ({ status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 1\n" : dayforce, stderr: "" }),
+    });
+    const partial = run("New offers:         0\n\nErrors (2):\n");
+    assert.equal(partial.state, "success");
+    assert.match(partial.message, /Dayforce could not read 2 boards\./);
+    assert.doesNotMatch(run("New offers:         0\n").message, /could not read/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("the Dayforce step reads the job's filters and its additions count as roles", () => {
   const temp = tempRoot("career-ops-dayforce-overlay-");
   try {
@@ -343,5 +361,7 @@ test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run na
 
 test("a failed overlay removal is logged, not thrown", () => {
   const rm = () => { throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); };
-  assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, () => {}));
+  const logged = [];
+  assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, (line) => logged.push(line)));
+  assert.match(logged.join(""), /data\/tmp\/x\.yml.*EACCES/);
 });
