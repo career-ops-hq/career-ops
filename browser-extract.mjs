@@ -632,7 +632,8 @@ export function normalizeLeverJob(json, postingUrl, textCap = JD_TEXT_CAP) {
   const full = compose(meta);
   // Without the added lines: no Location taken from `allLocations` either.
   const own = str(json?.categories?.location) ? /^(Location|Team): / : /^Team: /;
-  const fits = compactText(full, textCap) === compactText(full, Number.MAX_SAFE_INTEGER);
+  // By length: a description that itself ends in `…` can equal its own cut text.
+  const fits = compactText(full, Number.MAX_SAFE_INTEGER).length <= textCap;
 
   return {
     url: postingUrl,
