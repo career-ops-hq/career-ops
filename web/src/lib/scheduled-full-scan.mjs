@@ -38,6 +38,10 @@ export function cleanFullScan(raw, base) {
   if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid full scan options.");
   const vendors = raw.vendors === undefined ? [] : cleanVendorList(raw.vendors, "vendor list", SWEEP_VENDORS);
   const skipVendors = raw.skipVendors === undefined ? [] : cleanVendorList(raw.skipVendors, "skipped vendor list", [...SWEEP_VENDORS, ...HISTORY_ONLY_VENDORS]);
+  // The engine exits with an error when the skip list removes every source.
+  if ((vendors.length ? vendors : SWEEP_VENDORS).every((name) => skipVendors.includes(name))) {
+    throw new Error("No vendor left to scan.");
+  }
   return {
     ...(vendors.length ? { vendors } : {}),
     ...(skipVendors.length ? { skipVendors } : {}),
