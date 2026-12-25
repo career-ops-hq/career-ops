@@ -24,12 +24,11 @@ import { withPipelineLock } from './pipeline-lock.mjs';
 import { replaceUserFile } from './tracker-utils.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { untrustedInput } from './lib/untrusted-input.mjs';
-import { TSV_ADDITION_HEADER } from './tracker-parse.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
-import { parseModesDir, parseOutputLanguage } from './profile-language.mjs';
-import { assembleEvalModeText, describeEvalModeFiles, resolveEvalModeFiles } from './lib/eval-mode-files.mjs';
+import { parseOutputLanguage } from './profile-language.mjs';
+import { customRulesSection, evaluationRules, loadEvalContext } from './lib/eval-context.mjs';
 import {
-  normalizedTrackerScore, parseScoreSummary, slugifyCompany, tsvSafe,
+  isPostingUrl, normalizedTrackerScore, parseScoreSummary, slugifyCompany, trackerTsvLine, tsvSafe,
 } from './lib/tracker-addition.mjs';
 import { browserLaunchOptions, snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
 const BROWSER_PROCESS_ENV = snapshotBrowserProcessEnv();
@@ -50,6 +49,7 @@ import {
 } from './reserve-report-num.mjs';
 import { assertGoogleRequestAllowed } from './lib/llm-outbound.mjs';
 import { guardPosting, withIntegrityLine } from './posting-guard.mjs';
+import { QuotaExhaustedError, withLlmRetry } from './lib/llm-failure.mjs';
 import { installPiiInterceptor } from './lib/pii-interceptor.mjs';
 import { TokenAccumulator, formatBreakdown, normalizeGeminiUsage } from './utils/token-tracker.mjs';
 
@@ -73,7 +73,6 @@ export const PATHS = {
   //
   // gemini-eval.mjs:89 and ollama-eval.mjs:56 both already use DATA_ROOT here.
   profile:     join(DATA_ROOT, 'modes', '_profile.md'),
-  custom:      join(DATA_ROOT, 'modes', '_custom.md'),
   profileYml:  getProfilePath(),
   reports:     join(DATA_ROOT, 'reports'),
   // DATA_ROOT, matching gemini-eval.mjs:93. These TSVs are the batch's OUTPUT —
@@ -314,22 +313,14 @@ LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
   const cvContent      = readFile(PATHS.cv, 'cv.md');
   const profileContent = readFile(PATHS.profile, '_profile.md');
   const profileYml     = readFile(PATHS.profileYml, 'profile.yml');
-  // language.modes_dir picks the market layers read on top of the English canon.
-  const modeFiles = resolveEvalModeFiles(ROOT, parseModesDir(profileYml));
-  for (const warning of modeFiles.warnings) console.warn(`⚠️ ${warning}`);
-  const { sharedContent: sharedContext, evaluationContent: ofertaLogic } = assembleEvalModeText(
-    modeFiles,
-    (rel) => readFile(join(ROOT, rel), rel),
-  );
-  console.log(`🧭 Mode files: ${describeEvalModeFiles(modeFiles)}`);
-  // _custom.md is optional: an absent file is a valid end state, so no warning.
-  const customContent  = existsSync(PATHS.custom) ? readFileSync(PATHS.custom, 'utf-8').trim() : '';
-  const customSection  = customContent ? `
-═══════════════════════════════════════════════════════
-USER HOUSE RULES & SCORING RULES (_custom.md)
-═══════════════════════════════════════════════════════
-${customContent}
-` : '';
+  // Mode files, _custom.md and the output language: lib/eval-context.mjs, as for every engine.
+  const evalContext = loadEvalContext({
+    codeRoot: ROOT,
+    dataRoot: DATA_ROOT,
+    profileYml,
+    readModeFile: (rel) => readFile(join(ROOT, rel), rel),
+  });
+  const customSection = customRulesSection(evalContext.customContent);
 
   systemPromptTemplate = `You are career-ops, an AI-powered job search assistant.
 You evaluate job offers against the user's CV using a structured A-G scoring system.
@@ -337,12 +328,12 @@ You evaluate job offers against the user's CV using a structured A-G scoring sys
 ═══════════════════════════════════════════════════════
 SYSTEM CONTEXT (_shared.md)
 ═══════════════════════════════════════════════════════
-${sharedContext}
+${evalContext.sharedContent}
 
 ═══════════════════════════════════════════════════════
 EVALUATION MODE (oferta.md)
 ═══════════════════════════════════════════════════════
-${ofertaLogic}
+${evalContext.evaluationContent}
 
 ═══════════════════════════════════════════════════════
 CANDIDATE RESUME (cv.md)
@@ -358,22 +349,8 @@ ${profileYml}
 USER ARCHETYPES & NARRATIVE (_profile.md)
 ═══════════════════════════════════════════════════════
 ${profileContent}
-${customSection}
-═══════════════════════════════════════════════════════
-IMPORTANT OPERATING RULES FOR THIS CLI SESSION
-═══════════════════════════════════════════════════════
-1. You do NOT have access to WebSearch, Playwright, or file writing tools.
-2. Generate Blocks A through G in full, in English.
-3. Output a machine-readable summary block in this exact format:
 
----SCORE_SUMMARY---
-COMPANY: <company name>
-ROLE: <role title>
-SCORE: <global score as decimal, e.g. 3.8>
-ARCHETYPE: <detected archetype>
-LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
----END_SUMMARY---
-`;
+${[customSection, evaluationRules(evalContext.languageInstruction)].filter(Boolean).join('\n\n')}`;
   return systemPromptTemplate;
 }
 
@@ -419,38 +396,38 @@ usageTracker.recordZeroToken('pdf payload');
 
 // `integrity` is guardPosting()'s Block G input. It goes ahead of the untrusted
 // markers: inside them, a posting could forge its own integrity block.
-export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker, integrity = '') {
-  if (typeof retries !== 'number' || isNaN(retries) || retries < 1) retries = 1;
-  let attempt = 0;
-  let delay = 5000;
-  while (attempt < retries) {
-    try {
-      // Privacy gate. `assertGoogleRequestAllowed` builds the body from the same
-      // system + user parts passed to the SDK, so gate and call cannot drift.
-      // Checked inside the retry loop so a protected value aborts rather than
-      // being retried, and the ambient interceptor backstops the SDK's fetch.
-      const userTurn = `${integrity}${untrustedInput(jdText)}`;
-      assertGoogleRequestAllowed({
-        systemInstruction: systemPromptTemplate,
-        turns: [userTurn],
-      });
-      const result = await generate([
-        { text: systemPromptTemplate },
-        { text: userTurn },
-      ]);
-      tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
-      return result.response.text();
-    } catch (err) {
-      attempt++;
-      console.error(`⚠️ API Error (attempt ${attempt}/${retries}): ${err.message}`);
-      const status = err?.status ?? err?.response?.status;
-      const retryable = status === 429 || status === 503;
-      if (attempt >= retries || !retryable) throw err;
-      console.log(`⏳ Waiting ${delay/1000}s before retry...`);
-      await new Promise(r => setTimeout(r, delay));
-      delay *= 2; // Exponential backoff
-    }
-  }
+// `retryOptions` is for tests (inject `sleep`); production callers omit it.
+export async function evaluateWithRetry(jdText, retries = 5, generate = (parts) => model.generateContent(parts), tracker = usageTracker, integrity = '', retryOptions = {}) {
+  // Failures are classified before any retry (lib/llm-failure.mjs): per-minute
+  // 429s, 5xx and network errors wait and retry, honouring Gemini's RetryInfo
+  // hint; a per-DAY quota throws QuotaExhaustedError at once so the batch can
+  // stop; anything else (bad key, the privacy gate) fails on the first attempt.
+  return withLlmRetry(async () => {
+    // Privacy gate. `assertGoogleRequestAllowed` builds the body from the same
+    // system + user parts passed to the SDK, so gate and call cannot drift.
+    // Checked inside the retry loop so a protected value aborts rather than
+    // being retried, and the ambient interceptor backstops the SDK's fetch.
+    const userTurn = `${integrity}${untrustedInput(jdText)}`;
+    assertGoogleRequestAllowed({
+      systemInstruction: systemPromptTemplate,
+      turns: [userTurn],
+    });
+    const result = await generate([
+      { text: systemPromptTemplate },
+      { text: userTurn },
+    ]);
+    tracker.record('evaluation', normalizeGeminiUsage(result.response.usageMetadata));
+    return result.response.text();
+  }, {
+    attempts: typeof retries === 'number' && retries >= 1 ? retries : 1,
+    baseMs: 5000,
+    capMs: 60_000,
+    onRetry: ({ attempt, delayMs, failure, error }) => {
+      console.error(`⚠️ API Error (attempt ${attempt}/${retries}, ${failure.reason}): ${error?.message ?? error}`);
+      console.log(`⏳ Waiting ${(delayMs / 1000).toFixed(1)}s before retry...`);
+    },
+    ...retryOptions,
+  });
 }
 
 async function verifyPostingLiveness(browser, url) {
@@ -565,18 +542,24 @@ export async function processOffer(browser, line, idx, _evaluate = evaluateWithR
 ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').trim(), posting.findings), jdText).trimEnd()}\n`;
 
     const trackerPath = join(PATHS.trackerAdditions, `${num}-${companySlug}.tsv`);
-    const trackerFields = [
-      String(parseInt(num, 10)), today, tsvSafe(company), tsvSafe(role),
-      'Evaluated', normalizedTrackerScore(score), '❌', `[${num}](reports/${filename})`,
-      'Batch Gemini evaluation'
-    ];
-    // Header row first: merge-tracker resolves the fields by name, so this row
-    // cannot be ingested into the wrong columns (#3517).
+    // The posting URL puts the row on merge-tracker's URL tier, the one that
+    // can tell two same-title openings apart (#3517). The report and the row
+    // are written as a pair: a failed second write rolls back the first (#7954).
     const saved = writeEvaluationArtifactPair({
       reportPath,
       markdown: reportContent,
       tsvPath: trackerPath,
-      tsv: `${TSV_ADDITION_HEADER}\n${trackerFields.join('\t')}\n`,
+      tsv: trackerTsvLine({
+        num,
+        today,
+        company: tsvSafe(company),
+        role: tsvSafe(role),
+        score: normalizedTrackerScore(score),
+        reportFile: filename,
+        notes: 'Batch Gemini evaluation',
+        via: null,
+        url: isPostingUrl(url) ? tsvSafe(url) : '',
+      }),
     });
     if (!saved.ok) throw new Error(saved.error);
 
@@ -587,8 +570,13 @@ ${withJdArchiveSection(withIntegrityLine(evaluationText.replace(/---SCORE_SUMMAR
     return { line: newLine, processed: true };
 
   } catch (err) {
+    // Leave the line unchecked either way, so the next run picks it up.
+    if (err instanceof QuotaExhaustedError) {
+      console.error(`⛔ Daily Gemini quota used up at ${url}; it stays pending for the next run.`);
+      return { line, processed: false, outcome: 'quota-exhausted' };
+    }
     console.error(`❌ Failed processing ${url}: ${err.message}`);
-    return { line, processed: false }; // Leave unchecked
+    return { line, processed: false, outcome: 'failed', reason: err.message };
   } finally {
     if (reservedNumbers.length > 0) {
       try {
@@ -636,6 +624,34 @@ export async function finishPipelineBatch(pipelinePath, originals, results) {
   });
 }
 
+/** Exit status when the daily quota stopped the run (sysexits EX_TEMPFAIL). */
+export const EXIT_QUOTA = 75;
+
+/**
+ * Counts for the end-of-run summary, and the exit status they imply. Before,
+ * the run exited 0 whatever happened to the offers, so a scheduler could not
+ * tell a run that evaluated 15 offers from one where every call failed.
+ *   0           every started offer was evaluated, closed, or left for a re-check
+ *   EXIT_QUOTA  the daily quota stopped the run; the rest stays pending
+ *   1           at least one offer failed for another reason
+ *
+ * @param {Map<number, {processed: boolean, outcome?: string}>} results
+ * @param {number} pendingCount offers selected for this run
+ */
+export function summarizeBatch(results, pendingCount) {
+  const counts = { evaluated: 0, closed: 0, failed: 0, recheck: 0, quotaHit: false };
+  for (const res of results.values()) {
+    if (res.outcome === 'dead-posting') counts.closed++;
+    else if (res.processed) counts.evaluated++;
+    else if (res.outcome === 'quota-exhausted') counts.quotaHit = true;
+    else if (res.outcome === 'unconfirmed-dead-posting') counts.recheck++;
+    else counts.failed++;
+  }
+  const notStarted = pendingCount - results.size;
+  const exitCode = counts.failed > 0 ? 1 : counts.quotaHit ? EXIT_QUOTA : 0;
+  return { ...counts, notStarted, exitCode };
+}
+
 async function main() {
   const { limit: limitCount, concurrency: CONCURRENCY, model } = parseBatchArgs(process.argv.slice(2));
   let evalMode;
@@ -671,6 +687,11 @@ async function main() {
 
   await browser.close();
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
+  const summary = summarizeBatch(results, pendingIndices.length);
+  console.log(`\n📋 Evaluated ${summary.evaluated}, closed ${summary.closed}, failed ${summary.failed}, ` +
+    `left for re-check ${summary.recheck}, not started ${summary.notStarted}` +
+    (summary.quotaHit ? ' (daily quota reached; the rest stays pending)' : ''));
+  process.exitCode = summary.exitCode;
 
   // Rewrite pipeline.md inline
   await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
@@ -691,18 +712,22 @@ if (isMainModule(import.meta.url)) {
   });
 }
 
+// Once one offer reports the daily quota used up, no further offer is
+// started: each would spend its retries on requests that cannot succeed today.
+// Offers already running finish; offers never started stay pending.
 export async function processPipelineBatch(pendingIndices, concurrency, processorFn) {
   let active = 0;
   let index = 0;
+  let stopped = false;
   const results = new Map();
 
   await new Promise((resolve) => {
     function next() {
-      if (index >= pendingIndices.length && active === 0) {
+      if ((stopped || index >= pendingIndices.length) && active === 0) {
         resolve();
         return;
       }
-      while (active < concurrency && index < pendingIndices.length) {
+      while (!stopped && active < concurrency && index < pendingIndices.length) {
         active++;
         const currentIndex = index++;
         const lineIdx = pendingIndices[currentIndex];
@@ -710,6 +735,7 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
         processorFn(lineIdx, currentIndex + 1)
           .then(res => {
             results.set(lineIdx, res);
+            if (res?.outcome === 'quota-exhausted') stopped = true;
           })
           .catch(() => {})
           .finally(() => {
