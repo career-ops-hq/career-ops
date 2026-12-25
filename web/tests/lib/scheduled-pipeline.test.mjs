@@ -539,10 +539,10 @@ test("batch input, refresh and archive follow the lane inbox", () => {
   try {
     const pipeline = cleanPipeline({ score: {}, refresh: true });
     const steps = postScanSteps({ engine: "portals", pipeline }, fileURLToPath(new URL("../../..", import.meta.url)));
-    for (const script of ["sync-batch-input.mjs", "reconcile-pipeline.mjs"]) {
-      const step = steps.find((candidate) => candidate.args[0] === script);
-      assert.deepEqual(step.args.slice(1), ["--pipeline", "data/lane.md"], script);
-    }
+    const args = (script) => steps.find((candidate) => candidate.args[0] === script).args.slice(1);
+    assert.deepEqual(args("sync-batch-input.mjs"), ["--pipeline", "data/lane.md"]);
+    // It reads CAREER_OPS_PIPELINE itself; as a flag, a lane in the checkout would be rejected.
+    assert.deepEqual(args("reconcile-pipeline.mjs"), []);
   } finally {
     if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
     else process.env.CAREER_OPS_PIPELINE = before;

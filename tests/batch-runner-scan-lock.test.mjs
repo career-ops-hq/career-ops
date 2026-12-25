@@ -1,6 +1,6 @@
 // The scheduled runner releases the shared scan lock before scoring, and scoring
-// prefetches postings. Each of those requests takes the lock for itself.
-import { readFileSync, mkdtempSync } from 'node:fs';
+// fetches postings. Each offer holds the lock while it fetches.
+import { existsSync, readFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -9,35 +9,37 @@ import { ROOT, pass, fail, rmSync, getBash } from './helpers.mjs';
 console.log('\nBatch: shared scan lock around posting requests');
 
 const src = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
-const helper = src.match(/^with_board_lock\(\) \{[\s\S]*?\n\}\n/m)?.[0] ?? '';
+const helpers = src.match(/^board_lock_acquire\(\) \{[\s\S]*?^board_lock_release\(\) \{[\s\S]*?\n\}\n/m)?.[0] ?? '';
 const check = (name, ok, detail = '') => (ok ? pass(name) : fail(`${name} ${detail}`));
 
-for (const [name, call] of [
-  ['curl prefetch', /\$\{BOARD_LOCK:-\} curl --silent/],
-  ['liveness check', /\$\{BOARD_LOCK:-\} liveness_gate_check "\$url"/],
-  ['fetch-jd', /\$\{BOARD_LOCK:-\} node "\$PROJECT_DIR\/fetch-jd\.mjs"/],
-]) check(`${name} takes the lock`, call.test(src));
-// With a time limit the helper would have to choose between an unlocked
-// request and a lost offer.
-check('the wait has no time limit', /^\s*flock 8 \|\| exit 1$/m.test(helper) && !/flock -w/.test(helper));
-check('the call sites go through the helper', /^BOARD_LOCK=with_board_lock$/m.test(src));
+// The requests sit between the two calls, in this order.
+const at = (text) => src.indexOf(text);
+const order = [at('  if ! board_lock_acquire; then'), at('curl --silent --show-error'), at('liveness_gate_check "$url") ||'),
+  at('node "$PROJECT_DIR/fetch-jd.mjs"'), at('node "$PROJECT_DIR/browser-extract.mjs"'), at('  # Every request for the posting is done.\n  board_lock_release')];
+check('every posting request runs between acquire and release', order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), String(order));
 
 const bash = getBash();
 if (spawnSync(bash, ['-c', 'command -v flock']).status === 0) {
   const dir = mkdtempSync(join(tmpdir(), 'board-lock-'));
+  const lock = join(dir, 'scan.lock');
+  const mark = join(dir, 'sent');
+  const sh = (body, env = {}) => spawnSync(bash, ['-c', `set -euo pipefail\n${helpers}\n${body}`], {
+    env: { ...process.env, LOCK: lock, MARK: mark, CAREER_OPS_SCAN_LOCK_FILE: lock, CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '', ...env },
+    timeout: 30_000,
+  }).status;
+  // Another open of the file stands for another process.
+  const holder = 'exec 7>>"$LOCK"; flock 7\n';
   try {
-    // A second, non-blocking attempt fails while the helper holds the lock.
-    const probe = (env) => spawnSync(bash, ['-c', `${helper}\nwith_board_lock flock -n "$LOCK" true`], {
-      env: { ...process.env, LOCK: join(dir, 'scan.lock'), ...env },
-    }).status;
-    check('the lock is held during the request', probe({ CAREER_OPS_SCAN_LOCK_FILE: join(dir, 'scan.lock') }) === 1);
-    check('no lock is taken without CAREER_OPS_SCAN_LOCK_FILE', probe({ CAREER_OPS_SCAN_LOCK_FILE: '' }) === 0);
-    // While another process holds the lock the request is not sent at all.
-    const held = spawnSync(bash, ['-c', `${helper}\nexec 7>>"$LOCK"; flock 7; with_board_lock touch "$MARK" 7>&- & sleep 1; [[ ! -e "$MARK" ]] || exit 1; flock -u 7; wait; [[ -e "$MARK" ]]`], {
-      env: { ...process.env, LOCK: join(dir, 'scan.lock'), MARK: join(dir, 'sent'), CAREER_OPS_SCAN_LOCK_FILE: join(dir, 'scan.lock') },
-      timeout: 20_000,
-    });
-    check('a request waits for the holder instead of running unlocked', held.status === 0, `status ${held.status}`);
+    check('the lock is held until release', sh('board_lock_acquire; ! flock -n "$LOCK" true; board_lock_release; flock -n "$LOCK" true') === 0);
+    check('no lock is taken without CAREER_OPS_SCAN_LOCK_FILE', sh('board_lock_acquire; board_lock_release', { CAREER_OPS_SCAN_LOCK_FILE: '' }) === 0 && !existsSync(mark));
+    check('a busy lock gives up after the limit', sh(`${holder}board_lock_acquire`, { CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '0' }) === 1);
+    check('a fraction of a minute is honored', sh(`${holder}board_lock_acquire`, { CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '0.02' }) === 1);
+    check('a lock that cannot be opened is refused', sh('board_lock_acquire', { CAREER_OPS_SCAN_LOCK_FILE: dir }) === 1);
+    check('a waiter gets the lock once the holder lets go',
+      sh(`${holder}{ sleep 2; flock -u 7; } &\nboard_lock_acquire 7>&-; ! flock -n "$LOCK" true`) === 0);
+    // A step timeout sends TERM to the runner's shell while it waits.
+    const stopped = sh(`${holder}( sleep 2; kill -TERM $$ ) 7>&- &\ntrap 'exit 143' TERM\nboard_lock_acquire 7>&-; touch "$MARK"`);
+    check('a stop during the wait sends no request', stopped === 143 && !existsSync(mark), `status ${stopped}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
