@@ -123,8 +123,9 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
 /** The work model an ATS API result states in its own header block, if any. */
 function apiStatedWorkModel(candidate) {
   const header = (candidate?.locationSource ?? '').split('\n\n', 1)[0];
-  // Only a value a normalizer emits: a description opening "Work model: three days…" is prose.
-  return /^Work model:[ \t]*(remote|hybrid|on[-_ ]?site|in[-_ ]?office)[ \t]*$/im.exec(header)?.[1];
+  // Boards word the value themselves ("Hybrid (3 days)", "Télétravail"), so any short one
+  // counts; a long one or a sentence is a description that happens to open this way.
+  return /^Work model:[ \t]*([^\s.][^\n.]{0,29})$/m.exec(header)?.[1].trim();
 }
 
 /**

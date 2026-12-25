@@ -114,6 +114,13 @@ const prose3 = await rescueDecision('https://careers.example.com/jobs/1',
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: three days in the office.', ats: 'x' }) });
 check('a work-model sentence opening an API text is not its work model', prose3.workModel, 'Remote');
 
+const worded = await rescueDecision('https://careers.example.com/jobs/1',
+  `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
+  })}</script>`,
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: Hybrid (3 days)\n\nBody.', ats: 'x' }) });
+check('a board-worded work model still outranks the remote flag', worded.workModel, 'Hybrid (3 days)');
+
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => null });
