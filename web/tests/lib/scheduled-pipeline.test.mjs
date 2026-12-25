@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import {
   acquireScanLock,
@@ -224,4 +225,20 @@ test("a new job with no pipeline gets repost detection and an explicit false sta
   assert.equal(cleanPipeline({ detectReposts: false }, undefined, { create: true }).detectReposts, false);
   assert.equal(cleanPipeline(null, undefined, { create: true }), undefined);
   assert.equal(cleanPipeline(undefined, undefined), undefined);
+});
+
+test("batch input, refresh and archive follow the lane inbox", () => {
+  const before = process.env.CAREER_OPS_PIPELINE;
+  process.env.CAREER_OPS_PIPELINE = "data/lane.md";
+  try {
+    const pipeline = cleanPipeline({ score: {}, refresh: true });
+    const steps = postScanSteps({ engine: "portals", pipeline }, fileURLToPath(new URL("../../..", import.meta.url)));
+    for (const script of ["sync-batch-input.mjs", "reconcile-pipeline.mjs"]) {
+      const step = steps.find((candidate) => candidate.args[0] === script);
+      assert.deepEqual(step.args.slice(1), ["--pipeline", "data/lane.md"], script);
+    }
+  } finally {
+    if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
+    else process.env.CAREER_OPS_PIPELINE = before;
+  }
 });

@@ -70,6 +70,9 @@ export function postScanSteps(job, codeRoot) {
   const node = process.execPath;
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
+  // The scan writes to a lane inbox when this is set; the later steps must read it.
+  const lane = process.env.CAREER_OPS_PIPELINE?.trim();
+  const inbox = lane ? ["--pipeline", lane] : [];
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
@@ -80,7 +83,7 @@ export function postScanSteps(job, codeRoot) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;
     // An install with its own batch-input builder keeps using it.
     const ownBuilder = "batch/pipeline-to-batch-input.mjs";
-    steps.push({ name: "batch input", command: node, args: [hasScript(ownBuilder) ? ownBuilder : "sync-batch-input.mjs"], optional: false, scanLock: false });
+    steps.push({ name: "batch input", command: node, args: hasScript(ownBuilder) ? [ownBuilder] : ["sync-batch-input.mjs", ...inbox], optional: false, scanLock: false });
     const args = [
       "batch/batch-runner.sh",
       ...(model ? ["--model", model] : []),
@@ -101,7 +104,8 @@ export function postScanSteps(job, codeRoot) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
     for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
-      steps.push({ name: "refresh", command: node, args: [script, ...summary], optional: false, scanLock: false });
+      const source = script === "reconcile-pipeline.mjs" ? inbox : [];
+      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
     }
   }
   return steps;
