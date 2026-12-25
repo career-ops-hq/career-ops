@@ -26,7 +26,7 @@ function run(rows, floor, extra = []) {
   mkdirSync(join(root, 'config'));
   writeFileSync(join(root, 'data', 'features.json'), JSON.stringify(rows));
   writeFileSync(join(root, 'config', 'profile.yml'), `compensation:\n  minimum: "$${floor.toLocaleString('en-US')}"\n`);
-  const r = spawnSync(process.execPath, [SCRIPT, ...extra], { env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCRIPT, ...extra], { env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PROFILE: '' }, encoding: 'utf8' });
   const docs = join(root, 'documents');
   return { ...r, written: existsSync(docs) ? readdirSync(docs) : [] };
 }
