@@ -948,7 +948,8 @@ stop_parallel_workers() {
 # 124. The CLI is a background job, so that a signal can end the wait:
 # stop_offer then ends the CLI.
 run_worker() {
-  "$@" </dev/null &
+  # Without fd 8: a process the CLI leaves behind must not keep the scan lock.
+  "$@" </dev/null 8>&- &
   local pid=$!
   local watchdog=""
   if (( WORKER_TIMEOUT > 0 )); then
@@ -1021,7 +1022,7 @@ log_discard() {
 
 # Users who share one egress IP share CAREER_OPS_SCAN_LOCK_FILE, so that only
 # one of them reaches job boards at a time. Each offer holds it while its posting
-# is fetched, not while it is scored. The wait runs in this shell in one-second
+# is fetched, and not while it is scored unless the worker has to fetch it. The wait runs in this shell in one-second
 # steps, so a stop signal is acted on before any request is sent. Returns 1 when
 # the lock stays busy past CAREER_OPS_SCAN_LOCK_WAIT_MINUTES (default 90, as in
 # the scheduler) or cannot be opened.
@@ -2149,8 +2150,11 @@ process_offer() {
 
   echo "--- Processing offer #$id${JOB_POS:+ ($JOB_POS)}: $url (report $report_num, attempt $((retries + 1)))"
 
-  # Every request for the posting is done.
-  board_lock_release
+  # Release once no request for the posting remains. With no JD text the worker
+  # fetches the posting itself, so the lock is then held until it ends.
+  if [[ -s "$jd_file" || "$jd_thin_skip" == "1" ]]; then
+    board_lock_release
+  fi
 
   if [[ "$jd_thin_skip" == "1" ]]; then
     local thin_state="skipped" thin_now
@@ -2488,6 +2492,8 @@ process_offer() {
 
     break
   done
+
+  board_lock_release
 
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.

@@ -14,7 +14,7 @@ console.log('\nBatch: --fail-on-error');
 const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 
-function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", leftover = false, env: extraEnv = {} }) {
+function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", jdText = "", leftover = false, env: extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-batch-strict-'));
   try {
     const batchDir = join(dir, 'batch');
@@ -41,6 +41,12 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
     writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${marker}exit ${claudeExit}\n`, { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\nPATH="$REAL_PATH" exec mv "$@"\n', { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'date'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/stepped" && "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" ]] && { echo 2000-01-01T00:00:00Z; exit 0; }\nPATH="$REAL_PATH" exec date "$@"\n', { mode: 0o755 });
+    if (jdText) {
+      mkdirSync(join(dir, 'lib'));
+      writeFileSync(join(dir, 'lib', 'egress-pin.mjs'), '');
+      writeFileSync(join(dir, 'posting-guard.mjs'), "import fs from 'node:fs'; const a = process.argv; fs.copyFileSync(a[a.indexOf('--in') + 1], a[a.indexOf('--out') + 1]); console.log('**Integrity:** clean');\n");
+      writeFileSync(join(dir, 'bin', 'curl'), `#!/usr/bin/env bash\nwhile (( $# )); do [[ "$1" == --output ]] && echo "${jdText}" > "$2"; shift; done\n`, { mode: 0o755 });
+    }
     const addition = join(batchDir, 'tracker-additions', '1.tsv');
     if (leftover) {
       mkdirSync(join(batchDir, 'tracker-additions'));
@@ -95,9 +101,14 @@ if (spawnSync(getBash(), ['-c', 'command -v flock']).status === 0) {
   if (/left as it was for the next run, no request sent/.test(deferred.out) && !/^1\t/m.test(deferred.state)) pass('a deferred offer gets no state row and no worker');
   else fail(`a deferred offer was touched: ${JSON.stringify(deferred.state)}`);
   check('a deferred offer leaves the exit code 0 without the flag', run(['--limit', '1'], { claudeExit: 0, env }), 0);
-  const scored = run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, env: { CAREER_OPS_SCAN_LOCK_FILE: '$DIR/scan.lock' } });
-  if (scored.status === 0 && !scored.lockHeld) pass('the scan lock is released before the worker runs');
+  const lockEnv = { CAREER_OPS_SCAN_LOCK_FILE: '$DIR/scan.lock' };
+  const scored = run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, jdText: 'word '.repeat(100), env: lockEnv });
+  if (scored.status === 0 && !scored.lockHeld) pass('the scan lock is released before the worker scores a fetched posting');
   else fail(`lock held while scoring: status ${scored.status}, held ${scored.lockHeld}`);
+  // With no JD text the worker fetches the posting itself.
+  const fetching = run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, env: lockEnv });
+  if (fetching.status === 0 && fetching.lockHeld) pass('the scan lock is held while the worker has to fetch the posting');
+  else fail(`worker fetched without the lock: status ${fetching.status}, held ${fetching.lockHeld}`);
   for (const status of ['processing', 'rate_limited']) {
     const row = `1\thttps://jobs.example.test/acme/1\t${status}\t2026-01-30T10:00:00Z\t-\t041\t-\t-\t0`;
     const got = run(['--limit', '1'], { claudeExit: 0, env, stateRows: [row], leftover: true });

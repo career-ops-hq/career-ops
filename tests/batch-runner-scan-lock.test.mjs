@@ -15,7 +15,7 @@ const check = (name, ok, detail = '') => (ok ? pass(name) : fail(`${name} ${deta
 // The requests sit between the two calls, in this order.
 const at = (text) => src.indexOf(text);
 const order = [at('  if ! board_lock_acquire; then'), at('curl --silent --show-error'), at('liveness_gate_check "$url") ||'),
-  at('node "$PROJECT_DIR/fetch-jd.mjs"'), at('node "$PROJECT_DIR/browser-extract.mjs"'), at('  # Every request for the posting is done.\n  board_lock_release')];
+  at('node "$PROJECT_DIR/fetch-jd.mjs"'), at('node "$PROJECT_DIR/browser-extract.mjs"'), at('  # Release once no request for the posting remains.')];
 check('every posting request runs between acquire and release', order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), String(order));
 
 const bash = getBash();
