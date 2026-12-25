@@ -229,6 +229,7 @@ function ScoreStateChip({ state, detail }: { state: string; detail: string }) {
     );
   }
   if (state === "scoring") return <span className="rounded bg-brand-soft px-1.5 py-px font-medium text-brand-text">{t("Scoring now")}</span>;
+  if (state === "unconfirmed") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">{t("Scoring may have stopped")}</span>;
   if (state === "paused") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">{t("Scoring paused on a rate limit")}</span>;
   if (state === "held") {
     return (

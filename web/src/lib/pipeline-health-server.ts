@@ -13,11 +13,11 @@ import {
   parseBatchState,
   parseScanRuns,
   readLedger,
-  runnerAlive,
+  readRunner,
   summarizePortals,
 } from "@/lib/pipeline-health.mjs";
 
-export type ScoreStateName = "unscored" | "scoring" | "paused" | "held" | "failed" | "skipped";
+export type ScoreStateName = "unscored" | "scoring" | "unconfirmed" | "paused" | "held" | "failed" | "skipped";
 export type InboxScoreState = { state: ScoreStateName; detail: string; startedAt: string };
 
 export type PipelineHealth = {
@@ -41,6 +41,8 @@ export type PipelineHealth = {
   scanError: boolean;
   /** True when data/portal-health.tsv exists and cannot be read. */
   portalLedgerError: boolean;
+  /** True when the runner's PID file exists and cannot be read. */
+  runnerError: boolean;
   /** True when a batch state file exists and cannot be read. */
   batchError: boolean;
   /** Scorer state of the pending inbox, from batch/batch-state.tsv. */
@@ -79,13 +81,7 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
   const codeBatch = path.join(resolveCodeRoot(process.cwd(), process.env), "batch");
   const stateFiles = [...new Set([path.resolve(root, "batch", "batch-state.tsv"), path.join(codeBatch, "batch-state.tsv")])];
   const { batch, broken: batchError } = readBatchStates(stateFiles, (file) => cachedFileValue(file, "batch-state", parseBatchState));
-  let pidText = "";
-  try {
-    pidText = fs.readFileSync(path.join(codeBatch, "batch-runner.pid"), "utf8");
-  } catch {
-    // No PID file: no runner.
-  }
-  const runnerActive = runnerAlive(pidText);
+  const { active: runnerActive, broken: runnerError } = readRunner(() => fs.readFileSync(path.join(codeBatch, "batch-runner.pid"), "utf8"));
   const boards = latest ? watchedBoards(root) : { names: null, broken: false };
   return {
     lastScan: runs ? lastScanRun(runs) : null,
@@ -95,6 +91,7 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
     portalsError: boards.broken,
     scanError,
     portalLedgerError,
+    runnerError,
     batchError,
     scoring: inboxScoreStates(pendingUrls, batch, { runnerActive }) as PipelineHealth["scoring"],
   };

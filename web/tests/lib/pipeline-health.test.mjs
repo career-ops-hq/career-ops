@@ -20,6 +20,7 @@ import {
   rowScoreState,
   readBatchStates,
   readLedger,
+  readRunner,
   runnerAlive,
   STALE_SCAN_HOURS,
 } from '../../src/lib/pipeline-health.mjs';
@@ -147,7 +148,7 @@ test('a held evaluation is a hold, not an unscored posting', () => {
   ].join('\n'));
   assert.deepEqual(scoreState(batch.get('https://a.example/7')), { state: 'held', detail: 'Which agency did this posting come through?', startedAt: '2026-11-17T01:10:00Z' });
   const { counts, byUrl } = inboxScoreStates(['https://a.example/7'], batch);
-  assert.deepEqual(counts, { unscored: 0, scoring: 0, paused: 0, held: 1, failed: 0, skipped: 0 });
+  assert.deepEqual(counts, { ...zero, held: 1 });
   assert.equal(byUrl['https://a.example/7'].state, 'held');
   const facts = healthLine({ lastScan: null, portals: null, scoring: { counts } }, NOW);
   assert.equal(facts[2].text, '1 held for review');
@@ -157,7 +158,7 @@ test('inbox score states count every pending URL once', () => {
   const batch = parseBatchState(BATCH);
   const urls = ['https://a.example/2', 'https://a.example/3', 'https://a.example/4', 'https://a.example/5', 'https://never.example/9'];
   const { counts, byUrl } = inboxScoreStates(urls, batch);
-  assert.deepEqual(counts, { unscored: 1, scoring: 1, paused: 1, held: 0, failed: 1, skipped: 1 });
+  assert.deepEqual(counts, { ...zero, unscored: 1, scoring: 1, paused: 1, failed: 1, skipped: 1 });
   assert.equal(byUrl['https://never.example/9'], undefined);
   assert.equal(byUrl['https://a.example/2'].state, 'failed');
 });
@@ -179,7 +180,7 @@ test('a scan older than the stale limit is stale', () => {
   assert.equal(scanIsStale(null, NOW), false);
 });
 
-const zero = { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
+const zero = { unscored: 0, scoring: 0, unconfirmed: 0, paused: 0, held: 0, failed: 0, skipped: 0 };
 
 test('the health line names the scan, the portals and the scoring backlog', () => {
   const facts = healthLine({
@@ -298,7 +299,7 @@ test('batch state from the data root and the checkout is read together', () => {
 
 test('a processing row with no runner alive is not reported as scoring', () => {
   const batch = parseBatchState([HEADER, row(1, 'https://a.example/3', 'processing', '2026-11-17T01:00:00Z')].join('\n'));
-  assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: false }).counts.unscored, 1);
+  assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: false }).counts.unconfirmed, 1);
   assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: true }).counts.scoring, 1);
 });
 
@@ -330,7 +331,7 @@ test('an unreadable state file is flagged and no other file stands in for it', (
   assert.equal(out.broken, true);
   assert.equal(out.batch.size, 0);
   assert.equal(readBatchStates(['good'], read).batch.size, 1);
-  assert.match(healthLine({ batchError: true, lastScan: null, portals: null, scoring: { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } } }, Date.now())[2].text, /batch-state\.tsv could not be read/);
+  assert.match(healthLine({ batchError: true, lastScan: null, portals: null, scoring: { counts: { unscored: 0, scoring: 0, paused: 0, unconfirmed: 0, held: 0, failed: 0, skipped: 0 } } }, Date.now())[2].text, /batch-state\.tsv could not be read/);
 });
 
 test('an unreadable scan or portal ledger is named on its own fact', () => {
@@ -341,4 +342,14 @@ test('an unreadable scan or portal ledger is named on its own fact', () => {
   assert.deepEqual(facts.map((f) => f.tone), ['warn', 'warn', 'ok']);
   assert.match(facts[0].text, /scan-runs\.tsv could not be read/);
   assert.match(facts[1].text, /portal-health\.tsv could not be read/);
+});
+
+test('an unreadable PID file is told apart from a missing one', () => {
+  const fail = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  assert.deepEqual(readRunner(fail('ENOENT')), { active: false, broken: false });
+  assert.deepEqual(readRunner(fail('EACCES')), { active: false, broken: true });
+  assert.deepEqual(readRunner(() => '123', () => true), { active: true, broken: false });
+  const text = (runnerError) => healthLine({ runnerError, lastScan: null, portals: null, scoring: { counts: { ...zero, unconfirmed: 1 } } }, NOW)[2].text;
+  assert.equal(text(false), '1 may have stopped scoring');
+  assert.equal(text(true), '1 may have stopped scoring (batch-runner.pid could not be read)');
 });
