@@ -3237,7 +3237,7 @@ main() {
   BATCH_START=$SECONDS
   # print_summary lists only this run's offers that completed without a tracker row.
   BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+  if [[ "${FAIL_ON_ERROR:-false}" == "true" ]]; then
     RUN_FAILED_DIR=$(mktemp -d "${TMPDIR:-/tmp}/batch-failed.XXXXXX") \
       || { echo "ERROR: cannot create the directory --fail-on-error records failures in." >&2; exit 1; }
   fi

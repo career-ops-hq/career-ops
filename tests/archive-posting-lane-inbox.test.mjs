@@ -19,9 +19,11 @@ try {
     env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: lane },
   });
   const out = `${run.stdout}${run.stderr}`;
-  // The dry run prints each URL it processes as its own word.
-  const words = out.split(/\s+/);
-  if (run.status === 0 && !run.error && words.includes('https://jobs.example.com/lane') && !words.includes('https://jobs.example.com/default')) pass('archive --pipeline reads the lane inbox');
+  // The dry run prints each posting it processes on its own line. Compared as
+  // whole lines, so no URL is ever matched as a substring.
+  const lines = out.split(/\r?\n/).map((line) => line.trim());
+  const processed = (name) => lines.some((line) => line === `🔗  https://jobs.example.com/${name}`);
+  if (run.status === 0 && !run.error && processed('lane') && !processed('default')) pass('archive --pipeline reads the lane inbox');
   else fail(`archive --pipeline read the wrong inbox: ${out.slice(0, 300)}`);
 } finally {
   rmSync(root, { recursive: true, force: true });
