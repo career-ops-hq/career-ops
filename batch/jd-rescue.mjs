@@ -54,7 +54,7 @@
 
 import fs from 'node:fs';
 import { isMainModule } from '../lib/is-main-module.mjs';
-import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount } from '../lib/jd-parse.mjs';
+import { fromLdJson, fromEmbeddedDescription, ldJsonBlocks, wordCount, floorWordCount } from '../lib/jd-parse.mjs';
 import { pageClosureEvidence, inspectPage, sameDocument } from '../lib/jd-page-fetch.mjs';
 import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 
@@ -110,7 +110,7 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     try { candidate = await run(); } catch { continue; }
     if (!candidate) continue;
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
-    const w = wordCount(candidate.text);
+    const w = floorWordCount(candidate);
     if (w < minWords) { thinFound ??= candidate; continue; }
     // Never replace a page that already had more JD than the rescue found.
     if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
@@ -268,8 +268,8 @@ Options:
     // A rescue that yields another thin page is not a rescue. Reporting it as
     // one would put the worker back in exactly the position this module exists
     // to avoid, so it is a failure and the caller routes the offer to Playwright.
-    if (notBetter) process.stdout.write(`${wordCount(notBetter.text)}\t${notBetter.method}:not-better\n`);
-    else if (thinFound) process.stdout.write(`${wordCount(thinFound.text)}\t${thinFound.method}:thin\n`);
+    if (notBetter) process.stdout.write(`${floorWordCount(notBetter)}\t${notBetter.method}:not-better\n`);
+    else if (thinFound) process.stdout.write(`${floorWordCount(thinFound)}\t${thinFound.method}:thin\n`);
     else process.stdout.write('0\tnone\n');
     process.exit(1);
   }

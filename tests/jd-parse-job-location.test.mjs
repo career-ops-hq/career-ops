@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { fromLdJson, wordCount } from '../lib/jd-parse.mjs';
 import { rescueDecision } from '../batch/jd-rescue.mjs';
+import { inspectPage } from '../lib/jd-page-fetch.mjs';
 
 const header = (extra) => fromLdJson(`<script type="application/ld+json">${JSON.stringify({
   '@type': 'JobPosting', title: 'Engineer', description: 'Body.', ...extra,
@@ -80,6 +81,17 @@ check('a blank street does not take the city with it',
 check('one city is listed once, whatever its streets',
   header({ jobLocation: [at('1 Main Street', 'Berlin'), at('1 Main Street', 'Berlin'), at('2 Side Street', 'Berlin')] }),
   '# Engineer\n**Location:** 1 Main Street, Berlin');
+
+const stubHtml = `<script type="application/ld+json">${JSON.stringify({
+  '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(60), jobLocationType: 'TELECOMMUTE',
+  jobLocation: Array.from({ length: 30 }, (_, i) => place(`New City ${i}`, 'United States')),
+})}</script>`;
+const stubRescue = await rescueDecision('https://careers.example.com/jobs/1', stubHtml,
+  { minWords: 80, strippedWords: 0, thin: true, fetchJd: async () => null });
+check('added places and the remote flag do not lift a stub over the rescue floor',
+  String(stubRescue.found), 'null');
+check('nor over the page reader floor',
+  String(inspectPage(stubHtml, Date.now(), 'https://careers.example.com/jobs/1').found), 'null');
 
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
