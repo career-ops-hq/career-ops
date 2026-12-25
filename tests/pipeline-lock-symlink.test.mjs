@@ -2,9 +2,9 @@
 // the same lock. Separate lock directories let both write, and one offer is lost.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { acquirePipelineLock, lockDirFor, withPipelineLock, LockTimeoutError } from '../pipeline-lock.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -177,6 +177,40 @@ test('a .. after a linked folder keeps one lock when the folder of the file is n
   assert.equal(before, join(root, 'physical', 'new', 'deep', 'pipeline.md.lock'));
   mkdirSync(join(root, 'physical', 'new', 'deep'), { recursive: true });
   assert.equal(lockDirFor(path), before);
+});
+
+test('a missing folder before a .. keeps one lock when a writer creates it', { skip: skipDotDot }, async (t) => {
+  const { root, real } = linkedParent(t);
+  const path = `${root}/missing/../bridge/../data/pipeline.md`;
+  const held = await acquirePipelineLock(path, { timeoutMs: 200, retryMs: 20 });
+  try {
+    mkdirSync(dirname(path), { recursive: true }); // what appendToScanHistory does under its lock
+    assert.equal(existsSync(join(root, 'missing')), true, 'mkdir creates the folder the .. leaves again');
+    for (const spelling of [path, real]) {
+      await assert.rejects(
+        () => acquirePipelineLock(spelling, { timeoutMs: 200, retryMs: 20 }),
+        (err) => err instanceof LockTimeoutError,
+      );
+    }
+  } finally {
+    held.release();
+  }
+});
+
+test('a linked folder that points nowhere is an error, and nothing is created', { skip }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'pipeline-symlink-nowhere-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'a', 'work'), { recursive: true });
+  symlinkSync(join(root, 'a', 'store'), join(root, 'a', 'work', 'link'), 'junction');
+  const paths = [join(root, 'a', 'work', 'link', 'pipeline.md')];
+  // Named from the text, this lock would sit in a/store. Creating that folder
+  // makes the link work, and the path then opens another file than the locked one.
+  if (!skipDotDot) paths.push(`${root}/a/work/link/../../store/pipeline.md`);
+  for (const path of paths) {
+    await assert.rejects(() => acquirePipelineLock(path, { timeoutMs: 200, retryMs: 20 }), { code: 'ENOENT' });
+  }
+  assert.deepEqual(readdirSync(root), ['a']);
+  assert.deepEqual(readdirSync(join(root, 'a')), ['work']);
 });
 
 test('a relative path resolves from the working directory', { skip: skipDotDot }, (t) => {
