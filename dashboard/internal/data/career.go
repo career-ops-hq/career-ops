@@ -783,6 +783,10 @@ func NormalizeStatus(raw string) string {
 		return "applied"
 	case strings.Contains(s, "rejected") || strings.Contains(s, "rechazado") || s == "rechazada" || strings.Contains(s, "reddedildi") || s == "已拒绝" || s == "被拒" || s == "已拒絕" || s == "refusé" || s == "refusée" || s == "refuse" || s == "refusee" || s == "rejeté" || s == "rejetée" || s == "rejete" || s == "rejetee":
 		return "rejected"
+	case s == "timeout" || s == "timed_out" || s == "timed out" || s == "no_response" || s == "no response":
+		return "timeout"
+	case s == "offline" || s == "closed" || s == "expired" || s == "position closed":
+		return "offline"
 	case s == "lapsed" || strings.Contains(s, "discarded") || strings.Contains(s, "descartado") || s == "descartada" || s == "cerrada" || s == "cancelada" ||
 		strings.HasPrefix(s, "duplicado") || strings.HasPrefix(s, "dup") || strings.Contains(s, "iptal edildi") || strings.Contains(s, "iptal_edildi") || strings.Contains(s, "ıptal edildi") || strings.Contains(s, "ıptal_edildi") || s == "已放弃" || s == "放弃" || s == "已关闭" || s == "已放棄" || s == "放棄" || s == "已關閉" || s == "abandonné" || s == "abandonnée" || s == "abandonne" || s == "abandonnee":
 		return "discarded"
@@ -1232,7 +1236,7 @@ func IsCanonicalStatusName(status string) bool {
 // Reject malformed UI input cheaply; the writer validates against states.yml.
 func isCanonicalStatusName(status string) bool {
 	switch strings.ToLower(status) {
-	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "discarded", "skip":
+	case "evaluated", "speculative", "applied", "responded", "assessment", "interview", "offer", "hired", "rejected", "timeout", "offline", "discarded", "skip":
 		return true
 	}
 	return false
@@ -1271,6 +1275,8 @@ func StatusPriority(status string) int {
 	case "skip":
 		return 7
 	case "rejected":
+		return 8
+	case "timeout", "offline":
 		return 8
 	case "discarded":
 		return 9
@@ -1318,7 +1324,7 @@ func ComputeProgressMetrics(apps []model.CareerApplication, history ...map[int]i
 	// canonical funnel definition, whose docstring already describes this exact
 	// math as mirroring this function.
 	total := len(apps)
-	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
+	applied := statusCounts["applied"] + statusCounts["timeout"] + statusCounts["offline"] + statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	responded := statusCounts["responded"] + statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"] + statusCounts["rejected"]
 	assessment := statusCounts["assessment"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]
 	interview := statusCounts["interview"] + statusCounts["offer"] + statusCounts["hired"]

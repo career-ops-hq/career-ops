@@ -64,6 +64,20 @@ states:
     dashboard_group: rejected
     terminal: true
 
+  - id: timeout
+    label: Timeout
+    aliases: [timed_out, "timed out", no_response, "no response"]
+    description: No response for over 6 months after applying
+    dashboard_group: rejected
+    terminal: true
+
+  - id: offline
+    label: Offline
+    aliases: [closed, expired, "position closed"]
+    description: Job posting went offline or closed after applying
+    dashboard_group: rejected
+    terminal: true
+
   - id: discarded
     label: Discarded
     aliases: [descartado, descartada, cerrada, cancelada, "iptal edildi", iptal_edildi, "ıptal edildi", ıptal_edildi, lapsed, 已放弃, 放弃, 已关闭, 已放棄, 放棄, 已關閉, abandonné, abandonnée, abandonne, abandonnee]
