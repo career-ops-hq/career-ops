@@ -25,13 +25,11 @@ checkEqual('Telefónica folds to telefonica', name('Telefónica'), 'telefonica-s
 checkEqual('Société Générale folds to societe-generale', name('Société Générale'), 'societe-generale-senior-data-engineer-cover.pdf');
 checkEqual('Acme, Inc. drops the punctuation', name('Acme, Inc.'), 'acme-inc-senior-data-engineer-cover.pdf');
 
-// A CJK name folds to nothing: the company segment falls back, so the name is
-// no longer `--{role}-cover.pdf`. Two CJK-only names still share the fallback
-// segment (the issue's suggested `company` fallback) — distinctness is a
-// separate naming question, left out of this fix.
+// A CJK name folds to nothing, so it keeps its own script: the name is no
+// longer `--{role}-cover.pdf`, and two CJK companies do not share a segment.
 {
   const nihon = name('日本電気');
-  checkEqual('CJK company falls back to company', nihon, 'company-senior-data-engineer-cover.pdf');
+  checkEqual('CJK company keeps its own script', nihon, '日本電気-senior-data-engineer-cover.pdf');
   if (nihon.startsWith('-') || nihon.includes('--')) fail(`CJK name has an edge dash: ${nihon}`);
   else pass('CJK default file name has no edge dash');
 }
