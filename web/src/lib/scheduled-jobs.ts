@@ -8,7 +8,8 @@ import {
 } from "./scheduled-jobs-store.mjs";
 import { cadenceReachesWeekdays, cleanEvery as cleanCadence, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
-import { cleanFullScan, cleanPipeline, cleanScope } from "./scheduled-pipeline.mjs";
+import { cleanPipeline, cleanScope } from "./scheduled-pipeline.mjs";
+import { cleanFullScan } from "./scheduled-full-scan.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
 export type JobStatus = "active" | "paused" | "deleted";
@@ -27,7 +28,7 @@ export type ScheduledPipeline = {
   score?: { model?: string; limit: number; livenessGate: boolean; resumePaused: boolean };
 };
 
-/** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-pipeline.mjs). */
+/** Reverse-ATS sweep options of the full-board engine (web/src/lib/scheduled-full-scan.mjs). */
 export type ScheduledFullScan = {
   vendors?: string[];
   skipVendors?: string[];

@@ -22,7 +22,6 @@ import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
 import {
   acquireScanLock,
   pipelineMessage,
-  fullScanArgs,
   pipelineScanArgs,
   postScanSteps,
   releaseScanLock,
@@ -30,6 +29,7 @@ import {
 } from "../src/lib/scheduled-pipeline.mjs";
 import { searchQueryTargets, unsupportedSearchCli } from "../../lib/websearch-queries.mjs";
 import { readRememberedCli } from "../../lib/agent-cli.mjs";
+import { fullScanArgs } from "../src/lib/scheduled-full-scan.mjs";
 
 const CODE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const MAX_RUNS = 100;
@@ -442,7 +442,9 @@ function runScan(root, job, options) {
               attempt,
               rolesFound,
               durationMs: Date.now() - startedAt,
-              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.`,
+              message: `Scan finished with ${rolesFound} matching role${rolesFound === 1 ? "" : "s"}.${
+                parsed.reportError ? ` The digest was not written: ${parsed.reportError}` : ""
+              }`,
             };
           }
           if (parsed?.stoppedEarly === true) {
