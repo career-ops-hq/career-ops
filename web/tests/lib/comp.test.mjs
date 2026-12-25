@@ -302,3 +302,8 @@ test("profile amounts and thresholds agree with the core", () => {
   const shared = ({ currency, targetMin, targetMax, floor }) => ({ currency, targetMin, targetMax, floor });
   for (const p of profiles) assert.deepEqual(shared(profileComp(p)), shared(profileTarget(p)), JSON.stringify(p));
 });
+
+test("withLocations leaves a duplicated tracker number without a location", () => {
+  const rows = withLocations([row({ id: 7 })], [{ n: "7", location: "Berlin" }, { n: "007", location: "Oslo" }]);
+  assert.equal(rows[0].location, null);
+});

@@ -554,10 +554,15 @@ export function salaryView(rows, profile, f = {}) {
 
 /**
  * `tracker.mjs query` rows carry no location; take the tracker's Location cell
- * from the parsed applications, matched by row number.
+ * from the parsed applications, matched by row number. A number two tracker rows
+ * share matches neither, so no row shows another one's location.
  */
 export function withLocations(rows, applications) {
-  const byId = new Map(applications.map((a) => [Number.parseInt(a.n, 10), a.location]));
+  const byId = new Map();
+  for (const a of applications) {
+    const n = Number.parseInt(a.n, 10);
+    byId.set(n, byId.has(n) ? null : a.location);
+  }
   return rows.map((r) => ({ ...r, location: byId.get(Number(r.id)) || null }));
 }
 
