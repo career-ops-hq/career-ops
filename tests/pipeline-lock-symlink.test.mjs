@@ -2,7 +2,7 @@
 // the same lock. Separate lock directories let both write, and one offer is lost.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquirePipelineLock, lockDirFor, withPipelineLock, LockTimeoutError } from '../pipeline-lock.mjs';
@@ -120,5 +120,88 @@ test('two writers, one through a file symlink, both keep their offer', { skip },
     for (const offer of offers) assert.match(text, new RegExp(offer));
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a dangling link inside a linked folder keeps one lock after its file is created', { skip }, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'pipeline-symlink-inside-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'physical', 'inner'), { recursive: true });
+  symlinkSync(join(root, 'physical', 'inner'), join(root, 'bridge'), 'junction');
+  symlinkSync(join('..', 'pipeline.md'), join(root, 'physical', 'inner', 'alias.md'));
+  const path = join(root, 'bridge', 'alias.md');
+  const real = join(root, 'physical', 'pipeline.md');
+  assert.equal(lockDirFor(path), `${real}.lock`);
+  writeFileSync(real, '# Pipeline\n');
+  assert.equal(lockDirFor(path), `${real}.lock`);
+});
+
+test('links that point at each other are an error, not a missing file', { skip }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pipeline-symlink-loop-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync('b.md', join(root, 'a.md'));
+  symlinkSync('a.md', join(root, 'b.md'));
+  assert.throws(() => lockDirFor(join(root, 'a.md')), { code: 'ELOOP' });
+});
+
+// `bridge` links to physical/inner, so bridge/.. is physical. Dropping the `..`
+// as text gives the folder beside the link instead, where no file is opened.
+// Windows does drop it as text when it opens a path, so it has no such case.
+const skipDotDot = process.platform === 'win32' ? 'Windows resolves .. as text when it opens a path' : skip;
+
+function linkedParent(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'pipeline-symlink-dotdot-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['ws', 'physical/inner', 'physical/data', 'data']) mkdirSync(join(root, dir), { recursive: true });
+  symlinkSync('physical/inner', join(root, 'bridge'));
+  symlinkSync('../bridge/../data/pipeline.md', join(root, 'ws', 'pipeline.md'));
+  return { root, real: join(root, 'physical', 'data', 'pipeline.md') };
+}
+
+test('a .. after a linked folder locks the file that is opened, before and after it exists', { skip: skipDotDot }, (t) => {
+  const { root, real } = linkedParent(t);
+  const spellings = [
+    join(root, 'ws', 'pipeline.md'), // the .. is in the link
+    `${root}/bridge/../data/pipeline.md`, // the .. is in the path itself
+  ];
+  for (const path of spellings) assert.equal(lockDirFor(path), `${real}.lock`);
+  for (const path of spellings) writeFileSync(path, '# Pipeline\n');
+  assert.equal(readFileSync(real, 'utf8'), '# Pipeline\n', 'both spellings open this file');
+  for (const path of spellings) assert.equal(lockDirFor(path), `${real}.lock`);
+});
+
+test('a .. after a linked folder keeps one lock when the folder of the file is new', { skip: skipDotDot }, (t) => {
+  const { root } = linkedParent(t);
+  const path = `${root}/bridge/../new/deep/pipeline.md`;
+  const before = lockDirFor(path);
+  assert.equal(before, join(root, 'physical', 'new', 'deep', 'pipeline.md.lock'));
+  mkdirSync(join(root, 'physical', 'new', 'deep'), { recursive: true });
+  assert.equal(lockDirFor(path), before);
+});
+
+test('a relative path resolves from the working directory', { skip: skipDotDot }, (t) => {
+  const { root, real } = linkedParent(t);
+  const cwd = process.cwd();
+  process.chdir(join(root, 'ws'));
+  try {
+    for (const path of ['pipeline.md', '../bridge/../data/pipeline.md', '../physical/data/pipeline.md']) {
+      assert.equal(lockDirFor(path), `${real}.lock`);
+    }
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+test('a writer through such a link waits for one on the real path', { skip: skipDotDot }, async (t) => {
+  const { root, real } = linkedParent(t);
+  writeFileSync(real, '# Pipeline\n');
+  const held = await acquirePipelineLock(real, { timeoutMs: 200, retryMs: 20 });
+  try {
+    await assert.rejects(
+      () => acquirePipelineLock(join(root, 'ws', 'pipeline.md'), { timeoutMs: 200, retryMs: 20 }),
+      (err) => err instanceof LockTimeoutError,
+    );
+  } finally {
+    held.release();
   }
 });
