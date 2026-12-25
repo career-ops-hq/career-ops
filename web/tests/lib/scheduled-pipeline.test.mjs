@@ -455,3 +455,18 @@ test("a failed overlay removal is logged, not thrown", () => {
   const rm = () => { throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); };
   assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, () => {}));
 });
+
+test('follow-up steps use the lane set only in the data-root .env', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-steps-'));
+  const saved = process.env.CAREER_OPS_PIPELINE;
+  delete process.env.CAREER_OPS_PIPELINE;
+  try {
+    fs.writeFileSync(path.join(dir, '.env'), 'CAREER_OPS_PIPELINE=data/lane.md\n');
+    const codeRoot = fileURLToPath(new URL('../../..', import.meta.url));
+    const steps = postScanSteps({ engine: 'portals', pipeline: { archivePostings: true, refresh: true, detectReposts: false } }, codeRoot, dir);
+    assert.ok(steps.some((step) => step.args.join(' ').includes('--pipeline data/lane.md')));
+  } finally {
+    if (saved !== undefined) process.env.CAREER_OPS_PIPELINE = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

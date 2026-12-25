@@ -115,7 +115,7 @@ export function postScanSteps(job, codeRoot, root) {
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
   // The scan writes to a lane inbox when this is set; the later steps must read it.
-  const lane = process.env.CAREER_OPS_PIPELINE?.trim();
+  const lane = laneInbox(root);
   const inbox = lane ? ["--pipeline", lane] : [];
   // scan.mjs has no Dayforce provider, so scan-dayforce.mjs reads those boards.
   if (job.engine === "portals" && root && hasDayforceBoards(root)) {

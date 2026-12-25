@@ -24,6 +24,7 @@ import {
   pipelineMessage,
   pipelineScanArgs,
   postScanSteps,
+  laneInbox,
   releaseScanLock,
   STEP_TIMEOUT_MS,
 } from "../src/lib/scheduled-pipeline.mjs";
@@ -487,7 +488,7 @@ function runStep(root, job, step, spawnFn) {
     if (step.jobPortals) portals = writeJobPortals(root, job);
     const spawnOnce = (timeout, capture) => spawnFn(step.command, step.args, {
       cwd: CODE_ROOT,
-      env: { ...stepEnv(root), ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
+      env: { ...stepEnv(root), ...step.env, ...(portals ? { CAREER_OPS_PORTALS: portals } : {}) },
       encoding: "utf8",
       // Step output goes to the runner's stderr, which the scheduler logs.
       stdio: ["ignore", capture ? "pipe" : 2, 2],
@@ -545,7 +546,10 @@ export function executeJob(root, job, options = {}) {
   try {
     const scan = runScan(root, job, { ...options, spawnFn });
     if (scan.state !== "success") return scan;
-    const steps = postScanSteps(job, CODE_ROOT, root);
+    const lane = laneInbox(root);
+    // Steps without a --pipeline flag (archive, scoring) read the variable.
+    const inboxEnv = lane ? { CAREER_OPS_PIPELINE: lane } : {};
+    const steps = postScanSteps(job, CODE_ROOT, root).map((step) => ({ ...step, env: inboxEnv }));
     const lastLocked = steps.findLastIndex((step) => step.scanLock);
     if (lastLocked < 0) {
       releaseScanLock(lockFd);
