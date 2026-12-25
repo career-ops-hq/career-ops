@@ -9,6 +9,7 @@ import { selectApplicationKit } from "../../src/lib/application-kit-selection.mj
 const dir = dirname(fileURLToPath(import.meta.url));
 const workspaceSource = readFileSync(join(dir, "..", "..", "src", "components", "application-workspace.tsx"), "utf8");
 const routeSource = readFileSync(join(dir, "..", "..", "src", "app", "api", "application-kit", "route.ts"), "utf8");
+const helperSource = readFileSync(join(dir, "..", "..", "src", "lib", "application-kit-route-helpers.ts"), "utf8");
 
 test("workspace UI does not contain hardcoded degree text", () => {
   assert.doesNotMatch(workspaceSource, /MSc\s+CS\s*&\s*IT/i);
@@ -64,6 +65,6 @@ test("workspace preserves drafts across selection and editing", () => {
 });
 
 test("application-kit route derives today via localISODate rather than UTC slice", () => {
-  assert.match(routeSource, /import\s*{[^}]*localISODate[^}]*}\s*from\s*["']@\/lib\/followups["']/);
-  assert.match(routeSource, /localISODate\(\)/);
+  assert.match(helperSource, /import\s*{[^}]*localISODate[^}]*}\s*from\s*["']@\/lib\/followups["']/);
+  assert.match(helperSource, /localISODate\(\)/);
 });
