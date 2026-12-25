@@ -166,6 +166,11 @@ test('withJdArchiveSection adds nothing to a posting whose blocks are all closed
   }
 });
 
+test('withJdArchiveSection fences a posting with a very large number of backtick runs', () => {
+  const out = withSummary(`${JD}\n\n~~~\n${'`x'.repeat(150_000)}`);
+  assert.equal(loadMachineSummary(out)?.posting_location, 'Berlin');
+});
+
 test('the added fence does not count toward the archive minimum length', () => {
   const short = `${'x'.repeat(MIN_ARCHIVE_CHARS - 5)}\n~~~`;
   assert.ok(extractStrippedJdSection(withSummary(short)).length >= MIN_ARCHIVE_CHARS);
