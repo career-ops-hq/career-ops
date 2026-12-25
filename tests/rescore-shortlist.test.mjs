@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRow } from '../build-features.mjs';
+import { localToday } from '../lib/local-today.mjs';
 import { resolveRules, resolveWeights } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
 import { classifyComp, compTargetLine, scoreRow } from '../rescore.mjs';
@@ -198,7 +199,7 @@ function withDataRoot(fn) {
 function run(dataRoot, script, args) {
   return spawnSync(process.execPath, [join(ROOT, script), ...args], {
     cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+    env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '' },
   });
 }
 
@@ -227,7 +228,7 @@ test('CAREER_OPS_PROFILE redirects the scoring bar and the pay floor', () => {
   withDataRoot((dataRoot) => {
     const override = join(dataRoot, 'alt-profile.yml');
     writeFileSync(override, 'compensation:\n  currency: "USD"\n  minimum: "$250K"\n  target_range: "$260K-$300K"\nscoring:\n  apply_bar: 1.5\n');
-    const env = { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: override };
+    const env = { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: override };
     const go = (script, args) => spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: dataRoot, encoding: 'utf-8', timeout: 60_000, env });
     assert.equal(go('build-features.mjs', []).status, 0);
     const out = JSON.parse(go('shortlist.mjs', ['--json', '--include-skipped']).stdout);
@@ -352,7 +353,7 @@ test('build-features keeps the previous features.json when the new write fails',
     // A 1 KiB file-size limit fails the write of the larger new cache (EFBIG).
     const r = spawnSync('prlimit', ['--fsize=1024', process.execPath, join(ROOT, 'build-features.mjs')], {
       cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '' },
     });
     assert.ok(exitedNonZero(r), describeSpawn(r, 'the write under the size limit fails'));
     assert.match(r.stderr, /\bEFBIG\b/, describeSpawn(r, 'the failure is the size limit, not an earlier error'));
@@ -367,7 +368,7 @@ test('build-features writes features.json owner-only, since it copies report det
     writeFileSync(out, '[]\n', { mode: 0o644 });
     const r = spawnSync(process.execPath, [join(ROOT, 'build-features.mjs')], {
       cwd: dataRoot, encoding: 'utf-8', timeout: 60_000,
-      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_PROFILE: '' },
+      env: { ...process.env, CAREER_OPS_DATA_DIR: dataRoot, CAREER_OPS_ROOT: '', CAREER_OPS_TRACKER: '', CAREER_OPS_PROFILE: '' },
     });
     assert.equal(r.status, 0, describeSpawn(r));
     assert.equal(statSync(out).mode & 0o777, 0o600);
@@ -425,4 +426,19 @@ test('scoreRow: reasons sort by their delta, not by a number inside the label', 
   const weights = resolveWeights({ company_type: { 'web3.0': 0.1 }, preferred_employer: 0.5 });
   const { reasons } = scoreRow(row, weights, rules);
   assert.ok(reasons.indexOf('preferred employer +0.5') < reasons.indexOf('web3.0 +0.1'), reasons.join('; '));
+});
+
+test('shortlist reads the tracker when it lists, so an application logged after the build is flagged', () => {
+  withDataRoot((dataRoot) => {
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    const today = localToday();
+    const tracker = join(dataRoot, 'data', 'applications.md');
+    const head = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n';
+    writeFileSync(tracker, `${head}| 1 | ${today} | Northwind Labs | Analyst | 4.0/5 | Applied | - | - | - |\n`);
+    const listed = () => JSON.parse(run(dataRoot, 'shortlist.mjs', ['--json']).stdout).rows[0];
+    assert.equal(listed().recently_applied?.num, 1);
+    // Inverse: a tracker that no longer shows the application clears the flag.
+    writeFileSync(tracker, head);
+    assert.equal(listed().recently_applied, null);
+  });
 });
