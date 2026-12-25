@@ -18,6 +18,7 @@ import {
   healthLine,
   mergeBatchStates,
   rowScoreState,
+  readBatchStates,
   runnerAlive,
   STALE_SCAN_HOURS,
 } from '../../src/lib/pipeline-health.mjs';
@@ -317,4 +318,16 @@ test('a batch attempt newer than the browser hold wins', () => {
   assert.equal(rowScoreState(older, batch), 'failed');
   assert.equal(rowScoreState(newer, batch), 'held');
   assert.equal(rowScoreState(older, null), 'held');
+});
+
+test('an unreadable state file is flagged and no other file stands in for it', () => {
+  const read = (file) => {
+    if (file === 'bad') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return new Map([['u', { startedAt: '2026-12-01T00:00:00Z' }]]);
+  };
+  const out = readBatchStates(['good', 'bad'], read);
+  assert.equal(out.broken, true);
+  assert.equal(out.batch.size, 0);
+  assert.equal(readBatchStates(['good'], read).batch.size, 1);
+  assert.match(healthLine({ batchError: true, lastScan: null, portals: null, scoring: { counts: { unscored: 0, scoring: 0, paused: 0, held: 0, failed: 0, skipped: 0 } } }, Date.now())[2].text, /batch-state\.tsv could not be read/);
 });

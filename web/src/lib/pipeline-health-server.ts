@@ -9,7 +9,7 @@ import {
   lastScanRun,
   widerRecentScan,
   latestPortalHealth,
-  mergeBatchStates,
+  readBatchStates,
   parseBatchState,
   parseScanRuns,
   runnerAlive,
@@ -36,6 +36,8 @@ export type PipelineHealth = {
   } | null;
   /** True when portals.yml exists and cannot be read, so every past board is counted. */
   portalsError: boolean;
+  /** True when a batch state file exists and cannot be read. */
+  batchError: boolean;
   /** Scorer state of the pending inbox, from batch/batch-state.tsv. */
   scoring: { counts: Record<ScoreStateName, number>; byUrl: Record<string, InboxScoreState> };
 };
@@ -70,7 +72,7 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
   // path-resolver.mjs resolveBatchStatePaths() does.
   const codeBatch = path.join(resolveCodeRoot(process.cwd(), process.env), "batch");
   const stateFiles = [...new Set([path.resolve(root, "batch", "batch-state.tsv"), path.join(codeBatch, "batch-state.tsv")])];
-  const batch = mergeBatchStates(...stateFiles.map((file) => cachedFileValue(file, "batch-state", parseBatchState)));
+  const { batch, broken: batchError } = readBatchStates(stateFiles, (file) => cachedFileValue(file, "batch-state", parseBatchState));
   let pidText = "";
   try {
     pidText = fs.readFileSync(path.join(codeBatch, "batch-runner.pid"), "utf8");
@@ -85,6 +87,7 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
     // The same boards the Portals page counts, so the two never disagree.
     portals: latest ? summarizePortals(latest, { names: boards.names }) : null,
     portalsError: boards.broken,
+    batchError,
     scoring: inboxScoreStates(pendingUrls, batch, { runnerActive }) as PipelineHealth["scoring"],
   };
 }

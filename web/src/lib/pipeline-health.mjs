@@ -257,6 +257,21 @@ export function mergeBatchStates(...states) {
 }
 
 /**
+ * Every state file, merged. One that cannot be read empties the result: showing
+ * the other file alone could present an older attempt as the newest.
+ *
+ * @param {string[]} files
+ * @param {(file: string) => any} read
+ */
+export function readBatchStates(files, read) {
+  try {
+    return { batch: mergeBatchStates(...files.map(read)), broken: false };
+  } catch {
+    return { batch: new Map(), broken: true };
+  }
+}
+
+/**
  * The state one inbox row shows. A browser evaluation that is running or
  * stopped at a gate is newer than what the batch ledger says.
  *
@@ -361,7 +376,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *   portals  how many watched boards failed their latest read
  *   scoring  how many found roles have no score, and why
  *
- * @param {{portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
+ * @param {{batchError?: boolean, portalsError?: boolean, lastScan: {timestamp: string, status?: string, companies: number, newAdded: number, errors: number} | null, widerScan?: {timestamp: string, companies: number, newAdded: number} | null, portals: {checked: number, failing: number, unverified: number, partial: number} | null, scoring: {counts: {unscored: number, scoring: number, paused: number, held: number, failed: number, skipped: number}}}} health
  * @param {number} now epoch ms
  * @returns {{key: "scan" | "portals" | "scoring", tone: "ok" | "warn" | "bad" | "idle", text: string, href: string, at?: string}[]}
  */
@@ -412,7 +427,9 @@ export function healthLine(health, now) {
 
   const c = health.scoring.counts;
   const waiting = c.unscored + c.scoring + c.paused + c.held + c.failed + c.skipped;
-  if (waiting === 0) {
+  if (health.batchError) {
+    out.push({ key: "scoring", tone: "warn", text: "batch/batch-state.tsv could not be read, so scoring state is unknown", href: "/pipeline" });
+  } else if (waiting === 0) {
     out.push({ key: "scoring", tone: "ok", text: "Every found role is scored", href: "/pipeline" });
   } else {
     const parts = [];
