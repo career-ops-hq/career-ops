@@ -2493,10 +2493,10 @@ process_offer() {
     break
   done
 
-  board_lock_release
-
   # Cleanup resolved prompt and pre-fetched JD file
   # The worker guards a WebFetch fallback into these two files beside the JD file.
+  # No further attempt runs, so no further fetch: let go of the scan lock.
+  board_lock_release
   if archive_guarded_jd "$report_num" "$jd_file"; then
     rm -f "$jd_file" "${jd_file}.fetched.txt" "${jd_file}.clean.txt"
   else
