@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { cn } from "@/lib/cn";
 import { ageLabels } from "@/lib/home/awaiting-age.mjs";
-import { inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
+import { canScoreInboxJob, inboxScoreTarget } from "@/lib/inbox-score-target.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 import type { T } from "@/lib/i18n";
@@ -153,7 +153,7 @@ export function TriageRow({
             </span>
           )}
           {reason ? <span className="text-muted">{reason}</span> : null}
-          {!evaluated && <ScoreStateChip state={rowScoreState(scored, scoreState)} detail={rowScoreState(scored, scoreState) === scoreState?.state ? scoreState.detail : ""} />}
+          {!evaluated && <ScoreStateChip {...rowScoreState(scored, scoreState)} canRetry={canScoreInboxJob(scored)} />}
         </p>
       </div>
 
@@ -218,12 +218,13 @@ export function TriageRow({
 
 // Why a found role has no score. Four different situations used to read as
 // the same "not scored": never tried, in progress, stopped, and failed.
-function ScoreStateChip({ state, detail }: { state: string; detail: string }) {
+// canRetry is false while a browser hold blocks Save, so the way on is its review.
+function ScoreStateChip({ state, detail, canRetry }: { state: string; detail: string; canRetry: boolean }) {
   const t = useT();
   if (state === "failed") {
     return (
       <span className="basis-full text-red-700 [overflow-wrap:anywhere] dark:text-red-400">
-        {rich(t("<b>Scoring failed.</b> Save it and score the shortlist to retry."), { b: (chunk) => <span className="font-semibold">{chunk}</span> })}
+        {rich(canRetry ? t("<b>Scoring failed.</b> Save it and score the shortlist to retry.") : t("<b>Scoring failed.</b> Open Needs review to continue."), { b: (chunk) => <span className="font-semibold">{chunk}</span> })}
         <span className="mt-0.5 line-clamp-3 text-muted" title={detail}>{t("Reason: {detail}", { detail: detail || t("the run ended in an error.") })}</span>
       </span>
     );
