@@ -1,0 +1,16 @@
+{
+  "name": "career-ops-plugin-rendercv",
+  "id": "rendercv",
+  "repo": "https://github.com/Koruvika/career-ops-plugin-rendercv",
+  "author": "Koruvika",
+  "hooks": [
+    "export"
+  ],
+  "description": "Export a Markdown or JSON CV to a fact-checked RenderCV and Typst PDF on your machine.",
+  "requiredEnv": [],
+  "allowedHosts": [],
+  "skill": true,
+  "license": "MIT",
+  "version": "0.2.2",
+  "sha": "bfde4af698fc57a4354f53db7647e5e268bc3d50"
+}
