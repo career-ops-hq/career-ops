@@ -22,6 +22,7 @@ import {
   isOfferSeen,
   markOfferSeen,
   offerApplicationUrl,
+  retainVerifiedListingIdentities,
   seenJobKey,
 } from '../scan.mjs';
 import { formatLiveOfferLine } from '../scan-ats-full.mjs';
@@ -85,6 +86,14 @@ test('offerApplicationUrl omits missing, unsafe, or duplicate URLs', () => {
   assert.equal(
     offerApplicationUrl({ url, applicationUrl: 'https://careers-acme.icims.com/jobs/1/job' }),
     'https://careers-acme.icims.com/jobs/1/job',
+  );
+  // Distinct Workday posting vs `/apply` endpoint share a job key but remain distinct endpoints.
+  assert.equal(
+    offerApplicationUrl({
+      url: 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Engineer_R101',
+      applicationUrl: 'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Engineer_R101/apply',
+    }),
+    'https://acme.wd5.myworkdayjobs.com/en-US/External/job/Engineer_R101/apply',
   );
 });
 
@@ -178,4 +187,64 @@ test('JSON live-offer output and local-parser normalize optional applicationUrl'
   );
   assert.equal(unsafeApply.url, 'https://acme.example/jobs/2');
   assert.equal('applicationUrl' in unsafeApply, false);
+});
+
+test('finished pipeline rows with apply: release after history recheck window while unfinished rows stay pinned', async () => {
+  const publicUrl = 'https://app.careerpuck.com/job-board/acme/job/2026-9';
+  const applyUrl = 'https://careers-acme.icims.com/jobs/9/job';
+  const agedHistory = [
+    'url\tfirst_seen\tportal\ttitle\tcompany\tstatus',
+    `${publicUrl}\t2026-10-01\tAcme\tEngineer 9\tAcme\tadded`,
+  ].join('\n');
+  const policy = { recheckAfterDays: 30, today: '2026-12-25' };
+
+  const finishedPipeline = `# Pipeline\n\n## Pending\n\n## Processed\n\n- [x] ${publicUrl} | Acme | Engineer 9 | Remote | apply: ${applyUrl}\n`;
+  const finishedSnap = collectSeenUrls(
+    { scanHistoryText: agedHistory, pipelineText: finishedPipeline },
+    policy,
+  );
+  assert.equal(isOfferSeen({ url: publicUrl, applicationUrl: applyUrl }, finishedSnap.seen), false);
+  assert.equal(isOfferSeen({ url: applyUrl }, finishedSnap.seen), false);
+
+  const pendingPipeline = `# Pipeline\n\n## Pending\n\n- [ ] ${publicUrl} | Acme | Engineer 9 | Remote | apply: ${applyUrl}\n\n## Processed\n`;
+  const pendingSnap = collectSeenUrls(
+    { scanHistoryText: agedHistory, pipelineText: pendingPipeline },
+    policy,
+  );
+  assert.equal(isOfferSeen({ url: publicUrl, applicationUrl: applyUrl }, pendingSnap.seen), true);
+  assert.equal(isOfferSeen({ url: applyUrl }, pendingSnap.seen), true);
+
+  const tmp = mkdtempSync(join(tmpdir(), 'career-ops-recheck-apply-'));
+  try {
+    const pipelinePath = join(tmp, 'pipeline.md');
+    const historyPath = join(tmp, 'scan-history.tsv');
+    writeFileSync(pipelinePath, finishedPipeline);
+    writeFileSync(historyPath, `${agedHistory}\n`);
+    const written = await appendToPipeline(
+      [{ url: publicUrl, applicationUrl: applyUrl, company: 'Acme', title: 'Engineer 9', location: 'Remote' }],
+      { pipelinePath, scanHistoryPath: historyPath, historyPolicy: policy },
+    );
+    assert.equal(written, 1, 'aged finished row with apply: is released at write boundary without separate apply history row');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('verify-mode markOfferSeen defers cross-URL applicationUrl suppression until verification succeeds', () => {
+  const detailUrl = 'https://careers.acme.com/global/en/job/505/Engineer';
+  const directApplyUrl = 'https://careers-acme.icims.com/jobs/505/job';
+  const seenUrls = new Set();
+
+  // Pre-verify pass (`includeIdentity: false`) pins only the canonical URL, not the cross-URL apply alias.
+  markOfferSeen({ url: detailUrl, applicationUrl: directApplyUrl }, seenUrls, { includeIdentity: false });
+  assert.equal(isOfferSeen({ url: detailUrl }, seenUrls), true);
+  assert.equal(isOfferSeen({ url: directApplyUrl }, seenUrls), false);
+
+  // If both survive verification, retainVerifiedListingIdentities keeps the first live offer and publishes its alias.
+  const offerA = { url: detailUrl, applicationUrl: directApplyUrl, company: 'Acme', title: 'Engineer' };
+  const offerB = { url: directApplyUrl, company: 'Acme', title: 'Engineer' };
+  const retained = retainVerifiedListingIdentities([offerA, offerB], seenUrls);
+  assert.equal(retained.length, 1);
+  assert.equal(retained[0], offerA);
+  assert.equal(isOfferSeen({ url: directApplyUrl }, seenUrls), true);
 });

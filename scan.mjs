@@ -2815,9 +2815,12 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor, res
     const key = seenJobKey(url);
     const appUrl = entryApplicationUrl(entry);
     const appKey = appUrl ? seenJobKey(appUrl) : '';
-    if (entry.finished && recheckCandidates.has(key) && (!appKey || recheckCandidates.has(appKey))) continue;
+    if (entry.finished && recheckCandidates.has(key) && (!appKey || !seen.has(appKey))) continue;
     seen.add(key);
-    if (appKey) seen.add(appKey);
+    if (appKey) {
+      seen.add(appKey);
+      recordUrlVariant(variants, appKey, languageFormsFromUrl(appUrl), posting?.role);
+    }
     recordUrlVariant(variants, key, languageFormsFromUrl(url), posting?.role);
     // A stale history row is still pinned while its actionable pipeline entry
     // exists. Keep its strong identity pinned for the same period, or an ATS
@@ -4190,7 +4193,7 @@ export function markOfferSeen(offer, seenUrls, { includeIdentity = true } = {}) 
   const appToken = appUrl ? seenJobKey(appUrl) : '';
   const identityToken = listingIdentityToken(offer);
   seenUrls.add(urlToken);
-  if (appToken) seenUrls.add(appToken);
+  if (appToken && includeIdentity) seenUrls.add(appToken);
   if (identityToken && includeIdentity) {
     offer.listingKey = identityToken.slice('listing:'.length);
     seenUrls.add(identityToken);
@@ -4198,8 +4201,9 @@ export function markOfferSeen(offer, seenUrls, { includeIdentity = true } = {}) 
 }
 
 /**
- * Keep the first live offer for each strong ATS identity and add its token to
- * the run's seen set. Call only with offers accepted by liveness verification.
+ * Keep the first live offer for each strong ATS identity (and cross-URL
+ * application alias) and add its tokens to the run's seen set. Call only with
+ * offers accepted by liveness verification.
  */
 export function retainVerifiedListingIdentities(offers, seenUrls, verificationStatusByOffer = new Map()) {
   const selectedByIdentity = new Map();
@@ -4223,9 +4227,24 @@ export function retainVerifiedListingIdentities(offers, seenUrls, verificationSt
   const ordered = offers.filter((offer) => !listingIdentityToken(offer) || retainedSet.has(offer));
   const uniqueOrdered = [];
   const seenObjects = new Set();
+  const verifiedAliasKeys = new Set();
   for (const offer of ordered) {
     if (seenObjects.has(offer)) continue;
     seenObjects.add(offer);
+    const urlToken = seenJobKey(offerPostingUrl(offer) || offer?.url);
+    const appUrl = offerApplicationUrl(offer);
+    const appToken = appUrl ? seenJobKey(appUrl) : '';
+    if ((urlToken && verifiedAliasKeys.has(urlToken)) || (appToken && verifiedAliasKeys.has(appToken))) {
+      continue;
+    }
+    if (urlToken) {
+      verifiedAliasKeys.add(urlToken);
+      seenUrls.add(urlToken);
+    }
+    if (appToken) {
+      verifiedAliasKeys.add(appToken);
+      seenUrls.add(appToken);
+    }
     uniqueOrdered.push(offer);
   }
   for (const offer of [...withoutIdentity, ...retained]) {
@@ -4457,7 +4476,7 @@ export function offerApplicationUrl(offer) {
   const appUrl = safePostingUrl(offer?.applicationUrl);
   if (!appUrl) return '';
   const canonical = offerPostingUrl(offer) || safePostingUrl(offer?.url);
-  if (canonical && seenJobKey(appUrl) === seenJobKey(canonical)) return '';
+  if (canonical && normalizeUrlForDedup(pipeEncoded(appUrl)) === normalizeUrlForDedup(pipeEncoded(canonical))) return '';
   return appUrl;
 }
 
@@ -4471,9 +4490,9 @@ function offerWriteKeys(offer) {
   return [primary, ...(secondary && secondary !== primary ? [secondary] : [])].filter(Boolean);
 }
 
-// Keys whose history rows no longer pin. A still-pinning row of the same
-// posting wins, so an older released row cannot un-pin a newer one.
-function releasedHistoryKeys(historyRows, policy) {
+// Keys whose history rows still pin vs no longer pin. A still-pinning row of
+// the same posting wins, so an older released row cannot un-pin a newer one.
+function historyPinState(historyRows, policy) {
   const pinned = new Set();
   const released = new Set();
   const dupRows = [];
@@ -4499,10 +4518,14 @@ function releasedHistoryKeys(historyRows, policy) {
     if (shouldDedupScanHistoryRow({ firstSeen, status: 'skipped_dup' }, policy)) pinned.add(key);
   }
   for (const key of pinned) released.delete(key);
-  return released;
+  return { pinned, released };
 }
 
-function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
+function releasedHistoryKeys(historyRows, policy) {
+  return historyPinState(historyRows, policy).released;
+}
+
+function keysInPipeline(text, released = new Set(), resolveLocalRef = null, pinned = new Set()) {
   const keys = new Set();
   for (const entry of pipelineEntries(text)) {
     let url = entryUrl(entry);
@@ -4519,9 +4542,9 @@ function keysInPipeline(text, released = new Set(), resolveLocalRef = null) {
     const appKey = appUrl ? sameJobWriteKey(appUrl) : '';
     // An open `- [ ]` stays pinned even when history released the posting.
     // Releasing it would queue a second copy of a job still on the list.
-    if (entry.finished && released.has(key) && (!appKey || released.has(appKey))) continue;
+    if (entry.finished && released.has(key) && (!appKey || !pinned.has(appKey))) continue;
     keys.add(key);
-    if (appKey) keys.add(appKey);
+    if (appKey && appKey !== key) keys.add(appKey);
   }
   return keys;
 }
@@ -4539,8 +4562,8 @@ function localRefPinned(pipelineText, ref, key, released) {
 // `historyRows` needs only the non-observational rows: releasedHistoryKeys
 // skips the others.
 function offersMissingFromPipeline(offers, pipelineText, historyRows = [], policy = {}, resolveLocalRef = null) {
-  const released = releasedHistoryKeys(historyRows, policy);
-  const keys = keysInPipeline(pipelineText, released, resolveLocalRef);
+  const { pinned, released } = historyPinState(historyRows, policy);
+  const keys = keysInPipeline(pipelineText, released, resolveLocalRef, pinned);
   const fresh = [];
   for (const offer of offers) {
     const offerKeys = offerWriteKeys(offer);
@@ -6377,7 +6400,9 @@ async function main() {
         // silent: skips are counted and reported in the run summary, and
         // --include-blacklisted lets the posting through annotated instead.
         if (blacklist.size > 0) {
-          const blEntry = findBlacklistEntry(blacklist, job.company || company.name || '', job.url);
+          const blCompany = job.company || company.name || '';
+          const blEntry = findBlacklistEntry(blacklist, blCompany, job.url)
+            || (job.applicationUrl ? findBlacklistEntry(blacklist, blCompany, job.applicationUrl) : null);
           if (blEntry) {
             if (!includeBlacklisted) {
               totalFilteredBlacklist++;
@@ -6516,6 +6541,8 @@ async function main() {
           continue;
         }
         const dedupUrl = seenJobKey(offerPostingUrl(job) || job.url);
+        const appOfferUrl = offerApplicationUrl(job);
+        const appDedupUrl = appOfferUrl ? seenJobKey(appOfferUrl) : '';
         const language = languageFormsForDedup(job.language);
         // A seen URL key passes only as a language version of that posting no
         // seen row was in; a match on the provider's listing identity stays a
@@ -6524,10 +6551,13 @@ async function main() {
         // resolved here, and an unknown-language row would hold it back again.
         let newLanguageVersion = false;
         if (isOfferSeen(job, seenUrls, dedupSnapshot.identityPromotableUrls)) {
-          newLanguageVersion = dedupIncludeLanguage && seenUrls.has(dedupUrl) && isUnseenLanguageVersion(
-            seenUrlVariants.get(dedupUrl),
+          const matchedUrlKey = seenUrls.has(dedupUrl)
+            ? dedupUrl
+            : (appDedupUrl && seenUrls.has(appDedupUrl) ? appDedupUrl : '');
+          newLanguageVersion = dedupIncludeLanguage && Boolean(matchedUrlKey) && isUnseenLanguageVersion(
+            seenUrlVariants.get(matchedUrlKey),
             { languages: language, title: job.title },
-            siblingsByUrl.get(dedupUrl),
+            siblingsByUrl.get(matchedUrlKey),
           );
           if (!newLanguageVersion) {
             totalDupes++;
@@ -6577,6 +6607,7 @@ async function main() {
         if (cooldownResult.skip) {
           markOfferSeen(job, seenUrls);
           recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
+          if (appDedupUrl) recordUrlVariant(seenUrlVariants, appDedupUrl, language, job.title);
           totalFilteredCooldown++;
           st.other++;
           cooldownOffers.push({
@@ -6612,6 +6643,7 @@ async function main() {
         // until liveness verification accepts an offer.
         markOfferSeen(job, seenUrls, { includeIdentity: !verify });
         recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
+        if (appDedupUrl && !verify) recordUrlVariant(seenUrlVariants, appDedupUrl, language, job.title);
         if (key !== null && !verify) {
           seenCompanyRoles.add(key);
           recordForms(seenCompanyRoleRequisitions, key, requisition);
