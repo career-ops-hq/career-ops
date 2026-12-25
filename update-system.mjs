@@ -2453,11 +2453,13 @@ export function refusalMessage(targetSha, reason, isReexec) {
  * @param {string} backupBranch
  * @param {string} targetCommit
  * @param {boolean} isReexec - Whether this is the re-exec'd child.
+ * @returns {string} The backup this run continues, or ''.
  */
 function linkRetryBeforePairing(backupBranch, targetCommit, isReexec) {
   try {
     const continued = linkRetryBackup(backupBranch, targetCommit);
     if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
+    return continued;
   } catch (err) {
     if (!err?.continues) {
       throw new Error(refusalMessage(
@@ -2651,6 +2653,24 @@ function rollbackBackupBranch(branches, runGit = git) {
     if (!earlier || seen.has(earlier) || !present.has(earlier)) return pick;
     seen.add(earlier);
     pick = earlier;
+  }
+}
+
+/**
+ * Make `latest`, the backup a rollback is about to restore, the newest paired
+ * one. The rollback puts back the backup's updater, and if it is cut short
+ * after that, that updater finishes the job: one from before the links takes
+ * the newest paired backup, which could be a retry's, holding the core the
+ * first run installed. Newest last, so that one cut short in here still leads
+ * to `latest` through the newest one's link.
+ */
+function unpairNewerBackups(latest, branches, runGit = git) {
+  const paired = new Set(runGit('for-each-ref', '--format=%(refname)', 'refs/backup-pre-update-target/').split('\n'));
+  // Not paired itself: it was not chosen over the others by its pairing.
+  if (!paired.has(targetRefForBackup(latest))) return;
+  const ordered = orderedBackupBranches(branches);
+  for (const branch of ordered.slice(0, ordered.indexOf(latest)).reverse()) {
+    if (BACKUP_BRANCH_RE.test(branch) && paired.has(targetRefForBackup(branch))) runGit('update-ref', '-d', targetRefForBackup(branch));
   }
 }
 
@@ -7738,7 +7758,7 @@ async function apply() {
     // and one that got as far as the pairing is already linked. Paired first,
     // a run killed in between would leave rollback pointed at this backup,
     // which was taken after the first run.
-    linkRetryBeforePairing(backupBranch, targetCommit, isReexec);
+    const continuedBranch = linkRetryBeforePairing(backupBranch, targetCommit, isReexec);
 
     // Pair the target with this run's backup. Rollback reads this durable ref;
     // FETCH_HEAD is process-global and any later fetch can move it. With the
@@ -8074,7 +8094,8 @@ async function apply() {
         if (timedOut) {
           // A killed child may have stopped between two checkouts without
           // restoring anything of its own.
-          console.error('Run `node update-system.mjs rollback` to return every system file to the version before this update.');
+          console.error('Run `node update-system.mjs rollback` to return every system file to the version before '
+            + (continuedBranch ? `the first run of this update (${continuedBranch}).` : 'this update.'));
         } else if (startState !== '') {
           // Everything was put back: this run installed nothing, so its backup
           // must not hide the one of the update before it. Anything left
@@ -9633,6 +9654,7 @@ async function rollback() {
         + ` Once \`node web/scripts/web-service.mjs status\` shows it running, and the check above still prints this checkout's web/, remove ${record}, so a later recover-web does not start it again.`);
     }
 
+    unpairNewerBackups(latest, branches);
     const restored = [];
     const checkoutArgs = ['--literal-pathspecs', 'checkout', latestCommit, '--'];
     const checkoutBudget = ARGV_BUDGET - checkoutArgs.join(' ').length - 1;

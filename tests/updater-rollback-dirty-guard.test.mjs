@@ -193,6 +193,52 @@ function seed(prefix, backup, target) {
   }
 }
 
+// ── 3b. Real CLI: a rollback cut short leaves its choice to the older updater ──
+//    An updater from before the links between runs takes the newest paired
+//    backup. The rollback stops at its first core write here (the index is
+//    locked): by then only the backup it chose may be the newest paired one.
+{
+  const { dir, g } = seed('co-rollback-cut-short-', { 'system/a.txt': 'backup\n' }, { 'system/a.txt': 'target\n' });
+  try {
+    const first = 'backup-pre-update-1.2.3-20260907T120000Z';
+    const older = 'backup-pre-update-1.2.3-20260906T120000Z';
+    const between = 'backup-pre-update-1.2.3-20260908T120000Z';
+    const retry = 'backup-pre-update-1.2.3-20260909T120000Z';
+    for (const branch of [older, between, retry]) {
+      g('branch', branch, 'HEAD');
+      g('update-ref', targetRefForBackup(branch), 'HEAD');
+    }
+    g('update-ref', `refs/backup-pre-update-continues/${retry}/${first}`, first);
+    const paired = () => g('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/backup-pre-update-target/').split('\n').sort().join();
+
+    put(dir, 'system/a.txt', 'local edit\n');
+    const refused = runRollback(dir);
+    check(
+      refused.status === 1 && paired() === [older, first, between, retry].join(),
+      'a rollback that refuses leaves every backup paired',
+      `refused rollback: status ${refused.status}, paired ${paired()}`,
+    );
+    put(dir, 'system/a.txt', 'target\n');
+
+    writeFileSync(join(dir, '.git', 'index.lock'), '');
+    const cut = runRollback(dir);
+    rmSync(join(dir, '.git', 'index.lock'), { force: true });
+    check(
+      cut.status === 1 && cut.output.includes(`Rolling back to: ${first}`) && /could not restore checkout batch/.test(cut.output) && paired() === [older, first].join(),
+      'a rollback cut short at its first core write: the backup it chose is the newest paired one, not the retry linked to it',
+      `cut short: status ${cut.status}, paired ${paired()}, output ${JSON.stringify(cut.output)}`,
+    );
+    const again = runRollback(dir);
+    check(
+      again.status === 0 && again.output.includes(`Rolling back to: ${first}`) && read(dir, 'system/a.txt') === 'backup\n',
+      'the same rollback run again restores the same backup',
+      `again: status ${again.status}, output ${JSON.stringify(again.output)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ── 4. Real CLI: a target file rollback keeps does not block it ──
 //    The backup has a directory where the target has a file. Rollback leaves
 //    that file alone (it conflicts with the backup tree), so an edit to it
