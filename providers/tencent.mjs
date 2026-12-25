@@ -55,7 +55,13 @@ function buildUrl(keyword, pageIndex) {
 export function parseTencentResponse(json, companyName) {
   const posts = json?.Data?.Posts;
   const total = Number(json?.Data?.Count) || 0;
-  if (!Array.isArray(posts)) return { jobs: [], total };
+  // No matches is `Posts: []`, or `Posts: null` beside `Count: 0`. Any other
+  // shape is a changed or broken API, which must not read as an empty board.
+  if (!Array.isArray(posts)) {
+    if (posts === null && json.Data.Count === 0) return { jobs: [], total };
+    const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
+    throw new Error(`tencent: unexpected response — expected Data.Posts[], got: [${got}]`);
+  }
 
   const jobs = [];
   for (const p of posts) {
@@ -140,11 +146,12 @@ export default {
       for (let page = 1; page <= maxPages; page++) {
         if (firstRequest) firstRequest = false;
         else await sleep(INTER_PAGE_DELAY_MS, ctx);
-        let json;
+        let parsed;
         try {
-          json = /** @type {any} */ (
+          const json = /** @type {any} */ (
             await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
           );
+          parsed = parseTencentResponse(json, entry.name || '腾讯');
         } catch (err) {
           // A dead board should still read as a failure, but a mid-run blip
           // must not discard what's already collected (same idiom as
@@ -157,7 +164,7 @@ export default {
           return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
         }
         succeededOnce = true;
-        const { jobs, total, rawCount } = parseTencentResponse(json, entry.name || '腾讯');
+        const { jobs, total, rawCount } = parsed;
         if (!rawCount) break;
 
         for (const job of jobs) {

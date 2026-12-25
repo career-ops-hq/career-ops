@@ -340,6 +340,28 @@ try {
   } else {
     fail('meituan.fetch() swallowed a first-request failure');
   }
+
+  // A response that is not the documented envelope must not read as an empty
+  // board (ADDING_A_PROVIDER.md, "Defensive parsing").
+  const notABoard = [{}, null, '', { error: 'Service unavailable' }, { data: null }, { data: {} }, { data: { list: null } }, { data: { page: { totalCount: 1 }, list: {} } }];
+  const accepted = notABoard.filter((body) => {
+    try { parseMeituanResponse(body, '美团'); return true; } catch (e) { return !/^meituan: unexpected response/.test(e.message); }
+  });
+  if (accepted.length === 0) pass('parseMeituanResponse() throws on a response that is not a board');
+  else fail(`parseMeituanResponse() did not throw for ${JSON.stringify(accepted)}`);
+
+  let badFirst;
+  try {
+    await meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI'] }, mkCtx(() => ({})).ctx);
+  } catch (e) { badFirst = e.message; }
+  if (/^meituan: unexpected response/.test(badFirst || '')) pass('meituan.fetch() fails the board when the first response is not a board');
+  else fail(`meituan.fetch() on {}: ${badFirst ?? 'returned a list'}`);
+
+  const badLater = mkCtx(({ keywords }) => (keywords === 'AI' ? { data: { page: { totalCount: 1 }, list: [mkJob(77, '保留岗位')] } } : {}));
+  const { result: keptJobs } = await captureConsoleErrors(() =>
+    meituan.fetch({ name: '美团', careers_url: MEITUAN_URL, keywords: ['AI', '大模型'] }, badLater.ctx));
+  if (keptJobs.length === 1 && keptJobs.truncated) pass('meituan.fetch() keeps earlier jobs and marks the board partial on a later bad response');
+  else fail(`meituan.fetch() later bad response: ${keptJobs.length} jobs, truncated=${JSON.stringify(keptJobs.truncated)}`);
 } catch (e) {
   fail(`meituan provider tests crashed: ${e.message}`);
 }

@@ -71,7 +71,13 @@ function buildBody(keywords, pageNo) {
 export function parseMeituanResponse(json, companyName) {
   const list = json?.data?.list;
   const total = Number(json?.data?.page?.totalCount) || 0;
-  if (!Array.isArray(list)) return { jobs: [], total };
+  // No rows is `list: []`, or `list: null` beside a `page.totalCount`. Any
+  // other shape is a changed or broken API, which must not read as empty.
+  if (!Array.isArray(list)) {
+    if (list === null && typeof json.data.page?.totalCount === 'number') return { jobs: [], total };
+    const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
+    throw new Error(`meituan: unexpected response — expected data.list[], got: [${got}]`);
+  }
 
   const jobs = [];
   for (const p of list) {
@@ -150,14 +156,15 @@ export default {
           if (firstRequest) firstRequest = false;
           else await sleep(attempt > 0 ? RETRY_BACKOFF_MS * attempt : INTER_PAGE_DELAY_MS, ctx);
 
-          let json;
+          let parsed;
           try {
-            json = await ctx.fetchJson(API, {
+            const json = await ctx.fetchJson(API, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: buildBody(keyword, pageNo),
               redirect: 'error',
             });
+            parsed = parseMeituanResponse(json, entry.name || '美团');
           } catch (err) {
             // A dead board should still read as a failure, but a mid-run blip
             // must not discard what's already collected (same idiom as
@@ -169,7 +176,6 @@ export default {
             // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
             return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
           }
-          const parsed = parseMeituanResponse(json, entry.name || '美团');
           succeededOnce = true;
           if (parsed.total) total = parsed.total;
           if (parsed.jobs.length > 0) { jobs = parsed.jobs; rawCount = parsed.rawCount; break; }

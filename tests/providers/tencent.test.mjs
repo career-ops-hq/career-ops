@@ -367,6 +367,28 @@ try {
   } else {
     fail('tencent.fetch() swallowed a first-request failure');
   }
+
+  // A response that is not the documented envelope must not read as an empty
+  // board (ADDING_A_PROVIDER.md, "Defensive parsing").
+  const notABoard = [{}, null, '', { error: 'Service unavailable' }, { Data: null }, { Data: {} }, { Data: { Count: 5, Posts: null } }, { Data: { Count: 1, Posts: {} } }];
+  const accepted = notABoard.filter((body) => {
+    try { parseTencentResponse(body, '腾讯'); return true; } catch (e) { return !/^tencent: unexpected response/.test(e.message); }
+  });
+  if (accepted.length === 0) pass('parseTencentResponse() throws on a response that is not a board');
+  else fail(`parseTencentResponse() did not throw for ${JSON.stringify(accepted)}`);
+
+  let badFirst;
+  try {
+    await tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI'] }, mkCtx(() => ({})).ctx);
+  } catch (e) { badFirst = e.message; }
+  if (/^tencent: unexpected response/.test(badFirst || '')) pass('tencent.fetch() fails the board when the first response is not a board');
+  else fail(`tencent.fetch() on {}: ${badFirst ?? 'returned a list'}`);
+
+  const badLater = mkCtx((keyword) => (keyword === 'AI' ? { Code: 200, Data: { Count: 1, Posts: [mkPost(77, '保留岗位')] } } : {}));
+  const { result: keptJobs } = await captureConsoleErrors(() =>
+    tencent.fetch({ name: '腾讯', careers_url: TENCENT_URL, keywords: ['AI', '大模型'] }, badLater.ctx));
+  if (keptJobs.length === 1 && keptJobs.truncated) pass('tencent.fetch() keeps earlier jobs and marks the board partial on a later bad response');
+  else fail(`tencent.fetch() later bad response: ${keptJobs.length} jobs, truncated=${JSON.stringify(keptJobs.truncated)}`);
 } catch (e) {
   fail(`tencent provider tests crashed: ${e.message}`);
 }
