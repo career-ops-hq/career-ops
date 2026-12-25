@@ -14,7 +14,7 @@ console.log('\nBatch: --fail-on-error');
 const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 
-function run(args, { claudeExit, stateRows = [], breakStateWrites = false }) {
+function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-batch-strict-'));
   try {
     const batchDir = join(dir, 'batch');
@@ -30,7 +30,10 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false }) {
     writeFileSync(join(batchDir, 'batch-state.tsv'), `${[STATE_HEADER, ...stateRows].join('\n')}\n`);
     // The worker leaves a marker, so every state write after it fails and the
     // final status reaches only the recovery record.
-    const marker = breakStateWrites ? 'touch "$STUB_DIR/broken"\n' : '';
+    // A file where the recovery directory belongs makes that write fail too.
+    const marker = (breakStateWrites ? 'touch "$STUB_DIR/broken"\n' : '')
+      + (claudeExit === 0 ? 'echo "**Score:** 4.0/5" > "$STUB_DIR/reports/042-acme-2026-01-01.md"\n' : '')
+      + (breakRecovery ? 'touch "$STUB_DIR/batch/batch-state-recovery.d"\n' : '');
     writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${marker}exit ${claudeExit}\n`, { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\nPATH="$REAL_PATH" exec mv "$@"\n', { mode: 0o755 });
     const env = { ...process.env, STUB_DIR: dir, REAL_PATH: process.env.PATH, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` };
@@ -55,3 +58,5 @@ const old = [
 ];
 check('an earlier run\'s failure does not count', run(['--fail-on-error'], { claudeExit: 1, stateRows: old }), 0);
 check('a failure held only in a recovery record counts', run(['--fail-on-error', '--limit', '1'], { claudeExit: 1, breakStateWrites: true }), 65);
+check('a failure neither write could record counts', run(['--fail-on-error', '--limit', '1'], { claudeExit: 1, breakStateWrites: true, breakRecovery: true }), 65);
+check('a success held only in a recovery record does not count', run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, breakStateWrites: true }), 0);
