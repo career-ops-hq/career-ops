@@ -194,3 +194,9 @@ test('the cache mode does not follow the writer umask', { skip: process.platform
     process.umask(umask);
   }
 });
+
+test('the cache mode is set on the open file, never by path', () => {
+  const src = readFileSync(new URL('../lib/websearch-queries.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /\bchmodSync\(/);
+  assert.match(src, /fchmodSync\(fd, /);
+});
