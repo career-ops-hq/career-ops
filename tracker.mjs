@@ -171,7 +171,7 @@ const SCHEMA_FIELDS = {
 // the one whose id it takes over (#9101). 7: a dated Status cell
 // (`Applied 2026-08-03`) is read as the state it names, so an index stamped 6
 // can hold it as Evaluated.
-const SCHEMA_VERSION = '7';
+const SCHEMA_VERSION = '8';
 
 // Where a status_events row came from. Only 'ledger' rows are derived; the
 // other two exist because a sync saw them and nothing else recorded them.
