@@ -105,6 +105,11 @@ test('a range beside an ISO code with no period stays unknown', async () => {
     const parsed = parseCompText(text);
     assert.deepEqual([parsed?.min, parsed?.max, parsed?.period, parsed?.periodUnstated], [30, 35, null, true], text);
   }
+  // Only the range beside the code is pay, not another small range in the text.
+  for (const text of ['Team of 10-15. USD 30-35', 'Team of 10-15. $30-35']) {
+    const local = parseCompText(text);
+    assert.deepEqual([local?.min, local?.max, local?.periodUnstated], [30, 35, true], text);
+  }
   // An ISO code elsewhere does not turn another range into pay.
   const salary = parseCompText('Team of 10-15. USD 150,000 - 180,000');
   assert.deepEqual([salary.min, salary.max, salary.period], [150000, 180000, 'year']);
