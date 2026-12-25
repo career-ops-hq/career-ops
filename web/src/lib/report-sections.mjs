@@ -117,6 +117,27 @@ export function isVerdictHeading(heading) {
 /** Public methodology apply/don't-apply line (career-ops.org + ReportView). */
 export const APPLY_LINE = 4.0;
 
+// A CJK keyboard, or a paste from Word, gives fullwidth digits, dot and comma.
+const FULLWIDTH_SCORE_CHARS = /[\uFF10-\uFF19\uFF0E\uFF0C]/g;
+
+/**
+ * First number in a score cell ("4.1/5", "**4,2/5**", "４．２/5"), or NaN.
+ *
+ * The web app's copy of the core's parseScore (tracker-parse.mjs), except that
+ * no score is NaN here, not 0. That module needs `fs`, so client components
+ * cannot import it; tests/lib/score-num.test.mjs keeps the two in step.
+ *
+ * @param {unknown} cell
+ * @returns {number}
+ */
+export function scoreNum(cell) {
+  // Fullwidth forms sit 0xFEE0 above ASCII. Left alone, "４．２/5" reads as the
+  // "5" after the slash.
+  const text = String(cell ?? "").replace(FULLWIDTH_SCORE_CHARS, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+  const m = text.replace(/\*\*/g, "").match(/(\d+(?:[.,]\d+)?)/);
+  return m ? parseFloat(m[1].replace(",", ".")) : NaN;
+}
+
 /**
  * Caution or suspicious legitimacy. Same tiers as the Today grouping and the
  * quiet Apply control. A high-confidence or unknown tier is not flagged.
@@ -143,7 +164,7 @@ export function flaggedPosting(legitimacy) {
  */
 export function applyLineLabel(score, legitimacy) {
   if (score == null || score === "") return null;
-  const n = typeof score === "number" ? score : Number(String(score).match(/(\d+(?:[.,]\d+)?)/)?.[1]?.replace(",", "."));
+  const n = typeof score === "number" ? score : scoreNum(score);
   if (!Number.isFinite(n)) return null;
   if (n < APPLY_LINE) return "Below the apply line";
   return flaggedPosting(legitimacy) ? "Check the posting first" : "Recommended";

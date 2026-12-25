@@ -1,4 +1,5 @@
 import { PIPELINE_TABS } from "./pipeline-navigation.mjs";
+import { scoreNum } from "./report-sections.mjs";
 import { scoreLegend } from "./score-claims.mjs";
 
 /**
@@ -55,7 +56,7 @@ export function scoreLegendSentence() {
  */
 export function scoreCell(score) {
   const text = String(score ?? "").trim();
-  if (/\d/.test(text) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
+  if (!Number.isNaN(scoreNum(text)) || /^[A-F][+-]?$/i.test(text)) return { scored: true, text };
   return { scored: false, text: "No score" };
 }
 

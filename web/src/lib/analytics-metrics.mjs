@@ -2,6 +2,7 @@ import { canonStatus } from "./status-alias.mjs";
 // One definition of "a rate with no denominator is absent", shared with the
 // Progress view rather than copied: web/src/lib/analytics/view-model.mjs.
 import { rateOrNull } from "./analytics/view-model.mjs";
+import { scoreNum } from "./report-sections.mjs";
 
 const STAGE_ORDER = ["TRACKED", "APPLIED", "RESPONDED", "INTERVIEW", "OFFER"];
 const SCORE_BUCKETS = [
@@ -14,8 +15,7 @@ const SCORE_BUCKETS = [
 
 function scoreValue(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
-  const match = String(value ?? "").match(/(\d+(?:\.\d+)?)/);
-  return match ? Number(match[1]) : NaN;
+  return scoreNum(value);
 }
 
 function percentage(part, whole) {
