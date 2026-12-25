@@ -2,7 +2,7 @@
 // WebSearch run per query between users who point at the same cache file.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, statSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -180,4 +180,17 @@ test('a failed cache replacement leaves no temporary file', async () => {
   const jobs = await provider({ cache }).fetch(target());
   assert.equal(jobs.length, 2);
   assert.deepEqual(readdirSync(join(base, 'shared')), ['search.json']);
+});
+
+test('the cache mode does not follow the writer umask', { skip: process.platform === 'win32' }, async () => {
+  const umask = process.umask(0o077);
+  try {
+    await provider({ cache }).fetch(target());
+    assert.equal(statSync(cache.file).mode & 0o777, 0o644);
+    chmodSync(cache.file, 0o660);
+    await provider({ cache }).fetch(target('site:jobs.lever.co "Chef"'));
+    assert.equal(statSync(cache.file).mode & 0o777, 0o660);
+  } finally {
+    process.umask(umask);
+  }
 });
