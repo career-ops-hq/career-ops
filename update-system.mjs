@@ -2436,6 +2436,58 @@ export function refusalMessage(targetSha, reason, isReexec) {
   return `Refusing to update from ${targetSha.slice(0, 12)}: ${reason}.\n    ${state}`;
 }
 
+/**
+ * linkRetryBackup for apply(), called before the run's backup is paired with
+ * its target. A run that continues nothing, or whose earlier run could not be
+ * worked out, goes on as an update of its own (the second with a warning). A
+ * run known to continue an earlier one whose link could not be written stops:
+ * going on would finish the update with rollback pointed at this run's backup.
+ * No file has been touched by then and the backup is not paired.
+ *
+ * @param {string} backupBranch
+ * @param {string} targetCommit
+ */
+function linkRetryBeforePairing(backupBranch, targetCommit) {
+  try {
+    const continued = linkRetryBackup(backupBranch, targetCommit);
+    if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
+  } catch (err) {
+    if (!err?.continues) {
+      console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
+      return;
+    }
+    throw new Error(
+      `This run continues the update backed up in ${err.continues}, but that could not be recorded (${err.message}).\n` +
+      `    No system files were changed, and ${backupBranch} was not made a rollback point. Run the same command again.`,
+    );
+  }
+}
+
+/**
+ * `rollback --expect-backup <sha>`: refuse when the backup this run selected is
+ * not the commit the caller looked at. A caller that compares web/ with the
+ * backup before it asks whether to restore web/ too (modes/update.md Step 5)
+ * selects the backup itself, before rollback holds the update lock: an update
+ * or rollback in between changes which backup is restored, and the answer was
+ * given about another one.
+ *
+ * @param {string} backupCommit - Commit of the backup rollback selected.
+ * @param {string} backupBranch - Its branch, for the message.
+ * @param {string|null|undefined} expected - Flag value; undefined means unset.
+ * @returns {string|null} Reason to refuse, or null to continue.
+ */
+export function expectedBackupRefusal(backupCommit, backupBranch, expected) {
+  if (expected === undefined) return null;
+  if (typeof expected !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expected)) {
+    return '--expect-backup needs the full commit SHA of the backup';
+  }
+  if (expected.toLowerCase() !== backupCommit.toLowerCase()) {
+    return `the backup it would restore is now ${backupBranch} (${backupCommit.slice(0, 12)}), not the one expected (${expected.slice(0, 12)}): `
+      + 'an update or a rollback ran in this checkout meanwhile. Look at that backup and decide again';
+  }
+  return null;
+}
+
 function updateBackupBranchName(version, date = new Date()) {
   const stamp = date.toISOString()
     .replace(/[-:]/g, '')
@@ -7560,6 +7612,17 @@ async function apply() {
       console.log(`Recorded the overlay merge bases the last update could not (${OVERLAY_BASE_REF}).`);
     }
 
+    // A second run of the update that just installed this target's core (the
+    // --include-web retry) is linked to that run's backup, so rollback goes
+    // back to before the first run. Without the link it is an update of its own.
+    // The link is written before this backup is paired: rollback selects only
+    // a paired backup, so a run that stops anywhere before the pairing (killed,
+    // or the link could not be written) leaves a backup rollback passes over,
+    // and one that got as far as the pairing is already linked. Paired first,
+    // a run killed in between would leave rollback pointed at this backup,
+    // which was taken after the first run.
+    linkRetryBeforePairing(backupBranch, targetCommit);
+
     // Pair the attempted target with this run's backup as soon as it is pinned.
     // Rollback reads this durable ref; FETCH_HEAD is process-global and any
     // later fetch can move it. A re-exec inherits its parent's commit, so it
@@ -7596,38 +7659,6 @@ async function apply() {
     const refusal = downgradeRefusal(local, targetVersion);
     if (refusal) {
       throw new Error(refusalMessage(targetCommit, refusal, isReexec));
-    }
-
-    // Once the target is verified: a second run of the update that just
-    // installed this target's core (the
-    // --include-web retry) is linked to that run's backup, so rollback goes
-    // back to before the first run. Without the link it is an update of its own.
-    try {
-      const continued = linkRetryBackup(backupBranch, targetCommit);
-      if (continued) console.log(`This run continues the update backed up in ${continued}: rollback goes back to that backup.`);
-    } catch (err) {
-      if (!err?.continues) {
-        console.error(`Updater warning: could not link this backup to the update it continues (${err.message}); rollback will restore ${backupBranch}.`);
-      } else {
-        // This run is known to continue an earlier one, and the link that
-        // makes rollback go back to before that one could not be written.
-        // Going on would finish the update with rollback pointed at this
-        // run's backup, taken after the first run. So it stops here, with no
-        // file touched, and this backup is unpaired so that rollback does not
-        // select it in the meantime.
-        let unpaired = true;
-        try {
-          git('update-ref', '-d', pairedTargetRef);
-        } catch {
-          unpaired = false;
-        }
-        throw new Error(
-          `This run continues the update backed up in ${err.continues}, but that could not be recorded (${err.message}).\n` +
-          `    No system files were changed. Run the same command again.` +
-          (unpaired ? '' : `\n    Until it has run, \`node update-system.mjs rollback\` would restore ${backupBranch}, taken after that update:\n` +
-            `    delete it first (git branch -D ${backupBranch}) to roll back to ${err.continues}.`),
-        );
-      }
     }
 
     // The data root holds the user layer, including config/system-overlay.txt
@@ -9128,6 +9159,11 @@ async function rollback() {
     // meanwhile (recover-web acts only on a commit id). The branch name is kept
     // for messages and for the refs named after it.
     const latestCommit = git('rev-parse', '--verify', `${latest}^{commit}`);
+    const notExpected = expectedBackupRefusal(latestCommit, latest, argvFlagValue(process.argv, '--expect-backup'));
+    if (notExpected) {
+      console.error(`Rollback refused: ${notExpected}. Nothing was changed.`);
+      process.exit(1);
+    }
 
     console.log(`Rolling back to: ${latest}`);
     const userPaths = effectiveUserPaths();
@@ -9697,7 +9733,7 @@ if (isCli) {
       case 'recover-web': await recoverWeb(); break;
       case 'dismiss': await dismiss(); break;
       default:
-        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm]|recover-web|dismiss [--version X.Y.Z]]');
+        console.log('Usage: node update-system.mjs [check [--force] [--channel main]|status|apply --confirm [--expect-ref REF] [--expect-sha SHA] [--force] [--channel main] [--commit-on-branch] [--include-web]|rollback [--force] [--include-web --confirm] [--expect-backup SHA]|recover-web|dismiss [--version X.Y.Z]]');
         process.exit(1);
     }
   } catch (err) {

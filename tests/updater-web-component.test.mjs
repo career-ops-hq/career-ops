@@ -1287,6 +1287,20 @@ console.log('\n🧪 web/ update: service managers per platform, and crashes at e
       if (relativeOk && viaLink(absoluteLink)) {
         pass('a declared file written late through a symlinked web/node_modules: the tree holding it is kept and named, for a relative link and for an absolute one into web/');
       } else fail(`late file through symlinked output: ${JSON.stringify({ relative: { result: relativeLink.result, warnings: relativeLink.warnings }, absolute: { result: absoluteLink.result, warnings: absoluteLink.warnings }, runs: runDirs() })}`);
+      // A chain: node_modules -> .next (relative), and .next -> web/dist by an
+      // absolute path. The file lands in dist/, and after the swap the second
+      // link leads to the new web/: the path is followed inside the kept tree.
+      const chained = await lateUnderOutput((c) => {
+        c.userPaths = () => ['web/node_modules/mine.json'];
+        rmSync(join(repo, 'web', 'node_modules'), { recursive: true, force: true });
+        mkdirSync(join(repo, 'web', 'dist'), { recursive: true });
+        symlinkSync(join(repo, 'web', 'dist'), join(repo, 'web', '.next'), 'dir');
+        symlinkSync('.next', join(repo, 'web', 'node_modules'), 'dir');
+      });
+      if (chained.result.status === 'updated' && chained.lateWrites > 0 && keptHas('previous/dist/mine.json')
+        && chained.warnings.some((w) => /Kept .*previous\/node_modules\/mine\.json/.test(w))) {
+        pass('the same through a chain of links (node_modules -> .next -> web/dist by an absolute path): the tree holding the file is kept and named');
+      } else fail(`late file through chained output links: ${JSON.stringify({ result: chained.result, lateWrites: chained.lateWrites, warnings: chained.warnings, runs: runDirs() })}`);
       // And one that is already there when web/ is listed stops the update at
       // the plan, like a declared file in a real output directory.
       seed();

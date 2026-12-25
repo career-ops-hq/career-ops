@@ -20,7 +20,7 @@
  */
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { linkRetryBackup, targetRefForBackup } from '../update-system.mjs';
+import { expectedBackupRefusal, linkRetryBackup, targetRefForBackup } from '../update-system.mjs';
 import { RUN_TRAILER } from '../lib/update-web.mjs';
 import { fail, makeUpdaterRepo, pass, rmSync, sealProcessGitEnv } from './helpers.mjs';
 import { fixtureBase, createUpstreamFixture } from './helpers/web-update-fixture.mjs';
@@ -166,6 +166,18 @@ console.log('\n🧪 web/ update: a retry that starts on a web/ commit its run ne
   }
 }
 
+// ── 1b. rollback --expect-backup ────────────────────────────────
+{
+  const a = 'a'.repeat(40);
+  const b = 'b'.repeat(40);
+  const moved = expectedBackupRefusal(b, 'backup-pre-update-1.2.3-20260901T120000Z', a) || '';
+  if (expectedBackupRefusal(a, 'x', undefined) === null && expectedBackupRefusal(a, 'x', a.toUpperCase()) === null
+    && /backup-pre-update-1\.2\.3-20260901T120000Z \(bbbbbbbbbbbb\), not the one expected \(aaaaaaaaaaaa\)/.test(moved)
+    && /full commit SHA/.test(expectedBackupRefusal(a, 'x', 'abc123') || '') && /full commit SHA/.test(expectedBackupRefusal(a, 'x', null) || '')) {
+    pass('--expect-backup: unset or the same commit passes, another commit or anything but a full SHA is refused');
+  } else fail(`--expect-backup refusals: ${JSON.stringify({ moved })}`);
+}
+
 // ── 2. Through the CLI: killed while the dashboard starts, then run again ──
 const fb = fixtureBase('co-web-retry-link-');
 const { base, git, tail } = fb;
@@ -196,27 +208,59 @@ try {
 
   // The same command run again, with the link to the first run's backup
   // impossible to write (a ref sits where the links' directory would be). The
-  // retry stops before it changes anything and unpairs its own backup, so
-  // rollback still goes back to before the first run.
+  // retry stops before it changes anything and before its backup is paired,
+  // so rollback still goes back to before the first run.
   {
     reset();
     const first = cli(['apply', '--include-web', '--confirm']);
     const afterFirst = head();
     git(inst, 'update-ref', 'refs/backup-pre-update-continues', 'HEAD');
     const second = cli(['apply', '--include-web', '--confirm']);
+    // Read before the rollback below can put anything back: the refused run
+    // left HEAD, the index and the tracked files as the first run did.
+    const untouched = head() === afterFirst && git(inst, 'status', '--porcelain', '--untracked-files=no') === ''
+      && webAt() === releaseWeb && diskIs(releaseWeb);
     const backups = git(inst, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*').split('\n').filter(Boolean).sort();
     const pairedBackups = backups.filter((b) => { try { git(inst, 'show-ref', '--verify', '--quiet', `refs/backup-pre-update-target/${b}`); return true; } catch { return false; } });
     const r = cli(['rollback', '--include-web', '--confirm']);
     const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
     if (first.status === 0 && second.status !== 0 && /continues the update backed up in \S+, but that could not be recorded/.test(second.stderr)
-      && /No system files were changed/.test(second.stderr) && head() !== installedSha && backups.length === 2 && pairedBackups.length === 1
+      && /No system files were changed/.test(second.stderr) && untouched && backups.length === 2 && pairedBackups.length === 1
       && pairedBackups[0] === backups[0] && r.status === 0 && picked === backups[0]
       && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb) && afterFirst !== installedSha) {
-      pass('a retry whose link to the first backup cannot be written: it stops with nothing changed and its backup unpaired, and rollback goes back to before the first run');
+      pass('a retry whose link to the first backup cannot be written: it stops with nothing changed and its backup not paired, and rollback goes back to before the first run');
     } else {
       fail(`retry with an unwritable link: first ${first.status}, second ${second.status}, backups ${JSON.stringify(backups)}, paired ${JSON.stringify(pairedBackups)}, picked ${picked} ${tail(second)} ${tail(r)}`);
     }
     try { git(inst, 'update-ref', '-d', 'refs/backup-pre-update-continues'); } catch { /* the fixture is removed below */ }
+  }
+
+  // A retry refused after its backup was paired (here, by --expect-sha naming
+  // another commit). The link is written before the pairing, so the refused
+  // run's backup, taken after the first run, already leads back to the first
+  // one: rollback does not stop at it. And rollback itself restores only the
+  // backup the caller looked at (--expect-backup).
+  {
+    reset();
+    const first = cli(['apply', '--include-web', '--confirm']);
+    const afterFirst = head();
+    const refused = cli(['apply', '--include-web', '--confirm', '--expect-sha', installedSha]);
+    const untouched = head() === afterFirst && git(inst, 'status', '--porcelain', '--untracked-files=no') === '';
+    const backups = git(inst, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/backup-pre-update-*').split('\n').filter(Boolean).sort();
+    const paired = (b) => { try { git(inst, 'show-ref', '--verify', '--quiet', `refs/backup-pre-update-target/${b}`); return true; } catch { return false; } };
+    const linked = backups.length === 2 ? git(inst, 'for-each-ref', '--format=%(refname)', `refs/backup-pre-update-continues/${backups[1]}/`) : '';
+    const other = cli(['rollback', '--include-web', '--confirm', '--expect-backup', afterFirst]);
+    const stillThere = head() === afterFirst && webAt() === releaseWeb && diskIs(releaseWeb);
+    const r = cli(['rollback', '--include-web', '--confirm', '--expect-backup', installedSha]);
+    const picked = (r.stdout.match(/Rolling back to: (\S+)/) || [])[1] || '';
+    if (first.status === 0 && refused.status !== 0 && /target moved since the preview/.test(refused.stderr) && untouched
+      && backups.length === 2 && backups.every(paired) && linked === `refs/backup-pre-update-continues/${backups[1]}/${backups[0]}`
+      && other.status === 1 && /Rollback refused: the backup it would restore is now \S+ .*not the one expected/.test(other.stderr) && /Nothing was changed/.test(other.stderr) && stillThere
+      && r.status === 0 && picked === backups[0] && git(inst, 'rev-parse', `${picked}^{commit}`) === installedSha && webAt() === installedWeb && diskIs(installedWeb)) {
+      pass('a retry refused after pairing is already linked, so rollback goes back to before the first run; rollback --expect-backup refuses another backup and restores the expected one');
+    } else {
+      fail(`refused retry and --expect-backup: first ${first.status}, refused ${refused.status}, backups ${JSON.stringify(backups)}, linked ${linked}, other ${other.status}, rollback ${r.status} ${picked} ${tail(refused)} ${tail(other)} ${tail(r)}`);
+    }
   }
 } catch (err) {
   fail(`web/ update e2e crashed: ${err.stack || err.message}`);
