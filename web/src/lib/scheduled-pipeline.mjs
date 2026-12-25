@@ -93,7 +93,7 @@ export function laneInbox(root, env = process.env) {
   try {
     const lines = fs.readFileSync(path.join(root, ".env"), "utf8").matchAll(/^\s*(?:export\s+)?CAREER_OPS_PIPELINE\s*=(.*)$/gm);
     const value = ([...lines].at(-1)?.[1] ?? "").trim();
-    return (value.match(/^(["'])(.*?)\1/)?.[2] ?? value.replace(/#.*$/, "")).trim();
+    return (value.match(/^(["'`])(.*?)\1/)?.[2] ?? value.replace(/#.*$/, "")).trim();
   } catch {
     return "";
   }
@@ -121,6 +121,9 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root)) {
     steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true, jobPortals: true, countOffers: true });
   }
   if (!pipeline) return steps;
+  // reconcile-pipeline.mjs writes only inside the checkout or the data root. A
+  // lane elsewhere is still scanned and scored; it is just not tidied.
+  const reconcilable = !lane || [codeRoot, root].filter(Boolean).some((dir) => isInside(dir, path.resolve(codeRoot, lane)));
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
@@ -160,13 +163,26 @@ export function postScanSteps(job, codeRoot, root, lane = laneInbox(root)) {
   }
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
-    for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
+    const scripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript);
+    for (const script of scripts.filter((name) => reconcilable || name !== "reconcile-pipeline.mjs")) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       const source = script === "reconcile-pipeline.mjs" ? inbox : [];
       steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
     }
   }
   return steps;
+}
+
+function isInside(dir, file) {
+  const real = (target) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return target;
+    }
+  };
+  const relative = path.relative(real(dir), real(file));
+  return !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 // Mirrors MAX_ATTEMPTS in scripts/scheduled-jobs-runner.mjs.
