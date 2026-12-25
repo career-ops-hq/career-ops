@@ -123,7 +123,8 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
 /** The work model an ATS API result states in its own header block, if any. */
 function apiStatedWorkModel(candidate) {
   const header = (candidate?.locationSource ?? '').split('\n\n', 1)[0];
-  return /^Work model:[ \t]*(\S.*)$/m.exec(header)?.[1].trim();
+  // Only a value a normalizer emits: a description opening "Work model: three days…" is prose.
+  return /^Work model:[ \t]*(remote|hybrid|on[-_ ]?site|in[-_ ]?office)[ \t]*$/im.exec(header)?.[1];
 }
 
 /**
@@ -238,16 +239,16 @@ Options:
     // model of a role the JSON-LD flags remote.
     let kept = '';
     try { kept = fs.readFileSync(outFile, 'utf-8'); } catch { /* no kept text */ }
-    // The first source whose place the kept text does not already show, preferring the one
-    // that spells out the others (a street address over its city).
+    // Of the sources whose place the kept text does not already show, prefer the one that
+    // spells out the others (a street address over its city), then the one with most places.
     const place = (line) => line.slice('Location: '.length);
     const has = (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
     // A "+N more" tail never matches, so a capped line is kept: the page cannot show it all.
     const shown = (line) => place(line).split('; ').every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
-    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
+    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? [...eligible].sort((a, b) => place(b).split('; ').length - place(a).split('; ').length)[0];
     const stated = chain.workModel && `Work model: ${chain.workModel}`;
-    const workLine = stated && !has(stated) ? stated : undefined;
+    const workLine = stated && !kept.toLowerCase().includes(stated.toLowerCase()) ? stated : undefined;
     const header = [locationLine, workLine].filter(Boolean).join('\n');
     if (kept.trim() && header) {
       const text = `${header}\n\n${kept}`;
@@ -274,8 +275,8 @@ Options:
     process.exit(1);
   }
 
-  // An embedded result can win over a thin JSON-LD posting that alone says the role is
-  // remote: keep the flag. JSON-LD and ATS API results already state their own.
+  // An API or embedded result can win over a thin JSON-LD posting that alone says the role
+  // is remote: keep the flag, unless the API result states a work model itself.
   const addWorkModel = chain.workModel && found.method !== 'ld+json' && !apiStatedWorkModel(found);
   const jd = addWorkModel ? `Work model: ${chain.workModel}\n\n${found.text}` : found.text;
   const words = wordCount(jd);

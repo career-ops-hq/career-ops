@@ -93,6 +93,27 @@ check('added places and the remote flag do not lift a stub over the rescue floor
 check('nor over the page reader floor',
   String(inspectPage(stubHtml, Date.now(), 'https://careers.example.com/jobs/1').found), 'null');
 
+check('entities and stray semicolons in an address stay readable',
+  header({ jobLocation: [at('1 King&#39;s Rd', 'Saint-&Eacute;tienne;'), at(';', 'Berlin')] }),
+  "# Engineer\n**Location:** 1 King's Rd, Saint-Étienne; Berlin");
+check('a city is listed once whatever its capitals',
+  header({ jobLocation: [at('', 'Berlin'), at('', 'BERLIN')] }),
+  '# Engineer\n**Location:** Berlin');
+check('two copies that differ only in later places are one posting',
+  twice({ jobLocation: [place('Berlin', 'DE')] }, { jobLocation: [place('Berlin', 'DE'), place('Madrid', 'ES')] }),
+  '# Engineer\n**Location:** Berlin, DE; Madrid, ES\n\nBody.');
+const blankFirst = fromLdJson(`<script type="application/ld+json">${JSON.stringify({
+  '@type': 'JobPosting', description: 'word '.repeat(10), jobLocation: [{}, place('Berlin', 'DE')],
+})}</script>`);
+check('a blank first place adds nothing to the floor count', blankFirst.floorWords, 10);
+
+const prose3 = await rescueDecision('https://careers.example.com/jobs/1',
+  `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'JobPosting', title: 'Engineer', description: 'word '.repeat(30), jobLocationType: 'TELECOMMUTE',
+  })}</script>`,
+  { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => ({ text: 'Work model: three days in the office.', ats: 'x' }) });
+check('a work-model sentence opening an API text is not its work model', prose3.workModel, 'Remote');
+
 const bodyLine = await rescueDecision('https://careers.example.com/jobs/1',
   `<script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', description: 'Work model: Hybrid' })}</script>`,
   { minWords: 20, strippedWords: 0, thin: true, fetchJd: async () => null });
