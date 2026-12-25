@@ -98,3 +98,14 @@ test('a range with no currency still records base+bonus', () => {
   assert.equal(r.pay_type, 'base+bonus');
   assert.equal(payRecord(fields({ comp_currency: null }), { text: '100k-140k per year' }).pay_type, 'base');
 });
+
+test('a range beside an ISO code with no period stays unknown', async () => {
+  const { parseCompText } = await import('../lib/comp-fields.mjs');
+  for (const text of ['30-35 USD', 'USD 30 - 35', '30 to 35 EUR']) {
+    const parsed = parseCompText(text);
+    assert.deepEqual([parsed?.min, parsed?.max, parsed?.period, parsed?.periodUnstated], [30, 35, null, true], text);
+  }
+  // An ISO code elsewhere does not turn another range into pay.
+  const salary = parseCompText('Team of 10-15. USD 150,000 - 180,000');
+  assert.deepEqual([salary.min, salary.max, salary.period], [150000, 180000, 'year']);
+});

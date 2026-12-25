@@ -68,6 +68,18 @@ test('an index stamped by the previous release is rebuilt on the next query', as
   assert.equal(r[0].pay_min, 150000);
 });
 
+test('an index that stored an annual value for an unstated period is rebuilt', async () => {
+  const ws = workspace('unstated', { reports: { '001-acme.md': summary('"$30-$35"', 'comp_source: "jd_stated"\ncomp_min: 30\ncomp_max: 35\ncomp_currency: "USD"\ncomp_period: "hour"\ncomp_type: "base"\n') } });
+  assert.equal((await run(ws, 'sync')).code, 0);
+  const db = new DatabaseSync(ws.dbPath);
+  db.prepare("UPDATE meta SET value = '7' WHERE key = 'schema_version'").run();
+  db.exec('UPDATE applications SET salary_min = 62400, salary_max = 72800');
+  db.close();
+  const { rows: r, err } = await rows(ws);
+  assert.match(err, /index stale/);
+  assert.equal(r[0].salary_min, null);
+});
+
 test('an index stamped before the shared Machine Summary reader rereads a four-backtick report', async () => {
   // Schema 4 indexes were synced by a reader that skipped four-backtick
   // fences, so this report's pay was stored null.
