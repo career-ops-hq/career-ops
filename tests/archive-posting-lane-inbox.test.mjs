@@ -19,7 +19,7 @@ try {
     env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_PIPELINE: lane },
   });
   const out = `${run.stdout}${run.stderr}`;
-  if (out.includes('/lane') && !out.includes('/default')) pass('archive --pipeline reads the lane inbox');
+  if (run.status === 0 && run.stdout.includes('https://jobs.example.com/lane') && !out.includes('/default')) pass('archive --pipeline reads the lane inbox');
   else fail(`archive --pipeline read the wrong inbox: ${out.slice(0, 300)}`);
 } finally {
   rmSync(root, { recursive: true, force: true });
