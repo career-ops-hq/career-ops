@@ -1142,9 +1142,15 @@ async function cmdScan() {
       // CAREER_OPS_HTTP_TIMEOUT_MS timeout (10 s by default), the career-ops
       // User-Agent and the body cap. A bare fetch() waited up to undici's 300 s
       // on a board that stalled, and the boards are read one after another.
+      // The list without content=true, as providers/greenhouse.mjs fetchListing
+      // reads it: only titles, URLs and locations are used here, and the inline
+      // bodies push a large board past the body cap (2,600 jobs: 45.7 MB with
+      // them, 2.7 MB without). Same host, so the guard above still holds.
+      const boardUrl = new URL(c.api);
+      boardUrl.searchParams.delete('content');
       // redirect: 'error', as for every provider call: a board API has no reason
       // to redirect, and a followed 3xx is a hop nothing checked.
-      const r = await fetchResponse(c.api, { redirect: 'error' });
+      const r = await fetchResponse(boardUrl.href, { redirect: 'error' });
       const data = await r.json();
       const jobs = data.jobs ?? [];
       const matched = jobs.filter(j => titleMatches(j.title));
