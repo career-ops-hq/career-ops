@@ -18,6 +18,7 @@ import {
   healthLine,
   mergeBatchStates,
   rowScoreState,
+  runnerAlive,
   STALE_SCAN_HOURS,
 } from '../../src/lib/pipeline-health.mjs';
 
@@ -314,4 +315,14 @@ test('a processing row with no runner alive is not reported as scoring', () => {
   const batch = parseBatchState([HEADER, row(1, 'https://a.example/3', 'processing', '2026-11-17T01:00:00Z')].join('\n'));
   assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: false }).counts.unscored, 1);
   assert.equal(inboxScoreStates(['https://a.example/3'], batch, { runnerActive: true }).counts.scoring, 1);
+});
+
+test('a PID file left by a killed runner is not a live runner', () => {
+  const dead = () => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); };
+  const denied = () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); };
+  assert.equal(runnerAlive('123\n', () => true), true);
+  assert.equal(runnerAlive('123', dead), false);
+  assert.equal(runnerAlive('123', denied), true);
+  assert.equal(runnerAlive('', () => true), false);
+  assert.equal(runnerAlive('-1', () => true), false);
 });

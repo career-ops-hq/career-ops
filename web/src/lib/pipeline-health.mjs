@@ -234,6 +234,24 @@ function keepNewest(byUrl, key, row) {
 }
 
 /**
+ * Whether the process named in the runner's PID file is alive. EPERM means it
+ * exists and belongs to someone else.
+ *
+ * @param {string} pidText
+ * @param {(pid: number, signal: number) => unknown} [kill]
+ */
+export function runnerAlive(pidText, kill = process.kill.bind(process)) {
+  const pid = Number(String(pidText ?? "").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+/**
  * One map from the state files that exist, with the newest attempt per URL.
  *
  * @param {...(ReturnType<typeof parseBatchState> | null)} states

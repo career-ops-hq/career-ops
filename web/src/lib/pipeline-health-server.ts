@@ -12,6 +12,7 @@ import {
   mergeBatchStates,
   parseBatchState,
   parseScanRuns,
+  runnerAlive,
   summarizePortals,
 } from "@/lib/pipeline-health.mjs";
 
@@ -70,7 +71,13 @@ export function readPipelineHealth(pendingUrls: string[]): PipelineHealth {
   const codeBatch = path.join(resolveCodeRoot(process.cwd(), process.env), "batch");
   const stateFiles = [...new Set([path.resolve(root, "batch", "batch-state.tsv"), path.join(codeBatch, "batch-state.tsv")])];
   const batch = mergeBatchStates(...stateFiles.map((file) => cachedFileValue(file, "batch-state", parseBatchState)));
-  const runnerActive = fs.existsSync(path.join(codeBatch, "batch-runner.pid"));
+  let pidText = "";
+  try {
+    pidText = fs.readFileSync(path.join(codeBatch, "batch-runner.pid"), "utf8");
+  } catch {
+    // No PID file: no runner.
+  }
+  const runnerActive = runnerAlive(pidText);
   const boards = latest ? watchedBoards(root) : { names: null, broken: false };
   return {
     lastScan: runs ? lastScanRun(runs) : null,
