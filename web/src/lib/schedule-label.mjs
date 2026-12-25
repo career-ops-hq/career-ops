@@ -33,6 +33,16 @@ export function scanScopeLabel(scope) {
 }
 
 /**
+ * The full-board engine stores no scope and is always broad. A saved-company job
+ * stored before scopes existed stays company-only.
+ *
+ * @param {{ engine?: string, scope?: string }} job
+ */
+export function jobScopeLabel(job) {
+  return scanScopeLabel(job.engine === "portals" ? job.scope ?? "company-only" : "broad");
+}
+
+/**
  * @param {string | undefined} scope
  */
 export function scanScopeDetail(scope) {

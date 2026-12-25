@@ -7,6 +7,7 @@ import {
   scanEngineDetail,
   scanEngineLabel,
   scanScopeDetail,
+  jobScopeLabel,
   scanScopeLabel,
   scheduleCadenceLabel,
   scheduleWeekdaysLabel,
@@ -75,4 +76,10 @@ test("search scope reads as broad or saved companies only", () => {
   assert.match(scanScopeDetail("broad"), /search_queries/);
   assert.doesNotMatch(scanScopeDetail("broad"), /rank/);
   assert.doesNotMatch(scanScopeDetail("company-only"), /search_queries run/);
+});
+
+test("a full-board job reads as broad, and an unscoped saved-company job as saved companies only", () => {
+  assert.equal(jobScopeLabel({ engine: "full" }), "Broad search");
+  assert.equal(jobScopeLabel({ engine: "portals" }), "Saved companies only");
+  assert.equal(jobScopeLabel({ engine: "portals", scope: "broad" }), "Broad search");
 });
