@@ -83,7 +83,7 @@ function payInProfileCurrency(row, profile) {
   const home = profile.currency || 'USD';
   const rate = !cur ? null : cur === home ? 1 : (profile.fxRates?.[cur] ?? fxRate(cur, home));
   const conv = (n) => (n == null || rate == null ? null : Math.round(n * rate));
-  return { ...row, pay_usd_min: conv(row.pay_min), pay_usd_max: conv(row.pay_max), pay_usd_mid: conv(row.pay_mid) };
+  return { ...row, pay_usd_min: conv(row.pay_min), pay_usd_max: conv(row.pay_max), pay_usd_mid: row.pay_min == null || row.pay_max == null ? conv(row.pay_mid) : conv((row.pay_min + row.pay_max) / 2) };
 }
 
 /** Posted midpoint under the active profile's conversion; else the stored comp_mid. */

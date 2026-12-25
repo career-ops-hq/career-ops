@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { buildRow } from '../build-features.mjs';
 import { resolveRules, resolveWeights } from '../lib/scoring-profile.mjs';
 import { compVerdict } from '../shortlist.mjs';
-import { classifyComp, compTargetLine, scoreRow } from '../rescore.mjs';
+import { classifyComp, compMidpoint, compTargetLine, scoreRow } from '../rescore.mjs';
 import { describeSpawn, exitedNonZero } from './helpers/describe-spawn.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -427,4 +427,9 @@ test('scoreRow: reasons sort by their delta, not by a number inside the label', 
   const weights = resolveWeights({ company_type: { 'web3.0': 0.1 }, preferred_employer: 0.5 });
   const { reasons } = scoreRow(row, weights, rules);
   assert.ok(reasons.indexOf('preferred employer +0.5') < reasons.indexOf('web3.0 +0.1'), reasons.join('; '));
+});
+
+test('the converted midpoint comes from the converted bounds', () => {
+  const row = { pay_source: 'posted range in the JD', pay_currency: 'USD', pay_min: 80000, pay_max: 80001, pay_mid: 80001 };
+  assert.equal(compMidpoint(row, { currency: 'KRW', fxRates: { USD: 1400 } }), 112000700);
 });
