@@ -147,13 +147,25 @@ test("Today keeps what each follow-up card shows when the list loads again", {
     assert.equal(await dialog.count(), 0);
   });
 
-  await t.test("two rows with one number and company both go away", async (t) => {
-    const answer = { list: listOf([ALPHA, { ...ALPHA, role: "Analyst" }, BETA]) };
+  for (const [name, twin] of [["another role", { ...ALPHA, role: "Analyst" }], ["the same role", { ...ALPHA }]]) {
+    await t.test(`two rows with one number and company and ${name} both go away`, async (t) => {
+      const answer = { list: listOf([ALPHA, twin, BETA]) };
+      const today = await openToday(t, answer);
+      answer.list = listOf([BETA]);
+      await today.reload(jobEnds(today));
+      await today.card("Fixture Beta").waitFor();
+      assert.equal(await today.card("Fixture Alpha").count(), 0);
+    });
+  }
+
+  await t.test("a failed save still shows after the role was edited in the tracker", async (t) => {
+    const answer = { list: listOf([ALPHA, BETA]), failing: [11] };
     const today = await openToday(t, answer);
-    answer.list = listOf([BETA]);
+    await failAlpha(today);
+    answer.list = listOf([{ ...ALPHA, role: "Senior Engineer" }, BETA]);
     await today.reload(jobEnds(today));
-    await today.card("Fixture Beta").waitFor();
-    assert.equal(await today.card("Fixture Alpha").count(), 0);
+    await today.card("Fixture Alpha").getByText("Senior Engineer").waitFor();
+    assert.equal(await today.button("Fixture Alpha", RETRY).count(), 1);
   });
 
   await t.test("logging the last one that is due leaves only Upcoming", async (t) => {

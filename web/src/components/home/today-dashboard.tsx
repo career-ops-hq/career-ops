@@ -207,6 +207,10 @@ export function TodayDashboard({
     () => selectDueFollowups(followups, Math.max(followups.length, 1)),
     [followups],
   );
+  // Cards outlive a reload, so each needs a key of its own even when the tracker
+  // repeats a row: its number and company, and which one of those rows it is.
+  const followupKey = (f: FollowUp, i: number) =>
+    `${f.num}-${f.company}-${dueFollowups.slice(0, i).filter((other) => other.num === f.num && other.company === f.company).length}`;
   const queueLead = orderTodayQueue([
     { kind: "follow-up", due: true, count: shown.overdue },
     { kind: "match", due: false, count: shown.newThisWeek },
@@ -292,11 +296,11 @@ export function TodayDashboard({
       {dueFollowups.length > 0 && (
         <Section icon={Bell} title={t("Follow-ups due")} hint={t("Keep your applications alive — a nudge beats silence")} hidden={followupsLoading || followupsError}>
           <div className="grid gap-2.5">
-            {dueFollowups.map((f) => (
+            {dueFollowups.map((f, i) => (
               // Refetch (not a local decrement) so the parent's followups/upcoming
               // stay in sync with the server. Logging the LAST due item must flip this
               // section over to "Upcoming" instead of leaving it empty.
-              <FollowUpCard key={`${f.num}-${f.company}-${f.role}`} followup={f} onLogged={refetch} />
+              <FollowUpCard key={followupKey(f, i)} followup={f} onLogged={refetch} />
             ))}
           </div>
           {followupRest.hidden > 0 && (
