@@ -1,0 +1,79 @@
+// --md-out writes a dated digest for a completed sweep with no matches too, so a
+// scheduled report is not silently missing. It never replaces a digest already
+// written that day, and a dry run or a stopped sweep writes none.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { describeSpawn } from './helpers/describe-spawn.mjs';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+function withSweep(run, { boards = 1, fail = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
+  try {
+    writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
+    const cache = join(dir, 'data', 'cache', 'ats-companies');
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, 'greenhouse.json'),
+      JSON.stringify(Array.from({ length: boards }, (_, i) => `fictional-employer-${i}`)));
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload, `
+import provider from ${JSON.stringify(pathToFileURL(join(ROOT, 'providers', 'greenhouse.mjs')).href)};
+provider.fetchListing = undefined;
+provider.fetch = async () => {
+  if (!${fail}) return [];
+  const err = new TypeError('fetch failed');
+  err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
+  throw err;
+};
+globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+`);
+    const out = join(dir, 'digests');
+    const sweep = (extra = []) => {
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(ROOT, 'scan-ats-full.mjs'),
+        '--ats', 'greenhouse', '--md-out', out, '--json', ...extra], {
+        cwd: dir, encoding: 'utf8', timeout: 120000,
+        env: { ...process.env, CAREER_OPS_ROOT: dir, CAREER_OPS_DATA_DIR: '', CAREER_OPS_DNS_LOOKUPS_PER_MIN: '0', CAREER_OPS_HOST_PACING: '0' },
+      });
+      assert.equal(result.status, 0, describeSpawn(result));
+      return JSON.parse(result.stdout);
+    };
+    run({ sweep, out });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('a completed sweep with no matches writes an empty dated digest', () => {
+  withSweep(({ sweep, out }) => {
+    const summary = sweep();
+    assert.match(readFileSync(join(out, `${summary.date}.md`), 'utf8'), /^> 0 jobs \|/m);
+  });
+});
+
+test('an empty sweep keeps the digest already written that day', () => {
+  withSweep(({ sweep, out }) => {
+    const { date } = sweep();
+    const file = join(out, `${date}.md`);
+    mkdirSync(out, { recursive: true });
+    writeFileSync(file, 'earlier matches\n');
+    sweep();
+    assert.equal(readFileSync(file, 'utf8'), 'earlier matches\n');
+  });
+});
+
+test('a dry run writes no digest', () => {
+  withSweep(({ sweep, out }) => {
+    sweep(['--dry-run']);
+    assert.equal(existsSync(out), false);
+  });
+});
+
+test('a stopped sweep with no matches writes no digest', () => {
+  withSweep(({ sweep, out }) => {
+    assert.equal(sweep().stoppedByOutage, true);
+    assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
+  }, { boards: 120, fail: true });
+});
