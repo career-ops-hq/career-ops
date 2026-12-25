@@ -79,7 +79,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { parseActiveInterviews, findColumn } from './process-quality.mjs';
 import {
   parseFollowups, parseNextOverrides, resolveNextOverride, parseClearedDirectives, isRetired,
-  parseAppliedDate, isRealCalendarDate,
+  parseRedirects, resolveRedirect, carryFollowupDirectives, parseAppliedDate, isRealCalendarDate,
 } from './followup-cadence.mjs';
 import { parseStatusLog, foldObservations } from './funnel-velocity.mjs';
 import { statusLogPath } from './lib/status-hooks.mjs';
@@ -203,14 +203,14 @@ function loadTimelines(logContent, states) {
  * @param {number} ctx.days
  * @param {object[]} ctx.states - loadCanonicalStates() output
  * @param {string[]} [ctx.interviewCompanies]
- * @param {{entries: object[], pins: Map, cleared: Map}} [ctx.followups]
+ * @param {{entries: object[], pins: Map, cleared: Map, redirects?: Map}} [ctx.followups]
  * @param {Map<number, object[]>} [ctx.timelines] - folded status-log
  * @returns {{appliedRows: number, candidates: object[], skipped: object[], recent: number, undated: number}}
  */
 export function classifyRows(trackerMd, ctx) {
   const { today, days, states } = ctx;
   const interviewNames = ctx.interviewCompanies ?? [];
-  const followups = ctx.followups ?? { entries: [], pins: new Map(), cleared: new Map() };
+  const raw = ctx.followups ?? { entries: [], pins: new Map(), cleared: new Map() };
   const timelines = ctx.timelines ?? new Map();
   const cutoff = isoMinusDays(today, days);
 
@@ -225,6 +225,14 @@ export function classifyRows(trackerMd, ctx) {
   }
   const numCounts = new Map();
   for (const r of rows) numCounts.set(r.num, (numCounts.get(r.num) ?? 0) + 1);
+
+  // A reused number still owns its history, even when its row is no longer Applied.
+  const homeOf = (n) => resolveRedirect(n, raw.redirects, numCounts);
+  const followups = raw.redirects?.size ? {
+    entries: raw.entries.map(e => ({ ...e, appNum: homeOf(e.appNum) })),
+    pins: carryFollowupDirectives(raw.pins, homeOf),
+    cleared: carryFollowupDirectives(raw.cleared, homeOf),
+  } : raw;
 
   const out = { appliedRows: 0, candidates: [], skipped: [], recent: 0, undated: 0, colmap, lines };
   for (const row of rows) {
@@ -383,6 +391,7 @@ function loadContext({ dataRoot, trackerPath, today, days, states }) {
       entries: parseFollowups(followupsMd),
       pins: parseNextOverrides(followupsMd),
       cleared: parseClearedDirectives(followupsMd),
+      redirects: parseRedirects(followupsMd),
     },
     timelines: loadTimelines(readIfExists(statusLogPath(trackerPath)), states),
   };
