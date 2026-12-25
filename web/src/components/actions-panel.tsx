@@ -6,7 +6,7 @@ import { Archive, ListChecks, FileCheck2, Zap } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { usePipeline } from "@/components/pipeline/pipeline-provider";
 import { CostBadge } from "@/components/cost/cost-badge";
-import { dispatch, type ActionCtx } from "@/app/actions/registry";
+import { dispatch, type ActionCtx, type DoneInfo } from "@/app/actions/registry";
 
 // The self-serve "Actions" panel. Every button dispatches through the SAME
 // registry the assistant uses (single source of truth), so the human UI and the
