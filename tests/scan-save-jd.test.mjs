@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MIN_SCAN_JD_CHARS, saveScanJds, saveScanJdsLocked } from '../scan.mjs';
+import { MIN_SCAN_JD_CHARS, captureLockPath, saveScanJds, saveScanJdsLocked } from '../scan.mjs';
 import { withPipelineLock } from '../pipeline-lock.mjs';
 import { findCaptureForUrl } from '../jd-capture.mjs';
 
@@ -108,4 +108,8 @@ test('a capture another writer makes under the pipeline lock is kept', async (t)
   });
   assert.deepEqual(await pending, { saved: 0, kept: 1, failed: 0 });
   assert.equal(readFileSync(join(jdsDir, name), 'utf8'), fuller);
+});
+
+test('captures lock data/pipeline.md whatever lane inbox the scan writes', () => {
+  assert.equal(captureLockPath(join('data-root')), join('data-root', 'data', 'pipeline.md'));
 });
