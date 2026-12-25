@@ -3320,8 +3320,14 @@ main() {
       [[ -f "$record" ]] && status_files+=("$record")
     done
     for run_id in "${pending_ids[@]}"; do
-      if awk -F'\t' -v id="$run_id" -v since="$BATCH_STARTED_AT" \
-        '$1 == id && $3 == "failed" && $5 >= since { found = 1 } END { exit !found }' "${status_files[@]}"; then
+      # A row this run left "processing", with no record of how it ended, is
+      # one whose final status neither write could keep.
+      if awk -F'\t' -v id="$run_id" -v since="$BATCH_STARTED_AT" -v state="$STATE_FILE" \
+        '$1 != id { next }
+         $3 == "failed" && $5 >= since { failed = 1 }
+         FILENAME == state { if ($3 == "processing" && $4 >= since) unfinished = 1; next }
+         { recorded = 1 }
+         END { exit !(failed || (unfinished && !recorded)) }' "${status_files[@]}"; then
         failed_now=$((failed_now + 1))
       fi
     done
