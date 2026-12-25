@@ -143,9 +143,11 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
   assert.equal(blockD('$250K up to $300K').comp_max, 300000);
   for (const join of ['up to', '-']) assert.equal(blockD(`$250K ${join} $401k with 5% employer match`).comp_max ?? null, null, join);
   // The period of the pay can stand behind the plan. How often it is paid is no period.
-  for (const pay of ['$5,000 - $6,000 (with match) per month', '$5,000 - $6,000 (with 5% employer match) per month', '$5,000 up to $6,000 per month']) {
+  for (const pay of ['$5,000 - $6,000 (with match) per month', '$5,000 - $6,000 (with 5% employer match) per month', '$5,000 up to $6,000 per month',
+    '$5,000 up to $6,000 (with 5% employer match) a month', '$5,000 - $6,000 with 5% match a month, paid weekly']) {
     assert.deepEqual([blockD(pay).comp_min, blockD(pay).comp_max], [60000, 72000], pay);
   }
+  assert.equal(blockD('$50 - $60 (with 5% match) an hour').comp_period, 'hour');
   assert.equal(blockD('$120,000 - $150,000 (5% match), paid monthly').comp_max, 150000);
   // The currency in front of the range is kept.
   for (const pay of ['CAD 120K up to 150K per year', 'CAD 120K - 150K per year', 'CAD 120,000 - 150,000 per year']) {
