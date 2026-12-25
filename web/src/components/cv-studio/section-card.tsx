@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Eye, EyeOff, Loader2, Pencil, Plus, Sparkles, Trian
 import { readSavedCliId } from "@/lib/saved-cli";
 import { cn } from "@/lib/cn";
 import { arrange } from "@/lib/cv-studio/html-blocks.mjs";
+import { proposalWarningText } from "@/lib/cv-studio/rewrite.mjs";
 import { bulletShown, restoredId, wordDiff, type StudioAction, type StudioBullet, type StudioEdits, type StudioItem, type StudioSection } from "@/lib/cv-studio/studio.mjs";
 
 type Dispatch = (a: StudioAction) => void;
@@ -287,7 +288,7 @@ function RewritePanel({ n, bullet, current, onUse }: { n: string; bullet: Studio
           <p className="leading-relaxed text-foreground" aria-label="Suggested rewrite">
             <Diff before={current} after={proposal.text} />
           </p>
-          {proposal.warning && <p role="status" className="mt-1.5 text-xs text-amber-800 dark:text-amber-300">{proposal.warning}. It could read or change files while drafting this.</p>}
+          {proposal.warning && <p role="status" className="mt-1.5 text-xs text-amber-800 dark:text-amber-300">{proposalWarningText(proposal.warning)}</p>}
           <div className="mt-1.5 flex gap-2">
             <button onClick={() => onUse(proposal.text, proposal.keywords)} className="rounded-full bg-brand px-3 py-0.5 text-xs font-medium text-brand-foreground">Accept</button>
             <button onClick={() => setProposal({ kind: "idle" })} className="rounded-full px-3 py-0.5 text-xs text-muted hover:text-foreground">Reject</button>

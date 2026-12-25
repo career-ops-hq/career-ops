@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { readJsonObject } from "@/lib/json-body";
 import { keywordsInText, loadStudio, missingDataFolderMessage, unsupportedRewriteClaims } from "@/lib/cv-studio/server";
 import { runRewrite } from "@/lib/cv-studio/rewrite-run";
-import { buildRewritePrompt, MAX_INSTRUCTION, parseRewrite } from "@/lib/cv-studio/rewrite.mjs";
+import { buildRewritePrompt, MAX_INSTRUCTION, parseRewrite, rewriteWarning } from "@/lib/cv-studio/rewrite.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,6 +44,6 @@ export async function POST(req: Request, { params }: RouteContext) {
   if (!text) return NextResponse.json({ error: MESSAGES["no-answer"] }, { status: 422 });
   const check = await unsupportedRewriteClaims(text, [bullet.base, bullet.tailored].filter((t) => t !== null).join("\n"));
   if (check.claims.length) return NextResponse.json({ error: `${MESSAGES.unsupported} ${check.claims.join(", ")}.`, claims: check.claims }, { status: 422 });
-  const warning = [run.warning, check.warning].filter((item) => item).join(" ") || null;
+  const warning = rewriteWarning(run.warning, check.warning);
   return NextResponse.json({ text, keywords: (await keywordsInText(n, text)) ?? [], warning });
 }
