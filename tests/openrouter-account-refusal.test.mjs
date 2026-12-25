@@ -111,14 +111,17 @@ for (const [name, answer] of Object.entries(ACCOUNT)) {
 
 test('a pinned model reports the account the same way', async () => {
   await withRunner(async ({ answers, call }) => {
-    answers['acme/paid'] = [ACCOUNT['the credit is gone'], [401, null], TOO_BIG];
+    answers['acme/paid'] = [ACCOUNT['the credit is gone'], [401, null], TOO_BIG, [402, null], [402, '']];
     assert.equal((await call()).name, 'AccountRefusedError');
-    // The status says enough when the body breaks off.
+    // A 401 says enough when the body breaks off.
     const lost = await call();
     assert.equal(lost.name, 'AccountRefusedError', String(lost));
     assert.match(lost.message, /\(HTTP 401\)$/);
     // One request that costs more than the balance allows says nothing about the next, smaller one.
     assert.equal((await call()).name, 'Error');
+    // The body of a 402 says which of the two it is. Lost, the next posting is still tried; empty, it names no exception.
+    assert.equal((await call()).name, 'Error');
+    assert.equal((await call()).name, 'AccountRefusedError');
   }, { pinned: 'acme/paid' });
 });
 
@@ -145,6 +148,14 @@ test('the limit on all free models is not counted against a model, a provider\'s
     Object.assign(answers, { [MODELS[1]]: Array(3).fill(PER_MINUTE), [MODELS[2]]: Array(3).fill(PER_MINUTE) });
     for (let i = 0; i < 3; i++) await call();
     assert.deepEqual(saved(), [MODELS[0]]);
+  });
+  // A 429 whose body breaks off can be that shared limit as well.
+  await withRunner(async ({ asked, answers, call, saved }) => {
+    answers[MODELS[0]] = Array(4).fill([429, null]);
+    Object.assign(answers, { [MODELS[1]]: Array(4).fill(PER_MINUTE), [MODELS[2]]: Array(4).fill(PER_MINUTE) });
+    for (let i = 0; i < 4; i++) await call();
+    assert.equal(asked.filter((model) => model === MODELS[0]).length, 4);
+    assert.deepEqual(saved(), []);
   });
   // Three in a row: a declined posting or a timeout in between starts the count again.
   for (const between of [DECLINED.moderation, TIMEOUT]) {

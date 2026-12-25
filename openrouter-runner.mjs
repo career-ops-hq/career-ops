@@ -210,15 +210,18 @@ export function refusalScope(status, bodyText) {
 /** The error for a request that OpenRouter answered with an HTTP error status. */
 async function requestError(resp) {
   const { status } = resp;
-  // The status is known when the body breaks off, and it can be enough to end the run.
+  let lost = false;
   const bodyText = await resp.text().catch((e) => {
     if (e.name === 'AbortError') throw e;
+    lost = true;
     return '';
   });
   if (isDailyQuotaExhausted(status, bodyText)) {
     return new QuotaExhaustedError(`OpenRouter daily free-tier quota exhausted (${redactKey(bodyText).slice(0, 120)})`);
   }
-  const scope = refusalScope(status, bodyText);
+  // When the body breaks off, only a 401 says enough by its status. Whether a 402 or a 429 is about the
+  // account, the model or this one request stands in the body, and the next answer can tell.
+  const scope = lost && status !== 401 ? 'request' : refusalScope(status, bodyText);
   if (scope !== 'account') return Object.assign(new Error(`HTTP ${status}: ${redactKey(bodyText).slice(0, 120)}`), { scope });
   // OpenRouter's own sentence names the limit and when it resets.
   const reason = redactKey(String(errorIn(bodyText)?.message || bodyText)).slice(0, 240);
