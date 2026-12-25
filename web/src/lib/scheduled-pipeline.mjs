@@ -91,6 +91,9 @@ export function postScanSteps(job, codeRoot, root) {
     steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true, jobPortals: true, countOffers: true });
   }
   if (!pipeline) return steps;
+  // reconcile-pipeline.mjs writes only inside the checkout or the data root. A
+  // lane elsewhere is still scanned and scored; it is just not tidied.
+  const reconcilable = !lane || [codeRoot, root].filter(Boolean).some((dir) => isInside(dir, path.resolve(codeRoot, lane)));
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
@@ -120,7 +123,8 @@ export function postScanSteps(job, codeRoot, root) {
   }
   if (pipeline.refresh) {
     // The last three rebuild the ranked list and arrive with #9029; until then only the first runs.
-    for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
+    const scripts = ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript);
+    for (const script of scripts.filter((name) => reconcilable || name !== "reconcile-pipeline.mjs")) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       const source = script === "reconcile-pipeline.mjs" ? inbox : [];
       steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
@@ -128,6 +132,21 @@ export function postScanSteps(job, codeRoot, root) {
   }
   return steps;
 }
+
+function isInside(dir, file) {
+  const real = (target) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return target;
+    }
+  };
+  const relative = path.relative(real(dir), real(file));
+  return !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+// Mirrors MAX_ATTEMPTS in scripts/scheduled-jobs-runner.mjs.
+const SCAN_ATTEMPTS = 3;
 
 /**
  * How long a "Run now" request lets the runner work: the scan budget, plus the
@@ -138,7 +157,12 @@ export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process
   const steps = postScanSteps(job, codeRoot, root);
   // A step that takes the lock again can wait for it a second time.
   const relockMs = steps.some((step) => step.relock) ? lockMs : 0;
-  return scanBudgetMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS;
+  // The job's or the environment's scan limit may exceed the route's budget, and
+  // a failed scan is tried three times, each with that limit.
+  const set = [job.scanTimeoutMinutes, env.CAREER_OPS_SCHEDULED_SCAN_TIMEOUT_MINUTES].map(Number).find((n) => n > 0);
+  const scanMs = Math.max(scanBudgetMs, set ? (Math.min(600, Math.max(5, Math.round(set))) * SCAN_ATTEMPTS + 1) * 60_000 : 0);
+  // Node fires a timer past 2^31-1 ms at once.
+  return Math.min(2_147_483_647, scanMs + lockMs + relockMs + steps.length * STEP_TIMEOUT_MS);
 }
 
 function lockWaitSeconds(env) {
