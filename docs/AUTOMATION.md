@@ -138,6 +138,10 @@ It supports multiple saved cadences. Install the 15-minute queue worker from the
 repository root, as your own user and never as root. The worker checks for due
 jobs every 15 minutes and runs at most one queued scan per check.
 
+A saved-company scan whose `portals.yml` lists `dayforce_boards` also runs
+`scan-dayforce.mjs` once the scan ends, because `scan.mjs` has no Dayforce
+provider. A failed Dayforce read is reported on the run and does not fail it.
+
 #### Linux — cron
 
 ```sh

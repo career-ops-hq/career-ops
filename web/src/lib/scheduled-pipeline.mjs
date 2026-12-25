@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { loadYaml } from "./core/yaml-document.mjs";
 
 // The optional steps a scheduled job runs after its scan succeeds, in the
 // order a cron or systemd pipeline ran them before this existed: find reposts,
@@ -32,6 +33,7 @@ export function cleanPipeline(raw, base, options = {}) {
     liveness: flag("liveness"),
     archivePostings: flag("archivePostings"),
     refresh: flag("refresh"),
+    commute: flag("commute"),
   };
   if (raw.score !== undefined && raw.score !== null) {
     const score = raw.score;
@@ -80,6 +82,31 @@ export function pipelineScanArgs(job) {
   return pipeline.verify ? ["--verify"] : [];
 }
 
+/** @param {string} root the user's data root */
+function hasDayforceBoards(root) {
+  try {
+    const config = loadYaml(fs.readFileSync(path.join(root, "portals.yml"), "utf8"));
+    return Array.isArray(config?.dayforce_boards) && config.dayforce_boards.length > 0;
+  } catch (error) {
+    // A file that cannot be read or parsed keeps the step, so the run names it.
+    return error?.code !== "ENOENT";
+  }
+}
+
+// One plugin call fills about ten rows inside the plugin's hook time limit and
+// says "run again" while rows remain, so the step repeats it within a cap.
+const COMMUTE_MAX_PASSES = 30;
+
+function commutePluginEnabled(dataRoot) {
+  if (!dataRoot) return false;
+  try {
+    const config = loadYaml(fs.readFileSync(path.join(dataRoot, "config", "plugins.yml"), "utf8"));
+    return config?.plugins?.commute?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The lane inbox scan.mjs writes: the environment's, else the one in the
  * data-root .env, which scan.mjs loads and this process does not.
@@ -103,21 +130,37 @@ export function laneInbox(root, env = process.env) {
  *
  * @param {object} job
  * @param {string} codeRoot
- * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean }[]}
+ * @param {string} [root] the user's data root; a saved-company scan reads the Dayforce boards its portals.yml lists
+ * @returns {{ name: string, command: string, args: string[], optional: boolean, scanLock: boolean, repeat?: { whileOutput: string, maxPasses: number } }[]}
  */
-export function postScanSteps(job, codeRoot, lane = process.env.CAREER_OPS_PIPELINE?.trim()) {
+export function postScanSteps(job, codeRoot, root) {
   const pipeline = job.pipeline;
-  if (!pipeline) return [];
   const node = process.execPath;
   const hasScript = (script) => fs.existsSync(path.join(codeRoot, script));
   const steps = [];
   // The scan writes to a lane inbox when this is set; the later steps must read it.
+  const lane = laneInbox(root);
   const inbox = lane ? ["--pipeline", lane] : [];
+  // scan.mjs has no Dayforce provider, so scan-dayforce.mjs reads those boards.
+  if (job.engine === "portals" && root && hasDayforceBoards(root)) {
+    steps.push({ name: "dayforce", command: node, args: ["scan-dayforce.mjs"], optional: true, scanLock: true, jobPortals: true, countOffers: true });
+  }
+  if (!pipeline) return steps;
   if (pipeline.detectReposts !== false) {
     steps.push({ name: "reposts", command: node, args: ["detect-reposts.mjs", "--window", "30", "--min-span", "14", "--summary"], optional: true, scanLock: false });
   }
   if (pipeline.liveness) {
     steps.push({ name: "liveness", command: node, args: ["check-liveness.mjs", "--tracker", "--pipeline", "--discard-expired", "--apply", "--uncertain-ok", "--expired-ok"], optional: true, scanLock: true });
+  }
+  if (pipeline.commute && commutePluginEnabled(root)) {
+    steps.push({
+      name: "commute",
+      command: node,
+      args: ["plugins.mjs", "run", "commute", "ingest"],
+      optional: true,
+      scanLock: false,
+      repeat: { whileOutput: "run again", maxPasses: COMMUTE_MAX_PASSES },
+    });
   }
   if (pipeline.score) {
     const { model, limit, livenessGate, resumePaused } = pipeline.score;

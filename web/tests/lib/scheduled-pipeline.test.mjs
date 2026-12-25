@@ -19,7 +19,7 @@ import {
   STEP_TIMEOUT_MS,
 } from "../../src/lib/scheduled-pipeline.mjs";
 import * as yaml from "js-yaml";
-import { buildScanCommand, executeJob, migrateScanScope } from "../../scripts/scheduled-jobs-runner.mjs";
+import { buildScanCommand, executeJob, migrateScanScope, removeOverlay } from "../../scripts/scheduled-jobs-runner.mjs";
 
 const JOB_ID = "3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c";
 
@@ -30,7 +30,7 @@ function tempRoot(prefix) {
 }
 
 test("pipeline input keeps the stored steps when omitted and clears them on null", () => {
-  const base = { verify: true, detectReposts: false, liveness: false, archivePostings: false, refresh: false };
+  const base = { verify: true, detectReposts: false, liveness: false, archivePostings: false, refresh: false, commute: false };
   assert.equal(cleanPipeline(undefined, base), base);
   assert.equal(cleanPipeline(null, base), undefined);
   assert.throws(() => cleanPipeline([], base), /Invalid pipeline steps/);
@@ -41,6 +41,7 @@ test("pipeline input keeps the stored steps when omitted and clears them on null
     liveness: false,
     archivePostings: false,
     refresh: false,
+    commute: false,
     score: { model: "claude-haiku-5-5", limit: 500, livenessGate: true, resumePaused: false },
   });
   assert.equal(cleanPipeline({ score: {} }).score.limit, 20);
@@ -391,6 +392,142 @@ test("a retired searchQueries switch is not stored and cannot widen a company-on
   }
 });
 
+test("a saved-company scan also reads the Dayforce boards portals.yml lists", () => {
+  const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-dayforce-code-"));
+  const withBoards = tempRoot("career-ops-dayforce-boards-");
+  const withoutBoards = tempRoot("career-ops-dayforce-none-");
+  try {
+    fs.appendFileSync(path.join(withBoards, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    fs.appendFileSync(path.join(withoutBoards, "portals.yml"), "dayforce_boards: []\n", "utf8");
+    const pipeline = cleanPipeline({ detectReposts: true });
+    const names = (job, root) => postScanSteps(job, codeRoot, root).map((step) => step.name);
+
+    assert.deepEqual(names({ engine: "portals" }, withBoards), ["dayforce"]);
+    assert.deepEqual(names({ engine: "portals", pipeline }, withBoards), ["dayforce", "reposts"]);
+    const [step] = postScanSteps({ engine: "portals" }, codeRoot, withBoards);
+    assert.deepEqual(step.args, ["scan-dayforce.mjs"]);
+    assert.equal(step.optional, true);
+    assert.equal(step.scanLock, true);
+
+    assert.deepEqual(names({ engine: "portals", pipeline }, withoutBoards), ["reposts"]);
+    assert.deepEqual(names({ engine: "full", pipeline }, withBoards), ["reposts"]);
+    assert.deepEqual(names({ engine: "portals" }), []);
+    assert.deepEqual(names({ engine: "portals" }, path.join(withBoards, "missing")), []);
+  } finally {
+    for (const dir of [codeRoot, withBoards, withoutBoards]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed Dayforce read does not fail the scheduled run", () => {
+  const temp = tempRoot("career-ops-dayforce-run-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: {}, timezone: "UTC" };
+    const calls = [];
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        calls.push(args[0]);
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        return { status: args[0] === "scan-dayforce.mjs" ? 2 : 0 };
+      },
+    });
+    assert.deepEqual(calls, ["scan.mjs", "scan-dayforce.mjs"]);
+    assert.equal(result.state, "success");
+    assert.match(result.message, /Follow-up step failed: dayforce\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+function commuteRoot(enabled) {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-pipeline-commute-"));
+  fs.mkdirSync(path.join(dataRoot, "config"));
+  fs.writeFileSync(path.join(dataRoot, "config", "plugins.yml"), `plugins:\n  commute:\n    enabled: ${enabled}\n`, "utf8");
+  return dataRoot;
+}
+
+test("the commute step runs only when the job asks for it and the commute plugin is enabled", () => {
+  const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-pipeline-code-"));
+  const on = commuteRoot(true);
+  const off = commuteRoot(false);
+  try {
+    assert.equal(cleanPipeline({}).commute, false);
+    assert.equal(cleanPipeline({ commute: true }).commute, true);
+    const pipeline = cleanPipeline({ commute: true, liveness: true, score: { limit: 5 } });
+    const steps = postScanSteps({ pipeline }, codeRoot, on);
+    assert.deepEqual(steps.map((step) => step.name), ["reposts", "liveness", "commute", "batch input", "scoring"]);
+    const commute = steps.find((step) => step.name === "commute");
+    assert.deepEqual(commute.args, ["plugins.mjs", "run", "commute", "ingest"]);
+    assert.equal(commute.optional, true);
+    assert.equal(commute.scanLock, false);
+    assert.ok(commute.repeat.maxPasses > 1);
+    assert.equal(postScanSteps({ pipeline }, codeRoot, off).some((step) => step.name === "commute"), false);
+    assert.equal(postScanSteps({ pipeline }, codeRoot, path.join(on, "missing")).some((step) => step.name === "commute"), false);
+    assert.equal(postScanSteps({ pipeline }, codeRoot).some((step) => step.name === "commute"), false);
+    assert.equal(postScanSteps({ pipeline: cleanPipeline({}) }, codeRoot, on).some((step) => step.name === "commute"), false);
+  } finally {
+    for (const dir of [codeRoot, on, off]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the commute step runs again while the plugin reports rows left, up to its pass cap", () => {
+  const temp = commuteRoot(true);
+  fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+  const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, commute: true }) };
+  const run = (commuteReply) => {
+    let passes = 0;
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args) => {
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        passes += 1;
+        return commuteReply(passes);
+      },
+    });
+    return { passes, result };
+  };
+  try {
+    const drained = run((pass) => ({ status: 0, stdout: pass < 3 ? "commute: 10 rows, left: run again\n" : "commute: 4 rows\n" }));
+    assert.equal(drained.passes, 3);
+    assert.equal(drained.result.state, "success");
+
+    const endless = run(() => ({ status: 0, stdout: "left: run again\n" }));
+    assert.equal(endless.passes, postScanSteps({ pipeline: job.pipeline }, ".", temp)[0].repeat.maxPasses);
+    assert.equal(endless.result.state, "success");
+
+    const broken = run((pass) => ({ status: pass === 2 ? 1 : 0, stdout: "left: run again\n" }));
+    assert.equal(broken.passes, 2);
+    assert.equal(broken.result.state, "success");
+    assert.match(broken.result.message, /Follow-up step failed: commute\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a commute job whose plugin is not enabled still scans and never runs the commute step", () => {
+  const temp = commuteRoot(false);
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "title_filter:\n  positive: [engineer]\nlocation_filter: {}\n", "utf8");
+    // searchQueries is a switch this repository no longer has: a job that still sends it must not keep it.
+    const pipeline = cleanPipeline({ detectReposts: false, commute: true, searchQueries: true });
+    assert.equal(Object.hasOwn(pipeline, "searchQueries"), false);
+    const calls = [];
+    const result = executeJob(temp, { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline }, {
+      env: {},
+      spawnFn: (_command, args) => {
+        calls.push(args);
+        return { status: 0, stdout: "New offers added: 0\n", stderr: "" };
+      },
+    });
+    assert.equal(result.state, "success");
+    assert.deepEqual(calls.map((args) => args[0]), ["scan.mjs"]);
+    assert.equal(calls.flat().includes("--search-queries"), false);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("batch input, refresh and archive follow the lane inbox", () => {
   const before = process.env.CAREER_OPS_PIPELINE;
   process.env.CAREER_OPS_PIPELINE = "data/lane.md";
@@ -420,6 +557,41 @@ test("Run now waits for the follow-up steps and the scan lock, not only the scan
   );
 });
 
+test("the Dayforce step reads the job's filters and its additions count as roles", () => {
+  const temp = tempRoot("career-ops-dayforce-overlay-");
+  try {
+    fs.appendFileSync(path.join(temp, "portals.yml"), "dayforce_boards:\n  - name: Example Health\n    tenant: examplehealth\n", "utf8");
+    const job = { id: JOB_ID, engine: "portals", scope: "company-only", filters: { positive: ["designer"] }, timezone: "UTC" };
+    let overlay;
+    let seen;
+    const result = executeJob(temp, job, {
+      env: {},
+      spawnFn: (command, args, options) => {
+        if (args[0] === "scan.mjs") return { status: 0, stdout: "New offers added: 1\n", stderr: "" };
+        overlay = options.env.CAREER_OPS_PORTALS;
+        seen = fs.readFileSync(overlay, "utf8");
+        return { status: 0, stdout: "New offers:         3\n" };
+      },
+    });
+    assert.match(seen, /designer/);
+    assert.equal(fs.existsSync(overlay), false);
+    assert.equal(result.rolesFound, 4);
+    assert.match(result.message, /Dayforce added 3 roles\./);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run names it", () => {
+  const temp = tempRoot("career-ops-dayforce-broken-");
+  try {
+    fs.writeFileSync(path.join(temp, "portals.yml"), "dayforce_boards: [\n", "utf8");
+    assert.deepEqual(postScanSteps({ engine: "portals" }, temp, temp).map((step) => step.name), ["dayforce"]);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("Run now waits for a scan limit longer than the route budget, within the timer range", () => {
   const codeRoot = fileURLToPath(new URL('../../..', import.meta.url));
   const base = 76 * 60_000;
@@ -436,6 +608,26 @@ test('the lane set in the data-root .env reaches the follow-up steps', () => {
     assert.equal(laneInbox(dir, { CAREER_OPS_PIPELINE: 'data/mine.md' }), 'data/mine.md');
     assert.equal(laneInbox(path.join(dir, 'none'), {}), '');
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed overlay removal is logged, not thrown", () => {
+  const rm = () => { throw Object.assign(new Error("EACCES: denied"), { code: "EACCES" }); };
+  assert.doesNotThrow(() => removeOverlay("data/tmp/x.yml", rm, () => {}));
+});
+
+test('follow-up steps use the lane set only in the data-root .env', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-steps-'));
+  const saved = process.env.CAREER_OPS_PIPELINE;
+  delete process.env.CAREER_OPS_PIPELINE;
+  try {
+    fs.writeFileSync(path.join(dir, '.env'), 'CAREER_OPS_PIPELINE=data/lane.md\n');
+    const codeRoot = fileURLToPath(new URL('../../..', import.meta.url));
+    const steps = postScanSteps({ engine: 'portals', pipeline: { archivePostings: true, refresh: true, detectReposts: false } }, codeRoot, dir);
+    assert.ok(steps.some((step) => step.args.join(' ').includes('--pipeline data/lane.md')));
+  } finally {
+    if (saved !== undefined) process.env.CAREER_OPS_PIPELINE = saved;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
