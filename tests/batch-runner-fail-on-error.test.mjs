@@ -3,7 +3,7 @@
 // runner exit 65 when an offer this run processed ended failed: a code of its own,
 // so a caller can tell it from a run that broke. Failures left over from earlier
 // runs do not count.
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, chmodSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -14,7 +14,7 @@ console.log('\nBatch: --fail-on-error');
 const runner = readFileSync(join(ROOT, 'batch/batch-runner.sh'), 'utf8').replace(/\r\n/g, '\n');
 const STATE_HEADER = 'id\turl\tstatus\tstarted_at\tcompleted_at\treport_num\tscore\terror\tretries';
 
-function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false }) {
+function run(args, { claudeExit, stateRows = [], breakStateWrites = false, breakRecovery = false, clockStepsBack = false, breakMarks = "", env: extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'career-batch-strict-'));
   try {
     const batchDir = join(dir, 'batch');
@@ -34,13 +34,18 @@ function run(args, { claudeExit, stateRows = [], breakStateWrites = false, break
     const marker = (breakStateWrites ? 'touch "$STUB_DIR/broken"\n' : '')
       + (claudeExit === 0 ? 'echo "**Score:** 4.0/5" > "$STUB_DIR/reports/042-acme-2026-01-01.md"\n' : '')
       + (clockStepsBack ? 'touch "$STUB_DIR/stepped"\n' : '')
+      + (breakMarks === 'unwritable' ? 'for d in "$TMPDIR"/batch-failed.*; do mkdir -p "$d/1" "$d/2"; done\n' : '')
+      + (breakMarks === 'removed' ? 'rm -rf "$TMPDIR"/batch-failed.*\n' : '')
+      + 'if [[ -n "${CAREER_OPS_SCAN_LOCK_FILE:-}" ]] && ! flock -n "$CAREER_OPS_SCAN_LOCK_FILE" true; then touch "$STUB_DIR/held"; fi\n'
       + (breakRecovery ? 'touch "$STUB_DIR/batch/batch-state-recovery.d"\n' : '');
     writeFileSync(join(dir, 'bin', 'claude'), `#!/usr/bin/env bash\necho "fixture worker"\n${marker}exit ${claudeExit}\n`, { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'mv'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/broken" && "${!#}" == */batch-state.tsv ]] && exit 1\nPATH="$REAL_PATH" exec mv "$@"\n', { mode: 0o755 });
     writeFileSync(join(dir, 'bin', 'date'), '#!/usr/bin/env bash\n[[ -f "$STUB_DIR/stepped" && "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" ]] && { echo 2000-01-01T00:00:00Z; exit 0; }\nPATH="$REAL_PATH" exec date "$@"\n', { mode: 0o755 });
-    const env = { ...process.env, STUB_DIR: dir, REAL_PATH: process.env.PATH, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` };
+    const env = { ...process.env, STUB_DIR: dir, REAL_PATH: process.env.PATH, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, TMPDIR: join(dir, 'tmp'), CAREER_OPS_SCAN_LOCK_FILE: '' };
+    mkdirSync(env.TMPDIR);
+    for (const [key, value] of Object.entries(extraEnv)) env[key] = value.replace('$DIR', dir);
     const res = spawnSync(getBash(), [copy, '--parallel', '1', ...args], { cwd: dir, encoding: 'utf8', timeout: 60000, env });
-    return { status: res.status, out: res.stdout + res.stderr };
+    return { status: res.status, out: res.stdout + res.stderr, lockHeld: existsSync(join(dir, 'held')), state: readFileSync(join(batchDir, 'batch-state.tsv'), 'utf8') };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -63,3 +68,29 @@ check('a failure held only in a recovery record counts', run(['--fail-on-error',
 check('a failure neither write could record counts', run(['--fail-on-error', '--limit', '1'], { claudeExit: 1, breakStateWrites: true, breakRecovery: true }), 65);
 check('a success held only in a recovery record does not count', run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, breakStateWrites: true }), 0);
 check('a failure still counts when the clock steps back mid-run', run(['--fail-on-error', '--limit', '1'], { claudeExit: 1, clockStepsBack: true }), 65);
+
+// Offers run in the parent shell with one worker and in subshells with two.
+for (const parallel of ['1', '2']) {
+  const args = ['--fail-on-error', '--parallel', parallel];
+  check(`a failed offer exits 65 on ${parallel} worker(s)`, run(args, { claudeExit: 1 }), 65);
+  for (const breakMarks of ['unwritable', 'removed']) {
+    for (const claudeExit of [0, 1]) {
+      const got = run(args, { claudeExit, breakMarks });
+      check(`a ${breakMarks} failure record is an error on ${parallel} worker(s), worker exit ${claudeExit}`, got, 1);
+    }
+  }
+}
+check('without --fail-on-error a broken failure record changes nothing', run([], { claudeExit: 1, breakMarks: 'unwritable' }), 0);
+
+if (spawnSync(getBash(), ['-c', 'command -v flock']).status === 0) {
+  // A directory cannot be opened as a lock file.
+  const env = { CAREER_OPS_SCAN_LOCK_FILE: '$DIR/data' };
+  const deferred = run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, env });
+  check('an offer deferred for the scan lock counts with --fail-on-error', deferred, 65);
+  if (/left as it was for the next run, no request sent/.test(deferred.out) && !/^1\t/m.test(deferred.state)) pass('a deferred offer gets no state row and no worker');
+  else fail(`a deferred offer was touched: ${JSON.stringify(deferred.state)}`);
+  check('a deferred offer leaves the exit code 0 without the flag', run(['--limit', '1'], { claudeExit: 0, env }), 0);
+  const scored = run(['--fail-on-error', '--limit', '1'], { claudeExit: 0, env: { CAREER_OPS_SCAN_LOCK_FILE: '$DIR/scan.lock' } });
+  if (scored.status === 0 && !scored.lockHeld) pass('the scan lock is released before the worker runs');
+  else fail(`lock held while scoring: status ${scored.status}, held ${scored.lockHeld}`);
+}
