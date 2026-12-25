@@ -91,7 +91,9 @@ function resolveInsideRepo(inputPath, fallbackPath, flag, roots = [CAREER_OPS]) 
     console.error(`Invalid ${flag}: expected a file, not a directory (${abs})`);
     process.exit(1);
   }
-  return abs;
+  // Write through a symlink: renaming over it would replace the link and leave
+  // its target stale, with the new file's default permissions.
+  return existsSync(abs) ? targetReal : abs;
 }
 
 const defaultPipeline = existsSync(join(CAREER_OPS, 'data/pipeline.md'))

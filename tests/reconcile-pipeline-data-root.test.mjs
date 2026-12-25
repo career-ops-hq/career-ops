@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -95,6 +95,18 @@ test('a lane inbox in the code checkout is reconciled, as the scan writes it the
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.doesNotMatch(readFileSync(lane, 'utf8'), /- \[ \]/);
   assert.equal(readFileSync(f.pipeline, 'utf8'), ORIGINAL);
+});
+
+test('a symlinked lane inbox is updated through the link and keeps its mode', { skip: process.platform === 'win32' }, t => {
+  const f = fixture(t);
+  if (!f) return;
+  const target = join(f.data, 'data', 'real-lane.md'); write(target, ORIGINAL); chmodSync(target, 0o600);
+  const lane = join(f.code, 'lane.md'); symlinkSync(target, lane);
+  const r = f.run('--pipeline', lane);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(lstatSync(lane).isSymbolicLink(), true);
+  assert.doesNotMatch(readFileSync(target, 'utf8'), /- \[ \]/);
+  assert.equal(statSync(target).mode & 0o777, 0o600);
 });
 
 test('state and pipeline overrides cannot escape the trusted roots', t => {
