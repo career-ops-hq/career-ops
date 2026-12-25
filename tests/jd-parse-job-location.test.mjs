@@ -60,10 +60,10 @@ try {
     return readFileSync(out, 'utf-8');
   };
   check('jd-rescue keeps the remote flag on a retained page',
-    run({ jobLocationType: 'TELECOMMUTE' }), `Work model: Remote\n\n${kept}`);
+    run({ jobLocationType: 'TELECOMMUTE' }), `**Work model:** Remote\n\n${kept}`);
   check('jd-rescue puts the remote flag under the Location line',
     run({ jobLocationType: 'TELECOMMUTE', jobLocation: place('Austin', 'US') }),
-    `Location: Austin, US\nWork model: Remote\n\n${kept}`);
+    `Location: Austin, US\n**Work model:** Remote\n\n${kept}`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -234,7 +234,8 @@ Options:
     const shown = (line) => place(line).split('; ').every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
-    const workLine = chain.remote && !has('Work model: Remote') ? 'Work model: Remote' : undefined;
+    // Bold, as composeJd writes it, so wordCount leaves it out of the stored count.
+    const workLine = chain.remote && !has('Work model: Remote') ? '**Work model:** Remote' : undefined;
     const header = [locationLine, workLine].filter(Boolean).join('\n');
     if (kept.trim() && header) {
       const text = `${header}\n\n${kept}`;
