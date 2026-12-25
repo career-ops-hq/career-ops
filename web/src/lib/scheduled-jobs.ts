@@ -8,7 +8,7 @@ import {
 } from "./scheduled-jobs-store.mjs";
 import { cadenceReachesWeekdays, cleanEvery as cleanCadence, cleanWeekdays, nextScheduledRun } from "./scheduled-cadence.mjs";
 import { assertScheduledJobBody } from "./scheduled-job-input.mjs";
-import { cleanPipeline, cleanScope } from "./scheduled-pipeline.mjs";
+import { cleanPipeline, resolveScope } from "./scheduled-pipeline.mjs";
 import { cleanFullScan } from "./scheduled-full-scan.mjs";
 import { scheduledStorePath } from "./scheduled-runner-path.mjs";
 
@@ -159,11 +159,10 @@ export function parseScheduledJobInput(raw: unknown, base?: ScheduledJob): JobFi
   } catch (error) {
     throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid pipeline steps.");
   }
-  // A new saved-company job is broad unless it asks for company-only.
   let scope: ScanScope | undefined;
   if (engine === "portals") {
     try {
-      scope = (cleanScope(input.scope, base?.scope) as ScanScope | undefined) ?? "broad";
+      scope = resolveScope(input.scope, base) as ScanScope;
     } catch (error) {
       throw new ScheduledJobValidationError(error instanceof Error ? error.message : "Invalid search scope.");
     }

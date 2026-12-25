@@ -134,15 +134,15 @@ function numericFilter(value, fallback, minimum, maximum = Number.POSITIVE_INFIN
 }
 
 /**
- * Saved jobs from before `scope` existed become broad, and the old
- * pipeline.searchQueries switch goes: scope alone decides whether the
- * search queries run. Returns the number of jobs changed.
+ * Saved jobs from before `scope` existed become company-only, so no job starts
+ * running search queries on its own. The old pipeline.searchQueries switch goes:
+ * scope alone decides whether they run. Returns the number of jobs changed.
  */
 export function migrateScanScope(store) {
   let changed = 0;
   for (const job of store.jobs) {
     if (job.engine !== "portals" || job.scope !== undefined) continue;
-    job.scope = "broad";
+    job.scope = "company-only";
     if (job.pipeline && "searchQueries" in job.pipeline) delete job.pipeline.searchQueries;
     changed += 1;
   }

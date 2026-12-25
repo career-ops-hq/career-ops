@@ -75,6 +75,17 @@ export function cleanScope(raw, base) {
   throw new Error("Invalid search scope.");
 }
 
+/**
+ * A new saved-company job is broad unless it asks otherwise. A job saved before
+ * `scope` existed stays company-only, so an edit cannot start search queries.
+ *
+ * @param {unknown} raw the request's `scope` value
+ * @param {{ engine?: string, scope?: string } | undefined} saved the job being edited
+ */
+export function resolveScope(raw, saved) {
+  return cleanScope(raw, saved?.scope) ?? (saved?.engine === "portals" ? "company-only" : "broad");
+}
+
 /** Extra scan.mjs flags. The full-board engine takes none of these. */
 export function pipelineScanArgs(job) {
   const pipeline = job.pipeline;

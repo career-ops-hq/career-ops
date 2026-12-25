@@ -144,7 +144,7 @@ export function JobCard({
             title="Search scope"
             className="inline-flex items-center gap-1 rounded border border-border bg-surface-hover px-1.5 py-0.5 font-medium text-muted"
           >
-            {scanScopeLabel(job.scope)}
+            {scanScopeLabel(job.scope ?? "company-only")}
           </span>
 
           <span

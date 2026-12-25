@@ -11,6 +11,7 @@ import {
   cleanPipeline,
   cleanScope,
   scanScope,
+  resolveScope,
   pipelineMessage,
   postScanSteps,
   releaseScanLock,
@@ -185,7 +186,7 @@ test("a broad scan with no search queries or no claude CLI says that no web sear
   }
 });
 
-test("the store migration marks unscoped saved-company jobs broad and drops the old search flag", () => {
+test("the store migration marks unscoped saved-company jobs company-only and drops the old search flag", () => {
   const store = {
     jobs: [
       { id: "a", engine: "portals", pipeline: { verify: true, searchQueries: false, refresh: true } },
@@ -197,12 +198,20 @@ test("the store migration marks unscoped saved-company jobs broad and drops the 
     queue: [],
   };
   assert.equal(migrateScanScope(store), 1);
-  assert.equal(store.jobs[0].scope, "broad");
+  assert.equal(store.jobs[0].scope, "company-only");
   assert.deepEqual(store.jobs[0].pipeline, { verify: true, refresh: true });
   assert.equal(store.jobs[1].scope, "company-only");
   assert.equal(store.jobs[2].scope, undefined);
   assert.equal(store.jobs[3].scope, "broad");
   assert.equal(migrateScanScope(store), 0);
+});
+
+test("only a new saved-company job defaults to broad", () => {
+  assert.equal(resolveScope(undefined, undefined), "broad");
+  assert.equal(resolveScope(undefined, { engine: "full" }), "broad");
+  assert.equal(resolveScope(undefined, { engine: "portals" }), "company-only");
+  assert.equal(resolveScope(undefined, { engine: "portals", scope: "broad" }), "broad");
+  assert.equal(resolveScope("broad", { engine: "portals" }), "broad");
 });
 
 test("follow-up steps run in pipeline order with their flags", () => {
