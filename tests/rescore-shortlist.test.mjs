@@ -416,6 +416,8 @@ test('shortlist breaks a fit tie on pay converted under the active fx_rates', ()
     const out = JSON.parse(run(dataRoot, 'shortlist.mjs', ['--json', '--min', '0', '--top', '1']).stdout);
     assert.equal(out.rows[0].company, 'Globex');
     assert.equal(out.rows[0].comp_mid, 172500);
+    const rescored = JSON.parse(run(dataRoot, 'rescore.mjs', ['--json']).stdout);
+    assert.equal((rescored.rows ?? rescored).find((r) => r.company === 'Globex').comp_mid, 172500);
   });
 });
 

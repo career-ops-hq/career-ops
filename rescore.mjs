@@ -289,7 +289,7 @@ function main() {
       company_type: r.company_type,
       preferred_employer: r.preferred_employer,
       ic_vs_mgmt: r.ic_vs_mgmt,
-      comp_mid: r.comp_mid,
+      comp_mid: compMidpoint(r),
       existing_score: r.existing_score,
       new_score: r.new_score,
       delta: r.delta,
