@@ -145,10 +145,15 @@ export function readCsvRows(bytes) {
     // does not name. Read as UTF-8, "Müller" went into the tracker as "M\uFFFDller".
     throw new Error('The file is not UTF-8, so accented letters and some punctuation cannot be read. In Excel, save it as "CSV UTF-8" and run again.');
   }
+  const importable = (rows) => {
+    const { columns } = mapColumns(headerRow(rows));
+    return columns.company != null && columns.role != null;
+  };
   const byComma = parseCsv(text);
-  const { columns } = mapColumns(headerRow(byComma));
-  if (columns.company != null && columns.role != null) return byComma;
+  if (importable(byComma)) return byComma;
   const bySemicolon = parseCsv(text, ';');
+  if (importable(bySemicolon)) return bySemicolon;
+  // Neither can be imported. The wider header is the one to name in the refusal.
   return headerRow(bySemicolon).length > headerRow(byComma).length ? bySemicolon : byComma;
 }
 

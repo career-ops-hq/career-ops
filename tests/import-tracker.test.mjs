@@ -445,6 +445,14 @@ test('a semicolon CSV with no role column is refused with each header named', ()
   });
 });
 
+test('a semicolon CSV with commas inside a header is imported', () => {
+  withRoot({ csv: 'Company;Title;Notes, contacts, links\nAcme Example;Analyst;call Sam\n' }, (fx) => {
+    const r = run(fx, ['--confirm']);
+    assert.equal(r.status, 0, describeSpawn(r));
+    assert.equal(rowFor(readFileSync(fx.trackerPath, 'utf-8'), 'Acme Example')[4], 'Analyst');
+  });
+});
+
 test('a comma CSV stays one when its header holds more semicolons than commas', () => {
   const csv = 'Company,Title,"Notes; contacts; links; next steps"\nAcme Example,Analyst,met Sam; call back\n';
   withRoot({ csv }, (fx) => {
