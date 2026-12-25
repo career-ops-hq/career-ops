@@ -110,7 +110,7 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     try { candidate = await run(); } catch { continue; }
     if (!candidate) continue;
     if (candidate.closed) return { closed: true, evidence: candidate.evidence };
-    const w = wordCount(candidate.text);
+    const w = candidateWords(candidate);
     if (w < minWords) { thinFound ??= candidate; continue; }
     // Never replace a page that already had more JD than the rescue found.
     if (!thin && w <= strippedWords) { notBetter ??= candidate; continue; }
@@ -118,6 +118,16 @@ export async function runRescueChain(runners, { minWords, strippedWords, thin })
     break;
   }
   return { found, thinFound, notBetter };
+}
+
+/**
+ * Words in a rescue candidate. An ATS API result puts a title block above its
+ * own header, so the two are counted apart; otherwise the title's blank line
+ * would end the header before the location lines.
+ */
+function candidateWords({ text, locationSource }) {
+  if (typeof locationSource !== 'string') return wordCount(text);
+  return wordCount(text.slice(0, text.length - locationSource.length)) + wordCount(locationSource);
 }
 
 /**
@@ -234,8 +244,7 @@ Options:
     const shown = (line) => place(line).split('; ').every(has);
     const eligible = chain.locationLines.filter((line) => !shown(line));
     const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
-    // Bold, as composeJd writes it, so wordCount leaves it out of the stored count.
-    const workLine = chain.remote && !has('Work model: Remote') ? '**Work model:** Remote' : undefined;
+    const workLine = chain.remote && !has('Work model: Remote') ? 'Work model: Remote' : undefined;
     const header = [locationLine, workLine].filter(Boolean).join('\n');
     if (kept.trim() && header) {
       const text = `${header}\n\n${kept}`;
@@ -256,18 +265,23 @@ Options:
     // A rescue that yields another thin page is not a rescue. Reporting it as
     // one would put the worker back in exactly the position this module exists
     // to avoid, so it is a failure and the caller routes the offer to Playwright.
-    if (notBetter) process.stdout.write(`${wordCount(notBetter.text)}\t${notBetter.method}:not-better\n`);
-    else if (thinFound) process.stdout.write(`${wordCount(thinFound.text)}\t${thinFound.method}:thin\n`);
+    if (notBetter) process.stdout.write(`${candidateWords(notBetter)}\t${notBetter.method}:not-better\n`);
+    else if (thinFound) process.stdout.write(`${candidateWords(thinFound)}\t${thinFound.method}:thin\n`);
     else process.stdout.write('0\tnone\n');
     process.exit(1);
   }
 
-  const words = wordCount(found.text);
+  // An API or embedded result can win over a thin JSON-LD posting that alone says the
+  // role is remote: keep the flag, unless the result states a work model itself.
+  const header = (found.locationSource ?? found.text).split('\n\n', 1)[0];
+  const addRemote = chain.remote && !/^(?:\*\*Work model:\*\*|Work model:)/m.test(header);
+  const jd = addRemote ? `Work model: Remote\n\n${found.text}` : found.text;
+  const words = candidateWords(found);
   // Write beside the target and rename, so a failed write leaves the existing
   // JD file intact for the fallbacks that follow.
   const tmp = `${outFile}.rescue-${process.pid}`;
   try {
-    fs.writeFileSync(tmp, found.text);
+    fs.writeFileSync(tmp, jd);
     renameSyncWithRetry(tmp, outFile);
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* nothing to clean */ }
