@@ -120,6 +120,23 @@ test('a killed holder does not wedge the queue', async (t) => {
   assert.ok(Date.now() - startedAt < 20_000, 'the dead holder was reclaimed, not waited out');
 });
 
+test('a parallel --only run takes a lane of its own: beside a full run, after another --only run', async (t) => {
+  const lockDir = scratch(t);
+  const full = holder(lockDir);
+  t.after(() => full.child.kill());
+  await full.held;
+  const env = { CAREER_OPS_TEST_QUEUE_LOCK: lockDir };
+  const lines = [];
+  const first = await holdTestQueue({ subset: true, env, log: (l) => lines.push(l), holderTimeoutMs: 300, retryMs: 20 });
+  assert.equal(first?.lockDir, `${lockDir}.subset`);
+  assert.deepEqual(lines, [], 'it did not wait for the full run');
+  await assert.rejects(
+    holdTestQueue({ subset: true, env: { CAREER_OPS_TEST_QUEUE_LOCK: lockDir }, log: (l) => lines.push(l), holderTimeoutMs: 300, retryMs: 20 }),
+    /gave up after/,
+  );
+  assert.match(lines.join('\n'), /another parallel --only test-all\.mjs run holds the queue/);
+});
+
 test('CAREER_OPS_TEST_QUEUE=0 runs without the queue', async (t) => {
   const lockDir = scratch(t);
   const env = { CAREER_OPS_TEST_QUEUE: '0', CAREER_OPS_TEST_QUEUE_LOCK: lockDir };
