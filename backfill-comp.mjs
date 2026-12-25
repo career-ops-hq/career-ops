@@ -29,7 +29,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
-  atsOutranks, compFromAts, compFromReport, normalizeCompFields, writeCompFields,
+  atsOutranks, compFromAts, compFromReport, isPosted, normalizeCompFields, writeCompFields,
 } from './lib/comp-fields.mjs';
 import { loadMachineSummary } from './lib/machine-summary.mjs';
 import { writeFileAtomic } from './tracker-utils.mjs';
@@ -78,6 +78,8 @@ export function applyAtsComp(path, atsText, { apply = false } = {}) {
   if (!fields) return { status: 'unparsed', fields: null };
   const md = readFileSync(path, 'utf-8');
   if (!atsOutranks(normalizeCompFields(loadMachineSummary(md)))) return { status: 'kept', fields: null };
+  const own = compFromReport(md);
+  if (own.status === 'ambiguous' || isPosted(own.fields?.comp_source)) return { status: 'kept', fields: null };
   const next = writeCompFields(md, fields);
   if (next === null) return { status: 'no_machine_summary', fields };
   if (apply && next !== md) writeFileAtomic(path, next);

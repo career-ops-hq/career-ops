@@ -73,3 +73,12 @@ test('an ATS figure is kept out when the report already has a posted range', () 
     assert.match(readFileSync(path, 'utf8'), /comp_min: 180000/);
   });
 });
+
+test('an ATS figure never replaces pay the report text states', () => {
+  withDir((dir) => {
+    const path = join(dir, '001-northwind.md');
+    writeFileSync(path, POSTED);
+    assert.equal(applyAtsComp(path, '90000-100000 USD', { apply: true }).status, 'kept');
+    assert.equal(readFileSync(path, 'utf8'), POSTED);
+  });
+});
