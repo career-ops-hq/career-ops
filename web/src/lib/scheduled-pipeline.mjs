@@ -106,8 +106,7 @@ export function postScanSteps(job, codeRoot) {
     for (const script of ["reconcile-pipeline.mjs", "build-features.mjs", "rescore.mjs", "shortlist.mjs"].filter(hasScript)) {
       const summary = script === "rescore.mjs" || script === "shortlist.mjs" ? ["--summary"] : [];
       const source = script === "reconcile-pipeline.mjs" ? inbox : [];
-      // reconcile-pipeline.mjs rejects a lane outside the data root; that is not a failed scan.
-      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: source.length > 0, scanLock: false });
+      steps.push({ name: "refresh", command: node, args: [script, ...summary, ...source], optional: false, scanLock: false });
     }
   }
   return steps;

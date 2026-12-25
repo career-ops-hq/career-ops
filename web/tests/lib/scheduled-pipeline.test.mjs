@@ -268,19 +268,3 @@ test("the archive step takes the scan lock again, and scoring stays outside it",
   const job = { engine: "portals", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
   assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, env), base + 20 * 60_000 + STEP_TIMEOUT_MS);
 });
-
-test("a lane inbox the reconciliation rejects does not fail the run, the default inbox still does", () => {
-  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
-  const reconcile = () => postScanSteps({ engine: "portals", pipeline: cleanPipeline({ refresh: true }) }, codeRoot)
-    .find((step) => step.args[0] === "reconcile-pipeline.mjs");
-  const before = process.env.CAREER_OPS_PIPELINE;
-  try {
-    delete process.env.CAREER_OPS_PIPELINE;
-    assert.equal(reconcile().optional, false);
-    process.env.CAREER_OPS_PIPELINE = "data/lane.md";
-    assert.equal(reconcile().optional, true);
-  } finally {
-    if (before === undefined) delete process.env.CAREER_OPS_PIPELINE;
-    else process.env.CAREER_OPS_PIPELINE = before;
-  }
-});
