@@ -457,6 +457,10 @@ const INSIDE_PAGE = tagPattern(
   String.raw`(?<whole><!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?<name>script|style|textarea|title)${NAME_END}${ATTRIBUTES}>[\s\S]*?(?:<\/\k<name>${NAME_END}|$))`,
   String.raw`<[a-z]${ATTRIBUTES}>`,
 );
+// A page's doctype, with only blanks and comments between it and the end of the text.
+const DOCTYPE_AT_END = /<!doctype\s+html[^<>]*>(?:\s|<!--(?:-?>|(?!-?>)(?:(?!<!--|--!?>)[\s\S])*--!?>))*$/i;
+// A page's doctype and the start of its next tag. A comment or a script that only names it has no tag there.
+const PAGE_START = /<!doctype\s+html[^<>]*>\s*</i;
 
 /**
  * @param {string} reply
@@ -484,10 +488,14 @@ function onlyPage(reply) {
       hasBody = true;
     } else if (groups.close) {
       if (page !== null) return null; // the first "</html>" was only text in the page
-      if (hasBody) page = reply.slice(start, at);
+      if (hasBody) {
+        // A backtick in front of the whole page hid its doctype, and without one a browser lays the page out differently.
+        const hidden = reply[start + 1] === '!' ? null : DOCTYPE_AT_END.exec(reply.slice(0, start));
+        page = reply.slice(hidden ? hidden.index : start, at);
+      }
       start = -1;
       hasBody = false;
-    } else if (/<!doctype\s+html/i.test(groups.whole ?? '')) {
+    } else if (PAGE_START.test(groups.whole ?? '')) {
       return null; // a broken start left a comment or a style open, and the page is inside it
     }
   }

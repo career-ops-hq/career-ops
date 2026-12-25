@@ -50,6 +50,9 @@ const named = PAGE.replace('<html lang="en">', '<html lang="en" data-note="</htm
   .replace('<h1>', '<!-- </html> --><h1>');
 // Inside a style only its own end tag ends it, and a comment can hold another "<!--".
 const nested = PAGE.replace('</head>', '<style>h1::after { content: "<style <html><body></html>" }</style><!-- <!-- <body></html> --></head>');
+// A comment and a script can name the doctype without starting a page.
+const doctypeNamed = PAGE.replace('</head>', '<!-- <!DOCTYPE html> --><style>/* <!DOCTYPE html> */</style></head>')
+  .replace('</body>', '<script>document.write("<!DOCTYPE html>")</script></body>');
 for (const [name, reply, page = PAGE] of [
   ['the page alone', PAGE],
   ['a fenced page', `\`\`\`html\n${PAGE}\n\`\`\``],
@@ -65,6 +68,9 @@ for (const [name, reply, page = PAGE] of [
   ['a sentence in front of a fenced page', `Here is your tailored CV:\n\n\`\`\`html\n${PAGE}\n\`\`\``],
   ['notes behind a fenced page', `\`\`\`html\n${PAGE}\n\`\`\`\n\n**Changes:** I left out the 2021 gap.`],
   ['notes that name the tags', `It starts with \`<!DOCTYPE html>\`, then \`<html>\`, and ends with \`</html>\`.\n${PAGE}\nI closed \`</html>\`.`],
+  ['a page that names the doctype in a comment, a style and a script', doctypeNamed, doctypeNamed],
+  ['a page in single backticks, with its doctype', `\`${PAGE}\``],
+  ['the same, with a comment behind the doctype', `\`${commented}\``, commented],
   ['a broken start before the page', `<!DOCTYPE html>\n<html>\n<head>\nLet me start again.\n${PAGE}`],
 ]) {
   test(`saves only the page: ${name}`, () => {
@@ -86,6 +92,7 @@ for (const [name, reply] of [
   ['a page that names </html> in its text', PAGE.replace('Test Candidate</h1>', 'Closes </html> by hand</h1>')],
   ['a page whose style never ends', PAGE.replace('</head>', '<style>h1 { color: red }</head>')],
   ['a broken start that leaves a style open', `<!DOCTYPE html>\n<html>\n<head>\n<style>h1 {\nLet me start again.\n${nested}`],
+  ['a broken start that leaves a comment open', `<!DOCTYPE html>\n<html>\n<head>\n<!-- CV\nLet me start again.\n${commented}`],
   ['a page inside an unfinished one', PAGE.slice(0, PAGE.indexOf('</body>')) + PAGE],
 ]) {
   test(`saves nothing: ${name}`, () => {
