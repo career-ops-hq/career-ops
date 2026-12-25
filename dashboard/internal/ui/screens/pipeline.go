@@ -1506,6 +1506,10 @@ func (m *PipelineModel) applyFilterAndSort() {
 			if !data.IsCanonicalStatusName(norm) {
 				filtered = append(filtered, app)
 			}
+		case filterRejected:
+			if norm == "rejected" || norm == "timeout" || norm == "offline" {
+				filtered = append(filtered, app)
+			}
 		default:
 			if norm == currentFilter {
 				filtered = append(filtered, app)
@@ -1975,6 +1979,10 @@ func (m PipelineModel) renderMetrics() string {
 
 	for _, status := range statusGroupOrder {
 		count, ok := m.metrics.ByStatus[status]
+		if status == "rejected" {
+			count += m.metrics.ByStatus["timeout"] + m.metrics.ByStatus["offline"]
+			ok = count > 0
+		}
 		if !ok || count == 0 {
 			continue
 		}

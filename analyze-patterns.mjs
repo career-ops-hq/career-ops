@@ -145,6 +145,8 @@ export function classifyOutcome(status) {
   // 'applied' is SENT, not answered: denominator only, never the numerator.
   // Mirrors ADVANCED_STATUSES, which already excludes it.
   if (s === 'applied') return 'awaiting';
+  // Timeout and Offline: sent, never answered. Denominator only, like 'applied'.
+  if (s === 'timeout' || s === 'offline') return 'awaiting';
   if (s === 'rejected') return 'negative';
   // Withdrawn by the candidate or the posting died: neither a submission the
   // canonical funnel counts (stats.mjs) nor an employer decision.
@@ -302,7 +304,7 @@ export function knownAtsVendorOf(rawUrl) {
 // or the posting closed) proves neither a submission nor an answer — the same
 // set stats.mjs uses for its canonical funnel. Module-scoped so the self-test
 // can assert membership and the channel-yield pass and self-test share one set.
-const SUBMITTED_STATUSES = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'hired', 'rejected']);
+const SUBMITTED_STATUSES = new Set(['applied', 'timeout', 'offline', 'responded', 'assessment', 'interview', 'offer', 'hired', 'rejected']);
 
 // Statuses that count as "advanced past screening" — STRICTER than
 // outcome=='positive': a bare 'applied' (submitted, no reply yet) does NOT

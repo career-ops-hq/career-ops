@@ -235,7 +235,8 @@ function isAdvancedStatus(status) {
  * @returns {boolean}
  */
 function isRejectedStatus(status) {
-  return resolveCanonicalStateId(status, CANONICAL_STATES) === 'rejected';
+  const id = resolveCanonicalStateId(status, CANONICAL_STATES);
+  return id === 'rejected' || id === 'timeout' || id === 'offline';
 }
 
 /**
