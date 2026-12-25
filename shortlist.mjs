@@ -19,13 +19,12 @@
  *   node shortlist.mjs --json    [--min N] [--top N]
  */
 
-import { existsSync } from 'node:fs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { readScoringWeights } from './lib/scoring-profile.mjs';
 import { classifyComp, compMidpoint, loadFeatures, rescoreAll } from './rescore.mjs';
 import { loadAppliedRows, recentlyApplied, recentlyAppliedLabel } from './lib/recently-applied.mjs';
-import { getDataRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { getDataRoot } from './path-resolver.mjs';
 import { isPosted } from './lib/comp-fields.mjs';
 
 const USAGE = `Usage: node shortlist.mjs [options]
@@ -98,8 +97,8 @@ export function reportSkipped(feat) {
 function buildShortlist({ minFit, topN, includeSkipped = false }) {
   const features = loadFeatures();
   const scored = rescoreAll(features);
-  // The flag ages daily, so read the tracker now; the built value stands in when there is none.
-  const applied = existsSync(resolveTrackerPath(getDataRoot())) ? loadAppliedRows(getDataRoot()) : null;
+  // The flag ages daily, so read the tracker now, never the value stored at build time.
+  const applied = loadAppliedRows(getDataRoot());
 
   // Filter on the score threshold alone: rescore.mjs's own PURSUE/SKIP label
   // is fixed at scoring.apply_bar, so gating on it too would make a lower --min
@@ -129,7 +128,7 @@ function buildShortlist({ minFit, topN, includeSkipped = false }) {
         comp_status: comp.status, // 'meets' | 'below' | 'unknown'
         fit_yes_comp_no: fitYesCompNo,
         why_apply: whyApply(r, comp),
-        recently_applied: applied ? recentlyApplied(r.company, applied) : (r.recently_applied ?? null),
+        recently_applied: recentlyApplied(r.company, applied),
         reasons: r.reasons,
       };
     });

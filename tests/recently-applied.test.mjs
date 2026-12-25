@@ -34,7 +34,7 @@ function rows(tracker = TRACKER, statusLog = null) {
   }
 }
 
-const NOW = new Date('2026-11-05T12:00:00Z');
+const NOW = new Date(2026, 10, 5, 12); // local noon: the same calendar day in every zone
 
 test('an application inside 90 days flags the company, ignoring corporate form', () => {
   const hit = recentlyApplied('Acme', rows(), { now: NOW });

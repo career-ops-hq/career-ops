@@ -442,5 +442,10 @@ test('shortlist reads the tracker when it lists, so an application logged after 
     // Inverse: a tracker that no longer shows the application clears the flag.
     writeFileSync(tracker, head);
     assert.equal(listed().recently_applied, null);
+    // With no tracker, the value stored at build time is not shown: its age would be stale.
+    writeFileSync(tracker, `${head}| 1 | ${today} | Northwind Labs | Analyst | 4.0/5 | Applied | - | - | - |\n`);
+    assert.equal(run(dataRoot, 'build-features.mjs', []).status, 0);
+    rmSync(tracker);
+    assert.equal(listed().recently_applied, null);
   });
 });
