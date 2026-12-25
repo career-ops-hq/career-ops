@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserSession } from '../lib/browser-session.mjs';
+import { fakeCdpContext } from './helpers/fake-cdp.mjs';
 import { isRateLimitedError, isRetryableInBrowser } from '../lib/deferred-board-retry.mjs';
 
 /** A browser whose page answers in-page requests from `answers`, in order. */
@@ -13,14 +14,14 @@ function fakeChromium({ answers = [], landsOn } = {}) {
   const page = {
     url: () => url,
     goto: async (target) => { seen.gotos.push(target); url = landsOn ?? target; },
-    evaluate: async (_fn, request) => {
+    context: fakeCdpContext(async (_fn, request) => {
       seen.active++;
       if (seen.active > 1) seen.overlapped = true;
       await new Promise((resolve) => setImmediate(resolve));
       seen.active--;
       seen.requests.push(request);
       return { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: '{}', ...answers.shift() };
-    },
+    }),
   };
   const chromium = {
     launch: async () => {
@@ -88,6 +89,15 @@ test('a refusal in the browser reads as rate-limited, with Retry-After kept', as
   await assert.rejects(s.fetchJson(API), (err) => err.code === 'bot_challenge' && !isRetryableInBrowser(err), 'a challenge is not a rate limit');
 });
 
+test('a CAPTCHA page as the API answer is final, whatever its status and headers', async () => {
+  const wall = '<html><head><title>Just a moment...</title></head><body>Checking</body></html>';
+  const asks = '<title>Acme</title><body><p>Please verify that you are human</p></body>';
+  const s = session(fakeChromium({ answers: [{ status: 429, ok: false, body: wall }, { status: 403, ok: false, body: asks }, { body: wall }, { status: 429, ok: false, body: '<title>Too Many Requests</title>' }, { body: '<p>not JSON' }] }));
+  for (let i = 0; i < 3; i++) await assert.rejects(s.fetchJson(API), (err) => err.code === 'bot_challenge' && !isRetryableInBrowser(err));
+  await assert.rejects(s.fetchJson(API), (err) => err.code === undefined && isRetryableInBrowser(err), 'a plain 429 is waited out');
+  await assert.rejects(s.fetchJson(API), SyntaxError);
+});
+
 test('one failed request does not stop the next one', async () => {
   const fake = fakeChromium({ answers: [{ status: 500, ok: false }, { body: '{"ok":1}' }] });
   const s = session(fake);
@@ -141,7 +151,7 @@ async function inPage(response, opts) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (_url, { signal }) => response(signal);
   let url = 'about:blank';
-  const page = { url: () => url, goto: async (target) => { url = target; }, evaluate: (fn, request) => fn(request) };
+  const page = { url: () => url, goto: async (target) => { url = target; }, context: fakeCdpContext((fn, request) => fn(request)) };
   try {
     return await createBrowserSession({ paceMs: 0, loadChromium: async () => ({ launch: async () => ({ newContext: async () => ({ newPage: async () => page }), close: async () => {} }) }) }).fetchText(API, opts);
   } finally {
@@ -190,7 +200,7 @@ function shownPage({ titles = [], text = '', goesTo, response = null } = {}) {
       url = target;
       return response;
     },
-    evaluate: async () => { seen.requests++; return { status: 200, ok: true, body: '{}' }; },
+    context: fakeCdpContext(async () => { seen.requests++; return { status: 200, ok: true, body: '{}' }; }),
   };
   const s = createBrowserSession({ paceMs: 0, loadChromium: async () => ({ launch: async () => ({ newContext: async () => ({ newPage: async () => page }), close: async () => {} }) }) });
   return { s, seen };
@@ -233,6 +243,8 @@ test('a request after withPage() loads its own page, also when that read failed'
 test("the user's proxy carries the browser only with CAREER_OPS_TRUST_PROXY_EGRESS=1", async () => {
   const { createServer } = await import('node:http');
   const { connect } = await import('node:net');
+  const { promises: resolver } = await import('node:dns');
+  const { lookup } = resolver;
   const asked = [];
   const theirs = createServer().on('connect', (req, socket) => { asked.push(req.url); socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
   await new Promise((done) => theirs.listen(0, '127.0.0.1', done));
@@ -240,6 +252,10 @@ test("the user's proxy carries the browser only with CAREER_OPS_TRUST_PROXY_EGRE
   const prior = keys.map((key) => [key, process.env[key]]);
   try {
     for (const key of keys) delete process.env[key];
+    resolver.lookup = async (host, ...rest) => {
+      if (host === 'jobs.invalid') throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+      return lookup(host, ...rest);
+    };
     process.env.HTTPS_PROXY = `http://127.0.0.1:${theirs.address().port}`;
     for (const trusted of [false, true]) {
       if (trusted) process.env.CAREER_OPS_TRUST_PROXY_EGRESS = '1';
@@ -257,6 +273,7 @@ test("the user's proxy carries the browser only with CAREER_OPS_TRUST_PROXY_EGRE
       await s.close();
     }
   } finally {
+    resolver.lookup = lookup;
     for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     theirs.close();
   }

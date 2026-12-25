@@ -2,6 +2,7 @@
 // one for what pass 1 missed. fetch, DNS and the browser are stubbed.
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fakeCdpContext } from './helpers/fake-cdp.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ delete process.env.NODE_USE_ENV_PROXY;
 delete process.env.CAREER_OPS_TRUST_PROXY_EGRESS;
 const { setHostResolver } = await import('../liveness-browser.mjs');
 setHostResolver(async () => ['93.184.216.34']);
-const { readJdPlain, readJdsInBrowser } = await import('../lib/read-jd.mjs');
+const { readJdPlain, readJdsInBrowser, worthBrowser } = await import('../lib/read-jd.mjs');
 const { resolveBrowserRetry } = await import('../lib/deferred-board-retry.mjs');
 const { createBrowserSession } = await import('../lib/browser-session.mjs');
 const { prefetch } = await import('../prefetch-jds.mjs');
@@ -57,12 +58,13 @@ function fakeBrowser(sites) {
       seen.visits.push(target);
       const key = Object.keys(sites).find((k) => target.includes(k));
       current = sites[key](seen.visits.filter((v) => v.includes(key)).length);
-      return { status: () => current.status ?? 200, url: () => target };
+      if (current.landsOn) url = current.landsOn;
+      return { status: () => current.status ?? 200, url: () => url };
     },
     waitForTimeout: async (ms) => { clock += ms; },
     frames: () => (current.frames ?? []).map((address) => ({ url: () => address })),
-    evaluate: async (fn, request) => {
-      if (request) { seen.requests.push(request); return { retryAfter: null, cfMitigated: null, ...current.api }; }
+    context: fakeCdpContext(async (_fn, request) => { seen.requests.push(request); return { retryAfter: null, cfMitigated: null, ...current.api }; }),
+    evaluate: async (fn) => {
       if (String(fn).length < 60) return 1000; // performance.timeOrigin
       if (current.navigatesAt !== undefined && clock >= current.navigatesAt && clock <= 10_000) throw new Error('Execution context was destroyed, most likely because of a navigation');
       const text = (current.at ?? []).filter(([ms]) => ms <= clock).at(-1)?.[1] ?? '';
@@ -97,10 +99,11 @@ const refusedPage = () => ({ status: 429, title: 'Too Many Requests', at: [[0, '
 
 // ── pass 1 ──────────────────────────────────────────────────────────────────
 
-test('pass 1: a refused Workday API is reported as rate_limited, not as an empty page', async () => {
+test('pass 1: a challenged Workday API is reported as that, and the browser is still tried', async () => {
   const calls = stubFetch({ 'myworkdayjobs.com': () => html('', 429, { 'cf-mitigated': 'challenge' }) });
   const read = await readJdPlain('https://acme.wd5.myworkdayjobs.com/en-US/Jobs/job/Pune/Engineer_R-1');
-  assert.equal(read.code, 'rate_limited');
+  assert.equal(read.code, 'bot_challenge');
+  assert.equal(worthBrowser(read), true);
   assert.match(calls[0], /\/wday\/cxs\//);
 });
 
@@ -281,6 +284,19 @@ test('a framed Greenhouse job does not speak for an error page, and pageOnly doe
   assert.deepEqual(calls, []);
 });
 
+test('a Cloudflare challenge served with HTTP 200 is a challenge, not a JD', async () => {
+  const { results, seen } = await inBrowser([A], { alpha: () => ({ title: 'Just a moment...', at: [[0, JD]] }) });
+  assert.equal(results[A].code, 'bot_challenge');
+  assert.equal(seen.visits.length, 1);
+});
+
+test('a page the site sent elsewhere is moved, whatever job it frames', async () => {
+  const calls = stubFetch({ 'boards-api.greenhouse.io': () => new Response('{}', { status: 404 }) });
+  const { results } = await inBrowser([C], { gamma: () => ({ landsOn: 'https://careers.gamma.example/jobs/999999', at: [[0, JD]], frames: ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=123'] }) });
+  assert.equal(results[C].code, 'moved', JSON.stringify(results[C]));
+  assert.deepEqual(calls, []);
+});
+
 test('a 429 page whose body is a CAPTCHA is not retried', async () => {
   const { results, seen } = await inBrowser([A], { alpha: () => ({ status: 429, title: 'Acme careers', at: [[0, 'Please verify that you are human to continue']] }) });
   assert.equal(results[A].code, 'bot_challenge');
@@ -439,6 +455,51 @@ test('prefetch: a copy saved meanwhile is kept, and a URL the lookup refuses is 
     await assert.rejects(saveJd(jds, { url: odd, company: 'Odd', role: 'Engineer' }, { text: JD }), /url must be/);
     const names = await Promise.all(['A', 'B', 'C'].map((company) => saveJd(jds, { url: site(2), company, role: 'Engineer' }, { text: JD })));
     assert.equal(names.filter(Boolean).length, 1, 'writers at the same moment leave one copy');
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('prefetch: a run stopped during a wait has noted the try, and a cut-off PDF is no capture', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'prefetch-jds-stopped-'));
+  try {
+    mkdirSync(join(dataRoot, 'data'));
+    mkdirSync(join(dataRoot, 'jds'));
+    const pipelinePath = join(dataRoot, 'data', 'pipeline.md');
+    writeFileSync(pipelinePath, `# Pipeline\n\n## Pending\n\n- [ ] ${A} | Alpha | Engineer\n`);
+    const { captureName } = await import('../capture-jd.mjs');
+    const pdf = join(dataRoot, 'jds', captureName({ company: 'Alpha', role: 'Engineer', url: A, date: '2026-01-01' }).replace(/\.md$/, '.pdf'));
+    writeFileSync(pdf, '%PDF-1.4 cut');
+    stubFetch({ alpha: () => html('', 429) });
+    const { session } = fakeBrowser({ alpha: refusedPage });
+    const run = () => prefetch({ dataRoot, pipelinePath, portalsPath: join(dataRoot, 'portals.yml'), browserOptions: { session, sleep: async (ms) => { if (ms) throw new Error('stopped'); } } });
+    await assert.rejects(run(), /stopped/);
+    assert.equal(Object.keys(JSON.parse(readFileSync(join(dataRoot, 'data', 'cache', 'prefetch-jds.json'), 'utf-8'))).length, 1);
+    writeFileSync(pdf, '%PDF-1.4 whole\n%%EOF\n');
+    assert.equal((await run()).already, 1);
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('a JD captured by hand and an automatic one take turns', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'capture-turns-'));
+  try {
+    const { captureJd, withCaptureLock } = await import('../capture-jd.mjs');
+    const { saveJd } = await import('../prefetch-jds.mjs');
+    const jds = join(dataRoot, 'jds');
+    let release;
+    const held = withCaptureLock(jds, () => new Promise((done) => { release = done; }));
+    while (!release) await new Promise((done) => setImmediate(done));
+    let done = false;
+    const byHand = captureJd({ url: A, company: 'Alpha', role: 'Engineer', text: 'By hand.', dataRoot }).then((r) => { done = true; return r; });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(done, false, 'waits for the writer that holds the lock');
+    release();
+    await held;
+    assert.equal((await byHand).ok, true);
+    assert.equal(await saveJd(jds, { url: A, company: 'Other', role: 'Engineer' }, { text: JD }), null);
+    assert.match(readFileSync(findCaptureForUrl(jds, A).path, 'utf-8'), /By hand\./);
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
   }

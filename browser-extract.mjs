@@ -1372,21 +1372,17 @@ export function withApiTextClosure(result, url, ats) {
  * itself, and archive-posting.mjs refuses the same pages by that title on an
  * HTTP error (#6724). `bot_challenge` is the code liveness gives the same wall.
  *
- * @param {{ status?: number, pageTitle?: string, url?: string }} page
+ * @param {{ status?: number, pageTitle?: string, text?: string, url?: string, settled?: boolean }} page `settled`: the page has
+ *   stopped changing, so a Cloudflare title is the wall also with HTTP 200
  */
-export function challengeFailure({ status = 0, pageTitle = '', url = '' } = {}) {
-  if (!(status >= 400)) return null;
-  // PerimeterX's "Press & Hold" page (wayfair.com), which only a person can pass.
-  if (/^access to this page has been denied\.?$/i.test(String(pageTitle).trim())) {
-    return { error: `HTTP ${status} "Press & Hold" CAPTCHA page, not the posting`, code: 'bot_challenge', url };
-  }
-  const kind = cloudflareInterstitial(pageTitle);
-  if (!kind) {
-    // A plain 429 is a rate limit, which wears off. One that comes with a
-    // challenge page is a challenge: asking again only brings it back.
-    return status === 429 ? { error: 'HTTP 429: the site refused the browser too', code: 'rate_limited', url } : null;
-  }
-  return { error: `HTTP ${status} Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
+export function challengeFailure({ status = 0, pageTitle = '', text = '', url = '', settled = false } = {}) {
+  const http = status >= 400 ? `HTTP ${status} ` : '';
+  const kind = status >= 400 || settled ? cloudflareInterstitial(pageTitle) : null;
+  if (kind) return { error: `${http}Cloudflare ${kind} ("${String(pageTitle).trim()}"), not the posting`, code: 'bot_challenge', url };
+  if (isCaptchaPage({ title: pageTitle, text })) return { error: `${http}CAPTCHA page, not the posting`, code: 'bot_challenge', url };
+  // A plain 429 is a rate limit, which wears off. One that comes with a
+  // challenge page is a challenge: asking again only brings it back.
+  return status === 429 ? { error: 'HTTP 429: the site refused the browser too', code: 'rate_limited', url } : null;
 }
 
 /**
@@ -1922,12 +1918,7 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
   // sign-in page, judged by the URL the document read was loaded from.
   const signIn = linkedInWallFailure(url, documentUrl);
   if (signIn) return { failure: signIn };
-  // Whatever its status and length: a CAPTCHA page can be long, can answer 200,
-  // and is not the rate limit that a plain 429 is.
-  if (isCaptchaPage({ title: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}` })) {
-    return { failure: { error: 'the site served a CAPTCHA page, not the posting', code: 'bot_challenge', url: finalUrl } };
-  }
-  const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, url: finalUrl });
+  const wall = challengeFailure({ status: documentStatus, pageTitle: raw.pageTitle, text: `${raw.text}\n${raw.bodyText || ''}`, url: finalUrl, settled: settle });
   if (wall) return { failure: wall };
   const result = normalizeJd(raw, finalUrl, maxChars);
 
@@ -1939,9 +1930,9 @@ export async function readPostingPage(page, url, { maxChars = JD_TEXT_CAP, timeo
 
   // The careers page is a frame around the employer's Greenhouse board
   // (hudsonrivertrading.com): the JD is in the frame, which readDom() does not see.
-  // Not when the page says the posting is gone or answers with an error: what it
-  // frames then says nothing about this posting.
-  const embedded = documentStatus < 400 && (!failure || failure.code === 'empty_text') ? framedJob() : null;
+  // Not when the page says the posting is gone, answers with an error, or is not
+  // the posting's page: what it frames then says nothing about this posting.
+  const embedded = documentStatus < 400 && !(documentUrl && leftPosting(url, documentUrl)) && (!failure || failure.code === 'empty_text') ? framedJob() : null;
   if (embedded) {
     const job = await fetchJdViaKnownApi(embedded, maxChars, timeout);
     if (job?.closed) return { failure: { error: job.evidence, code: 'unavailable', url } };

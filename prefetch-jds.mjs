@@ -15,9 +15,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { atomicWrite, captureBody, captureName, deriveLabels, today } from './capture-jd.mjs';
+import { atomicWrite, captureBody, captureName, deriveLabels, today, withCaptureLock } from './capture-jd.mjs';
 import { findCaptureForUrl, validateCaptureUrl } from './jd-capture.mjs';
 import { snapshotBrowserProcessEnv } from './lib/browser-launch.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -25,7 +25,6 @@ import { isMainModule } from './lib/is-main-module.mjs';
 import { entryPosting, pipelineEntries, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { loadBrowserRetry, readJdPlain, readJdsInBrowser, worthBrowser } from './lib/read-jd.mjs';
 import { getDataRoot, resolvePipelinePath } from './path-resolver.mjs';
-import { withPipelineLock } from './pipeline-lock.mjs';
 
 const DEFAULT_LIMIT = 25;
 const USAGE = `Usage: node prefetch-jds.mjs [--limit N] [--no-browser] [--json]
@@ -37,6 +36,32 @@ Saves the JD of pending postings in data/pipeline.md to jds/.
   --json         print the result as JSON
   --help, -h     print this and exit`;
 
+/** Whether a PDF was written to its end. */
+function finishedPdf(path) {
+  let fd;
+  try {
+    fd = openSync(path, 'r');
+    const { size } = fstatSync(fd);
+    const tail = Buffer.alloc(Math.min(size, 1024));
+    readSync(fd, tail, 0, tail.length, size - tail.length);
+    return tail.includes('%%EOF');
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Whether the posting has a capture an evaluation can read. archive-posting.mjs
+ * writes its PDF under the final name, so one still being written, or cut off by
+ * a crash, is not a capture.
+ */
+function hasCapture(jdsDir, url) {
+  const found = findCaptureForUrl(jdsDir, url);
+  return found !== null && (found.ext.toLowerCase() !== '.pdf' || found.candidates.some((name) => finishedPdf(join(jdsDir, name))));
+}
+
 /** Pending postings without a saved JD, one per URL, in file order. */
 export function pendingWithoutCapture(pipelineText, jdsDir) {
   const jobs = [];
@@ -47,7 +72,7 @@ export function pendingWithoutCapture(pipelineText, jdsDir) {
     const posting = entryPosting(entry);
     if (!posting || !/^https?:/i.test(posting.url) || seen.has(posting.url)) continue;
     seen.add(posting.url);
-    if (findCaptureForUrl(jdsDir, posting.url)) { saved++; continue; }
+    if (hasCapture(jdsDir, posting.url)) { saved++; continue; }
     jobs.push({ url: posting.url, company: unescapeMarkdownField(posting.company), role: unescapeMarkdownField(posting.role) });
   }
   return { jobs, saved };
@@ -64,10 +89,10 @@ export async function saveJd(jdsDir, job, { title = '', text }, date = today()) 
   const derived = deriveLabels(job.url, title);
   const company = job.company || derived.company;
   const role = job.role || derived.role;
-  mkdirSync(jdsDir, { recursive: true });
   const name = captureName({ company, role, url: job.url, date });
-  return withPipelineLock(join(jdsDir, '.captures'), () => {
-    if (findCaptureForUrl(jdsDir, job.url)) return null;
+  return withCaptureLock(jdsDir, () => {
+    if (hasCapture(jdsDir, job.url)) return null;
+    mkdirSync(jdsDir, { recursive: true });
     atomicWrite(join(jdsDir, name), captureBody({ url: job.url, company, role, date, text, source: 'the posting' }), { followSymlinks: false });
     return name;
   });
@@ -150,6 +175,8 @@ export async function prefetch({ dataRoot, pipelinePath, portalsPath, limit = DE
     policy: loadBrowserRetry(portalsPath, (m) => log(`⚠️  ${m}`)),
     log,
     onResult: settle(2),
+    // Noted before the wait, so a run stopped during it still counts as a try.
+    onWait: (job) => noteFailure(job.url),
     ...browserOptions,
   });
   return { already, left: jobs.length - batch.length, saved, failed };

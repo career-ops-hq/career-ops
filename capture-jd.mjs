@@ -523,6 +523,17 @@ async function capturePasted(input) {
 }
 
 /**
+ * Run `fn` as the only writer of URL captures in `jdsDir`. prefetch-jds.mjs and
+ * scan.mjs check for a capture and write theirs inside it, so neither can put its
+ * copy over one captured by hand at the same moment. Take it inside the pipeline
+ * lock, never the other way round. The lock is beside the folder, which need not
+ * exist yet.
+ */
+export function withCaptureLock(jdsDir, fn) {
+  return withPipelineLock(jdsDir, fn);
+}
+
+/**
  * Append one Pending row to data/pipeline.md, mirroring scan.mjs's
  * appendToPipeline (same lock, same section lookup, same insert point) so two
  * writers never disagree about where a row belongs.
@@ -725,14 +736,15 @@ export async function captureJd(input = {}) {
   let capturePath = null;
 
   const row = `- [ ] ${url} | ${company} | ${role}${text.trim() ? '' : ' | note: url only'}`;
-  const appended = await withPipelineLock(pipelinePath, () =>
+  const append = () =>
     appendPendingRowUnlocked(pipelinePath, row, url, () => {
       if (!text.trim()) return;
       mkdirSync(jdsDir, { recursive: true });
       capturePath = path.join(jdsDir, name);
       atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
       files.push(capturePath);
-    }));
+    });
+  const appended = await withPipelineLock(pipelinePath, () => (text.trim() ? withCaptureLock(jdsDir, append) : append()));
   if (appended.appended) files.unshift(pipelinePath);
 
   const result = {

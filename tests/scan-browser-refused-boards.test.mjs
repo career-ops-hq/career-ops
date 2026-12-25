@@ -27,6 +27,7 @@ function scan({ browser, refusedInBrowser = [], failsOnce = {} }) {
     const at = (name) => pathToFileURL(join(dir, name)).href;
     writeFileSync(join(dir, 'chromium.mjs'), `
 import { appendFileSync } from 'node:fs';
+import { fakeCdpContext } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tests', 'helpers', 'fake-cdp.mjs')).href)};
 const log = (line) => appendFileSync(new URL('./browser.log', import.meta.url), line + '\\n');
 const refused = ${JSON.stringify(refusedInBrowser)};
 const failsOnce = ${JSON.stringify(failsOnce)};
@@ -34,7 +35,7 @@ let url = 'about:blank';
 const page = {
   url: () => url,
   goto: async (target) => { url = target; },
-  evaluate: async (_fn, req) => {
+  context: fakeCdpContext(async (_fn, req) => {
     const name = new URL(req.url).hostname.split('.')[0];
     log('request ' + name);
     const failure = failsOnce[name];
@@ -43,7 +44,7 @@ const page = {
     if (refused.includes(name)) return { status: 429, ok: false, retryAfter: null, cfMitigated: null, body: '' };
     return { status: 200, ok: true, retryAfter: null, cfMitigated: null, body: JSON.stringify({ total: 1, jobPostings: [
       { title: 'Platform Engineer', externalPath: '/job/Pune/Platform-Engineer_R-1', locationsText: 'Pune', postedOn: 'Posted Today', bulletFields: ['R-1'] }] }) };
-  },
+  }),
 };
 export const chromium = { launch: async () => { log('launch'); return { newContext: async () => ({ newPage: async () => page }), close: async () => log('close') }; } };
 `);
