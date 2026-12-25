@@ -122,3 +122,9 @@ test('a capture lock failure is reported, not thrown', async (t) => {
   const counts = await saveScanJdsLocked([offer()], DATE, jdsDir, join(notDir, 'pipeline.md'));
   assert.deepEqual(counts, { saved: 0, kept: 0, failed: 1 });
 });
+
+test('a WebSearch hit rejected by cooldown still claims its URL', () => {
+  const src = readFileSync(new URL('../scan.mjs', import.meta.url), 'utf8');
+  const branch = src.slice(src.indexOf('if (cooldownResult.skip) {'), src.indexOf('cooldownOffers.push({'));
+  assert.match(branch, /if \(company\._isWebsearch\) searchClaims\.add\(seenJobKey\(job\.url\)\);/);
+});

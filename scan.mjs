@@ -6744,6 +6744,8 @@ async function main() {
         }
         const cooldownResult = cooldownFilter(job);
         if (cooldownResult.skip) {
+            // Not saved, so it must not take the held row's place.
+            if (company._isWebsearch) searchClaims.add(seenJobKey(job.url));
           markOfferSeen(job, seenUrls);
           recordUrlVariant(seenUrlVariants, dedupUrl, language, job.title);
           totalFilteredCooldown++;
