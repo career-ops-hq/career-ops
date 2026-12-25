@@ -17,6 +17,9 @@ import {
 } from "../../src/lib/scheduled-pipeline.mjs";
 import { removeOverlay, buildScanCommand, executeJob } from "../../scripts/scheduled-jobs-runner.mjs";
 
+// A lane exported by the developer's shell must not change what a test expects.
+delete process.env.CAREER_OPS_PIPELINE;
+
 const JOB_ID = "3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c";
 
 function tempRoot(prefix) {
@@ -375,4 +378,54 @@ test("the archive step takes the scan lock again, and scoring stays outside it",
   const base = 76 * 60_000;
   const job = { engine: "portals", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
   assert.equal(runNowTimeoutMs(base, job, codeRoot, undefined, env), base + 20 * 60_000 + STEP_TIMEOUT_MS);
+});
+
+test("a lane outside the checkout and the data root is scored but not reconciled", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const outside = tempRoot("career-ops-lane-outside-");
+  const data = tempRoot("career-ops-lane-data-");
+  const job = { engine: "portals", pipeline: cleanPipeline({ score: {}, refresh: true }) };
+  const scripts = (lane) => {
+    process.env.CAREER_OPS_PIPELINE = lane;
+    return postScanSteps(job, codeRoot, data).map((step) => step.args[0]);
+  };
+  try {
+    const skipped = scripts(path.join(outside, "lane.md"));
+    assert.equal(skipped.includes("reconcile-pipeline.mjs"), false);
+    assert.equal(skipped.includes("sync-batch-input.mjs"), true);
+    assert.equal(scripts(path.join(data, "lane.md")).includes("reconcile-pipeline.mjs"), true);
+    assert.equal(scripts("data/lane.md").includes("reconcile-pipeline.mjs"), true);
+  } finally {
+    delete process.env.CAREER_OPS_PIPELINE;
+    fs.rmSync(outside, { recursive: true, force: true });
+    fs.rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("Run now covers three attempts of the job's scan limit and never overflows the timer", () => {
+  const codeRoot = fileURLToPath(new URL("../../..", import.meta.url));
+  const base = 76 * 60_000;
+  assert.equal(runNowTimeoutMs(base, { engine: "portals", scanTimeoutMinutes: 120 }, codeRoot, undefined, {}), 361 * 60_000);
+  assert.equal(runNowTimeoutMs(base, { engine: "portals", scanTimeoutMinutes: 10 }, codeRoot, undefined, {}), base);
+  const env = { CAREER_OPS_SCAN_LOCK_FILE: "l", CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: "36000" };
+  assert.equal(runNowTimeoutMs(base, { engine: "portals" }, codeRoot, undefined, env), 2_147_483_647);
+});
+
+test("an archive step that cannot take the lock again keeps the scan's role count", () => {
+  const temp = tempRoot("career-ops-relock-busy-");
+  try {
+    const job = { id: JOB_ID, engine: "portals", filters: {}, timezone: "UTC", pipeline: cleanPipeline({ detectReposts: false, archivePostings: true }) };
+    let locks = 0;
+    const result = executeJob(temp, job, {
+      env: { CAREER_OPS_SCAN_LOCK_FILE: path.join(temp, "scan.lock") },
+      spawnFn: (command, args) => {
+        if (command === "flock") return { status: locks++ === 0 ? 0 : 75 };
+        return { status: 0, stdout: args[0] === "scan.mjs" ? "New offers added: 3\n" : "", stderr: "" };
+      },
+    });
+    assert.equal(locks, 2);
+    assert.equal(result.rolesFound, 3);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });

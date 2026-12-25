@@ -550,7 +550,7 @@ export function executeJob(root, job, options = {}) {
           outcome = runStep(root, job, step, spawnFn);
         } catch (error) {
           process.stderr.write(`${step.name}: ${error instanceof Error ? error.message : String(error)}\n`);
-          outcome = { name: step.name, ok: false, optional: step.optional };
+          outcome = { name: step.name, ok: false, optional: step.optional, added: 0 };
         }
         releaseScanLock(lockFd);
         lockFd = null;
