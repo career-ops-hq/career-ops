@@ -160,7 +160,10 @@ export function postScanSteps(job, codeRoot, root) {
  */
 export function runNowTimeoutMs(scanBudgetMs, job, codeRoot, root, env = process.env) {
   const lockMs = env.CAREER_OPS_SCAN_LOCK_FILE?.trim() ? lockWaitSeconds(env) * 1_000 : 0;
-  return scanBudgetMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS;
+  // The job's own limit (scanTimeoutMinutes) may exceed the route's budget.
+  const scanMs = Math.max(scanBudgetMs, (Number(job.scanTimeoutMinutes) + 1) * 60_000 || 0);
+  // Node fires a timer past 2^31-1 ms at once.
+  return Math.min(2_147_483_647, scanMs + lockMs + postScanSteps(job, codeRoot, root).length * STEP_TIMEOUT_MS);
 }
 
 function lockWaitSeconds(env) {

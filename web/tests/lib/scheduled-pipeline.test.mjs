@@ -429,3 +429,11 @@ test("a portals.yml that cannot be parsed keeps the Dayforce step, so the run na
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test("Run now waits for a scan limit longer than the route budget, within the timer range", () => {
+  const codeRoot = fileURLToPath(new URL('../../..', import.meta.url));
+  const base = 76 * 60_000;
+  assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 90 }, codeRoot, undefined, {}), 91 * 60_000);
+  assert.equal(runNowTimeoutMs(base, { engine: 'portals', scanTimeoutMinutes: 30 }, codeRoot, undefined, {}), base);
+  assert.equal(runNowTimeoutMs(base, { engine: 'portals' }, codeRoot, undefined, { CAREER_OPS_SCAN_LOCK_FILE: 'l', CAREER_OPS_SCAN_LOCK_WAIT_MINUTES: '40000' }), 2147483647);
+});
