@@ -41,7 +41,8 @@ import { translateStatus } from "@/lib/i18n";
 import { rich } from "@/lib/i18n/rich";
 import { emptyStageTabs, scoreCell, scoreLegendSentence, tabMeaning, NO_SCORE_KEY, NO_SCORE_TITLE } from "@/lib/pipeline-legend.mjs";
 import { COMMUTE_LIMITS, commuteFilterFromParams, commuteLabel, commutePasses, type CommuteCell } from "@/lib/pipeline-commute.mjs";
-import { shiftLabel, type ShiftFields } from "@/lib/shift.mjs";
+import { SHIFT_FILTERS, shiftFilterFromParams, shiftFilterOn, shiftPasses } from "@/lib/pipeline-shift.mjs";
+import { shiftLabel, shiftValueLabel, type ShiftFields } from "@/lib/shift.mjs";
 import { PipelineKanbanView, PipelineTimelineView } from "@/components/pipeline-board-views";
 
 type Tab = (typeof PIPELINE_TABS)[number];
@@ -102,6 +103,9 @@ const PHONE_SORTS = [
 
 const NO_HIDDEN_ROWS: Record<string, string> = {};
 const NO_SHIFTS: Record<string, ShiftFields> = {};
+// Clearing the shift filter, and the filter while no report records a shift: a
+// value left in the URL then cannot hide rows behind a filter nobody can see.
+const NO_SHIFT_FILTER = { shift: null, weekend: null, employment: null } as const;
 // The filter with no limit: every row passes. Used when the plugin is absent,
 // so a commute limit left in the URL cannot hide rows nobody can see a time for.
 const NO_COMMUTE_FILTER = { max: null, remote: true, unknown: true } as const;
@@ -191,6 +195,10 @@ export function PipelineView({
   const sort = { key: sortKey, dir: sortDir };
   const commuteOn = commute != null;
   const { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown } = commuteOn ? commuteFilterFromParams(params) : NO_COMMUTE_FILTER;
+  const shiftOn = useMemo(() => Object.keys(shifts).length > 0, [shifts]);
+  const shiftFilter = useMemo(() => (shiftOn ? shiftFilterFromParams(params) : NO_SHIFT_FILTER), [shiftOn, params]);
+  const shiftFiltered = shiftFilterOn(shiftFilter);
+  const shiftKey = SHIFT_FILTERS.map(({ param }) => shiftFilter[param] ?? "").join(",");
 
   // Search filters locally. The URL catches up once typing pauses, so a
   // reload or the browser Back button still has it. Tab changes include the
@@ -469,9 +477,10 @@ export function PipelineView({
         if (Number.isNaN(n) || n < minFilter) return false;
       }
       if (maxCommute != null && !commutePasses(commute?.[r.n], { max: maxCommute, remote: commuteRemote, unknown: commuteUnknown })) return false;
+      if (!shiftPasses(shifts[r.n], shiftFilter)) return false;
       return !needle || searchTextOf(r).includes(needle);
     },
-    [minFilter, needle, scoreOf, searchTextOf, commute, maxCommute, commuteRemote, commuteUnknown],
+    [minFilter, needle, scoreOf, searchTextOf, commute, maxCommute, commuteRemote, commuteUnknown, shifts, shiftFilter],
   );
 
   const onTab = useMemo(() => {
@@ -499,7 +508,7 @@ export function PipelineView({
   const cursor = trackerCursorIndex(filteredKeys, cursorAnchor);
   const cursorKey = filteredKeys[cursor] ?? "";
 
-  const filtering = query !== "" || minFilter != null || maxCommute != null;
+  const filtering = query !== "" || minFilter != null || maxCommute != null || shiftFiltered;
   const tabLabel = tab === "ALL" ? null : tab.charAt(0) + tab.slice(1).toLowerCase();
   // The empty state needs the All-tab match count. Memoize it with the same
   // inputs as the table filter so a keystroke, while the deferred query is
@@ -515,7 +524,7 @@ export function PipelineView({
   const emptyState =
     filtered.length > 0
       ? null
-      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches, maxCommute });
+      : trackerEmptyState({ tabLabel, query, minScore: minFilter, matchesInAll, hiddenMatches, maxCommute, shiftFiltered });
   const searchInput = useRef<HTMLInputElement>(null);
 
   function clearSearch() {
@@ -527,6 +536,10 @@ export function PipelineView({
     setParams({ commute: null, noremote: null, nounknown: null });
   }
 
+  function clearShift() {
+    setParams(NO_SHIFT_FILTER);
+  }
+
   const empty =
     emptyState &&
     emptyStateView(emptyState, {
@@ -534,11 +547,13 @@ export function PipelineView({
       query,
       minFilter,
       maxCommute,
+      shiftFiltered,
       showAll: () => setParams({ tab: "ALL" }),
       showHidden: () => setParams({ tab: "ALL", closed: "1" }),
       clearSearch,
       clearMin: () => setParams({ min: null }),
       clearCommute,
+      clearShift,
     });
   const filterStatus = isPending || !filtering
     ? ""
@@ -546,7 +561,7 @@ export function PipelineView({
       ? empty.heading
       : t("{shown} of {total} shown", { shown: filtered.length, total: tabRows.length });
 
-  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${filtered.length}`;
+  const filterKey = `${visibleTab}|${deferredQ}|${sort.key}|${sort.dir}|${minFilter ?? ""}|${maxCommute ?? ""}|${commuteRemote}|${commuteUnknown}|${shiftKey}|${filtered.length}`;
   const [windowState, setWindowState] = useState<{ key: string; span: { start: number; end: number } } | null>(null);
   // Until the next measurement after a filter change, keep the last measured
   // rows (fitted to the new count) so a row on screen keeps its editor state.
@@ -971,6 +986,21 @@ export function PipelineView({
             </label>
           </fieldset>
         )}
+        {visibleTab !== "INBOX" && shiftOn && SHIFT_FILTERS.map(({ param, values }) => (
+          <label key={param} className="inline-flex items-center gap-2 text-xs text-muted">
+            {shiftFilterName(t, param)}
+            <select
+              value={shiftFilter[param] ?? ""}
+              onChange={(event) => setParams({ [param]: event.target.value || null })}
+              className="rounded-md border border-border bg-surface px-2 py-1 text-sm text-foreground"
+            >
+              <option value="">{t("Any")}</option>
+              {values.map((value) => (
+                <option key={value} value={value}>{shiftValueLabel(t, value)}</option>
+              ))}
+            </select>
+          </label>
+        ))}
         {visibleTab !== "INBOX" && (
           <label
             className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
@@ -1126,7 +1156,7 @@ export function PipelineView({
         <p role="alert" className="mt-3 text-xs text-red-500">{commuteError}</p>
       )}
 
-      {visibleTab !== "INBOX" && (minFilter != null || maxCommute != null) && (
+      {visibleTab !== "INBOX" && (minFilter != null || maxCommute != null || shiftFiltered) && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-xs text-faint">{t("Filtered:")}</span>
           {minFilter != null && (
@@ -1153,6 +1183,21 @@ export function PipelineView({
               <X className="size-3" />
             </button>
           )}
+          {SHIFT_FILTERS.map(({ param }) => {
+            const value = shiftFilter[param];
+            return value === null ? null : (
+              <button
+                key={param}
+                type="button"
+                onClick={() => setParams({ [param]: null })}
+                className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand-text transition-colors hover:bg-brand/15"
+                title={t("Clear this filter")}
+              >
+                {shiftFilterName(t, param)}: {shiftValueLabel(t, value)}
+                <X className="size-3" />
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -1551,6 +1596,17 @@ const TrackerRow = memo(function TrackerRow({
   );
 });
 
+function shiftFilterName(t: TranslateFn, param: (typeof SHIFT_FILTERS)[number]["param"]) {
+  switch (param) {
+    case "shift":
+      return t("Shift");
+    case "weekend":
+      return t("Weekend work");
+    case "employment":
+      return t("Employment type");
+  }
+}
+
 function emptyStateView(
   state: TrackerEmptyState,
   ctx: {
@@ -1558,20 +1614,23 @@ function emptyStateView(
     query: string;
     minFilter: number | null;
     maxCommute: number | null;
+    shiftFiltered: boolean;
     showAll: () => void;
     showHidden: () => void;
     clearSearch: () => void;
     clearMin: () => void;
     clearCommute: () => void;
+    clearShift: () => void;
   },
 ): { heading: string; actions: { label: string; run: () => void }[] } {
-  const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter, maxCommute: ctx.maxCommute });
+  const copy = trackerEmptyPresentation(state, { tabLabel: ctx.tabLabel, query: ctx.query, minScore: ctx.minFilter, maxCommute: ctx.maxCommute, shiftFiltered: ctx.shiftFiltered });
   const run = {
     "show-all": ctx.showAll,
     "show-hidden": ctx.showHidden,
     "clear-search": ctx.clearSearch,
     "clear-min": ctx.clearMin,
     "clear-commute": ctx.clearCommute,
+    "clear-shift": ctx.clearShift,
   };
   return {
     heading: copy.heading,

@@ -66,3 +66,13 @@ export function shiftLabel(t, shift) {
     shift.fte != null ? t("{fte} FTE", { fte: shift.fte }) : "",
   ].filter(Boolean).join(" · ");
 }
+
+/**
+ * One shift, weekend or employment value on its own, for a filter's menu.
+ * @param {(key: string, vars?: Record<string, string | number>) => string} t
+ * @param {string} value
+ */
+export function shiftValueLabel(t, value) {
+  if (value === NOT_STATED) return t("Not stated");
+  return classLabel(t, value) || weekendLabel(t, value) || employmentLabel(t, value);
+}
