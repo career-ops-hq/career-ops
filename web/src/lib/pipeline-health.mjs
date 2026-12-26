@@ -10,7 +10,8 @@
  * page and a broken scan do not look the same.
  */
 
-import { evaluationNeedsReview } from "./job-gate.mjs";
+import { inboxScoreTarget } from "./inbox-score-target.mjs";
+import { evaluationGateForJob, evaluationNeedsReview } from "./job-gate.mjs";
 
 const lines = (text) => String(text ?? "").split(/\r?\n/).filter((line) => line.trim() !== "");
 
@@ -331,13 +332,13 @@ export function readBatchStates(files, read) {
  * stopped at a gate is newer than what the batch ledger says. `detail` belongs
  * to the attempt that won, so a browser hold never shows a batch question.
  *
- * @param {{running?: boolean, needsReview?: boolean, startedAt?: number} | null | undefined} browser
+ * @param {{running?: boolean, needsReview?: boolean, startedAt?: number, question?: string} | null | undefined} browser
  * @param {{state: string, detail?: string, startedAt?: string} | null | undefined} batch
  * @returns {{state: string, detail: string}}
  */
 export function rowScoreState(browser, batch) {
   if (browser?.running) return { state: "scoring", detail: "" };
-  if (browser?.needsReview && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) return { state: "held", detail: "" };
+  if (browser?.needsReview && !(Date.parse(batch?.startedAt ?? "") > browser.startedAt)) return { state: "held", detail: browser.question ?? "" };
   return { state: batch?.state ?? "unscored", detail: batch?.detail ?? "" };
 }
 
@@ -349,7 +350,7 @@ export function scoresMayChange(byUrl) {
 /**
  * The latest browser evaluation per posting URL, as `rowScoreState` reads it.
  *
- * @param {{kind?: string, input?: string, status?: string, startedAt: number}[]} jobs
+ * @param {{kind?: string, input?: string, status?: string, startedAt: number, result?: {score?: number | null} | null, reportN?: number | null}[]} jobs
  */
 export function browserEvaluations(jobs) {
   const latest = new Map();
@@ -357,7 +358,14 @@ export function browserEvaluations(jobs) {
     if (!job.input || job.kind !== "evaluate") continue;
     if (!latest.has(job.input) || job.startedAt > latest.get(job.input).startedAt) latest.set(job.input, job);
   }
-  return new Map([...latest].map(([url, job]) => [url, { running: job.status === "running", needsReview: evaluationNeedsReview(job), startedAt: job.startedAt }]));
+  return new Map([...latest].map(([url, job]) => [url, {
+    running: job.status === "running",
+    needsReview: evaluationNeedsReview(job),
+    startedAt: job.startedAt,
+    score: job.result?.score ?? null,
+    reportN: job.reportN ?? null,
+    question: evaluationGateForJob(job)?.message ?? "",
+  }]));
 }
 
 /**
@@ -375,6 +383,11 @@ export function countsWithBrowser(counts, byUrl, pendingUrls, browser) {
     const job = browser.get(url);
     if (!job) continue;
     const before = byUrl[url]?.state ?? "unscored";
+    // A finished evaluation shows its score on the row, so it waits on nothing.
+    if (!job.running && inboxScoreTarget(job).evaluated) {
+      if (before in out) out[before] -= 1;
+      continue;
+    }
     const after = rowScoreState(job, byUrl[url]).state;
     if (before === after || !(before in out)) continue;
     out[before] -= 1;
