@@ -60,3 +60,8 @@ test('the tracker index holds title_level, also when the index predates the colu
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Sr. Mgr is a Senior Manager', async () => {
+  const { deriveTitleLevel } = await import('../lib/title-level.mjs');
+  for (const [title, level] of [['Senior Mgr, Fraud', 'Senior Manager'], ['Sr. Mgr', 'Senior Manager']]) assert.equal(deriveTitleLevel(title), level, title);
+});
