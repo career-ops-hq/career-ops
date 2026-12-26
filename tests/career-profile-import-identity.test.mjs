@@ -13,9 +13,9 @@ function scenario(name, run) {
   const dir = mkdtempSync(join(tmpdir(), 'career-profile-identity-'));
   mkdirSync(join(dir, 'data'));
   const file = join(dir, 'data', 'career-profile.yml');
-  function importCv(cv, answers) {
-    writeFileSync(join(dir, 'cv.md'), cv);
-    const result = spawnSync(process.execPath, [join(ROOT, 'career-profile.mjs'), 'import', 'cv.md', '--review'], {
+  function importCv(cv, answers, source = 'cv.md') {
+    writeFileSync(join(dir, source), cv);
+    const result = spawnSync(process.execPath, [join(ROOT, 'career-profile.mjs'), 'import', source, '--review'], {
       cwd: ROOT, env: { ...process.env, CAREER_OPS_ROOT: dir }, encoding: 'utf8', input: answers, timeout: 10_000,
     });
     assert.equal(result.error, undefined, result.error?.message);
@@ -29,9 +29,11 @@ function scenario(name, run) {
 scenario('added facts preserve each same-heading job and its approved edits', ({ importCv, profile }) => {
   const first = importCv(initial, 'e\nExample Co — Approved Alpha\ne\nApproved alpha result.\ny\ny\n');
   assert.equal(first.status, 0, first.stderr);
+  const originalIds = profile().experiences.map(entry => entry.id).sort();
   const again = importCv(expanded, 'y\ny\ny\ny\ny\ny\n');
   assert.equal(again.status, 0, again.stderr);
   const entries = profile().experiences;
+  assert.deepEqual(entries.map(entry => entry.id).sort(), originalIds, 'saved CV bindings must keep resolving');
   assert.equal(entries.length, 2, 're-import duplicated an existing job');
   const alpha = entries.find(entry => entry.label === 'Example Co — Approved Alpha');
   assert.ok(alpha, 'approved label was lost');
@@ -116,6 +118,10 @@ scenario('a new fact cannot take the ID of another job’s fact', ({ importCv, p
   assert.notEqual(newId, priorSharedId);
   assert.equal(importCv(partial, 'y\ny\ny\n').status, 0);
   assert.equal(profile().experiences.find((entry) => entry.id === beta.id).facts.find((fact) => fact.text === 'Archived shared result.').id, newId);
+  const reformatted = importCv(partial.replace('* Archived', '+ Archived'), 'y\ny\ny\n');
+  assert.equal(reformatted.status, 0, reformatted.stderr);
+  const updated = profile().experiences.find(entry => entry.id === beta.id);
+  assert.deepEqual(updated.facts.map(fact => fact.id), beta.facts.map(fact => fact.id));
 });
 
 scenario('identical approved evidence does not select the first same-heading job', ({ importCv, file }) => {
@@ -164,4 +170,22 @@ scenario('changing the heading level preserves the matching job and its approved
   assert.deepEqual(after.find((entry) => entry.id === alpha.id), alpha, 'the other job must stay intact');
   const beta = after.find((entry) => entry.label.endsWith('Approved Beta'));
   assert.deepEqual(beta.facts.map((fact) => fact.text).sort(), ['Built beta reports.', 'Validated beta reports.']);
+});
+
+scenario('an exact approved subset cannot claim a skipped occurrence', ({ importCv, file }) => {
+  const saved = '# Candidate\n## Experience\n### Example Co — Analyst\n- Shared result.\n- Original result.\n';
+  assert.equal(importCv(saved, 'y\ny\nn\n').status, 0);
+  const before = readFileSync(file, 'utf8');
+  const cv = saved + '#### Example Co — Analyst\n- Shared result.\n';
+  const result = importCv(cv, 'n\ny\ne\nOther wording.\n');
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /ambiguous.*identity/i);
+  assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+scenario('source spelling follows the same platform rule as parser IDs', ({ importCv, profile }) => {
+  assert.equal(importCv(initial, 'y\ny\ny\ny\n', 'CV.md').status, 0);
+  const result = importCv(initial, 'y\ny\ny\ny\n');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(profile().experiences.length, process.platform === 'win32' ? 2 : 4);
 });

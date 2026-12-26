@@ -44,15 +44,25 @@ function normalizeKey(value) {
   return String(value).normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
 }
 
-function stableId(kind, value, source, parent = '') {
+function sourceKey(source) {
   let normalizedSource = source.replaceAll('\\', '/').replace(/\/+/g, '/');
   if (process.platform === 'win32') normalizedSource = normalizedSource.toLocaleLowerCase('en-US');
-  const identity = [kind, normalizedSource, normalizeKey(parent), normalizeKey(value)].join('\0');
+  return normalizedSource;
+}
+
+function stableId(kind, value, source, parent = '') {
+  const identity = [kind, sourceKey(source), normalizeKey(parent), normalizeKey(value)].join('\0');
   return `${kind}-${createHash('sha256').update(identity).digest('hex').slice(0, 12)}`;
 }
 
 function evidenceKey(item) {
-  return `${item?.evidence?.source ?? ''}\0${normalizeKey(item?.evidence?.quote ?? '')}`;
+  return `${sourceKey(item?.evidence?.source ?? '')}\0${normalizeKey(item?.evidence?.quote ?? '')}`;
+}
+
+// Only compare bullet formatting within a job whose identity is already known.
+function factKey(fact) {
+  const quote = (fact.evidence?.quote ?? '').trim().replace(/^(?:[-*+]|\d+[.)])\s+/, '');
+  return `${sourceKey(fact.evidence?.source ?? '')}\0${normalizeKey(quote)}`;
 }
 
 const MARKDOWN_HEADING = /^(#{1,6})\s+(.+?)\s*#*$/;
@@ -60,7 +70,7 @@ const MARKDOWN_HEADING = /^(#{1,6})\s+(.+?)\s*#*$/;
 function entityHeadingKey(item) {
   const quote = item?.evidence?.quote ?? '';
   const heading = quote.trim().match(MARKDOWN_HEADING);
-  return `${item?.evidence?.source ?? ''}\0${normalizeKey(heading?.[2] ?? quote)}`;
+  return `${sourceKey(item?.evidence?.source ?? '')}\0${normalizeKey(heading?.[2] ?? quote)}`;
 }
 
 function entityEvidenceKey(entry) {
@@ -420,8 +430,11 @@ async function doImport(args) {
         const prior = exact ?? (overlapping.length === 1 ? overlapping[0] : undefined);
         const otherOccurrences = extracted[key].filter((candidate) => candidate !== original && entityHeadingKey(candidate) === heading);
         const duplicateHeading = sameHeading.length > 1 || otherOccurrences.length > 0;
-        const competingOverlap = !exact && prior && otherOccurrences.some((occurrence) => {
+        const competingOverlap = prior && otherOccurrences.some((occurrence) => {
           const evidence = new Set(occurrence.facts.map(evidenceKey));
+          // A saved subset can look exact when distinguishing facts were skipped.
+          if (exact) return prior.facts.length > 0 && prior.facts.every(fact => evidence.has(evidenceKey(fact)))
+            && !sameHeading.some(other => other !== prior && entityEvidenceKey(other) === entityEvidenceKey(occurrence));
           return prior.facts.some((fact) => evidence.has(evidenceKey(fact)));
         });
         if (exactMatches.length > 1 || (!exact && overlapping.length > 1) || (prior && migratedIds.has(prior.id))
@@ -434,7 +447,13 @@ async function doImport(args) {
         migratedIds.add(prior.id);
       }
       const byId = new Map(existingItems.filter((item) => !migratedIds.has(item.id)).map((item) => [item.id, item]));
-      const targetIds = new Map([...reidentified].map(([id, prior]) => [id, byId.has(id) ? prior.id : id]));
+      // Preserve generated IDs referenced by saved CV selections. Continue
+      // migrating legacy entries only when the incoming ID is free.
+      const targetIds = new Map();
+      for (const [id, prior] of reidentified) {
+        const generated = prior.id.startsWith(key + '-') && /^[a-f0-9]{12}$/.test(prior.id.slice(key.length + 1));
+        targetIds.set(id, generated || byId.has(id) ? prior.id : id);
+      }
       for (const [id, prior] of reidentified) {
         const targetId = targetIds.get(id);
         if (byId.has(targetId)) throw new Error(`Import rejected: ambiguous ${key} identity; existing profile was not changed.`);
@@ -447,9 +466,9 @@ async function doImport(args) {
           const prior = byId.get(targetId);
           const old = prior ?? { ...item, id: targetId };
           const facts = new Map((prior?.facts ?? []).map((fact) => [fact.id, fact]));
-          const factsByEvidence = new Map([...facts.values()].map((fact) => [evidenceKey(fact), fact]));
+          const factsByEvidence = new Map([...facts.values()].map((fact) => [factKey(fact), fact]));
           for (const fact of item.facts) {
-            const existingFact = factsByEvidence.get(evidenceKey(fact)) ?? facts.get(fact.id);
+            const existingFact = factsByEvidence.get(factKey(fact)) ?? facts.get(fact.id);
             if (existingFact) {
               facts.set(existingFact.id, {
                 ...existingFact,
