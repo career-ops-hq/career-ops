@@ -114,6 +114,10 @@ test('a shorter period after a plus is the figure\'s own only when nothing follo
   assert.deepEqual(read('$5,000 + a month'), floor(60000));
   assert.deepEqual(read('$5,000 + a month, paid weekly'), floor(60000));
   assert.deepEqual(read('$5,000 + a month of leave'), exact(60000));
+  // The shorthand: "£3,000 + pm" is the figure's own, the "pm" of "+ pm tools" is not.
+  for (const text of ['£3,000 + pm', '£3,000 + pm, bonus', '£3,000 at least pm']) assert.deepEqual(read(text), floor(3000), text);
+  assert.deepEqual(read('£3,000 pm+'), floor(36000));
+  assert.deepEqual(read('£45,000 + pm tools'), exact(45000));
 });
 
 test('"up to" between two money figures joins them, a 401K bound included', () => {
@@ -181,12 +185,14 @@ test('"up to" between two money figures joins them, a 401K bound included', () =
 });
 
 test('"up to" does not join figures in two currencies', () => {
-  for (const text of ['A$120K up to USD 150K', 'US$120K up to CAD 150K', 'CAD $120K up to US$150K', 'USD 120K up to CAD 150K', '120K USD up to 150K CAD', '$120K up to £150K', '$120K up to AED 450K', '€60K up to $70K per year']) {
+  for (const text of ['A$120K up to USD 150K', 'US$120K up to CAD 150K', 'CAD $120K up to US$150K', 'USD 120K up to CAD 150K', '120K USD up to 150K CAD', '$120K up to £150K', '$120K up to AED 450K', '€60K up to $70K per year',
+    'A$120K and up to USD 150K', '£100K and up to $150K', '€60K And Up To $70K per year']) {
     assert.equal(parseCompText(text), null, text);
   }
   assert.equal(compFromReport('## D) Comp\n\n- Posted pay: $120K up to £150K\n').status, 'none');
   // A bare "$" is any dollar, and each figure can carry the same mark.
-  for (const [text, currency] of [['$120K up to CAD 150K', 'CAD'], ['CAD $120K up to $150K', 'CAD'], ['USD $120K up to USD $150K', 'USD'], ['€120K up to EUR 150K', 'EUR'], ['120K GBP up to 150K GBP', 'GBP']]) {
+  for (const [text, currency] of [['$120K up to CAD 150K', 'CAD'], ['CAD $120K up to $150K', 'CAD'], ['USD $120K up to USD $150K', 'USD'], ['€120K up to EUR 150K', 'EUR'], ['120K GBP up to 150K GBP', 'GBP'],
+    ['$120K and up to $150K', 'USD'], ['$120K and up to CAD 150K', 'CAD']]) {
     const p = parseCompText(text);
     assert.deepEqual([p.min, p.max, p.currency], [120000, 150000, currency], text);
   }
@@ -194,7 +200,7 @@ test('"up to" does not join figures in two currencies', () => {
 
 test('"up to" does not join figures for two periods', () => {
   for (const text of ['£400pd up to £500pa', '£400 per day up to £60,000 per year', '$20/hr up to $60,000 per year', '$20/hr up to $60,000 a year',
-    '£2,000 pcm up to £30,000 pa', '$2,500 semi-monthly up to $6,000 monthly']) {
+    '£2,000 pcm up to £30,000 pa', '$2,500 semi-monthly up to $6,000 monthly', '£700pw up to £3,500pm', '£400pd and up to £50,000 pa']) {
     assert.equal(parseCompText(text), null, text);
   }
   assert.equal(compFromReport('## D) Comp\n\n- Posted pay: £400pd up to £500pa\n').status, 'none');
@@ -203,6 +209,11 @@ test('"up to" does not join figures for two periods', () => {
     assert.deepEqual(read(text), [104000, 130000, false, false], text);
   }
   assert.deepEqual(read('$120,000 per year up to $150,000 annually'), [120000, 150000, false, false]);
+  assert.deepEqual(read('£700pw up to £800pw'), [36400, 41600, false, false]);
+  // Working hours are no money, so the words behind them still name a cap.
+  for (const text of ['Annual salary (40 weekly hours): up to $150,000 per year', 'Annual salary, 37.5 weekly hours, up to $150,000 per year']) {
+    assert.deepEqual(read(text), cap(150000), text);
+  }
 });
 
 test('the pay record keeps both sides, so a floor above the pay is a clear no', () => {
