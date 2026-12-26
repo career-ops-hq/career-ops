@@ -1,10 +1,11 @@
 // A pipeline row can unmount while its status save is still running. The
 // editor's own error state goes with it, so the page keeps the pending save
-// and any failure here until that row is mounted again.
+// and any failure here until that row is mounted again. A status key refused
+// during another save is kept here too.
 
 /**
- * @typedef {{ phase: "pending", status: string, n: string } | { phase: "failed", error: string, n: string }} HeldStatusSave
- * @typedef {{ type: "start", key: string, status: string, n: string } | { type: "fail", key: string, error: string, n: string } | { type: "clear", key: string }} HeldStatusSaveEvent
+ * @typedef {{ phase: "pending", status: string, n: string } | { phase: "failed", error: string, n: string, refused?: true }} HeldStatusSave
+ * @typedef {{ type: "start", key: string, status: string, n: string } | { type: "fail" | "refuse", key: string, error: string, n: string } | { type: "clear", key: string }} HeldStatusSaveEvent
  */
 
 /** @param {ReadonlyMap<string, HeldStatusSave>} holds @param {HeldStatusSaveEvent} event */
@@ -22,11 +23,11 @@ export function reduceHeldSave(holds, event) {
     next.set(event.key, { phase: "pending", status: event.status, n: event.n });
     return next;
   }
-  if (event.type === "fail") {
+  if (event.type === "fail" || event.type === "refuse") {
     const prev = holds.get(event.key);
     if (prev?.phase === "failed" && prev.error === event.error && prev.n === event.n) return holds;
     const next = new Map(holds);
-    next.set(event.key, { phase: "failed", error: event.error, n: event.n });
+    next.set(event.key, { phase: "failed", error: event.error, n: event.n, ...(event.type === "refuse" ? { refused: true } : {}) });
     return next;
   }
   return holds;
@@ -65,17 +66,55 @@ export function excludeInFlightStatusRows(rows, holds, keyOf) {
   return { write, inFlight };
 }
 
+/**
+ * A tracker save started from a key or the bulk button, while it runs.
+ * `keys` are the rows it writes. The end of this save must keep what a status
+ * key refused meanwhile was told: `refusedKeys` for messages on a row, `note`
+ * for the one above the table.
+ * @typedef {{ status: string, keys: ReadonlySet<string>, refusedKeys: Set<string>, note: string }} RunningStatusSave
+ */
+
+/** Rows to mark "not saved" when a status key arrives during another save. A
+ * row that already has that status, or is getting it from the running save,
+ * loses nothing.
+ * @template {{ status: string }} T
+ * @param {readonly T[]} rows
+ * @param {string} status
+ * @param {RunningStatusSave} running
+ * @param {(row: T) => string} keyOf
+ * @returns {T[]}
+ */
+export function refusedStatusRows(rows, status, running, keyOf) {
+  return rows.filter((row) => (running.keys.has(keyOf(row)) ? running.status : row.status) !== status);
+}
+
+/** The same for rows whose own picker is saving. One that is getting that
+ * status from its picker loses nothing.
+ * @template T
+ * @param {readonly T[]} inFlight
+ * @param {string} status
+ * @param {ReadonlyMap<string, HeldStatusSave>} holds
+ * @param {(row: T) => string} keyOf
+ * @returns {T[]}
+ */
+export function blockedStatusRows(inFlight, status, holds, keyOf) {
+  return inFlight.filter((row) => {
+    const hold = holds.get(keyOf(row));
+    return hold?.phase === "pending" && hold.status !== status;
+  });
+}
+
 /** Failures for rows that are not currently mounted. The mounted row shows its own alert.
  * @param {ReadonlyMap<string, HeldStatusSave>} holds
  * @param {Iterable<string>} mountedKeys
- * @returns {{ key: string, n: string, error: string }[]}
+ * @returns {{ key: string, n: string, error: string, refused?: true }[]}
  */
 export function offscreenStatusFailures(holds, mountedKeys) {
   const visible = new Set(mountedKeys);
   const failures = [];
   for (const [key, hold] of holds) {
     if (hold.phase === "failed" && !visible.has(key)) {
-      failures.push({ key, n: hold.n, error: hold.error });
+      failures.push({ key, n: hold.n, error: hold.error, ...(hold.refused ? { refused: true } : {}) });
     }
   }
   return failures;

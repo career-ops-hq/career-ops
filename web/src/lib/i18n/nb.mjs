@@ -128,6 +128,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "An evaluation is already running for this posting.": "En evaluering er allerede i gang for denne stillingsannonsen.",
   "Analytics": "Analyse",
   "Analytics views": "Analysevisninger",
+  "Another save was still running, so {status} was not saved for {rows}. Set it again there.": "En annen lagring pågikk fortsatt, så {status} ble ikke lagret for {rows}. Sett statusen på nytt der.",
   "answer a company response within this many days": "Svar på et svar fra selskapet innen så mange dager",
   "Any": "Hvilken som helst",
   "Appearance": "Utseende",
