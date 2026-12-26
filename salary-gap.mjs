@@ -263,8 +263,12 @@ export function reportToObservation(content, num, date, home = null) {
   // parsed is also null for hourly or monthly pay, which no band may replace.
   // The currency is read from the whole text, so a band in another one ("£80k - £90k;
   // ... USD 150k") would get the wrong code.
-  const oneCurrency = ![['£', /^GBP$/], ['€', /^EUR$/], ['₹', /^INR$/], ['$', /D$/]]
-    .some(([sign, code]) => adv?.includes(sign) && currencyGuess !== 'UNKNOWN' && !code.test(currencyGuess));
+  // compensationCurrency() gives '' for two different codes and undefined for none; a
+  // code hides a sign, so the signs are read again with the codes taken out.
+  const stated = adv ? compensationCurrency(adv) : undefined;
+  const signed = adv ? compensationCurrency(adv.replace(/(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])/g, ' ')) : undefined;
+  const oneCurrency = stated !== '' && signed !== '' && (!signed || signed === stated)
+    && !(stated && /(?<![A-Za-z])\$/.test(adv) && !/D$/.test(stated));
   if (adv && parsed === null && oneCurrency && ['annual', null].includes(compensationPeriod(adv) ?? null)) {
     const found = parsePayBands(adv);
     if (locationBanded(found)) {

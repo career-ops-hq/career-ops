@@ -206,3 +206,12 @@ for (const note of ['(thousands)', '(thousand)', '(k)', '(in thousands)']) {
   check(pickPayBand(any, AUSTIN) === null, 'Anywhere beside California does not apply in Texas');
   check(pickPayBand(any, homePlace('Fresno, CA'))?.min === 150000, 'Anywhere beside California applies in California');
 }
+
+for (const text of [
+  'Springfield, IL: USD 150,000 - 170,000; New York, NY: CAD 180,000 - 200,000',
+  'Springfield, IL: 80,000 - 90,000 ₩; New York, NY: 150,000 - 170,000 USD',
+  'Springfield, IL: C$80,000 - C$90,000; New York, NY: 150,000 - 170,000 USD',
+]) {
+  const got = reportToObservation(report(text), '009', '2026-11-01', SPRINGFIELD).observation;
+  check(got.parsed === null && !got.note.includes('band:'), `two currencies give no band: ${text} (got ${show(got.parsed)})`);
+}
