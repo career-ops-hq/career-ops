@@ -210,6 +210,12 @@ async function fetchWithTimeout(url, opts = {}, consume, allowManualRedirectResp
  * @param {typeof fetch} [fetchImpl] undici's fetch when a proxy dispatcher is used; global fetch otherwise.
  * @returns {Promise<any>}
  */
+let httpReplies = 0;
+/** Responses received so far in this process, whatever their status or body; a refused redirect is one. */
+export function httpReplyCount() {
+  return httpReplies;
+}
+
 async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process.env.CAREER_OPS_HTTP_TIMEOUT_MS), headers = {}, method = 'GET', body = null, redirect = 'error', onResponse, acceptNotModified = false } = {}, consume, dispatcher, allowManualRedirectResponse = false, fetchImpl = fetch) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -262,12 +268,14 @@ async function fetchInContext(url, { timeoutMs = resolveDefaultTimeoutMs(process
         dispatcher: requestDispatcher,
       });
     } catch (err) {
+      if (isRefusedRedirectError(err)) httpReplies++;
       if (!dispatcher && ['ENOTFOUND', 'EAI_AGAIN'].includes(err?.cause?.code)
         && (process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY)) {
         err.message += ' (proxy variables are set but provider requests use direct fetch; set CAREER_OPS_TRUST_PROXY_EGRESS=1 only if your proxy blocks private destination addresses)';
       }
       throw err;
     }
+    httpReplies++;
     // 304 is the answer to If-None-Match, not a failed board. Count it as a
     // success and let the caller reuse the body it saved.
     if (acceptNotModified && res.status === 304) {
