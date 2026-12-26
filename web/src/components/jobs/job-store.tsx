@@ -298,6 +298,8 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
               return;
             }
             doneReportN = typeof completion.reportN === "number" ? completion.reportN : null;
+            // The score has to be the saved report's, not this run's own.
+            if (completion.verdict) verdictLine = completion.verdict;
             finish("done", "Done");
           } catch {
             finish("error", "Connection error");

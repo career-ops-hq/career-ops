@@ -594,7 +594,7 @@ export async function POST(req: Request) {
           sendWarnings(result.warnings);
           const reportN = Number(result.num);
           if (Number.isFinite(reportN)) {
-            send({ type: "done", tokens: lastTokens, costUsd: lastCostUsd, reportN });
+            send({ type: "done", tokens: lastTokens, costUsd: lastCostUsd, reportN, verdict: result.verdict });
           } else {
             send({ type: "done", tokens: lastTokens, costUsd: lastCostUsd });
           }

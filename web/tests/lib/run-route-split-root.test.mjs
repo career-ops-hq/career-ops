@@ -98,6 +98,14 @@ globalThis.__routeSpawn = (execPath, args, options) => {
   const name = path.basename(script);
   if (name === "reserve-report-num.mjs" && !args.includes("--release")) stdout = "001\n";
   if (name === "generate-pdf.mjs") fs.writeFileSync(args[2], "%PDF-1.4\n% fixture\n");
+  if (name === "merge-tracker.mjs") {
+    // As the real one does: a row for the addition, which leaves the folder.
+    const dir = path.join(DATA, "batch", "tracker-additions");
+    for (const file of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+      fs.rmSync(path.join(dir, file));
+      fs.writeFileSync(path.join(DATA, "data", "applications.md"), "# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-11-01 | Fixture Co | Analyst | 4.2/5 | Evaluated | ❌ | [001](../reports/001-fixture-co-2026-11-01.md) |  | https://jobs.example.test/fixture/2 |\n");
+    }
+  }
   if (name === "mark-pdf-ready.mjs") stdout = JSON.stringify({ ok: true }) + "\n";
   setTimeout(() => {
     child.stdout.end(stdout);
@@ -108,6 +116,7 @@ globalThis.__routeSpawn = (execPath, args, options) => {
 };
 
 const { POST } = await import("../../src/app/api/run/route.ts");
+const { trackerTsvLine } = await import("../../src/lib/report-persist.mjs");
 
 const TEMPLATE_MARKER = '<meta name="career-ops-fixture" content="data-root-user-template">';
 
@@ -190,13 +199,31 @@ async function run(kind, input, answer) {
 const inCheckout = (script) => path.join(CHECKOUT, script);
 
 test("an evaluate run saves its report with the checkout's scripts, run from the data root", async () => {
-  await run("evaluate", "https://jobs.example.test/fixture/1", `<<report-md>>\n${REPORT}<</report-md>>\n`);
+  const events = await run("evaluate", "https://jobs.example.test/fixture/1", `<<report-md>>\n${REPORT}<</report-md>>\n`);
   assert.deepEqual(launches, [
     { script: inCheckout("reserve-report-num.mjs"), cwd: DATA },
     { script: inCheckout("persist-evaluation-report.mjs"), cwd: DATA },
     { script: inCheckout("merge-tracker.mjs"), cwd: DATA },
     { script: inCheckout("reserve-report-num.mjs"), cwd: DATA },
   ]);
+  assert.equal("verdict" in events.find((e) => e.type === "done"), false, "the page keeps the run's own score");
+});
+
+test("an evaluate run that finishes an interrupted save sends the kept report's number and score", async () => {
+  const url = "https://jobs.example.test/fixture/2";
+  const additions = path.join(DATA, "batch", "tracker-additions");
+  fs.mkdirSync(additions, { recursive: true });
+  fs.writeFileSync(path.join(additions, "001-fixture-co.tsv"), trackerTsvLine({
+    num: "001", today: "2026-11-01", company: "Fixture Co", role: "Analyst", score: "4.2/5",
+    reportFile: "001-fixture-co-2026-11-01.md", notes: "", via: null, url,
+  }));
+  const second = REPORT.replace("score: 4.2", "score: 3.1");
+  const events = await run("evaluate", url, `<<report-md>>\n${second}<</report-md>>\nVERDICT: 3.1/5 — Second opinion\n`);
+  const done = events.find((e) => e.type === "done");
+  assert.equal(done.reportN, 1);
+  assert.equal(done.verdict, "VERDICT: 4.2/5 — Earlier evaluation kept, report 001");
+  assert.ok(events.some((e) => e.type === "text" && /this run's report was not saved/.test(e.text)));
+  assert.equal(launches.some(({ script }) => script === inCheckout("persist-evaluation-report.mjs")), false);
 });
 
 test("a pdf run builds from the checkout, fills the data root's cv.template and renders with the checkout's scripts", async () => {
