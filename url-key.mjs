@@ -228,6 +228,11 @@ const AGGREGATOR_SUPPLEMENT = [
   // Public job banks run by a state.
   'illinoisjoblink.illinois.gov', // job bank
   'joblink.delaware.gov', // job bank
+  'passwp.com',           // board
+  'jobs.anitab.org',      // association board
+  'jobs4women.net',       // board
+  'randstadusa.com',      // staffing-agency board
+  'jobsinforex.com',      // board
   // Venture-capital portfolio boards.
   'jobs.airtree.vc',      // portfolio board
   'jobs.dawncapital.com', // portfolio board
@@ -405,6 +410,20 @@ const AGGREGATOR_POSTING_ID = {
   // answers a redirect to /jobs/{id}-{slug} and is never a posting URL
   // itself, so it is not read here.
   'wellfound.com': (u) => /^\/jobs\/(\d+)-[^/]+\/?$/.exec(u.pathname)?.[1] ?? null,
+  // A Getro board on its own domain: the numeric job ID, as for getro.com.
+  'jobs.anitab.org': (u) => /^\/companies\/[a-z0-9_-]+\/jobs\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i.exec(u.pathname)?.[1] ?? null,
+  // jobs4women.net/jobs/{title-and-place}-{id}-job.html
+  'jobs4women.net': (u) => /^\/jobs\/[^/]+-(\d+)-job\.html$/i.exec(u.pathname)?.[1] ?? null,
+  // randstadusa.com/jobs/{brand}/{id}/{title}_{place}/ and its apply page,
+  // /jobs/apply/{brand}/{id}/.
+  'randstadusa.com': (u) => /^\/jobs\/(?:apply\/)?\d+\/(\d+(?:-\d+)?)(?:\/|$)/.exec(u.pathname)?.[1] ?? null,
+  // No separate posting number is known for these two, so the posting path is
+  // the identity: two paths stay two postings.
+  'passwp.com': (u) => /^\/job-listing\/job\/([^/]+)\/?$/.exec(u.pathname)?.[1] ?? null,
+  'jobsinforex.com': (u) => /^\/job\/(.+?)\/?$/.exec(u.pathname)?.[1] ?? null,
+  // Google Jobs: htidocid names the focused posting. A jobs search without it
+  // is a results page and stays UNKNOWN.
+  'google.com': (u) => u.searchParams.get('htidocid') || null,
 };
 
 /**
@@ -429,8 +448,27 @@ function parseAggregator(raw) {
   if (!domain && /^jobs(\.eu)?\.lever\.co$/.test(host) && url.pathname.split('/')[1]?.toLowerCase() === 'jobgether') {
     domain = 'jobgether.com';
   }
+  // Google Jobs is a search-result vertical on google.com/search. Google's own
+  // careers pages sit on the same host under /about/careers, so only the
+  // search path with the jobs vertical marks it.
+  if (!domain && GOOGLE_SEARCH_HOSTS.has(host.replace(/^www\./, '')) && url.pathname === '/search'
+      && (url.searchParams.get('udm') === '8' || /(^|;)jobs\b/.test(url.searchParams.get('ibp') || '')
+        || url.searchParams.has('htidocid'))) {
+    domain = 'google.com';
+  }
   return domain ? { url, domain } : null;
 }
+
+// Google search domains whose /search can carry the Jobs vertical. An explicit
+// list: a pattern also admits hosts Google does not own (google.co.de, google.xyz).
+const GOOGLE_SEARCH_HOSTS = new Set([
+  'google.com', 'google.ca', 'google.co.uk', 'google.ie', 'google.de', 'google.at', 'google.ch',
+  'google.fr', 'google.be', 'google.nl', 'google.es', 'google.pt', 'google.it', 'google.pl',
+  'google.se', 'google.dk', 'google.no', 'google.fi', 'google.cz', 'google.gr', 'google.ro',
+  'google.hu', 'google.co.in', 'google.co.jp', 'google.co.kr', 'google.co.nz', 'google.co.za',
+  'google.co.il', 'google.com.au', 'google.com.br', 'google.com.mx', 'google.com.ar',
+  'google.com.sg', 'google.com.hk', 'google.co.id', 'google.com.tr', 'google.com.ph', 'google.com.my',
+]);
 
 /**
  * Is this posting URL hosted by a multi-employer aggregator?
