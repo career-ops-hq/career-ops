@@ -55,7 +55,7 @@ test("a cadence that is not a whole number stays at the CLI default", async () =
     assert.equal(cli.responded_initial, undefined);
     assert.equal(cli.applied_max_followups, 4);
 
-    const loaded = await (await GET()).json();
+    const loaded = await (await GET(new Request("http://fixture.invalid/api/followups/cadence"))).json();
     assert.equal(loaded.overrides.applied_first_days, undefined);
     assert.equal(loaded.overrides.applied_subsequent_days, undefined);
     assert.equal(loaded.overrides.responded_initial_days, undefined);

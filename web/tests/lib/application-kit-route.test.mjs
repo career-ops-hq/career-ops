@@ -10,6 +10,7 @@ import * as yaml from "js-yaml";
 import "../helpers/web-ts-alias-loader.mjs";
 
 const routeSource = readFileSync(new URL("../../src/app/api/application-kit/route.ts", import.meta.url), "utf8");
+const helperSource = readFileSync(new URL("../../src/lib/application-kit-route-helpers.ts", import.meta.url), "utf8");
 const previousRoot = process.env.CAREER_OPS_ROOT;
 const previousCodeRoot = process.env.CAREER_OPS_CODE_ROOT;
 const previousTracker = process.env.CAREER_OPS_TRACKER;
@@ -41,9 +42,8 @@ delete process.env.CAREER_OPS_TRACKER;
 // report number as taken. Point them at a scratch file so a failed batch run
 // in the developer's checkout cannot change the numbers these tests expect.
 process.env.CAREER_OPS_BATCH_STATE = join(root, "batch", "batch-state.tsv");
+const { GET, PATCH } = await import("../../src/app/api/application-kit/route.ts");
 const {
-  GET,
-  PATCH,
   syncKitToTracker,
   writeAtomicBatch,
   applicationDate,
@@ -51,7 +51,7 @@ const {
   hasKitMarker,
   loadProfileData,
   withKitLock,
-} = await import("../../src/app/api/application-kit/route.ts");
+} = await import("../../src/lib/application-kit-route-helpers.ts");
 
 async function patch(body) {
   return PATCH(new Request("http://localhost/api/application-kit", {
@@ -104,8 +104,8 @@ test("missing application-kit source files produce actionable errors", () => {
 
 test("a tracker the route creates has the core's header, URL column included", async () => {
   const { NEW_TRACKER_CONTENT } = await import(pathToFileURL(join(repoRoot, "tracker-parse.mjs")).href);
-  const literal = routeSource.match(/const defaultHeader = ("(?:[^"\\]|\\.)*");/)?.[1];
-  assert.ok(literal, "route.ts has no defaultHeader string");
+  const literal = helperSource.match(/const defaultHeader = ("(?:[^"\\]|\\.)*");/)?.[1];
+  assert.ok(literal, "application-kit-route-helpers.ts has no defaultHeader string");
   assert.equal(JSON.parse(literal), NEW_TRACKER_CONTENT);
 });
 

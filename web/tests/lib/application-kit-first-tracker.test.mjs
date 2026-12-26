@@ -29,7 +29,7 @@ process.env.CAREER_OPS_CODE_ROOT = repoRoot;
 delete process.env.CAREER_OPS_TRACKER;
 await mkdir(join(root, "data", "application-kits"), { recursive: true });
 
-const { syncKitToTracker } = await import("../../src/app/api/application-kit/route.ts");
+const { syncKitToTracker } = await import("../../src/lib/application-kit-route-helpers.ts");
 
 after(() => {
   for (const [key, value] of Object.entries(previous)) {
