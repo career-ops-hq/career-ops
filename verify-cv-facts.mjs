@@ -12,6 +12,7 @@
  *   node verify-cv-facts.mjs --self-test
  */
 
+import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from 'fs';
 import { tmpdir } from 'os';
@@ -732,7 +733,13 @@ export function stripMarkup(text, { keepLineBreaks = false, keepBlankLines = fal
     // chain), so the two sides now normalise the same way.
     .replace(/<\/?(?:li|p|div|tr|h[1-6]|section|article|ul|ol|table|br)\b[^>\n]*>/gi, '. ')
     .replace(/<\/?[a-zA-Z][^>\n]*>/g, ' ')
+    // A comment can split a literal command. Check for an option after
+    // decoding letters and brackets, so even &#91; is recognized. Keep its
+    // backslash encoded through TeX stripping to preserve the option text.
+    // Other commands still separate their name from a number (e.g. \foo77%).
+    .replace(/&bsol;(?![a-zA-Z]+\*?\[)/g, '\\')
     .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{([^}]*)\})?/g, ' $1 ')
+    .replace(/&bsol;/g, '\\')
     // An escaped special character is the character. LaTeX writes a percent
     // sign as `\%` (and markdown allows the same escape), and the backslash
     // broke the digit-percent adjacency the claim pattern needs, so every
@@ -5191,6 +5198,41 @@ export function withheldClaimAdvice({ kind, id }) {
     : `cv.md marks this entry ask-first: use it only after the candidate agrees for this application, then rerun with --allow-ask=${id}`;
 }
 
+const require = createRequire(import.meta.url);
+
+function withoutRenderedHtmlComments(text) {
+  if (!text.includes('<!--')) return text;
+  // Only HTML targets with comment markers need the parser. Other uses of
+  // this standalone checker can still run before npm install.
+  const { parse } = require('parse5');
+  const nodes = [parse(text, { sourceCodeLocationInfo: true, scriptingEnabled: false })];
+  const comments = [];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (node.nodeName === '#comment' && text.startsWith('<!--', node.sourceCodeLocation.startOffset)) {
+      comments.push(node.sourceCodeLocation);
+    }
+    for (const child of node.childNodes ?? []) nodes.push(child);
+    if (node.content) nodes.push(node.content); // HTML template contents
+  }
+  // Browser error recovery can reorder nodes relative to the input.
+  comments.sort((a, b) => a.startOffset - b.startOffset);
+  let result = '';
+  let copied = 0;
+  for (const { startOffset, endOffset } of comments) {
+    // Comments have zero width. Protect literal syntax at the join so the
+    // fact readers cannot reinterpret text as a tag, entity or TeX document.
+    const before = text.slice(copied, startOffset)
+      .replace(/<$/, '&lt;')
+      .replace(/&(#?[a-zA-Z0-9]*)$/, '&amp;$1')
+      // A command letter before the comment can itself be a numeric entity.
+      .replace(/\\((?:[a-z]|&#(?:\d{1,7}|x[\da-f]{1,6});)*\*?(?:\{[a-z]*)?)$/i, '&bsol;$1');
+    result += before;
+    copied = endOffset;
+  }
+  return result + text.slice(copied);
+}
+
 /** Blank raw HTML comments without touching literal examples in Markdown code. */
 function maskMarkdownComments(text) {
   if (!text.includes('<!--')) return text;
@@ -5258,7 +5300,12 @@ export function verifyFacts(targetText, {
   cwd = getCareerOpsRoot(),
   evidence = false,
   allowAsk = [],
+  targetIsHtml = false,
 } = {}) {
+  // Only callers that know the format can distinguish HTML comments from
+  // identical text rendered literally in Markdown code or TeX. Both the text
+  // checks and raw HTML field readers use the resulting target.
+  if (targetIsHtml) targetText = withoutRenderedHtmlComments(String(targetText ?? ''));
   const requestedAsk = [...new Set((Array.isArray(allowAsk) ? allowAsk : [allowAsk]).map(visibilityId).filter(Boolean))];
   // Filled once the sources are read: an id approves an entry only when it names
   // exactly one ask-first entry and nothing hidden; any other id throws.
@@ -6581,6 +6628,7 @@ export function runCli(args = process.argv.slice(2)) {
       cwd: process.cwd(),
       evidence: parsed.json,
       allowAsk: parsed.allowAsk,
+      targetIsHtml: /\.html?$/i.test(targetPath),
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
