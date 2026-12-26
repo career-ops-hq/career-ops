@@ -831,6 +831,32 @@ get_retries() {
   echo "${retries:-0}"
 }
 
+# Whether waiting offer $1, with link $2, was taken out of the queue. The run
+# works from the queue as it was at the start. Once an offer is taken out,
+# sync-batch-input.mjs can give its id to another posting, and a state row
+# written for it would mark that one as done. An id that already has a state row
+# is never given out again, so that offer runs. The queue is read like the list
+# in main(), so an unchanged row compares equal. One that is missing, empty or
+# cannot be read to its end does not say the offer was removed. Nor does a state
+# file that cannot be read: "no row" would drop the result of a finished offer.
+taken_out() {
+  local has_row rows qid qurl lines=0
+  if [[ -e "$STATE_FILE" ]]; then
+    has_row=$(awk -F'\t' -v id="$1" '$1 == id { found = 1 } END { print found + 0 }' "$STATE_FILE" 2>/dev/null) || return 1
+    [[ "$has_row" == "0" ]] || return 1
+  fi
+  # Read it all first: `read` ends the same way on a read error as at the end of
+  # the file. The <<< needs a temp file, so it can fail and give no line as well.
+  rows=$(cat "$INPUT_FILE" 2>/dev/null) || return 1
+  [[ -n "$rows" ]] || return 1
+  while IFS=$'\t' read -r qid qurl _; do
+    # Windows line ends: a row of only id and link has the CR in its link.
+    [[ "$qid" == "$1" && "${qurl%$'\r'}" == "${2%$'\r'}" ]] && return 1
+    lines=1
+  done <<< "$rows"
+  (( lines ))
+}
+
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
 # CAREER_OPS_PROFILE names). Defaults to "standard" if the key is absent or
 # invalid.
@@ -1183,8 +1209,17 @@ update_state_unlocked() {
   fi
 }
 
+# The same for an offer this run works on. Status 3: it has no row yet and was
+# taken out of the queue. Nothing is written, and trying again does not help.
+# Not for a recovery record: its caller deletes it, and the hold would be lost
+# if the row is only missing for a moment (a file saved in pieces).
+update_offer_state_unlocked() {
+  if taken_out "$1" "$2"; then return 3; fi
+  update_state_unlocked "$@"
+}
+
 update_state() {
-  run_with_state_lock update_state_unlocked "$@"
+  run_with_state_lock update_offer_state_unlocked "$@"
 }
 
 # Durable last-resort records of state transitions that could NOT be written
@@ -1344,15 +1379,18 @@ reconcile_recovery_records() {
 # succeeded, so a human gate must stop and surface the persistence failure
 # (found under --parallel 5 on Git Bash/Windows: ~47 of 50 jobs silently
 # dropped in one run from exactly this before the retry+recovery-log fix).
+# Return 3 means a waiting offer was taken out of the queue: nothing to record.
 # A stop waits for it: a finished evaluation whose write failed still gets its
 # recovery record, or the next run would pay for the offer again.
 update_state_retrying() {
-  local attempt=0 status=1 held="${HOLD_STOP:-0}"
+  local attempt=0 status=1 rc held="${HOLD_STOP:-0}"
   local max_attempts=3
   HOLD_STOP=1
   while (( attempt < max_attempts )); do
-    if update_state "$@"; then
-      status=0
+    rc=0
+    update_state "$@" || rc=$?
+    if (( rc == 0 || rc == 3 )); then
+      status=$rc
       break
     fi
     attempt=$((attempt + 1))
@@ -1363,7 +1401,7 @@ update_state_retrying() {
     # No time to retry once a stop is waiting: go straight to the record.
     if [[ "${STOP_WANTED:-0}" == "1" ]]; then break; fi
   done
-  if (( status != 0 )); then
+  if (( status == 1 )); then
     if append_recovery_record "$@"; then
       echo "    ⚠️  State update failed after $attempt attempt(s) — offer id=$1 status=$3 recorded to $RECOVERY_DIR for reconciliation on next run." >&2
     else
@@ -1481,9 +1519,11 @@ reserve_report_num_unlocked() {
   fi
   # A worker whose number is not in the state file is not found again if the
   # run stops, so do not start one.
-  if ! update_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries"; then
+  local rc=0
+  update_offer_state_unlocked "$id" "$url" "processing" "$started" "-" "$report_num" "-" "-" "$retries" || rc=$?
+  if (( rc != 0 )); then
     release_report_num "$report_num"
-    return 1
+    return "$rc"
   fi
 
   printf '%s\n' "$report_num"
@@ -1675,16 +1715,20 @@ report_in_tracker() {
 
 # Retry wrapper — same rationale as update_state_retrying above. A bare
 # `x=$(reserve_report_num ...)` under `set -e` kills the worker subshell
-# silently on a single lock-timeout; this retries and logs instead.
+# silently on a single lock-timeout; this retries and logs instead. Status 3,
+# the offer was taken out of the queue, is final.
 reserve_report_num_retrying() {
-  local attempt=0
+  local attempt=0 rc
   local max_attempts=3
   local result=""
   while (( attempt < max_attempts )); do
-    if result=$(reserve_report_num "$@"); then
+    rc=0
+    result=$(reserve_report_num "$@") || rc=$?
+    if (( rc == 0 )); then
       printf '%s\n' "$result"
       return 0
     fi
+    (( rc != 3 )) || return 3
     attempt=$((attempt + 1))
     if (( attempt < max_attempts )); then
       echo "    ⚠️  Report-number reservation failed (attempt $attempt/$max_attempts), retrying in 2s..." >&2
@@ -1721,6 +1765,12 @@ process_offer() {
   trap stop_offer INT TERM HUP
   local id="$1" url="$2" source="$3" notes="$4"
 
+  local taken_out_line="SKIP #$id: no longer in batch-input.tsv with this id and link ($url)"
+  if taken_out "$id" "$url"; then
+    echo "$taken_out_line"
+    return 0
+  fi
+
   local started_at
   started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local retries
@@ -1748,6 +1798,10 @@ process_offer() {
     quarantine_attempt_artifacts blacklist-hold
     local blacklist_rc=0
     update_state_retrying "$id" "$url" "needs_confirmation" "$started_at" "$started_at" "-" "-" "$blacklist_hold" "$retries" || blacklist_rc=$?
+    if (( blacklist_rc == 3 )); then
+      echo "$taken_out_line"
+      return 0
+    fi
     echo "    Needs confirmation: $url — $blacklist_hold"
     if (( blacklist_rc == 2 )); then
       echo "    ERROR: blacklist hold could not be persisted; stop and repair state before rerunning this posting." >&2
@@ -1774,9 +1828,13 @@ process_offer() {
     keep_report=false
   fi
 
-  if ! report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries"); then
-    return 1
+  local reserve_rc=0
+  report_num=$(reserve_report_num_retrying "$id" "$url" "$started_at" "$retries") || reserve_rc=$?
+  if (( reserve_rc == 3 )); then
+    echo "$taken_out_line"
+    return 0
   fi
+  (( reserve_rc == 0 )) || return 1
   local date
   date=$(date +%Y-%m-%d)
   # Use mktemp instead of a predictable path: a fixed name like
