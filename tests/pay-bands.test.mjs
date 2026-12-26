@@ -188,3 +188,8 @@ const report = (comp) => [
   const two = 'Springfield, IL (Analyst I): $63,000-$83,000; Springfield, IL (Analyst II): $75,000-$95,000 USD';
   if (!(pickPayBand(parsePayBands(two), SPRINGFIELD) === null)) throw new Error('conflicting ranges for one city are not guessed');
 }
+
+for (const note of ['(thousands)', '(thousand)', '(k)', '(in thousands)']) {
+  const text = `Springfield, IL: $150 - $170 ${note}; All other locations: $130 - $140 ${note} USD`;
+  check(parsePayBands(text).length === 0, `amounts stated in ${note} give no band`);
+}
