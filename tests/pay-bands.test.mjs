@@ -193,3 +193,10 @@ for (const note of ['(thousands)', '(thousand)', '(k)', '(in thousands)']) {
   const text = `Springfield, IL: $150 - $170 ${note}; All other locations: $130 - $140 ${note} USD`;
   check(parsePayBands(text).length === 0, `amounts stated in ${note} give no band`);
 }
+
+{
+  const unread = parsePayBands('San Francisco: $180,000 - $200,000; CA: $150,000 - $160,000 USD');
+  check(pickPayBand(unread, homePlace('San Francisco, CA')) === null, 'a band that could be the home city stops the state band too');
+  const read = parsePayBands('New York, NY: $180,000 - $200,000; CA: $150,000 - $160,000 USD');
+  check(pickPayBand(read, homePlace('San Francisco, CA'))?.min === 150000, 'the state band is used when every label is readable');
+}
