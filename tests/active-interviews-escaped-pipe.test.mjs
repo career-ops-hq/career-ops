@@ -12,8 +12,9 @@ const check = (name, actual, expected) => (JSON.stringify(actual) === JSON.strin
   : fail(`${name}: ${JSON.stringify(actual)} !== ${JSON.stringify(expected)}`));
 
 check('an escaped pipe stays in its cell, unescaped', splitTableRow(String.raw`| a | SQL \| Python | c |`), ['a', 'SQL | Python', 'c']);
-check('a pipe after an escaped backslash still separates', splitTableRow(String.raw`| C:\\| b |`), ['C:\\', 'b']);
+check('a pipe after an escaped backslash still separates', splitTableRow(String.raw`| C:\\| b |`), [String.raw`C:\\`, 'b']);
 check('a last cell ending in an escaped pipe keeps it', splitTableRow(String.raw`| a | b \||`), ['a', 'b |']);
+check('a doubled backslash inside a cell stays doubled', splitTableRow(String.raw`| \\server\x | b |`), [String.raw`\\server\x`, 'b']);
 check('other backslashes are left alone', splitTableRow(String.raw`| a\b | c\_d |`), [String.raw`a\b`, String.raw`c\_d`]);
 const started = Date.now();
 splitTableRow(`| ${'\\'.repeat(100_000)} |`);
@@ -35,6 +36,9 @@ check('tracker-sync-check reads the same rows, with their line numbers',
 // rejection-latency is run as a child: importing it here would check this runner's flags.
 const dir = mkdtempSync(join(tmpdir(), 'escaped-pipe-'));
 try {
+  const profile = join(dir, 'profile.yml');
+  writeFileSync(profile, 'rejection_latency:\n  courtesy_days: 30\n');
+  const env = { ...process.env, CAREER_OPS_PROFILE: profile };
   const interviews = join(dir, 'active-interviews.md');
   const tracker = join(dir, 'applications.md');
   writeFileSync(interviews, [
@@ -49,7 +53,7 @@ try {
     '| 1 | 2026-04-20 | Acme | Engineer | 4.0/5 | Interview | - | - | - |',
   ].join('\n'));
   const run = spawnSync(process.execPath, [join(ROOT, 'rejection-latency.mjs'),
-    '--file', interviews, '--tracker', tracker, '--today', '2026-07-05'], { encoding: 'utf-8' });
+    '--file', interviews, '--tracker', tracker, '--today', '2026-07-05'], { encoding: 'utf-8', env });
   const out = JSON.parse(run.stdout);
   check('a recent round with an escaped pipe in its notes counts',
     [out.metadata.interviewRows, out.flags.length], [2, 0]);
@@ -64,7 +68,7 @@ try {
     '| 1 | 2026-04-20 | Acme / Labs | Engineer | 4.0/5 | Interview | - | - | - |',
   ].join('\n'));
   const piped = JSON.parse(spawnSync(process.execPath, [join(ROOT, 'rejection-latency.mjs'),
-    '--file', interviews, '--tracker', tracker, '--today', '2026-07-05'], { encoding: 'utf-8' }).stdout);
+    '--file', interviews, '--tracker', tracker, '--today', '2026-07-05'], { encoding: 'utf-8', env }).stdout);
   check('a pipe in a company name cannot cut the suggested blacklist row short',
     piped.flags.map((f) => f.blacklistSuggestion.split('|')[1].trim()), ['Acme / Labs']);
 } finally {

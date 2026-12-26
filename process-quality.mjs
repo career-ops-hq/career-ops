@@ -85,7 +85,7 @@ export function splitTableRow(line) {
     .replace(/^\|/, '')
     .replace(/\|(?<=(?<!\\)(?:\\\\)*\|)$/, '')
     .split(/\|(?<=(?<!\\)(?:\\\\)*\|)/)
-    .map(cell => cell.replace(/\\([\\|])/g, '$1').trim());
+    .map(cell => cell.replace(/\\\|/g, '|').trim());
 }
 
 // --- Parse data/active-interviews.md ---
