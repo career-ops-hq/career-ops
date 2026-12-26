@@ -306,58 +306,55 @@ Cover:
 
 #### Block D — Compensation and Demand
 
-Use WebSearch for salary bands, company compensation reputation, funding/hiring signals, and market demand. Cite sources when available. If the posting states no figure and search finds none, mark compensation unknown. Do not invent a salary. Unknown compensation does not move the score.
+Use WebSearch for company compensation reputation, funding/hiring signals, and market demand. Cite sources when available. If data is missing, say so. Never search for or estimate a salary figure for the role: pay is only what the posting states.
 
-Before interpreting any salary, classify the **company type / hiring entity**. A public salary figure is a signal, not a contractual promise.
+Classify the **company type / hiring entity** first; it frames the HR questions, never the pay figure.
 
 **Company type classification (required):**
 
-| Company type | Typical comp reliability | Signals |
-|--------------|--------------------------|---------|
-| Public big tech / mature tech | High to medium | Public company, structured levels, large engineering org, repeatable hiring process |
-| Growth-stage startup / VC-backed startup | Medium | Funded startup, competitive hiring market, may mix base + equity + bonus |
-| Early-stage startup / pre-revenue startup | Medium to low | Small team, vague role scope, equity-heavy promises, unclear bands |
-| Enterprise / traditional corporate | Medium | Formal HR process, stable base, slower bands, bonus may be discretionary |
-| Agency / outsourcing / consulting vendor | Medium to low | Client allocation, project-based work, billability pressure, variable bonus |
-| Local SMB / service business | Low | Small company, broad role, informal HR, "comprehensive salary" language |
-| Sales / commission-heavy org | Low unless base is explicit | OTE, uncapped commission, performance bonus, target-based pay |
-| Recruiter / staffing listing | Low to medium | Third-party posting, range may reflect client budget rather than offer terms |
-| Government / academic / nonprofit | Medium to high | Published grades/bands, but lower market competitiveness |
-| Open-source community / education community | Medium to low | Community-led org, foundation/association sponsor, campus/community operations, unclear employment entity |
+| Company type | Signals |
+|--------------|---------|
+| Public big tech / mature tech | Public company, structured levels, large engineering org, repeatable hiring process |
+| Growth-stage startup / VC-backed startup | Funded startup, competitive hiring market, may mix base + equity + bonus |
+| Early-stage startup / pre-revenue startup | Small team, vague role scope, equity-heavy promises, unclear bands |
+| Enterprise / traditional corporate | Formal HR process, stable base, slower bands, bonus may be discretionary |
+| Agency / outsourcing / consulting vendor | Client allocation, project-based work, billability pressure, variable bonus |
+| Local SMB / service business | Small company, broad role, informal HR, "comprehensive salary" language |
+| Sales / commission-heavy org | OTE, uncapped commission, performance bonus, target-based pay |
+| Recruiter / staffing listing | Third-party posting, range may reflect client budget rather than offer terms |
+| Government / academic / nonprofit | Published grades/bands |
+| Open-source community / education community | Community-led org, foundation/association sponsor, campus/community operations, unclear employment entity |
 
-If the brand differs from the legal employer or posting entity, classify the **actual contract / hiring entity** first and mention the brand relationship separately. If the company type is uncertain, mark it as `Unknown` and default compensation reliability to the conservative canonical tier: `Low` until evidence improves it.
+If the brand differs from the legal employer or posting entity, classify the **actual contract / hiring entity** first and mention the brand relationship separately. If the company type is uncertain, mark it as `Unknown`.
 
-**Compensation reliability (required):**
+**Posted pay (required).** Pay is only what the posting states, in the JD text or an ATS pay field. Copy it verbatim with its currency and period, and say what it covers (base, total comp, OTE, hourly). A range a pay-transparency law requires is still just the posted range. Never replace it with market data, never shrink it, and never mark it down for being wide, split by location, or next to bonus or equity text. When the posting states no figure, write "Pay: not posted" and stop: never estimate, infer or research a salary figure for the role (no Glassdoor, Levels.fyi, market or model figures). A posting that states no period or no currency is shown as posted, with "period not stated" or "currency not stated"; never assume one.
 
-First check whether the JD itself states a salary figure. If no advertised number exists, collapse this section to exactly two concise lines after the demand trend:
+When the posting states a figure, list only the components it names:
 
-- **Company type:** {category or `Unknown`} — {confidence + one evidence phrase}
-- **Compensation reliability:** {tier} — no advertised salary figure; skip component split, detailed market rows, and HR verification questions
+- **Posted figure:** the posting's own text, verbatim
+- **Components the posting names:** base, bonus, commission, allowance, overtime, sign-on, equity, benefits; leave out any it does not name
+- **Unclear terms:** phrases such as "total package", "up to", "OTE", "comprehensive salary" or "base + variable" without a stated base, named as open questions for HR, never resolved by a guess
 
-When an advertised salary figure exists, split compensation into:
-- **Advertised range:** the JD's own salary/range, copied verbatim
-- **Likely guaranteed base:** conservative estimate of fixed contract salary
-- **Variable / conditional cash components:** bonus, commission, allowance, attendance bonus, KPI bonus, overtime, 13th salary, sign-on, or other cash tied to conditions
-- **Expected stable cash:** what is likely recurring and reliable in cash, before tax unless local data supports a net estimate; exclude benefits
-- **Non-cash benefits:** equity, insurance, pension, meals, transport, wellness, learning budget, equipment, or other benefits that are not guaranteed cash
+Then include 3-6 HR verification questions tailored to the posting, such as:
 
-Reliability tier:
-- **High:** salary is stated as base or backed by structured public bands / multiple consistent sources
-- **Medium:** range is plausible but components are not fully separated
-- **Low:** public number likely includes variable, attendance, commission, subsidy, or "up to" components
-- **Unknown:** no usable salary data
+- What is the fixed base salary written in the employment contract?
+- Does the posted range include bonus, commission, allowances, overtime, attendance, or KPI components?
+- Which components are guaranteed versus discretionary or target-based?
+- If equity or bonus is mentioned, what is the vesting schedule and payout history?
 
-Treat "comprehensive salary", "total package", "up to", "OTE", "uncapped", "allowances included", "attendance bonus", "KPI bonus", "base + variable", "base + commission", and unusually wide ranges as low-reliability unless fixed base is separated.
+Do not present posted compensation as take-home pay unless the posting says so.
 
-When a salary figure exists, include 3-6 HR verification questions tailored to the company type. Do not present advertised compensation as real take-home pay unless the source explicitly supports that interpretation.
+**Comp score (posted pay only).** Score only the pay the posting states, against `config/profile.yml`:
 
-Comp score:
+- The floor is `compensation.minimum`, else the low end of `compensation.target_range`.
+- The target line is the midpoint of `target_range`, else the floor x 1.2.
+- Compare annual figures in the profile currency: a stated hourly figure x 2080, weekly x 52, monthly x 12; another currency at `compensation.fx_rates`, else the `FX_TO_USD` table in `lib/comp-fields.mjs`.
+- 5 = the posted midpoint is at or above the target line.
+- 3 = the top of the posted range clears the floor.
+- 1 = the top of the posted range is below the floor.
+- Unknown = no posted pay, a posting that states no period or no currency, a currency with no rate, or a profile with no floor. Unknown compensation does not move the global score.
 
-- 5 = top quartile
-- 4 = above market
-- 3 = market median
-- 2 = slightly below market
-- 1 = clearly below market
+Never use market, typical or third-party figures, and never fill in a period, a currency or a pay component the posting does not state.
 
 #### Block E — Personalization Plan
 

@@ -232,7 +232,7 @@ Column order is deliberate: what is asked, how much it weighs, whether the candi
 
 ### Importance bands
 
-Five bands, never a free-form number. A 0-100 integer advertises 101 distinguishable levels the evidence cannot support ("87" vs "84" will not reproduce across two runs on the same JD) and invites arithmetic nobody has licensed — summing importance, averaging it, "% of importance matched". Every other machine-consumed judgment in this repo is a bounded enum (legitimacy tiers, culture `pass/caution/fail`, `work_auth`, comp reliability); this is not the exception.
+Five bands, never a free-form number. A 0-100 integer advertises 101 distinguishable levels the evidence cannot support ("87" vs "84" will not reproduce across two runs on the same JD) and invites arithmetic nobody has licensed — summing importance, averaging it, "% of importance matched". Every other machine-consumed judgment in this repo is a bounded enum (legitimacy tiers, culture `pass/caution/fail`, `work_auth`, `comp_source`); this is not the exception.
 
 | Band | Meaning |
 |---|---|
@@ -296,81 +296,54 @@ The Importance column does **not** affect the 1-5 global score — it is a prior
 ## Block D — Comp and Demand
 
 Use the bounded research budget above for:
-- Current salaries for the role (Glassdoor, Levels.fyi, Blind)
 - Company's compensation reputation
 - Demand trend for the role
 
-Before interpreting any salary number, classify the company type. Public compensation ranges are not equally reliable across company categories.
+Classify the company type first; it frames the HR questions, never the pay figure.
 
 **Company type classification (required):**
 
-Classify the employer into the closest category and state the confidence level:
+| Company type | Signals |
+|--------------|---------|
+| Public big tech / mature tech | Public company, structured levels, large engineering org, repeatable hiring process |
+| Growth-stage startup / VC-backed startup | Funded startup, competitive hiring market, may mix base + equity + bonus |
+| Early-stage startup / pre-revenue startup | Small team, vague role scope, equity-heavy promises, unclear bands |
+| Enterprise / traditional corporate | Formal HR process, stable base, slower bands, bonus may be discretionary |
+| Agency / outsourcing / consulting vendor | Client allocation, project-based work, billability pressure, variable bonus |
+| Local SMB / service business | Small company, broad role, informal HR, "comprehensive salary" language |
+| Sales / commission-heavy org | OTE, uncapped commission, performance bonus, target-based pay |
+| Recruiter / staffing listing | Third-party posting, range may reflect client budget rather than offer terms |
+| Government / academic / nonprofit | Published grades/bands |
+| Open-source community / education community | Community-led org, foundation/association sponsor, campus/community operations, unclear employment entity |
 
-| Company type | Typical comp reliability | Signals |
-|--------------|--------------------------|---------|
-| Public big tech / mature tech | High to medium | Public company, structured levels, large engineering org, repeatable hiring process |
-| Growth-stage startup / VC-backed startup | Medium | Funded startup, competitive hiring market, may mix base + equity + bonus |
-| Early-stage startup / pre-revenue startup | Medium to low | Small team, vague role scope, equity-heavy promises, unclear bands |
-| Enterprise / traditional corporate | Medium | Formal HR process, stable base, slower bands, bonus may be discretionary |
-| Agency / outsourcing / consulting vendor | Medium to low | Client allocation, project-based work, billability pressure, variable bonus |
-| Local SMB / service business | Low | Small company, broad role, informal HR, "comprehensive salary" language |
-| Sales / commission-heavy org | Low unless base is explicit | "OTE", "uncapped", commission, performance bonus, target-based pay |
-| Recruiter / staffing listing | Low to medium | Third-party posting, range may reflect client budget rather than offer terms |
-| Government / academic / nonprofit | Medium to high | Published grades/bands, but lower market competitiveness |
-| Open-source community / education community | Medium to low | Community-led org, foundation/association sponsor, campus/community operations, unclear employment entity |
-
-If the company type is uncertain, mark it as `Unknown` and default compensation reliability to the conservative canonical tier: `Low` until evidence improves it.
+If the company type is uncertain, mark it as `Unknown`.
 
 If the brand differs from the legal employer or posting entity, classify the **actual contract / hiring entity** first and mention the brand relationship separately. Example: a "Datawhale community" role posted by an association, school, vendor, or partner should be classified by that hiring entity, not by the Datawhale brand alone.
 
-**Compensation reliability (required):**
+**Posted pay (required).** Pay is only what the posting states, in the JD text or an ATS pay field. Copy it verbatim with its currency and period, and say what it covers (base, total comp, OTE, hourly). A range a pay-transparency law requires is still just the posted range. Never replace it with market data, never shrink it, and never mark it down for being wide, split by location, or next to bonus or equity text. When the posting states no figure, write "Pay: not posted" and stop. Do not invent a salary: never estimate, infer or research a salary figure for the role (no Glassdoor, Levels.fyi, market or model figures). A posting that states no period or no currency is shown as posted, with "period not stated" or "currency not stated"; never assume one.
 
-First check whether the JD itself states a salary figure. Do not invent a salary from training data, the title, or the company. Unknown compensation does not move the 1-5 score. If no advertised number exists, collapse this section to exactly two concise lines after the demand trend:
+When the posting states a figure, list only the components it names:
 
-- **Company type:** {category or `Unknown`} — {confidence + one evidence phrase}
-- **Compensation reliability:** Unknown — no advertised salary figure; skip component split, detailed market rows, and HR verification questions
+- **Posted figure:** the posting's own text, verbatim
+- **Components the posting names:** base, bonus, commission, allowance, overtime, sign-on, equity, benefits; leave out any it does not name
+- **Unclear terms:** phrases such as "total package", "up to", "OTE", "comprehensive salary" or "base + variable" without a stated base, named as open questions for HR, never resolved by a guess
 
-When an advertised salary figure exists, split compensation into:
-
-- **Advertised range:** the salary shown in the JD or public sources
-- **Likely guaranteed base:** conservative estimate of fixed contract salary
-- **Variable / conditional cash components:** bonus, commission, allowance, attendance bonus, KPI bonus, overtime, 13th salary, sign-on, or other cash tied to conditions
-- **Expected stable cash:** what is likely recurring and reliable in cash, before tax unless local data supports a net estimate; exclude benefits
-- **Non-cash benefits:** equity, insurance, pension, meals, transport, wellness, learning budget, equipment, or other benefits that are not guaranteed cash
-
-Add a reliability tier:
-
-| Tier | Meaning |
-|------|---------|
-| High | Salary is stated as base or backed by structured public bands / multiple consistent sources |
-| Medium | Range is plausible but components are not fully separated |
-| Low | Public number likely includes variable, attendance, commission, subsidy, or "up to" components |
-| Unknown | No usable salary data |
-
-Treat these phrases as low-reliability signals unless the fixed base is explicitly separated: "comprehensive salary", "total package", "up to", "OTE", "uncapped", "including allowances", "performance bonus included", "attendance bonus", "KPI bonus", "base + variable", "base + commission", "13th salary included", or unusually wide salary ranges.
-
-When the advertised number may be inflated, say so plainly. Example: `Advertised 5k may represent 3k base + attendance / KPI / subsidy components; verify contract base before treating it as a 5k role.`
-
-**Required HR verification questions when a salary figure exists:**
-
-Include 3-6 concrete questions tailored to the JD and company type, such as:
+Then include 3-6 HR verification questions tailored to the posting, such as:
 
 - What is the fixed base salary written in the employment contract?
-- Does the advertised range include bonus, commission, allowances, overtime, attendance, or KPI components?
-- Is probation salary discounted?
-- Are social insurance / pension / benefits calculated from base salary or full compensation?
-- Which components are guaranteed monthly versus discretionary or target-based?
-- If equity or bonus is mentioned, what is the vesting schedule, payout history, and realistic expected value?
+- Does the posted range include bonus, commission, allowances, overtime, attendance, or KPI components?
+- Which components are guaranteed versus discretionary or target-based?
+- If equity or bonus is mentioned, what is the vesting schedule and payout history?
 
-When a salary figure exists, include a table with data and cited sources. If there is no data beyond the JD figure, state it instead of inventing. Do not present advertised compensation as real take-home pay unless the source explicitly supports that interpretation.
+Do not present posted compensation as take-home pay unless the posting says so.
 
-The table's **first row is always the JD's own advertised figure, verbatim** — before any researched market data:
+When a salary figure exists, include a table whose only row is the JD's own figure, verbatim:
 
 ```markdown
 | Advertised (JD) | {verbatim figure or "not stated"} | JD |
 ```
 
-Never blend the advertised figure with researched estimates or replace it with them — market research rows follow below it. This same verbatim figure goes into the Machine Summary `advertised_comp` key (see the report format).
+A role with no posted figure is "not posted". This same verbatim figure goes into the Machine Summary `advertised_comp` key (see the report format).
 
 ## Block E — Customization Plan
 

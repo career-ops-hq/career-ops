@@ -48,7 +48,7 @@
 |---|---|
 | 简历匹配度 (Match con CV) | 技能、经验与量化成果的匹配度 |
 | 职业方向契合度 (North Star alignment) | 职位与候选人在 `_profile.md` 中定义的目标角色的契合程度 |
-| 薪酬竞争力 (Comp) | 职位薪资与市场水准的对比 (5=顶尖, 1=远低于市场) |
+| 薪酬竞争力 (Comp) | 仅以职位公开的薪资对照 `config/profile.yml`：见 `modes/_shared.md` 的 **Comp score**；未公开薪资时为 `unknown` |
 | 文化信号 (Cultural signals) | 公司文化、增长性、稳定性以及远程/考勤政策 |
 | 红线警告 (Red flags) | 潜在的风险点、扣分项 (负向调整) |
 | **综合评分 (Global)** | 整合以上五个维度的整体判断（没有算术公式） |

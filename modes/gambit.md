@@ -262,7 +262,7 @@ archetype: {selected}
 legitimacy: "N/A (speculative)"
 recommend: {send | hold | skip}
 stage: {detected stage}
-comp_estimate: "{range}"
+advertised_comp: null
 top_gap: "{the company need being filled}"
 mode: gambit
 decision_maker: "{name, title}"

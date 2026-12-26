@@ -106,7 +106,7 @@ test("focused reports retain the existing envelope and expose scope in the heade
 
 test("focused market runs retain canonical importance gates and summary semantics", () => {
   const instructions = selectedEvaluationInstructions({ ...source, mode: read("modes/de/angebot.md"), sections: [] });
-  for (const term of ["Two-pass rule", "Work-authorization check", "Company Type and Compensation Reliability", "Archetype Detection", "#### Score Evidence", "### Evidence confidence", "`advertised_comp` is the JD's", "`risk_summary` mirrors"]) assert.ok(instructions.includes(term), term);
+  for (const term of ["Two-pass rule", "Work-authorization check", "Company Type and Posted Pay", "Archetype Detection", "#### Score Evidence", "### Evidence confidence", "`advertised_comp` is the JD's", "`risk_summary` mirrors"]) assert.ok(instructions.includes(term), term);
   const application = selectedEvaluationInstructions({ ...source, sections: ["application"] });
   // The (draft) marker has to reach a focused run too, or its report is found
   // only by the English name.
