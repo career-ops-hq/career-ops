@@ -339,6 +339,7 @@ type VerifyCvFacts = {
   verifyFacts: (text: string, opts: { sourcePaths: string[]; configPath: string }) => Parameters<typeof unsupportedClaims>[0];
   auditClaims: (text: string, sourceText: string) => Parameters<typeof unsupportedClaims>[1];
   crossEntryToolClaims: (text: string, originalText: string, cvMarkdown: string) => string[];
+  droppedMetricClaims: (text: string, originalText: string) => string[];
 };
 
 type CvVoice = {
@@ -350,7 +351,7 @@ type CvVoice = {
 /** Claims and stock wording that discard a rewrite, plus a long-dash warning that does not. */
 export async function unsupportedRewriteClaims(text: string, bulletText: string): Promise<{ claims: string[]; warning: string | null }> {
   const root = careerOpsRoot();
-  const { verifyFacts, auditClaims, crossEntryToolClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
+  const { verifyFacts, auditClaims, crossEntryToolClaims, droppedMetricClaims } = await coreModule<VerifyCvFacts>("verify-cv-facts");
   const voice = await coreModule<CvVoice>("cv-voice");
   const cvPath = path.join(root, "cv.md");
   // Checked as the list item it will render as: the PDF gate anchors each
@@ -372,7 +373,10 @@ export async function unsupportedRewriteClaims(text: string, bulletText: string)
   // A tool cv.md names only under another entry is accepted with a warning (#9916).
   const borrowed = crossEntryToolClaims(text, bulletText, cvText);
   const borrowedWarning = borrowed.length ? `cv.md names ${borrowed.join(", ")}, but not under the entry this bullet comes from. Check you used it in this role before keeping the rewrite.` : null;
-  return { claims, warning: [voice.voiceDashWarning(issues), borrowedWarning].filter(Boolean).join(" ") || null };
+  // A metric the bullet states and the rewrite leaves out is accepted with a warning (#9917).
+  const dropped = droppedMetricClaims(text, bulletText);
+  const droppedWarning = dropped.length ? `This version leaves out ${dropped.join(", ")}.` : null;
+  return { claims, warning: [voice.voiceDashWarning(issues), borrowedWarning, droppedWarning].filter(Boolean).join(" ") || null };
 }
 
 export type RenderOutcome = { ok: true; pdf: string; indexed: boolean; warnings: string[] } | { ok: false; error: string };

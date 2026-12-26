@@ -4481,6 +4481,35 @@ export function auditClaims(targetText, sourceText, config = {}) {
 }
 
 /**
+ * Metrics the original bullet states that a one-bullet rewrite leaves out
+ * (#9917). A warning, not a refusal: shortening a bullet is a fair choice. This
+ * is auditClaims read the other way round, so the same value written another
+ * way (40% and 40 percent) is not counted as lost.
+ */
+export function droppedMetricClaims(rewriteText, originalText) {
+  // Both ends of an original "3-5 engineers" count; the plain read keeps only the second.
+  const missing = text => new Set([
+    ...auditClaims(originalText, text).invented,
+    ...auditClaims(spellRanges(originalText), text).invented,
+  ]);
+  // A range the rewrite words another way keeps both ends: "3 to 5 engineers"
+  // and "to 5 minutes from 10" are read as "from 3 to 5 engineers" and "from 10
+  // to 5 minutes". A claim is dropped only if no reading of the rewrite has it.
+  // A starting number with a unit of its own ("from 3 teams") keeps that unit;
+  // any other word after it ("from 10 using Python") does not stop the reading.
+  const readings = [
+    rewriteText,
+    rewriteText.replace(/(?<![\p{L}\p{N}.,-])(?<!from\s)(\d[\d,.]*)\s+to\s+(?=\d)/gu, 'from $1 to '),
+    rewriteText.replace(
+      /\bto\s+(\d[\d,.]*)\s+(\p{L}+)\s+from\s+(\d[\d,.]*)(?![\d,.]*\d)(?=(\s+\p{L}+)?)/gu,
+      (match, end, unit, start, next) =>
+        next && ENGLISH_AND_SINGULARS.has(next.trim().toLowerCase()) ? match : `from ${start} to ${end} ${unit}`,
+    ),
+  ].map(missing);
+  return [...readings[0]].filter(claim => readings.every(reading => reading.has(claim)));
+}
+
+/**
  * Tools a one-bullet rewrite adds that cv.md names, but not under the entry the
  * bullet came from (#9916). verifyFacts reads cv.md as one source, so a tool
  * from a project passed when a rewrite moved it into a job's bullet. This is a

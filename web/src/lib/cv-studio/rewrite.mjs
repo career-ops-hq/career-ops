@@ -73,3 +73,15 @@ export function rewriteGate(cliId, report) {
   if (report.level === "full") return { run: true, warning: null };
   return RUNS_UNFENCED.has(cliId) ? { run: true, warning: report.notice } : { run: false, warning: null };
 }
+
+const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/** The one warning a rewrite proposal carries: the CLI's access notice, then the content warnings. */
+export function rewriteWarning(cliNotice, contentWarning) {
+  return [cliNotice, contentWarning].filter(Boolean).map(sentence).join(" ") || null;
+}
+
+/** The text a proposal shows for that warning. Every warning says the CLI could touch files. */
+export function proposalWarningText(warning) {
+  return warning ? `${sentence(warning)} It could read or change files while drafting this.` : null;
+}
