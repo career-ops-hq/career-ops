@@ -24,6 +24,10 @@ const DEFAULT_MAX_PAGES = 100;  // whole board is ~2260 postings ≈ 23 pages (2
 // Every request after the first pays it — across pages and keyword switches
 // (same idiom as avature/workday).
 const INTER_PAGE_DELAY_MS = 250;
+// A 200 that is not a board may be the rate limit answering, so it is asked
+// again before it counts (same rule as meituan).
+const SHAPE_RETRIES = 2;
+const RETRY_BACKOFF_MS = 1500;
 
 /** Parse "2026年06月23日" → epoch ms. NaN-safe. */
 function parseCnDate(value) {
@@ -55,7 +59,15 @@ function buildUrl(keyword, pageIndex) {
 export function parseTencentResponse(json, companyName) {
   const posts = json?.Data?.Posts;
   const total = Number(json?.Data?.Count) || 0;
-  if (!Array.isArray(posts)) return { jobs: [], total };
+  // No matches is `Posts: []`, or `Posts: null` beside a zero `Count` (number
+  // or text). Any other shape is a changed or broken API, which must not read
+  // as an empty board.
+  if (!Array.isArray(posts)) {
+    const count = json?.Data?.Count;
+    if (posts === null && (count === 0 || count === '0')) return { jobs: [], total };
+    const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
+    throw new Error(`tencent: unexpected response — expected Data.Posts[], got: [${got}]`);
+  }
 
   const jobs = [];
   for (const p of posts) {
@@ -140,24 +152,35 @@ export default {
       for (let page = 1; page <= maxPages; page++) {
         if (firstRequest) firstRequest = false;
         else await sleep(INTER_PAGE_DELAY_MS, ctx);
-        let json;
+        let parsed;
+        let badShape = false;
         try {
-          json = /** @type {any} */ (
-            await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
-          );
+          for (let attempt = 0; !parsed; attempt++) {
+            if (attempt > 0) await sleep(RETRY_BACKOFF_MS * attempt, ctx);
+            const json = /** @type {any} */ (
+              await ctx.fetchJson(buildUrl(keyword, page), { redirect: 'error' })
+            );
+            try {
+              parsed = parseTencentResponse(json, entry.name || '腾讯');
+            } catch (err) {
+              if (attempt < SHAPE_RETRIES) continue;
+              badShape = true;
+              throw err;
+            }
+          }
         } catch (err) {
           // A dead board should still read as a failure, but a mid-run blip
           // must not discard what's already collected (same idiom as
           // workday/jobstreet/glints). Track successes directly — a keyword
           // can legitimately match 0 jobs, so seen.size is not the signal.
           if (!succeededOnce) throw err;
-          console.error(`  ⚠ tencent: keyword "${keyword}" page ${page} failed (${err.message}) — keeping the ${seen.size} jobs collected so far`);
+          console.error(`  ⚠ tencent: keyword "${keyword}" page ${page} ${badShape ? 'was not a board' : 'failed'} (${err.message}) — keeping the ${seen.size} jobs collected so far`);
           // The rest of the board was never read: the result says so, so scan.mjs
           // logs it partial instead of reachable (ADDING_A_PROVIDER.md).
-          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? 'fetch-error', { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
+          return markKeywordScope(markTruncated([...seen.values()], partialReason ?? (badShape ? 'unrecognised-page' : 'fetch-error'), { fetched: seen.size }), 'keywords', keywords.slice(0, keywordIndex + 1));
         }
         succeededOnce = true;
-        const { jobs, total, rawCount } = parseTencentResponse(json, entry.name || '腾讯');
+        const { jobs, total, rawCount } = parsed;
         if (!rawCount) break;
 
         for (const job of jobs) {
