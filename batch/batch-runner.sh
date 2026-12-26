@@ -593,6 +593,8 @@ repair_state_header_unlocked() {
 # on Git Bash/Windows (MSYS PIDs from $!/$BASHPID don't reliably map to real
 # Windows process IDs), so a genuinely-dead lock holder can otherwise never
 # be recovered there and every other worker times out waiting for it.
+# acquire_state_lock also waits about this long before it clears a lock
+# directory that has no owner file.
 STATE_LOCK_STALE_AGE_SECONDS=15
 
 acquire_state_lock() {
@@ -602,14 +604,24 @@ acquire_state_lock() {
 
   local waited=0
   local owner_file=""
-  local create_misses=0
+  local create_misses=0 init_failures=0 ownerless_waits=0
+  # Bash 3.2 (macOS) has no BASHPID, and $$ is the runner's PID in every worker.
+  # The recorded PID must be this worker's: the runner outlives a killed worker.
+  local own_pid
+  own_pid="${BASHPID:-$(exec sh -c 'echo "$PPID"')}"
   local max_waits=$((STATE_LOCK_TIMEOUT_SECONDS * 10))
 
   while true; do
     if mkdir "$STATE_LOCK_DIR" 2>/dev/null; then
       # A unique metadata path binds cleanup to this acquisition, not its successor.
-      if owner_file=$(mktemp "$STATE_LOCK_DIR/owner.XXXXXXXXXXXX") &&
-          printf '%s\t%s\n' "${BASHPID:-$$}" "$(date +%s)" > "$owner_file"; then
+      # Only the last try may print: an earlier one can fail harmlessly (below).
+      local registered_owner=false
+      if (( init_failures >= 2 )); then
+        register_state_lock_owner && registered_owner=true
+      else
+        register_state_lock_owner 2>/dev/null && registered_owner=true
+      fi
+      if [[ "$registered_owner" == "true" ]]; then
         # mkdir may have belonged to a generation reclaimed before mktemp.
         # Register first, then decline if another owner is still registered.
         local competing_owner=false registered
@@ -629,9 +641,17 @@ acquire_state_lock() {
         return 0
       fi
       if [[ -n "$owner_file" ]]; then rm -f "$owner_file" 2>/dev/null || true; fi
-      rmdir "$STATE_LOCK_DIR" 2>/dev/null || true
-      echo "ERROR: Failed to initialize state lock metadata at $STATE_LOCK_DIR" >&2
-      return 1
+      # A waiter may have cleared this directory as abandoned (below), or taken
+      # it since: try again. Only a directory that stays unusable is an error.
+      if rmdir "$STATE_LOCK_DIR" 2>/dev/null; then
+        init_failures=$((init_failures + 1))
+        if (( init_failures >= 3 )); then
+          echo "ERROR: Failed to initialize state lock metadata at $STATE_LOCK_DIR" >&2
+          return 1
+        fi
+      fi
+      sleep 0.1
+      continue
     fi
 
     if [[ ! -d "$STATE_LOCK_DIR" ]]; then
@@ -658,10 +678,28 @@ acquire_state_lock() {
     for candidate in "$STATE_LOCK_PID_FILE" "$STATE_LOCK_DIR"/owner.*; do
       if [[ -f "$candidate" ]]; then lock_file="$candidate"; break; fi
     done
-    if [[ -n "$lock_file" ]]; then
+    if [[ -z "$lock_file" ]]; then
+      # A kill between mkdir and the owner file leaves nobody to check. A live
+      # worker is here only for a moment, so clear the directory once it has
+      # stayed empty. rmdir takes only an empty one, and a slow worker that
+      # comes back registers and then checks for a competing owner (above).
+      ownerless_waits=$((ownerless_waits + 1))
+      if (( ownerless_waits >= STATE_LOCK_STALE_AGE_SECONDS * 10 )); then
+        ownerless_waits=0
+        if rmdir "$STATE_LOCK_DIR" 2>/dev/null; then
+          echo "WARN: Recovered stale state lock (no owner registered for ${STATE_LOCK_STALE_AGE_SECONDS}s)." >&2
+          continue
+        fi
+      fi
+    else
+      ownerless_waits=0
       local lock_pid lock_epoch
       lock_pid=$(cut -f1 "$lock_file" 2>/dev/null || true)
       lock_epoch=$(cut -f2 "$lock_file" 2>/dev/null || true)
+      # Empty: killed before its line was written. Gone: released meanwhile.
+      if [[ -z "$lock_pid" && -f "$lock_file" && "${lock_file##*/}" =~ ^owner\.([0-9]+)\. ]]; then
+        lock_pid="${BASH_REMATCH[1]}"
+      fi
       local stale=false
       local stale_reason=""
 
@@ -718,6 +756,13 @@ acquire_state_lock() {
     sleep 0.1
     ((waited += 1))
   done
+}
+
+# Sets acquire_state_lock's owner_file. The PID is in the name too, for a kill
+# before the line is written.
+register_state_lock_owner() {
+  owner_file=$(mktemp "$STATE_LOCK_DIR/owner.$own_pid.XXXXXXXXXXXX") &&
+    printf '%s\t%s\n' "$own_pid" "$(date +%s)" > "$owner_file"
 }
 
 release_state_lock() {
