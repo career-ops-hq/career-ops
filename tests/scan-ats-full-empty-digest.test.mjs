@@ -12,7 +12,7 @@ import { describeSpawn } from './helpers/describe-spawn.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
-function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false } = {}) {
+function withSweep(run, { boards = 1, fail = false, cached = true, diskFull = false, planted = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ats-full-empty-digest-'));
   try {
     writeFileSync(join(dir, 'portals.yml'), 'title_filter:\n  positive:\n    - engineer\n');
@@ -33,6 +33,14 @@ provider.fetch = async () => {
   throw err;
 };
 globalThis.fetch = async () => { throw new Error('Unexpected network request'); };
+if (${planted}) {
+  const day = new Date();
+  const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+  fs.mkdirSync(${JSON.stringify(join(dir, 'digests'))}, { recursive: true });
+  fs.writeFileSync(${JSON.stringify(join(dir, 'victim'))}, 'keep me\\n');
+  fs.symlinkSync(${JSON.stringify(join(dir, 'victim'))}, ${JSON.stringify(join(dir, 'digests'))} + '/' + date + '.md.' + process.pid + '.tmp');
+  syncBuiltinESMExports();
+}
 if (${diskFull}) {
   const real = fs.writeFileSync;
   fs.writeFileSync = (file, data, options) => {
@@ -54,7 +62,7 @@ if (${diskFull}) {
       assert.equal(result.status, 0, describeSpawn(result));
       return JSON.parse(result.stdout);
     };
-    run({ sweep, out });
+    run({ sweep, out, dir });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -116,4 +124,12 @@ test('a seed portfolio that could not be fetched writes no empty digest', () => 
     sweep(['--seeds', 'yc']);
     assert.deepEqual(existsSync(out) ? readdirSync(out) : [], []);
   });
+});
+
+test('a symlink planted at a guessable temporary name is not written through', () => {
+  withSweep(({ sweep, out, dir }) => {
+    const { date } = sweep();
+    assert.equal(readFileSync(join(dir, 'victim'), 'utf8'), 'keep me\n');
+    assert.match(readFileSync(join(out, `${date}.md`), 'utf8'), /^> 0 jobs \|/m);
+  }, { planted: true });
 });
