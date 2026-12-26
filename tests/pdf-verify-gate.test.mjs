@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -285,6 +285,32 @@ test('writeVerifiedPdf hands the verifier the temp file, never the output path',
     assert.deepEqual(seen.bytes, textlessPdf());
     assert.deepEqual(seen.opts, { expectedPages: 1 });
     assert.deepEqual(readdirSync(dir), ['cv.pdf']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a PDF the user made private stays private while it is verified and after it is published', {
+  skip: process.platform === 'win32' && 'POSIX file permissions',
+}, async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-verify-mode-')));
+  const mode = (file) => (statSync(file).mode & 0o777).toString(8);
+  try {
+    const out = join(dir, 'cv.pdf');
+    let checked = null;
+    const verifier = async (file) => {
+      checked = mode(file);
+      return { status: 'verified', errors: [], missing: [], details: {} };
+    };
+    // 664 is wider than the usual umask lets a new file be, so only chmod keeps it.
+    for (const kept of ['600', '664']) {
+      writeFileSync(out, PREVIOUS);
+      chmodSync(out, Number.parseInt(kept, 8));
+      await writeVerifiedPdf(out, validPdf(), { verifier });
+      assert.equal(checked, kept, 'the temp file the tools read');
+      assert.equal(mode(out), kept, 'the published PDF');
+      assert.deepEqual(readFileSync(out), validPdf());
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

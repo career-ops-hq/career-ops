@@ -15,8 +15,9 @@
  * Usage:
  *   node verify-pdf.mjs <file.pdf> [--json] [--min-text=N]
  *
- * Exit codes: 0 verified · 1 failed, or a usage error · 2 Poppler (pdfinfo,
- * pdffonts, pdftotext) not found on PATH, so nothing was checked.
+ * Exit codes: 0 verified · 1 failed, or a usage error · 2 one or more Poppler
+ * tools (pdfinfo, pdffonts, pdftotext) not found on PATH, so the check is
+ * incomplete; what could be checked found no problem.
  */
 
 import { existsSync, statSync } from 'node:fs';

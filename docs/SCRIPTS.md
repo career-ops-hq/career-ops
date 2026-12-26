@@ -346,7 +346,7 @@ Generation fails when the Work Experience entries are not newest-first, and the 
 
 Generation also fails when the CV states a metric or fact that `cv.md` and `article-digest.md` do not back (the same gate as `verify-cv-facts.mjs`); it runs whenever the workspace has a `cv.md`. Pass `--skip-fact-check` to render anyway. With `--batch`, every manifest entry goes through the gate: a blocked entry is recorded as failed in `<manifest>.results.json` and the rest still render.
 
-When Poppler is installed, the rendered PDF is verified before it is published (`lib/pdf-verify.mjs`, #1926). The bytes Chromium returned go to a hidden temp file beside the output; Poppler's `pdfinfo`, `pdffonts` and `pdftotext` read that file, and it is renamed into place only if it parses, is not encrypted, has every font embedded with a Unicode map, and yields selectable text. Only then is `data/pdf-index.tsv` updated. A failure prints why and exits `1`; the PDF already at the output path and the manifest are left as they were. Without Poppler the default (`CAREER_OPS_PDF_VERIFY=auto`) publishes and indexes the PDF unverified, with a "not verified" warning on stderr; `data/pdf-index.tsv` does not record which PDFs were verified. `require` refuses instead, and `off` skips the check. With `--batch`, each entry in `<manifest>.results.json` carries `verification`: `verified`, `unverified` or `skipped`. [SETUP.md](SETUP.md#checking-generated-pdfs) has the install commands.
+When Poppler is installed, the rendered PDF is verified before it is published (`lib/pdf-verify.mjs`, #1926). The bytes Chromium returned go to a hidden temp file beside the output; Poppler's `pdfinfo`, `pdffonts` and `pdftotext` read that file, and it is renamed into place only if it parses, is not encrypted, has every font embedded with a Unicode map, and yields selectable text. Only then is `data/pdf-index.tsv` updated. A failure prints why and exits `1`; the PDF already at the output path and the manifest are left as they were. Without Poppler the default (`CAREER_OPS_PDF_VERIFY=auto`) publishes and indexes the PDF unverified, with a "not verified" warning on stderr; `data/pdf-index.tsv` does not record which PDFs were verified. `require` refuses instead, and `off` skips the check. With `--batch`, an entry in `<manifest>.results.json` carries `verification` (`verified`, `unverified` or `skipped`) only when its PDF was published: a failed entry (`ok: false`) and an over-budget draft (`draftPath`) have none. [SETUP.md](SETUP.md#checking-generated-pdfs) has the install commands.
 
 The check does not prove who produced a file. `pdfinfo`'s Producer (`Skia/PDF …` for Chromium) is a string any tool can write, so it is never a pass condition; what ties a published PDF to the render is that the verified file is the one renamed into place.
 
@@ -366,7 +366,7 @@ npm run pdf:verify -- cover.pdf --min-text=20    # lower the selectable-text flo
 
 It prints the Producer as metadata only; it cannot tell who made the file.
 
-**Exit codes:** `0` verified, `1` failed or usage error, `2` Poppler not found on PATH (nothing beyond the byte structure was checked).
+**Exit codes:** `0` verified, `1` failed or usage error, `2` one or more Poppler tools not found on PATH: the byte structure and the tools that are there found no problem, but the check is incomplete.
 
 ---
 

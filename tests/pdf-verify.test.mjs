@@ -21,6 +21,7 @@ import {
   checkPdfStructure,
   countTextChars,
   evaluatePopplerRuns,
+  isLoaderFailure,
   parsePdfFonts,
   parsePdfInfo,
   probePoppler,
@@ -324,6 +325,25 @@ test('runTool stops a tool that hangs and reports the timeout', async () => {
   assert.equal(denied.available, false);
   assert.deepEqual(denied.missing, []);
   assert.deepEqual(denied.unusable, [{ tool: 'pdffonts', reason: 'could not run (EACCES)' }]);
+});
+
+test('only a Windows loader failure counts as a missing tool, not a crash', () => {
+  for (const code of [0xC000007B, 0xC0000135, 0xC0000138, 0xC0000139, 0xC0000142]) {
+    assert.equal(isLoaderFailure(code, 'win32'), true, code.toString(16));
+    assert.equal(isLoaderFailure(code, 'linux'), false, code.toString(16));
+  }
+  // Access violation, stack overflow, heap corruption, stack buffer overrun, and plain exits.
+  for (const code of [0xC0000005, 0xC00000FD, 0xC0000374, 0xC0000409, 0, 1, 99, null]) {
+    assert.equal(isLoaderFailure(code, 'win32'), false, String(code));
+  }
+});
+
+test('a tool that crashes on Windows fails the file instead of being skipped', { skip: process.platform !== 'win32' && 'NTSTATUS exit codes' }, async () => {
+  const crashed = await runTool(process.execPath, ['-e', 'process.exit(0xC0000005)']);
+  assert.equal(crashed.code, 0xC0000005);
+  assert.equal(crashed.missing, false);
+  assert.equal(evaluatePopplerRuns(runs({ fonts: crashed })).status, 'failed');
+  assert.equal((await runTool(process.execPath, ['-e', 'process.exit(0xC0000135)'])).missing, true);
 });
 
 test('runTool tells a file it cannot execute from one that is absent', { skip: process.platform === 'win32' && 'POSIX execute permission' }, async () => {
