@@ -57,6 +57,7 @@ import bamboohr from '../providers/bamboohr.mjs';
 import pinpoint from '../providers/pinpoint.mjs';
 import workday from '../providers/workday.mjs';
 import applicantpro from '../providers/applicantpro.mjs';
+import easycruit from '../providers/easycruit.mjs';
 import hibob from '../providers/hibob.mjs';
 import hirehive from '../providers/hirehive.mjs';
 import homerun from '../providers/homerun.mjs';
@@ -87,7 +88,7 @@ import peoplesoft from '../providers/peoplesoft.mjs';
 
 const PROVIDERS = {
   greenhouse, ashby, lever, workable, smartrecruiters, rippling, join: joinProvider,
-  recruitee, breezy, bamboohr, pinpoint, applicantpro, hibob, hirehive, homerun, jazzhr, keka, personio,
+  recruitee, breezy, bamboohr, pinpoint, applicantpro, easycruit, hibob, hirehive, homerun, jazzhr, keka, personio,
   prevueaps, schoolspring, taleez, teamtailor, trakstar, turbohire, varbi, 'zoho-recruit': zohoRecruit, avature, clearcompany, jobvite, eightfold, 'adp-myjobs': adpMyjobs, 'successfactors-classic': successfactorsClassic, oraclecloud, csod, paylocity, pageup, phenom, successfactors, peoplesoft, workday,
 };
 
