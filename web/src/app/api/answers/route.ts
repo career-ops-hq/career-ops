@@ -13,6 +13,7 @@ import { runPlanner, type PlannerField } from "@/lib/apply/planner";
 import { toAnswers } from "@/lib/apply/planner-answers.mjs";
 import { buildSaveFromCurrent, buildSavePayload, mayReplaceSection } from "@/lib/apply/answers-snapshot.mjs";
 import { readAnswersSection } from "@/lib/apply/answers-read.mjs";
+import { NO_ANSWERS, answersMovedOn, answersRevision, savedRevision } from "@/lib/apply/answers-revision.mjs";
 import { MAX_ANSWERS_BODY_BYTES, sanitizeQuestions, wordCapFrom, type Question } from "@/lib/apply/questions.mjs";
 import { isSensitiveQuestion } from "@/lib/apply/sensitive-questions.mjs";
 import { extractJsonObject } from "@/lib/extract-json-object.mjs";
@@ -30,8 +31,13 @@ export const maxDuration = 320;
 // with it, even though drafting needs no browser at all.
 //
 // GET  ?n=<report>                          → the questions stored on that report
-// POST {n, questions[]}                     → save questions (no drafting)
-// POST {n, questions[], draft:true, cliId}  → draft the unanswered ones, then save
+// POST {n, questions[], base}               → save questions (no drafting)
+// POST {n, questions[], base, draft:true, cliId}
+//                                           → draft the unanswered ones, then save
+//
+// `base` is the revision GET or the last save returned. A save whose base is no
+// longer what the report holds is refused with 409 `answers-changed`, because
+// the list it carries would replace answers saved in another tab or by the CLI.
 //
 // Storage is the report's `## Application Answers` section, written through the
 // core application-answers.mjs, so the CLI `apply` mode reads back exactly what
@@ -50,6 +56,10 @@ type Stored = {
   state: string;
   freeText: Question[];
   source?: "saved" | "block-h";
+  /** Which saved answers these are, see answers-revision.mjs. */
+  revision: string;
+  /** The whole section, for the core writer to compare. Missing with an older core. */
+  identity?: string;
   /** The three groups this panel does not edit, carried so a save cannot drop them. */
   rest: { selections: unknown[]; fieldValues: unknown[]; files: unknown[] };
 };
@@ -61,6 +71,26 @@ const UNREADABLE_SECTION =
 
 const SECTION_CHANGED =
   "the Application Answers section on this report changed or became unreadable while you worked, and saving replaces the whole section. Reload the page, then try again.";
+
+const ANSWERS_CHANGED = {
+  error: "The answers saved on this report are not the ones this page last loaded, so nothing was saved. Copy what you want to keep, then reload the page.",
+  code: "answers-changed",
+};
+
+/** application-answers.mjs exits with this when `--expect-section` no longer matches. */
+const SECTION_MOVED = 3;
+
+// One save per report at a time, so of two sent together the second is compared with
+// what the first wrote. With an older core nothing else keeps them apart.
+const saving = new Map<string, Promise<unknown>>();
+function oneSaveAtATime<T>(file: string, fn: () => Promise<T>): Promise<T> {
+  const run = (saving.get(file) ?? Promise.resolve()).then(fn);
+  const settled = run.catch(() => undefined).then(() => {
+    if (saving.get(file) === settled) saving.delete(file);
+  });
+  saving.set(file, settled);
+  return run;
+}
 
 /**
  * Load application-answers.mjs out of the user's career-ops checkout.
@@ -90,19 +120,22 @@ async function readStored(file: string): Promise<Stored> {
     // The report cannot be opened at all, so whether it holds a section is
     // unknowable. Assume it does: a refused save is recoverable, a replaced
     // section is not.
-    return { present: true, readable: false, date: "", state: "", freeText: [], rest: EMPTY_REST };
+    return { present: true, readable: false, date: "", state: "", freeText: [], revision: NO_ANSWERS, rest: EMPTY_REST };
   }
 
   const mod = await loadCore();
-  return readAnswersSection(mod, text) as Stored;
+  return { ...(readAnswersSection(mod, text) as Omit<Stored, "revision">), revision: answersRevision(mod, text), identity: mod?.applicationAnswersSectionIdentity?.(text) };
 }
 
 /**
  * Persist through the core script so the CLI and the web UI produce a
  * byte-identical section. The payload, including the three groups this panel
  * does not edit, is built by answers-snapshot.mjs; see its tests for why.
+ *
+ * `expect` is the identity of the section the payload was built from. The script
+ * compares it under its own lock, because the CLI can save after this route's read.
  */
-function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>): Promise<{ ok: boolean; error?: string }> {
+function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>, expect?: string): Promise<{ ok: boolean; moved?: boolean; error?: string }> {
   const { state } = snapshot;
   const payload = JSON.stringify(snapshot);
   const tmp = path.join(os.tmpdir(), `co-answers-${process.pid}-${randomUUID()}.json`);
@@ -112,7 +145,7 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
     // console kills every child with 0xC0000142 on Windows; never inherit one.
     execFile(
       process.execPath,
-      [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state],
+      [rootScript("application-answers"), "--report", file, "--input", tmp, "--state", state, ...(expect ? ["--expect-section", expect] : [])],
       { cwd: resolveCodeRoot(process.cwd(), process.env), timeout: 20_000, windowsHide: true },
       (err, _out, stderr) => {
         try {
@@ -120,7 +153,7 @@ function writeStored(file: string, snapshot: ReturnType<typeof buildSavePayload>
         } catch {
           /* best effort */
         }
-        if (err) resolve({ ok: false, error: (stderr || err.message).slice(0, 200) });
+        if (err) resolve({ ok: false, moved: err.code === SECTION_MOVED, error: (stderr || err.message).slice(0, 200) });
         else resolve({ ok: true });
       },
     );
@@ -140,7 +173,7 @@ export async function GET(req: Request) {
   // findReportFile enforces containment under the project root.
   const file = findReportFile(n);
   if (!file) return Response.json({ error: `no report found for #${n}` }, { status: 404 });
-  const { rest: _rest, readable: _readable, ...stored } = await readStored(file);
+  const { rest: _rest, readable: _readable, identity: _identity, ...stored } = await readStored(file);
   return Response.json(stored);
 }
 
@@ -152,7 +185,7 @@ export async function GET(req: Request) {
  * report is the only thing written.
  */
 export async function POST(req: Request) {
-  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string }>(req, { maxBytes: MAX_ANSWERS_BODY_BYTES });
+  const body = await readJsonObject<{ n?: string; questions?: unknown; draft?: boolean; cliId?: string; state?: string; base?: unknown }>(req, { maxBytes: MAX_ANSWERS_BODY_BYTES });
   if (!body) return Response.json({ error: "bad json" }, { status: 400 });
 
   const n = String(body.n ?? "").trim();
@@ -162,6 +195,12 @@ export async function POST(req: Request) {
 
   const questions = sanitizeQuestions(body.questions);
   if (questions.length === 0) return Response.json({ error: "add at least one question" }, { status: 400 });
+  // Optional, so an existing caller keeps working, but an unusable value is a
+  // 400 rather than a silently dropped guard.
+  const { base } = body;
+  if (base !== undefined && typeof base !== "string") {
+    return Response.json({ error: "base must be the revision this page loaded" }, { status: 400 });
+  }
 
   // Read once up front only to refuse early, before planner minutes are spent.
   // The save itself re-reads: drafting takes minutes, and the CLI `apply` mode
@@ -171,24 +210,35 @@ export async function POST(req: Request) {
   if (!mayReplaceSection(stored)) {
     return Response.json({ error: UNREADABLE_SECTION }, { status: 409 });
   }
-  const save = async (qs: Question[]) => {
+  const core = await loadCore();
+  if (answersMovedOn({ current: stored.revision, base, sent: savedRevision(core, questions) })) return Response.json(ANSWERS_CHANGED, { status: 409 });
+  // A draft changes the list while the planner runs, so the save is compared
+  // with what this check accepted, not with a base the report already left.
+  const accepted = base === undefined ? undefined : stored.revision;
+  const save = (qs: Question[]) => oneSaveAtATime(file, async () => {
+    const sent = savedRevision(core, qs);
+    const current = await readStored(file);
+    if (answersMovedOn({ current: current.revision, base: accepted, sent })) return { ok: false as const, moved: true as const };
     const planned = await buildSaveFromCurrent({
-      readCurrent: () => readStored(file),
+      readCurrent: () => current,
       questions: qs,
       state: body.state,
     });
     if (planned.conflict || !planned.payload) {
       return { ok: false as const, conflict: true as const };
     }
-    const written = await writeStored(file, planned.payload);
-    return { ...written, conflict: false as const };
-  };
+    const written = await writeStored(file, planned.payload, accepted === undefined ? undefined : current.identity);
+    // What this save wrote, not what the report holds by now: the CLI can save
+    // right after it, and the page has not seen those answers.
+    return { ...written, conflict: false as const, revision: sent };
+  });
 
   if (!body.draft) {
     const saved = await save(questions);
+    if (saved.moved) return Response.json(ANSWERS_CHANGED, { status: 409 });
     if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
     if (!saved.ok) return Response.json({ error: `could not save: ${saved.error}` }, { status: 500 });
-    return Response.json({ ok: true, questions, drafted: 0 });
+    return Response.json({ ok: true, questions, drafted: 0, revision: saved.revision });
   }
 
   const cliId = String(body.cliId ?? "").trim();
@@ -211,12 +261,14 @@ export async function POST(req: Request) {
   const todo = blank.filter((q) => !isSensitiveQuestion(q.question)).map((q, i) => ({ q, id: `q${i}` }));
   if (todo.length === 0) {
     const saved = await save(questions);
+    if (saved.moved) return Response.json(ANSWERS_CHANGED, { status: 409 });
     if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
     if (!saved.ok) return Response.json({ error: `could not save: ${saved.error}` }, { status: 500 });
     return Response.json({
       ok: true,
       questions,
       drafted: 0,
+      revision: saved.revision,
       note:
         blank.length > todo.length
           ? "left blank on purpose: legal, visa, work authorization, salary and demographic questions are yours to answer"
@@ -296,6 +348,8 @@ export async function POST(req: Request) {
   const drafted = drafts.size;
 
   const saved = await save(merged);
+  // The drafts took minutes, so they go back to the page even though they were not saved.
+  if (saved.moved) return Response.json({ ...ANSWERS_CHANGED, questions: merged }, { status: 409 });
   if (saved.conflict) return Response.json({ error: SECTION_CHANGED }, { status: 409 });
   if (!saved.ok) return Response.json({ error: `drafted, but could not save: ${saved.error}` }, { status: 500 });
   return Response.json({
@@ -303,5 +357,6 @@ export async function POST(req: Request) {
     questions: merged.map((q) => ({ ...q, maxWords: wordCapFrom(q.question) })),
     drafted,
     truncated,
+    revision: saved.revision,
   });
 }
