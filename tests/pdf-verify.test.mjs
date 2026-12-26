@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import {
   MIN_TEXT_CHARS,
   checkPdfStructure,
@@ -356,6 +356,22 @@ test('runTool tells a file it cannot execute from one that is absent', { skip: p
     assert.equal(denied.missing, false);
     assert.match(denied.error, /^(EACCES|EPERM)$/);
     assert.equal((await runTool(join(dir, 'absent'), ['-v'])).missing, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a tool on a relative PATH entry is found from the caller\'s directory, as doctor finds it', { skip: process.platform === 'win32' && 'the stand-in tool is a shell script' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-verify-'));
+  try {
+    const bin = join(dir, 'bin');
+    const output = join(dir, 'output');
+    mkdirSync(bin);
+    mkdirSync(output);
+    writeFileSync(join(bin, 'pdfinfo'), '#!/bin/sh\necho pdfinfo version 0\n', { mode: 0o755 });
+    const path = relative(process.cwd(), bin);
+    assert.equal((await runTool('pdfinfo', ['-v'], { path })).missing, false, 'from the caller\'s directory');
+    assert.equal((await runTool('pdfinfo', ['-v'], { path, cwd: output })).missing, false, 'from the PDF\'s directory');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -98,7 +98,7 @@ import { localToday } from './lib/local-today.mjs';
 import { stripEmptyRenderedSections } from './cv-sections-core.mjs';
 import { PAGE_CSS_SIZE, PAGE_FORMATS, normalizePageFormat, pageFormatForCountry, resolvePageFormat } from './lib/page-format.mjs';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
-import { POPPLER_INSTALL_HINT, VERIFY_MODE_ENV, resolveVerifyMode, writeVerifiedPdf } from './lib/pdf-verify.mjs';
+import { POPPLER_INSTALL_HINT, VERIFY_MODE_ENV, absoluteSearchPath, resolveVerifyMode, writeVerifiedPdf } from './lib/pdf-verify.mjs';
 import { unwrapPandocLine } from './lib/cv-markdown.mjs';
 // The section-title table and its folding live in lib/cv-section-aliases.mjs, so
 // the cv.md checks read the same names this script renders. Re-exported for the
@@ -2661,8 +2661,9 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
   opts = {
     ...opts,
     verifyPdf: resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() }),
-    popplerPath: opts.popplerPath ?? process.env.PATH,
+    popplerPath: absoluteSearchPath(opts.popplerPath ?? process.env.PATH),
   };
+  opts.signal?.throwIfAborted();
   // A passed launchBrowser is a test double and always paints in this process.
   // The shared painter is only for the batch, which opts in with the env var,
   // and the painter process itself must not dial its own socket.
@@ -2706,6 +2707,8 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       return result;
     } catch (err) {
       if (err?.code !== 'PDF_SERVER_UNAVAILABLE') throw err;
+      // An abort while the painter was starting: the caller wants no PDF at all.
+      opts.signal?.throwIfAborted();
       console.warn(`⚠️  Shared PDF browser unavailable, painting locally: ${err.message}`);
     }
   }

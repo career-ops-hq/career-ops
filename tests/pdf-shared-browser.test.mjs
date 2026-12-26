@@ -4,7 +4,7 @@ import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getBash } from './helpers.mjs';
 import { validPdf } from './helpers/pdf-fixtures.mjs';
@@ -307,6 +307,59 @@ test('a painter whose client stopped waiting publishes nothing over the local re
   }
 });
 
+test('a caller that aborts a shared render gets its own error and no PDF, not a local render', { timeout: 20_000 }, async (t) => {
+  muteLog(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+  const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-signal-'));
+  const socketPath = testSocket(dir);
+  let requests = 0;
+  let started;
+  const painting = new Promise((resolve) => { started = resolve; });
+  const server = await serverMod.startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, _html, outputPath, _opts, { signal }) => {
+      requests += 1;
+      started();
+      // Ends when the client hangs up; the timer only keeps a regression from hanging.
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3_000);
+        signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+      signal.throwIfAborted();
+      writeFileSync(outputPath, 'published');
+      return { outputPath, pageCount: 1, size: 9 };
+    },
+  });
+  const saved = Object.fromEntries(['CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX'].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath, CAREER_OPS_PDF_INDEX: join(dir, 'pdf-index.tsv') });
+  const out = join(dir, 'cv.pdf');
+  const render = (signal) => renderHtmlToPdf('<p>Casey Example</p>', out, { workspaceRoot: dir, kind: 'cv', signal });
+  try {
+    const during = new AbortController();
+    const running = render(during.signal);
+    running.catch(() => {});
+    await painting;
+    during.abort(new Error('caller gave up'));
+    await assert.rejects(running, /caller gave up/);
+    assert.equal(requests, 1);
+
+    await assert.rejects(render(AbortSignal.abort(new Error('caller gave up earlier'))), /caller gave up earlier/);
+    assert.equal(requests, 1, 'an aborted render is never sent to the painter');
+
+    assert.equal(existsSync(out), false);
+    assert.deepEqual(warn.mock.calls.filter((call) => /painting locally/.test(call.arguments[0])), []);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a queued request whose client stopped waiting is never painted', { timeout: 20_000 }, async () => {
   const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-queued-'));
@@ -370,13 +423,15 @@ test('the painter looks for Poppler on the PATH of the client that asked', {
     // Runs as the painter does, under the PATH the painter was started with.
     render: async (browser, html, outputPath, opts) => {
       process.env.PATH = painterPath;
+      assert.equal(opts.popplerPath, bin);
       return renderHtmlToPdf(html, outputPath, { ...opts, workspaceRoot: dir, styleTokens: {}, launchBrowser: async () => browser });
     },
   });
   process.env.CAREER_OPS_PDF_SHARED = '1';
   process.env.CAREER_OPS_PDF_SOCKET = socketPath;
   process.env.CAREER_OPS_PDF_INDEX = join(dir, 'pdf-index.tsv');
-  process.env.PATH = bin;
+  // Relative to this process: the painter must not read it against its own directory.
+  process.env.PATH = relative(process.cwd(), bin);
   try {
     const result = await renderHtmlToPdf('<p>Casey Example</p>', join(dir, 'cv.pdf'), { workspaceRoot: dir, kind: 'cv', verifyPdf: 'require' });
     assert.equal(process.env.PATH, painterPath, 'the painter rendered it');

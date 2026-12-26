@@ -346,6 +346,39 @@ test('a umask that hides new files from their owner does not stop a PDF from bei
   }
 });
 
+test('a first render is private while it is checked, then gets the permissions of any new file', {
+  skip: process.platform === 'win32' && 'POSIX file permissions',
+}, async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'career-ops-verify-first-')));
+  const out = join(dir, 'cv.pdf');
+  const mode = (file) => (statSync(file).mode & 0o777).toString(8);
+  const initial = process.umask();
+  try {
+    // 022 is the usual umask; 400 takes the owner's read bit from a new file.
+    for (const [umask, published] of [[0o022, '644'], [0o077, '600'], [0o400, '266']]) {
+      for (const verifyMode of ['auto', 'off']) {
+        let checked = null;
+        process.umask(umask);
+        await writeVerifiedPdf(out, validPdf(), {
+          mode: verifyMode,
+          verifier: async (file) => {
+            checked = mode(file);
+            return { status: 'verified', errors: [], missing: [], details: {} };
+          },
+        });
+        process.umask(initial);
+        assert.equal(checked, verifyMode === 'off' ? null : '600', `umask ${umask.toString(8)}: while checked`);
+        assert.equal(mode(out), published, `umask ${umask.toString(8)}: published`);
+        assert.deepEqual(readdirSync(dir), ['cv.pdf']);
+        rmSync(out);
+      }
+    }
+  } finally {
+    process.umask(initial);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a change to the previous PDF\'s permissions during the check decides the published ones', {
   skip: process.platform === 'win32' && 'POSIX file permissions',
 }, async () => {
