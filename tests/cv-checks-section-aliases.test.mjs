@@ -120,6 +120,7 @@ test('doctor finds the Experience section of a German cv.md', () => {
   // environment names are case-insensitive on Windows.
   for (const key of Object.keys(env)) if (key.toUpperCase().startsWith('CAREER_OPS_')) delete env[key];
   env.CAREER_OPS_ROOT = dir;
+  env.CAREER_OPS_DOCTOR_SKIP_BROWSER = '1';
   const r = spawnSync(NODE, [join(ROOT, 'doctor.mjs')], { cwd: dir, env, encoding: 'utf-8', timeout: 60000 });
   assert.equal(r.error, undefined, describeSpawn(r));
   assert.doesNotMatch(r.stdout + r.stderr, /no Experience section the CV checks recognize/, describeSpawn(r));

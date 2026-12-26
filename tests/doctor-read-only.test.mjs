@@ -19,7 +19,11 @@ function fixture(t) {
 
 function doctor(dir, args = ['--json']) {
   const result = spawnSync(process.execPath, [join(ROOT, 'doctor.mjs'), '--target', dir, ...args], {
-    cwd: dir, encoding: 'utf8', timeout: 30_000,
+    cwd: dir, encoding: 'utf8',
+    // Only stops a hang. test-all.mjs gives this whole file 120 s (240 on
+    // Windows). This leaves 75 s for the other runs, so that even a hang in the
+    // last one fails here, under its test's name.
+    timeout: 45_000,
     // CAREER_OPS_PIPELINE names a specific pipeline file, so an inherited value
     // would have the run read or write outside this fixture.
     env: {
@@ -29,6 +33,9 @@ function doctor(dir, args = ['--json']) {
       CAREER_OPS_PIPELINE: '',
       CAREER_OPS_PORTALS: join(dir, 'portals.yml'),
       CAREER_OPS_CLI: 'claude',
+      // Nothing here is about the browser, and a launch can take tens of
+      // seconds on a busy machine.
+      CAREER_OPS_DOCTOR_SKIP_BROWSER: '1',
     },
   });
   assert.ifError(result.error);
