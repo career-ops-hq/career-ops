@@ -156,8 +156,9 @@ a lane of its own (the same lock path plus `.subset`), so it never waits behind
 a full run. The cost is that it can run beside one, and each then defaults to a
 job per core: both slow down, and `--jobs N` on the `--only` run eases that. One
 that matches a single file, or runs with `--jobs 1`, uses one core and does not
-queue. To run a set of files, name them in one call instead of handing the list
-to `node --test`, which no queue sees:
+queue. A run with `--needs` does not queue either: CI uses it, alone on its
+machine. To run a set of files, name them in one call instead of handing the
+list to `node --test`, which no queue sees:
 `node test-all.mjs --only tracker-delete,merge-tracker`.
 `CAREER_OPS_TEST_QUEUE=0` turns the queue off for a run; the
 run holding the queue sets it for everything it starts, so a suite that starts
