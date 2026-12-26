@@ -110,6 +110,14 @@ test('a range beside an ISO code with no period stays unknown', async () => {
     const local = parseCompText(text);
     assert.deepEqual([local?.min, local?.max, local?.periodUnstated], [30, 35, true], text);
   }
+  // A larger unmarked range is not pay either, and a range marked by a
+  // currency word still widens the band.
+  for (const text of ['Office of 1000-1500 staff. USD 30-35', 'Office of 1000-1500 staff. $30-35']) {
+    const near = parseCompText(text);
+    assert.deepEqual([near?.min, near?.max, near?.periodUnstated], [30, 35, true], text);
+  }
+  const euros = parseCompText('€30-35; 40-45 euros');
+  assert.deepEqual([euros.min, euros.max, euros.period], [30, 45, null]);
   // An ISO code elsewhere does not turn another range into pay.
   const salary = parseCompText('Team of 10-15. USD 150,000 - 180,000');
   assert.deepEqual([salary.min, salary.max, salary.period], [150000, 180000, 'year']);
