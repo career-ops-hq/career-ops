@@ -416,8 +416,8 @@ test('the latest browser evaluation per URL stands for that row', () => {
     { kind: 'evaluate', input: 'v', status: 'gated', startedAt: 1 },
   ];
   assert.deepEqual([...browserEvaluations(jobs)], [
-    ['u', { running: true, needsReview: false, startedAt: 2 }],
-    ['v', { running: false, needsReview: true, startedAt: 1 }],
+    ['u', { running: true, needsReview: false, startedAt: 2, score: null, reportN: null, question: '' }],
+    ['v', { running: false, needsReview: true, startedAt: 1, score: null, reportN: null, question: '' }],
   ]);
 });
 
