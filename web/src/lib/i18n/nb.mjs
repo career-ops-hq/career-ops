@@ -975,7 +975,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Today": "I dag",
   "tomorrow": "i morgen",
   "Too few decided outcomes to recommend a cutoff yet.": "For få avgjorte resultater til å anbefale en grenseverdi ennå.",
-  "Toronto, \"Portland, OR\", Remote…": "Toronto, \"Portland, OR\", Fjernarbeid…",
+  "Toronto, \"Portland, OR\", Remote…": "Toronto, \"Portland, OR\", Remote…",
   "Toronto…": "Toronto…",
   "Track follow-ups": "Spor oppfølginger",
   "Tracked": "Sporet",
