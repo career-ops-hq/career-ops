@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Esta tradução pode estar atrás do README em inglês. Quando os dois divergirem, vale a <a href="README.md">versão em inglês</a>.</sub></p>
+
 <p align="center"><a href="https://career-ops.org/pt/docs?utm_source=readme&utm_content=pt">Documentação completa em português: career-ops.org/pt/docs</a></p>
 
 <details>
@@ -330,7 +333,7 @@ Cole a URL ou a descrição de uma vaga na sua CLI de IA. O career-ops confere s
 
 `/career-ops` sem nada depois mostra o menu de comandos nas CLIs que o usam. A linguagem natural funciona em todas as CLIs compatíveis. Como plugin do Claude Code, o comando é `/career-ops:career-ops`.
 
-Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e os mesmos arquivos `modes/*.md`, então todas as CLIs roteiam um pedido do mesmo jeito (modos que usam muito o navegador também precisam das ferramentas do Playwright). Comandos com barra não são garantidos no Codex: peça em linguagem natural ou rode um prompt em modo headless com `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). Como rodar em cada CLI compatível, os comandos headless quando a CLI tem um e as notas de configuração de cada CLI estão em [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Todas compartilham um único roteador, `.agents/skills/career-ops/SKILL.md`, e os mesmos arquivos `modes/*.md`, então todas as CLIs roteiam um pedido do mesmo jeito (modos que usam muito o navegador também precisam das ferramentas do Playwright). Comandos com barra não são garantidos no Codex: peça em linguagem natural ou rode um prompt em modo headless com `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). Como rodar em cada CLI compatível, os comandos headless quando a CLI tem um e as notas de configuração de cada CLI estão em [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Os comandos do dia a dia
 
@@ -446,7 +449,7 @@ O career-ops vem com um registro de **50.000+ empresas**. O career-ops Map (opci
 **Automação:** n8n, Zapier, Make.com
 **Europa:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Sites de vagas pesquisados:** 55+ módulos de provedor cobrem APIs de ATS, feeds de sites inteiros, feeds XML/RSS, feeds em markdown e parsers locais. Veja a tabela completa em [Sites de vagas suportados](docs/SUPPORTED_JOB_BOARDS.md).
+**Sites de vagas pesquisados:** 190+ módulos de provedor cobrem APIs de ATS, feeds de sites inteiros, feeds XML/RSS, feeds em markdown e parsers locais. Veja a tabela completa em [Sites de vagas suportados](docs/SUPPORTED_JOB_BOARDS.md).
 
 Por padrão, `node scan.mjs` (ou `npm run scan`) confia no que cada feed de ATS retorna. Algumas empresas deixam vagas antigas na API pública mesmo depois de fechar a posição, então essas entradas expiradas podem vazar para o `pipeline.md`. Passe `--verify` para lançar o Playwright depois da passagem pela API e descartar as vagas expiradas antes de chegarem ao pipeline:
 

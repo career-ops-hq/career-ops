@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Bu çeviri İngilizce README'nin gerisinde kalabilir. İkisi farklıysa güncel olan <a href="README.md">İngilizce sürümdür</a>.</sub></p>
+
 <details>
 <summary><strong>2.0'da yeni · career-ops Map.</strong> Taraman artık on binlerce şirketin milyonlarca iş ilanında arama yapabiliyor. <em>İzle (33&nbsp;sn)</em></summary>
 <br>
@@ -328,7 +331,7 @@ Bir iş ilanı URL'sini veya tanımını yapay zekâ CLI'ına yapıştır. caree
 
 Yanına bir şey yazılmadan girilen `/career-ops`, bu biçimi kullanan CLI'larda komut menüsünü gösterir. Düz dil her desteklenen CLI'da çalışır. Claude Code eklentisi olarak komut `/career-ops:career-ops` biçimindedir.
 
-Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `modes/*.md` dosyalarını paylaşır; bu yüzden her CLI bir isteği aynı şekilde yönlendirir (tarayıcıyı yoğun kullanan modlar ayrıca Playwright araçlarına ihtiyaç duyar). Codex'te eğik çizgi komutları garanti değildir: düz dille iste ya da `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ile tek bir prompt'u headless çalıştır ([docs/CODEX.md](docs/CODEX.md)). Desteklenen her CLI'da nasıl çalıştırılacağı, headless komutu olan CLI'lar için bu komutlar ve CLI'ya özel kurulum notları [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) içindedir.
+Hepsi tek bir yönlendiriciyi, `.agents/skills/career-ops/SKILL.md`, ve aynı `modes/*.md` dosyalarını paylaşır; bu yüzden her CLI bir isteği aynı şekilde yönlendirir (tarayıcıyı yoğun kullanan modlar ayrıca Playwright araçlarına ihtiyaç duyar). Codex'te eğik çizgi komutları garanti değildir: düz dille iste ya da `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ile tek bir prompt'u headless çalıştır ([docs/CODEX.md](docs/CODEX.md)). Desteklenen her CLI'da nasıl çalıştırılacağı, headless komutu olan CLI'lar için bu komutlar ve CLI'ya özel kurulum notları [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) içindedir.
 
 ### Günlük komutlar
 
@@ -444,7 +447,7 @@ career-ops, **50.000+ şirketlik** bir kayıt defteriyle gelir. career-ops Map (
 **Otomasyon:** n8n, Zapier, Make.com
 **Avrupa:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Aranan iş panoları:** 55+ sağlayıcı modülü ATS API'lerini, pano genelindeki akışları, XML/RSS akışlarını, markdown akışlarını ve yerel ayrıştırıcıları kapsar. Tam tablo için bkz. [Desteklenen iş panoları](docs/SUPPORTED_JOB_BOARDS.md).
+**Aranan iş panoları:** 190+ sağlayıcı modülü ATS API'lerini, pano genelindeki akışları, XML/RSS akışlarını, markdown akışlarını ve yerel ayrıştırıcıları kapsar. Tam tablo için bkz. [Desteklenen iş panoları](docs/SUPPORTED_JOB_BOARDS.md).
 
 Varsayılan olarak `node scan.mjs` (nam-ı diğer `npm run scan`) her ATS akışının döndürdüğüne güvenir. Bazı şirketler pozisyon kapandıktan sonra bile herkese açık API'lerinde eski ilanları bırakır; bu süresi dolmuş kayıtlar `pipeline.md` içine sızabilir. API geçişinden sonra Playwright'ı başlatıp süresi dolmuş ilanları hatta girmeden elemek için `--verify` ver:
 

@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>Esta traducción puede ir por detrás del README en inglés. Si difieren, la <a href="README.md">versión en inglés</a> es la vigente.</sub></p>
+
 <p align="center"><a href="https://career-ops.org/es/docs?utm_source=readme&utm_content=es">Documentación completa en español: career-ops.org/es/docs</a></p>
 
 <details>
@@ -330,7 +333,7 @@ Pega la URL o la descripción de una oferta en tu CLI de IA. career-ops comprueb
 
 `/career-ops` sin nada detrás muestra el menú de comandos en los CLIs que lo usan. El lenguaje natural funciona en todos los CLIs compatibles. Como plugin de Claude Code, el comando es `/career-ops:career-ops`.
 
-Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los mismos archivos `modes/*.md`, así que todos los CLIs enrutan una petición de la misma forma (los modos que usan mucho el navegador también necesitan herramientas de Playwright). Los comandos de barra no están garantizados en Codex: pide en lenguaje natural, o lanza un prompt en modo headless con `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` ([docs/CODEX.md](docs/CODEX.md)). Cómo ejecutarlo en cada CLI compatible, los comandos headless cuando un CLI los tiene y las notas de configuración de cada CLI están en [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
+Todos comparten un único enrutador, `.agents/skills/career-ops/SKILL.md`, y los mismos archivos `modes/*.md`, así que todos los CLIs enrutan una petición de la misma forma (los modos que usan mucho el navegador también necesitan herramientas de Playwright). Los comandos de barra no están garantizados en Codex: pide en lenguaje natural, o lanza un prompt en modo headless con `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` ([docs/CODEX.md](docs/CODEX.md)). Cómo ejecutarlo en cada CLI compatible, los comandos headless cuando un CLI los tiene y las notas de configuración de cada CLI están en [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md).
 
 ### Los comandos de cada día
 
@@ -446,7 +449,7 @@ career-ops trae un registro de **50.000+ empresas**. El career-ops Map (opcional
 **Automatización:** n8n, Zapier, Make.com
 **Europa:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**Portales de empleo cubiertos:** 55+ módulos de proveedor cubren APIs de ATS, feeds de portales completos, feeds XML/RSS, feeds en markdown y analizadores locales. La tabla completa está en [Portales de empleo compatibles](docs/SUPPORTED_JOB_BOARDS.md).
+**Portales de empleo cubiertos:** 190+ módulos de proveedor cubren APIs de ATS, feeds de portales completos, feeds XML/RSS, feeds en markdown y analizadores locales. La tabla completa está en [Portales de empleo compatibles](docs/SUPPORTED_JOB_BOARDS.md).
 
 Por defecto `node scan.mjs` (también `npm run scan`) se fía de lo que devuelve cada feed de ATS. Algunas empresas dejan ofertas caducadas en su API pública incluso después de cerrar el puesto, así que esas entradas pueden colarse en `pipeline.md`. Pasa `--verify` para lanzar Playwright después de la pasada por la API y descartar las ofertas caducadas antes de que lleguen al pipeline:
 

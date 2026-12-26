@@ -42,11 +42,14 @@ import { atsVendorOf } from './ats-vendor.mjs';
 import { atsBoardUrlOf } from './history-ats-seeds.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { resolveBlocklistPath } from './lib/blocklist-path.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
 const HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || join(DATA_ROOT, 'data', 'scan-history.tsv');
 const PORTALS_PATH = process.env.CAREER_OPS_PORTALS || join(DATA_ROOT, 'portals.yml');
-const BLACKLIST_PATH = process.env.CAREER_OPS_BLACKLIST || join(DATA_ROOT, 'data', 'blacklist.md');
+// data/blocklist.md when the user has renamed the list, data/blacklist.md
+// otherwise, and CAREER_OPS_BLOCKLIST / CAREER_OPS_BLACKLIST when set (#8638).
+const BLACKLIST_PATH = resolveBlocklistPath(DATA_ROOT);
 
 const USAGE = `Usage: node discover-new-companies.mjs [options]
 
