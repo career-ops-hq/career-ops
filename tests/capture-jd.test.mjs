@@ -235,7 +235,7 @@ for (const row of [
   '- [x] #143 | https://acme.test/jobs/processed | Acme | Engineer | 4.2/5 | PDF ✅',
   '- [x] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired (liveness sweep)',
   '- [ ] ~~https://acme.test/jobs/processed | Acme | Engineer~~ — posting expired',
-  '- [ ] #7 | ~~https://acme.test/jobs/processed~~ | Acme | Engineer | note: url only',
+  '- [ ] ~~#7 | https://acme.test/jobs/processed | Acme | Engineer | note: url only~~',
   '- [!] https://acme.test/jobs/processed | Acme | Engineer',
 ]) {
   test(`closed or failed row is a genuine no-op: ${row}`, async () => {
@@ -323,6 +323,35 @@ test('a data root nested inside another repository is never committed into it', 
   const result = commitCapture({ dataRoot: nested, files: ['anything.md'], message: 'x', push: false });
   assert.equal(result.committed, false);
   assert.equal(result.reason, 'data-root-not-repo-root');
+});
+
+test('a lane inbox outside the data repo is left out of the commit, not a reason to skip it', () => {
+  const root = scratch();
+  const git = initRepo(root);
+  mkdirSync(path.join(root, 'jds'), { recursive: true });
+  const capture = path.join(root, 'jds', 'capture.md');
+  writeFileSync(capture, 'JD\n');
+  const lane = path.join(mkdtempSync(path.join(sandbox, 'lane-')), 'pipeline.md');
+  writeFileSync(lane, '- [ ] https://acme.test/jobs/lane | Acme | Engineer\n');
+
+  const result = commitCapture({ dataRoot: root, files: [lane, capture], message: 'capture', push: false });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['jds/capture.md']);
+});
+
+test('a capture commit keeps an inbox reached through an aliased data root, or named ..lane.md', { skip: process.platform === 'win32' && 'directory symlinks need a privilege on Windows' }, () => {
+  const root = scratch();
+  const git = initRepo(root);
+  const alias = path.join(mkdtempSync(path.join(sandbox, 'alias-')), 'root');
+  symlinkSync(root, alias);
+  const inbox = path.join(root, '..lane.md');
+  writeFileSync(inbox, '- [ ] https://acme.test/jobs/alias | Acme | Engineer\n');
+
+  const result = commitCapture({ dataRoot: alias, files: [inbox], message: 'capture', push: false });
+
+  assert.equal(result.committed, true, result.reason);
+  assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n'), ['..lane.md']);
 });
 
 test('a capture commit contains only its own two files, leaving the rest dirty', async () => {

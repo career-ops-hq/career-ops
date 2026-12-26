@@ -53,9 +53,9 @@ import {
   openSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
-import { sectionKind } from './lib/pipeline-sections.mjs';
+import { entryLocalRef, entryPostingRef, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -401,14 +401,9 @@ export function findPastedCapture(jdsDir, identity) {
 
 /** The file name of a pipeline row that already cites this identity, if any. */
 function pastedRowName(pipelineText, identity) {
-  for (const line of pipelineText.split(/\r?\n/)) {
-    if (!/^\s*-\s*\[[ xX!]\]/.test(line)) continue;
-    const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-    const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-    const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
-    if (!cell.startsWith(JD_REF_PREFIX)) continue;
-    const name = cell.slice(JD_REF_PREFIX.length);
-    if (pastedNameIdentity(name) === identity) return name;
+  for (const entry of pipelineEntries(pipelineText, { failed: true })) {
+    const name = entryLocalRef(entry)?.slice(JD_REF_PREFIX.length);
+    if (name && pastedNameIdentity(name) === identity) return name;
   }
   return null;
 }
@@ -464,7 +459,7 @@ async function capturePasted(input) {
   const addToPipeline = input.pipeline !== false;
 
   const jdsDir = path.join(dataRoot, 'jds');
-  const pipelinePath = path.join(dataRoot, 'data', 'pipeline.md');
+  const pipelinePath = resolvePipelinePath(dataRoot);
   const files = [];
   let name = null;
   let archived = false;
@@ -545,20 +540,20 @@ function appendPendingRowUnlocked(pipelinePath, row, url, beforeAppend = () => {
 
   if (urlAlreadyPresent(text, url)) return { appended: false, duplicate: true };
 
-  const headings = [...text.matchAll(/^##[ \t].*$/gm)];
-  const pending = headings.find((h) => sectionKind(h[0]) === 'pending');
+  const lines = text.split('\n');
+  const offsetOf = (line) => (line >= lines.length ? text.length : lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0));
+  const pending = pipelineSection(lines, 'pending');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
 
   let next;
   if (!pending) {
-    const processed = headings.find((h) => sectionKind(h[0]) === 'processed');
-    const insertAt = processed ? processed.index : text.length;
+    const processed = pipelineSection(lines, 'processed');
+    const insertAt = processed ? offsetOf(processed.heading) : text.length;
     const head = text.slice(0, insertAt).replace(/\s+$/, '');
     const tail = text.slice(insertAt).replace(/^\s+/, '');
     next = `${head}${eol}${eol}## Pending${eol}${eol}${row}${eol}${eol}${tail}`;
   } else {
-    const nextHeading = headings.find((h) => h.index > pending.index);
-    const insertAt = nextHeading ? nextHeading.index : text.length;
+    const insertAt = offsetOf(pending.end);
     // Normalise the whitespace on both sides of the insert point so repeated
     // captures produce one row per line, and exactly one blank line under the
     // `## Pending` heading, matching the format modes/pipeline.md documents.
@@ -603,22 +598,20 @@ function samePosting(a, b) {
   return postingUrlRelation(pageA, pageB) === 'same';
 }
 
-/** The posting URL a pipeline row holds, or null when the line is no row. */
-function rowUrl(line) {
-  if (!/^\s*-\s*\[[ xX!]\]/.test(line)) return null;
-  const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
-  // Completed evaluations prefix the URL with a report number; expired
-  // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
-  const index = /^#\d+$/.test(cells[0].trim()) ? 1 : 0;
-  return (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
+/** Is this pipeline entry the row for this posting URL? */
+function entryHoldsPosting(entry, url) {
+  const posting = entryPostingRef(entry);
+  if (posting === null) return false;
+  // A failed row written as `- [!] {url} — JD unavailable; …` waits for the
+  // user to paste the text (modes/_offer-verification.md), so it must not turn
+  // that capture away. It counts only when the URL is the whole cell.
+  if (entry.failed && !entry.cells.includes(posting)) return false;
+  return samePosting(posting, url);
 }
 
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
-  return text.split(/\r?\n/).some((line) => {
-    const cell = rowUrl(line);
-    return cell !== null && samePosting(cell, url);
-  });
+  return pipelineEntries(text, { failed: true }).some((entry) => entryHoldsPosting(entry, url));
 }
 
 /**
@@ -638,13 +631,14 @@ export function urlAlreadyPresent(text, url) {
  */
 function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text }) {
   const none = { capture: null, files: [] };
-  const lines = readFileSync(pipelinePath, 'utf-8').split('\n');
-  const at = lines.findIndex((line) => /^\s*-\s*\[ \](?!\s*(?:#\d+\s*\|\s*)?~~)/.test(line) && samePosting(rowUrl(line), url));
-  if (at < 0) return none;
+  const pipelineText = readFileSync(pipelinePath, 'utf-8');
+  const entry = pipelineEntries(pipelineText).find((e) => !e.checked && !e.expired && entryHoldsPosting(e, url));
+  if (!entry) return none;
 
+  const posting = entryPostingRef(entry);
   let queuedUrl;
   try {
-    queuedUrl = validateCaptureUrl(rowUrl(lines[at]));
+    queuedUrl = validateCaptureUrl(posting);
   } catch {
     return none; // --find refuses such a URL too, so no capture could be read back
   }
@@ -663,13 +657,14 @@ function archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, t
   }
 
   // Past URL, company and role only: a company or role can read the same.
-  const cells = lines[at].split('|');
-  const optional = /\]\s*#\d+\s*$/.test(cells[0]) ? 4 : 3; // a report number comes first
-  const note = cells.findIndex((cell, i) => i >= optional && cell.trim() === 'note: url only');
+  const optional = entry.cells.findIndex((cell) => unescapeMarkdownField(cell).includes(posting)) + 3;
+  const note = entry.cells.findIndex((cell, i) => i >= optional && cell === 'note: url only');
   if (note < 0) return { capture, files: capture ? [capture] : [] };
+  const cells = entry.line.split('|');
   const [removed] = cells.splice(note, 1);
   if (note === cells.length) cells[note - 1] = cells[note - 1].trimEnd() + (removed.endsWith('\r') ? '\r' : '');
-  lines[at] = cells.join('|');
+  const lines = pipelineText.split('\n');
+  lines[entry.index] = cells.join('|');
   atomicWrite(pipelinePath, lines.join('\n'));
   return { capture, files: capture ? [pipelinePath, capture] : [] };
 }
@@ -713,13 +708,28 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
     return { committed: false, pushed: false, reason: 'data-root-not-repo-root' };
   }
 
-  const add = git(['add', '--', ...files]);
+  // A lane inbox (CAREER_OPS_PIPELINE) can sit outside the data repo. git add
+  // refuses such a path, and the capture in jds/ would go uncommitted with it.
+  // Directories are compared by real path, so an aliased data root still owns
+  // its inbox; the file itself is not resolved, so git sees a symlink as one.
+  const real = (p) => {
+    try { return realpathSync.native(p); } catch { return path.resolve(p); }
+  };
+  const repo = real(dataRoot);
+  const inRepo = files.filter((file) => {
+    const abs = path.resolve(dataRoot, file);
+    const rel = path.relative(repo, path.join(real(path.dirname(abs)), path.basename(abs)));
+    return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  });
+  if (inRepo.length === 0) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
+
+  const add = git(['add', '--', ...inRepo]);
   if (add.status !== 0) return { committed: false, pushed: false, reason: 'add-failed' };
 
-  const changes = git(['status', '--porcelain', '--', ...files]);
+  const changes = git(['status', '--porcelain', '--', ...inRepo]);
   if (!String(changes.stdout).trim()) return { committed: false, pushed: false, reason: 'nothing-to-commit' };
 
-  const commit = git(['commit', '-m', message, '--', ...files]);
+  const commit = git(['commit', '-m', message, '--', ...inRepo]);
   if (commit.status !== 0) {
     return { committed: false, pushed: false, reason: `commit-failed: ${oneLine(commit.stderr || commit.stdout, 200)}` };
   }
@@ -784,7 +794,7 @@ export async function captureJd(input = {}) {
   }
 
   const jdsDir = path.join(dataRoot, 'jds');
-  const pipelinePath = path.join(dataRoot, 'data', 'pipeline.md');
+  const pipelinePath = resolvePipelinePath(dataRoot);
 
   const files = [];
   let capturePath = null;

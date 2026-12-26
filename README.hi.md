@@ -25,6 +25,9 @@
   <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
+<!-- translation-may-lag -->
+<p align="center"><sub>यह अनुवाद अंग्रेज़ी README से पीछे हो सकता है। दोनों में अंतर हो तो <a href="README.md">अंग्रेज़ी संस्करण</a> ही अद्यतन है।</sub></p>
+
 <details>
 <summary><strong>2.0 में नया · career-ops Map।</strong> आपका स्कैन अब दसियों हज़ार कंपनियों की लाखों जॉब पोस्टिंग में खोज सकता है। <em>देखें (33&nbsp;s)</em></summary>
 <br>
@@ -42,7 +45,7 @@ https://github.com/user-attachments/assets/17bd24de-0932-47be-be72-7e9a58c996d4
 
 <!-- The non-breaking spaces (&nbsp;) and word joiners (&#8288;) below decide where each line wraps on a phone. Keep them when editing. -->
 
-<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;<a href="https://github.com/santifer"><strong>@santifer</strong></a> द्वारा बनाया गया,&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders">900+ योगदानकर्ताओं</a> के साथ</p>
+<p align="center"><a href="https://github.com/santifer"><img src="docs/avatar-santifer.png" width="48" height="48" align="middle" alt="Santiago Fernández de Valderrama Aparicio"></a>&nbsp;&nbsp;<a href="https://github.com/santifer"><strong>@santifer</strong></a> द्वारा बनाया गया,&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/builders-stack-dark.svg"><img src="docs/builders-stack-light.svg" alt="" height="32" align="middle"></picture></a>&nbsp;&nbsp;<a href="https://github.com/career-ops-hq/career-ops/blob/main/README.hi.md#builders">1000+ योगदानकर्ताओं</a> के साथ</p>
 
 <p align="center">
 <strong>महीनों तक CV भेजता रहा, जवाब में सिर्फ़&nbsp;खामोशी।</strong><br>
@@ -329,7 +332,7 @@ npm i -g @santifer/career-ops
 
 जिन CLI में `/career-ops` चलता है, उनमें इसके आगे कुछ न लिखें तो कमांड मेन्यू खुल जाता है। आम भाषा में माँगना हर समर्थित CLI में चलता है। Claude Code plugin में कमांड `/career-ops:career-ops` है।
 
-सभी CLI एक ही router (`.agents/skills/career-ops/SKILL.md`) और एक जैसी `modes/*.md` फ़ाइलें इस्तेमाल करती हैं, इसलिए CLI कोई भी हो, mode हर जगह एक जैसा ही काम करता है (browser वाले भारी mode के लिए Playwright tools भी चाहिए)। Codex में स्लैश कमांड चलेंगे, इसकी गारंटी नहीं है: वहाँ आम भाषा में माँगें, या `codex exec "Evaluate this JD with career-ops auto-pipeline: https://company.com/jobs/123"` से कोई एक prompt headless चलाएँ ([docs/CODEX.md](docs/CODEX.md))। हर समर्थित CLI में इसे कैसे चलाएँ, जिन CLI में headless कमांड है उनके कमांड, और हर CLI के सेटअप नोट्स [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) में हैं।
+सभी CLI एक ही router (`.agents/skills/career-ops/SKILL.md`) और एक जैसी `modes/*.md` फ़ाइलें इस्तेमाल करती हैं, इसलिए CLI कोई भी हो, mode हर जगह एक जैसा ही काम करता है (browser वाले भारी mode के लिए Playwright tools भी चाहिए)। Codex में स्लैश कमांड चलेंगे, इसकी गारंटी नहीं है: वहाँ आम भाषा में माँगें, या `codex exec --sandbox workspace-write "Run career-ops tracker mode and summarize the current statuses."` से कोई एक prompt headless चलाएँ ([docs/CODEX.md](docs/CODEX.md))। हर समर्थित CLI में इसे कैसे चलाएँ, जिन CLI में headless कमांड है उनके कमांड, और हर CLI के सेटअप नोट्स [docs/SUPPORTED_CLIS.md](docs/SUPPORTED_CLIS.md) में हैं।
 
 ### रोज़ काम आने वाले कमांड
 
@@ -449,7 +452,7 @@ career-ops **50,000+ कंपनियों** की रजिस्ट्र�
 **Automation:** n8n, Zapier, Make.com
 **European:** Factorial, Attio, Tinybird, Clarity AI, Travelperk
 
-**खोजे जाने वाले जॉब बोर्ड:** 55+ प्रोवाइडर मॉड्यूल ATS API, बोर्ड-व्यापी फ़ीड, XML/RSS फ़ीड, markdown फ़ीड और लोकल पार्सर कवर करते हैं। पूरी तालिका के लिए [Supported job boards](docs/SUPPORTED_JOB_BOARDS.md) देखें।
+**खोजे जाने वाले जॉब बोर्ड:** 190+ प्रोवाइडर मॉड्यूल ATS API, बोर्ड-व्यापी फ़ीड, XML/RSS फ़ीड, markdown फ़ीड और लोकल पार्सर कवर करते हैं। पूरी तालिका के लिए [Supported job boards](docs/SUPPORTED_JOB_BOARDS.md) देखें।
 
 डिफ़ॉल्ट रूप से `node scan.mjs` (यानी `npm run scan`) हर ATS फ़ीड जो लौटाती है उस पर भरोसा करता है। कुछ कंपनियाँ भूमिका बंद होने के बाद भी पुरानी पोस्टिंग अपने सार्वजनिक API में छोड़ देती हैं, इसलिए वे समाप्त एंट्रियाँ `pipeline.md` में लीक हो सकती हैं। API पास के बाद Playwright चलाने और समाप्त पोस्टिंग को पाइपलाइन में पहुँचने से पहले हटाने के लिए `--verify` दें:
 

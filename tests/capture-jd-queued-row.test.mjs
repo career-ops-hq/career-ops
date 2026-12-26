@@ -24,6 +24,8 @@ Object.assign(process.env, {
   GIT_CONFIG_VALUE_0: hooks,
   GIT_TERMINAL_PROMPT: '0',
   GIT_ALLOW_PROTOCOL: 'file',
+  // captureJd() writes to the inbox this names, whatever dataRoot a test passes.
+  CAREER_OPS_PIPELINE: '',
   // A broken server-side guard must never launch a real, potentially paid CLI.
   CAREER_OPS_CLI: path.join(sandbox, 'forbidden-evaluation'),
 });
@@ -116,6 +118,28 @@ test('a company or role that reads "note: url only" keeps its cell', async () =>
   const other = scratch({ pipeline: numbered });
   assert.equal((await captureJd({ url, text: 'JD', dataRoot: other })).archived, true);
   assert.equal(readPipeline(other), numbered);
+});
+
+test('the note is found by where the URL sits, in every row shape the shared parser reads', async () => {
+  const url = 'https://acme.test/jobs/shapes';
+  for (const lead of [`[7](reports/007-acme.md) | ${url}`, `[posting](${url})`]) {
+    const row = `- [ ] ${lead} | Acme | note: url only | Remote`;
+    const root = scratch({ pipeline: `## Pending\n\n${row} | note: url only\n` });
+    const result = await captureJd({ url, text: 'JD', dataRoot: root });
+    assert.equal(result.archived, true, row);
+    assert.equal(findCaptureForUrl(path.join(root, 'jds'), url)?.path, result.capture);
+    assert.equal(readPipeline(root), `## Pending\n\n${row}\n`);
+  }
+});
+
+test('a URL stored with markdown escapes is archived under the URL readers get back', async () => {
+  const url = 'https://acme.test/jobs?team[]=eng&id=5';
+  const stored = url.replace('[]', '\\[\\]');
+  const root = scratch({ pipeline: `## Pending\n\n- [ ] ${stored} | Acme | note: url only | Remote | note: url only\n` });
+  const result = await captureJd({ url, text: 'JD', dataRoot: root });
+  assert.equal(result.archived, true);
+  assert.equal(findCaptureForUrl(path.join(root, 'jds'), url)?.path, result.capture);
+  assert.equal(readPipeline(root), `## Pending\n\n- [ ] ${stored} | Acme | note: url only | Remote\n`);
 });
 
 test('a retry after the row write failed drops the note and keeps the archive', async () => {
