@@ -196,6 +196,7 @@ STATE_FILE=${JSON.stringify(state)}
 BATCH_DIR=${JSON.stringify(work)}
 BATCH_STARTED_AT=2026-01-31T12:00:00Z
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+${functionCode('effective_state_rows')}
 ${functionCode('print_summary')}
 print_summary
 `);

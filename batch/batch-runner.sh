@@ -807,6 +807,18 @@ run_with_state_flock() {
   return "$status"
 }
 
+# The state file with one row per offer. A finished or held row wins over its
+# duplicates (same states as recovery_record_is_superseded), else the first row.
+effective_state_rows() {
+  awk -F'\t' '
+    { key = ($1 ~ /^[0-9]+$/) ? $1 : "line " NR
+      final = ($3 ~ /^(completed|skipped|needs_confirmation)\r?$/)
+      if (!(key in row)) { order[++n] = key; row[key] = $0; kept[key] = final }
+      else if (final && !kept[key]) { row[key] = $0; kept[key] = 1 } }
+    END { for (i = 1; i <= n; i++) print row[order[i]] }
+  ' "$STATE_FILE"
+}
+
 # Get status of an offer from state file
 get_status() {
   local id="$1"
@@ -815,7 +827,7 @@ get_status() {
     return
   fi
   local status
-  status=$(awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$STATE_FILE")
+  status=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 == id { print $3 }')
   echo "${status:-none}"
 }
 
@@ -827,8 +839,14 @@ get_retries() {
     return
   fi
   local retries
-  retries=$(awk -F'\t' -v id="$id" '$1 == id { print $9 }' "$STATE_FILE")
-  echo "${retries:-0}"
+  retries=$(effective_state_rows | awk -F'\t' -v id="$id" '$1 == id { print $9 }')
+  retries="${retries%$'\r'}"
+  # Callers use this in (( )), which stops the run on text and reads 08 as octal.
+  if [[ -n "$retries" && ! "$retries" =~ ^[0-9]+$ ]]; then
+    echo "    WARN: offer id=$id has a retry count that is not a number in batch-state.tsv; using 0" >&2
+    retries=0
+  fi
+  echo "$((10#${retries:-0}))"
 }
 
 # Read spend_tier from $PROFILE_FILE (config/profile.yml, or the file
@@ -1163,7 +1181,13 @@ update_state_unlocked() {
     while IFS= read -r sline; do
       IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}" || exit 1
       [[ "$sid" == "id" ]] && continue  # skip header
+      # A blank line, or text that is not an offer row: main() takes numeric ids only.
+      if [[ ! "$sid" =~ ^[0-9]+$ ]]; then
+        [[ -z "$sline" ]] || echo "    WARN: dropped a batch-state.tsv line that is not an offer: ${sline:0:80}" >&2
+        continue
+      fi
       if [[ "$sid" == "$id" ]]; then
+        [[ "$found" == "false" ]] || continue  # the row just written replaces every copy
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
           "$id" "$url" "$status" "$started" "$completed" "$report_num" "$score" "$error" "$retries" || exit 1
         found=true
@@ -2777,7 +2801,7 @@ merge_leftover_results() {
     FNR == NR { if ($2 != "") listed[$1] = 1; next }
     $3 == "processing" || $3 == "rate_limited" {
       print $1 "\t" ($6 == "" ? "-" : $6) "\t" (($1 in listed) ? "yes" : "no")
-    }' "$INPUT_FILE" "$STATE_FILE")
+    }' "$INPUT_FILE" <(effective_state_rows))
   echo "Merging results that an earlier run left in $TRACKER_DIR."
   merge_tracker
 }
@@ -2858,7 +2882,7 @@ print_summary() {
       needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
       *) pending=$((pending + 1)) ;;
     esac
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 
   echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
 
@@ -2941,7 +2965,7 @@ print_status_table() {
       paused_rate_limit) paused_rate_limit=$((paused_rate_limit + 1)) ;;
       *) pending=$((pending + 1)) ;;
     esac
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 
   echo "=== Batch Progress ==="
   echo "Total: $total | Completed: $completed | Processing: $processing | Failed: $failed | Pending: $pending | Skipped: $skipped | Rate Limited: $rate_limited | Paused: $paused_rate_limit | Needs confirmation: $needs_confirmation"
@@ -2985,7 +3009,7 @@ print_status_table() {
       target="${target:0:47}..."
     fi
     printf "%-4s | %-17s | %-6s | %-5s | %-50s\n" "$sid" "$sstatus" "$sreport" "$sscore" "$target"
-  done < "$STATE_FILE"
+  done < <(effective_state_rows)
 }
 
 watch_status() {

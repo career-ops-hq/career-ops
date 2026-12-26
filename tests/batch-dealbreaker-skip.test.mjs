@@ -276,6 +276,7 @@ merge_tracker
 STATE_FILE="${state}"
 BATCH_DIR="${work}"
 is_decimal_number() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+${functionCode('effective_state_rows')}
 ${functionCode('print_summary')}
 print_summary
 `);
