@@ -33,6 +33,11 @@ export function fixtureBase(prefix) {
   const base = mkdtempSync(join(tmpdir(), prefix));
   const home = join(base, 'home');
   mkdirSync(home);
+  // No background maintenance: the commit that sets the installation up makes git
+  // repack it, and a clone of it that runs meanwhile can fail. In the config file,
+  // since some tests set GIT_CONFIG_COUNT pairs of their own.
+  const gitConfig = join(base, 'gitconfig');
+  writeFileSync(gitConfig, '[maintenance]\n\tauto = false\n');
 
   const gitEnv = {
     ...ownRootEnv(),
@@ -41,7 +46,7 @@ export function fixtureBase(prefix) {
     CAREER_OPS_PROFILE: '',
     CAREER_OPS_SCHEDULED_JOBS_PATH: '',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: join(base, 'no-global-config'),
+    GIT_CONFIG_GLOBAL: gitConfig,
     GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com',
     GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'false',
