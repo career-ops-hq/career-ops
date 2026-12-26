@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answersByFieldId, answersForRefreshedFields, handoffDecision, issuesAfterAgent, issuesAfterFill, mergeIssues, replaceRequiredEmpty, resumeFieldNotice, screeningKind, withoutHandoffGaps } from "../../src/lib/apply/handoff-gate.mjs";
+import { answersByFieldId, answersForRefreshedFields, gapHoldsEditor, handoffDecision, issuesAfterAgent, issuesAfterFill, mergeIssues, replaceRequiredEmpty, resumeFieldNotice, screeningKind, withoutHandoffGaps } from "../../src/lib/apply/handoff-gate.mjs";
 
 const sponsorship = { id: "visa", type: "select", label: "Will you require visa sponsorship?", required: true };
 const salary = { id: "pay", type: "text", label: "Desired salary", required: true };
@@ -432,4 +432,13 @@ test("a retry keeps one ai-filled note and both résumé gaps", () => {
     previous[1],
     { code: "resume-missing", message: "No tailored CV was resolved for Cover letter." },
   ]);
+});
+
+test("a later fill or agent run drops what an earlier one said about the CV", () => {
+  const stale = ["cv-ambiguous", "cv-removed", "cv-may-remain"].map((code) => ({ level: "warn", code, message: code }));
+  const kept = { level: "warn", code: "consent", message: "consent" };
+  assert.deepEqual(issuesAfterFill([...stale, kept], []), [kept]);
+  assert.deepEqual(issuesAfterAgent([...stale, kept], { gaps: [] }), [kept]);
+  assert.deepEqual(issuesAfterFill([kept], [stale[0]]), [kept, stale[0]]);
+  for (const issue of stale) assert.equal(gapHoldsEditor(issue), false);
 });

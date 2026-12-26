@@ -1,4 +1,4 @@
-import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, refusedDestination } from "@/lib/apply/session";
+import { getSession, finalizeDrivenSession, extractCurrent, isApplicationFormFn, handoffSession, fillSession, removeEarlierCv, refusedDestination } from "@/lib/apply/session";
 import { unsupportedSessionJson } from "@/lib/apply/unsupported-ats.mjs";
 import { driveSession } from "@/lib/apply/drive";
 import { classifyEmpty, verifyFill } from "@/lib/apply/diagnose";
@@ -125,7 +125,7 @@ export async function POST(req: Request) {
           // the résumé only. `supplied` is what read-back compares.
           const attached = cvPath
             ? await fillSession(s.id, {}, s.fields, cvPath, cvUploadName, supplied)
-            : { steps: [], issues: await verifyFill(s.frame, s.fields, supplied) };
+            : { steps: [], issues: [...(await removeEarlierCv(s.id, s.fields)), ...(await verifyFill(s.frame, s.fields, supplied))] };
           const unmetLabels = (attached.issues ?? []).flatMap((issue) =>
             issue.code === "required-empty" && Array.isArray(issue.labels) ? issue.labels : [],
           );

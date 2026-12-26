@@ -47,6 +47,7 @@ test("a finished fill is not marked pre-filled unless the server handed the wind
 
 const sessionStub = `
 export function getSession() { return globalThis.__applyFixture.session; }
+export async function removeEarlierCv() { return []; }
 export async function fillSession(id, answers, fields, cvPath, cvUploadName, readbackAnswers) {
   globalThis.__applyFixture.fillCalls += 1;
   globalThis.__applyFixture.fillAnswers = answers;

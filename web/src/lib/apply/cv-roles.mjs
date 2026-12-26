@@ -19,7 +19,7 @@ import { parsePdfManifestRows } from "./cv-selection.mjs";
 export const CV_ROLES_ISSUE = {
   level: "warn",
   code: "cv-ambiguous",
-  message: "No tailored CV was attached: the CVs that match this company may be for another role, and nothing here says which one this is. Start from the offer's own page, or attach the right CV yourself before submitting.",
+  message: "No tailored CV was attached: the CVs that match this company may be for another role, and nothing here says which one this is. Start from the offer's own page, or attach the right CV yourself before submitting. Drafted answers come from cv.md.",
 };
 
 const basename = (p) => String(p).split(/[/\\]/).pop().toLowerCase();

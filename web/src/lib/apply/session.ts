@@ -183,7 +183,7 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 
 // handoffHosts: the apply.handoff_hosts list read when the session opened, kept
 // so the streamed drive refuses those hosts with the same list (refusedDestination).
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; handoffHosts?: string[] };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; written?: Map<string, string>; cvNames?: Set<string>; handoffHosts?: string[] };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -577,6 +577,42 @@ function isResumeField(f: ApplyField): boolean {
   return f.type === "file" && isResumeLabel(f.label);
 }
 
+/** Take a CV this session attached on an earlier try off the form, for a try
+ *  that attaches none. Otherwise the app says no CV is attached while the form
+ *  still holds one. The file is matched by name, because finalizing a drive
+ *  reassigns field ids, and so that a file the user chose stays. An employer's
+ *  form can also take the upload and swap the input, so when nothing shows the
+ *  CV is gone, the user is told to look. */
+export async function removeEarlierCv(id: string, fieldsMeta: ApplyField[]): Promise<ApplyIssue[]> {
+  const s = SESSIONS.get(id);
+  if (!s?.cvNames?.size) return [];
+  const ours = s.cvNames;
+  let removed = false;
+  let unsure = false;
+  for (const meta of fieldsMeta) {
+    if (!isResumeField(meta)) continue;
+    const input = s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first();
+    const names = () => input.evaluate((el) => Array.from((el as HTMLInputElement).files ?? [], (file) => file.name), undefined, { timeout: 3000 });
+    try {
+      const before = await names();
+      if (!before.length) unsure = true;
+      if (!before.some((name) => ours.has(name))) continue;
+      await input.setInputFiles([], { timeout: 3000 });
+      if ((await names()).length) unsure = true;
+      else removed = true;
+    } catch {
+      unsure = true;
+    }
+  }
+  if (unsure) {
+    return [{ level: "warn", code: "cv-may-remain", message: "career-ops added a CV to this form on an earlier try and could not confirm that it is gone. Check the résumé field on the real form before you submit." }];
+  }
+  s.cvNames = undefined;
+  return removed
+    ? [{ level: "warn", code: "cv-removed", message: "career-ops took off the CV it added to this form on an earlier try. Attach the right one yourself before you submit." }]
+    : [];
+}
+
 /** Fill the real form with verified answers, screenshotting after each field.
  *  Attaches the tailored CV PDF to résumé/CV file fields (cvPath). NEVER clicks a
  *  submit/apply control — only fills/selects/checks/attaches. */
@@ -629,6 +665,7 @@ export async function fillSession(
       let ok = false;
       try {
         await s.frame.locator(`[data-co-field="${cssAttr(meta.id)}"]`).first().setInputFiles(cvFile);
+        (s.cvNames ??= new Set()).add(typeof cvFile === "string" ? path.basename(cvFile) : cvFile.name);
         ok = true;
       } catch {
         // A replaced/missing resume control does not identify another upload.
@@ -639,6 +676,8 @@ export async function fillSession(
       steps.push({ fieldId: meta.id, label: `${meta.label || "Resume"} (CV attached)`, ok, thumb: await shoot() });
     }
   }
+
+  const earlierCv = cvPath ? [] : await removeEarlierCv(id, fieldsMeta);
 
   for (const [fid, raw] of Object.entries(answers)) {
     const meta = byId.get(fid);
@@ -778,7 +817,7 @@ export async function fillSession(
   const issues = await verifyFill(s.frame, fieldsMeta, readbackAnswers ?? answers).catch(() => [
     { level: "warn" as const, code: "fill-unverified", message: "Couldn't read the form back, so it is not counted as pre-filled." },
   ] as ApplyIssue[]);
-  return { steps, navigated: endPath !== startPath, issues };
+  return { steps, navigated: endPath !== startPath, issues: [...earlierCv, ...issues] };
 }
 
 /** Hand the real (now pre-filled) form to the HUMAN to review + submit. The
