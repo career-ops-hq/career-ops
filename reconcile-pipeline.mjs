@@ -417,11 +417,15 @@ function reconcile() {
 if (DRY_RUN) {
   reconcile();
 } else {
+  let locked = false;
   try {
-    await withPipelineLock(PIPELINE_FILE, reconcile);
+    await withPipelineLock(PIPELINE_FILE, () => { locked = true; return reconcile(); });
   } catch (err) {
-    if (!(err instanceof LockTimeoutError)) throw err;
-    console.error(`❌ ${err.message} — another process is writing pipeline.md; nothing was changed. Re-run once it finishes.`);
+    // A throw from inside the locked section is not a lock failure.
+    if (locked) throw err;
+    console.error(err instanceof LockTimeoutError
+      ? `❌ ${err.message} — another process is writing pipeline.md; nothing was changed. Re-run once it finishes.`
+      : `❌ cannot lock pipeline.md (${err.message}); nothing was changed.`);
     process.exit(1);
   }
 }
