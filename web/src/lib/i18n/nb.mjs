@@ -105,6 +105,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Added to pipeline — not evaluated, job description saved.": "Lagt til i pipelinen — ikke evaluert, stillingsbeskrivelse lagret.",
   "Added to pipeline — not evaluated.": "Lagt til i pipelinen – ikke evaluert.",
   "after this many with no reply the lead goes cold": "etter så mange uten svar blir sporet kaldt",
+  "Agent Inbox": "Agentinnboks",
   "AI Engine": "AI-motor",
   "AI infra roles at climate startups, remote EU": "AI-infrastrukturstillinger hos klimastartups, fjernarbeid i EU",
   "AI is filling the form…": "AI fyller ut skjemaet…",
