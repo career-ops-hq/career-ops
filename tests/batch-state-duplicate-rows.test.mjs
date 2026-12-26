@@ -87,3 +87,8 @@ test('a finished offer with a leftover processing row does not block merging wai
   const { out } = run(t, row(1, 'completed', 0) + row(1, 'processing', 0), [], { 'tracker-additions/1.tsv': 'x\n' });
   assert.match(out, /Merging results that an earlier run left/);
 });
+
+test('the summary counts an offer recorded twice once', (t) => {
+  const { out } = run(t, row(1, 'completed', 0) + row(1, 'completed', 0), []);
+  assert.match(out, /Total: 1 \| Completed: 1 /);
+});
