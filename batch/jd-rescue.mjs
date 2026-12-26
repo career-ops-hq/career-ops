@@ -230,9 +230,7 @@ Options:
     const place = (line) => line.slice('Location: '.length);
     const shown = (line) => new RegExp(`(?<![\\p{L}\\p{N}])${place(line).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(kept);
     const eligible = chain.locationLines.filter((line) => !shown(line));
-    // Failing that, a line naming several places: a single one could drop the other cities.
-    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o))))
-      ?? eligible.find((line) => place(line).includes('; ')) ?? eligible[0];
+    const locationLine = eligible.find((line) => eligible.every((o) => place(line).includes(place(o)))) ?? eligible[0];
     if (kept.trim() && locationLine) {
       const text = `${locationLine}\n\n${kept}`;
       const tmp = `${outFile}.rescue-${process.pid}`;
