@@ -284,11 +284,14 @@ exit 0
 }
 
 test('batch runner shares one PDF browser across offers', () => {
+  // The stub worker reports failure on purpose, so the run ends as a hard
+  // failure and says so in its status; what this test is about is how many PDF
+  // browsers the run opened, which the fixture recorded above.
   const shared = runOneOffer(false);
-  assert.equal(shared.status, 0, shared.stderr || shared.stdout);
+  assert.equal(shared.status, 1, shared.stderr || shared.stdout);
   assert.equal(shared.recorded, '1');
   const skipped = runOneOffer(true);
-  assert.equal(skipped.status, 0, skipped.stderr || skipped.stdout);
+  assert.equal(skipped.status, 1, skipped.stderr || skipped.stdout);
   assert.equal(skipped.recorded, 'unset');
 });
 

@@ -672,22 +672,23 @@ async function main() {
     { projectRoot: DATA_ROOT, processEnv: BROWSER_PROCESS_ENV },
   ));
   
+  const failures = new Map();
   const results = await processPipelineBatch(pendingIndices, CONCURRENCY, (lineIdx, runIdx) => {
     return processOffer(browser, pipelineLines[lineIdx], runIdx);
-  });
+  }, failures);
 
   await browser.close();
   console.log(formatBreakdown(usageTracker, modelName, 'gemini'));
-  const summary = summarizeBatch(results, pendingIndices.length);
+  // Rewrite pipeline.md inline
+  await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
+
+  const summary = summarizeRun(results, failures, pendingIndices.length);
   console.log(`\n📋 Evaluated ${summary.evaluated}, closed ${summary.closed}, failed ${summary.failed}, ` +
     `left for re-check ${summary.recheck}, not started ${summary.notStarted}` +
     (summary.quotaHit ? ' (daily quota reached; the rest stays pending)' : ''));
   process.exitCode = summary.exitCode;
 
-  // Rewrite pipeline.md inline
-  await finishPipelineBatch(PATHS.pipeline, pipelineLines, results);
-
-  console.log(`\n🎉 Batch processing complete! Merging tracker additions...`);
+  console.log('Merging tracker additions...');
   try {
     const mergeOutput = execFileSync(process.execPath, [join(ROOT, 'merge-tracker.mjs')], { cwd: ROOT, encoding: 'utf-8' });
     console.log(mergeOutput.trim());
@@ -703,10 +704,27 @@ if (isMainModule(import.meta.url)) {
   });
 }
 
+/**
+ * Run every pending offer, at most `concurrency` at a time.
+ *
+ * A failed offer must not stop the others, but it must not disappear either.
+ * A rejection here used to be swallowed and the offer simply absent from the
+ * results, so a run where nothing was evaluated looked exactly like a clean
+ * one. Both ways an offer can fail are now recorded in `failures`: a rejected
+ * processor, and a result the processor itself declined to mark processed.
+ * Those land in the caller's `failures` map, so the return value stays the
+ * results map every caller already reads.
+ *
+ * @param {number[]} pendingIndices - Line numbers of the pending offers.
+ * @param {number} concurrency - How many offers may run at once.
+ * @param {(lineIdx: number, runIdx: number) => Promise<{line: string, processed: boolean}>} processorFn
+ * @param {Map<number, Error>} [failures] - Collects the offers that did not complete.
+ * @returns {Promise<Map<number, {line: string, processed: boolean}>>}
+ */
 // Once one offer reports the daily quota used up, no further offer is
 // started: each would spend its retries on requests that cannot succeed today.
 // Offers already running finish; offers never started stay pending.
-export async function processPipelineBatch(pendingIndices, concurrency, processorFn) {
+export async function processPipelineBatch(pendingIndices, concurrency, processorFn, failures = new Map()) {
   let active = 0;
   let index = 0;
   let stopped = false;
@@ -722,13 +740,18 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
         active++;
         const currentIndex = index++;
         const lineIdx = pendingIndices[currentIndex];
-        
+
         processorFn(lineIdx, currentIndex + 1)
           .then(res => {
             results.set(lineIdx, res);
             if (res?.outcome === 'quota-exhausted') stopped = true;
+            if (!res?.processed) {
+              failures.set(lineIdx, new Error('the evaluator did not process this offer'));
+            }
           })
-          .catch(() => {})
+          .catch((err) => {
+            failures.set(lineIdx, err instanceof Error ? err : new Error(String(err)));
+          })
           .finally(() => {
             active--;
             next();
@@ -739,4 +762,30 @@ export async function processPipelineBatch(pendingIndices, concurrency, processo
   });
 
   return results;
+}
+
+/**
+ * Main's summary with the rejected offers folded in.
+ *
+ * summarizeBatch reads the results map, and a processor that rejected never
+ * lands there: the offer looks like one the run never started, so failed stays
+ * 0 and the status says the batch was fine even when every call threw (#9948).
+ * A rejection is a failed offer, and it is the count the exit status follows.
+ *
+ * @param {Map<number, {processed: boolean, outcome?: string}>} results - Per-offer results.
+ * @param {Map<number, Error>} failures - Offers whose processor rejected.
+ * @param {number} total - Pending offers the run started with.
+ * @returns {{evaluated: number, closed: number, failed: number, recheck: number, quotaHit: boolean, notStarted: number, exitCode: number}}
+ */
+export function summarizeRun(results, failures, total) {
+  const base = summarizeBatch(results, total);
+  const rejected = failures instanceof Map ? failures.size : 0;
+  if (rejected === 0) return base;
+  const failed = base.failed + rejected;
+  return {
+    ...base,
+    failed,
+    notStarted: Math.max(0, base.notStarted - rejected),
+    exitCode: 1,
+  };
 }

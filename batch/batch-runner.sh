@@ -1383,6 +1383,24 @@ is_rate_limit_log() {
   grep -Eiq '(rate limit|rate_limit|too many requests|(^|[^[:alnum:]])429([^[:alnum:]]|$)|quota exceeded|try again later|temporarily unavailable)' "$log_file"
 }
 
+# Whether a recorded `failed` row is one a rerun can pick up, rather than a hard
+# failure. The runner already distinguishes these outcomes in its own control
+# flow (rate_limited, paused_rate_limit, retries), but every one of them lands
+# in batch-state.tsv as `failed` with an error string, so the summary and the
+# exit status have to read that string to tell them apart.
+is_resumable_failure() {
+  local error_text="$1"
+  # No message is a hard failure: the runner writes a message with every failed
+  # row, and the one it can write without one is a worker that died without
+  # output, which is not something a rerun picks up by design.
+  [[ -z "$error_text" || "$error_text" == "-" ]] && return 1
+  # "playwright is not installed" is the one failure whose fix is a local
+  # install, and the browser-extract branch records it with jd_thin_retryable=1
+  # so a rerun after 'npx playwright install chromium' picks the offer up. Its
+  # message says "and retry" rather than "retryable", so it is named here.
+  printf '%s' "$error_text" | grep -Eiq '(rate limit|rate_limit|too many requests|429|quota exceeded|try again later|temporarily unavailable|session limit|usage limit|retryable|playwright is not installed|timed out|timeout)'
+}
+
 # True when the log shows a Claude Code session or usage limit, such as
 # "Claude AI usage limit reached", "5-hour limit reached", "You've hit your
 # session limit · resets 3pm" or a gateway's "spend limit reached". These
@@ -1391,6 +1409,7 @@ is_rate_limit_log() {
 # "credit limit reached". Those fail again on every --resume-paused, and a
 # pause keeps the retry count, so the offer paused the batch each time and
 # never failed.
+
 is_session_limit_log() {
   local log_file="$1"
   grep -Eiq '(session limit|resets [0-9:]+[ap]m|usage limit|(5-hour|weekly|spend)[[:space:]]+limit[[:space:]]+reached)' "$log_file"
@@ -2789,7 +2808,12 @@ merge_tracker() {
   # another evaluation may have reserved it since.
   local mid mstatus mnum merror held="" merge_rc=0
   if [[ -f "$STATE_FILE" ]]; then
-    while IFS=$'\t' read -r mid _ mstatus _ _ mnum _ merror _; do
+    while IFS= read -r mline || [[ -n "$mline" ]]; do
+      [[ -z "$mline" ]] && continue
+      # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+      # cell) collapses and every later field shifts. The writer preserves empty
+      # cells on purpose, so the readers have to as well.
+      IFS=$'\x1f' read -r mid _ mstatus _ _ mnum _ merror _ <<< "${mline//$'\t'/$'\x1f'}"
       if [[ "$mstatus" == "skipped" && "$merror" == dealbreaker:* && -f "$TRACKER_DIR/$mid.tsv" ]]; then
         held+="$mid"$'\t'"$mnum"$'\n'
       fi
@@ -2819,7 +2843,18 @@ report_progress() {
   echo "=== Progress: $1/$2 offers finished, $((SECONDS - BATCH_START))s elapsed ==="
 }
 
-# Print summary
+# The run's verdict, from the summary the user just read. Every path that
+# prints the summary ends here, so a run that says "this run failed" cannot
+# exit 0: the summary is the only place a hard failure shows, and the exit
+# status is what a caller gates on.
+finish_run_verdict() {
+  if (( ${BATCH_SUMMARY_HARD_FAILED:-0} > 0 )); then
+    echo "ERROR: ${BATCH_SUMMARY_HARD_FAILED} offer(s) failed hard; their rows stay in batch-state.tsv. Inspect the worker logs, then rerun to retry." >&2
+    exit 1
+  fi
+  exit 0
+}
+
 print_summary() {
   echo ""
   echo "=== Batch Summary ==="
@@ -2829,20 +2864,55 @@ print_summary() {
     return
   fi
 
-  local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0
+  local total=0 completed=0 skipped=0 failed=0 pending=0 needs_confirmation=0 hard_failed=0
+  local rate_limited=0 paused_rate_limit=0 resumable=0 resumable_exhausted=0
+  # Read by the caller to decide the run's exit status: a hard failure and a
+  # resumable one both leave the run unfinished, and only the first is a run
+  # that failed.
+  BATCH_SUMMARY_HARD_FAILED=0
   local score_sum=0 score_count=0
   local -a dealbreaker_lines=()
   local -a dead_lines=()
   local -a rowless_lines=()
 
-  while IFS=$'\t' read -r sid surl sstatus _ scompleted sreport sscore serror _; do
+  # Print summary
+  # Is this state row's outcome this run's, or an earlier run's?
+  #
+  # The state file keeps a row's status, error and retry count after the run that
+  # wrote them, so a summary that counted every row would report an old failure
+  # as this run's and fail a clean rerun. completed_at is the signal when it is
+  # there; a recovery record leaves it empty (see the notes at the state-file
+  # writer), and for those the started_at cell answers the same question. A row
+  # with neither stamp cannot be shown to be this run's, so it is not counted as
+  # one: an unstamped old row must not fail a later run, and a run that did not
+  # touch it has nothing to report about it.
+  #
+  # Defined inside print_summary so the function stands on its own: the suites
+  # that lift a runner function out by name (batch-completed-without-addition)
+  # run the extracted body alone, and a helper left at the top level would be
+  # missing there.
+  row_is_this_runs() {
+    local completed="$1" started="$2"
+    [[ -z "${BATCH_STARTED_AT:-}" ]] && return 0
+    local stamp="$completed"
+    [[ -z "$stamp" ]] && stamp="$started"
+    [[ -z "$stamp" ]] && return 1
+    ! [[ "$stamp" < "$BATCH_STARTED_AT" ]]
+  }
+
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    [[ -z "$sline" ]] && continue
+    # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+    # cell) collapses and every later field shifts. The writer preserves empty
+    # cells on purpose, so the readers have to as well.
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     [[ "$sid" == "id" ]] && continue
     total=$((total + 1))
     case "$sstatus" in
       completed) completed=$((completed + 1))
         # This run's offers only: the cell keeps its reason after the user fixes
         # the addition, and a run with nothing pending lists none.
-        if [[ "$serror" == "no valid tracker addition: "* && -n "${BATCH_STARTED_AT:-}" && ! "$scompleted" < "$BATCH_STARTED_AT" ]]; then
+        if [[ "$serror" == "no valid tracker addition: "* ]] && row_is_this_runs "$scompleted" "$sstarted"; then
           rowless_lines+=("#$sid $surl — report $sreport: ${serror#no valid tracker addition: }")
         fi
         if is_decimal_number "$sscore"; then
@@ -2854,13 +2924,50 @@ print_summary() {
         [[ "$serror" == dealbreaker:* ]] && dealbreaker_lines+=("#$sid $surl — $serror")
         [[ "$serror" == "posting closed (liveness)"* ]] && dead_lines+=("#$sid $surl — $serror")
         ;;
-      failed) failed=$((failed + 1)) ;;
+      failed) failed=$((failed + 1))
+        # This run's failures only, the same way the rowless list above is this
+        # run's: a row that failed hard on an earlier run stays in the file
+        # with its reason, and counting it made a later clean run exit 1.
+        if ! row_is_this_runs "$scompleted" "$sstarted"; then
+          :
+        elif is_resumable_failure "$serror"; then
+          resumable=$((resumable + 1))
+          # At the retry limit a normal run and --retry-failed both skip the
+          # row, so "picked up next run" would be untrue for it.
+          if [[ "$sretries" =~ ^[0-9]+$ ]] && (( sretries >= MAX_RETRIES )); then
+            resumable_exhausted=$((resumable_exhausted + 1))
+          fi
+        else
+          hard_failed=$((hard_failed + 1))
+        fi
+        ;;
+      # The runner records a pause under its own status, not as `failed`, so the
+      # summary has to read those two the way print_status_table already does
+      # or a paused run reads as pending work.
+      rate_limited) rate_limited=$((rate_limited + 1)); resumable=$((resumable + 1)) ;;
+      paused_rate_limit) paused_rate_limit=$((paused_rate_limit + 1)); resumable=$((resumable + 1)) ;;
       needs_confirmation) needs_confirmation=$((needs_confirmation + 1)) ;;
       *) pending=$((pending + 1)) ;;
     esac
   done < "$STATE_FILE"
 
-  echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation"
+  echo "Total: $total | Completed: $completed | Skipped: $skipped | Failed: $failed | Pending: $pending | Needs confirmation: $needs_confirmation | Rate limited: $rate_limited | Paused: $paused_rate_limit"
+  BATCH_SUMMARY_HARD_FAILED=$hard_failed
+  if (( hard_failed > 0 || resumable > 0 )); then
+    if (( hard_failed == 0 )); then
+      echo "Resumable rows: $resumable (rate limit, pause or retryable) — picked up next run, this run did not fail"
+    elif (( resumable == 0 )); then
+      echo "Hard failures: $hard_failed — this run failed"
+    else
+      echo "Hard failures: $hard_failed — this run failed; $resumable resumable row(s) picked up next run"
+    fi
+    if (( resumable_exhausted > 0 )); then
+      echo "  $resumable_exhausted of them reached the retry limit: a normal run and --retry-failed both skip them, so rerun the offer by id or raise --max-retries"
+    fi
+    if (( paused_rate_limit > 0 )); then
+      echo "  $paused_rate_limit paused by a rate limit: rerun with --resume-paused"
+    fi
+  fi
 
   if (( ${#dealbreaker_lines[@]} > 0 )); then
     echo "Dealbreaker skips: ${#dealbreaker_lines[@]} (SKIP rows merged; to evaluate one anyway, rerun it in a session and say \"evaluate anyway\")"
@@ -2914,7 +3021,12 @@ print_status_table() {
 
   # Read first line to skip header
   local header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    [[ -z "$sline" ]] && continue
+    # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+    # cell) collapses and every later field shifts. The writer preserves empty
+    # cells on purpose, so the readers have to as well.
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     if [[ "$header" == "true" ]]; then
       header=false
       continue
@@ -2964,7 +3076,12 @@ print_status_table() {
   printf "%-4s+%-19s+%-8s+%-7s+%-42s\n" "----" "-------------------" "--------" "-------" "------------------------------------------"
 
   header=true
-  while IFS=$'\t' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries || [[ -n "$sid" ]]; do
+  while IFS= read -r sline || [[ -n "$sline" ]]; do
+    [[ -z "$sline" ]] && continue
+    # Split on \x1f, not tab: tab is IFS whitespace, so a run of tabs (an empty
+    # cell) collapses and every later field shifts. The writer preserves empty
+    # cells on purpose, so the readers have to as well.
+    IFS=$'\x1f' read -r sid surl sstatus sstarted scompleted sreport sscore serror sretries <<< "${sline//$'\t'/$'\x1f'}"
     if [[ "$header" == "true" ]]; then
       header=false
       continue
@@ -3167,13 +3284,17 @@ main() {
 
   local pending_count=${#pending_ids[@]}
 
+  # Set before the empty-queue branch: print_summary decides which rows are this
+  # run's from it, and that branch prints the summary too.
+  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
   if (( pending_count == 0 )); then
     echo "No offers to process."
     if [[ "$DRY_RUN" != "true" ]]; then
       merge_leftover_results
     fi
     print_summary
-    exit 0
+    finish_run_verdict
   fi
 
   echo "Pending: $pending_count offers"
@@ -3204,7 +3325,6 @@ main() {
   # Process offers
   BATCH_START=$SECONDS
   # print_summary lists only this run's offers that completed without a tracker row.
-  BATCH_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   local done_jobs=0
   if (( PARALLEL <= 1 )); then
     # Sequential processing
@@ -3302,13 +3422,29 @@ main() {
 
   trap - INT TERM HUP
 
-  # Merge tracker additions
-  merge_tracker
+  # Merge tracker additions. A failed merge is a failed run: the rows are in
+  # batch-state.tsv as completed, so the next run will not redo them, and the
+  # tracker never got them. Exiting 0 there loses the work silently.
+  local merge_rc=0
+  merge_tracker || merge_rc=$?
 
   # Print summary
   print_summary
 
-  exit 0
+  # A hard failure is a run that failed: the row stays in batch-state.tsv for
+  # the next run either way, and the summary above is the only place it shows.
+  # A resumable row (rate limit, pause, retryable) is the runner working as
+  # designed, so it keeps exit 0. The fatal-worker path above already returns
+  # non-zero; this covers the worker that reported failure without crashing.
+  #
+  # Only what this run attempted counts. A run that found nothing to do exits 0
+  # whatever the state file already held, so a batch that has used its tries
+  # does not fail every rerun.
+  if (( merge_rc != 0 )); then
+    echo "ERROR: the tracker merge failed (exit $merge_rc); this run's rows are in batch-state.tsv but not in the tracker. Fix the merge error above, then rerun." >&2
+    exit 1
+  fi
+  finish_run_verdict
 }
 
 main "$@"

@@ -1315,16 +1315,34 @@ Evaluate this job listing:${untrustedInput(jdText)}`);
 }
 
 // -- PIPELINE --
-async function cmdPipeline(ctx, options = {}) {
+/**
+ * Evaluate every pending listing in pipeline.md.
+ *
+ * The closing line and the exit status follow what actually happened. This
+ * loop used to print a success line and exit 0 however many listings failed,
+ * and the quota-exhaustion `break` left the same success line behind, so a
+ * wrapper or a scheduler reading the status was told a run that evaluated
+ * nothing had succeeded.
+ *
+ * @param {object} ctx - Loaded context.
+ * @param {{one?: boolean, limit?: number}} [options] - CLI options.
+ * @param {{evaluate?: Function, markDone?: Function, readPending?: Function}} [deps]
+ *   Injected for tests; production passes nothing.
+ * @returns {Promise<{total: number, processed: number, failed: number, stopped: boolean, exitCode: number, line: string}>}
+ */
+async function cmdPipeline(ctx, options = {}, deps = {}) {
+  const evaluate = deps.evaluate ?? cmdEvaluate;
+  const markDone = deps.markDone ?? markPipelineDone;
   // Resolved once, before the pending rows are read, and the same path is used
   // for each completion: readPipeline() and markPipelineDone() each resolved it
   // on their own, so a data/pipeline.md appearing mid-run could leave the row
   // this run read pending while reporting it complete (#9202).
-  const pipelinePath = resolvePipelinePath(DATA_ROOT);
-  const pending = readPipeline(pipelinePath);
+  const pipelinePath = deps.readPending ? null : resolvePipelinePath(DATA_ROOT);
+  const pending = deps.readPending ? deps.readPending() : readPipeline(pipelinePath);
   if (pending.length === 0) {
-    console.log('No pending listings in pipeline.md.');
-    return;
+    const line = 'No pending listings in pipeline.md.';
+    console.log(line);
+    return { total: 0, processed: 0, failed: 0, stopped: false, exitCode: 0, line };
   }
 
   const isOne = options.one === true || options.limit === 1;
@@ -1332,26 +1350,45 @@ async function cmdPipeline(ctx, options = {}) {
 
   console.log(`Processing ${toProcess.length} pending listing(s) from pipeline.md${isOne ? ' (one-job mode)' : ''}...\n`);
 
+  let processed = 0;
+  let failed = 0;
+  let stopped = false;
+  // A completion write can rename pipeline.md and then fail on the directory
+  // fsync (atomicWriteFile), so the row is already marked done when the error
+  // arrives. Those listings are not pending, and the summary must not say so.
+  let completionWriteFailed = 0;
   for (let i = 0; i < toProcess.length; i++) {
     const item = toProcess[i];
     console.log(`\n[${i + 1}/${toProcess.length}] ${item.company} — ${item.role}`);
     try {
-      const res = await cmdEvaluate(item.url, ctx);
+      const res = await evaluate(item.url, ctx);
       if (res && res.success === true) {
-        if (await markPipelineDone(item.url, { pipelinePath })) {
-          console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
-        } else {
-          console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+        processed++;
+        try {
+          if (await markDone(item.url, { pipelinePath })) {
+            console.log(`  Marked complete in pipeline: ${item.company} — ${item.role}`);
+          } else {
+            console.warn(`  Evaluated, but no pending row for this URL was found in ${pipelinePath}; nothing marked complete.`);
+          }
+        } catch (e) {
+          completionWriteFailed++;
+          throw e;
         }
       } else {
+        failed++;
         console.warn(`  Evaluation incomplete or failed. Listing preserved as pending in pipeline.md for retry.`);
       }
     } catch (e) {
       if (e.name === 'QuotaExhaustedError' || e instanceof QuotaExhaustedError) {
         console.error(`\n🛑 OpenRouter daily quota exhausted: ${e.message}`);
         console.error('Stopping pipeline immediately to avoid wasting requests.');
+        // The listings this run never reached are not done either, so the
+        // status must not read as a finished run.
+        failed += toProcess.length - i;
+        stopped = true;
         break;
       }
+      failed++;
       console.error(`  Error: ${e.message}`);
     }
     if (i < toProcess.length - 1) {
@@ -1359,7 +1396,14 @@ async function cmdPipeline(ctx, options = {}) {
     }
   }
 
-  console.log('\n✅ Pipeline processing finished.\n');
+  const exitCode = failed > 0 || stopped ? 1 : 0;
+  const line = exitCode === 0
+    ? `\n✅ Pipeline processing finished: ${processed} of ${toProcess.length} pending listing(s) evaluated.\n`
+    : `\n⚠️  Pipeline finished with failures: ${processed} of ${toProcess.length} pending listing(s) evaluated, ${failed} failed${stopped ? ' (stopped early)' : ''}. ${completionWriteFailed > 0
+      ? `${completionWriteFailed} of them were marked complete in pipeline.md before their write reported an error, so check those before rerunning.`
+      : 'The failed listings stay pending in pipeline.md.'}\n`;
+  console.log(line);
+  return { total: toProcess.length, processed, failed, stopped, exitCode, line };
 }
 
 // -- APPLY --
@@ -1474,10 +1518,13 @@ if (invokedDirectly) switch (command) {
     break;
   }
 
-  case 'pipeline':
+  case 'pipeline': {
     const isOneJob = args.includes('--one') || args.includes('-1') || args.includes('--limit=1');
-    await cmdPipeline(ctx, { one: isOneJob });
+    const pipelineResult = await cmdPipeline(ctx, { one: isOneJob });
+    // The status is the only thing a wrapper or a scheduler reads.
+    process.exitCode = pipelineResult.exitCode;
     break;
+  }
 
   case 'apply':
     if (!args[0]) {
