@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,5 +99,48 @@ test('real Chromium: a text CV is verified, an image-only one is refused', { ski
     }
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+// The painter's refusal sends the PDF back to this process, which has Poppler.
+// It must be held to the painter's `require` there, not to the caller's `off`.
+test('real Chromium: a local render after the painter refused is checked as strictly', {
+  skip: skip || (process.platform === 'win32' && 'named pipes, no socket directory'),
+}, async (t) => {
+  t.mock.method(console, 'log', () => {});
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { startPdfServer } = await import('../lib/pdf-server.mjs');
+  const { PdfVerificationError } = await import('../lib/pdf-verify.mjs');
+  const { renderHtmlToPdf } = await import('../generate-pdf.mjs');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'co-floor-')));
+  const socketPath = join(dir, 'pdf.sock');
+  const out = join(dir, 'cv.pdf');
+  const index = join(dir, 'pdf-index.tsv');
+  chmodSync(dir, 0o755);
+  const saved = Object.fromEntries(['CAREER_OPS_PDF_SHARED', 'CAREER_OPS_PDF_SOCKET', 'CAREER_OPS_PDF_INDEX', 'CAREER_OPS_PDF_VERIFY'].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { CAREER_OPS_PDF_SHARED: '1', CAREER_OPS_PDF_SOCKET: socketPath, CAREER_OPS_PDF_INDEX: index, CAREER_OPS_PDF_VERIFY: 'require' });
+  const asked = [];
+  const server = await startPdfServer({
+    socketPath,
+    launchBrowser: async () => ({ async close() {} }),
+    render: async (_browser, _html, _outputPath, opts) => {
+      asked.push(opts.verifyPdf);
+      throw new PdfVerificationError('Poppler is not available', { status: 'unavailable' });
+    },
+  });
+  try {
+    const render = (html) => renderHtmlToPdf(html, out, { workspaceRoot: dir, styleTokens: {}, kind: 'cv', verifyPdf: 'off' });
+    await assert.rejects(render(SHAPES_CV), /PDF verification failed/);
+    assert.equal(existsSync(out), false);
+    assert.equal(existsSync(index), false);
+    assert.equal((await render(TEXT_CV)).verification, 'verified');
+    assert.deepEqual(asked, ['require', 'require']);
+    assert.ok(warn.mock.calls.some((call) => /painting locally: .*refuses unverified PDFs/.test(call.arguments[0])));
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

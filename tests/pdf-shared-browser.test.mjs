@@ -565,7 +565,7 @@ test('a painter without Poppler that ignored the PATH of its client says so', {
   try {
     chmodSync(dir, 0o755);
     // Unavailable is what makes the caller paint locally, with its own PATH.
-    await assert.rejects(request('require'), (err) => err.code === 'PDF_SERVER_UNAVAILABLE' && /ignores this PATH/.test(err.message));
+    await assert.rejects(request('require'), (err) => err.code === 'PDF_SERVER_UNAVAILABLE' && err.verifyPdf === 'require' && /ignores this PATH/.test(err.message));
     assert.equal(existsSync(out), false, 'the painter published nothing');
     assert.equal(existsSync(index), false);
 
@@ -591,6 +591,57 @@ test('a painter without Poppler that ignored the PATH of its client says so', {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const via of ['its own browser', 'the painter']) {
+  test(`through ${via}, a slow older render does not take the report's index row from a newer one`, { timeout: 20_000 }, async (t) => {
+    muteLog(t);
+    const warn = t.mock.method(console, 'warn', () => {});
+    const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));
+    const { renderHtmlToPdf } = await import(new URL('../generate-pdf.mjs', import.meta.url));
+    const dir = mkdtempSync(join(tmpdir(), 'career-ops-pdf-overlap-'));
+    const socketPath = testSocket(dir);
+    const index = join(dir, 'pdf-index.tsv');
+    let checking;
+    let release;
+    const olderIsChecking = new Promise((resolve) => { checking = resolve; });
+    const held = new Promise((resolve) => { release = resolve; });
+    const paint = (html, outputPath, opts) => renderHtmlToPdf(html, outputPath, {
+      ...opts, workspaceRoot: dir, styleTokens: {}, launchBrowser: launchFixtureBrowser, verifyPdf: 'auto',
+      pdfVerifier: async () => {
+        if (outputPath.endsWith('older.pdf')) { checking(); await held; }
+        return { status: 'verified', errors: [], missing: [], details: { pages: 1, fonts: [], textChars: 99 } };
+      },
+    });
+    const savedIndex = process.env.CAREER_OPS_PDF_INDEX;
+    process.env.CAREER_OPS_PDF_INDEX = index;
+    const server = via === 'the painter' && await serverMod.startPdfServer({
+      socketPath,
+      launchBrowser: launchFixtureBrowser,
+      render: (_browser, html, outputPath, opts, { startedAt }) => paint(html, outputPath, { ...opts, startedAt }),
+    });
+    const opts = { kind: 'cv', reportNum: '007' };
+    const render = (name) => (server
+      ? serverMod.requestPdfRender(socketPath, { html: '<p>Casey Example</p>', outputPath: join(dir, name), opts })
+      : paint('<p>Casey Example</p>', join(dir, name), opts));
+    try {
+      const older = render('older.pdf');
+      await olderIsChecking;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await render('newer.pdf');
+      release();
+      await older;
+      const rows = readFileSync(index, 'utf8').split('\n').filter((line) => line && !line.startsWith('#'));
+      assert.deepEqual(rows.map((line) => line.split('\t')[1].split('/').at(-1)), ['newer.pdf']);
+      assert.ok(existsSync(join(dir, 'older.pdf')), 'the older PDF is still written');
+      assert.match(warn.mock.calls.at(-1).arguments[0], /started later already recorded another PDF for report 007/);
+    } finally {
+      release();
+      if (savedIndex === undefined) delete process.env.CAREER_OPS_PDF_INDEX; else process.env.CAREER_OPS_PDF_INDEX = savedIndex;
+      if (server) await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('the reply deadline leaves room for the check after the painting', async (t) => {
   const serverMod = await import(new URL('../lib/pdf-server.mjs', import.meta.url));

@@ -1764,8 +1764,13 @@ export function inferReportNumber(outputPath, inputPath) {
  * other, and readers that resolve "the PDF for report N" then returned a cover
  * letter as the CV.
  *
+ * Two renders of one document can overlap and finish in the other order. When
+ * the slot already holds another PDF whose render started later, that row stays
+ * and the incoming one is left out. A row without a start time never holds the
+ * slot, nor does one from the future (the clock was set back).
+ *
  * @param {string[]} existingLines - Current manifest lines, comments included.
- * @param {{reportNum: string, pdf: string, html: string, format: string, date: string, kind?: 'cv'|'cover'}} row
+ * @param {{reportNum: string, pdf: string, html: string, format: string, date: string, kind?: 'cv'|'cover', startedAt?: number}} row
  * @returns {string[]} Data lines to write, the incoming row last.
  */
 export function applyManifestRow(existingLines, row) {
@@ -1773,6 +1778,8 @@ export function applyManifestRow(existingLines, row) {
   // unpadded tracker-# form. Normalize so replacement rows match.
   const normKey = (s) => (s || '').trim().replace(/^0+(?=\d)/, '');
   const incomingKind = row.kind === 'cover' ? 'cover' : 'cv';
+  const now = Date.now();
+  let superseded = false;
 
   const kept = existingLines.filter((line) => {
     if (!line.trim() || line.startsWith('#')) return false;
@@ -1785,12 +1792,15 @@ export function applyManifestRow(existingLines, row) {
     // regenerated) while an incoming cover letter leaves it alone rather than
     // guessing that an unmarked row was a cover.
     const existingKind = (fields[5] || '').trim();
-    return incomingKind === 'cover'
-      ? existingKind !== 'cover'
-      : existingKind === 'cover';
+    if ((incomingKind === 'cover') !== (existingKind === 'cover')) return true;
+    const existingStart = Number(fields[6]);
+    if (!(existingStart > row.startedAt && existingStart <= now)) return false;
+    superseded = true;
+    return true;
   });
 
-  kept.push([row.reportNum || '', row.pdf, row.html, row.format, row.date, incomingKind].join('\t'));
+  if (superseded) return kept;
+  kept.push([row.reportNum || '', row.pdf, row.html, row.format, row.date, incomingKind, ...(row.startedAt ? [row.startedAt] : [])].join('\t'));
   return kept;
 }
 
@@ -1798,10 +1808,11 @@ export function applyManifestRow(existingLines, row) {
  * Record a generated PDF in data/pdf-index.tsv so tools can map a tracker
  * report number to the exact PDF (and its source HTML for regeneration).
  *
- * Columns: report \t pdf \t html \t format \t date \t kind - paths relative to
+ * Columns: report \t pdf \t html \t format \t date \t kind \t started - paths relative to
  * the tracker workspace with forward slashes. One row per PDF path, and one row
  * per (report number, kind) so a report's CV and its cover letter coexist while
- * a regenerated document still supersedes its own stale entry. kind is appended
+ * a regenerated document still supersedes its own stale entry. `started` is when
+ * the render was asked for, in epoch milliseconds. New columns are appended
  * last because find.mjs, outcome.mjs and the web reader all parse this file
  * positionally; a reordered header would break them silently. The file is
  * gitignored: it references gitignored output/ artifacts and is meaningless on
@@ -1809,11 +1820,12 @@ export function applyManifestRow(existingLines, row) {
  *
  * `stamp` names the file this render published. If another render replaced it
  * while this one waited for the lock, nothing is written: the row belongs to
- * that render, which writes its own after publishing.
+ * that render, which writes its own after publishing. `startedAt` lets a render
+ * that started later keep the report's row (applyManifestRow).
  *
- * @returns {Promise<boolean>} Whether the row was written.
+ * @returns {Promise<'indexed'|'replaced'|'superseded'>}
  */
-async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp) {
+async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, stamp, startedAt) {
   const manifestPath = resolvePdfIndexPath(trackerPath);
   const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
   const relPDF = toRel(pdfPath);
@@ -1827,7 +1839,7 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, sta
   // shared file: two renders that read the same manifest each wrote back their
   // own row plus the old rows, so whichever wrote last erased the other's row.
   return withPipelineLock(manifestPath, () => {
-    if (!isPublishedPdf(pdfPath, stamp)) return false;
+    if (!isPublishedPdf(pdfPath, stamp)) return 'replaced';
     const existing = existsSync(manifestPath)
       ? readFileSync(manifestPath, 'utf-8').split('\n')
       : [];
@@ -1838,14 +1850,15 @@ async function updatePDFManifest(reportNum, pdfPath, htmlPath, format, kind, sta
       format,
       date,
       kind,
+      startedAt,
     });
 
     writeFileAtomic(
       manifestPath,
-      '# report\tpdf\thtml\tformat\tdate\tkind - written by generate-pdf.mjs, do not edit\n' +
-        lines.join('\n') + '\n'
+      '# report\tpdf\thtml\tformat\tdate\tkind\tstarted - written by generate-pdf.mjs, do not edit\n' +
+        lines.map((line) => `${line}\n`).join('')
     );
-    return true;
+    return lines.some((line) => line.split('\t')[1] === relPDF) ? 'indexed' : 'superseded';
   });
 }
 
@@ -2670,6 +2683,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
     ...opts,
     verifyPdf: resolveVerifyMode(opts.verifyPdf, { projectRoot: getCareerOpsRoot() }),
     popplerPath: absoluteSearchPath(opts.popplerPath ?? process.env.PATH),
+    startedAt: opts.startedAt ?? Date.now(),
   };
   opts.signal?.throwIfAborted();
   // A passed launchBrowser is a test double and always paints in this process.
@@ -2721,6 +2735,9 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
       if (err?.code !== 'PDF_SERVER_UNAVAILABLE') throw err;
       // An abort while the painter was starting: the caller wants no PDF at all.
       opts.signal?.throwIfAborted();
+      // The painter refused under a stricter mode than this one: painting here
+      // must not publish what it would not.
+      if (err.verifyPdf) opts.verifyPdf = err.verifyPdf;
       console.warn(`⚠️  Shared PDF browser unavailable, painting locally: ${err.message}`);
     }
   }
@@ -2882,6 +2899,7 @@ function reportVerification({ verification, result }) {
  * @returns {Promise<{outputPath: string, pageCount: number, size: number, pageFill?: number|null}>}
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
+  const startedAt = opts.startedAt ?? Date.now();
   const outputRoot = opts.workspaceRoot || workspaceRoot;
   const format = resolvePageFormat(opts.format, { profilePath: workspaceProfilePath(opts.workspaceRoot), country: opts.country });
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
@@ -3070,8 +3088,9 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     reportVerification(published);
 
     try {
-      const indexed = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp);
-      if (indexed) console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
+      const indexed = await updatePDFManifest(reportNum, outputPath, inputPath, format, artifactKind, published.stamp, startedAt);
+      if (indexed === 'indexed') console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
+      else if (indexed === 'superseded') console.warn(`⚠️  Manifest not updated: a render that started later already recorded another PDF for report ${reportNum}. ${outputPath} was still written.`);
       else console.warn(`⚠️  Manifest not updated: ${outputPath} was replaced or removed before this render could index it.`);
     } catch (err) {
       // The PDF itself succeeded — never fail the run over manifest bookkeeping.
@@ -3175,7 +3194,7 @@ async function runPdfServer() {
       ...options,
       projectRoot: process.env.CAREER_OPS_PDF_BROWSER_ROOT || getCareerOpsRoot(),
     }),
-    render: (browser, html, outputPath, opts, { signal }) => renderInPage(browser, html, outputPath, { ...opts, signal }),
+    render: (browser, html, outputPath, opts, { signal, startedAt }) => renderInPage(browser, html, outputPath, { ...opts, signal, startedAt }),
   });
   if (server.alreadyRunning) return;
   let shuttingDown = false;
