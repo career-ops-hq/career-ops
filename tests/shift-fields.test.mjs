@@ -707,3 +707,10 @@ test('replacing a multi-line shift value removes its continuation lines', () => 
   assert.doesNotMatch(out, /Night shift|Again/);
   assert.match(out, /score: 4\nrisk: low\n/);
 });
+
+test('a rule with a weekend part is not reported as fully kept', () => {
+  const note = gateNote(['no nights or weekends'], parseShiftFields('Day shift'));
+  assert.doesNotMatch(note, /is kept/);
+  assert.match(note, /other parts .* Step 1\.6/);
+  assert.match(gateNote(['no nights'], parseShiftFields('Day shift')), /is kept/);
+});
